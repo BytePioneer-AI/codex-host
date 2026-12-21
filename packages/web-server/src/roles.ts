@@ -37,6 +37,7 @@ export interface RemoteRolePeer {
 
 export interface RemoteRolePeerSource {
   peer(hostId: string): RemoteRolePeer | undefined;
+  subscribe?(listener: (event: { hostId: string }) => void): () => void;
 }
 
 function isUnsupportedRolesMethodError(error: unknown): boolean {
@@ -70,6 +71,7 @@ function isUnsupportedRolesMethodError(error: unknown): boolean {
 /** Agent Roles live in the local shared Host; Web validates, forwards, and relays change events. */
 export class WebRoles {
   private readonly unsubscribe: (() => void) | undefined;
+  private readonly unsubscribeRemote: (() => void) | undefined;
   private realtimeSeq = 0;
   private closed = false;
 
@@ -84,6 +86,10 @@ export class WebRoles {
         this.realtimeSeq += 1;
         this.events.emit(ROLES_CHANGED_EVENT);
       }
+    });
+    this.unsubscribeRemote = remotePeers?.subscribe?.((event) => {
+      if (this.closed) return;
+      this.events.emit(ROLES_CHANGED_EVENT, { hostId: event.hostId });
     });
   }
 
@@ -116,6 +122,11 @@ export class WebRoles {
         const { hostId: _omitted, ...rest } = args;
         const parsed = rolesListParamsSchema.safeParse(rest);
         if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+        if (rawHostId === "local") {
+          return rolesListResultSchema.parse(
+            await this.host.request(ROLES_LIST_METHOD, parsed.data as Record<string, unknown>),
+          );
+        }
         const peer = this.remotePeers?.peer(rawHostId);
         if (!peer || !peer.online) {
           throw new RpcError("remote/offline", "Remote peer is offline.");
@@ -137,7 +148,34 @@ export class WebRoles {
         await this.host.request(ROLES_LIST_METHOD, parsed.data as Record<string, unknown>),
       );
     });
-    proxy(ROLES_GET_METHOD, rolesGetParamsSchema, rolesGetResultSchema);
+    rpc.register(ROLES_GET_METHOD, async (args) => {
+      const rawHostId = args.hostId;
+      if (rawHostId !== undefined) {
+        if (typeof rawHostId !== "string" || rawHostId.trim().length === 0) {
+          throw new RpcError("roles/invalid", "Invalid Role request.");
+        }
+        const { hostId: _omitted, ...rest } = args;
+        const parsed = rolesGetParamsSchema.safeParse(rest);
+        if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+        if (rawHostId === "local") {
+          return rolesGetResultSchema.parse(
+            await this.host.request(ROLES_GET_METHOD, parsed.data as Record<string, unknown>),
+          );
+        }
+        const peer = this.remotePeers?.peer(rawHostId);
+        if (!peer || !peer.online) {
+          throw new RpcError("remote/offline", "Remote peer is offline.");
+        }
+        return rolesGetResultSchema.parse(
+          await peer.host.request(ROLES_GET_METHOD, parsed.data as Record<string, unknown>),
+        );
+      }
+      const parsed = rolesGetParamsSchema.safeParse(args);
+      if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+      return rolesGetResultSchema.parse(
+        await this.host.request(ROLES_GET_METHOD, parsed.data as Record<string, unknown>),
+      );
+    });
     proxy(ROLES_SAVE_METHOD, rolesSaveParamsSchema, rolesSaveResultSchema, true);
     proxy(ROLES_DELETE_METHOD, rolesDeleteParamsSchema, rolesDeleteResultSchema, true);
     proxy(ROLES_CATALOG_METHOD, rolesCatalogParamsSchema, rolesCatalogResultSchema);
@@ -147,5 +185,6 @@ export class WebRoles {
   close(): void {
     this.closed = true;
     this.unsubscribe?.();
+    this.unsubscribeRemote?.();
   }
 }

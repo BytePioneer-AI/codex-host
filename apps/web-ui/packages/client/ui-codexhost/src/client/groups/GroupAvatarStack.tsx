@@ -1,12 +1,21 @@
-/** Single-layer porcelain halo avatars, Morandi accent helpers, and stacked group avatars. */
-import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+/** Single-layer porcelain halo avatars, Morandi accent helpers, and group avatars (mosaic, stack, presets). */
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
+import { resolveGroupRoomAvatar } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupMember,
+  GroupRoomAvatar,
   RoleAccentColor,
   RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
 import {
+  groupAvatarUrl,
   knownRoleAvatar,
   ROLE_ACCENT_SWATCHES,
   RoleAvatar,
@@ -14,6 +23,7 @@ import {
   subscribeRoleAvatars,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
+import { remoteSessionHostIdOf } from "./derive.ts";
 import css from "./GroupAvatarStack.module.css";
 
 /** Warm cool-mist blue used for plain Harness members without a Role accent. */
@@ -87,7 +97,11 @@ export function RoleBezelAvatar({
       aria-hidden="true"
     >
       {fallback ?? (
-        <RoleHarnessIcon harnessId={harnessId} size={Math.max(10, Math.round(size * 0.58))} />
+        <RoleHarnessIcon
+          harnessId={harnessId}
+          hostId={hostId}
+          size={Math.max(10, Math.round(size * 0.58))}
+        />
       )}
     </span>
   );
@@ -111,7 +125,12 @@ export function RoleBezelAvatar({
 }
 
 export interface MemberAvatarProps {
-  readonly member: Pick<GroupMember, "roleSnapshot" | "roleSlug" | "harnessId" | "displayName">;
+  readonly member: Pick<GroupMember, "roleSnapshot" | "roleSlug" | "harnessId" | "displayName"> & {
+    readonly hostId?: string | undefined;
+    readonly threadId?: string | undefined;
+    readonly remote?: { readonly hostId: string } | undefined;
+  };
+  readonly hostId?: string | undefined;
   readonly size?: number;
   /** Wrap portrait in a single-layer porcelain halo ring. */
   readonly framed?: boolean;
@@ -122,6 +141,7 @@ export interface MemberAvatarProps {
 /** Renders a member's otter Role portrait when backed by a Role, or its Harness icon in a squircle/circular chip. */
 export function MemberAvatar({
   member,
+  hostId,
   size = 20,
   framed = false,
   shape = "squircle",
@@ -132,6 +152,11 @@ export function MemberAvatar({
     member.roleSnapshot ??
     (member.roleSlug !== undefined ? knownRoleAvatar(member.roleSlug) : undefined);
   const accent = resolveAccentHex(roleIdentity?.accentColor);
+  const resolvedHostId =
+    hostId ??
+    member.hostId ??
+    member.remote?.hostId ??
+    (member.threadId !== undefined ? remoteSessionHostIdOf(member.threadId) : undefined);
 
   const harnessNode = (
     <span
@@ -145,7 +170,12 @@ export function MemberAvatar({
     >
       <RoleHarnessIcon
         harnessId={member.harnessId}
-        size={Math.max(10, Math.round(size * (framed ? 0.58 : 0.62)))}
+        hostId={resolvedHostId}
+        size={
+          size < 14
+            ? Math.max(6, Math.min(size - 2, Math.round(size * 0.68)))
+            : Math.max(10, Math.round(size * (framed ? 0.58 : 0.62)))
+        }
       />
     </span>
   );
@@ -154,6 +184,7 @@ export function MemberAvatar({
     roleIdentity !== undefined ? (
       <RoleAvatar
         avatar={roleIdentity.avatar}
+        hostId={resolvedHostId}
         accentColor={roleIdentity.accentColor}
         size={size}
         shape={shape}
@@ -177,36 +208,89 @@ export function MemberAvatar({
 
 export interface GroupAvatarStackProps {
   readonly members: readonly GroupMember[];
-  readonly size?: "xs" | "sm" | "md";
+  readonly avatar?: GroupRoomAvatar | string | null | undefined;
+  readonly size?: "xs" | "sm" | "md" | "lg";
   readonly className?: string | undefined;
 }
 
-const ITEM_PIXEL_SIZE = {
-  xs: 20,
+const STACK_ITEM_PIXEL_SIZE = {
+  xs: 18,
   sm: 22,
   md: 24,
+  lg: 24,
 } as const;
 
-/** Compact 2–3 overlapping squircle member avatars distinguishing Group Chats from single Threads. */
+const BOX_METRICS = {
+  xs: { box: 22, singleTile: 18, gridTile: 9, gap: 1 },
+  sm: { box: 26, singleTile: 20, gridTile: 10, gap: 1 },
+  md: { box: 30, singleTile: 24, gridTile: 12, gap: 1.5 },
+  lg: { box: 36, singleTile: 30, gridTile: 15, gap: 2 },
+} as const;
+
+/** Partition 1–4 members into compact square-grid mosaic rows (1, 1×2, pyramid 1+2, or 2×2). */
+export function partitionGroupMosaicRows<T>(members: readonly T[]): readonly (readonly T[])[] {
+  const shown = members.slice(0, 4);
+  if (shown.length === 0) return [];
+  if (shown.length <= 2) return [shown];
+  if (shown.length === 3) return [[shown[0]!], [shown[1]!, shown[2]!]];
+  return [
+    [shown[0]!, shown[1]!],
+    [shown[2]!, shown[3]!],
+  ];
+}
+
+/** Group Chat avatar supporting square-grid 1–4 mosaic (default), classic overlapping stack, and curated presets. */
 export function GroupAvatarStack({
   members,
+  avatar,
   size = "xs",
   className,
 }: GroupAvatarStackProps): ReactNode {
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion, roleAvatarsVersion);
-  const active = members.filter((m) => m.status !== "removed");
-  const shown = active.slice(0, 3);
-  const px = ITEM_PIXEL_SIZE[size];
+  const resolvedMode = resolveGroupRoomAvatar(avatar);
+  const presetSrc = resolvedMode.startsWith("builtin:") ? groupAvatarUrl(resolvedMode) : "";
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
-  if (shown.length === 0) {
+  useEffect(() => {
+    setFailedSrc(null);
+  }, [presetSrc]);
+
+  const metrics = BOX_METRICS[size];
+
+  if (presetSrc !== "" && failedSrc !== presetSrc) {
     return (
-      <span className={clsx(css.emptyStack, css[size], className)} aria-hidden="true">
-        <svg
-          viewBox="0 0 16 16"
-          width={Math.round(px * 0.85)}
-          height={Math.round(px * 0.85)}
-          fill="none"
-        >
+      <span
+        className={clsx(css.preset, css[size], className)}
+        data-group-avatar-mode="preset"
+        data-group-avatar-id={resolvedMode}
+        aria-hidden="true"
+      >
+        <img
+          src={presetSrc}
+          alt=""
+          width={metrics.box}
+          height={metrics.box}
+          className={css.presetImage}
+          draggable={false}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedSrc(presetSrc)}
+        />
+      </span>
+    );
+  }
+
+  const active = members.filter((m) => m.status !== "removed");
+
+  if (active.length === 0) {
+    const iconPx = Math.round(STACK_ITEM_PIXEL_SIZE[size] * 0.85);
+    return (
+      <span
+        className={clsx(css.emptyStack, css[size], className)}
+        data-group-avatar-mode={resolvedMode === "stack" ? "stack" : "mosaic"}
+        aria-hidden="true"
+      >
+        <svg viewBox="0 0 16 16" width={iconPx} height={iconPx} fill="none">
           <circle cx="5.5" cy="6" r="2.2" stroke="currentColor" strokeWidth="1.25" />
           <circle cx="10.8" cy="6.6" r="1.9" stroke="currentColor" strokeWidth="1.25" />
           <path
@@ -226,20 +310,56 @@ export function GroupAvatarStack({
     );
   }
 
+  if (resolvedMode === "stack") {
+    const shown = active.slice(0, 3);
+    const px = STACK_ITEM_PIXEL_SIZE[size];
+    return (
+      <span
+        className={clsx(css.stack, css[size], className)}
+        data-group-avatar-mode="stack"
+        aria-hidden="true"
+      >
+        {shown.map((member, index) => (
+          <span
+            key={member.memberId}
+            className={css.item}
+            style={
+              {
+                zIndex: shown.length - index,
+                ["--group-accent" as string]: resolveMemberAccent(member),
+              } as CSSProperties
+            }
+          >
+            <MemberAvatar member={member} size={px} shape="squircle" />
+          </span>
+        ))}
+      </span>
+    );
+  }
+
+  const rows = partitionGroupMosaicRows(active);
+  const shownCount = Math.min(active.length, 4);
+  const tilePx = shownCount === 1 ? metrics.singleTile : metrics.gridTile;
+
   return (
-    <span className={clsx(css.stack, css[size], className)} aria-hidden="true">
-      {shown.map((member, index) => (
-        <span
-          key={member.memberId}
-          className={css.item}
-          style={
-            {
-              zIndex: shown.length - index,
-              ["--group-accent" as string]: resolveMemberAccent(member),
-            } as CSSProperties
-          }
-        >
-          <MemberAvatar member={member} size={px} shape="squircle" />
+    <span
+      className={clsx(css.mosaic, css[size], className)}
+      style={
+        {
+          ["--group-mosaic-gap" as string]: `${metrics.gap}px`,
+        } as CSSProperties
+      }
+      data-group-avatar-mode="mosaic"
+      data-group-mosaic-count={String(shownCount)}
+      aria-hidden="true"
+    >
+      {rows.map((row, rowIndex) => (
+        <span key={rowIndex} className={css.mosaicRow}>
+          {row.map((member) => (
+            <span key={member.memberId} className={css.mosaicTile}>
+              <MemberAvatar member={member} size={tilePx} shape="squircle" />
+            </span>
+          ))}
         </span>
       ))}
     </span>

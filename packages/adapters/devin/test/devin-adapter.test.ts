@@ -177,6 +177,23 @@ describe("Devin inspection and configuration", () => {
     });
     await adapter.close();
   });
+  it("preserves ready inspection without unhandledRejection when probe close fails", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    vi.spyOn(DevinTransport.prototype, "open").mockResolvedValue(info);
+    vi.spyOn(DevinTransport.prototype, "close").mockRejectedValue(
+      new Error("taskkill failed (code=128, killed=false)"),
+    );
+    const adapter = new DevinAdapter();
+    try {
+      await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({ status: "ready" });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      await adapter.close();
+    }
+  });
   it("keeps the parameterized native model behind an opaque Host ref", () => {
     const ref = devinModelRef("gpt-5-4-mini-low");
     expect(ref.id).toMatch(/^[A-Za-z0-9._~-]+$/u);
@@ -688,5 +705,44 @@ describe("DevinTurnOutput answer boundaries", () => {
     expect(
       liveCompleted.filter((item) => item.type === "agentMessage").map((item) => item.text),
     ).toEqual(["Before diff.", "After diff.", "After unknown."]);
+  });
+
+  it("bypasses an in-flight inspection when refresh: true is requested", async () => {
+    const gate = Promise.withResolvers<typeof info>();
+    const updatedInfo: typeof info = {
+      ...info,
+      configOptions: [
+        {
+          ...info.configOptions[0]!,
+          options: [
+            ...info.configOptions[0]!.options,
+            { value: "gpt-5-4-pro", name: "GPT-5.4 Pro" },
+          ],
+        },
+        ...info.configOptions.slice(1),
+      ],
+    };
+    const open = vi
+      .spyOn(DevinTransport.prototype, "open")
+      .mockImplementationOnce(() => gate.promise)
+      .mockResolvedValueOnce(updatedInfo);
+    vi.spyOn(DevinTransport.prototype, "close").mockResolvedValue();
+    const adapter = new DevinAdapter();
+    try {
+      const stale = adapter.inspect();
+      const refreshed = await adapter.inspect({ refresh: true });
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(refreshed).toMatchObject({
+        status: "ready",
+        catalog: {
+          models: expect.arrayContaining([expect.objectContaining({ label: "GPT-5.4 Pro" })]),
+        },
+      });
+      gate.resolve(info);
+      await stale;
+      expect(await adapter.inspect()).toEqual(refreshed);
+    } finally {
+      await adapter.close();
+    }
   });
 });

@@ -261,7 +261,12 @@ export function TerminalBlock({
         </div>
         {status !== undefined && <Pill className={css.status}>{status}</Pill>}
         {(copyText !== undefined || (!running && !empty)) && (
-          <button type="button" className={css.copyButton} onClick={onCopy}>
+          <button
+            type="button"
+            className={css.copyButton}
+            data-copied={copied ? "true" : undefined}
+            onClick={onCopy}
+          >
             {copied ? copy.copied : copy.copy}
           </button>
         )}

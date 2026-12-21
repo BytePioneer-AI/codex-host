@@ -243,4 +243,56 @@ describe("watchLocalRemoteAccessShortcut", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(register).toHaveBeenCalledTimes(1);
   });
+
+  it("skips /api/auth/status on remote (non-loopback) hosts across startup, online, and visibilitychange", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(200, { authenticated: true, local: false }));
+    vi.stubGlobal("fetch", fetchMock);
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: new URL("https://host-123.r.chost.dev/"),
+    });
+    try {
+      const register = vi.fn(() => vi.fn());
+      stop = watchLocalRemoteAccessShortcut(register);
+      await flushMicrotasks();
+      window.dispatchEvent(new Event("online"));
+      setVisibilityState("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      setVisibilityState("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await flushMicrotasks();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(register).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
+
+  it("detaches foreground listeners after authenticated local:false on loopback proxies", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(200, { authenticated: true, local: false }));
+    vi.stubGlobal("fetch", fetchMock);
+    const register = vi.fn(() => vi.fn());
+    stop = watchLocalRemoteAccessShortcut(register);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(register).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event("online"));
+    setVisibilityState("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flushMicrotasks();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

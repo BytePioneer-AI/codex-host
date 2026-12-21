@@ -102,12 +102,11 @@ export interface SplitMinimums {
 /**
  * The minimums where no computed style can be read, mirroring
  * `dockkit.module.css`: `.splitRow > .divider` takes no layout width (its
- * hairline is painted over the seam); `.tab` is 80px of content plus
- * 10px + 10px of padding (content-box), 100px; 12px above and below one 13px
- * secondary line at 1.6 line-height — the inset a body draws for itself, as
- * `.empty` does — is 45px, held to 48px.
+ * hairline is painted over the seam); `.tab` is 68px border-box; 12px above
+ * and below one 13px secondary line at 1.6 line-height — the inset a body
+ * draws for itself, as `.empty` does — is 45px, held to 48px.
  */
-export const SPLIT_MINIMUMS: SplitMinimums = { divider: 0, chip: 100, body: 48 };
+export const SPLIT_MINIMUMS: SplitMinimums = { divider: 0, chip: 68, body: 48 };
 
 /** Whether a pane's two halves after an equal split would each still work. */
 export interface HalvesFit {
@@ -212,6 +211,29 @@ export function resizedRect(rect: FloatRect, dx: number, dy: number, min: Size):
     width: Math.max(min.width, rect.width + dx),
     height: Math.max(min.height, rect.height + dy),
   };
+}
+
+/**
+ * Clamp a floating panel's rectangle into the visible viewport so its header,
+ * dock/close controls, and resize handle stay reachable. Returns `rect`
+ * unchanged when the viewport has no positive dimensions.
+ * @param rect - candidate floating rectangle.
+ * @param viewport - visible viewport size in CSS pixels.
+ * @param minTop - top inset reserved for host chrome (e.g. Windows caption bar).
+ * @returns rectangle bounded inside the viewport.
+ */
+export function clampFloatRect(rect: FloatRect, viewport: Size, minTop = 0): FloatRect {
+  if (!(viewport.width > 0) || !(viewport.height > 0)) return rect;
+  const topFloor =
+    Number.isFinite(minTop) && minTop > 0 ? Math.min(minTop, Math.max(0, viewport.height - 1)) : 0;
+  const width = Math.min(rect.width, viewport.width);
+  const height = Math.min(rect.height, Math.max(1, viewport.height - topFloor));
+  const maxX = Math.max(0, viewport.width - width);
+  const maxY = Math.max(topFloor, viewport.height - height);
+  const x = Math.min(maxX, Math.max(0, rect.x));
+  const y = Math.min(maxY, Math.max(topFloor, rect.y));
+  if (x === rect.x && y === rect.y && width === rect.width && height === rect.height) return rect;
+  return { x, y, width, height };
 }
 
 /**

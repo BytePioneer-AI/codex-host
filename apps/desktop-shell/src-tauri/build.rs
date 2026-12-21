@@ -19,6 +19,23 @@ fn main() {
             .compile("codexhost_macos_notifications");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=CoreServices");
+
+        println!("cargo:rerun-if-changed=src/macos_occlusion.m");
+        cc::Build::new()
+            .file("src/macos_occlusion.m")
+            .flag("-fobjc-arc")
+            .flag("-Wall")
+            .flag("-Wextra")
+            .compile("codexhost_macos_occlusion");
+
+        println!("cargo:rerun-if-changed=src/macos_traffic_lights.m");
+        cc::Build::new()
+            .file("src/macos_traffic_lights.m")
+            .flag("-fobjc-arc")
+            .flag("-Wall")
+            .flag("-Wextra")
+            .compile("codexhost_macos_traffic_lights");
+        println!("cargo:rustc-link-lib=framework=AppKit");
     }
     // Unbundled macOS debug runs (`npm start app`) need an embedded Info.plist
     // so WKWebView exposes `navigator.mediaDevices` for voice input.
@@ -58,14 +75,23 @@ fn main() {
                 "window_close",
                 "window_set_theme",
                 "window_chrome_state",
+                "show_page_menu",
                 "window_visibility_get",
                 "window_zoom_get",
                 "window_zoom_step",
                 "window_zoom_set",
                 "shortcut_recording_set",
+                "host_switch_state",
+                "host_switch_navigate",
+                "host_switch_return_home",
+                "startup_diagnostic_report",
+                "window_set_memory_draft",
+                "notification_take_click",
                 "notification_get_state",
                 "notification_request_permission",
                 "notification_set_enabled",
+                "notification_set_mode",
+                "notification_set_badge_count",
                 "notification_send",
                 "notification_open_settings",
                 "download_start",
@@ -80,6 +106,7 @@ fn main() {
                 "sidebar_browser_set_bounds",
                 "sidebar_browser_nav_action",
                 "sidebar_browser_close",
+                "list_system_fonts",
             ])),
     )
     .expect("build Tauri desktop shell");

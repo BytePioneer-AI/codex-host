@@ -1,0 +1,206 @@
+/* Monospace inline text editor with synced line-number gutter and lightweight footer status bar. */
+.editor {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--dsw-alias-bg-base);
+}
+
+.surface {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.gutter {
+  flex: 0 0 auto;
+  min-width: 46px;
+  box-sizing: border-box;
+  padding: 14px 10px 44px 8px;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: var(--dsw-font-mono, var(--ds-font-family-code, ui-monospace, monospace));
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+  line-height: 22px;
+  text-align: right;
+  user-select: none;
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1));
+  border-right: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.lineNum {
+  height: 22px;
+  line-height: 22px;
+}
+
+.lineNumActive {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.textareaHost {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.highlightBackdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 14px 18px 44px 14px;
+  overflow: hidden;
+  color: transparent;
+  font-family: var(--dsw-font-mono, var(--ds-font-family-code, ui-monospace, monospace));
+  font-size: 13px;
+  font-variant-ligatures: none;
+  line-height: 22px;
+  tab-size: 2;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  pointer-events: none;
+  user-select: none;
+}
+
+.findMark {
+  color: transparent;
+  background: rgba(250, 204, 21, 0.34);
+  border-radius: 2px;
+}
+
+.findMarkActive {
+  color: transparent;
+  background: rgba(245, 158, 11, 0.56);
+  border-radius: 2px;
+}
+
+:global(:root[data-theme="dark"]) .findMark,
+:global(.dark) .findMark {
+  background: rgba(250, 204, 21, 0.24);
+}
+
+:global(:root[data-theme="dark"]) .findMarkActive,
+:global(.dark) .findMarkActive {
+  background: rgba(245, 158, 11, 0.48);
+}
+
+.textarea {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 14px 18px 44px 14px;
+  overflow: auto;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-mono, var(--ds-font-family-code, ui-monospace, monospace));
+  font-size: 13px;
+  font-variant-ligatures: none;
+  line-height: 22px;
+  tab-size: 2;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  caret-color: var(--dsw-alias-state-business-primary);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.textareaWrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.textarea::selection {
+  background: var(--dsw-alias-bg-document-selection);
+}
+
+.statusBar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 26px;
+  padding: 0 12px;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1));
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.statusGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.statusItem {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.statusDot {
+  color: var(--dsw-alias-label-caption);
+}
+
+.statusState {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+}
+
+.statusDirty {
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary));
+}
+
+.statusSaved {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.statusError {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* Mobile & touch: keep text inputs >= 16px to prevent iOS Safari auto-zoom. */
+@media (pointer: coarse) {
+  .gutter,
+  .highlightBackdrop,
+  .textarea {
+    font-size: 16px;
+    line-height: 24px;
+  }
+
+  .lineNum {
+    height: 24px;
+    line-height: 24px;
+  }
+}

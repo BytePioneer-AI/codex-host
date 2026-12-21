@@ -7,7 +7,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { publicAccessUrl } from "./background-service.ts";
 import { RequestTrust } from "./request-trust.ts";
-import { OFFICIAL_RELAY_HOST } from "./remote-relay/settings.ts";
+import { OFFICIAL_RELAY_HOST, OFFICIAL_RELAY_V2_URL } from "./remote-relay/settings.ts";
 import {
   PairingCancelledError,
   createStyle,
@@ -67,12 +67,17 @@ function describeCurrentRelay(
 ): string {
   if (relay.kind === "official") {
     const label = locale === "zh" ? "官方中转" : "Official Relay";
+    if (relay.protocol === "v2") {
+      return `${label} · ${relay.v2OfficialUrl ?? OFFICIAL_RELAY_V2_URL}`;
+    }
     return relay.officialHostname
       ? `${label} · ${relay.officialHostname}`
       : `${label} · ${relay.officialHost}`;
   }
   const label = locale === "zh" ? "自建中转" : "Self-hosted Relay";
-  return relay.customHost ? `${label} · ${relay.customHost}` : label;
+  const target =
+    relay.protocol === "v2" ? (relay.v2CustomUrl ?? relay.customHost) : relay.customHost;
+  return target ? `${label} · ${target}` : label;
 }
 
 function hasDifferentConfiguredRelay(
@@ -203,7 +208,9 @@ export async function pairOfficialRelayInteractive(
   if (relay && relay.kind !== "official") {
     if (relay.enabled) {
       const ok = await confirmYesNo(
-        msg.confirmSwitchToOfficial(relay.customHost ?? OFFICIAL_RELAY_HOST),
+        msg.confirmSwitchToOfficial(
+          (relay.protocol === "v2" ? relay.v2CustomUrl : relay.customHost) ?? OFFICIAL_RELAY_HOST,
+        ),
         msg,
         io,
         true,
@@ -397,8 +404,8 @@ export async function pairLan(
       const ok = await confirmYesNo(msg.confirmEnableLan, msg, io, true);
       if (!ok) throw new PairingCancelledError();
     }
-    const { changed } = await callLanSet(target, true);
-    if (changed) {
+    const { changed, restarting } = await callLanSet(target, true);
+    if (changed && restarting !== false) {
       const spinner = startSpinner(msg.waitingWebRestartLan, io, {
         showElapsed: true,
         ...(options.quiet ? { quiet: true } : {}),
@@ -418,6 +425,7 @@ export async function pairLan(
       }
     } else {
       access = await fetchAccessState(target);
+      if (access.background?.lan !== true) throw new Error(msg.lanNoAddressError);
     }
   }
 

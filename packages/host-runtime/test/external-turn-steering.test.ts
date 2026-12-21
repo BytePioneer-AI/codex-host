@@ -8,12 +8,14 @@ import type {
 
 import { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
+  THREAD_STEER_DELIVERY_PARAM,
   THREAD_STEER_STRICT_TARGET_PARAM,
   harnessIdSchema,
   hostTurnIdSchema,
 } from "@codexhost/shared-contracts";
 
 import {
+  ExternalSteerError,
   ExternalSteerNotTakenError,
   ExternalSteerOutcomeUnknownError,
   ExternalTurnSteering,
@@ -37,6 +39,7 @@ function fixture() {
   };
   const started = {
     turnId: hostTurnIdSchema.parse("new"),
+    turn: { id: "new" },
     gate: { promise: Promise.resolve(), resolve: vi.fn() },
   };
   const start = vi
@@ -63,7 +66,23 @@ function fixture() {
     thread.activeTurnId = null;
     coordinator.terminal("thread", "old", { status: "cancelled" });
   };
-  return { coordinator, execute, thread, start, started, replaced, insert, params, complete };
+  const succeed = () => {
+    thread.running = false;
+    thread.activeTurnId = null;
+    coordinator.terminal("thread", "old", { status: "succeeded" });
+  };
+  return {
+    coordinator,
+    execute,
+    thread,
+    start,
+    started,
+    replaced,
+    insert,
+    params,
+    complete,
+    succeed,
+  };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -397,6 +416,38 @@ describe("Host native steering", () => {
     expect(f.execute).not.toHaveBeenCalled();
   });
 
+  it("rejects a disabled Harness after rewriting without delivering new input", async () => {
+    const rewritten = Promise.withResolvers<string>();
+    const delivered: unknown[] = [];
+    let enabled = true;
+    const thread = {
+      pendingSteerProjections: new Set<Promise<void>>(),
+      steeredTurnIds: new Set<ReturnType<typeof hostTurnIdSchema.parse>>(),
+      session: {
+        async execute(command: unknown) {
+          delivered.push(command);
+          throw new Error("Disabled Harness received input");
+        },
+      },
+    };
+    const insertion = insertNativeSteer(
+      thread,
+      { turnId: hostTurnIdSchema.parse("active"), text: "Ask the reviewer" },
+      {
+        rewriteMentions: () => rewritten.promise,
+        beforeExecute: () => {
+          if (!enabled) throw new ExternalSteerError(-32070, "Harness is unavailable");
+        },
+        project: async () => {},
+        diagnose: () => {},
+      },
+    );
+    enabled = false;
+    rewritten.resolve("Ask the reviewer for feedback");
+    await expect(insertion).rejects.toMatchObject({ code: -32070 });
+    expect(delivered).toEqual([]);
+  });
+
   it("classifies an execute exception as an unknown outcome and releases projection ordering", async () => {
     const thread = {
       pendingSteerProjections: new Set<Promise<void>>(),
@@ -451,6 +502,158 @@ describe("Host native steering", () => {
     });
     await expect(f.coordinator.run(f.thread, f.params, f.start, f.insert)).rejects.toMatchObject({
       code: -32074,
+    });
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("waits out a presented same-Turn steer without cancelling, then starts it", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    const result = f.coordinator.run(
+      f.thread,
+      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+      f.start,
+      f.insert,
+    );
+    await vi.waitFor(() => expect(f.insert).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(f.coordinator.hasPending("thread")).toBe(true));
+    // The Turn must keep running: stopping it is the interruption the steer was meant to avoid.
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.start).not.toHaveBeenCalled();
+    // A natural end lets the presented input start; only stop/cancel rejects it.
+    f.succeed();
+    await expect(result).resolves.toEqual(f.replaced);
+    expect(f.start).toHaveBeenCalledExactlyOnceWith("new input", expect.any(Function));
+  });
+
+  it("does not start a presented steer after the user stopped its Turn", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    let rejectInsert!: (error: Error) => void;
+    f.insert.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectInsert = reject;
+        }),
+    );
+    const result = f.coordinator.run(
+      f.thread,
+      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+      f.start,
+      f.insert,
+    );
+    await vi.waitFor(() => expect(f.insert).toHaveBeenCalledOnce());
+    f.coordinator.interrupt("thread", "old");
+    f.thread.running = false;
+    f.thread.activeTurnId = null;
+    f.coordinator.terminal("thread", "old", { status: "cancelled" });
+    rejectInsert(new ExternalSteerNotTakenError("no step boundary"));
+    await expect(result).rejects.toMatchObject({
+      code: -32074,
+      message: expect.stringContaining("stopped"),
+    });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("does not start a presented steer when the waited Turn ends cancelled", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    const result = f.coordinator.run(
+      f.thread,
+      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+      f.start,
+      f.insert,
+    );
+    await vi.waitFor(() => expect(f.coordinator.hasPending("thread")).toBe(true));
+    f.thread.running = false;
+    f.thread.activeTurnId = null;
+    expect(f.coordinator.terminal("thread", "old", { status: "cancelled" })).toBe(true);
+    await expect(result).rejects.toMatchObject({
+      code: -32074,
+      message: expect.stringContaining("stopped"),
+    });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("does not start a presented steer after its Turn identity failed to persist", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    const result = f.coordinator.run(
+      f.thread,
+      { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+      f.start,
+      f.insert,
+    );
+    await vi.waitFor(() => expect(f.coordinator.hasPending("thread")).toBe(true));
+    f.thread.running = false;
+    f.thread.activeTurnId = null;
+    f.thread.persistenceError = new Error("disk full");
+    expect(f.coordinator.terminal("thread", "old", { status: "succeeded" })).toBe(true);
+    await expect(result).rejects.toMatchObject({
+      code: -32074,
+      message: "Previous External Turn identity could not be persisted",
+    });
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("starts a presented same-Turn steer at once when that Turn already ended", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockImplementationOnce(async () => {
+      f.thread.running = false;
+      f.thread.activeTurnId = null;
+      throw new ExternalSteerNotTakenError("Turn ended first");
+    });
+    await expect(
+      f.coordinator.run(
+        f.thread,
+        { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+        f.start,
+        f.insert,
+      ),
+    ).resolves.toEqual(f.replaced);
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.start).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a strict presented same-Turn steer instead of waiting for its Turn", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    await expect(
+      f.coordinator.run(
+        f.thread,
+        {
+          ...f.params,
+          [THREAD_STEER_DELIVERY_PARAM]: "activeTurn",
+          [THREAD_STEER_STRICT_TARGET_PARAM]: true,
+        },
+        f.start,
+        f.insert,
+      ),
+    ).rejects.toMatchObject({ code: -32074 });
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.start).not.toHaveBeenCalled();
+  });
+
+  it("gives up waiting for a presented same-Turn steer without cancelling it", async () => {
+    const f = fixture();
+    f.thread.session.capabilities.steer = true;
+    f.insert.mockRejectedValueOnce(new ExternalSteerNotTakenError("no step boundary"));
+    await expect(
+      f.coordinator.run(
+        f.thread,
+        { ...f.params, [THREAD_STEER_DELIVERY_PARAM]: "activeTurn" },
+        f.start,
+        f.insert,
+      ),
+    ).rejects.toMatchObject({
+      code: -32074,
+      message: expect.stringContaining("Timed out waiting for the active External Turn"),
     });
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.start).not.toHaveBeenCalled();
@@ -538,6 +741,67 @@ describe("Host native steering", () => {
       expect(f.coordinator.hasPending()).toBe(false);
     },
   );
+
+  it("rejects replacement without cancelling if the Harness is disabled during the capability read", async () => {
+    const f = fixture();
+    const session = new FakeHarnessSession(harnessIdSchema.parse("pi"));
+    const read = Promise.withResolvers<typeof session.capabilities>();
+    const cancelled: TurnCancelCommand[] = [];
+    const thread = {
+      ...f.thread,
+      session: {
+        capabilities: session.capabilities,
+        readCapabilities: () => read.promise,
+        execute: async (command: TurnCancelCommand) => {
+          cancelled.push(command);
+          throw new Error("Unexpected cancel");
+        },
+      },
+    };
+    let enabled = true;
+    const steering = new ExternalTurnSteering(50, {
+      sharedHarnessDisabled: async () => false,
+      hasActiveAdapter: () => enabled,
+    });
+    const result = steering.run(thread, f.params, f.start, f.insert);
+    enabled = false;
+    read.resolve({ ...session.capabilities, steer: false });
+    await expect(result).rejects.toMatchObject({ code: -32070 });
+    expect(cancelled).toEqual([]);
+  });
+
+  it("does not replace an active Turn interrupted during the enablement check", async () => {
+    const f = fixture();
+    const checking = Promise.withResolvers<void>();
+    const enabled = Promise.withResolvers<boolean>();
+    const steering = new ExternalTurnSteering(50, {
+      sharedHarnessDisabled: () => {
+        checking.resolve();
+        return enabled.promise;
+      },
+      hasActiveAdapter: () => true,
+    });
+    const cancelled: TurnCancelCommand[] = [];
+    const thread = {
+      ...f.thread,
+      session: {
+        ...f.thread.session,
+        execute: async (command: TurnCancelCommand) => {
+          cancelled.push(command);
+          throw new Error("Unexpected replacement cancellation");
+        },
+      },
+    };
+    const result = steering.run(thread, f.params, f.start, f.insert);
+    await checking.promise;
+    steering.interrupt(thread.id, "old");
+    enabled.resolve(false);
+    await expect(result).rejects.toMatchObject({
+      code: -32074,
+      message: "External replacement was stopped before starting",
+    });
+    expect(cancelled).toEqual([]);
+  });
 
   it("reserves the Thread during remote capability reads and coalesces retries", async () => {
     const f = fixture();

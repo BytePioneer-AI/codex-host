@@ -3,7 +3,11 @@ import type {
   ComposerAttachmentsProps,
   DroppedDirectories,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { topModal } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  ANNOTATED_IMAGE_INSERT_EVENT,
+  topModal,
+  type AnnotatedImageInsertDetail,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 
 /** Directory entries must be read synchronously while the drop payload is available. */
 function droppedDirectories(
@@ -59,7 +63,7 @@ function isElementHidden(element: Element): boolean {
   return false;
 }
 
-function eventElement(event: DragEvent): Element | null {
+function eventElement(event: Event): Element | null {
   const first = event.composedPath()[0];
   if (first instanceof Element) return first;
   if (first instanceof Node) return first.parentElement;
@@ -67,16 +71,18 @@ function eventElement(event: DragEvent): Element | null {
   return event.target instanceof Node ? event.target.parentElement : null;
 }
 
-function pointPane(document: Document, event: DragEvent): Element | null {
-  if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
+function pointPane(document: Document, event: Event): Element | null {
+  if (!("clientX" in event) || !("clientY" in event)) return null;
+  const { clientX, clientY } = event as DragEvent;
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
   for (const pane of document.querySelectorAll<HTMLElement>("[data-split-pane-id]")) {
     if (isElementHidden(pane)) continue;
     const rect = pane.getBoundingClientRect();
     if (
-      event.clientX >= rect.left &&
-      event.clientX <= rect.right &&
-      event.clientY >= rect.top &&
-      event.clientY <= rect.bottom
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
     )
       return pane;
   }
@@ -98,7 +104,7 @@ function isRoutableTarget(target: DropTarget, foreground: Element | undefined): 
 
 function targetAt(
   registry: DropRegistry,
-  event: DragEvent,
+  event: Event,
   origin: Element | null = eventElement(event),
 ): DropTarget | undefined {
   const foreground = foregroundModal(registry.document);
@@ -273,11 +279,32 @@ function installRegistry(registry: DropRegistry): void {
       target.onAddFiles(files, droppedDirectories(dataTransfer, files));
     }
   };
+  const onInsertAnnotated = (event: Event): void => {
+    if (event.defaultPrevented || !(event instanceof CustomEvent)) return;
+    const detail = event.detail as AnnotatedImageInsertDetail | undefined;
+    if (detail?.file === undefined) return;
+    const target = targetAt(registry, event);
+    if (target === undefined) {
+      if (detail.scoped === true) {
+        event.preventDefault();
+        detail.accepted = false;
+      }
+      return;
+    }
+    event.preventDefault();
+    if (!target.canAcceptDrop) {
+      detail.accepted = false;
+      return;
+    }
+    const result = target.onAddFiles([detail.file]);
+    detail.accepted = result instanceof Promise ? result : result === true;
+  };
   document.addEventListener("dragstart", onDragStart, true);
   document.addEventListener("dragenter", onDragEnter);
   document.addEventListener("dragover", onDragOver);
   document.addEventListener("dragleave", onDragLeave);
   document.addEventListener("drop", onDrop);
+  document.addEventListener(ANNOTATED_IMAGE_INSERT_EVENT, onInsertAnnotated);
   view?.addEventListener("dragend", onDragEnd, true);
   view?.addEventListener("blur", onDragEnd);
   registry.uninstall = () => {
@@ -286,6 +313,7 @@ function installRegistry(registry: DropRegistry): void {
     document.removeEventListener("dragover", onDragOver);
     document.removeEventListener("dragleave", onDragLeave);
     document.removeEventListener("drop", onDrop);
+    document.removeEventListener(ANNOTATED_IMAGE_INSERT_EVENT, onInsertAnnotated);
     view?.removeEventListener("dragend", onDragEnd, true);
     view?.removeEventListener("blur", onDragEnd);
   };

@@ -24,10 +24,37 @@ function samePresentation(
       left.turn === right.turn &&
       left.turnStarted === right.turnStarted &&
       left.turnClosed === right.turnClosed &&
+      left.alwaysOpen === right.alwaysOpen &&
       left.hasExternalProcess === right.hasExternalProcess &&
       left.hasInterleavedInput === right.hasInterleavedInput &&
       left.compactAnswer === right.compactAnswer)
   );
+}
+
+// Resume starts a separate Turn without a new prompt. Require its loaded
+// start and confirmed reply so a partial page cannot hide interrupted work.
+function hasAnsweredContinuation(
+  turn: number,
+  locations: ChatLocationNodeIndex,
+  nodes: ChatNodeStore,
+): boolean {
+  let answered = false;
+  for (const key of locations.getTurn(turn + 1)) {
+    const node = nodes.get(key) as ChatNode | undefined;
+    if (node?.kind === "user" || node?.kind === "steering" || node?.kind === "turn-trigger")
+      return false;
+    if (node?.kind !== "turn-process") continue;
+    const location = node.location;
+    if (location.kind !== "turn" && location.kind !== "step") continue;
+    const next = location.turn;
+    answered =
+      next.start !== undefined &&
+      next.status === "closed" &&
+      next.end?.data.reason.kind === "completed" &&
+      node.data.answerStep !== null &&
+      next.end.data.finalAssistantStep === node.data.answerStep;
+  }
+  return answered;
 }
 
 function derivePresentation(
@@ -88,11 +115,21 @@ function derivePresentation(
       hasExternalProcess = true;
     }
   }
+  const turnClosed = location.turn.status === "closed";
+  const end = location.turn.end?.data;
+  const alwaysOpen =
+    !turnClosed ||
+    hasInterleavedInput ||
+    end?.reason.kind === "error" ||
+    (end?.reason.kind === "aborted"
+      ? spec.answerStep !== null || !hasAnsweredContinuation(turn, locations, nodes)
+      : end?.finalAssistantStep === null);
   return {
     turn,
     spec,
     turnStarted: location.turn.start !== undefined,
-    turnClosed: location.turn.status === "closed",
+    turnClosed,
+    alwaysOpen,
     hasExternalProcess,
     hasInterleavedInput,
     compactAnswer,
@@ -155,7 +192,16 @@ export class ChatTurnProcessProjector {
   ): ReadonlySet<number> {
     const changed = new Set<number>();
     for (const turn of turns) {
-      if (this.set(turn, derivePresentation(turn, locations, nodes))) changed.add(turn);
+      const wasClosed = this.presentations.get(turn)?.turnClosed;
+      const next = derivePresentation(turn, locations, nodes);
+      if (this.set(turn, next)) changed.add(turn);
+      // A continuation can settle without changing the preceding Turn.
+      // Avoid revisiting that Turn on each update while the reply streams.
+      if (!wasClosed && !next?.turnClosed) continue;
+      const previous = turn - 1;
+      if (turns.has(previous) || this.presentations.get(previous)?.spec.answerStep !== null)
+        continue;
+      if (this.set(previous, derivePresentation(previous, locations, nodes))) changed.add(previous);
     }
     return changed;
   }

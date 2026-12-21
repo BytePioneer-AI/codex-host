@@ -53,6 +53,7 @@ const MAX_STATE_FILE_BYTES = 64 * 1024;
 const MAX_STARTUP_FILE_BYTES = 256 * 1024;
 const INITIAL_FLUSH_DELAY_MS = 15_000;
 const DELTA_FLUSH_DELAY_MS = 45_000;
+const URGENT_FLUSH_DELAY_MS = 50;
 const ROLLOVER_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 3_000;
 const DISABLED_ENV_VALUES = /^(?:0|false|off|no|none)$/iu;
@@ -296,6 +297,8 @@ export class HostProductTelemetry {
 
   #loaded: Promise<PersistedTelemetryFile> | undefined;
   #flushTimer: NodeJS.Timeout | undefined;
+  #flushDueAt = Number.POSITIVE_INFINITY;
+  #flushAgainAfterInFlight = false;
   #rolloverTimer: NodeJS.Timeout | undefined;
   #inFlight: Promise<boolean> | undefined;
   #abortController = new AbortController();
@@ -347,6 +350,8 @@ export class HostProductTelemetry {
 
   close(): void {
     this.#closed = true;
+    this.#flushDueAt = Number.POSITIVE_INFINITY;
+    this.#flushAgainAfterInFlight = false;
     if (this.#flushTimer) {
       clearTimeout(this.#flushTimer);
       this.#flushTimer = undefined;
@@ -381,7 +386,15 @@ export class HostProductTelemetry {
     if (this.#closed) return;
     if (!this.#starPromptEvents.has(event)) {
       this.#starPromptEvents.add(event);
-      this.#scheduleFlush(this.#deltaDelayMs);
+      const delayMs =
+        event === "shown"
+          ? this.#deltaDelayMs
+          : Math.min(this.#deltaDelayMs, URGENT_FLUSH_DELAY_MS);
+      if (this.#inFlight && event !== "shown") {
+        this.#flushAgainAfterInFlight = true;
+      } else {
+        this.#scheduleFlush(delayMs);
+      }
     }
   }
 
@@ -443,9 +456,17 @@ export class HostProductTelemetry {
   }
 
   #scheduleFlush(delayMs: number): void {
-    if (this.#closed || this.#flushTimer) return;
+    if (this.#closed) return;
+    const dueAt = Date.now() + Math.max(0, delayMs);
+    if (this.#flushTimer) {
+      if (dueAt >= this.#flushDueAt) return;
+      clearTimeout(this.#flushTimer);
+      this.#flushTimer = undefined;
+    }
+    this.#flushDueAt = dueAt;
     this.#flushTimer = setTimeout(() => {
       this.#flushTimer = undefined;
+      this.#flushDueAt = Number.POSITIVE_INFINITY;
       void this.flushNow();
     }, delayMs);
     this.#flushTimer.unref();
@@ -456,6 +477,10 @@ export class HostProductTelemetry {
     if (this.#inFlight) return this.#inFlight;
     const run = this.#doFlush().finally(() => {
       if (this.#inFlight === run) this.#inFlight = undefined;
+      if (this.#flushAgainAfterInFlight && !this.#closed) {
+        this.#flushAgainAfterInFlight = false;
+        this.#scheduleFlush(Math.min(this.#deltaDelayMs, URGENT_FLUSH_DELAY_MS));
+      }
     });
     this.#inFlight = run;
     return run;

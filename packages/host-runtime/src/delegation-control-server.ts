@@ -13,12 +13,15 @@ import {
   type HarnessListInput,
   type ThreadAnswerInput,
   type ThreadCancelInput,
+  type ThreadRenameInput,
   type ThreadListInput,
   type ThreadMailInput,
   type ThreadSendInput,
   type ThreadReadInput,
   type ThreadWaitInput,
   type ThreadUnwatchInput,
+  type ThreadWatchAllInput,
+  type WatchSetLookup,
   type ThreadWatchInput,
 } from "./delegation-types.js";
 import { verifyDelegationBearerToken } from "./bearer-token.js";
@@ -176,7 +179,7 @@ function resolveRemoteStartNotifyThreadId(
 /** `delegate start --watch`: the Host-resolved parent (or local caller for remote starts) is the notified Thread. */
 async function startWithWatch(
   api: DelegationControlApi,
-  watches: DelegationWatchApi,
+  watches: DelegationWatchApi | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
 ): Promise<unknown> {
@@ -184,6 +187,12 @@ async function startWithWatch(
   const result = await api.start(
     attachCallerAuth(start, callerAuth) as unknown as DelegationStartInput,
   );
+  if (!watches) {
+    return {
+      ...result,
+      watch: { state: "notRegistered" as const, reason: "This Runtime does not support watches" },
+    };
+  }
   const remoteHostId = isRemoteHostId(result.hostId) ? result.hostId : undefined;
   const notifyThreadId = remoteHostId
     ? resolveRemoteStartNotifyThreadId(start, callerAuth)
@@ -362,14 +371,14 @@ export async function routeDelegationRequest(
           ? handlers.api.start(
               attachCallerAuth(body, callerAuth) as unknown as DelegationStartInput,
             )
-          : startWithWatch(handlers.api, watchApi(handlers.watchApi), body, callerAuth);
+          : startWithWatch(handlers.api, handlers.watchApi, body, callerAuth);
       }
       const dispatch = (input: Record<string, unknown>) =>
         input.watchTimeoutMs === undefined
           ? handlers.api.start(
               attachCallerAuth(input, callerAuth) as unknown as DelegationStartInput,
             )
-          : startWithWatch(handlers.api, watchApi(handlers.watchApi), input, callerAuth);
+          : startWithWatch(handlers.api, handlers.watchApi, input, callerAuth);
       // The Host must resolve a Role before it can create the worktree.
       if (body.roleSlug !== undefined) return dispatch(body);
       const { worktree, base, ...start } = body;
@@ -408,6 +417,26 @@ export async function routeDelegationRequest(
       return handlers.api.cancel(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadCancelInput,
       );
+    }
+    case "/v1/thread/rename": {
+      const normalized = normalizeThreadTargetBody(body);
+      if (isRemoteHostId(normalized.hostId as string | undefined)) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread renaming is not supported",
+        );
+      }
+      if (typeof normalized.title !== "string" || !normalized.title.trim()) {
+        throw new DelegationControlError("INVALID_ARGUMENT", "title must be a non-empty string");
+      }
+      if (!handlers.api.rename) {
+        throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
+      }
+      const input: ThreadRenameInput = {
+        threadId: normalized.threadId as string,
+        title: normalized.title.trim(),
+      };
+      return handlers.api.rename(input);
     }
     case "/v1/thread/export": {
       const normalized = normalizeThreadTargetBody(body);
@@ -450,6 +479,23 @@ export async function routeDelegationRequest(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadAnswerInput,
       );
     }
+    case "/v1/thread/watch-all": {
+      if (!handlers.watchApi?.watchAll)
+        throw new DelegationControlError("UNSUPPORTED", "Runtime does not support watch sets");
+      return handlers.watchApi.watchAll(
+        attachCallerAuth(body, callerAuth) as unknown as ThreadWatchAllInput,
+      );
+    }
+    case "/v1/thread/unwatch-all":
+    case "/v1/thread/watch-set": {
+      if (typeof body.watchSetId !== "string" || !body.watchSetId.trim())
+        throw new DelegationControlError("INVALID_ARGUMENT", "watchSetId is required");
+      const method = route === "/v1/thread/watch-set" ? "getWatchSetSnapshot" : "unwatchAll";
+      const api = handlers.watchApi;
+      if (!api?.[method])
+        throw new DelegationControlError("UNSUPPORTED", "Runtime does not support watch sets");
+      return api[method]!(attachCallerAuth(body, callerAuth) as unknown as WatchSetLookup);
+    }
     case "/v1/thread/watch": {
       const normalized = normalizeThreadTargetBody(body);
       if (
@@ -464,12 +510,23 @@ export async function routeDelegationRequest(
       if (typeof normalized.notifyThreadId === "string") {
         normalized.notifyThreadId = normalizeLocalNotifyTarget(normalized.notifyThreadId);
       }
+      const { skipQuestions } = normalized;
+      if (
+        skipQuestions !== undefined &&
+        (!Array.isArray(skipQuestions) ||
+          skipQuestions.some((id) => typeof id !== "string" || !id.trim()))
+      ) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "skipQuestions must be an array of non-empty interaction IDs",
+        );
+      }
       return watchApi(handlers.watchApi).watch(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadWatchInput,
       );
     }
     case "/v1/thread/watches":
-      return watchApi(handlers.watchApi).watches();
+      return watchApi(handlers.watchApi).watches(attachCallerAuth(body, callerAuth));
     case "/v1/thread/unwatch": {
       const normalized = body.threadId === undefined ? body : normalizeThreadTargetBody(body);
       if (isRemoteHostId(normalized.hostId as string | undefined)) {

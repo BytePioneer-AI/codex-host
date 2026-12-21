@@ -1,5 +1,6 @@
 import {
   NATIVE_SCHEDULE_SIDEBAR_ROW_SELECTOR,
+  committedReactAncestors,
   readNativeScheduleSidebarThread,
 } from "@codexhost/desktop-control/renderer-bindings";
 import {
@@ -31,6 +32,7 @@ export const SIDEBAR_THREAD_ROW_SELECTOR = `[${SIDEBAR_THREAD_ROW_ATTRIBUTE}]`;
 export const SIDEBAR_THREAD_ID_ATTRIBUTE = "data-app-action-sidebar-thread-id";
 export const SIDEBAR_THREAD_HOST_ID_ATTRIBUTE = "data-app-action-sidebar-thread-host-id";
 export const SIDEBAR_AGENT_ICON_ATTRIBUTE = "data-codexhost-sidebar-agent-icon";
+export const SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE = "data-codexhost-sidebar-question-indicator";
 export const SIDEBAR_AGENT_ICON_ROW_SELECTOR = `${SIDEBAR_THREAD_ROW_SELECTOR}, ${NATIVE_SCHEDULE_SIDEBAR_ROW_SELECTOR}`;
 
 export interface RendererSidebarContractInspection {
@@ -82,8 +84,7 @@ export function threadIdFromSidebarRowElement(element: HTMLElement): string | nu
   if (!isRecord(firstFiber)) return null;
 
   const candidates = new Set<string>();
-  let fiber: Record<string, unknown> | null = firstFiber;
-  for (let depth = 0; fiber && depth < 12; depth += 1) {
+  for (const fiber of committedReactAncestors(firstFiber)) {
     const props = fiber.memoizedProps;
     if (isRecord(props) && isRecord(props.dataAttributes)) {
       const dataAttributes = props.dataAttributes;
@@ -97,7 +98,6 @@ export function threadIdFromSidebarRowElement(element: HTMLElement): string | nu
         candidates.add(threadId.data);
       }
     }
-    fiber = isRecord(fiber.return) ? fiber.return : null;
   }
   return candidates.size === 1 ? (candidates.values().next().value ?? null) : null;
 }
@@ -464,7 +464,11 @@ export class BrowserSidebarAgentIconDom implements SidebarAgentIconDom {
     const isIconMarker = (node: Node): boolean =>
       node instanceof Element &&
       (node.hasAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE) ||
-        node.hasAttribute(SIDEBAR_ROLE_BADGE_ATTRIBUTE));
+        node.hasAttribute(SIDEBAR_ROLE_BADGE_ATTRIBUTE) ||
+        node.hasAttribute(SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE));
+    const isSelfRemovedOrIndicator = (node: Node): boolean =>
+      selfRemovedSidebarIcons.has(node) ||
+      (node instanceof Element && node.hasAttribute(SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE));
     const observer = new MutationObserver((mutations) => {
       const changed = new Set<SidebarAgentIconRow>();
       const collect = (node: Node): void => {
@@ -479,14 +483,16 @@ export class BrowserSidebarAgentIconDom implements SidebarAgentIconDom {
           mutation.type === "childList" &&
           (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) &&
           [...mutation.addedNodes].every(isIconMarker) &&
-          [...mutation.removedNodes].every((node) => selfRemovedSidebarIcons.has(node))
+          [...mutation.removedNodes].every(isSelfRemovedOrIndicator)
         ) {
           continue;
         }
         const target =
           mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
         if (
-          target?.closest(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}], [${SIDEBAR_ROLE_BADGE_ATTRIBUTE}]`)
+          target?.closest(
+            `[${SIDEBAR_AGENT_ICON_ATTRIBUTE}], [${SIDEBAR_ROLE_BADGE_ATTRIBUTE}], [${SIDEBAR_QUESTION_INDICATOR_ATTRIBUTE}]`,
+          )
         ) {
           continue;
         }

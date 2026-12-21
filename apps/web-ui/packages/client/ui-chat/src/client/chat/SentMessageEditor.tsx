@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { composeAnnotatedMessage } from "@codexhost/shared-contracts";
+import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { Button, hasCoarsePrimaryPointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewInjected, ChatViewSlotProps, SentMessageEditing } from "../contract/slots.ts";
 import css from "./MessageItem.module.css";

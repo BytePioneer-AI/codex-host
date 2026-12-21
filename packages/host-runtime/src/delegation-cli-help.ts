@@ -15,8 +15,8 @@ Read public messages in ascending sequence order. Ranges are inclusive. With no 
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
   "group member rebind": `usage: codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId> [--redeliver-from <seq>] [--note <text>] [--format text|json|compact]
 Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope (forbidden for managed member sessions). With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
-  "group member reset": `usage: codexhost group member reset <roomId> --member <@handle|memberId> [--format text|json|compact]
-Replace a member's session with a new empty Thread that keeps the seat (memberId, handle, displayName, Role), the Harness, cwd, Model, reasoning effort and Permission Mode of the previous session, the unread cursor and the shared room memory. No handoff summary is written; group rules and shared memory are injected again on the next wake. Returns THREAD_BUSY while the member is running a Turn. Requires dispatch scope (forbidden for managed member sessions). The previous Thread is not deleted or archived.`,
+  "group member reset": `usage: codexhost group member reset <roomId> --member <@handle|@name|memberId> [--format text|json|compact]
+Replace a member's session with a new empty Thread that keeps the seat (memberId, handle, displayName, Role), the Harness, Model, reasoning effort, Permission Mode and the unread cursor and shared room memory. Local seats without an explicit cwd/worktree use the room's current defaultCwd; seats created with an explicit cwd or worktree and legacy linked worktrees of the room repository keep their checkout, and remote seats keep their remote workspace and cwd. No handoff summary is written; group rules and shared memory are injected again on the next wake. --member accepts @handle, @name (the display name shown in <roster>, case-insensitive; handles win when both match), or memberId. Returns THREAD_BUSY while the member is running a Turn. Requires dispatch scope, or, in a Leader Mode room, the current active leader may reset an idle non-leader member session of the same room. A managed member session cannot reset its own session, cannot call this without being that leader, and a read-scope client stays forbidden. The previous Thread is not deleted or archived.`,
   "group reset": `usage: codexhost group reset <roomId> [--format text|json|compact]
 Reset the session of every non-removed member in the room, one at a time, as group member reset does. Members running a Turn are skipped; other failures are reported per member. Requires dispatch scope (forbidden for managed member sessions).`,
   "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
@@ -40,7 +40,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, harness recycle, and group post, reset, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel, rename and watch, harness recycle, and group post, reset, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -69,7 +69,7 @@ By default a fresh Host cache answer is reused; a missing or stale one reads the
 Compact keeps one reduced JSON object per Harness: harnessId, harnessName and a one-line account summary (unavailable, or the email or label and the plan). Text prints that summary as one line per Harness.`,
   "delegate start": `codexhost delegate start (--harness <id> | --role <slug> | --role <slug> --harness <id>) (--task <text> | --task-file <path|->) [--host <hostId>] [--task-name <name>] [--cwd <path>] [--worktree <branch>] [--base <ref>] [--model <id>] [--thinking <option-id>] [--parent-thread <thread>] [--request-id <id>] [--ref <uri>]... [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
 Create an independent child Thread, submit the task, and return immediately.
---host targets a paired remote-peer:<id> Host (requires explicit --cwd on the remote Host; --worktree/--base run on the remote Host; --watch true registers a watch on this Host notifying the local parent or external client).
+--host targets a paired remote-peer:<id> Host (requires explicit --cwd on the remote Host; --worktree/--base run on the remote Host; watching registers a watch on this Host notifying the local parent or external client).
 --task and --task-file are mutually exclusive. --task-file reads UTF-8 from a file, or stdin for -; maximum 262144 bytes (256 KiB) before removing one final LF or CRLF. Other whitespace and special characters are preserved; empty/whitespace-only input is rejected. Terminal stdin is rejected: use a quoted heredoc (<<'EOF') or a pipe. --task is unchanged.
 --task-name supplies a short subtask name (1-120 characters); otherwise the first task line is used.
 The child title is the subtask name only, fixed at creation; parent titles are not appended. Existing Threads are not renamed.
@@ -81,7 +81,7 @@ Configuration precedence is explicit CLI flags > Role config (when using the Rol
 No automatic merge or cleanup is performed; --request-id does not reuse an existing worktree or branch. If creation or the Runtime request fails after creating artifacts, the error reports any retained worktree/branch in details.worktree (worktreeRetained=true); a failed response can still mean the child started.
 --parent-thread overrides caller inference. PARENT_THREAD_AMBIGUOUS requires an explicit parent.
 Reuse --request-id for an idempotent retry. Identical recent parent/target/task/configuration requests are also deduplicated briefly.
---watch true also registers thread watch on the child with the resolved parent as the notified Thread; the response's watch field reports whether it was registered.
+In a managed session (Host Runtime credentials with a calling Thread), --watch defaults to true and automatically registers thread watch on the child notifying the resolved parent; pass --watch false to opt out (for example, before combining multiple children with thread watch-all). Outside a managed session (external CLI/scripts without a calling Thread), --watch defaults to false; pass --watch true to opt in. The response's watch field reports whether it was registered, and --watch-timeout-ms sets the timeout (default 1740000 ms / 29 min; requires watching to be enabled).
 --ref records where the work came from, such as an issue URL; repeat it for several. Absolute URIs only, at most 16 per Thread; credentials in a URI are removed. A child inherits its parent Thread's references.
 An external client that omits --parent-thread starts the work as itself (parent client:<name>) and must pass --cwd.
 The response confirms cwd and parent. Use its Thread reference with thread read, wait, send, cancel, or watch.`,
@@ -100,6 +100,9 @@ Success confirms acceptance, not execution in the current Turn or task completio
 Request cancellation of the active Turn while preserving the Thread and history. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers.
 Accepted cancellation also removes all watches on that Thread; thread send --interrupt instead preserves them.
 cancelled=true (compact: cancelRequested=true) means the cancellation request was accepted. Read or wait to confirm the terminal state. An idle Thread returns false.`,
+  "thread rename": `codexhost thread rename [<thread>] --title <text> [--format json|compact|text]
+Set the title of a writable local Thread (both official Codex and external Harnesses) and broadcast the update to connected Desktop and Web clients.
+When <thread> is omitted inside a managed session, defaults to the calling Thread (CODEXHOST_THREAD_ID, or CODEX_THREAD_ID in native Codex). Outside a managed session, <thread> is required. Read-only subagent Threads and cross-host targets are rejected. Requires dispatch scope.`,
   "thread read": `codexhost thread read <thread> [--host <hostId>] [--view result|messages] [--from <n>] [--to <m>] [--format json|compact|text]
 Read immediately without starting a Turn. Accepts thread://<id>?hostId=<encoded-host-id> or --host with a bare ID. The Runtime reads locally when the caller's execution Host matches the reference. Cross-host reads use the paired Peer channel (remote-peer:<id>) or an existing Desktop connection.
 pendingQuestions lists the unanswered Questions, with interaction ID, Turn, kind, and native question data in request; an empty list means none. No watch is needed to read or answer them.
@@ -113,17 +116,24 @@ A pending Question returns immediately with timedOut=false; an asynchronous Ques
 ${MESSAGE_VIEW_HELP}`,
   "thread answer": `codexhost thread answer <thread> --interaction <id> --answers-file <file> [--host <hostId>] [--format json|compact|text]
 Answer one pending Question request reported by thread read in pendingQuestions, and let the original Turn continue. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers.
+Answer routine or technical Questions on the user's behalf whenever the task, context, or reasonable judgment is enough to proceed. Do not ask the user the same Question again; only when a Question genuinely requires the user's own decision or additional authorization should you leave it for them to answer directly in the Thread that asked it.
 --interaction is the opaque interactionId reported by read. --answers-file contains the existing reply result for kind=requestUserInput, for example {"answers":{"decision":{"answers":["Continue"]}}}. For kind=requestUserInputAsync, each entry is one question: read request.title and request.options and submit {"answer":"Continue"}. Native async questions follow the client channel: answers steer the current active Turn, or start a Turn when idle; the original question need not belong to the current Turn.
 Read pendingQuestions[].request for the original prompts and option labels. Reply interpretation, cancellation, and invalid-input behavior belong to the existing handler, just as for Desktop. Do not assume a rejected reply can be retried; read the Thread again.
 QUESTION_NOT_PENDING means the interaction ID is unknown, already answered by the user or another caller, cancelled, expired, or from a finished Turn or retired Runtime.
 The reply is submitted to the existing request handler, and the same Question closes in Desktop. The receipt means the answer was accepted, not that the delegated work succeeded: read or wait for the outcome.`,
-  "thread watch": `codexhost thread watch <thread> [--host <hostId>] [--notify <thread>] [--timeout-ms <n>] [--format json|compact|text]
+  "thread watch-all": `codexhost thread watch-all <thread>... [--notify <lead>] [--host <hostId>] [--turn <thread>=<turnId>] [--request-id <id>] [--timeout-ms <n>] [--format json|compact|text]
+Watch 1 to 64 fixed members for one aggregated notification. When fanning out parallel children from a managed session, start each child with delegate start --watch false and then register one thread watch-all <T1> <T2>... call. A settled registration returns the summary immediately. Otherwise the receiver gets one summary when all members complete, or immediately on the first exceptional outcome (failed, interrupted, needsInput, cancelled, notFound, or unreadable) or timeout. Repeat --turn to pin individual members. Reuse --request-id with the same receiver and members to retry.`,
+  "thread unwatch-all": `codexhost thread unwatch-all <watchSetId> [--notify <lead>] [--format json|compact|text]
+Revoke the authenticated receiver's watch set. inFlight means a summary is already being sent.`,
+  "thread watch": `codexhost thread watch <thread> [--host <hostId>] [--notify <thread>] [--timeout-ms <n>] [--skip-question <interactionId>]... [--format json|compact|text]
 Ask the Host to notify one local Thread or local external client, once, when the watched Thread stops or waits for an answer. Returns immediately; no waiting or polling by the caller is needed, and the caller may end its Turn. Accepts thread://<id>?hostId=<encoded-host-id> or --host <remote-peer:id> for paired Peers (Desktop SSH hosts are not supported).
 --notify defaults to the calling Thread when it is identified (CODEXHOST_THREAD_ID, or CODEX_THREAD_ID in native Codex); for an external client it defaults to the client, and the notification becomes an event in its log (see codexhost events). Otherwise it is required. --notify must target a local Thread or local client. delegate start reports the caller as its parent.
 The notification starts a new Turn in the notified Thread with the watched Thread's link (including ?hostId=<encoded> for remote Peers) and outcome: completed, failed, interrupted, needsInput, timedOut, unreadable, or notFound. It reports execution state only and asks the notified agent to read each Thread's result before continuing.
 Link labels use the observed title (Thread id if unavailable); a suffix after " · " is limited to 20 characters plus an ellipsis without renaming the Thread.
 --timeout-ms defaults to 1740000 (29 min). timedOut means the Thread had not reached a terminal state, which also covers a Harness that stopped without reporting it; watch again to keep waiting. unreadable means reads failed for 60 s (90 s for remote Peers), so the state is unknown.
-state=watching means registered. state=alreadyTerminal means the Thread was not running and state=alreadyNeedsInput means it already has an unanswered Question: nothing was registered, nothing will be sent, and the response already includes pendingQuestions. After answering, watch again for the next Question or the end of the Turn.
+state=watching means registered. state=alreadyTerminal means the Thread was not running. state=alreadyNeedsInput means there is a pending Question outside the skip list. Neither immediate response registers a watch. alreadyNeedsInput includes pendingQuestions.
+Repeat --skip-question <interactionId> for each known Question the user can answer in that Thread. A new watch registers only if every pending Question is skipped. It skips those IDs during observation and still reports the next unskipped Question, terminal state, or timeout.
+When a registration reuses an active watch for the same Thread pair, the Host combines the existing and requested skip lists and returns the effective skipQuestions when non-empty. alreadyNeedsInput keeps any existing watch that skips every pending Question.
 A busy notified Thread is notified after its Turn ends (retried for up to 6 hours); notifications due together arrive as one message. THREAD_BUSY is never treated as delivered.
 A watch is one-shot. thread unwatch removes watches without stopping the watched Thread; an accepted thread cancel removes all watches on the watched Thread. Watching the same pair again while it is still watched returns that watch; once it has stopped, a new watch covers the next stop and any pending notification is still delivered. Watches are stored and resume after a Host Runtime restart; a notification whose delivery was in progress when the Runtime stopped is sent again, so a restart may repeat one. A local Turn that was running when the Runtime restarted is reported as interrupted, because the restart ended its Harness process; remote Peer watches report the remote Thread's actual state after a local restart.`,
   "thread unwatch": `codexhost thread unwatch --notify <thread> [<thread>] [--format json|compact|text]
@@ -147,7 +157,7 @@ Compact output keeps task links, Harness, status, title, workspace, parent, mode
 export type DelegationCliCommand = keyof typeof COMMAND_HELP;
 
 const COMMON_HELP = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, and --note take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, --note, and --title take the next argument verbatim, even when it is empty or starts with --.
 --format json is the compatible full JSON output (default); --format compact returns concise JSON using task links instead of internal IDs.
 --format text returns readable key/value lines with unescaped Thread bodies and at least the compact fields. It is not supported by client or events commands; unsupported commands return an explicit error. Errors remain JSON on stderr in every format.
 Success is written to stdout; errors {"error":{"code":"...","message":"...","details":{...}}} go to stderr with exit code 1. Exit code 0 means the command succeeded, not that the delegated task succeeded.
@@ -155,7 +165,7 @@ read/wait are non-consuming. Native Codex callers need local Runtime access; RUN
 Native Codex shell commands also need the Host-provided CODEXHOST_* environment variables. If shell_environment_policy filters them, prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only containing "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools. Avoid unconstrained inherit = "all", which forwards unrelated ambient variables.`;
 
 const COMMAND_TAIL = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, and --note take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, --note, and --title take the next argument verbatim, even when it is empty or starts with --.
 Output formats, errors and environment requirements: codexhost delegate --help.`;
 
 export const DELEGATION_HELP = `usage:
@@ -170,12 +180,15 @@ export const DELEGATION_HELP = `usage:
   codexhost delegate start (--harness <id> | --role <slug>) (--task <text> | --task-file <path|->)
   codexhost thread send <thread> (--message <text> | --message-file <path|->) [--interrupt] [--steer true|false] [--mailbox true] [--watch true]
   codexhost thread cancel <thread>
+  codexhost thread rename [<thread>] --title <text>
   codexhost thread read <thread>
   codexhost thread export <thread> (rarely needed)
   codexhost thread wait <thread>
   codexhost thread answer <thread> --interaction <id> --answers-file <file>
   codexhost thread watch <thread>
   codexhost thread unwatch --notify <thread> [<thread>]
+  codexhost thread watch-all <thread>... [--notify <lead>]
+  codexhost thread unwatch-all <watchSetId> [--notify <lead>]
   codexhost thread watches
   codexhost thread list
   codexhost group list [--thread <threadId>]

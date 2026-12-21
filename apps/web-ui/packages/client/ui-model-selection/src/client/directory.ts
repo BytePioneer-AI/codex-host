@@ -178,6 +178,9 @@ export class ModelDirectory {
       s.error = null;
     });
     this.syncInputs();
+    if (!this.isBlank() && previous?.model !== selection.model) {
+      this.catalog.refresh?.();
+    }
     return { ok: true, value: undefined };
   }
 
@@ -265,7 +268,7 @@ export class ModelDirectory {
       );
     this.store.set({
       current: selection ?? null,
-      ...(retainedEffort === undefined ? {} : { retainedEffort }),
+      ...(!routable && retainedEffort !== undefined ? { retainedEffort } : {}),
       routable,
       groups,
       harnesses,

@@ -20,15 +20,15 @@
     "@codexhost/shared-contracts": "*",
     "@deepseek-ai/dsh-client-store": "*",
     "@deepseek-ai/dsh-util-workspace-path": "*",
-    "react": "^18.2.0",
+    "react": "^19.0.0",
     "@deepseek-ai/schemastery": "*",
     "@deepseek-ai/dsh-client-ui-primitives": "*",
     "@deepseek-ai/dsh-brand": "*",
     "@deepseek-ai/dsh-token-meter": "*",
     "@deepseek-ai/dsh-session": "*",
     "@deepseek-ai/dsh-util-values": "*",
-    "react-dom": "^18.2.0",
-    "@tanstack/react-virtual": "^3.14.9"
+    "react-dom": "^19.0.0",
+    "@tanstack/react-virtual": "^3.15.4"
   },
   "dsh": {
     "client": {

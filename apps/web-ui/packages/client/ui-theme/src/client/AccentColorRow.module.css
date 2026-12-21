@@ -1,0 +1,161 @@
+/* Accent-color preference row: compact swatch trigger with expandable ColorPickerPanel. */
+
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 16px 0;
+}
+
+.rowText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.title {
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
+  line-height: var(--dsw-font-s-14-line-height);
+  color: var(--dsw-alias-label-primary);
+}
+
+.desc {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: 400;
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.trigger {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 100px;
+  max-width: 180px;
+  height: 34px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.trigger:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale));
+}
+
+.trigger:focus-visible,
+.triggerOpen {
+  outline: none;
+  box-shadow: 0 0 0 var(--dsw-focus-ring-width)
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
+}
+
+.triggerLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--dsw-radius-pill);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent);
+}
+
+.chevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transition:
+    transform var(--dsw-duration-normal) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.panelTray {
+  padding: 16px 14px 14px;
+  margin: 0 0 14px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  animation: accentTrayEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+@keyframes accentTrayEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .trigger:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .row {
+    min-height: 56px;
+    padding: 12px 0;
+  }
+
+  .desc {
+    display: none;
+  }
+
+  .trigger {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .chevron,
+  .panelTray {
+    transition: none;
+    animation: none;
+  }
+
+  .trigger:active {
+    transform: none;
+  }
+}

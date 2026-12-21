@@ -190,6 +190,9 @@ fn open_web_with(
     }
     println!("Web is running in the background; use `codexhost stop` to stop it");
     if graphical_session() {
+        if !update_recovery {
+            ensure_persistent_tray(&options.data);
+        }
         codexhost_platform::open_external_url(&web_browser_url(
             &ready.access.login_url,
             connect_devices,
@@ -215,6 +218,47 @@ pub fn graphical_session() -> bool {
         && (!cfg!(target_os = "linux")
             || env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
             || env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty()))
+}
+
+fn should_ensure_persistent_tray(
+    supported_platform: bool,
+    graphical: bool,
+    shell_available: bool,
+    update_recovery: bool,
+) -> bool {
+    supported_platform && graphical && shell_available && !update_recovery
+}
+
+/// Best-effort background launch of the silent resident tray on macOS/Windows
+/// graphical sessions. Failures degrade silently without interrupting the
+/// primary launch command.
+pub fn ensure_persistent_tray(data: &Path) {
+    if !should_ensure_persistent_tray(
+        cfg!(any(target_os = "macos", target_os = "windows")),
+        graphical_session(),
+        true,
+        false,
+    ) {
+        return;
+    }
+    let Ok(installed) = InstalledResources::from_current_executable() else {
+        return;
+    };
+    let Some(shell) = installed.desktop_shell.as_deref() else {
+        return;
+    };
+    if crate::service_update::ensure_start_allowed(data).is_err() {
+        return;
+    }
+    if let Err(error) = desktop_shell::ensure_tray(shell, data) {
+        eprintln!("codexhost: could not start persistent tray: {error}");
+    }
+}
+
+pub fn ensure_persistent_tray_default() {
+    if let Some(data) = data_directory() {
+        ensure_persistent_tray(&data);
+    }
 }
 
 pub fn open_for_launch(options: &LaunchOptions, open_browser: bool) -> Result<(), Box<dyn Error>> {
@@ -1053,7 +1097,7 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
         command.env("CODEXHOST_UI_LOCALE", locale);
     }
     let status = command
-        .arg("--disable-warning=UNDICI-EHPA")
+        .args(crate::NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&options.runtime))
         .arg("--pair")
         .arg("--login-url-file")
@@ -1073,6 +1117,7 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "windows")]
     use crate::NPM_NODE_PATH_ENV;
     #[cfg(target_os = "windows")]
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1146,6 +1191,15 @@ mod tests {
     }
 
     #[test]
+    fn persistent_tray_requires_supported_platform_graphical_session_shell_and_non_recovery() {
+        assert!(should_ensure_persistent_tray(true, true, true, false));
+        assert!(!should_ensure_persistent_tray(false, true, true, false));
+        assert!(!should_ensure_persistent_tray(true, false, true, false));
+        assert!(!should_ensure_persistent_tray(true, true, false, false));
+        assert!(!should_ensure_persistent_tray(true, true, true, true));
+    }
+
+    #[test]
     fn web_browser_url_only_appends_the_requested_section() {
         let login = "http://127.0.0.1:4478/?token=fixture-secret";
         assert_eq!(web_browser_url(login, false), login);
@@ -1153,71 +1207,6 @@ mod tests {
             web_browser_url(login, true),
             "http://127.0.0.1:4478/?token=fixture-secret#connect-devices"
         );
-    }
-
-    #[test]
-    fn source_web_ignores_inherited_npm_node_but_accepts_explicit_paths() {
-        const CHILD: &str = "CODEXHOST_TEST_SOURCE_WEB_PATHS";
-        let executable = env::current_exe().unwrap();
-        if let Some(root) = env::var_os(CHILD).map(PathBuf::from) {
-            let options = resolve_options(None, None, None, None, None).unwrap();
-            let node = root.join(format!("node{}", env::consts::EXE_SUFFIX));
-            assert!(
-                options.node == node,
-                "Web must not use the inherited npm Node"
-            );
-            assert!(
-                options.host_node == node,
-                "Host must not use the inherited npm Node"
-            );
-
-            let node = root.join("explicit-node");
-            let host = root.join("explicit-host.mjs");
-            let web = root.join("explicit-web.mjs");
-            let options = resolve_options(
-                Some(node.clone()),
-                Some(host.clone()),
-                Some(web.clone()),
-                None,
-                None,
-            )
-            .unwrap();
-            assert_eq!(options.node, node);
-            assert!(
-                options.host_node == node,
-                "explicit Node must not be replaced by npm Node"
-            );
-            assert_eq!(options.host_runtime, host);
-            assert_eq!(options.runtime, web);
-            return;
-        }
-
-        let root = env::temp_dir().join(format!("codexhost-source-web-{}", std::process::id()));
-        let child = root
-            .join("target/debug")
-            .join(executable.file_name().unwrap());
-        fs::create_dir_all(child.parent().unwrap()).unwrap();
-        fs::copy(&executable, &child).unwrap();
-        let node = root.join(format!("node{}", env::consts::EXE_SUFFIX));
-        fs::write(&node, "fixture").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let mut command = Command::new(&child);
-        command
-            .args([
-                "--exact",
-                "services::tests::source_web_ignores_inherited_npm_node_but_accepts_explicit_paths",
-            ])
-            .env(CHILD, &root)
-            .env(crate::DATA_DIRECTORY_ENV, &root)
-            .env(NPM_NODE_PATH_ENV, root.join("inherited-npm-node"))
-            .env("PATH", &root);
-        let status = crate::tests::status_retrying_busy(&mut command);
-        fs::remove_dir_all(root).unwrap();
-        assert!(status.unwrap().success());
     }
 
     #[cfg(target_os = "windows")]

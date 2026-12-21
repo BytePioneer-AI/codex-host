@@ -22,14 +22,14 @@ import {
   useEffect,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { ChevronDown, PanelLeft, SquarePen } from "lucide-react";
 import {
-  IconNewChatOutlineMedium,
-  IconNewChatOutlineRegular,
-  IconPanelLeftOutlineRegular,
   isDarwinDesktop,
   ShortcutKeys,
   Tooltip,
@@ -42,6 +42,7 @@ import type {
   SidebarRootInjected,
   SidebarSectionOwnerProps,
 } from "./contract/slots.ts";
+import { HistoryNavigation } from "./HistoryNavigation.tsx";
 import { NavigationVisibilityContextMenu } from "./NavigationVisibility.tsx";
 import css from "./SidebarRoot.module.css";
 
@@ -100,6 +101,7 @@ function PanelNavigationRow({
   icon: ReactNode;
   onClick: () => void;
 }) {
+  const phoneSidebar = usePhoneSidebar();
   return (
     <Tooltip label={label} delayMs={500} disabled={wide}>
       <button
@@ -108,7 +110,10 @@ function PanelNavigationRow({
         data-sidebar-entry={entryId}
         aria-label={label}
         aria-current={active ? "page" : undefined}
-        onClick={onClick}
+        onClick={() => {
+          phoneSidebar?.close();
+          onClick();
+        }}
       >
         <span className={css.panelGlyph} aria-hidden="true">
           {icon}
@@ -129,7 +134,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
       wide={wide}
       active={active}
       icon={renderSlot("sidebar.panellist", { size: wide ? 16 : 18, active }, { only: id })}
-      onClick={() => selectPanel(id)}
+      onClick={() => selectPanel(active ? null : id)}
     />
   );
 }
@@ -146,6 +151,9 @@ export function SidebarRoot({
   toggleSidebar,
   selectPanel,
   toggleHiddenEntry,
+  goBack,
+  goForward,
+  useNavigationHistory,
   usePanels,
   usePrimaryActions,
   useHiddenEntries,
@@ -269,6 +277,105 @@ export function SidebarRoot({
     };
   }, [pointerInside]);
 
+  const navRef = useRef<HTMLElement>(null);
+  const navGlideRef = useRef<HTMLDivElement>(null);
+  const navGlideActive = useRef(false);
+  const navGlideTarget = useRef<HTMLElement | null>(null);
+
+  const hideNavGlide = useCallback((): void => {
+    navGlideTarget.current = null;
+    navGlideActive.current = false;
+    const nav = navRef.current;
+    const pill = navGlideRef.current;
+    if (nav !== null) delete nav.dataset.glideActive;
+    if (pill !== null) {
+      delete pill.dataset.visible;
+      delete pill.dataset.instant;
+    }
+  }, []);
+
+  const moveNavGlide = useCallback(
+    (target: HTMLElement | null): void => {
+      const nav = navRef.current;
+      const pill = navGlideRef.current;
+      if (nav === null || pill === null || target === null || !nav.contains(target)) {
+        hideNavGlide();
+        return;
+      }
+      if (navGlideTarget.current === target && navGlideActive.current) return;
+      navGlideTarget.current = target;
+      const x = target.offsetLeft;
+      const y = target.offsetTop;
+      const w = target.offsetWidth;
+      const h = target.offsetHeight;
+      if (w === 0 || h === 0) {
+        hideNavGlide();
+        return;
+      }
+      const applyGeometry = (): void => {
+        pill.style.setProperty("--nav-glide-x", `${x}px`);
+        pill.style.setProperty("--nav-glide-y", `${y}px`);
+        pill.style.setProperty("--nav-glide-w", `${w}px`);
+        pill.style.setProperty("--nav-glide-h", `${h}px`);
+      };
+      if (!navGlideActive.current) {
+        pill.dataset.instant = "true";
+        applyGeometry();
+        void pill.offsetWidth;
+        delete pill.dataset.instant;
+        navGlideActive.current = true;
+      } else {
+        applyGeometry();
+      }
+      nav.dataset.glideActive = "true";
+      pill.dataset.visible = "true";
+    },
+    [hideNavGlide],
+  );
+
+  const handleNavPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLElement>): void => {
+      if (event.pointerType !== "mouse" || event.buttons !== 0) return;
+      const el = event.target instanceof Element ? event.target : null;
+      const entry = el?.closest<HTMLElement>("[data-sidebar-entry]") ?? null;
+      if (entry === null) {
+        hideNavGlide();
+        return;
+      }
+      moveNavGlide(entry);
+    },
+    [hideNavGlide, moveNavGlide],
+  );
+
+  const handleNavFocus = useCallback(
+    (event: ReactFocusEvent<HTMLElement>): void => {
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const entry = target?.closest<HTMLElement>("[data-sidebar-entry]") ?? null;
+      if (entry === null) return;
+      let focusVisible = false;
+      try {
+        focusVisible = entry.matches(":focus-visible");
+      } catch {
+        focusVisible = true;
+      }
+      if (focusVisible) moveNavGlide(entry);
+    },
+    [moveNavGlide],
+  );
+
+  const handleNavBlur = useCallback(
+    (event: ReactFocusEvent<HTMLElement>): void => {
+      const next = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+      if (next !== null && navRef.current?.contains(next)) return;
+      hideNavGlide();
+    },
+    [hideNavGlide],
+  );
+
+  useEffect(() => {
+    hideNavGlide();
+  }, [wide, panelsExpanded, visiblePanels.length, visiblePrimaryActions.length, hideNavGlide]);
+
   const buildVersion = localBuildVersion();
 
   const darwinDesktop = isDarwinDesktop();
@@ -289,26 +396,48 @@ export function SidebarRoot({
           toggleSidebar();
         }}
       >
-        <IconPanelLeftOutlineRegular
+        <PanelLeft
           className={css.panelIcon}
-          size={wide || windowsTitlebar ? 16 : 18}
+          size={wide || windowsTitlebar ? 15 : 17}
+          strokeWidth={1.7}
+          aria-hidden="true"
         />
         {!wide && renderSlot("sidebar.toggle.badge", {})}
       </button>
     </Tooltip>
   );
 
+  // Back/Forward ride the toggle's row: the macOS strip beside the traffic
+  // lights, the Windows caption row, or the expanded browser logo row. The
+  // browser's collapsed rail and compact (< 180px) sidebar have no room and
+  // keep the shortcuts and mouse buttons; the phone drawer leaves Back to the
+  // system gesture.
+  const history = (className: string) =>
+    phoneSidebar === null && (
+      <HistoryNavigation
+        className={className}
+        goBack={goBack}
+        goForward={goForward}
+        useNavigationHistory={useNavigationHistory}
+        useShortcuts={useShortcuts}
+        t={t}
+        tooltipSide="bottom"
+      />
+    );
+
+  const expandedWidth = collapsed ? lastWideWidth.current : width;
   return (
     <div
       ref={column}
       className={clsx(
         css.root,
         !wide && css.collapsed,
+        wide && expandedWidth < 180 && css.compact,
         !wide && everWide.current && css.railIn,
         collapsed && wide && css.fading,
         !pointerInside && css.quietBars,
       )}
-      style={wide ? { width: collapsed ? lastWideWidth.current : width } : undefined}
+      style={wide ? { width: expandedWidth } : undefined}
       onPointerEnter={() => {
         cancelLinger();
         setPointerInside(true);
@@ -323,6 +452,7 @@ export function SidebarRoot({
       {darwinDesktop && (
         <div className={css.topStrip} data-window-drag>
           {toggle}
+          {history(css.topStripHistory)}
         </div>
       )}
       <div className={css.logoRow} data-window-drag>
@@ -370,6 +500,7 @@ export function SidebarRoot({
               </button>
             );
           })()}
+        {!darwinDesktop && (windowsTitlebar || wide) && history(css.logoRowHistory)}
         {!darwinDesktop && toggle}
       </div>
 
@@ -400,11 +531,11 @@ export function SidebarRoot({
           >
             <span className={css.newSessionLabelMask}>
               <span className={css.newSessionContent}>
-                {wide ? (
-                  <IconNewChatOutlineMedium size={18} />
-                ) : (
-                  <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />
-                )}
+                <SquarePen
+                  size={wide ? 15 : windowsTitlebar ? 15 : 17}
+                  strokeWidth={1.7}
+                  aria-hidden="true"
+                />
                 {wide && (
                   <span className={clsx(css.newSessionLabel, css.wide)}>{t("session.new")}</span>
                 )}
@@ -426,70 +557,120 @@ export function SidebarRoot({
               aria-expanded={panelsExpanded}
               onClick={togglePanelsExpanded}
             >
-              <svg
+              <ChevronDown
                 className={clsx(
                   css.panelToggleChevron,
                   panelsExpanded && css.panelToggleChevronOpen,
                 )}
-                width="14"
-                height="14"
-                viewBox="0 0 14 14"
-                fill="none"
+                size={13}
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                <path
-                  d="M3.75 5.5L7 8.75L10.25 5.5"
-                  stroke="currentColor"
-                  strokeWidth="1.45"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              />
             </button>
           </Tooltip>
         )}
       </div>
 
-      {(!wide || panelsExpanded) && (
-        <nav
-          className={css.panelList}
-          aria-label={t("panels.label")}
-          onContextMenu={handleNavContextMenu}
-        >
-          {visiblePanels.map(({ id, label }) => (
-            <PanelRow
-              key={id}
-              id={id}
-              label={label}
-              wide={wide}
-              usePanelInfo={usePanelInfo}
-              selectPanel={selectPanel}
-              renderSlot={renderSlot}
-            />
-          ))}
-          {visiblePrimaryActions.map(({ id }) => (
-            <Fragment key={id}>
-              {renderSlot(
-                "sidebar.primary.action",
-                {
-                  size: wide ? 16 : 18,
-                  renderAction: ({ label, icon, onClick, active }) => (
-                    <PanelNavigationRow
-                      entryId={id}
-                      label={label}
-                      icon={icon}
-                      onClick={onClick}
-                      active={active}
-                      wide={wide}
-                    />
-                  ),
-                },
-                { only: id },
-              )}
-            </Fragment>
-          ))}
-        </nav>
-      )}
+      {hasVisibleNavEntries &&
+        (wide ? (
+          <div
+            className={css.panelCollapse}
+            data-open={panelsExpanded ? "true" : "false"}
+            aria-hidden={!panelsExpanded || undefined}
+          >
+            <div className={css.panelCollapseInner}>
+              <nav
+                ref={navRef}
+                className={css.panelList}
+                aria-label={t("panels.label")}
+                onContextMenu={handleNavContextMenu}
+                onPointerMove={handleNavPointerMove}
+                onPointerLeave={hideNavGlide}
+                onFocus={handleNavFocus}
+                onBlur={handleNavBlur}
+              >
+                <div ref={navGlideRef} className={css.navGlidePill} aria-hidden="true" />
+                {visiblePanels.map(({ id, label }) => (
+                  <PanelRow
+                    key={id}
+                    id={id}
+                    label={label}
+                    wide={wide}
+                    usePanelInfo={usePanelInfo}
+                    selectPanel={selectPanel}
+                    renderSlot={renderSlot}
+                  />
+                ))}
+                {visiblePrimaryActions.map(({ id }) => (
+                  <Fragment key={id}>
+                    {renderSlot(
+                      "sidebar.primary.action",
+                      {
+                        size: 16,
+                        renderAction: ({ label, icon, onClick, active }) => (
+                          <PanelNavigationRow
+                            entryId={id}
+                            label={label}
+                            icon={icon}
+                            onClick={onClick}
+                            active={active}
+                            wide={wide}
+                          />
+                        ),
+                      },
+                      { only: id },
+                    )}
+                  </Fragment>
+                ))}
+              </nav>
+            </div>
+          </div>
+        ) : (
+          <nav
+            ref={navRef}
+            className={css.panelList}
+            aria-label={t("panels.label")}
+            onContextMenu={handleNavContextMenu}
+            onPointerMove={handleNavPointerMove}
+            onPointerLeave={hideNavGlide}
+            onFocus={handleNavFocus}
+            onBlur={handleNavBlur}
+          >
+            <div ref={navGlideRef} className={css.navGlidePill} aria-hidden="true" />
+            {visiblePanels.map(({ id, label }) => (
+              <PanelRow
+                key={id}
+                id={id}
+                label={label}
+                wide={wide}
+                usePanelInfo={usePanelInfo}
+                selectPanel={selectPanel}
+                renderSlot={renderSlot}
+              />
+            ))}
+            {visiblePrimaryActions.map(({ id }) => (
+              <Fragment key={id}>
+                {renderSlot(
+                  "sidebar.primary.action",
+                  {
+                    size: 18,
+                    renderAction: ({ label, icon, onClick, active }) => (
+                      <PanelNavigationRow
+                        entryId={id}
+                        label={label}
+                        icon={icon}
+                        onClick={onClick}
+                        active={active}
+                        wide={wide}
+                      />
+                    ),
+                  },
+                  { only: id },
+                )}
+              </Fragment>
+            ))}
+          </nav>
+        ))}
       <NavigationVisibilityContextMenu
         point={phoneSidebar === null ? contextMenuPoint : null}
         entries={navigationEntries}

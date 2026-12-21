@@ -11,6 +11,8 @@ export const AVAILABILITY_INSPECT_CONCURRENCY = 4;
 export const AVAILABILITY_REVALIDATION_COOLDOWN_MS = 5_000;
 export const DEFAULT_AVAILABILITY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_FLUSH_DELAY_MS = 100;
+// A declared budget above the 32-bit timer limit would fire at once instead of waiting.
+const MAX_PROBE_TIMEOUT_MS = 2_147_483_647;
 
 /** One Adapter availability call; `refresh` asks the Adapter to bypass its own caches. */
 export type AvailabilityProbe = (refresh: boolean) => Promise<unknown>;
@@ -21,10 +23,16 @@ export interface AvailabilityRequest {
   refresh?: boolean | undefined;
   /** Any credential access request bypasses the cache. */
   credentialAccess?: string | undefined;
+  /**
+   * Budget for this Harness's probe, taken from the Adapter's own declaration. A Harness whose
+   * probe starts a native CLI needs longer than the default before its answer is worth caching.
+   */
+  timeoutMs?: number | undefined;
 }
 
 interface ProbeRun {
   result: Promise<unknown>;
+  timeoutMs: number;
   /** Settles when the probe exceeds its budget; the probe itself keeps running. */
   overdue: Promise<void>;
 }
@@ -62,6 +70,7 @@ export interface HarnessAvailabilityCacheOptions {
   ttlMs?: number;
   now?: () => number;
   flushDelayMs?: number;
+  /** Upper bound for this instance's probe budgets. */
   timeoutMs?: number;
 }
 
@@ -76,14 +85,17 @@ export class HarnessAvailabilityCache {
   readonly #ttlMs: number;
   readonly #now: () => number;
   readonly #flushDelayMs: number;
-  readonly #timeoutMs: number;
+  readonly #timeoutLimitMs: number | undefined;
   readonly #entries = new Map<string, CachedAvailabilityEntry & { probed?: true }>();
   /** Latest probe per Harness and cwd; only it may write the cache. */
   readonly #probes = new Map<string, ProbeRun>();
+  readonly #generations = new Map<string, number>();
   readonly #listeners = new Set<(harnessId: string) => void>();
   readonly #waitingForSlot: Array<() => void> = [];
   #activeProbes = 0;
   #loadPromise: Promise<void> | undefined;
+  #loaded = false;
+  readonly #invalidatedBeforeLoad = new Set<string>();
   #flushTimer: ReturnType<typeof setTimeout> | undefined;
   #writeChain: Promise<void> = Promise.resolve();
 
@@ -92,7 +104,7 @@ export class HarnessAvailabilityCache {
     this.#ttlMs = options.ttlMs ?? DEFAULT_AVAILABILITY_CACHE_TTL_MS;
     this.#now = options.now ?? Date.now;
     this.#flushDelayMs = options.flushDelayMs ?? DEFAULT_FLUSH_DELAY_MS;
-    this.#timeoutMs = options.timeoutMs ?? AVAILABILITY_INSPECT_TIMEOUT_MS;
+    this.#timeoutLimitMs = options.timeoutMs;
   }
 
   /** Called with the Harness id whenever a probe changes or drops its cached answer. */
@@ -103,6 +115,21 @@ export class HarnessAvailabilityCache {
     };
   }
 
+  /** Drops any cached answer and cancels cache writes from in-flight probes for `harnessId`. */
+  async invalidate(harnessId: string): Promise<void> {
+    this.#generations.set(harnessId, (this.#generations.get(harnessId) ?? 0) + 1);
+    this.#forget(harnessId);
+    const prefix = `${harnessId}\u0000`;
+    for (const key of [...this.#probes.keys()]) {
+      if (key.startsWith(prefix)) this.#probes.delete(key);
+    }
+    if (!this.#loaded) {
+      this.#invalidatedBeforeLoad.add(harnessId);
+    }
+    await this.#ensureLoaded();
+    this.#forget(harnessId);
+  }
+
   /**
    * Answers one availability inspection. A cached answer is served at once and, once the
    * cooldown has passed, revalidated in the background with an Adapter refresh. A probe
@@ -111,29 +138,32 @@ export class HarnessAvailabilityCache {
    */
   async inspect(request: AvailabilityRequest, probe: AvailabilityProbe): Promise<unknown> {
     const { harnessId, cwd } = request;
+    const generation = this.#generations.get(harnessId);
+    const isAdmitted = () => this.#generations.get(harnessId) === generation;
     const key = `${harnessId}\u0000${cwd ?? ""}`;
     const force = request.refresh === true || request.credentialAccess !== undefined;
     let refresh = request.refresh === true;
     if (cwd === undefined && !force) {
       const cached = await this.get(harnessId);
+      if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
       // An expired answer means the Adapter's own cache may be just as stale.
       refresh = this.#entries.has(harnessId);
       if (cached) {
         if (!cached.fresh && !this.#probes.has(key))
-          this.#startProbe(key, request, () => probe(true));
+          this.#startProbe(key, request, () => probe(true), isAdmitted);
         return cached.inspection;
       }
     }
     const run =
       (force ? undefined : this.#probes.get(key)) ??
-      this.#startProbe(key, request, () => probe(refresh));
+      this.#startProbe(key, request, () => probe(refresh), isAdmitted);
     const outcome = await Promise.race([run.result, run.overdue.then(() => OVERDUE)]);
     if (outcome !== OVERDUE) return outcome;
     return {
       status: "unavailable",
       error: {
         code: "timeout",
-        message: `Harness '${harnessId}' availability check timed out after ${this.#timeoutMs}ms`,
+        message: `Harness '${harnessId}' availability check timed out after ${run.timeoutMs}ms`,
         retryable: true,
       },
     } satisfies HarnessInspection;
@@ -152,12 +182,22 @@ export class HarnessAvailabilityCache {
     return { inspection: structuredClone(entry.inspection), fresh };
   }
 
-  #startProbe(key: string, request: AvailabilityRequest, call: () => Promise<unknown>): ProbeRun {
-    const { harnessId } = request;
+  #startProbe(
+    key: string,
+    request: AvailabilityRequest,
+    call: () => Promise<unknown>,
+    isAdmitted: () => boolean,
+  ): ProbeRun {
+    const { harnessId, timeoutMs: declaredTimeoutMs } = request;
     const cacheable = request.cwd === undefined;
+    const timeoutMs =
+      declaredTimeoutMs !== undefined && Number.isFinite(declaredTimeoutMs) && declaredTimeoutMs > 0
+        ? Math.min(declaredTimeoutMs, this.#timeoutLimitMs ?? Infinity, MAX_PROBE_TIMEOUT_MS)
+        : Math.min(this.#timeoutLimitMs ?? AVAILABILITY_INSPECT_TIMEOUT_MS, MAX_PROBE_TIMEOUT_MS);
     const overdue = Promise.withResolvers<void>();
     let overdueReported = false;
-    const isCurrent = () => this.#probes.get(key) === run;
+    const isLatest = () => this.#probes.get(key) === run;
+    const isCurrent = () => isAdmitted() && isLatest();
     const result = (async () => {
       const release = await this.#acquireSlot();
       // An overdue probe returns its slot so it cannot hold back other Harnesses.
@@ -165,10 +205,12 @@ export class HarnessAvailabilityCache {
         overdueReported = true;
         release();
         overdue.resolve();
-      }, this.#timeoutMs);
+      }, timeoutMs);
       timer.unref?.();
       try {
+        if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
         const value = await call();
+        if (!isAdmitted()) throw new Error("Harness availability check was invalidated");
         if (cacheable && isCurrent()) {
           const changed = await this.set(harnessId, value, isCurrent);
           // Callers that already received a timeout learn about the late answer.
@@ -182,13 +224,13 @@ export class HarnessAvailabilityCache {
       } finally {
         clearTimeout(timer);
         release();
-        if (isCurrent()) this.#probes.delete(key);
+        if (isLatest()) this.#probes.delete(key);
       }
     })();
     // Background callers observe failures through the change notification.
     result.catch(() => undefined);
-    const run: ProbeRun = { result, overdue: overdue.promise };
-    this.#probes.set(key, run);
+    const run: ProbeRun = { result, overdue: overdue.promise, timeoutMs };
+    if (isAdmitted()) this.#probes.set(key, run);
     return run;
   }
 
@@ -275,6 +317,7 @@ export class HarnessAvailabilityCache {
         }
         const parsedInspection = harnessInspectionSchema.safeParse(entry.inspection);
         if (!parsedInspection.success || !isDurable(parsedInspection.data)) continue;
+        if (this.#invalidatedBeforeLoad.has(harnessId)) continue;
         this.#entries.set(harnessId, {
           updatedAtMs: entry.updatedAtMs,
           inspection: parsedInspection.data,
@@ -282,6 +325,12 @@ export class HarnessAvailabilityCache {
       }
     } catch {
       /* Missing, unreadable, or corrupt cache falls back cleanly to live inspection. */
+    } finally {
+      this.#loaded = true;
+      if (this.#invalidatedBeforeLoad.size > 0) {
+        this.#invalidatedBeforeLoad.clear();
+        this.#scheduleFlush();
+      }
     }
   }
 

@@ -24,7 +24,7 @@ import {
 } from "../../src/modern/journal.js";
 import { DEEPSEEK_V4_PROFILE, type DeepSeekModernProfile } from "../../src/profiles/profile.js";
 import type { DeepSeekAssistantFrame } from "../../src/profiles/v4.js";
-import { parseModernModelCatalog } from "../../src/modern/catalog.js";
+import { ModernModelCatalogError, parseModernModelCatalog } from "../../src/modern/catalog.js";
 import type {
   ModernControlJsonValue,
   ModernProjectionRow,
@@ -179,6 +179,13 @@ class FakeControl implements ModernSessionControl {
     const row = { value, seq } as ModernProjectionRow;
     this.#rows[key] = row;
     for (const listener of this.#listeners.get(key) ?? []) listener(row);
+  }
+
+  remove(key: string): void {
+    delete this.#rows[key];
+    for (const listener of this.#listeners.get(key) ?? []) {
+      listener(undefined);
+    }
   }
 }
 
@@ -508,6 +515,7 @@ function setup(
   replacementFeeds: AsyncIterable<unknown>[] = [],
   profile: DeepSeekModernProfile = DEEPSEEK_V4_PROFILE,
   maxBufferedLiveBytes?: number,
+  refreshModelCatalog?: () => Promise<typeof MODEL_CATALOG>,
 ): {
   feed: EventFeed;
   remote: FakeRemote;
@@ -556,6 +564,7 @@ function setup(
     control,
     eventGateway: new ModernEventGateway(remote),
     modelCatalog: MODEL_CATALOG,
+    ...(refreshModelCatalog ? { refreshModelCatalog } : {}),
     permissionModes,
     sessionId: SESSION_ID,
     randomUUID: () => uuids[uuidIndex++] ?? `uuid-${uuidIndex}`,
@@ -1016,6 +1025,34 @@ describe("DeepSeek Harness automatic compaction", () => {
 });
 
 describe("DeepSeek Harness Modern Session", () => {
+  it.each(["live", "resume"])(
+    "publishes the native %s title without the provisional prompt",
+    async (mode) => {
+      const titles = [
+        event(0, "session/title", {
+          title: "# Files mentioned",
+          messageSeqs: [0],
+          source: { kind: "fallback" },
+        }),
+        event(1, "session/title", {
+          title: " Spring   flowers ",
+          messageSeqs: [0],
+          source: { kind: "provider", provider: "first-prompt-llm" },
+        }),
+      ];
+      const { session, feed } = setup([], mode === "resume" ? titles : []);
+      if (mode === "live") for (const entry of titles) feed.push(entry);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await session.close();
+      const published = [];
+      for await (const output of session.outputs) {
+        if (output.kind === "event" && output.event.type === "session.title.changed")
+          published.push(output.event.title);
+      }
+      expect(published).toEqual(["Spring flowers"]);
+    },
+  );
+
   it.each(["status", "providerRetryAfterMs"])(
     "does not reconnect when a finish chunk contains an invalid %s",
     async (field) => {
@@ -2398,6 +2435,131 @@ describe("DeepSeek Harness Modern Session", () => {
     await test.session.close();
   });
 
+  it("initializes native totals and pressure from a coordinated journal seed", async () => {
+    const control = new FakeControl();
+    const remote = new FakeRemote([]);
+    const feed = new EventFeed();
+    const message = finalAssistantMessage(3, 1, "done", "think");
+    const history = [
+      event(0, "turn/start", { turn: 1 }),
+      event(1, "step/start", { turn: 1, step: 1 }),
+      userMessage(2, "hello"),
+      {
+        ...message,
+        data: {
+          ...(message.data as Record<string, ModernJournalJson>),
+          usage: { inputTokens: 11, outputTokens: 7, cacheReadTokens: 3, cacheWriteTokens: 2 },
+        },
+      },
+      event(4, "step/end", { turn: 1, step: 1 }),
+      event(5, "turn/end", { turn: 1, reason: { kind: "completed" } }),
+    ];
+    const projections = {
+      asOfSeq: 5,
+      values: {
+        tokenUsage: {
+          uncachedInputTokens: 30,
+          outputTokens: 20,
+          cacheReadTokens: 9,
+          cacheWriteTokens: 6,
+        },
+        contextPressure: { projectedTokens: 25, contextWindow: 200 },
+      },
+    };
+    control.seed(SESSION_ID, projections);
+    control.update(
+      "tokenUsage",
+      {
+        uncachedInputTokens: 40,
+        outputTokens: 21,
+        cacheReadTokens: 12,
+        cacheWriteTokens: 8,
+      },
+      6,
+    );
+    control.seed(SESSION_ID, projections);
+    const session = new ModernHarnessSession({
+      remote,
+      control,
+      eventGateway: new ModernEventGateway(remote),
+      modelCatalog: MODEL_CATALOG,
+      permissionModes: null,
+      sessionId: SESSION_ID,
+      journal: {
+        header: { version: 4, id: SESSION_ID, createdAt: 1, isSeeded: false, delegationDepth: 0 },
+        events: history,
+        cursor: 5,
+        projections,
+        live: feed,
+        close: async () => {
+          feed.finish();
+        },
+      },
+    });
+    expect(session.initialUsage).toEqual({
+      inputTokens: 40,
+      outputTokens: 21,
+      cachedInputTokens: 12,
+      cacheWriteInputTokens: 8,
+      contextUsedTokens: 25,
+      contextWindowTokens: 200,
+      cacheHitRatePercent: 18.75,
+    });
+    await session.close();
+  });
+
+  it("publishes native cumulative replacements independently of journal arrival", async () => {
+    const test = setup([]);
+    const outputs = lifecycleOutputs(test.session);
+    expect(test.session.initialUsage).toEqual({ tokenUsageUnknown: true });
+    test.control.update(
+      "tokenUsage",
+      {
+        uncachedInputTokens: 12,
+        outputTokens: 7,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 2,
+      },
+      10,
+    );
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.usage.changed",
+      usage: { inputTokens: 12, outputTokens: 7, cachedInputTokens: 3, cacheWriteInputTokens: 2 },
+    });
+    test.control.update("tokenUsage", { uncachedInputTokens: "invalid" }, 11);
+    test.control.update("contextPressure", { projectedTokens: 0, contextWindow: 200 }, 11);
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.usage.changed",
+      usage: { inputTokens: 12, contextUsedTokens: 0, contextWindowTokens: 200 },
+    });
+    test.control.update(
+      "tokenUsage",
+      {
+        uncachedInputTokens: 4,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+      12,
+    );
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.usage.changed",
+      usage: { inputTokens: 4, outputTokens: 2, cachedInputTokens: 0 },
+    });
+    test.control.update("contextPressure", {}, 13);
+    const cleared = await nextEvent(outputs);
+    expect(cleared).toMatchObject({ type: "session.usage.changed", usage: { inputTokens: 4 } });
+    if (cleared.type === "session.usage.changed") {
+      expect(cleared.usage).not.toHaveProperty("contextUsedTokens");
+    }
+    test.control.remove("tokenUsage");
+    expect(await nextEvent(outputs)).toEqual({
+      type: "session.usage.changed",
+      usage: { tokenUsageUnknown: true },
+    });
+    await test.session.close();
+  });
+
   it("keeps a live Turn healthy when chunk and message Usage telemetry are malformed", async () => {
     const test = setup([() => accepted()], [], ["request-1"]);
     const outputs = lifecycleOutputs(test.session);
@@ -2412,7 +2574,17 @@ describe("DeepSeek Harness Modern Session", () => {
     test.feed.push(userMessage(2, "usage", "request-1"));
     expect(await nextEvent(outputs)).toEqual({ type: "turn.started", turnId: id });
 
-    // Failed attempts settle their streamed Usage durably; only valid Usage counts.
+    // Native totals are independent of malformed journal telemetry.
+    test.control.update(
+      "tokenUsage",
+      {
+        uncachedInputTokens: 4,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+      3,
+    );
     const attempt = (seq: number, usage: Record<string, ModernJournalJson>) =>
       event(seq, "assistant/attempt", {
         turn: 1,
@@ -2435,11 +2607,12 @@ describe("DeepSeek Harness Modern Session", () => {
     const emitted = await eventsThrough(outputs, "turn.completed");
     expect(emitted.some(({ type }) => type === "session.faulted")).toBe(false);
     const usageEvents = emitted.filter(({ type }) => type === "session.usage.changed");
-    expect(usageEvents).toHaveLength(1);
+    expect(usageEvents).toHaveLength(2);
     expect(usageEvents[0]).toMatchObject({
       type: "session.usage.changed",
       usage: { inputTokens: 4, outputTokens: 2 },
     });
+    expect(usageEvents.at(-1)).toMatchObject({ usage: { cacheHitRatePercent: 0 } });
     expect(emitted.at(-1)).toMatchObject({
       type: "turn.completed",
       outcome: { status: "succeeded" },
@@ -3461,6 +3634,149 @@ describe("DeepSeek Harness Modern Session", () => {
       type: "session.state.changed",
       state: test.session.initialState,
     });
+    await test.session.close();
+    await expect(outputs.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("refreshes the Modern model catalog once when selecting a newly added Model and fails cleanly on invalid Models", async () => {
+    const updatedCatalog = parseModernModelCatalog({
+      default: { provider: "deepseek", model: "deepseek-v4" },
+      routableProviders: ["deepseek"],
+      groups: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          models: [
+            {
+              id: "deepseek-v4",
+              name: "DeepSeek V4",
+              reasoning: {
+                efforts: [
+                  { id: "off", name: "Off" },
+                  { id: "high", name: "High" },
+                ],
+                defaultEffort: "high",
+              },
+            },
+            {
+              id: "deepseek-v5",
+              name: "DeepSeek V5",
+              reasoning: {
+                efforts: [
+                  { id: "off", name: "Off" },
+                  { id: "medium", name: "Medium" },
+                ],
+                defaultEffort: "medium",
+              },
+            },
+          ],
+        },
+      ],
+      failures: [],
+    });
+    const refreshModelCatalog = vi.fn(async () => updatedCatalog);
+    const addedRef = updatedCatalog.catalog.models.find(
+      ({ ref }) => ref.id === "deepseek/deepseek-v5",
+    )?.ref;
+    if (!addedRef) throw new Error("Missing synthetic added Model");
+
+    const selected = {
+      provider: "deepseek",
+      model: "deepseek-v5",
+      reasoningEffort: "medium",
+    };
+    const test = setup(
+      [
+        (endpoint, args) => {
+          expect(endpoint).toBe("session/selectModel");
+          expect(args).toMatchObject({
+            request: {
+              sessionId: SESSION_ID,
+              provider: "deepseek",
+              model: "deepseek-v5",
+              reasoningEffort: "medium",
+            },
+          });
+          test.control.update(
+            "modelSelection",
+            { lastUsed: null, next: selected } as ModernControlJsonValue,
+            1,
+          );
+          return { ok: true, value: { selected } };
+        },
+      ],
+      [],
+      ["autonomous-1"],
+      5_000,
+      null,
+      undefined,
+      MODERN_ACCEPTED_CORRELATION_TIMEOUT_MS,
+      [],
+      DEEPSEEK_V4_PROFILE,
+      undefined,
+      refreshModelCatalog,
+    );
+    const outputs = lifecycleOutputs(test.session);
+
+    await expect(test.session.execute({ type: "model.select", model: addedRef })).resolves.toEqual({
+      ok: true,
+      value: { completed: true },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(1);
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.state.changed",
+      state: {
+        effectiveModel: addedRef,
+        effectiveThinkingOptionId: "medium",
+        availableThinkingOptions: [
+          { id: "off", label: "Off" },
+          { id: "medium", label: "Medium" },
+        ],
+      },
+    });
+
+    // A refreshed catalog that omits the current provider must NOT be committed if selection fails,
+    // and a read-only refresh error must NOT fault the Session.
+    const providerBOnlyCatalog = parseModernModelCatalog({
+      default: { provider: "other", model: "other-v1" },
+      routableProviders: ["other"],
+      groups: [
+        {
+          id: "other",
+          name: "Other",
+          models: [{ id: "other-v1", name: "Other V1" }],
+        },
+      ],
+      failures: [],
+    });
+    refreshModelCatalog.mockResolvedValueOnce(providerBOnlyCatalog);
+    await expect(
+      test.session.execute({
+        type: "model.select",
+        model: { id: "deepseek/nonexistent-model" } as never,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "invalidRequest" },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(2);
+    await expect(test.session.readSnapshot()).resolves.toMatchObject({ ok: true });
+
+    refreshModelCatalog.mockRejectedValueOnce(
+      new ModernModelCatalogError("remoteError", "gateway/internal", "gateway/internal"),
+    );
+    await expect(
+      test.session.execute({
+        type: "model.select",
+        model: { id: "deepseek/still-missing" } as never,
+      }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "nativeFailure", retryable: true },
+    });
+    expect(refreshModelCatalog).toHaveBeenCalledTimes(3);
+    // Session was NOT faulted by the read-only catalog query failure.
+    await expect(test.session.readSnapshot()).resolves.toMatchObject({ ok: true });
     await test.session.close();
     await expect(outputs.next()).resolves.toEqual({ done: true, value: undefined });
   });

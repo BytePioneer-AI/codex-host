@@ -32,6 +32,7 @@
     { "path": "./packages/adapters/minimax-code/tsconfig.json" },
     { "path": "./packages/adapters/devin/tsconfig.json" },
     { "path": "./packages/adapters/doubao/tsconfig.json" },
+    { "path": "./packages/adapters/command-code/tsconfig.json" },
     { "path": "./packages/adapters/hermes/tsconfig.json" },
     { "path": "./packages/adapters/qoder/tsconfig.json" },
     { "path": "./packages/adapters/qoder-cn/tsconfig.json" },

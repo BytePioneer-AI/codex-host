@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -22,10 +23,37 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const SEAT_QUOTA_TIMEOUT_MS = 5_000;
 const MAX_CUSTOM_PROVIDER_ACCOUNTS = 8;
 
+/** Zhipu origins expose a Coding Plan usage endpoint instead of seat/key quota. */
+const BIGMODEL_QUOTA_PATH = "/api/monitor/usage/quota/limit";
+const BIGMODEL_HOSTS = new Set(["open.bigmodel.cn", "api.z.ai"]);
+
 export interface ClaudeCustomProviderConfig {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly hostLabel: string;
+}
+
+export type ClaudeCustomProviderAccountsProbeResult =
+  | { readonly status: "unconfigured"; readonly accounts: readonly [] }
+  | {
+      readonly status: "ready";
+      readonly accounts: readonly HarnessAccountSnapshot[];
+      readonly providerIdentity?: string;
+    }
+  | {
+      readonly status: "empty";
+      readonly accounts: readonly [];
+      readonly providerIdentity?: string;
+    }
+  | {
+      readonly status: "transientError";
+      readonly accounts: readonly [];
+      readonly providerIdentity?: string;
+    };
+
+function customProviderIdentity(config: ClaudeCustomProviderConfig): string {
+  const origin = customProviderEndpoint(config.baseUrl, "/") ?? config.baseUrl;
+  return createHash("sha256").update(`${origin}\0${config.apiKey}`).digest("hex");
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -62,10 +90,26 @@ function isOfficialAnthropicHost(hostname: string): boolean {
   return normalized === "anthropic.com" || normalized.endsWith(".anthropic.com");
 }
 
+function isOfficialAnthropicBaseUrl(baseUrl: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(baseUrl.trim());
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    Boolean(url.hostname) &&
+    isOfficialAnthropicHost(url.hostname)
+  );
+}
+
 function parseCustomProviderBaseUrl(baseUrl: string): URL | null {
   let url: URL;
   try {
-    url = new URL(baseUrl);
+    url = new URL(baseUrl.trim());
   } catch {
     return null;
   }
@@ -115,6 +159,33 @@ async function readUserSettingsEnv(
   }
 }
 
+type ClaudeCustomProviderResolution =
+  | { readonly kind: "unconfigured" }
+  | { readonly kind: "customWithoutQuotaConfig" }
+  | { readonly kind: "configured"; readonly config: ClaudeCustomProviderConfig };
+
+async function resolveClaudeCustomProvider(
+  environment: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<ClaudeCustomProviderResolution> {
+  const settingsEnv = await readUserSettingsEnv(environment, signal);
+  const env: NodeJS.ProcessEnv = { ...environment, ...settingsEnv };
+  const baseUrl = trimmedString(env.ANTHROPIC_BASE_URL);
+  if (!baseUrl || isOfficialAnthropicBaseUrl(baseUrl)) return { kind: "unconfigured" };
+  const apiKey = trimmedString(env.ANTHROPIC_AUTH_TOKEN) ?? trimmedString(env.ANTHROPIC_API_KEY);
+  if (!apiKey) return { kind: "customWithoutQuotaConfig" };
+  const parsedUrl = parseCustomProviderBaseUrl(baseUrl);
+  if (!parsedUrl) return { kind: "customWithoutQuotaConfig" };
+  return {
+    kind: "configured",
+    config: {
+      baseUrl,
+      apiKey,
+      hostLabel: parsedUrl.hostname,
+    },
+  };
+}
+
 /**
  * Resolve a non-official Anthropic-compatible Provider from Claude Code's
  * process environment and user `settings.json` `env` (matching Claude Code
@@ -124,24 +195,14 @@ export async function readClaudeCustomProviderConfig(
   environment: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
 ): Promise<ClaudeCustomProviderConfig | null> {
-  const settingsEnv = await readUserSettingsEnv(environment, signal);
-  const env: NodeJS.ProcessEnv = { ...environment, ...settingsEnv };
-  const baseUrl = trimmedString(env.ANTHROPIC_BASE_URL);
-  const apiKey = trimmedString(env.ANTHROPIC_AUTH_TOKEN) ?? trimmedString(env.ANTHROPIC_API_KEY);
-  if (!baseUrl || !apiKey) return null;
-  const parsedUrl = parseCustomProviderBaseUrl(baseUrl);
-  if (!parsedUrl) return null;
-  return {
-    baseUrl,
-    apiKey,
-    hostLabel: parsedUrl.hostname,
-  };
+  const resolved = await resolveClaudeCustomProvider(environment, signal);
+  return resolved.kind === "configured" ? resolved.config : null;
 }
 
 interface ProjectedWindow {
   readonly product: string;
   readonly periodType: AccountCreditsSnapshot["periodType"];
-  readonly scope?: { readonly id: string; readonly label: string };
+  readonly scope?: NonNullable<AccountCreditsSnapshot["productUsage"]>[number]["scope"];
   readonly usagePercent: number;
   readonly used?: number;
   readonly limit?: number;
@@ -319,15 +380,104 @@ export function projectCustomProviderKeyQuota(
   return parsed.success ? parsed.data : null;
 }
 
+type FetchJsonResult =
+  | { readonly ok: true; readonly payload: unknown }
+  | { readonly ok: false; readonly transient: boolean };
+
+function isBigModelProviderHost(hostname: string): boolean {
+  return BIGMODEL_HOSTS.has(hostname.toLowerCase().replace(/\.+$/u, ""));
+}
+
+/**
+ * Project `GET /api/monitor/usage/quota/limit` (`data.limits[]`) into CodexHost
+ * account snapshots. `percentage` is the used share of each window; windows are
+ * assembled in the fixed order 5-hour → 7-day → monthly tool calls regardless
+ * of the API's array order, so the 5-hour window always leads. Raw usage totals
+ * exist only for the tool-call limit.
+ */
+export function projectBigModelQuotaLimits(
+  payload: unknown,
+  fallbackLabel: string,
+): HarnessAccountSnapshot | null {
+  const envelope = record(payload);
+  if (envelope.success === false) return null;
+  const data = record(envelope.data);
+  if (!Array.isArray(data.limits)) return null;
+  const plan = trimmedString(data.planName) ?? trimmedString(data.level);
+  const resetsAtOf = (entry: Record<string, unknown>): string | undefined => {
+    const timestamp = finiteNonNegative(entry.nextResetTime);
+    if (timestamp === null || timestamp <= 0) return undefined;
+    // Outside Date's time-value range getTime() is NaN, so this never throws.
+    const date = new Date(timestamp);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+  };
+  let fiveHour: ProjectedWindow | undefined;
+  let sevenDay: ProjectedWindow | undefined;
+  let toolCalls: ProjectedWindow | undefined;
+  for (const entry of data.limits) {
+    const limit = record(entry);
+    const percentage = finiteNonNegative(limit.percentage);
+    if (percentage === null || percentage > 100) continue;
+    const resetsAt = resetsAtOf(limit);
+    const tokenWindow =
+      limit.type === "TOKENS_LIMIT" || limit.type === "CREDIT_LIMIT" ? limit : undefined;
+    if (tokenWindow && limit.unit === 3) {
+      fiveHour ??= {
+        product: "5-hour window",
+        periodType: "five_hour",
+        usagePercent: percentage,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    } else if (tokenWindow && limit.unit === 6) {
+      sevenDay ??= {
+        product: "7-day window",
+        periodType: "seven_day",
+        usagePercent: percentage,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    } else if (limit.type === "TIME_LIMIT") {
+      const used = finiteNonNegative(limit.currentValue) ?? undefined;
+      const limitTotal = finiteNonNegative(limit.usage) ?? undefined;
+      toolCalls ??= {
+        product: "Monthly tool calls",
+        periodType: "monthly",
+        scope: {
+          id: "tool_calls",
+          label: "Tool calls",
+          localizations: { en: { label: "Tool calls" }, "zh-CN": { label: "工具调用" } },
+        },
+        usagePercent: percentage,
+        ...(used !== undefined ? { used } : {}),
+        ...(limitTotal !== undefined ? { limit: limitTotal } : {}),
+        unit: "calls",
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+    }
+  }
+  const credits = creditsFromWindows(
+    [fiveHour, sevenDay, toolCalls].filter(
+      (window): window is ProjectedWindow => window !== undefined,
+    ),
+  );
+  if (!credits) return null;
+  const parsed = harnessAccountSnapshotSchema.safeParse({
+    ...(fallbackLabel ? { label: fallbackLabel.slice(0, 256) } : {}),
+    ...(plan ? { plan: plan.slice(0, 128) } : {}),
+    credits,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 async function fetchJson(
   url: string,
   apiKey: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
-): Promise<unknown | null> {
+  authStyle: "bearer" | "raw" = "bearer",
+): Promise<FetchJsonResult> {
   const response = await fetchImpl(url, {
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: authStyle === "raw" ? apiKey : `Bearer ${apiKey}`,
       Accept: "application/json",
     },
     redirect: "error",
@@ -335,9 +485,16 @@ async function fetchJson(
   });
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
-    return null;
+    const transient = response.status === 408 || response.status === 429 || response.status >= 500;
+    return { ok: false, transient };
   }
-  return await response.json();
+  try {
+    return { ok: true, payload: await response.json() };
+  } catch (error) {
+    // Only JSON parse errors (e.g. HTML or non-JSON 200 bodies on unsupported
+    // proxies) are non-transient; dropped streams / socket resets throw non-SyntaxError.
+    return { ok: false, transient: signal.aborted || !(error instanceof SyntaxError) };
+  }
 }
 
 async function withTimeout<T>(
@@ -373,6 +530,119 @@ async function withTimeout<T>(
 }
 
 /**
+ * Probe read-only account quota from a configured non-official Claude
+ * Provider's own origin while distinguishing unconfigured providers, confirmed
+ * empty responses, and transient failures (timeouts, network errors, 408/429/5xx).
+ * Never sends credentials to official Anthropic endpoints or across redirects.
+ */
+export async function probeClaudeCustomProviderAccounts(
+  input: {
+    environment?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    fetch?: typeof fetch;
+    readConfig?: (signal?: AbortSignal) => Promise<ClaudeCustomProviderConfig | null>;
+  } = {},
+): Promise<ClaudeCustomProviderAccountsProbeResult> {
+  const callerSignal = input.signal;
+  if (callerSignal?.aborted) return { status: "transientError", accounts: [] };
+  const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+  const remainingMs = () => Math.max(0, deadline - Date.now());
+  const environment = input.environment ?? process.env;
+  let resolution: ClaudeCustomProviderResolution;
+  try {
+    resolution = await withTimeout(callerSignal, remainingMs(), async (signal) => {
+      if (input.readConfig) {
+        const config = await input.readConfig(signal);
+        return config ? { kind: "configured", config } : { kind: "unconfigured" };
+      }
+      return resolveClaudeCustomProvider(environment, signal);
+    });
+  } catch {
+    return { status: "transientError", accounts: [] };
+  }
+  if (callerSignal?.aborted) return { status: "transientError", accounts: [] };
+  if (resolution.kind === "unconfigured") return { status: "unconfigured", accounts: [] };
+  if (resolution.kind === "customWithoutQuotaConfig") return { status: "empty", accounts: [] };
+  const { config } = resolution;
+
+  const providerIdentity = customProviderIdentity(config);
+  const fetchImpl = input.fetch ?? fetch;
+  let transientFailure = false;
+
+  // Zhipu origins answer the Coding Plan usage endpoint; their seats/key-quota
+  // paths would 404, so probe that one instead.
+  if (isBigModelProviderHost(config.hostLabel)) {
+    const quotaUrl = customProviderEndpoint(config.baseUrl, BIGMODEL_QUOTA_PATH);
+    if (!quotaUrl) return { status: "empty", accounts: [], providerIdentity };
+    const quotaResult = await withTimeout(callerSignal, remainingMs(), (signal) =>
+      fetchJson(quotaUrl, config.apiKey, fetchImpl, signal, "raw"),
+    ).catch((): FetchJsonResult => ({ ok: false, transient: true }));
+    if (callerSignal?.aborted) {
+      return { status: "transientError", accounts: [], providerIdentity };
+    }
+    if (!quotaResult.ok) {
+      return {
+        status: quotaResult.transient ? "transientError" : "empty",
+        accounts: [],
+        providerIdentity,
+      };
+    }
+    const account = projectBigModelQuotaLimits(quotaResult.payload, config.hostLabel);
+    return account
+      ? { status: "ready", accounts: [account], providerIdentity }
+      : { status: "empty", accounts: [], providerIdentity };
+  }
+
+  const seatsUrl = customProviderEndpoint(config.baseUrl, SEAT_QUOTA_PATH);
+  const seatsBudget = Math.min(SEAT_QUOTA_TIMEOUT_MS, remainingMs());
+  if (seatsUrl) {
+    if (seatsBudget <= 0) {
+      transientFailure = true;
+    } else {
+      const seatsResult = await withTimeout(callerSignal, seatsBudget, (signal) =>
+        fetchJson(seatsUrl, config.apiKey, fetchImpl, signal),
+      ).catch((): FetchJsonResult => ({ ok: false, transient: true }));
+      if (callerSignal?.aborted) {
+        return { status: "transientError", accounts: [], providerIdentity };
+      }
+      if (seatsResult.ok) {
+        const seats = projectCustomProviderSeatQuota(seatsResult.payload, config.hostLabel);
+        if (seats.length > 0) return { status: "ready", accounts: seats, providerIdentity };
+      } else if (seatsResult.transient) {
+        transientFailure = true;
+      }
+    }
+  }
+
+  const quotaUrl = customProviderEndpoint(config.baseUrl, KEY_QUOTA_PATH);
+  const quotaBudget = remainingMs();
+  if (quotaUrl && !callerSignal?.aborted) {
+    if (quotaBudget <= 0) {
+      transientFailure = true;
+    } else {
+      const quotaResult = await withTimeout(callerSignal, quotaBudget, (signal) =>
+        fetchJson(quotaUrl, config.apiKey, fetchImpl, signal),
+      ).catch((): FetchJsonResult => ({ ok: false, transient: true }));
+      if (callerSignal?.aborted) {
+        return { status: "transientError", accounts: [], providerIdentity };
+      }
+      if (quotaResult.ok) {
+        const account = projectCustomProviderKeyQuota(quotaResult.payload, config.hostLabel);
+        if (account) return { status: "ready", accounts: [account], providerIdentity };
+      } else if (quotaResult.transient) {
+        transientFailure = true;
+      }
+    }
+  }
+
+  return {
+    status: transientFailure ? "transientError" : "empty",
+    accounts: [],
+    providerIdentity,
+  };
+}
+
+/**
  * Fetch read-only account quota from a configured non-official Claude Provider's
  * own origin. Never sends credentials to official Anthropic endpoints or across
  * HTTP redirects. Every failure yields an empty list.
@@ -385,41 +655,6 @@ export async function fetchClaudeCustomProviderAccounts(
     readConfig?: (signal?: AbortSignal) => Promise<ClaudeCustomProviderConfig | null>;
   } = {},
 ): Promise<HarnessAccountSnapshot[]> {
-  try {
-    const callerSignal = input.signal;
-    callerSignal?.throwIfAborted();
-    const deadline = Date.now() + REQUEST_TIMEOUT_MS;
-    const remainingMs = () => Math.max(0, deadline - Date.now());
-    const environment = input.environment ?? process.env;
-    const config = await withTimeout(callerSignal, remainingMs(), (signal) =>
-      input.readConfig
-        ? input.readConfig(signal)
-        : readClaudeCustomProviderConfig(environment, signal),
-    );
-    if (!config || callerSignal?.aborted) return [];
-
-    const fetchImpl = input.fetch ?? fetch;
-    const seatsUrl = customProviderEndpoint(config.baseUrl, SEAT_QUOTA_PATH);
-    const seatsBudget = Math.min(SEAT_QUOTA_TIMEOUT_MS, remainingMs());
-    if (seatsUrl && seatsBudget > 0) {
-      const seatsPayload = await withTimeout(callerSignal, seatsBudget, (signal) =>
-        fetchJson(seatsUrl, config.apiKey, fetchImpl, signal),
-      ).catch(() => null);
-      if (callerSignal?.aborted) return [];
-      const seats = projectCustomProviderSeatQuota(seatsPayload, config.hostLabel);
-      if (seats.length > 0) return seats;
-    }
-
-    const quotaUrl = customProviderEndpoint(config.baseUrl, KEY_QUOTA_PATH);
-    const quotaBudget = remainingMs();
-    if (!quotaUrl || quotaBudget <= 0 || callerSignal?.aborted) return [];
-    const quotaPayload = await withTimeout(callerSignal, quotaBudget, (signal) =>
-      fetchJson(quotaUrl, config.apiKey, fetchImpl, signal),
-    ).catch(() => null);
-    if (callerSignal?.aborted) return [];
-    const account = projectCustomProviderKeyQuota(quotaPayload, config.hostLabel);
-    return account ? [account] : [];
-  } catch {
-    return [];
-  }
+  const result = await probeClaudeCustomProviderAccounts(input);
+  return [...result.accounts];
 }

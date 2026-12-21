@@ -236,7 +236,8 @@ it("drops a view nobody followed for ten minutes and reopens it above the browse
         key === "id" || key === "turn" ? undefined : value,
       ),
     ]);
-  const list = async () => assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  const list = async (request?: Record<string, unknown>) =>
+    assert.ok((await rpc.dispatch("session/list", { args: request ? { request } : {} })).ok);
   const control = await open("session/control");
   const titles = () =>
     control.frames.filter((frame) => frame.sessionId === idle.id && frame.key === "title");
@@ -269,7 +270,7 @@ it("drops a view nobody followed for ten minutes and reopens it above the browse
 
   // Browsers keep the dropped Thread's sequenced title; the catalog still replaces it.
   idle.name = "Renamed while dropped";
-  await list();
+  await list({ refresh: true });
   const renamed = titles().at(-1);
   assert.equal(renamed?.value, idle.name);
   assert.ok((renamed?.seq ?? 0) > first.idle.snapshot.cursor);
@@ -356,7 +357,8 @@ it("replays dropped-view catalog updates after control reconnect with increasing
     assert.equal(snapshot?.type, "snapshot");
     return { ...stream, snapshot: snapshot as Required<Frame> };
   };
-  const list = async () => assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  const list = async (request?: Record<string, unknown>) =>
+    assert.ok((await rpc.dispatch("session/list", { args: request ? { request } : {} })).ok);
   const minutes = async (count: number) => {
     for (let minute = 0; minute < count; minute++) {
       t.mock.timers.tick(60_000);
@@ -413,7 +415,7 @@ it("replays dropped-view catalog updates after control reconnect with increasing
   assert.equal(host.snapshots, reads, "control reconnect must not hydrate a dropped view");
 
   idle.name = "Renamed after reconnect";
-  await list();
+  await list({ refresh: true });
   const afterReconnect = control2.frames
     .filter(
       (frame) =>

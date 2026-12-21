@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ import {
   readHostExtensionConfiguration,
   readHostExtensionSettings,
   readSeededDefaultHostExtensions,
+  releaseHostExtensionCatalog,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,
   rollbackHostExtension,
@@ -38,6 +39,12 @@ import {
   updateHostExtensionConfiguration,
   writeHostExtensionSettings,
 } from "../src/index.js";
+import { rewriteLegacyGitHubZipballUrl } from "../src/host-extension-sources.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 
 const label = { en: "Fixture", "zh-CN": "测试" };
 const desktop = { apiVersion: 1, script: "desktop.js" };
@@ -95,6 +102,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
+  await releaseHostExtensionCatalog(dataDir);
   await rm(dataDir, { force: true, recursive: true });
 });
 
@@ -446,13 +454,21 @@ it("races validated catalog mirrors, caches only successful results, and install
     ],
   };
   let rawIsValid = false;
+  const legacySha = "127af5944ae2e8370af0f68c15d3cf129c470ef8";
+  const latestAssetUrl = "https://github.com/owner/repo/releases/latest/download/sample.zip";
+  const archiveUrl = "https://github.com/owner/repo/archive/main.zip";
+  const codeloadLegacyUrl = `https://codeload.github.com/owner/repo/legacy.zip/${legacySha}`;
   const fetch = vi.fn(async (request: string) => {
+    expect(request).not.toContain("api.github.com");
     if (request === HOST_EXTENSION_CATALOG_URL)
       return rawIsValid ? Response.json(catalog) : Response.json({ schemaVersion: 1 });
     if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) return Response.json(catalog);
-    if (request === "https://api.github.com/repos/owner/repo/releases/tags/v1")
-      return Response.json({ assets: [{ name: "sample.zip", browser_download_url: url }] });
-    if (request === url || request === "https://api.github.com/repos/owner/repo/zipball/main")
+    if (
+      request === url ||
+      request === latestAssetUrl ||
+      request === archiveUrl ||
+      request === codeloadLegacyUrl
+    )
       return new Response(Uint8Array.from(zip));
     throw new Error(`Unexpected URL ${request}`);
   });
@@ -479,14 +495,31 @@ it("races validated catalog mirrors, caches only successful results, and install
     dataDir,
     source: { type: "github", repository: "owner/repo", tag: "v1", asset: "sample.zip" },
   });
+  const latestAsset = await prepareHostExtension({
+    dataDir,
+    source: { type: "github", repository: "owner/repo", asset: "sample.zip" },
+  });
   const zipball = await prepareHostExtension({
     dataDir,
     source: { type: "github", repository: "owner/repo", ref: "main" },
   });
+  const legacyPinned = await prepareHostExtension({
+    dataDir,
+    source: {
+      type: "pinnedUrl",
+      url: `https://api.github.com/repos/owner/repo/zipball/${legacySha}`,
+      provenance: { type: "catalog", id: "sample" },
+    },
+    expected: { id: "sample", sha256: catalog.extensions[0]!.sha256 },
+  });
   expect(release.digest).toBe(installed.digest);
+  expect(latestAsset.digest).toBe(installed.digest);
   expect(zipball.digest).toBe(installed.digest);
+  expect(legacyPinned.digest).toBe(installed.digest);
   await release.dispose();
+  await latestAsset.dispose();
   await zipball.dispose();
+  await legacyPinned.dispose();
   await expect(
     prepareHostExtension({
       dataDir,
@@ -494,6 +527,18 @@ it("races validated catalog mirrors, caches only successful results, and install
       expected: { id: "sample", sha256: "0".repeat(64) },
     }),
   ).rejects.toThrow("SHA-256 mismatch");
+
+  for (const unsafeUrl of [
+    "https://api.github.com/repos/owner/./zipball/main",
+    "https://api.github.com/repos/owner/../zipball/main",
+    "https://api.github.com/repos/owner/repo/zipball/.",
+    "https://api.github.com/repos/owner/repo/zipball/..",
+  ]) {
+    expect(rewriteLegacyGitHubZipballUrl(unsafeUrl)).toBe(unsafeUrl);
+  }
+  expect(
+    rewriteLegacyGitHubZipballUrl("https://api.github.com/repos/owner/foo..bar/zipball/main"),
+  ).toBe("https://codeload.github.com/owner/foo..bar/legacy.zip/main");
 });
 
 it("overlays live download counts from the stats worker onto catalog entries", async () => {
@@ -700,8 +745,8 @@ it("retries transient download errors and falls back to cached catalog during fo
     throw new Error(`Unexpected URL ${request}`);
   });
 
-  // Prime in-memory catalog cache.
-  await fetchHostExtensionCatalog({ forceRefresh: true });
+  // Prime in-memory catalog cache for this dataDir.
+  await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
 
   // Non-retryable 404 and malformed redirect fail immediately without retrying.
   await expect(
@@ -724,7 +769,7 @@ it("retries transient download errors and falls back to cached catalog during fo
 
   // Forced catalog refresh without fallback still rejects when offline.
   catalogOffline = true;
-  await expect(fetchHostExtensionCatalog({ forceRefresh: true })).rejects.toThrow(
+  await expect(fetchHostExtensionCatalog({ dataDir, forceRefresh: true })).rejects.toThrow(
     "Host extension catalog unavailable",
   );
 
@@ -986,6 +1031,35 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
   ).rejects.toThrow("Unsafe download URL");
 });
 
+it("waits for an in-flight catalog rename before releasing the data directory", async () => {
+  const catalog = { schemaVersion: 2, generatedAt: "2026-12-07T00:00:00.000Z", extensions: [] };
+  vi.stubGlobal("fetch", async () => Response.json(catalog));
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(rename).mockImplementationOnce(async (src, dest) => {
+    started.resolve();
+    await resume.promise;
+    await fs.rename(src, dest);
+  });
+
+  await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  await started.promise;
+  let released = false;
+  const release = releaseHostExtensionCatalog(dataDir).then(() => {
+    released = true;
+  });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(released).toBe(false);
+  } finally {
+    resume.resolve();
+    await release;
+  }
+  const file = path.join(dataDir, "cache", "host-extension-catalog.v2.json");
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject(catalog);
+});
+
 it("waits for primary when mirror returns stale version, never downgrades fresher cache, and falls back to disk cache with dataDir", async () => {
   const zipOld = archive(manifest("mirror-race", { page, version: "0.3.0" }), {
     [page.entry]: script,
@@ -1237,4 +1311,178 @@ it("accepts newer mirror when primary responds first with stale version and prot
     extensions: Array<{ version: string }>;
   };
   expect(persistedAfter.extensions[0]?.version).toBe("0.5.1");
+});
+
+it("waits briefly for primary during forceRefresh when mirror still serves the same cached timestamp", async () => {
+  const entryBase = {
+    id: "grace-refresh",
+    format: "codexhost" as const,
+    targets: ["desktop", "web"] as const,
+    apis: { page: 1 },
+    name: label,
+    description: label,
+    author: "Fixture",
+    repository: "https://github.com/owner/grace-refresh",
+    downloadUrl: "https://github.com/owner/grace-refresh/releases/download/v1/grace-refresh.zip",
+    sha256: "c".repeat(64),
+  };
+  const oldCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-05T10:00:00.000Z",
+    extensions: [{ ...entryBase, version: "1.0.0" }],
+  };
+  const newCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-06T10:00:00.000Z",
+    extensions: [{ ...entryBase, version: "1.1.0" }],
+  };
+
+  let published = false;
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (request: string) => {
+    if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      // Mirror keeps serving T_old immediately even after T_new is published.
+      return Response.json(oldCatalog);
+    }
+    if (request === HOST_EXTENSION_CATALOG_URL) {
+      if (!published) return Response.json(oldCatalog);
+      await new Promise((resolve) => setTimeout(resolve, 35));
+      return Response.json(newCatalog);
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  vi.resetModules();
+  const mod = await import("../src/index.js");
+
+  // Seed cache with T_old (v1.0.0).
+  const initial = await mod.fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  expect(initial.extensions[0]?.version).toBe("1.0.0");
+
+  // Publish T_new on primary while mirror still returns T_old instantly:
+  // forceRefresh must wait within the primary grace window and return v1.1.0.
+  published = true;
+  const refreshed = await mod.fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  expect(refreshed.catalogUrl).toBe(HOST_EXTENSION_CATALOG_URL);
+  expect(refreshed.extensions[0]?.version).toBe("1.1.0");
+
+  // Wait for the background disk cache write to finish and verify it persisted v1.1.0.
+  const diskCacheFile = path.join(dataDir, "cache", "host-extension-catalog.v2.json");
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(diskCacheFile, "utf8")) as {
+      extensions: Array<{ version: string }>;
+    };
+    expect(raw.extensions[0]?.version).toBe("1.1.0");
+  });
+
+  // Unparseable generatedAt from a mirror must not bypass baseline protection or overwrite disk cache.
+  vi.stubGlobal("fetch", async (request: string) => {
+    if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      return Response.json({
+        ...oldCatalog,
+        generatedAt: "invalid-timestamp",
+        extensions: [{ ...entryBase, version: "0.9.0" }],
+      });
+    }
+    if (request === HOST_EXTENSION_CATALOG_URL) {
+      return new Response(null, { status: 503 });
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  await expect(mod.fetchHostExtensionCatalog({ dataDir, forceRefresh: true })).rejects.toThrow(
+    "Host extension catalog unavailable",
+  );
+  const kept = await mod.fetchHostExtensionCatalog({
+    dataDir,
+    forceRefresh: true,
+    fallbackToCache: true,
+  });
+  expect(kept.extensions[0]?.version).toBe("1.1.0");
+  const diskAfterInvalid = JSON.parse(await readFile(diskCacheFile, "utf8")) as {
+    extensions: Array<{ version: string }>;
+  };
+  expect(diskAfterInvalid.extensions[0]?.version).toBe("1.1.0");
+});
+
+it("isolates catalog memory cache and monotonic baseline across distinct dataDirs and catalog URLs", async () => {
+  const dirA = path.join(dataDir, "scope-a");
+  const dirB = path.join(dataDir, "scope-b");
+  const makeEntry = (id: string, version: string) => ({
+    id,
+    version,
+    format: "codexhost" as const,
+    targets: ["desktop", "web"] as const,
+    apis: { page: 1 },
+    name: label,
+    description: label,
+    author: "Fixture",
+    repository: `https://github.com/owner/${id}`,
+    downloadUrl: `https://github.com/owner/${id}/releases/download/v${version}/${id}.zip`,
+    sha256: "d".repeat(64),
+  });
+
+  let currentCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-13T12:00:00.000Z",
+    extensions: [makeEntry("newer-ext", "1.0.0")],
+  };
+  const customCatalogUrl = "https://custom-registry.example/extensions/catalog.json";
+  const customCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-01T00:00:00.000Z",
+    extensions: [makeEntry("custom-ext", "1.0.0")],
+  };
+
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "off");
+  vi.stubGlobal("fetch", async (request: string) => {
+    if (request === HOST_EXTENSION_CATALOG_URL || request === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+      return Response.json(currentCatalog);
+    }
+    if (request === customCatalogUrl) {
+      return Response.json(customCatalog);
+    }
+    throw new Error(`Unexpected URL ${request}`);
+  });
+
+  // Prime dirA with a newer timestamp and wait for its disk cache to flush.
+  const seededA = await fetchHostExtensionCatalog({ dataDir: dirA, forceRefresh: true });
+  expect(seededA.extensions.map((item) => item.id)).toEqual(["newer-ext"]);
+  const dirACacheFile = path.join(dirA, "cache", "host-extension-catalog.v2.json");
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(dirACacheFile, "utf8")) as {
+      extensions: Array<{ id: string }>;
+    };
+    expect(raw.extensions[0]?.id).toBe("newer-ext");
+  });
+
+  // A separate dataDir must not inherit dirA's cached catalog or newer generatedAt baseline.
+  currentCatalog = {
+    schemaVersion: 2 as const,
+    generatedAt: "2026-12-04T20:00:00.000Z",
+    extensions: [makeEntry("older-fixture-ext", "2.0.0")],
+  };
+  const fetchedB = await fetchHostExtensionCatalog({ dataDir: dirB });
+  expect(fetchedB.cached).toBe(false);
+  expect(fetchedB.extensions.map((item) => item.id)).toEqual(["older-fixture-ext"]);
+  const dirBCacheFile = path.join(dirB, "cache", "host-extension-catalog.v2.json");
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(dirBCacheFile, "utf8")) as {
+      extensions: Array<{ id: string }>;
+    };
+    expect(raw.extensions[0]?.id).toBe("older-fixture-ext");
+  });
+
+  // Switching CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL for the same dataDir also isolates cache & disk baseline.
+  vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL", customCatalogUrl);
+  const fetchedCustom = await fetchHostExtensionCatalog({ dataDir: dirA, forceRefresh: true });
+  expect(fetchedCustom.cached).toBe(false);
+  expect(fetchedCustom.catalogUrl).toBe(customCatalogUrl);
+  expect(fetchedCustom.extensions.map((item) => item.id)).toEqual(["custom-ext"]);
+  await vi.waitFor(async () => {
+    const raw = JSON.parse(await readFile(dirACacheFile, "utf8")) as {
+      extensions: Array<{ id: string }>;
+    };
+    expect(raw.extensions[0]?.id).toBe("custom-ext");
+  });
 });

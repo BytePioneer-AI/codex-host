@@ -127,6 +127,12 @@
   outline-offset: 1px;
 }
 
+@media (max-width: 640px), (pointer: coarse) {
+  .console-input {
+    font-size: 16px;
+  }
+}
+
 .console-link {
   display: inline-flex;
   align-items: center;

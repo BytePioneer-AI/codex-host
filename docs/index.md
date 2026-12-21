@@ -8,7 +8,6 @@
 | --- | --- |
 | [`PRIVACY.md`](PRIVACY.md) | 公开隐私政策：项目独立性、本地存储、Harness 集成、凭据处理与数据删除。 |
 | [`project/README.zh-CN.md`](project/README.zh-CN.md) | 中文项目介绍、安装方式和功能概览；维护中文用户入口时阅读。根目录 `README.md` 为英文默认入口。 |
-| [`project/README.ko.md`](project/README.ko.md) | 韩文项目介绍、安装方式和功能概览；维护韩文用户入口时阅读。 |
 | [`project/领域术语表.md`](project/领域术语表.md) | Harness、Model、Provider、Account、Thread 等领域术语；命名产品和代码概念前阅读。 |
 | [`../DESIGN.md`](../DESIGN.md) | 跨端 UI 设计底线、两层表面策略（冷静工作面 / 克制光晕舞台）、共享组件目录与参考实现；修改 Web / Renderer / Console 界面前阅读。 |
 
@@ -17,11 +16,12 @@
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`architecture/harness-plugin-runtime.md`](architecture/harness-plugin-runtime.md) | 当前 Cordis 生命周期、动态目录、插件本地化与额度契约、预装发行及安全边界；修改插件系统时首先阅读。 |
+| [`architecture/harness-in-app-auth.md`](architecture/harness-in-app-auth.md) | 外部 Harness 统一站内登录与非反代账号槽位切换：`codexhost/harness/auth`、5 种交互原语、3 种账号模式、Keychain/文件槽位安全约束与 22 个 Harness 覆盖矩阵；修改认证或换号能力时阅读。 |
 | [`architecture/harness-plugin-architecture.md`](architecture/harness-plugin-architecture.md) | 插件化目标架构与未完成迁移方案；规划后续解耦时阅读，接口示例不代表当前 API。 |
 | [`architecture/harness-command-integration.md`](architecture/harness-command-integration.md) | Harness 原生命令的 Adapter、Host、Renderer 边界；新增命令能力时阅读。 |
 | [`architecture/skill-library.md`](architecture/skill-library.md) | Host 统一发现全局与项目 Skill 的目录清单、扫描与刷新、`codexhost/skills/list` 接口，以及 Web/Desktop 以带路径文本引用选用 Skill；修改 Skill 发现或选用时阅读。 |
 | [`architecture/custom-agent-roles.md`](architecture/custom-agent-roles.md) | 自定义角色（`角色 / Roles`）的 YAML+Markdown 存储、内置播种、Host RPC、首轮指令注入、不可变 `roleSnapshot`、`--role`/`@role` 委派改写及头像上传与 Web UI 边界；修改角色能力时阅读。 |
-| [`architecture/multi-harness-group-chat.md`](architecture/multi-harness-group-chat.md) | 多 Harness 对等群聊（`群聊 / Group Chat`）的房间持久化、`@handle` 代码块免疫路由、16 KiB 游标增量注入、5 跳硬熔断、忙时合并、`group read/post` CLI 及 CH Web 侧栏与直跳交互边界；修改群聊能力时阅读。 |
+| [`architecture/multi-harness-group-chat.md`](architecture/multi-harness-group-chat.md) | 多 Harness 对等群聊（`群聊 / Group Chat`）的房间持久化、`@handle` 代码块免疫路由、16 KiB 游标增量注入、可配置的接力上限、忙时合并与按成员插话、`group read/post` CLI 及 CH Web 侧栏与直跳交互边界；修改群聊能力时阅读。 |
 | [`architecture/harness-executable-discovery.md`](architecture/harness-executable-discovery.md) | Harness CLI 的跨平台发现、连接页安装指引和 DSH 特殊连接范围；修改安装指引、发现或启动逻辑时阅读。 |
 | [`architecture/harness-session-import.md`](architecture/harness-session-import.md) | 原生会话的本地/远程 Host 导入契约、Broker 转发和恢复边界；扩展导入能力时阅读。 |
 | [`architecture/harness-questions.md`](architecture/harness-questions.md) | 外部 Harness 多选提问卡片、原生单选分流、回答归属与生命周期；修改提问交互时阅读。 |
@@ -46,7 +46,7 @@
 | [`architecture/app-server-transport.md`](architecture/app-server-transport.md) | 原生大历史响应的 WebSocket 与 JSONL 传输边界；排查任务加载、消息大小和转发性能时阅读。 |
 | [`architecture/turn-activity-folding.md`](architecture/turn-activity-folding.md) | 回合过程折叠、同轮多条正式回复、Antigravity 原生回复边界与 `final_answer` 推断规则；修改消息阶段或排查回复折叠时阅读。 |
 | [`architecture/acp-layer-follow-up.md`](architecture/acp-layer-follow-up.md) | 共享 ACP 层的抽取条件与边界；出现第二个适合共享实现的生产 ACP Harness 时阅读。 |
-| [`architecture/acp-implementation-research.md`](architecture/acp-implementation-research.md) | ACP 实现事实记录：本地插件分布、重复职责、会话与进程关系，以及 T3 Code 固定提交的公共 ACP 层和隔离机制；不包含改造方案。 |
+| [`architecture/acp-implementation-research.md`](architecture/acp-implementation-research.md) | ACP 实现事实记录：本地插件分布、重复职责、会话与进程关系及证据边界；不包含改造方案。 |
 
 ## Harness 专项
 
@@ -78,6 +78,12 @@
 | [`harnesses/workbuddy/workbuddy-harness-integration.md`](harnesses/workbuddy/workbuddy-harness-integration.md) | WorkBuddy 国际版与国内版两个 Harness 的内置 CLI 公开 ACP 集成、发行与认证隔离和 Desktop 私有运行时边界；维护 WorkBuddy Adapter 时阅读。 |
 | [`harnesses/cursor/cursor-cli-experimental.md`](harnesses/cursor/cursor-cli-experimental.md) | 实验性 Cursor CLI ACP 插件及能力限制；维护 Cursor Adapter 或发行接入时阅读。 |
 
+### Command Code
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/command-code/command-code-harness-integration.md`](harnesses/command-code/command-code-harness-integration.md) | Command Code 预装 ACP 插件：模型、Effort、权限模式、Taste 原生沿用、只读 V3 历史、Turn 身份与能力边界；维护 Command Code Adapter 时阅读。 |
+
 ### Devin
 
 | 文档 | 内容与阅读时机 |
@@ -95,7 +101,7 @@
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`harnesses/deepseek/dsh-edit-recovery.md`](harnesses/deepseek/dsh-edit-recovery.md) | DSH 原生停止确认、消息修订、V4 Fork、版本化 checkpoint 和补写工具结果的显示；修改恢复流程时阅读。 |
-| [`harnesses/deepseek/dsh-version-validation.md`](harnesses/deepseek/dsh-version-validation.md) | DSH 支持范围与最低版本、0.2.0 与 0.2.1-rc.1、rc.2 源码审计、真实 CLI Gate 与探测证据、限时提问的迟到回答边界；变更版本范围或 Gate 时阅读。 |
+| [`harnesses/deepseek/dsh-version-validation.md`](harnesses/deepseek/dsh-version-validation.md) | DSH 支持范围与最低版本、各版本源码审计、真实 CLI Gate 与探测证据、限时提问的迟到回答边界；变更版本范围或 Gate 时阅读。 |
 
 ### Hermes
 
@@ -165,7 +171,7 @@
 | [`product/web-ui-extensions.md`](product/web-ui-extensions.md) | DSH Web 插件安装、原生前后端运行、资源路由、启停、依赖检查、恢复与原包验证边界；使用或维护界面扩展时阅读。 |
 | [`proposals/ui-extension-plugins.md`](proposals/ui-extension-plugins.md) | 界面扩展目标方案与分步状态：Harness 与界面插件分类、统一管理、DSH 纯 Web 首期范围，以及原生插件和 Codex GUI 分端接入背景。 |
 | [`proposals/web-native-extensions.md`](proposals/web-native-extensions.md) | Web 原生扩展 Phase 1 契约：v2 清单、双轨管理、浏览器宿主、Node 后端和市场索引；包含三路并行实现的分工与接口。 |
-| [`product/standalone-web.md`](product/standalone-web.md) | 同仓库 Web/PWA、Tauri v2 独立原生桌面壳、桌面壳缩放、默认桌面路由、Desktop 已有 SSH/Remote Control 会话、GUI/Web 共享偏好、源码构建、启动隔离及验收限制；开发 Web 或桌面入口时阅读。 |
+| [`product/standalone-web.md`](product/standalone-web.md) | 同仓库 Web/PWA、Tauri v2 独立原生桌面壳、桌面壳缩放、全局后退/前进历史、默认桌面路由、Desktop 已有 SSH/Remote Control 会话、GUI/Web 共享偏好、源码构建、启动隔离及验收限制；开发 Web 或桌面入口时阅读。 |
 | [`../apps/android-shell/README.md`](../apps/android-shell/README.md) | Android 轻量原生 APK 壳：免 GMS、多电脑管理、扫码配对、同源 WebView 隔离、构建与安全说明。 |
 | [`product/web-ios-keyboard-composer-alignment.md`](product/web-ios-keyboard-composer-alignment.md) | 待解决问题：iOS Safari 软键盘下输入框与屏幕底部不贴合的实测数据、根因（页面被 iOS 多滚、`visualViewport` 不可用）、无效做法与备选方向；处理手机键盘布局前阅读。 |
 | [`../packages/remote-relay/README.md`](../packages/remote-relay/README.md) | 独立 Relay 的启动参数、部署要求、控制证书重载、协议与流量限制、元数据日志和本机验证；自建 Docker 部署见产品文档。 |
@@ -200,6 +206,7 @@
 | [`platforms/macos/native-aqua-broker.md`](platforms/macos/native-aqua-broker.md) | 在 macOS Aqua 会话运行远程原生 Harness 插件的 Broker；修改 Broker 时阅读。 |
 | [`platforms/macos/macos-process-observation.md`](platforms/macos/macos-process-observation.md) | macOS shim 与 Host / Web 监管的进程树观察、扫描时机、路径读取优化与安全不变量；修改进程监管时阅读。 |
 | [`platforms/windows/windows-tool-compatibility.md`](platforms/windows/windows-tool-compatibility.md) | Windows Browser Use、Computer Use 和辅助进程路由；修改 Windows 原生工具支持时阅读。 |
+| [`platforms/windows/desktop-proxy.md`](platforms/windows/desktop-proxy.md) | 通过 CodexHost 为 Windows 官方 Codex Desktop 单独配置 Chromium 代理。 |
 
 ## 维护
 
@@ -208,6 +215,7 @@
 | [`operations/remote-thread-read.md`](operations/remote-thread-read.md) | 通过现有 Desktop 远程连接跨 Harness 读取会话；包含部署要求、分页、响应大小与超时限制。 |
 | [`operations/host-runtime-log.md`](operations/host-runtime-log.md) | Host Runtime 日志的位置、内容与边界，以及 Web／Host 会话目录性能日志的按需开关和 Server-Timing；排查崩溃或慢查询时阅读。 |
 | [`operations/codexhost-console.md`](operations/codexhost-console.md) | 本地控制台的静默随启、故障救援弹出、页面功能、停止服务、`app` / `launch-prefs` 命令、诊断、安全与更新边界；排查启动失败或维护控制台时阅读。 |
+| [`operations/environment-variables.md`](operations/environment-variables.md) | 面向用户与运维/自托管部署的 `CODEXHOST_*` 环境变量参考、默认值及 UI/持久化替代项；查阅或新增环境变量前阅读。 |
 | [`NOTICE.md`](NOTICE.md) | Web 控制台打开或刷新时读取的项目公告，含显示开关、标题、类型与正文；默认关闭，发布规则见控制台文档。 |
 | [`operations/repository-maintenance.md`](operations/repository-maintenance.md) | PR 标签、CI 评论和发布前检查自动化；修改仓库自动化时阅读。 |
 

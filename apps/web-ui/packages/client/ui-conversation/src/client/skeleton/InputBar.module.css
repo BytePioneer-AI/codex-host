@@ -54,23 +54,27 @@
   display: flex;
   flex-direction: column;
   width: 100%;
+  min-width: 0;
   max-width: var(--dsh-composer-card-max-width);
 }
 
-/* Codex Desktop recessed inset utility rail (`controls` variant: borderless recessed fill)
-   tucked behind the composer card's top corners. */
+/* Codex Desktop two-tier recessed upper tray tucked seamlessly behind the
+   main composer card with a 14px half-step horizontal inset and hairline edge. */
 .topRail {
   position: relative;
   z-index: 0;
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  margin-inline: 16px;
-  padding: 5px 10px 21px;
+  margin-inline: 14px;
+  padding: 6px 12px 22px;
   margin-bottom: -16px;
-  border: 0;
-  border-radius: 16px 16px 0 0;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, var(--dsw-alias-bg-base));
+  border: 0.5px solid var(--dsw-specific-input-tray-border);
+  border-bottom: 0;
+  border-radius: var(--radius-tray, var(--dsw-radius-xl)) var(--radius-tray, var(--dsw-radius-xl)) 0
+    0;
+  corner-shape: round;
+  background: var(--composer-tray, var(--dsw-specific-input-tray));
   -webkit-user-select: none;
   user-select: none;
 }
@@ -79,35 +83,35 @@
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */
   z-index: 1;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
-  /* figma Input 75:8208: 12px between the text area and the button row; the
-     card's top pad before .InputText tightened from the drawn 10 to 8. */
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  max-width: var(--dsh-composer-card-max-width);
-  padding-top: 8px;
-  /* Input stroke: the light neutral (l2, one step above the menus' l1),
-     drawn as the elevation hairline so it costs no layout; the shadow is the
-     soft elevation tier. Fill: the input surface token (elevated in dark). */
+  min-width: 0;
+  padding-top: 14px;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-panel);
-  background: var(--dsw-specific-input-major);
-  box-shadow: var(--dsw-elevation-soft);
-  /* The draft text follows the Settings font-size preference (the textarea,
-     mirror, and backdrop all inherit from here, so the three layers stay in
-     step); the line height keeps the default 10px leading via the shared px
-     delta. */
+  --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke);
+  border-radius: var(--radius-composer, 22px);
+  corner-shape: round;
+  background: var(--composer-surface, var(--dsw-specific-input-major));
+  box-shadow: var(--dsw-elevation-composer);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
   font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-  /* Elevated surface in dark, same as the menus: the draft scrollport inside
-     scrolls once the composer hits its height cap, so the thumb takes the l2
-     pair. Declared on the card because the elevation belongs to the surface,
-     and the custom properties inherit down to the box that actually scrolls
-     (see ui-theme styles/scrollbar.css for the rebinding contract). */
+  line-height: calc(21px + var(--dsh-content-font-delta, 0px));
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.card:not(.cardWorkspaceTrigger):not(.cardWorkspaceFileDrop):focus-within {
+  --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke-focus);
+}
+
+/* Keep the draft, its mirror, and its backdrop at the same mobile size. */
+:global([data-phone]) .card,
+.card:has(.row[data-phone-toolbar]) {
+  font-size: max(16px, var(--dsh-content-font-size, 14px));
+  line-height: max(26px, 24px + var(--dsh-content-font-delta, 0px));
 }
 
 /* The existing hero/active composer stacking contexts hold the material behind
@@ -115,30 +119,36 @@
    viewport-anchored and does not create a new stacking context on the card. */
 @supports (backdrop-filter: blur(14px)) or (-webkit-backdrop-filter: blur(14px)) {
   :global(body[data-codexhost-wallpaper]) .card,
-  :global([data-phone]) .card {
+  :global([data-phone]) .root:not(.hero) .card {
     background: transparent;
     box-shadow: none;
+    transition: none;
   }
 
   :global(body[data-codexhost-wallpaper]) .card::before,
-  :global([data-phone]) .card::before {
+  :global([data-phone]) .root:not(.hero) .card::before {
     content: "";
     position: absolute;
     inset: 0;
     z-index: -1;
     border-radius: inherit;
+    corner-shape: round;
     background: color-mix(in srgb, var(--dsw-specific-input-major) 60%, transparent);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
     box-shadow:
       inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-bg-layer-3) 65%, transparent),
-      var(--dsw-elevation-soft),
+      var(--dsw-elevation-composer),
       0 8px 24px -12px var(--dsw-alias-bg-mask-2);
     pointer-events: none;
   }
 
-  :global(body:not([data-codexhost-wallpaper]) [data-phone]) .card::before {
-    background: color-mix(in srgb, var(--dsw-specific-input-major) 24%, transparent);
+  :global(body:not([data-codexhost-wallpaper]) [data-phone]) .root:not(.hero) .card::before {
+    background: color-mix(
+      in srgb,
+      var(--composer-surface, var(--dsw-specific-input-major)) 82%,
+      transparent
+    );
     -webkit-backdrop-filter: blur(14px);
     backdrop-filter: blur(14px);
   }
@@ -146,13 +156,13 @@
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :global(body[data-codexhost-wallpaper]) .card,
-  :global([data-phone]) .card {
+  :global([data-phone]) .root:not(.hero) .card {
     background: var(--dsw-specific-input-major);
-    box-shadow: var(--dsw-elevation-soft);
+    box-shadow: var(--dsw-elevation-composer);
   }
 
   :global(body[data-codexhost-wallpaper]) .card::before,
-  :global([data-phone]) .card::before {
+  :global([data-phone]) .root:not(.hero) .card::before {
     display: none;
   }
 }
@@ -178,7 +188,7 @@
   inset: 0;
   box-sizing: border-box;
   border: 1px dashed currentColor;
-  border-radius: var(--dsw-radius-panel);
+  border-radius: inherit;
   color: var(--dsw-alias-border-l4);
   transition: color 100ms ease;
   pointer-events: none;
@@ -195,15 +205,49 @@
   color: var(--dsw-alias-state-business-primary);
 }
 
-/* Inline notice rows (feature-owned, above the draft). The slot anchor is
-   always present and `display: contents`, so the notices are this flex
-   column's items. Spacing rides the notices themselves: an empty slot adds no
-   box, and no `:has()` rule has to flip the container, which iOS Safari
-   does not reliably re-evaluate when a notice mounts later. */
+.cardWorkspaceFileDrop {
+  --dsw-elevation-stroke-color: var(--dsw-alias-state-business-primary);
+
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent),
+    var(--dsw-elevation-composer);
+}
+
+.cardWorkspaceFileDrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--dsw-alias-state-business-primary);
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
+  pointer-events: none;
+}
+
+.workspaceFileDropHint {
+  position: absolute;
+  top: -28px;
+  left: 14px;
+  z-index: 4;
+  padding: 2px 10px;
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, var(--dsw-alias-border-l2));
+  border-radius: 999px;
+  box-shadow: var(--dsw-elevation-soft);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* Keep both this wrapper and the slot anchor out of the card's flex layout.
+   Only visible notices should consume a gap. This also lets Safari show
+   late notices without relying on :has() to reveal the wrapper. */
 .inlineNotices {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: contents;
   -webkit-user-select: text;
   user-select: text;
 }
@@ -277,20 +321,18 @@
    bar inset. */
 .input {
   box-sizing: border-box;
-  /* Docked floor: one 24px line + 4px top pad = 28 content height; 36 leaves
-     an 8px breath below the line (the hero keeps its own 52px floor below). */
   min-height: 36px;
-  padding: 4px 8px 0 14px;
+  padding: 1px 12px 0 16px;
   font-family: var(--dsw-font-family);
   font-size: inherit;
   line-height: inherit;
+  letter-spacing: 0;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
   outline: none;
   color: var(--dsw-alias-label-primary);
-  /* Business blue, not brand-primary: that token resolves to ink in this sheet. */
-  caret-color: var(--dsw-alias-state-business-primary);
+  caret-color: var(--dsw-alias-label-primary);
   -webkit-user-select: text;
   user-select: text;
 }
@@ -323,8 +365,9 @@
    36px floor. */
 .placeholder {
   position: absolute;
-  inset: 4px 8px auto 14px;
+  inset: 1px 12px auto 16px;
   color: var(--dsw-alias-label-caption);
+  letter-spacing: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -378,16 +421,9 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  /* 2px moved from the bottom pad to the top: the whole control row sits 2px
-     lower in the card (it read too high against the textarea) while the
-     controls' own centering stays untouched. */
-  padding: 2px 8px 6px;
+  gap: 8px;
+  padding: 2px 8px 8px;
   min-width: 0;
-  /* Size container so the chips inside can collapse to icon-only when the
-     card runs out of row width (PermissionSelect @container rule). Anonymous
-     on purpose: CSS modules hash container-name per module, so a name declared
-     here can never match a query in another module's sheet. */
   container-type: inline-size;
   -webkit-user-select: none;
   user-select: none;
@@ -410,22 +446,17 @@
    Read-only; both gaps settled on 12 so the pill chips read as separate
    controls without drifting from the + control. */
 .tools {
-  gap: 12px;
+  gap: 6px;
 }
 
 .modes {
-  gap: 12px;
+  gap: 6px;
 }
 
 .trailing {
   flex: none;
-  /* Wrap keeps the left mode chips and the right controls apart when the card
-     runs out of row width: the trailing group (model + send) moves to its own
-     line instead of the left group shrinking until its chip overlaps the
-     model trigger (external:107). The auto margin re-anchors it right on the
-     wrapped line; on a single line space-between already pins it right. */
   margin-left: auto;
-  gap: 12px;
+  gap: 8px;
 }
 
 /* Compact spacing preserves room for the fixed-width controls in narrow cards. */
@@ -446,13 +477,22 @@
   border: none;
   border-radius: 999px;
   corner-shape: round;
-  background: var(--dsw-specific-selector);
+  background: transparent;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .add:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover-solid);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.add:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
 .add:disabled {
@@ -492,37 +532,88 @@
   cursor: default;
 }
 
-/* Primary send (figma IconButton 34:10465): 34px circle, #3964FE light /
-   #679EFE dark — the info-fill pair (500→400), NOT button-primary (ink);
-   white glyph; empty text = 0.4 opacity. */
+/* Concentric 28px circular send/stop button matching Codex Desktop's
+   22px composer radius (14px button radius + 8px edge inset). */
 .primary {
   display: grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: 999px;
   corner-shape: round;
-  background: var(--dsw-alias-button-info-fill);
-  /* Static white, not the foreground token: the arrow stays white on the blue
-     fill in both themes (design 34:10465). */
-  color: #fff;
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
   cursor: pointer;
-  transition: background-color 100ms ease;
-  /* Opts out of the row's 2px downward shift (.row top pad): the send circle
-     keeps its original seat while the smaller chips sit lower. Transform, not
-     margin, so flex centering math is untouched. */
-  transform: translateY(-2px);
+  transition:
+    background-color 140ms ease,
+    opacity 140ms ease,
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .primary:hover:not(:disabled) {
-  background: var(--dsw-alias-button-info-hover);
+  background: var(--dsw-alias-button-primary-hover);
+}
+
+.primary:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 .primary:disabled {
-  opacity: 0.4;
+  opacity: 0.28;
   cursor: default;
+}
+
+.primaryGlyphStack {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.primaryGlyph {
+  position: absolute;
+  inset: 0;
+  width: 14px;
+  height: 14px;
+  transition:
+    opacity 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.primary[data-primary-mode="send"] .primaryGlyphSend {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.primary[data-primary-mode="send"] .primaryGlyphStop,
+.primary[data-primary-mode="resume"] .primaryGlyphStop {
+  opacity: 0;
+  transform: scale(0.55) rotate(-18deg);
+}
+
+.primary[data-primary-mode="stop"] .primaryGlyphSend,
+.primary[data-primary-mode="resume"] .primaryGlyphSend {
+  opacity: 0;
+  transform: translateY(-3px) scale(0.65);
+}
+
+.primary[data-primary-mode="stop"] .primaryGlyphStop {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.primaryGlyphResume {
+  opacity: 0;
+  transform: scale(0.55);
+}
+
+.primary[data-primary-mode="resume"] .primaryGlyphResume {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .retry {
@@ -542,18 +633,25 @@
   display: contents;
 }
 
-/* Only AppFrame's phone posture changes the layout. The middle scrollport
+/* Phone and narrow panes share a single row. The middle scrollport
    stops before both fixed seats, so no opaque backing is needed over glass.
    It must not establish a containing block: the absolute seats belong to
    .row, outside this descendant scrollport's overflow clip. */
 .row[data-phone-toolbar] {
+  --dsh-composer-edge-inset: 2px;
+  --dsh-composer-edge-gap: 2px;
+  --dsh-composer-harness-width: 44px;
+  padding-inline: var(--dsh-composer-edge-inset);
   flex-wrap: nowrap;
   position: relative;
-  gap: 4px;
+  gap: var(--dsh-composer-edge-gap);
+}
+
+.row[data-phone-toolbar][data-model-compact] {
+  --dsh-composer-edge-gap: 0px;
 }
 
 .row[data-phone-toolbar] .controlScroll {
-  --dsh-composer-edge-gap: 4px;
   display: flex;
   flex: 1;
   align-items: center;
@@ -565,6 +663,13 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
+}
+
+.row[data-phone-toolbar] .controlScroll:has([data-toolbar-fixed="harness"]) {
+  margin-right: calc(
+    var(--dsh-composer-end-width, 44px) + var(--dsh-composer-harness-width) + 2 *
+      var(--dsh-composer-edge-gap)
+  );
 }
 
 .row[data-phone-toolbar] .controlScroll::-webkit-scrollbar {
@@ -593,15 +698,18 @@
 }
 
 .row[data-phone-toolbar] .standardControls {
-  flex: 0 1 auto;
-  gap: 4px;
+  flex: none;
+  width: max-content;
+  gap: var(--dsh-composer-edge-gap);
   min-width: 0;
   margin-left: 0;
 }
 
-.row[data-phone-toolbar][data-toolbar-measuring] .standardControls {
-  flex: none;
-  width: max-content;
+@media (pointer: coarse) {
+  .row[data-phone-toolbar] .controlScroll button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 .row[data-phone-toolbar] .addSeat,
@@ -616,11 +724,11 @@
 }
 
 .row[data-phone-toolbar] .addSeat {
-  left: 8px;
+  left: var(--dsh-composer-edge-inset);
 }
 
 .row[data-phone-toolbar] .submitSeat {
-  right: 8px;
+  right: var(--dsh-composer-edge-inset);
   margin-left: 0;
 }
 
@@ -634,12 +742,13 @@
   background-clip: padding-box;
 }
 
-.row[data-phone-toolbar] .add {
+.row[data-phone-toolbar] .add,
+.row[data-phone-toolbar] .primary {
   border: 8px solid transparent;
 }
 
-.row[data-phone-toolbar] .primary {
-  border: 7px solid transparent;
+.row[data-phone-toolbar] .primary:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 /* Voice/activity takeover uses the resident desktop groups in normal flow. */
@@ -810,4 +919,16 @@
 :global([data-phone]) .pendingHarness {
   width: 36px;
   height: 36px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .add,
+  .primary,
+  .primaryGlyph {
+    transition: none;
+  }
+
+  .pending {
+    animation: none;
+  }
 }

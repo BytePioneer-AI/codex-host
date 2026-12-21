@@ -6,6 +6,7 @@ import {
   harnessPermissionModeCatalogSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
   decodeHarnessPluginRoute,
 } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -36,6 +37,7 @@ import {
   shouldReloadExternalCatalogAfterAvailabilityRefresh,
   shouldRetryExternalThreadUsage,
   shouldTransferComposerState,
+  openLocalDesktopThread,
 } from "../src/renderer-binding-probe.js";
 import {
   editorForElement,
@@ -1757,6 +1759,7 @@ describe("Renderer Composer DOM behavior", () => {
 
   it("persists explicit configuration selections only for a new-Thread draft", () => {
     expect(shouldPersistNewThreadConfigurationSelection("draft")).toBe(true);
+    expect(shouldPersistNewThreadConfigurationSelection("draft", true)).toBe(false);
     expect(shouldPersistNewThreadConfigurationSelection("locked")).toBe(false);
   });
 
@@ -1851,5 +1854,53 @@ describe("Renderer Composer DOM behavior", () => {
     }
 
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("opens local Desktop Threads via native route first and falls back to sidebar click only when navigation fails", async () => {
+    const threadId = hostThreadIdSchema.parse("role-thread-1");
+    const controller = new AbortController();
+    const opened: string[] = [];
+
+    await openLocalDesktopThread(
+      threadId,
+      controller.signal,
+      async (id) => {
+        opened.push(`native:${id}`);
+      },
+      async (id) => {
+        opened.push(`fallback:${id}`);
+      },
+    );
+    expect(opened).toEqual(["native:role-thread-1"]);
+
+    opened.length = 0;
+    await openLocalDesktopThread(
+      threadId,
+      controller.signal,
+      async () => {
+        throw new Error("Codex navigation is unavailable");
+      },
+      async (id, options) => {
+        opened.push(`fallback:${options.hostId}:${id}`);
+      },
+    );
+    expect(opened).toEqual(["fallback:local:role-thread-1"]);
+
+    opened.length = 0;
+    const abortController = new AbortController();
+    await expect(
+      openLocalDesktopThread(
+        threadId,
+        abortController.signal,
+        async () => {
+          abortController.abort(new DOMException("aborted", "AbortError"));
+          throw abortController.signal.reason;
+        },
+        async (id) => {
+          opened.push(`fallback:${id}`);
+        },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(opened).toEqual([]);
   });
 });

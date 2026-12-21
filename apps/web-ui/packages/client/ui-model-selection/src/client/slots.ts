@@ -14,10 +14,10 @@ import type { ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 /** Availability of cross-Harness context handoff for the current session. */
 export type HarnessHandoffStatus = "ready" | "pending" | "unavailable" | "unsupported";
 
-/** Local-Host Role binding for this Session's Harness picker. */
+/** Host-scoped Role binding for this Session's Harness picker. */
 export interface RoleSelectionControl {
-  readonly store: SnapshotStore<AgentRoleState>;
-  readonly load: () => void;
+  readonly store: Pick<SnapshotStore<AgentRoleState>, "subscribe" | "getSnapshot">;
+  readonly load: (retryError?: boolean) => void;
   readonly subscribe: (listener: () => void) => () => void;
   /** Role a blank draft is bound to, or null. */
   readonly getDraftRoleSlug: () => string | null;
@@ -50,7 +50,7 @@ export interface ModelSelectInjected {
     selection: ModelSelection,
     roleSlug?: string | null,
   ) => Promise<RemoteResult<void> | undefined>;
-  /** Roles offered beside native Harnesses; local Host Sessions only. */
+  /** Roles offered beside native Harnesses for local and remote Peer Host Sessions. */
   roles?: RoleSelectionControl;
   /** Frozen Role identity of the owning Thread, including read-only remote Threads. */
   roleSnapshot?: {

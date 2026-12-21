@@ -14,14 +14,13 @@
       "default": "./lib/client.js"
     },
     "./src/*": "./src/*",
-    "./package.json": "./package.json",
-    "./brand-font.css": "./src/styles/brand-font.css"
+    "./package.json": "./package.json"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "*",
     "@deepseek-ai/dsh-client-store": "*",
     "@deepseek-ai/dsh-client-ui-primitives": "*",
-    "react": "^18.2.0",
+    "react": "^19.0.0",
     "clsx": "^2.0.0"
   },
   "dsh": {

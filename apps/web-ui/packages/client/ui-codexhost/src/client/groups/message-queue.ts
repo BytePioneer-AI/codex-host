@@ -10,12 +10,14 @@
  */
 import {
   composeAnnotatedMessage,
-  type GroupAttachment,
-  type GroupMember,
-  type GroupMessage,
-  type GroupPendingWake,
-  type GroupRoom,
   type ResponseAnnotation,
+} from "@codexhost/shared-contracts/annotations";
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  GroupPendingWake,
+  GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -23,6 +25,7 @@ import type { GroupDraftAnnotation } from "./composer-drafts.ts";
 import { deriveMemberRuntimeStatus, type GroupPendingInteractionKind } from "./derive.ts";
 import {
   deriveGroupComposerReplyTarget,
+  hasGroupSteerMention,
   reconcileMentionSpans,
   serializeMentionDraft,
   type GroupReplyTargetResolution,
@@ -68,6 +71,9 @@ export interface GroupQueuedMessage {
   readonly attachments: readonly GroupAttachment[];
   readonly annotations: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number | undefined;
+  readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
+  readonly private?: boolean | undefined;
   readonly createdAt: number;
   readonly sending?: boolean | undefined;
   readonly error?: string | null | undefined;
@@ -80,6 +86,9 @@ export interface GroupQueuedMessageInput {
   readonly attachments?: readonly GroupAttachment[] | undefined;
   readonly annotations?: readonly GroupDraftAnnotation[] | undefined;
   readonly replyToSeq?: number | undefined;
+  readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
+  readonly private?: boolean | undefined;
 }
 
 export interface GroupRoomQueueSnapshot {
@@ -100,7 +109,12 @@ export const EMPTY_GROUP_ROOM_QUEUE: GroupRoomQueueSnapshot = Object.freeze({
 
 type WaitRoom = Pick<
   GroupRoom,
-  "members" | "unmentionedPolicy" | "unmentionedMemberId" | "lastSpeakerMemberId" | "pendingWakes"
+  | "members"
+  | "unmentionedPolicy"
+  | "unmentionedMemberId"
+  | "lastSpeakerMemberId"
+  | "pendingWakes"
+  | "steerTargets"
 >;
 
 /**
@@ -110,12 +124,22 @@ type WaitRoom = Pick<
 export function evaluateGroupMessageWaitState(input: {
   readonly room: WaitRoom;
   readonly content: string;
+  readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly recentlyAwakenedMemberIds?: ReadonlySet<string> | undefined;
 }): GroupMessageWaitEvaluation {
-  const { room, content, sessionList, sessionStatuses, recentlyAwakenedMemberIds } = input;
-  const target = deriveGroupComposerReplyTarget({ room, content });
+  const {
+    room,
+    content,
+    replyToMemberId,
+    replyWake,
+    sessionList,
+    sessionStatuses,
+    recentlyAwakenedMemberIds,
+  } = input;
+  const target = deriveGroupComposerReplyTarget({ room, content, replyToMemberId, replyWake });
   if (target.members.length === 0) {
     return { target, waitingMembers: [], readyMembers: [], shouldQueue: false };
   }
@@ -136,7 +160,10 @@ export function evaluateGroupMessageWaitState(input: {
       });
       continue;
     }
-    if (runtime.status === "running") {
+    if (
+      runtime.status === "running" ||
+      room.steerTargets?.some((t) => t.memberId === member.memberId)
+    ) {
       waitingMembers.push({ member, reason: "running" });
       continue;
     }
@@ -159,7 +186,8 @@ export function evaluateGroupMessageWaitState(input: {
     target,
     waitingMembers,
     readyMembers,
-    shouldQueue: waitingMembers.length > 0 && readyMembers.length === 0,
+    shouldQueue:
+      waitingMembers.length > 0 && readyMembers.length === 0 && !hasGroupSteerMention(content),
   };
 }
 
@@ -386,6 +414,9 @@ export class GroupMessageQueueStore {
       attachments: input.attachments ? [...input.attachments] : [],
       annotations: input.annotations ? [...input.annotations] : [],
       ...(input.replyToSeq === undefined ? {} : { replyToSeq: input.replyToSeq }),
+      ...(input.replyToMemberId === undefined ? {} : { replyToMemberId: input.replyToMemberId }),
+      ...(input.replyWake === false ? { replyWake: false } : {}),
+      ...(input.private === true ? { private: true } : {}),
       createdAt: Date.now(),
       sending: false,
       error: null,

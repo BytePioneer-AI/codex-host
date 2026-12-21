@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessResult,
   HarnessSession,
   HarnessSubagentCapability,
@@ -16,6 +17,12 @@ import {
   type HarnessInstallationState,
 } from "@codexhost/shared-contracts";
 import { AcpTransport } from "./acp-transport.js";
+import {
+  createMiniMaxAuth,
+  type MiniMaxAuthController,
+  type MiniMaxRunLogout,
+  type MiniMaxSpawnLogin,
+} from "./auth.js";
 import { capabilities, Configuration } from "./configuration.js";
 import { readHistory, validateSessionRef } from "./history.js";
 import { cliVersion, dataRoot, resolveMiniMaxCode } from "./installation.js";
@@ -56,18 +63,42 @@ async function verifiedCli(
   return version;
 }
 
+export interface MiniMaxCodeAdapterOptions {
+  readonly authSlotsDir?: string;
+  readonly spawnLogin?: MiniMaxSpawnLogin;
+  readonly runLogout?: MiniMaxRunLogout;
+  readonly promptIdleTimeoutMs?: number;
+}
+
 export class MiniMaxCodeAdapter implements HarnessAdapter {
   readonly harnessId = HARNESS_ID;
   readonly liveCommandCatalog = true;
+  readonly auth: HarnessAuthCapability;
+  readonly #auth: MiniMaxAuthController;
   readonly #sessions = new Set<MiniMaxSession>();
   readonly #inspections = new Set<AcpTransport>();
+  readonly #promptIdleTimeoutMs: number | undefined;
   #availability: { cwd: string; checkedAt: number } | undefined;
   #closed = false;
 
   constructor(
     readonly environment: NodeJS.ProcessEnv,
     readonly launchCommand?: string,
-  ) {}
+    options: MiniMaxCodeAdapterOptions = {},
+  ) {
+    this.#promptIdleTimeoutMs = options.promptIdleTimeoutMs;
+    this.#auth = createMiniMaxAuth({
+      ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+      environment: this.environment,
+      resolveInvocation: () => resolveMiniMaxCode(this.environment, this.launchCommand),
+      ...(options.spawnLogin ? { spawnLogin: options.spawnLogin } : {}),
+      ...(options.runLogout ? { runLogout: options.runLogout } : {}),
+      onAuthChanged: () => {
+        this.#availability = undefined;
+      },
+    });
+    this.auth = this.#auth;
+  }
 
   async installation(action: "check" | "update"): Promise<HarnessInstallationState> {
     if (action === "update")
@@ -99,8 +130,9 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
         Date.now() - this.#availability.checkedAt < AVAILABILITY_TTL_MS
       )
         return this.#available();
-      const invocation = resolveMiniMaxCode(this.environment, this.launchCommand);
-      const version = await verifiedCli(invocation, this.environment, cwd);
+      const env = await this.#auth.resolveEnvironment(this.environment);
+      const invocation = resolveMiniMaxCode(env, this.launchCommand);
+      const version = await verifiedCli(invocation, env, cwd);
       this.#requireOpen();
       if (availabilityOnly) {
         this.#availability = { cwd, checkedAt: Date.now() };
@@ -109,7 +141,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
       transport = new AcpTransport(
         invocation,
         cwd,
-        this.environment,
+        env,
         {
           sessionUpdate: () => {},
           requestPermission: () => ({ outcome: { outcome: "cancelled" } }),
@@ -173,6 +205,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
   }
 
   readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
     readSnapshot: async (input) => {
       try {
         this.#requireOpen();
@@ -223,15 +256,22 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
           "unattended-full-access requires MiniMax Code's bypassPermissions mode",
         );
       }
-      const env = { ...this.environment, ...input.environment };
+      const env = await this.#auth.resolveEnvironment(this.environment, input.environment);
       const cwd = workspace(input.cwd);
       const root = dataRoot(env, cwd);
       if (input.kind === "resume") validateSessionRef(input.nativeRef, root);
       const invocation = resolveMiniMaxCode(env, this.launchCommand);
       const version = await verifiedCli(invocation, env, cwd);
       this.#requireOpen();
-      const opened = new MiniMaxSession(cwd, root, invocation, env, () =>
-        this.#sessions.delete(opened),
+      const opened = new MiniMaxSession(
+        cwd,
+        root,
+        invocation,
+        env,
+        () => this.#sessions.delete(opened),
+        this.#promptIdleTimeoutMs === undefined
+          ? {}
+          : { promptIdleTimeoutMs: this.#promptIdleTimeoutMs },
       );
       session = opened;
       this.#sessions.add(opened);
@@ -250,10 +290,10 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
 
   async close(): Promise<void> {
     this.#closed = true;
-    await Promise.all(
-      [...this.#sessions]
-        .map((session) => session.close())
-        .concat([...this.#inspections].map((transport) => transport.close())),
-    );
+    await Promise.all([
+      Promise.resolve(this.#auth.dispose?.()),
+      ...[...this.#sessions].map((session) => session.close()),
+      ...[...this.#inspections].map((transport) => transport.close()),
+    ]);
   }
 }

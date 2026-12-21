@@ -8,13 +8,15 @@ import { createConsoleConnectionDiagnostics } from "./console/connection-diagnos
 import consoleComponentsCss from "./console/components.css";
 import usageCss from "./console/usage/usage.css";
 import { startAgentGroupSync } from "./agent-group-sync.js";
-import { getSharedAgentGroupPreferenceStore } from "./agent-group-preference.js";
+import { getAgentGroupPreferenceStore } from "./agent-group-preference.js";
 import { installRendererHarnessPreferenceSync } from "./renderer-harness-preferences.js";
 import { installIdleReleasePreferenceSync } from "./renderer-idle-release-preference.js";
 import { createRendererModelClient, type RendererModelClient } from "./renderer-model-client.js";
 import coloredBrandCss from "./renderer-brand-mark.css";
 import accountsCss from "./settings/accounts.css";
 import delegationCss from "./settings/delegation.css";
+import sponsorEffectsCss from "./settings/sponsor-effects.css";
+import aboutPageCss from "./settings/about-page.css";
 import { RendererSettingsPageScope, type RendererSettingsPageDefinition } from "./settings/core.js";
 import { mountIdleReleaseControls } from "./settings/idle-release-controls.js";
 import { preferenceId } from "./settings/preference-ui.js";
@@ -45,8 +47,11 @@ const WEB_LAYOUT_CSS = `.settings-page { background: transparent; overflow: visi
 interface WebSettingsMountOptions {
   locale: string;
   colorScheme: "light" | "dark";
-  subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void;
+  subscribeInspectionChanged?: (
+    listener: (harnessId?: string, directoryChanged?: boolean) => void,
+  ) => () => void;
   installationCache?: CliInstallationCache;
+  navigateToPage?: (pageId: string) => boolean;
 }
 
 let sharedConnectionDiagnostics: RendererConnectionDiagnostics | null = null;
@@ -110,7 +115,7 @@ function getWebSettingsStyleSheet(): CSSStyleSheet {
   if (!cachedSettingsSheet) {
     cachedSettingsSheet = new CSSStyleSheet();
     cachedSettingsSheet.replaceSync(
-      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${consoleComponentsCss}\n${usageCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
+      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${consoleComponentsCss}\n${usageCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
     );
   }
   return cachedSettingsSheet;
@@ -132,7 +137,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
   const modelClient = createRendererModelClient([manager]);
   if (!modelClient) throw new Error("Web Host client is unavailable");
   const stopGroupSync = startAgentGroupSync(
-    getSharedAgentGroupPreferenceStore(),
+    getAgentGroupPreferenceStore("local"),
     () => modelClient,
     { migrateLegacy: false },
   );
@@ -163,7 +168,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       modelClient.getReleaseAnnouncement?.(params) ?? Promise.resolve(null),
   };
   const usageStatistics = createWebUsageStatisticsSource({
-    local: (method, params) => manager.sendRequest(method, params),
+    local: (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
     call: webServerCall,
   });
   const page = [
@@ -204,6 +209,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       content,
       signal: scope.signal,
       runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      ...(options.navigateToPage ? { navigateToPage: options.navigateToPage } : {}),
     });
   } catch {
     content.textContent = messages.pageUnavailable;

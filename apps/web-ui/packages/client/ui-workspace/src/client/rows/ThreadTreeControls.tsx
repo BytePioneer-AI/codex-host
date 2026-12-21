@@ -10,11 +10,7 @@ import {
 } from "react";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import { useThreadTreeView } from "./ThreadTreeView.tsx";
-import {
-  effectiveThreadDescendantCount,
-  threadChildrenMoreInfo,
-  threadChildrenOverflowKey,
-} from "../thread-tree.ts";
+import { threadChildrenMoreInfo, threadChildrenOverflowKey } from "../thread-tree.ts";
 import type { SessionNode } from "../tree.ts";
 import css from "./ThreadTreeControls.module.css";
 import { threadTreeSummary } from "./thread-tree-presentation.ts";
@@ -38,6 +34,57 @@ export function ThreadTreeRows({
   return roots.map((node) => (
     <ThreadTreeBranch key={node.id} node={node} rowKeyOf={rowKeyOf} renderRow={children} />
   ));
+}
+
+/**
+ * Group Chat row wrapped in the same delegation tree container and curved SVG
+ * connectors as ordinary delegated Threads, supporting arbitrary member -> child ->
+ * grandchild delegation nesting via `ThreadTreeRows`.
+ */
+export function GroupThreadTreeBranch({
+  groupKey,
+  memberNodes,
+  expanded,
+  rowKeyOf,
+  header,
+  renderMemberRow,
+}: {
+  groupKey: string;
+  memberNodes: readonly SessionNode[];
+  expanded: boolean;
+  rowKeyOf: (id: string) => string;
+  header: ReactNode;
+  renderMemberRow: (node: SessionNode) => ReactNode;
+}) {
+  const groupId = useId();
+  const hasGroupContent = memberNodes.length > 0;
+  return (
+    <div className={css.branch} data-group-thread-branch={groupKey}>
+      {header}
+      {hasGroupContent && (
+        <div
+          id={groupId}
+          role="group"
+          hidden={!expanded}
+          data-thread-guide={expanded ? "" : undefined}
+          className={css.children}
+          style={
+            {
+              "--dsh-thread-guide-indent": "0px",
+              "--dsh-thread-parent-icon-size": "18px",
+              "--dsh-thread-guide-parent-gap": "11px",
+            } as CSSProperties
+          }
+        >
+          {expanded && (
+            <ThreadTreeRows roots={memberNodes} rowKeyOf={rowKeyOf}>
+              {renderMemberRow}
+            </ThreadTreeRows>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ThreadChildrenMoreButton({
@@ -84,7 +131,7 @@ function ThreadChildrenMoreButton({
       type="button"
       className={css.moreChildren}
       data-row-key={threadChildrenOverflowKey(parentId, parentRowKey)}
-      data-thread-parent={parentId}
+      data-thread-parent={parentRowKey}
       data-thread-children-more={parentId}
       disabled={loading}
       aria-busy={loading || undefined}
@@ -193,11 +240,13 @@ function ThreadTreeBranch({
 
 export function ThreadTreeSummary({
   node,
+  count,
   title,
   toggle,
   t,
 }: {
   node: SessionNode;
+  count: number;
   title: string;
   toggle: () => void;
   t: WorkspaceBrowserProps["t"];
@@ -215,7 +264,6 @@ export function ThreadTreeSummary({
     };
   }, []);
   const tree = node.tree;
-  const count = effectiveThreadDescendantCount(node);
   if (count === 0) return null;
   const activity = tree?.activity ?? { running: 0, pendingInteraction: 0, completed: 0 };
   const summary = threadTreeSummary(count, activity, t);

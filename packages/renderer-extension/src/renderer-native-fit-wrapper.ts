@@ -51,6 +51,11 @@ import {
 
 const MAX_OVERLAY_WALK_DEPTH = 4;
 
+export interface NativeFitControlGroup {
+  group: HTMLElement;
+  groupGrows: boolean;
+}
+
 export interface NativeFitControlWrapper {
   wrapper: HTMLElement;
   slot: HTMLElement;
@@ -127,11 +132,11 @@ function isDiv(element: Element | null | undefined): element is HTMLElement {
   return element !== null && element !== undefined && element.localName === "div";
 }
 
-function findNativeFitControlGroup(
-  wrapper: HTMLElement,
+function matchDirectNativeFitControlGroup(
+  node: Element,
   composer: Element,
-): { group: HTMLElement; groupGrows: boolean } | null {
-  const groupInner = wrapper.parentElement;
+): NativeFitControlGroup | null {
+  const groupInner = node.parentElement;
   const groupOuter = groupInner?.parentElement;
   if (
     !isDiv(groupInner) ||
@@ -161,6 +166,168 @@ function findNativeFitControlGroup(
     group: groupOuter,
     groupGrows: Number.isFinite(flexGrow) && flexGrow > 0,
   };
+}
+
+/**
+ * Detects Desktop's outer `min-width: min-content` fit-group container around
+ * a native composer control even when the button has no `<span>` fit-wrapper
+ * (for example, Desktop builds that render the Permissions button without
+ * `fitLabel` directly inside the fit-group).
+ */
+export function findNativeFitControlGroup(
+  element: Element | null | undefined,
+  composer: Element,
+): NativeFitControlGroup | null {
+  if (!element) return null;
+  // Check the pure-DOM `div > div` single-child structure before reading
+  // computed styles so plain non-fit layouts never flush styles.
+  const intermediateNodes: Element[] = [];
+  let anchor: Element | null = element;
+  // `depth === 0` checks `element` directly inside `groupInner > groupOuter`;
+  // `depth` 1..MAX_OVERLAY_WALK_DEPTH walks past up to `MAX_OVERLAY_WALK_DEPTH`
+  // intermediate `display: contents` wrappers (matching `captureFitGroupPath`'s
+  // `MAX_OVERLAY_WALK_DEPTH + 2` ancestor budget).
+  for (
+    let depth = 0;
+    anchor && anchor !== composer && depth <= MAX_OVERLAY_WALK_DEPTH;
+    depth += 1
+  ) {
+    const groupInner: HTMLElement | null = anchor.parentElement;
+    const groupOuter: HTMLElement | null = groupInner?.parentElement ?? null;
+    if (
+      isDiv(groupInner) &&
+      isDiv(groupOuter) &&
+      groupInner !== composer &&
+      groupOuter !== composer &&
+      groupOuter.parentElement &&
+      (typeof composer.contains !== "function" || composer.contains(groupOuter)) &&
+      groupOuter.children.length === 1 &&
+      groupOuter.children[0] === groupInner &&
+      intermediateNodes.every(isDisplayContentsElement)
+    ) {
+      const matched = matchDirectNativeFitControlGroup(anchor, composer);
+      if (matched) return matched;
+    }
+    if (!groupInner || groupInner === composer) break;
+    intermediateNodes.push(groupInner);
+    anchor = groupInner;
+  }
+  return null;
+}
+
+interface CachedFitGroupPathNode {
+  element: HTMLElement;
+  parent: HTMLElement | null;
+  hasSingleChild: boolean;
+  firstChild: Element | null;
+  hidden: boolean;
+  classAttr: string | null;
+  styleAttr: string | null;
+}
+
+interface CachedFitControlGroup {
+  composer: Element;
+  element: Element;
+  elementParent: HTMLElement | null;
+  result: NativeFitControlGroup | null;
+  path: readonly CachedFitGroupPathNode[];
+}
+
+const fitControlGroupCache = new WeakMap<object, CachedFitControlGroup>();
+
+function captureFitGroupPath(
+  element: Element,
+  composer: Element,
+  stopAt: HTMLElement | null,
+): CachedFitGroupPathNode[] {
+  const path: CachedFitGroupPathNode[] = [];
+  const maxSteps = MAX_OVERLAY_WALK_DEPTH + 2;
+  let node: HTMLElement | null = element.parentElement;
+  for (let step = 0; node && node !== composer && step < maxSteps; step += 1) {
+    const hasSingleChild = node.children.length === 1;
+    path.push({
+      element: node,
+      parent: node.parentElement,
+      hasSingleChild,
+      firstChild: hasSingleChild ? (node.children[0] ?? null) : null,
+      hidden: Boolean(node.hidden),
+      classAttr: readElementAttribute(node, "class"),
+      styleAttr: readElementAttribute(node, "style"),
+    });
+    if (node === stopAt) break;
+    node = node.parentElement;
+  }
+  return path;
+}
+
+function isCachedFitControlGroupCurrent(
+  cached: CachedFitControlGroup,
+  element: Element,
+  composer: Element,
+): boolean {
+  if (cached.composer !== composer || cached.element !== element || !element.isConnected) {
+    return false;
+  }
+  if (typeof composer.contains === "function" && !composer.contains(element)) return false;
+  if (element.parentElement !== cached.elementParent) return false;
+  if (cached.result) {
+    if (
+      cached.result.group === composer ||
+      !cached.result.group.isConnected ||
+      !cached.result.group.parentElement ||
+      (typeof composer.contains === "function" && !composer.contains(cached.result.group))
+    ) {
+      return false;
+    }
+  }
+  for (const node of cached.path) {
+    if (!node.element.isConnected || node.element.parentElement !== node.parent) return false;
+    if (Boolean(node.element.hidden) !== node.hidden) return false;
+    const hasSingleChild = node.element.children.length === 1;
+    if (hasSingleChild !== node.hasSingleChild) return false;
+    if (hasSingleChild && node.element.children[0] !== node.firstChild) return false;
+    if (
+      readElementAttribute(node.element, "class") !== node.classAttr ||
+      readElementAttribute(node.element, "style") !== node.styleAttr
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function clearNativeFitControlGroupCache(cacheKey: object): void {
+  fitControlGroupCache.delete(cacheKey);
+}
+
+/**
+ * Pure-DOM-cached wrapper around {@link findNativeFitControlGroup} so idle
+ * reconciles on both fit and non-fit layouts perform zero `getComputedStyle`
+ * calls until the ancestor chain, single-child structure, `hidden`, `class`,
+ * or `style` actually changes.
+ */
+export function resolveNativeFitControlGroup(
+  cacheKey: object,
+  element: Element | null | undefined,
+  composer: Element,
+): NativeFitControlGroup | null {
+  if (!element || !element.isConnected) {
+    fitControlGroupCache.delete(cacheKey);
+    return null;
+  }
+  const cached = fitControlGroupCache.get(cacheKey);
+  if (cached && isCachedFitControlGroupCurrent(cached, element, composer)) {
+    return cached.result;
+  }
+  const result = findNativeFitControlGroup(element, composer);
+  fitControlGroupCache.set(cacheKey, {
+    composer,
+    element,
+    elementParent: element.parentElement,
+    result,
+    path: captureFitGroupPath(element, composer, result?.group ?? null),
+  });
+  return result;
 }
 
 function matchStructuralFitShell(
@@ -216,7 +383,7 @@ export function findNativeFitControlWrapper(
         effectiveStyleValue(structural.wrapper, "position") === "relative" &&
         effectiveStyleValue(structural.sizer, "visibility") === "hidden"
       ) {
-        const matchedGroup = findNativeFitControlGroup(structural.wrapper, composer);
+        const matchedGroup = matchDirectNativeFitControlGroup(structural.wrapper, composer);
         const result: NativeFitControlWrapper = {
           ...structural,
           group: matchedGroup?.group ?? null,
@@ -417,6 +584,7 @@ export function findOuterTrailingBoundaryForFitFooter(
   options: {
     modelWrapper?: HTMLElement | null | undefined;
     permissionFit?: NativeFitControlWrapper | null | undefined;
+    permissionGroup?: NativeFitControlGroup | null | undefined;
     permissionAnchor?: HTMLElement | null | undefined;
   },
 ): HTMLElement | null {
@@ -424,10 +592,14 @@ export function findOuterTrailingBoundaryForFitFooter(
     trailingBoundaryCache.delete(cacheKey);
     return null;
   }
-  const { modelWrapper, permissionFit, permissionAnchor } = options;
-  const permissionGroup =
-    permissionFit?.group && permissionFit.groupGrows ? permissionFit.group : null;
-  const reference = modelWrapper ?? permissionGroup;
+  const { modelWrapper, permissionFit, permissionGroup, permissionAnchor } = options;
+  const resolvedPermissionGroup =
+    permissionFit?.group && permissionFit.groupGrows
+      ? permissionFit.group
+      : permissionGroup?.groupGrows
+        ? permissionGroup.group
+        : null;
+  const reference = modelWrapper ?? resolvedPermissionGroup;
   if (!reference || reference.contains?.(trailingAnchor)) {
     trailingBoundaryCache.delete(cacheKey);
     return null;

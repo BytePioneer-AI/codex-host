@@ -92,4 +92,47 @@ describe("official import duplicates", () => {
     ).toBe(false);
     expect(isShadowedOfficialThread(times, { id: "other", recencyAt: 1 })).toBe(false);
   });
+
+  it("caches parsed import index by (mtime, size) and invalidates when modified", async () => {
+    const home = await codexHome(
+      JSON.stringify({
+        records: [
+          {
+            source_path: "/u/.claude/projects/-p/claude-cached.jsonl",
+            imported_thread_id: "mirror-1",
+            imported_at: 100,
+          },
+        ],
+      }),
+    );
+    const records = [record("claude-code", "claude-cached")];
+    const first = await readOfficialImportTimes(home, records);
+    const second = await readOfficialImportTimes(home, records);
+    expect(first.get("mirror-1")).toBe(100);
+    expect(second.get("mirror-1")).toBe(100);
+
+    await writeFile(
+      path.join(home, "external_agent_session_imports.json"),
+      JSON.stringify({
+        records: [
+          {
+            source_path: "/u/.claude/projects/-p/claude-cached.jsonl",
+            imported_thread_id: "mirror-1",
+            imported_at: 200,
+          },
+          {
+            source_path: "/u/.claude/projects/-p/claude-second.jsonl",
+            imported_thread_id: "mirror-2",
+            imported_at: 300,
+          },
+        ],
+      }),
+    );
+    const third = await readOfficialImportTimes(home, [
+      ...records,
+      record("claude-code", "claude-second"),
+    ]);
+    expect(third.get("mirror-1")).toBe(200);
+    expect(third.get("mirror-2")).toBe(300);
+  });
 });

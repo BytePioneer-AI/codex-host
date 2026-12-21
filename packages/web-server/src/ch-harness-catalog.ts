@@ -6,11 +6,13 @@ import {
   harnessPluginListResultSchema,
   type HarnessPluginDescriptor,
   type HarnessInspection,
+  type HarnessModelCatalog,
+  type HarnessModelRef,
   type HarnessDisplayEntries,
   type HarnessPreferenceSnapshot,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
-import { groupOf, type Inspection } from "./harnesses.ts";
+import { groupOf, type Inspection, type ModelGroup } from "./harnesses.ts";
 export interface ModelSelection {
   provider: string;
   model: string;
@@ -21,7 +23,49 @@ import { withHarnessDisplayOrder } from "./harness-display-order.ts";
 import type { WebHarnessPreferences } from "./harness-preferences.ts";
 
 const DEFAULT_MODEL_INSPECT_TIMEOUT_MS = 5_000;
+const DEFAULT_MODEL_REFRESH_TIMEOUT_MS = 15_000;
 const INSPECT_TIMED_OUT = Symbol("inspect-timed-out");
+
+function mergeSessionModelGroup(
+  inspectedGroup: ModelGroup,
+  sessionGroup: ModelGroup,
+  preferredModelKey?: string,
+  confirmedSessionThinkingIds?: ReadonlySet<string>,
+): ModelGroup {
+  const sessionById = new Map(sessionGroup.models.map((model) => [model.id, model]));
+  const models = inspectedGroup.models.map((model) => {
+    const sessionModel = sessionById.get(model.id);
+    if (confirmedSessionThinkingIds?.has(model.id)) {
+      if (sessionModel?.reasoning !== undefined) {
+        return { ...model, reasoning: sessionModel.reasoning };
+      }
+      const { reasoning: _projected, ...rest } = model;
+      return rest;
+    }
+    if (model.reasoning === undefined && sessionModel?.reasoning !== undefined) {
+      return { ...model, reasoning: sessionModel.reasoning };
+    }
+    return model;
+  });
+  if (
+    preferredModelKey &&
+    !models.some(
+      (model) =>
+        model.id === preferredModelKey ||
+        model.fastModel === preferredModelKey ||
+        model.ultrafastModel === preferredModelKey,
+    )
+  ) {
+    const active = sessionGroup.models.find(
+      (model) =>
+        model.id === preferredModelKey ||
+        model.fastModel === preferredModelKey ||
+        model.ultrafastModel === preferredModelKey,
+    );
+    if (active) models.push(active);
+  }
+  return { ...inspectedGroup, models };
+}
 
 export class ChHarnessCatalog {
   private plugins: Promise<HarnessPluginDescriptor[]> | undefined;
@@ -51,9 +95,28 @@ export class ChHarnessCatalog {
     private readonly restrictTo?: ReadonlySet<string>,
     private readonly currentEpoch?: () => string | undefined,
     private readonly modelInspectTimeoutMs = DEFAULT_MODEL_INSPECT_TIMEOUT_MS,
+    private readonly modelRefreshTimeoutMs = modelInspectTimeoutMs ===
+    DEFAULT_MODEL_INSPECT_TIMEOUT_MS
+      ? DEFAULT_MODEL_REFRESH_TIMEOUT_MS
+      : modelInspectTimeoutMs * 3,
   ) {
     this.stop = host.realtime?.subscribe((event) => {
       if (event.type === "harness-inspection-changed") {
+        if (event.directoryChanged) {
+          this.pluginsGeneration += 1;
+          this.plugins = undefined;
+          this.lastPlugins = undefined;
+          this.pluginsEpoch = undefined;
+          this.invalidate(event.harnessId);
+          this.pendingRefreshes.delete(event.harnessId);
+          this.refreshing.delete(event.harnessId);
+          this.refreshing.delete(undefined);
+          this.events.emit("codexhost/harness-inspection-changed", {
+            harnessId: event.harnessId,
+            directoryChanged: true,
+          });
+          return;
+        }
         // The Host can announce a local refresh before returning its result.
         const refresh = this.pendingRefreshes.get(event.harnessId);
         this.invalidate(
@@ -133,7 +196,10 @@ export class ChHarnessCatalog {
   }
   private invalidate(id: string, preserve?: Promise<HarnessInspection>): void {
     for (const [key, inspection] of this.inspections) {
-      if (inspection !== preserve && JSON.parse(key)[0] === id) this.inspections.delete(key);
+      if (inspection !== preserve && JSON.parse(key)[0] === id) {
+        this.inspections.delete(key);
+        this.timedOutInspections.delete(inspection);
+      }
     }
   }
   inspect(
@@ -217,6 +283,93 @@ export class ChHarnessCatalog {
     this.refreshing.set(harnessId, operation);
     return operation;
   }
+  async sessionModels(
+    harnessId: string,
+    sessionCatalog: HarnessModelCatalog,
+    preferredModel?: HarnessModelRef,
+    refresh = false,
+    refreshHarnessId?: string,
+  ) {
+    if (sessionCatalog.models.length === 0) return this.models(refresh, refreshHarnessId);
+    const name = await this.name(harnessId).catch(() => harnessId);
+    const sessionGroup = groupOf(harnessId, name, { catalog: sessionCatalog });
+    const ref = preferredModel ?? sessionCatalog.defaultModel ?? sessionCatalog.models[0]?.ref;
+    const preferredModelKey = preferredModel ? harnessModelRefKey(preferredModel) : undefined;
+    const sessionSelection: ModelSelection = {
+      provider: harnessId,
+      model: ref ? harnessModelRefKey(ref) : sessionGroup.models[0]!.id,
+    };
+    let base: Awaited<ReturnType<ChHarnessCatalog["models"]>> | undefined;
+    try {
+      base = await this.models(refresh, refreshHarnessId);
+    } catch (error) {
+      if (!(error instanceof RpcError && error.code === "host/no-harness")) throw error;
+    }
+    if (!base) {
+      const catalog = withHarnessDisplayOrder(
+        {
+          default: sessionSelection,
+          groups: [sessionGroup],
+          routableProviders: [harnessId],
+          failures: [],
+          notInstalled: [],
+        },
+        await this.displayEntries(),
+      );
+      return this.preferences
+        ? this.preferences.decorate({ ...catalog, default: sessionSelection })
+        : catalog;
+    }
+    const refreshedThisHarness =
+      refresh && (refreshHarnessId === undefined || refreshHarnessId === harnessId);
+    const confirmedSessionThinkingIds = new Set(
+      sessionCatalog.models
+        .filter(
+          (model) =>
+            model.supportedThinkingOptionIds !== undefined ||
+            (sessionCatalog.thinkingOptionsScope !== "activeModel" &&
+              sessionCatalog.thinkingOptions.length > 0),
+        )
+        .map((model) => harnessModelRefKey(model.ref)),
+    );
+    const existingIndex = base.groups.findIndex((group) => group.id === harnessId);
+    const existingGroup = existingIndex >= 0 ? base.groups[existingIndex] : undefined;
+    const resolvedGroup =
+      refreshedThisHarness && existingGroup && existingGroup.models.length > 0
+        ? mergeSessionModelGroup(
+            existingGroup,
+            sessionGroup,
+            preferredModelKey,
+            confirmedSessionThinkingIds,
+          )
+        : sessionGroup;
+    const groups =
+      existingIndex >= 0
+        ? base.groups.map((group, index) => (index === existingIndex ? resolvedGroup : group))
+        : [...base.groups, resolvedGroup];
+    const failures = base.failures.filter((failure) => failure.id !== harnessId);
+    const notInstalled = base.notInstalled.filter((item) => item.id !== harnessId);
+    const defaultSelection = base.default ?? sessionSelection;
+    const ordered = withHarnessDisplayOrder(
+      {
+        ...base,
+        default: defaultSelection,
+        groups,
+        routableProviders: groups.map((group) => group.id),
+        failures,
+        notInstalled,
+      },
+      await this.displayEntries(),
+    );
+    const result = {
+      ...ordered,
+      routableProviders: ordered.groups.map((group) => group.id),
+    };
+    if (this.preferences && !base.default) {
+      return this.preferences.decorate({ ...result, default: defaultSelection });
+    }
+    return result;
+  }
   private async inspectForModels(
     id: string,
     name: string,
@@ -236,11 +389,12 @@ export class ChHarnessCatalog {
       return id === "codex" ? undefined : timedOutInspection();
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutMs = refresh ? this.modelRefreshTimeoutMs : this.modelInspectTimeoutMs;
     try {
       const outcome = await Promise.race([
         pending,
         new Promise<typeof INSPECT_TIMED_OUT>((resolve) => {
-          timer = setTimeout(() => resolve(INSPECT_TIMED_OUT), this.modelInspectTimeoutMs);
+          timer = setTimeout(() => resolve(INSPECT_TIMED_OUT), timeoutMs);
         }),
       ]);
       if (outcome !== INSPECT_TIMED_OUT) return outcome;
@@ -285,9 +439,52 @@ export class ChHarnessCatalog {
     harnessId?: string,
     preferences?: Promise<HarnessPreferenceSnapshot | undefined>,
     projectHarnessId?: string,
+    remainingRetries = 3,
+  ): Promise<Awaited<ReturnType<ChHarnessCatalog["buildModels"]>>> {
+    const generation = this.pluginsGeneration;
+    let refreshPending = refresh;
+    try {
+      const plugins = await this.list();
+      if (generation === this.pluginsGeneration) {
+        refreshPending =
+          refresh &&
+          harnessId !== undefined &&
+          harnessId !== "codex" &&
+          !plugins.some(({ id }) => id === harnessId);
+        const result = await this.buildModels(
+          plugins,
+          refresh,
+          harnessId,
+          preferences,
+          projectHarnessId,
+        );
+        if (generation === this.pluginsGeneration) return result;
+      }
+    } catch (error) {
+      if (generation === this.pluginsGeneration) throw error;
+    }
+    if (remainingRetries === 0) {
+      throw new RpcError("host/no-harness", "Harness directory kept changing. Retry the request.", {
+        retryable: true,
+      });
+    }
+    return this.readModels(
+      refreshPending,
+      harnessId,
+      preferences,
+      projectHarnessId,
+      remainingRetries - 1,
+    );
+  }
+
+  private async buildModels(
+    plugins: HarnessPluginDescriptor[],
+    refresh: boolean,
+    harnessId?: string,
+    preferences?: Promise<HarnessPreferenceSnapshot | undefined>,
+    projectHarnessId?: string,
   ) {
     const shouldRefresh = (id: string) => refresh && (harnessId === undefined || harnessId === id);
-    const plugins = await this.list();
     const pluginValues = await Promise.all(
       plugins.map(async ({ id, name, links }) => ({
         id,

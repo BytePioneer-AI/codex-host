@@ -38,9 +38,10 @@ export function createConnectionVersions(
 ): {
   get(hostId: string, agent: ExternalRendererAgent, name: string): HarnessVersionPanel | undefined;
   isUpdating(hostId: string, agent: ExternalRendererAgent): boolean;
+  reset(hostId: string, agent: ExternalRendererAgent): void;
   invalidateAll(): void;
 } {
-  const panels = new Map<string, HarnessVersionPanel>();
+  const panels = new Map<string, { panel: HarnessVersionPanel; abort: AbortController }>();
   const needsRecheck = new Set<string>();
   const installation = diagnostics?.installation?.bind(diagnostics);
   const sessions = diagnostics ? getSessionStore(diagnostics) : null;
@@ -48,6 +49,14 @@ export function createConnectionVersions(
     JSON.stringify([hostId, agent]);
 
   return {
+    reset(hostId, agent) {
+      const key = sessionKey(hostId, agent);
+      panels.get(key)?.abort.abort();
+      panels.delete(key);
+      needsRecheck.delete(key);
+      sessions?.get(key)?.invalidate();
+      sessions?.delete(key);
+    },
     isUpdating(hostId, agent) {
       return Boolean(sessions?.get(sessionKey(hostId, agent))?.updating);
     },
@@ -63,8 +72,8 @@ export function createConnectionVersions(
     get(hostId, agent, name) {
       if (!installation || signal.aborted) return undefined;
       const key = sessionKey(hostId, agent);
-      let panel = panels.get(key);
-      if (!panel) {
+      let entry = panels.get(key);
+      if (!entry) {
         const run = (action: "check" | "update", confirmedVersion?: string) =>
           confirmedVersion === undefined
             ? installation(hostId, agent, action)
@@ -90,23 +99,26 @@ export function createConnectionVersions(
           );
           sessions?.set(key, session);
         }
-        panel = createHarnessVersionPanel(
+        const abort = new AbortController();
+        const panelSignal = AbortSignal.any([signal, abort.signal]);
+        const panel = createHarnessVersionPanel(
           container.ownerDocument,
           messages,
-          signal,
+          panelSignal,
           agent,
           { run },
           onChange,
           session,
           (target, verified) =>
-            confirmHarnessUpdate(container, messages, signal, name, target, verified),
+            confirmHarnessUpdate(container, messages, panelSignal, name, target, verified),
         );
-        panels.set(key, panel);
+        entry = { panel, abort };
+        panels.set(key, entry);
       } else if (needsRecheck.delete(key)) {
         const session = sessions?.get(key);
         if (session) void session.check({ force: true });
       }
-      return panel;
+      return entry.panel;
     },
   };
 }

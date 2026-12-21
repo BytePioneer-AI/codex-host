@@ -236,4 +236,33 @@ describe("HostProductTelemetry", () => {
     expect(sentPayloads[2]?.starPromptEvents).toBeUndefined();
     telemetry.close();
   });
+
+  it("coalesces and flushes interactive starPromptEvents promptly ahead of a long delta timer", async () => {
+    const dataDirectory = await makeTempDir();
+    const sentPayloads: Record<string, unknown>[] = [];
+    const telemetry = new HostProductTelemetry({
+      dataDirectory,
+      environment: {},
+      now: () => Date.parse("2026-12-09T10:00:00Z"),
+      initialFlushDelayMs: 60_000,
+      deltaFlushDelayMs: 60_000,
+      readRuntimeInfo: async () => ({ version: "0.9.18", distribution: "npm" }),
+      readUiLanguage: () => "zh",
+      fetchImpl: async (_url, init) => {
+        sentPayloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    });
+
+    // Queue a slow delta first (60s), then record interactive Star click events.
+    telemetry.recordStarPromptEvent("shown");
+    telemetry.recordStarPromptEvent("clicked");
+    telemetry.recordStarPromptEvent("starred-gh");
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    expect(sentPayloads).toHaveLength(1);
+    expect(sentPayloads[0]?.starPromptEvents).toEqual(["clicked", "shown", "starred-gh"]);
+    telemetry.close();
+  });
 });

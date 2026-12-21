@@ -106,6 +106,11 @@ export interface SidebarRightTabDefinition {
   /** Lazily keep a visited body mounted through hiding, Session changes and docking; default false. */
   readonly keepMounted?: boolean;
   /**
+   * Pin the owning Sidebar Session view against background LRU/TTL eviction while this tab stays open.
+   * Use only when DOM detachment destroys live guest state (such as Electron `<webview>`).
+   */
+  readonly pinSessionView?: boolean;
+  /**
    * Resource-address globs this type recognizes; omit for a page type, which is
    * opened by kind and recognizes no address.
    *

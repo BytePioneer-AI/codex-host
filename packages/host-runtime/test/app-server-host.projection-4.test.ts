@@ -372,6 +372,17 @@ describe("AppServerHost HarnessAdapter projection", () => {
         const session = fixture.adapter.sessions[0];
         if (!session) throw new Error("Fake Session was not opened");
         const nativeTitle = "Native task title";
+        if (existing === "unnamed") {
+          session.capabilities.nativeAutoTitle = true;
+          writeRequest(fixture.desktopInput, {
+            id: 6,
+            method: "codexhost/thread/inspect",
+            params: { threadId },
+          });
+          await expect(
+            fixture.collector.waitFor((message) => requestId(message, 6)),
+          ).resolves.toMatchObject({ result: { nativeAutoTitle: true } });
+        }
         const userTitle = "User title";
         const renamed = existing === "renamed";
         if (existing !== "unnamed") {
@@ -1636,7 +1647,6 @@ describe("AppServerHost HarnessAdapter projection", () => {
       environment: {
         VISIBLE_TO_OFFICIAL: "yes",
         CODEXHOST_DATA_DIR: "/synthetic/codexhost-data",
-        CODEXHOST_ENABLE_CLAUDE_CODE: "1",
         CODEXHOST_CLAUDE_COMMAND: "/synthetic/claude",
         CODEXHOST_PI_COMMAND: "/synthetic/pi",
       },

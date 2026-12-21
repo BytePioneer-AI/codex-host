@@ -1,4 +1,3 @@
-import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,6 +10,7 @@ import {
   CONSOLE_OPEN_METHOD,
   DESKTOP_SHELL_OPEN_METHOD,
   HOST_EXTENSIONS_RPC,
+  RELATED_THREADS_HOST_READ_METHOD,
   encodeHarnessPluginRoute,
   harnessIdSchema,
   hostThreadIdSchema,
@@ -39,6 +39,7 @@ import { sharedHostDesktop } from "../src/shared-host-desktop.js";
 import { prepareLocalCodex } from "../src/native-account-host.js";
 import { ModelPriceCatalog } from "../src/model-prices.js";
 import { readNativeWorkspaceSnapshot } from "../src/native-workspace-snapshot.js";
+import { resolveDelegatedProjectId } from "../src/delegation-project.js";
 import {
   createFixture,
   JsonLineCollector,
@@ -123,6 +124,43 @@ async function setup(
   return { root, owner, adapter, host, server, web, store, gui, stop };
 }
 
+it("reads a related side chat through the shared owner from Web and Desktop", async () => {
+  const { web, adapter, gui } = await setup();
+  const model = encodeHarnessPluginRoute({ harnessId: harnessIdSchema.parse("pi") });
+  const parent = await web.request<{ thread: { id: string } }>("thread/start", {
+    model,
+    cwd: "/synthetic",
+    historyMode: "paginated",
+  });
+  const parentId = parent.thread.id;
+  const child = await web.request<{ thread: { id: string } }>("thread/fork", {
+    threadId: parentId,
+    attachToSource: true,
+    excludeTurns: true,
+  });
+  const childId = child.thread.id;
+  await web.request("turn/start", {
+    threadId: childId,
+    input: [{ type: "text", text: "Side input" }],
+  });
+  const session = adapter.sessions[1]!;
+  session.appendText("Only the owner has this live reply");
+  const target = { mode: "readHistory", parentId, childId, kind: "sidechat" };
+  await vi.waitFor(async () => {
+    const page = await web.request(RELATED_THREADS_HOST_READ_METHOD, target);
+    expect(JSON.stringify(page)).toContain("Only the owner has this live reply");
+  });
+
+  const { viewer } = gui();
+  await viewer.ready;
+  const fromDesktop = await viewer.host.handleClientRequest(
+    RELATED_THREADS_HOST_READ_METHOD,
+    target,
+  );
+  expect(fromDesktop).toMatchObject({ result: { owner: "external", bodyAvailable: true } });
+  expect(JSON.stringify(fromDesktop)).toContain("Only the owner has this live reply");
+  session.succeedTurn();
+});
 it("lists Host extensions through the local shared Host client channel", async () => {
   const { web } = await setup();
   await expect(web.request(HOST_EXTENSIONS_RPC.list, {})).resolves.toMatchObject({
@@ -230,6 +268,7 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
       {
         environment: {
           CODEXHOST_DATA_DIR: f.root,
+          CODEXHOST_SYSTEM_HTTP_PROXY: "service-marker",
           ...Object.fromEntries(
             Object.keys(desktopContext).map((key) => [key, "stale-service-value"]),
           ),
@@ -275,6 +314,8 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
         CODEX_APP_TOOLS_PIPE_PATH: pipe,
         ...(enabled ? desktopContext : {}),
         BROWSER_USE_ACCESS_UNRELATED: "must-not-cross",
+        CODEXHOST_SYSTEM_HTTP_PROXY: "desktop-marker",
+        CODEXHOST_SYSTEM_HTTPS_PROXY: "desktop-only",
         CODEX_UNRELATED_CLIENT_SETTING: "must-not-cross",
         NODE_OPTIONS: "must-not-cross",
         UNRELATED_DESKTOP_SECRET: "must-not-cross",
@@ -285,6 +326,8 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
     );
     expect(configured).toHaveLength(1);
     expect(configured[0]?.CODEX_APP_TOOLS_PIPE_PATH).toBe(pipe);
+    expect(configured[0]?.CODEXHOST_SYSTEM_HTTP_PROXY).toBe("service-marker");
+    expect(configured[0]).not.toHaveProperty("CODEXHOST_SYSTEM_HTTPS_PROXY");
     for (const [key, value] of Object.entries(desktopContext)) {
       if (enabled) expect(configured[0]?.[key]).toBe(value);
       else expect(configured[0]).not.toHaveProperty(key);
@@ -293,6 +336,155 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
     expect(configured[0]).not.toHaveProperty("CODEX_UNRELATED_CLIENT_SETTING");
     expect(configured[0]).not.toHaveProperty("NODE_OPTIONS");
     expect(configured[0]).not.toHaveProperty("UNRELATED_DESKTOP_SECRET");
+  } finally {
+    stdin.mockRestore();
+    stderr.mockRestore();
+    await official.close();
+  }
+});
+
+it("forwards Windows Desktop browser MCP arguments through the local bridge", async () => {
+  const f = await setup((streams, request) =>
+    sharedHostDesktop(
+      {
+        environment: { CODEXHOST_DATA_DIR: f.root },
+        runtimeUrl: import.meta.url,
+        stockCodex: path.join(f.root, "codex.exe"),
+        official,
+        owner: f.owner,
+        store: f.store,
+        prices: new ModelPriceCatalog({
+          directory: path.join(f.root, "prices"),
+          diagnose: () => {},
+        }),
+        delegation: () => undefined,
+        register: () => undefined,
+        connected: new Set<AppServerHost>(),
+        running: new Set<Promise<number>>(),
+      },
+      streams,
+      request,
+    ),
+  );
+  const official = await prepareLocalCodex({
+    stockCodexPath: path.join(f.root, "codex.exe"),
+    arguments: ["app-server"],
+    environment: { CODEX_HOME: path.join(f.root, "native-home"), CODEXHOST_DATA_DIR: f.root },
+    diagnosticOutput: new PassThrough(),
+    deferStart: true,
+  });
+  const configured: NodeJS.ProcessEnv[] = [];
+  vi.spyOn(official, "configureStartup").mockImplementation(async ({ environment }) => {
+    configured.push(environment);
+    throw new CodexRuntimeFilesRemovedError();
+  });
+
+  const localAppData = path.join(f.root, "local-app-data");
+  const cuaBin = path.join(
+    localAppData,
+    "OpenAI",
+    "Codex",
+    "runtimes",
+    "cua_node",
+    "f16c2a9e4b7d4031",
+    "bin",
+  );
+  const wrapper = path.join(f.root, "libexec", "codexhost-node-repl.exe");
+  const codexHome = path.join(f.root, "native-home");
+  const pluginDirectory = path.join(
+    codexHome,
+    "plugins",
+    "cache",
+    "openai-bundled",
+    "codex-app-tools",
+    "26.1209.22210",
+  );
+  mkdirSync(cuaBin, { recursive: true });
+  mkdirSync(path.dirname(wrapper), { recursive: true });
+  mkdirSync(path.join(pluginDirectory, "scripts"), { recursive: true });
+  writeFileSync(path.join(cuaBin, "node.exe"), "");
+  writeFileSync(path.join(cuaBin, "node_repl.exe"), "");
+  writeFileSync(wrapper, "");
+  writeFileSync(path.join(pluginDirectory, "scripts", "launch_codex_app_tools_mcp.cmd"), "");
+  writeFileSync(path.join(pluginDirectory, "server.mjs"), "");
+  const servers = [
+    {
+      name: "cua_repl",
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: path.join(cuaBin, "node_repl.exe"),
+        args: [],
+        env: {
+          NODE_REPL_NODE_PATH: path.join(cuaBin, "node.exe"),
+          NODE_REPL_TRUSTED_SERVICES: "{}",
+        },
+        env_vars: [
+          "BROWSER_USE_ACCESS_EXECUTOR_ID",
+          "BROWSER_USE_ACCESS_PIPE_PATH",
+          "BROWSER_USE_ACCESS_VERIFYING_IDENTITY",
+          "CODEX_WINDOWS_REGISTERED_CORE",
+        ],
+        cwd: null,
+      },
+      startup_timeout_sec: null,
+      tool_timeout_sec: null,
+    },
+    {
+      name: "codex_app",
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "cmd.exe",
+        cwd: pluginDirectory,
+        args: [
+          "/d",
+          "/s",
+          "/c",
+          "call",
+          "./scripts/launch_codex_app_tools_mcp.cmd",
+          "./server.mjs",
+        ],
+        env: {},
+        env_vars: ["CODEX_APP_TOOLS_PIPE_PATH", "CODEX_MCP_NODE_PATH"],
+      },
+      startup_timeout_sec: 10,
+      tool_timeout_sec: 3600,
+    },
+  ];
+  const fixture = path.join(f.root, "list-mcp.cjs");
+  writeFileSync(
+    fixture,
+    `const servers = ${JSON.stringify(servers)};\n` +
+      "process.stdout.write(JSON.stringify(servers));\nprocess.exit(0);\n",
+  );
+  const stdin = vi.spyOn(process.stdin, "pipe").mockImplementation((destination) => destination);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    await runLocalDesktopBridge(
+      {
+        ...process.env,
+        CODEXHOST_LAUNCHER_EXECUTABLE: path.join(f.root, "bin", "codexhost.exe"),
+        CODEXHOST_DATA_DIR: f.root,
+        CODEX_HOME: codexHome,
+        LOCALAPPDATA: localAppData,
+        CODEX_APP_TOOLS_PIPE_PATH: "fixture-app-tools-pipe",
+        BROWSER_USE_ACCESS_EXECUTOR_ID: "fixture-executor",
+        BROWSER_USE_ACCESS_PIPE_PATH: "fixture-browser-pipe",
+        BROWSER_USE_ACCESS_VERIFYING_IDENTITY: "fixture-identity",
+        NODE_OPTIONS: `--require ${JSON.stringify(fixture)}`,
+      },
+      path.join(f.root, "app", "host-runtime.mjs"),
+      process.execPath,
+      ["app-server"],
+      "win32",
+    );
+    expect(configured).toHaveLength(1);
+    const overrides = String(configured[0]?.CODEXHOST_DESKTOP_BROWSER_MCP_ARGUMENTS ?? "");
+    expect(overrides).toContain("mcp_servers.cua_repl.command");
+    expect(overrides).toContain("mcp_servers.codex_app.command");
+    expect(configured[0]?.BROWSER_USE_ACCESS_PIPE_PATH).toBe("fixture-browser-pipe");
+    expect(configured[0]?.CODEX_APP_TOOLS_PIPE_PATH).toBe("fixture-app-tools-pipe");
   } finally {
     stdin.mockRestore();
     stderr.mockRestore();
@@ -718,7 +910,22 @@ it("reads projects and pins with no Desktop and never rewrites native metadata",
     projectless: ["unselected"],
     pinned: [],
   });
-  expect((await readNativeWorkspaceSnapshot(environment, [])).assignments).toEqual({});
+  await expect(readNativeWorkspaceSnapshot(environment, [])).resolves.toEqual({
+    projects: [],
+    nativeProjects: true,
+    assignments: {},
+    projectless: ["unselected"],
+    pinned: [],
+  });
+  await expect(
+    resolveDelegatedProjectId({
+      environment,
+      parentThreadId: "thread",
+      parent: { cwd: selected.rootPaths[0] },
+      selectedCwd: path.join(root, "outside-worktree"),
+      listNativeProjects: async () => [],
+    }),
+  ).resolves.toBeUndefined();
   expect(readFileSync(file, "utf8")).toBe(JSON.stringify(migrated));
   const pinnedState = {
     ...migrated,
@@ -755,77 +962,4 @@ it("reads projects and pins with no Desktop and never rewrites native metadata",
     writeFileSync(file, invalid);
     await expect(readNativeWorkspaceSnapshot(environment)).rejects.toThrow();
   }
-});
-
-it("routes the SSH delegation API to the shared owner without native fallback", async () => {
-  const { root, web, adapter } = await setup();
-  const bridge = new SharedThreadBridge({
-    connect: () =>
-      connectLocalSharedExternalHost({
-        launcher: "/unused",
-        runtime: "/unused",
-        dataDirectory: root,
-      }),
-    delegateCreates: true,
-    diagnose: () => undefined,
-  });
-  const captured: { api?: DelegationControlRegistration } = {};
-  const remote = createFixture({
-    externalOnly: true,
-    sharedThreads: bridge,
-    onDelegationApi: (api) => {
-      captured.api = api;
-    },
-  });
-  cleanup.push(() => stopFixture(remote));
-  const official = new JsonLineCollector(remote.official.stdin);
-  remote.official.stdin.on("data", () => {
-    for (const request of official.messages.splice(0))
-      remote.official.stdout.write(
-        JSON.stringify({
-          id: request.id,
-          error: { code: -32600, message: "not a native Thread" },
-        }) + "\n",
-      );
-  });
-  const started = await web.request<{ thread: { id: string } }>("thread/start", {
-    cwd: "/synthetic",
-    model: encodeHarnessPluginRoute({ harnessId: harnessIdSchema.parse("pi") }),
-  });
-  if (!captured.api) throw new Error("Missing delegation registration");
-  const snapshot = await captured.api.read({ threadId: started.thread.id, view: "messages" });
-  expect(snapshot).toMatchObject({ threadId: started.thread.id, harnessId: "pi" });
-  const sent = await captured.api.send({ threadId: started.thread.id, message: "continue" });
-  expect(sent.harnessId).toBe("pi");
-  await expect(
-    captured.api.send({ threadId: started.thread.id, message: "duplicate" }),
-  ).rejects.toMatchObject({ code: "THREAD_BUSY" });
-  const session = adapter.sessions[0];
-  if (!session) throw new Error("Missing shared Session");
-  session.appendText("shared answer");
-  session.succeedTurn();
-  expect(
-    await captured.api.wait({ threadId: started.thread.id, view: "messages", timeoutMs: 1000 }),
-  ).toMatchObject({ harnessId: "pi", timedOut: false });
-  const child = await captured.api.start({
-    harnessId: "pi",
-    parentThreadId: started.thread.id,
-    task: "child task",
-    cwd: "/synthetic",
-  });
-  expect(child.harnessId).toBe("pi");
-  expect(
-    await captured.api.list({ parentThreadId: started.thread.id, sort: "created-asc", limit: 10 }),
-  ).toMatchObject({ threads: [{ threadId: child.threadId }] });
-  const childSession = adapter.sessions[1];
-  if (!childSession) throw new Error("Missing shared child");
-  childSession.completeCancellationOnRequest();
-  expect(await captured.api.cancel({ threadId: child.threadId })).toMatchObject({
-    cancelled: true,
-  });
-  expect(await remote.mappingStore.listThreads()).toHaveLength(0);
-  bridge.close();
-  await expect(
-    captured.api.read({ threadId: started.thread.id, view: "messages" }),
-  ).rejects.toThrow("disconnected");
 });

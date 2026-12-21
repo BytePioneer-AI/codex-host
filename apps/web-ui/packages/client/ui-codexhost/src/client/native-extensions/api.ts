@@ -7,10 +7,12 @@
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import {
   WEB_EXTENSION_REGIONS,
+  buildThreadGroupsSnapshot,
   hostExtensionAssetUrl,
   type HostExtensionRuntimeEntry,
   type JsonObject,
   type JsonValue,
+  type ThreadGroupsSnapshot,
   type ThreadTreeSnapshot,
   type WebExtensionActiveSession,
   type WebExtensionApi,
@@ -19,6 +21,7 @@ import {
   type WebExtensionRegion,
 } from "@codexhost/shared-contracts";
 import { ExtensionContributionRegistry } from "./contributions.ts";
+import { ExtensionConversationMessageRegistry } from "./conversation-messages.ts";
 import { ExtensionRightSidebarRegistry } from "./right-sidebar.tsx";
 import type { WebNativeExtensionRpcClient } from "./rpc.ts";
 import { createTabIconContribution } from "./tab-icon.ts";
@@ -244,11 +247,11 @@ export function cloneJsonObject(values: JsonObject): JsonObject {
   }
 }
 
-function cloneThreadTreeSnapshot(snapshot: ThreadTreeSnapshot): ThreadTreeSnapshot {
+function cloneSnapshot<T>(snapshot: T): T {
   try {
     return structuredClone(snapshot);
   } catch {
-    return JSON.parse(JSON.stringify(snapshot)) as ThreadTreeSnapshot;
+    return JSON.parse(JSON.stringify(snapshot)) as T;
   }
 }
 
@@ -321,6 +324,8 @@ export interface CreateWebExtensionApiOptions {
   readonly rpc: WebNativeExtensionRpcClient;
   readonly watchThreadTree?:
     ((listener: (tree: ThreadTreeSnapshot) => void) => () => void) | undefined;
+  readonly watchThreadGroups?:
+    ((listener: (groups: ThreadGroupsSnapshot) => void) => () => void) | undefined;
   readonly onSettingsRevisionObserved: (revision: number) => void;
 }
 
@@ -328,11 +333,26 @@ export interface CreateWebExtensionApiOptions {
 export function createWebExtensionApi(
   options: CreateWebExtensionApiOptions,
 ): ManagedWebExtensionResources {
-  const { ctx, document: doc, entry, rpc, watchThreadTree, onSettingsRevisionObserved } = options;
+  const {
+    ctx,
+    document: doc,
+    entry,
+    rpc,
+    watchThreadTree,
+    watchThreadGroups,
+    onSettingsRevisionObserved,
+  } = options;
   const { id, activationId, digest } = entry;
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
   const contributions = new ExtensionContributionRegistry(ctx, id, controller.signal);
+  const conversationMessages = new ExtensionConversationMessageRegistry({
+    document: doc,
+    extensionId: id,
+    extensionSignal: controller.signal,
+    readActiveSessionId: () => readActiveSessionSnapshot(ctx)?.id ?? null,
+    readSessionCwd: (sessionId) => readSessionSnapshotById(ctx, sessionId)?.cwd ?? null,
+  });
   const rightSidebar = new ExtensionRightSidebarRegistry({
     ctx,
     document: doc,
@@ -385,7 +405,19 @@ export function createWebExtensionApi(
   });
 
   const mounts = new Set<HTMLElement>();
-  const marked = new Map<Element, Map<string, string | null>>();
+  const marked = new WeakMap<
+    Element,
+    { readonly attrs: Map<string, string | null>; readonly ref?: WeakRef<Element> }
+  >();
+  const markedRefs = new Set<WeakRef<Element>>();
+  const fallbackMarked = new Set<Element>();
+  const markedRegistry =
+    typeof FinalizationRegistry === "function"
+      ? new FinalizationRegistry<WeakRef<Element>>((ref) => {
+          markedRefs.delete(ref);
+        })
+      : undefined;
+  let markInsertionsSinceSweep = 0;
   const storageListeners = new Set<(values: JsonObject) => void>();
   const sessionListeners = new Set<(session: WebExtensionActiveSession | null) => void>();
   const trackedDisposers = new Set<WebExtensionDispose>();
@@ -411,17 +443,33 @@ export function createWebExtensionApi(
   };
 
   const removeMark = (target: Element, attr: string): void => {
-    const names = marked.get(target);
-    if (!names?.has(attr)) return;
-    const previous = names.get(attr) ?? null;
+    const record = marked.get(target);
+    if (!record?.attrs.has(attr)) return;
+    const previous = record.attrs.get(attr) ?? null;
     if (previous === null) target.removeAttribute(attr);
     else target.setAttribute(attr, previous);
-    names.delete(attr);
-    if (names.size === 0) marked.delete(target);
+    record.attrs.delete(attr);
+    if (record.attrs.size === 0) {
+      marked.delete(target);
+      if (record.ref !== undefined) {
+        markedRefs.delete(record.ref);
+        markedRegistry?.unregister(record.ref);
+      } else {
+        fallbackMarked.delete(target);
+      }
+    }
     const owners = markerOwners.get(target);
     if (owners?.get(attr) === id) {
       owners.delete(attr);
       if (owners.size === 0) markerOwners.delete(target);
+    }
+  };
+
+  const sweepCollectedMarkedRefs = (): void => {
+    for (const ref of markedRefs) {
+      if (ref.deref() === undefined) {
+        markedRefs.delete(ref);
+      }
     }
   };
 
@@ -570,14 +618,32 @@ export function createWebExtensionApi(
         if (owner !== undefined && owner !== id) {
           throw new Error(`Web extension marker "${attr}" is already owned by "${owner}"`);
         }
-        const names = marked.get(target) ?? new Map<string, string | null>();
-        if (!names.has(attr)) {
-          names.set(attr, target.getAttribute(attr));
+        let record = marked.get(target);
+        if (record === undefined) {
+          const ref = typeof WeakRef === "function" ? new WeakRef(target) : undefined;
+          record = {
+            attrs: new Map<string, string | null>(),
+            ...(ref === undefined ? {} : { ref }),
+          };
+          marked.set(target, record);
+          if (ref !== undefined) {
+            markedRefs.add(ref);
+            markedRegistry?.register(target, ref, ref);
+            markInsertionsSinceSweep += 1;
+            if (markInsertionsSinceSweep >= 64) {
+              markInsertionsSinceSweep = 0;
+              sweepCollectedMarkedRefs();
+            }
+          } else {
+            fallbackMarked.add(target);
+          }
+        }
+        if (!record.attrs.has(attr)) {
+          record.attrs.set(attr, target.getAttribute(attr));
         }
         target.setAttribute(attr, "");
         owners.set(attr, id);
         markerOwners.set(target, owners);
-        marked.set(target, names);
       },
       unmark(target: Element, name: string): void {
         controller.signal.throwIfAborted();
@@ -690,7 +756,12 @@ export function createWebExtensionApi(
         const deliver = (tree: ThreadTreeSnapshot): void => {
           if (!active || stopping || controller.signal.aborted) return;
           try {
-            listener(cloneThreadTreeSnapshot(tree));
+            void Promise.resolve(listener(cloneSnapshot(tree))).catch((error: unknown) => {
+              console.error(
+                `[web-native-extensions] threads.watchTree listener failed (${id})`,
+                error,
+              );
+            });
           } catch (error) {
             console.error(
               `[web-native-extensions] threads.watchTree listener failed (${id})`,
@@ -703,6 +774,47 @@ export function createWebExtensionApi(
           unsubscribe = watchThreadTree(deliver);
         } else if (rpc.threadTree !== undefined) {
           void rpc.threadTree(controller.signal).then(deliver, () => undefined);
+        }
+        const dispose = (): void => {
+          if (!active) return;
+          active = false;
+          trackedDisposers.delete(dispose);
+          unsubscribe?.();
+          unsubscribe = undefined;
+        };
+        trackedDisposers.add(dispose);
+        return dispose;
+      },
+      watchGroups(listener: (groups: ThreadGroupsSnapshot) => void): () => void {
+        guard();
+        if (typeof listener !== "function") {
+          throw new Error(`Web extension "${id}" threads.watchGroups requires a function`);
+        }
+        let active = true;
+        const deliver = (groups: ThreadGroupsSnapshot): void => {
+          if (!active || stopping || controller.signal.aborted) return;
+          try {
+            void Promise.resolve(listener(cloneSnapshot(groups))).catch((error: unknown) => {
+              console.error(
+                `[web-native-extensions] threads.watchGroups listener failed (${id})`,
+                error,
+              );
+            });
+          } catch (error) {
+            console.error(
+              `[web-native-extensions] threads.watchGroups listener failed (${id})`,
+              error,
+            );
+          }
+        };
+        let unsubscribe: (() => void) | undefined;
+        if (watchThreadGroups !== undefined) {
+          unsubscribe = watchThreadGroups(deliver);
+        } else if (rpc.groupsList !== undefined) {
+          void rpc.groupsList(controller.signal).then(
+            (result) => deliver(buildThreadGroupsSnapshot(result.rooms)),
+            () => undefined,
+          );
         }
         const dispose = (): void => {
           if (!active) return;
@@ -733,6 +845,15 @@ export function createWebExtensionApi(
           typeof sessions.loadSummary === "function"
         ) {
           await sessions.loadSummary(target).catch(() => undefined);
+          guard();
+        }
+        if (
+          typeof requestAnimationFrame === "function" &&
+          (typeof document === "undefined" || document.visibilityState !== "hidden")
+        ) {
+          await new Promise<void>((resolveFrame) => {
+            requestAnimationFrame(() => resolveFrame());
+          });
           guard();
         }
         uiWorkspace.openSession(target);
@@ -780,6 +901,9 @@ export function createWebExtensionApi(
       },
     },
     panels: {
+      openMain(panelId) {
+        return contributions.openMain(panelId);
+      },
       register(panel) {
         guard();
         return contributions.registerPanel(panel);
@@ -799,6 +923,12 @@ export function createWebExtensionApi(
         return rightSidebar.toggleTab(tabId, options);
       },
     },
+    conversation: {
+      observeMessages(callback, observeOptions) {
+        guard();
+        return conversationMessages.observeMessages(callback, observeOptions);
+      },
+    },
   };
 
   const reclaim = (activateDispose?: WebExtensionDispose): void => {
@@ -807,6 +937,7 @@ export function createWebExtensionApi(
     if (!controller.signal.aborted) controller.abort();
     contributions.abortAll();
     rightSidebar.abortAll();
+    conversationMessages.abortAll();
 
     // Drop subscriptions before invoking user cleanup.
     storageListeners.clear();
@@ -816,6 +947,7 @@ export function createWebExtensionApi(
     // Unregister custom settings pages, panels, and right-sidebar tabs.
     contributions.disposeAll();
     rightSidebar.disposeAll();
+    conversationMessages.disposeAll();
 
     // Run activate() disposer and tracked disposers (LIFO) with full isolation.
     if (typeof activateDispose === "function") {
@@ -833,13 +965,28 @@ export function createWebExtensionApi(
     }
     mounts.clear();
 
-    // Restore all marked attributes.
-    for (const [target, names] of [...marked.entries()]) {
-      for (const attr of [...names.keys()]) {
+    // Restore all marked attributes on surviving elements without pinning detached DOM trees.
+    for (const ref of [...markedRefs]) {
+      markedRefs.delete(ref);
+      markedRegistry?.unregister(ref);
+      const target = ref.deref();
+      if (target === undefined) continue;
+      const record = marked.get(target);
+      if (record === undefined) continue;
+      for (const attr of [...record.attrs.keys()]) {
         removeMark(target, attr);
       }
     }
-    marked.clear();
+    for (const target of [...fallbackMarked]) {
+      fallbackMarked.delete(target);
+      const record = marked.get(target);
+      if (record === undefined) continue;
+      for (const attr of [...record.attrs.keys()]) {
+        removeMark(target, attr);
+      }
+    }
+    markedRefs.clear();
+    fallbackMarked.clear();
   };
 
   return {

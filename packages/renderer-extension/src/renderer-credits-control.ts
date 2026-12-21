@@ -1,5 +1,6 @@
 import {
   accountCreditsWindowLabel,
+  formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
   formatAccountCreditsResetCountdown,
   groupAccountCreditsWindows,
@@ -44,6 +45,8 @@ interface RendererCreditsMessages {
   readonly remaining: string;
   readonly resets: string;
   readonly details: string;
+  readonly daily: string;
+  readonly dailyShort: string;
   readonly weekly: string;
   readonly weeklyShort: string;
   readonly monthly: string;
@@ -55,12 +58,15 @@ interface RendererCreditsMessages {
   readonly account: string;
   readonly balance: string;
   readonly balanceDetails: string;
+  readonly creditBalance: string;
 }
 
 const ENGLISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   remaining: "Remaining",
   resets: "Resets",
   details: "Account limit details",
+  daily: "Daily limit",
+  dailyShort: "Daily",
   weekly: "Weekly limit",
   weeklyShort: "Weekly",
   monthly: "Monthly limit",
@@ -72,12 +78,15 @@ const ENGLISH_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   account: "Account limit",
   balance: "Balance",
   balanceDetails: "Account balance details",
+  creditBalance: "Credit balance",
 });
 
 const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   remaining: "剩余",
   resets: "重置",
   details: "账号额度详情",
+  daily: "日额度",
+  dailyShort: "日额度",
   weekly: "周额度",
   weeklyShort: "周额度",
   monthly: "月额度",
@@ -89,6 +98,7 @@ const CHINESE_CREDITS_MESSAGES: RendererCreditsMessages = Object.freeze({
   account: "账号额度",
   balance: "余额",
   balanceDetails: "账号余额详情",
+  creditBalance: "剩余额度",
 });
 
 function rendererCreditsMessages(locale: RendererSettingsLocale): RendererCreditsMessages {
@@ -130,6 +140,7 @@ export function creditsPeriodLabel(
   locale: RendererSettingsLocale = "en",
 ): string {
   const messages = rendererCreditsMessages(locale);
+  if (periodType === "daily") return messages.daily;
   if (periodType === "weekly") return messages.weekly;
   if (periodType === "monthly") return messages.monthly;
   if (periodType === "five_hour") return messages.fiveHour;
@@ -142,6 +153,7 @@ function compactPeriodLabel(
   locale: RendererSettingsLocale,
 ): string {
   const messages = rendererCreditsMessages(locale);
+  if (periodType === "daily") return messages.dailyShort;
   if (periodType === "weekly") return messages.weeklyShort;
   if (periodType === "monthly") return messages.monthlyShort;
   if (periodType === "five_hour") return messages.fiveHourShort;
@@ -259,8 +271,9 @@ function renderCreditsHeader(
     left.append(renderResetLine(credits.resetsAt, "11px", locale, messages));
   }
 
-  const color = toneColor(rendererCreditsTone(credits.usedPercent));
-  const remaining = remainingPercent(credits.usedPercent);
+  const usedPercent = credits.usedPercent ?? 0;
+  const color = toneColor(rendererCreditsTone(usedPercent));
+  const remaining = remainingPercent(usedPercent);
   const percent = document.createElement("span");
   percent.style.display = "inline-flex";
   percent.style.alignItems = "baseline";
@@ -394,12 +407,52 @@ function renderCompactCreditsRow(
   return row;
 }
 
+function renderCreditBalanceFooter(
+  formatted: string,
+  messages: RendererCreditsMessages,
+  hasPrecedingContent: boolean,
+): HTMLDivElement {
+  const row = document.createElement("div");
+  row.dataset.codexhostCreditBalance = "";
+  row.style.display = "flex";
+  row.style.alignItems = "baseline";
+  row.style.justifyContent = "space-between";
+  row.style.gap = "12px";
+  if (hasPrecedingContent) {
+    row.style.marginTop = "10px";
+    row.style.paddingTop = "9px";
+    row.style.borderTop = "1px solid color-mix(in srgb, currentColor 12%, transparent)";
+  }
+  const label = document.createElement("span");
+  label.textContent = messages.creditBalance;
+  label.style.fontSize = "12px";
+  label.style.color = "color-mix(in srgb, currentColor 72%, transparent)";
+  const value = document.createElement("span");
+  value.textContent = formatted;
+  value.style.fontSize = hasPrecedingContent ? "13px" : "20px";
+  value.style.fontWeight = hasPrecedingContent ? "600" : "700";
+  value.style.whiteSpace = "nowrap";
+  value.style.fontVariantNumeric = "tabular-nums";
+  row.append(label, value);
+  return row;
+}
+
 function renderDetails(
   popover: HTMLDivElement,
   credits: AccountCreditsSnapshot,
   locale: RendererSettingsLocale,
 ): void {
   const messages = rendererCreditsMessages(locale);
+  const creditBalanceText = formatAccountCreditBalance(credits.creditBalance, locale);
+  if (credits.usedPercent === undefined) {
+    popover.style.backgroundImage = "";
+    popover.setAttribute("aria-label", messages.details);
+    popover.replaceChildren();
+    if (creditBalanceText) {
+      popover.append(renderCreditBalanceFooter(creditBalanceText, messages, false));
+    }
+    return;
+  }
   const glowColor = toneColor(rendererCreditsTone(credits.usedPercent));
   popover.style.backgroundImage = `radial-gradient(160px 100px at 18% -10%, color-mix(in srgb, ${glowColor} 20%, transparent), transparent 70%)`;
   popover.setAttribute("aria-label", messages.details);
@@ -426,6 +479,9 @@ function renderDetails(
     const lastTile = tiles.at(-1);
     if (lastTile) lastTile.style.marginBottom = "0";
     popover.append(...tiles);
+    if (creditBalanceText) {
+      popover.append(renderCreditBalanceFooter(creditBalanceText, messages, true));
+    }
     return;
   }
 
@@ -467,6 +523,9 @@ function renderDetails(
     group.append(...tiles);
     popover.append(group);
   });
+  if (creditBalanceText) {
+    popover.append(renderCreditBalanceFooter(creditBalanceText, messages, true));
+  }
 }
 
 function popoverIsOpen(popover: HTMLDivElement): boolean {
@@ -749,6 +808,38 @@ export function renderRendererCreditsControl(
     control.root.style.display = "none";
     closePopover(control);
     return false;
+  }
+  if (accountCredits.usedPercent === undefined) {
+    const formatted = formatAccountCreditBalance(accountCredits.creditBalance, locale);
+    if (!formatted) {
+      control.root.style.display = "none";
+      closePopover(control);
+      return false;
+    }
+    const messages = rendererCreditsMessages(locale);
+    const title = `${messages.creditBalance} ${formatted}`;
+    const ringSlot = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-ring]");
+    const label = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-label]");
+    if (ringSlot) {
+      ringSlot.replaceChildren();
+      if (!ringSlot.hidden) ringSlot.hidden = true;
+      if (ringSlot.style && ringSlot.style.display !== "none") ringSlot.style.display = "none";
+    }
+    if (label) label.textContent = formatted;
+    if (control.root.getAttribute?.("data-codexhost-credits-mode") !== "balance") {
+      control.root.setAttribute?.("data-codexhost-credits-mode", "balance");
+    }
+    applyRendererTriggerChipSqueezeRoot(
+      control.root,
+      rendererCreditsBalanceTriggerMaxWidth(),
+      "auto",
+      "0 0 auto",
+    );
+    control.root.style.display = "inline-flex";
+    control.trigger.setAttribute("aria-label", title);
+    control.trigger.title = title;
+    renderDetails(control.popover, accountCredits, locale);
+    return true;
   }
   const remaining = remainingPercent(accountCredits.usedPercent);
   const percent = formatRendererCreditsPercent(remaining);

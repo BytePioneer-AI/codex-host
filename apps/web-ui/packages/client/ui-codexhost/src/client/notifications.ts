@@ -1,7 +1,9 @@
 /** Unified notifications driver: native-shell bridge first, with Web Push fallback for browsers/PWAs. */
+import { isRelayV2Active, isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import { pushApi } from "./api.ts";
 import {
   getShellNotificationBridge,
+  type ShellNotificationMode,
   type ShellNotificationPermission,
   type ShellNotificationState,
 } from "./shell-notifications.ts";
@@ -30,6 +32,25 @@ function urlBase64ToBytes(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+/** Compare an existing PushSubscription's `applicationServerKey` against the active host's VAPID key. */
+export function vapidKeysMatch(
+  existingKey: ArrayBuffer | ArrayBufferView | null | undefined,
+  expectedKey: Uint8Array,
+): boolean {
+  if (existingKey === null || existingKey === undefined) return false;
+  const actual =
+    existingKey instanceof ArrayBuffer
+      ? new Uint8Array(existingKey)
+      : ArrayBuffer.isView(existingKey)
+        ? new Uint8Array(existingKey.buffer, existingKey.byteOffset, existingKey.byteLength)
+        : null;
+  if (actual === null || actual.byteLength !== expectedKey.byteLength) return false;
+  for (let index = 0; index < actual.byteLength; index += 1) {
+    if (actual[index] !== expectedKey[index]) return false;
+  }
+  return true;
+}
+
 export function isIosBrowserTab(targetWindow?: Window): boolean {
   const win = resolveWindow(targetWindow);
   if (win === undefined) return false;
@@ -53,6 +74,53 @@ export function isShellNotificationMode(targetWindow?: Window): boolean {
   return getShellNotificationBridge(resolveWindow(targetWindow)) !== undefined;
 }
 
+function normalizeShellNotificationMode(mode: string | undefined): ShellNotificationMode {
+  return mode === "badge" || mode === "both" ? mode : "banner";
+}
+
+/** Reminder style of a native shell that can badge its icon; `undefined` when unsupported. */
+export async function notificationBadgeMode(
+  targetWindow?: Window,
+): Promise<ShellNotificationMode | undefined> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setMode === undefined || bridge.setBadgeCount === undefined) return undefined;
+  const state = await bridge.getState();
+  return state.badgeSupported === true ? normalizeShellNotificationMode(state.mode) : undefined;
+}
+
+export async function setNotificationMode(
+  mode: ShellNotificationMode,
+  targetWindow?: Window,
+): Promise<ShellNotificationMode> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setMode === undefined) return "banner";
+  return normalizeShellNotificationMode(await bridge.setMode(mode));
+}
+
+/** `true` when the user is currently looking at the notification's target in the foreground. */
+export function isViewingNotificationTarget(options: {
+  visibilityState: DocumentVisibilityState;
+  hasFocus: boolean;
+  sessionId?: string;
+  roomId?: string;
+  /** `true` when the user is currently viewing the session in the main view. */
+  isSessionInMainView: (sessionId: string) => boolean;
+  isRoomInMainView?: (roomId: string) => boolean;
+}): boolean {
+  if (options.visibilityState !== "visible" || !options.hasFocus) return false;
+  if (typeof options.roomId === "string" && options.roomId.length > 0) {
+    return options.isRoomInMainView?.(options.roomId) === true;
+  }
+  if (
+    typeof options.sessionId === "string" &&
+    options.sessionId.length > 0 &&
+    options.isSessionInMainView(options.sessionId)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function shouldDeliverShellNotification(options: {
   enabled: boolean;
   permission: ShellNotificationPermission;
@@ -60,23 +128,12 @@ export function shouldDeliverShellNotification(options: {
   hasFocus: boolean;
   sessionId?: string;
   roomId?: string;
+  /** `true` when the user is currently viewing the session in the main view. */
   isSessionInMainView: (sessionId: string) => boolean;
   isRoomInMainView?: (roomId: string) => boolean;
 }): boolean {
   if (!options.enabled || options.permission !== "granted") return false;
-  if (options.visibilityState === "visible" && options.hasFocus) {
-    if (typeof options.roomId === "string" && options.roomId.length > 0) {
-      return options.isRoomInMainView?.(options.roomId) !== true;
-    }
-    if (
-      typeof options.sessionId === "string" &&
-      options.sessionId.length > 0 &&
-      options.isSessionInMainView(options.sessionId)
-    ) {
-      return false;
-    }
-  }
-  return true;
+  return !isViewingNotificationTarget(options);
 }
 
 async function registration(win: Window): Promise<ServiceWorkerRegistration> {
@@ -99,18 +156,39 @@ export async function notificationState(targetWindow?: Window): Promise<Notifica
   if (win.Notification.permission === "denied") return "denied";
   const existing = await win.navigator.serviceWorker.getRegistration("./");
   const subscription = await existing?.pushManager.getSubscription();
-  return subscription === null || subscription === undefined ? "off" : "on";
+  if (subscription === null || subscription === undefined) return "off";
+  if (isRelayV2Active()) {
+    try {
+      const { publicKey } = await pushApi.config();
+      if (
+        !vapidKeysMatch(subscription.options?.applicationServerKey, urlBase64ToBytes(publicKey))
+      ) {
+        return "off";
+      }
+    } catch {
+      // Transient config fetch failures should not flip an active notification toggle off.
+    }
+  }
+  return "on";
 }
 
 async function subscribeAndReport(win: Window): Promise<void> {
   const worker = await registration(win);
   await win.navigator.serviceWorker.ready;
+  const { publicKey } = await pushApi.config();
+  const expectedKey = urlBase64ToBytes(publicKey);
   let subscription = await worker.pushManager.getSubscription();
+  if (
+    subscription !== null &&
+    !vapidKeysMatch(subscription.options?.applicationServerKey, expectedKey)
+  ) {
+    await subscription.unsubscribe().catch(() => false);
+    subscription = null;
+  }
   if (subscription === null) {
-    const { publicKey } = await pushApi.config();
     subscription = await worker.pushManager.subscribe({
       userVisibleOnly: true,
-      applicationServerKey: urlBase64ToBytes(publicKey),
+      applicationServerKey: expectedKey,
     });
   }
   await pushApi.subscribe(subscription.toJSON());
@@ -199,6 +277,7 @@ export function ensureServiceWorker(targetWindow?: Window): void {
     }
     return;
   }
+  if (isRelayV2NoSw()) return;
   void registration(win).catch(() => undefined);
 }
 

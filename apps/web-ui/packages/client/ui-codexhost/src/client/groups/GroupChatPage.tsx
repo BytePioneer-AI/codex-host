@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -13,11 +14,16 @@ import clsx from "clsx";
 import {
   resolveGroupMemoryMaxBytes,
   stripGroupMentionLinks,
-  type AgentRole,
-  type GroupCreateMemberInput,
-  type GroupMessage,
-  type GroupRoom,
-  type GroupsUpdateParams,
+} from "@codexhost/shared-contracts/group-chat";
+import type {
+  AgentRole,
+  GroupCreateMemberInput,
+  GroupMember,
+  GroupMessage,
+  GroupRoom,
+  GroupSteerTarget,
+  GroupsPostMessageParams,
+  GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
@@ -31,7 +37,7 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { HostObservable, PropsLocale, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
-import type { GitWorkbenchStore } from "../git/git-store.ts";
+import type { GitSummaryStoreLike } from "../git/git-store-loader.ts";
 import {
   FloatingSummaryIsland,
   type FloatingSummaryIslandLabels,
@@ -45,18 +51,28 @@ import {
   type SummaryIslandLayout,
 } from "../summary-island/model.ts";
 import { useGitSummaryStatus } from "../summary-island/useGitSummaryStatus.ts";
-import type { VoiceInput } from "../voice-input.ts";
+import type { VoiceInputLike } from "../voice-status-store.ts";
 import {
   canAccessGroupSharedMemory,
   canConfigureGroupSharedMemoryMaxBytes,
+  canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   deriveRoomNeedsYou,
+  isMemberHostOffline,
   isRemoteGroupPeerOffline,
+  resolveMemberHost,
   visibleRoomMembers,
 } from "./derive.ts";
 import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
+import {
+  GroupMemberPreview,
+  type MemberPreviewControl,
+  type PreviewSlot,
+} from "./GroupMemberPreview.tsx";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
+import { GroupInteractionTray } from "./GroupInteractionTray.tsx";
+import { GroupMemberActionModals } from "./GroupMemberActionModals.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import type {
   GroupMemberHandoffSubmitInput,
@@ -70,7 +86,7 @@ import {
 } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
-import { GroupQueueDock } from "./GroupQueueDock.tsx";
+import { GroupQueueDock, type GroupQueueSteerSource } from "./GroupQueueDock.tsx";
 import {
   GroupTimeline,
   type GroupOpenFileHandler,
@@ -98,12 +114,23 @@ import {
   toggleSenderFilter,
   type GroupSenderFilterOption,
 } from "./sender-filter.ts";
+import { ensureGroupChatRuntime } from "./chat-runtime.ts";
 import type { GroupStore } from "./store.ts";
+import { useRemotePeers } from "./use-remote-peers.ts";
 import css from "./GroupChatPage.module.css";
+
+export interface GroupStopMemberTurnInput {
+  readonly roomId: string;
+  readonly memberId: string;
+  readonly threadId: string;
+  readonly expectedTurnId?: string | undefined;
+}
 
 export interface GroupChatPageFace {
   readonly groupStore: GroupStore;
   readonly sessions?: ISessions | undefined;
+  /** Lightweight per-member Turn interruption for hosts without `ISessions` (e.g. Codex Desktop). */
+  readonly stopMemberTurn?: ((input: GroupStopMemberTurnInput) => Promise<boolean>) | undefined;
   readonly panelInfo?: HostObservable<PanelInfo> | undefined;
   readonly groupPanelId?: MainPanelId | undefined;
   readonly sessionsList: HostObservable<SessionListState>;
@@ -116,6 +143,7 @@ export interface GroupChatPageFace {
     | ((
         query: string,
         signal: AbortSignal,
+        hostId?: string,
       ) => Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]>)
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
@@ -128,15 +156,17 @@ export interface GroupChatPageFace {
   readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
   readonly openWorkspaceSidebar?: ((mode?: "toggle" | "files") => Promise<void> | void) | undefined;
   readonly openWorkspaceGit?: (() => Promise<void> | void) | undefined;
-  readonly gitStore?: GitWorkbenchStore | undefined;
+  readonly gitStore?: GitSummaryStoreLike | undefined;
   readonly sharedMemoryActive?: HostObservable<boolean> | undefined;
   readonly openSharedMemory?: ((roomId: string) => Promise<boolean> | boolean) | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
-  readonly voice?: VoiceInput | undefined;
+  readonly voice?: VoiceInputLike | undefined;
   readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
 }
 
-export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
+export type GroupChatPageProps = GroupChatPageFace &
+  PropsLocale<"codexhostGroups"> &
+  Partial<PreviewSlot>;
 
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
@@ -180,8 +210,11 @@ function sameStringMap(
 }
 
 export function GroupChatPage({
+  SessionProvider,
+  renderSlot,
   groupStore,
   sessions,
+  stopMemberTurn,
   panelInfo,
   groupPanelId,
   sessionsList,
@@ -195,7 +228,7 @@ export function GroupChatPage({
   loadMoreSessions,
   loadModelCatalog,
   handoffMember,
-  supportsMemberSidebarVisibility,
+  supportsMemberSidebarVisibility = false,
   openFile,
   workspaceSidebarExpanded,
   openWorkspaceSidebar,
@@ -208,6 +241,7 @@ export function GroupChatPage({
   voiceT,
   t,
 }: GroupChatPageProps): ReactNode {
+  ensureGroupChatRuntime(groupStore);
   const subscribeGroupStore = useCallback(
     (fn: () => void) => groupStore.store.subscribe(fn),
     [groupStore],
@@ -311,6 +345,8 @@ export function GroupChatPage({
   );
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
+  const [resetAllRoomId, setResetAllRoomId] = useState<string | null>(null);
   const [fallbackMemoryOpen, setFallbackMemoryOpen] = useState(false);
   const [replyFocusRequest, setReplyFocusRequest] = useState<GroupComposerReplyFocusRequest | null>(
     null,
@@ -332,6 +368,7 @@ export function GroupChatPage({
   const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRoomIdRef = useRef<string | null>(null);
   const [pageMainEl, setPageMainEl] = useState<HTMLDivElement | null>(null);
+  const pageMainRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [islandLayout, setIslandLayout] = useState<SummaryIslandLayout>({
     visible: false,
@@ -352,8 +389,10 @@ export function GroupChatPage({
     summaryIslandPreferenceStore.getSnapshot,
     summaryIslandPreferenceStore.getSnapshot,
   );
-  const pageRef = useCallback((el: HTMLDivElement | null): void => {
+  const handlePageMainRef = useCallback((el: HTMLDivElement | null): void => {
+    pageMainRef.current = el;
     applyInitialGroupPageWidths(el);
+    setPageMainEl(el);
   }, []);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
@@ -361,6 +400,49 @@ export function GroupChatPage({
   mountedRoomIdRef.current = activeRoomId;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
+  const previewId = useId();
+  const [preview, setPreview] = useState<{
+    roomId: string;
+    memberId: string;
+    threadId: string;
+  } | null>(null);
+  const previewMember =
+    isPanelActive && preview && preview.roomId === activeRoomId
+      ? room?.members.find(
+          (m) =>
+            m.status !== "removed" &&
+            m.memberId === preview.memberId &&
+            m.threadId === preview.threadId,
+        )
+      : undefined;
+  // A reset or handoff must never put the previous member's history under a new binding.
+  useEffect(() => {
+    if (preview && !previewMember) setPreview(null);
+  }, [preview, previewMember]);
+  const togglePreview = useCallback(
+    (member: GroupMember) => {
+      if (!activeRoomId) return;
+      setPreview((prev) =>
+        prev?.roomId === activeRoomId &&
+        prev.memberId === member.memberId &&
+        prev.threadId === member.threadId
+          ? null
+          : {
+              roomId: activeRoomId,
+              memberId: member.memberId,
+              threadId: member.threadId,
+            },
+      );
+    },
+    [activeRoomId],
+  );
+  const previewControl = useMemo<MemberPreviewControl | undefined>(
+    () =>
+      sessions && renderSlot && SessionProvider
+        ? { panelId: previewId, memberId: previewMember?.memberId, toggle: togglePreview }
+        : undefined,
+    [sessions, renderSlot, SessionProvider, previewId, previewMember?.memberId, togglePreview],
+  );
   const roomRef = useRef<GroupRoom | undefined>(room);
   roomRef.current = room;
   const sessionListRef = useRef(sessionList);
@@ -445,6 +527,17 @@ export function GroupChatPage({
   }, [room, sessionList, sessionStatuses]);
   const latestLiveTargetsRef = useRef<readonly GroupLiveObserverTarget[]>(liveTargets);
   latestLiveTargetsRef.current = liveTargets;
+
+  const runningMemberIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const target of liveTargets) {
+      if (target.status === "running") ids.add(target.member.memberId);
+    }
+    for (const target of room?.steerTargets ?? []) {
+      ids.add(target.memberId);
+    }
+    return ids;
+  }, [liveTargets, room?.steerTargets]);
 
   const prevMemberCwdMapRef = useRef<ReadonlyMap<string, string>>(new Map());
   const memberCwdMap = useMemo<ReadonlyMap<string, string>>(() => {
@@ -531,6 +624,8 @@ export function GroupChatPage({
       setReplyFocusRequest(null);
       setRevealAnnotationRequest(null);
       setAddMemberOpen(false);
+      setRemovingMember(null);
+      setResetAllRoomId(null);
       setFollowingTail(true);
       setSenderFilter((prev) =>
         prev.roomId === activeRoomId && prev.ids.size === 0
@@ -573,6 +668,15 @@ export function GroupChatPage({
 
   const handleOpenAddMember = useCallback(() => setAddMemberOpen(true), []);
   const handleCloseAddMember = useCallback(() => setAddMemberOpen(false), []);
+  const handleRequestRemoveMember = useCallback((member: GroupMember) => {
+    setRemovingMember(member);
+  }, []);
+  const handleRequestResetAllMembers = useCallback(() => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId !== undefined) {
+      setResetAllRoomId(currentRoomId);
+    }
+  }, []);
   const handleClearReply = useCallback(() => {
     const currentRoomId = roomRef.current?.roomId;
     if (currentRoomId !== undefined) {
@@ -696,20 +800,19 @@ export function GroupChatPage({
 
   useEffect(() => {
     if (pageMainEl === null) return;
-    const pageRoot = pageMainEl.closest<HTMLElement>("[data-group-chat-page]");
     const measure = (): void => {
       const userWidthRaw = pageMainEl.style.getPropertyValue("--dsh-chat-user-width").trim();
       const parsedUserWidth = Number.parseFloat(userWidthRaw);
       let chatWidth: number | undefined;
       if (Number.isFinite(parsedUserWidth) && parsedUserWidth > 0) {
         chatWidth = parsedUserWidth;
-      } else if (pageRoot !== null) {
-        const rootColumnRaw = pageRoot.style
+      } else {
+        const columnRaw = pageMainEl.style
           .getPropertyValue("--dsh-conversation-column-width")
           .trim();
-        const rootColumn = Number.parseFloat(rootColumnRaw);
-        if (Number.isFinite(rootColumn) && rootColumn > 0) {
-          const rawChatWidth = getComputedStyle(pageRoot)
+        const column = Number.parseFloat(columnRaw);
+        if (Number.isFinite(column) && column > 0) {
+          const rawChatWidth = getComputedStyle(pageMainEl)
             .getPropertyValue("--dsh-chat-content-width")
             .trim();
           const parsedChatWidth = Number.parseFloat(rawChatWidth);
@@ -735,9 +838,6 @@ export function GroupChatPage({
     if (typeof MutationObserver !== "undefined") {
       mutationObserver = new MutationObserver(measure);
       mutationObserver.observe(pageMainEl, { attributes: true, attributeFilter: ["style"] });
-      if (pageRoot !== null) {
-        mutationObserver.observe(pageRoot, { attributes: true, attributeFilter: ["style"] });
-      }
     }
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", measure);
@@ -832,10 +932,25 @@ export function GroupChatPage({
       room.remote !== undefined
         ? null
         : deriveGitChangesSummary(gitState, gitChangeCount, room.defaultCwd);
+    const subsessions = delegatedThreads?.items.map((item) => ({
+      threadId: item.threadId,
+      title: item.title,
+      status: item.status,
+      updatedAt: item.updatedAt,
+      delegated: true,
+      ...(item.threadHarnessId !== undefined ? { harnessId: item.threadHarnessId } : {}),
+      ...(item.threadHarnessName !== undefined ? { harnessName: item.threadHarnessName } : {}),
+      ...(item.threadRoleSnapshot !== undefined ? { roleSnapshot: item.threadRoleSnapshot } : {}),
+      ...(item.threadDraftRoleSlug !== undefined
+        ? { draftRoleSlug: item.threadDraftRoleSlug }
+        : {}),
+      ...(item.hostId !== undefined ? { hostId: item.hostId } : {}),
+      ...(item.hostOnline !== undefined ? { hostOnline: item.hostOnline } : {}),
+    }));
     return buildSummaryIslandSections({
       order: ["memory", "subsessions", "changes"],
       memory,
-      subsessions: delegatedThreads?.items,
+      subsessions,
       changes,
     });
   }, [
@@ -881,11 +996,13 @@ export function GroupChatPage({
     [summaryIslandState.activeShiftReserve],
   );
 
-  const handleLoadEarlier = useCallback(() => {
+  const handleLoadEarlier = useCallback((): Promise<boolean> => {
     const currentRoomId = roomRef.current?.roomId;
-    if (currentRoomId !== undefined) {
-      void groupStore.loadOlderMessages(currentRoomId).catch(() => undefined);
-    }
+    if (currentRoomId === undefined) return Promise.resolve(true);
+    return groupStore.loadOlderMessages(currentRoomId).then(
+      () => true,
+      () => false,
+    );
   }, [groupStore]);
 
   const handleJumpThread = useCallback(
@@ -925,6 +1042,33 @@ export function GroupChatPage({
 
   const remotePeerOffline =
     room === undefined ? false : isRemoteGroupPeerOffline(room, workspacesSnapshot);
+  const {
+    byHostId: remotePeersByHostId,
+    reconnectingPeerIds,
+    reconnectPeer,
+  } = useRemotePeers(workspacesSnapshot, { enabled: isPanelActive && room !== undefined });
+
+  const handleJumpMemberFromModal = useCallback(
+    (member: GroupMember) => {
+      const currentRoom = roomRef.current;
+      if (currentRoom === undefined) return;
+      const host = resolveMemberHost(member, currentRoom, workspacesSnapshot, remotePeersByHostId);
+      const sid = member.threadId as SessionId;
+      const isUnindexedRemote =
+        host.isRemote &&
+        member.harnessId === "codex" &&
+        member.lastDeliveredSeq <= 0 &&
+        sessionList.byId[sid] === undefined &&
+        sessionStatuses.get(sid) === undefined;
+      if (isUnindexedRemote) {
+        groupStore.showNotice(t("member.jumpPendingToast", { name: member.displayName }));
+        return;
+      }
+      setAddMemberOpen(false);
+      groupStore.jumpToMemberThread(currentRoom.roomId, member.threadId);
+    },
+    [groupStore, remotePeersByHostId, sessionList.byId, sessionStatuses, t, workspacesSnapshot],
+  );
 
   const pendingDeliveries = useMemo(
     () =>
@@ -949,17 +1093,32 @@ export function GroupChatPage({
     return active.size > 0 ? active : undefined;
   }, [room, cancellingWakeKeys]);
 
+  const postGroupMessage = useCallback(
+    async (params: GroupsPostMessageParams) => {
+      const { steerResults } = await groupStore.postMessage(params);
+      if (steerResults?.some((r) => r.status === "unconfirmed")) {
+        groupStore.showNotice(translateRef.current("queue.steerUnconfirmed"));
+      } else if (params.steer && steerResults?.some((r) => r.status === "queued")) {
+        groupStore.showNotice(translateRef.current("queue.steerWaiting"));
+      }
+    },
+    [groupStore],
+  );
+
   const dispatchQueuedItem = useCallback(
-    (targetRoomId: string, itemId: string): Promise<boolean> =>
+    (targetRoomId: string, itemId: string, steer?: GroupSteerTarget): Promise<boolean> =>
       groupStore.messageQueue.dispatchItem(
         targetRoomId,
         itemId,
         async (item) => {
-          await groupStore.postMessage({
+          await postGroupMessage({
             roomId: targetRoomId,
+            ...(steer ? { steer } : {}),
             content: item.content,
-            ...(item.attachments.length > 0 ? { attachments: item.attachments } : {}),
+            ...(item.attachments.length > 0 ? { attachments: [...item.attachments] } : {}),
             ...(item.replyToSeq === undefined ? {} : { replyToSeq: item.replyToSeq }),
+            ...(item.replyWake === false ? { replyWake: false } : {}),
+            ...(item.private === true ? { private: true } : {}),
           });
         },
         (error) => {
@@ -967,7 +1126,7 @@ export function GroupChatPage({
           return translateRef.current("composer.postFailed", { message: msg });
         },
       ),
-    [groupStore],
+    [groupStore, postGroupMessage],
   );
 
   useEffect(() => {
@@ -980,6 +1139,23 @@ export function GroupChatPage({
     );
   }, [room, sessionList, sessionStatuses, queueSnapshot.awakenedVersion, groupStore]);
 
+  const resolveReplyToMemberId = useCallback(
+    (
+      targetRoomId: string,
+      replyToSeq?: number,
+      explicitMemberId?: string,
+      replyWake?: boolean,
+    ): string | undefined => {
+      if (replyWake === false) return undefined;
+      if (explicitMemberId !== undefined) return explicitMemberId;
+      if (replyToSeq === undefined) return undefined;
+      const roomMessages = groupStore.store.getSnapshot().messagesByRoom[targetRoomId];
+      const matched = roomMessages?.find((msg) => msg.seq === replyToSeq);
+      return matched?.senderType === "agent" ? matched.senderMemberId : undefined;
+    },
+    [groupStore],
+  );
+
   const recentlyAwakenedMemberIds = useMemo(() => {
     if (room === undefined) return undefined;
     const base = groupStore.messageQueue.getRecentlyAwakenedMemberIds(room.roomId);
@@ -988,6 +1164,13 @@ export function GroupChatPage({
     const sendingEval = evaluateGroupMessageWaitState({
       room,
       content: sendingItem.content,
+      replyToMemberId: resolveReplyToMemberId(
+        room.roomId,
+        sendingItem.replyToSeq,
+        sendingItem.replyToMemberId,
+        sendingItem.replyWake,
+      ),
+      replyWake: sendingItem.replyWake,
       sessionList,
       sessionStatuses,
     });
@@ -1004,6 +1187,7 @@ export function GroupChatPage({
     sessionList,
     sessionStatuses,
     groupStore,
+    resolveReplyToMemberId,
   ]);
   const recentlyAwakenedRef = useRef(recentlyAwakenedMemberIds);
   recentlyAwakenedRef.current = recentlyAwakenedMemberIds;
@@ -1017,21 +1201,40 @@ export function GroupChatPage({
     const evaluation = evaluateGroupMessageWaitState({
       room,
       content: head.content,
+      replyToMemberId: resolveReplyToMemberId(
+        room.roomId,
+        head.replyToSeq,
+        head.replyToMemberId,
+        head.replyWake,
+      ),
+      replyWake: head.replyWake,
       sessionList,
       sessionStatuses,
       recentlyAwakenedMemberIds,
     });
     if (evaluation.shouldQueue) return;
+    if (
+      room.remote === undefined &&
+      evaluation.target.members.length > 0 &&
+      evaluation.target.members.every((member) =>
+        isMemberHostOffline(member, room, workspacesSnapshot, remotePeersByHostId),
+      )
+    ) {
+      return;
+    }
     void dispatchQueuedItem(room.roomId, head.id);
   }, [
     room,
     remotePeerOffline,
+    workspacesSnapshot,
+    remotePeersByHostId,
     stoppingRoomId,
     queueSnapshot,
     sessionList,
     sessionStatuses,
     recentlyAwakenedMemberIds,
     dispatchQueuedItem,
+    resolveReplyToMemberId,
   ]);
 
   const handleSend = useCallback(
@@ -1042,10 +1245,18 @@ export function GroupChatPage({
         roomRef.current?.roomId === currentRoomId
           ? roomRef.current
           : groupStore.store.getSnapshot().rooms.find((item) => item.roomId === currentRoomId);
+      const replyToMemberId = resolveReplyToMemberId(
+        currentRoomId,
+        payload.replyToSeq,
+        payload.replyToMemberId,
+        payload.replyWake,
+      );
       if (targetRoom !== undefined) {
         const evaluation = evaluateGroupMessageWaitState({
           room: targetRoom,
           content: payload.content,
+          replyToMemberId,
+          replyWake: payload.replyWake,
           sessionList: sessionListRef.current,
           sessionStatuses: sessionStatusesRef.current,
           recentlyAwakenedMemberIds:
@@ -1060,31 +1271,37 @@ export function GroupChatPage({
             draft: payload.draft ?? { text: fallbackText, spans: [] },
             content: payload.content,
             bodyContent,
-            ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
+            ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
             ...(payload.annotations?.length ? { annotations: payload.annotations } : {}),
             ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+            ...(replyToMemberId === undefined ? {} : { replyToMemberId }),
+            ...(payload.replyWake === false ? { replyWake: false } : {}),
+            ...(payload.private === true ? { private: true } : {}),
           });
           groupStore.messageQueue.resumeRoom(currentRoomId);
           return;
         }
       }
-      await groupStore.postMessage({
+      await postGroupMessage({
         roomId: currentRoomId,
         content: payload.content,
-        ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
+        ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
         ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+        ...(payload.replyWake === false ? { replyWake: false } : {}),
+        ...(payload.private === true ? { private: true } : {}),
       });
       groupStore.messageQueue.resumeRoom(currentRoomId);
     },
-    [groupStore],
+    [groupStore, postGroupMessage, resolveReplyToMemberId],
   );
 
   const willQueueForContent = useCallback(
-    (content: string): boolean => {
+    (content: string, replyToMemberId?: string): boolean => {
       if (room === undefined) return false;
       return evaluateGroupMessageWaitState({
         room,
         content,
+        replyToMemberId,
         sessionList,
         sessionStatuses,
         recentlyAwakenedMemberIds,
@@ -1198,6 +1415,37 @@ export function GroupChatPage({
     [groupStore],
   );
 
+  const handleSteer = useCallback(
+    async (source: GroupQueueSteerSource, target: GroupSteerTarget) => {
+      const roomId = roomRef.current?.roomId;
+      if (!roomId) return;
+      if ("itemId" in source) {
+        await dispatchQueuedItem(roomId, source.itemId, target);
+        return;
+      }
+      try {
+        const { steered, status } = await groupStore.steerWake({
+          roomId,
+          ...target,
+          triggerSeq: source.triggerSeq,
+        });
+        if (!steered) {
+          const key =
+            status === "unconfirmed"
+              ? "queue.steerUnconfirmed"
+              : status === "queued"
+                ? "queue.steerWaiting"
+                : "queue.steerChanged";
+          groupStore.showNotice(translateRef.current(key));
+        }
+      } catch {
+        groupStore.showNotice(translateRef.current("queue.steerChanged"));
+        void groupStore.loadRoom(roomId).catch(() => undefined);
+      }
+    },
+    [dispatchQueuedItem, groupStore],
+  );
+
   const handleRetryQueuedItem = useCallback(
     (itemId: string): void => {
       const currentRoomId = roomRef.current?.roomId;
@@ -1226,7 +1474,7 @@ export function GroupChatPage({
 
   const handleStopMember = useMemo(
     () =>
-      sessions === undefined
+      sessions === undefined && stopMemberTurn === undefined
         ? undefined
         : (
             memberId: string,
@@ -1242,6 +1490,12 @@ export function GroupChatPage({
                 ? preCapturedToken
                 : liveObserver.getMemberStopToken(memberId, threadId);
             const expectedTurnKey = stopGuard?.turnKey ?? expectedTurnKeyOverride ?? null;
+            const expectedTurnId =
+              sessions === undefined
+                ? (expectedTurnKeyOverride ??
+                  currentRoom.steerTargets?.find((item) => item.memberId === memberId)
+                    ?.expectedTurnId)
+                : undefined;
             const reqSeq = (stoppingRequestSeqRef.current.get(memberId) ?? 0) + 1;
             stoppingRequestSeqRef.current.set(memberId, reqSeq);
             stoppingThreadsRef.current.set(memberId, threadId);
@@ -1255,24 +1509,33 @@ export function GroupChatPage({
             void (async () => {
               let accepted = false;
               try {
-                const result = await sessions.using(
-                  threadId as SessionId,
-                  { source: "groupLivePreview" },
-                  (ref) => {
-                    if (expectedTurnKey !== null) {
-                      const latestTurn = inspectSessionLatestTurn(ref);
-                      if (
-                        latestTurn === null ||
-                        latestTurn.closed ||
-                        latestTurn.turnKey !== expectedTurnKey
-                      ) {
-                        return { ok: false as const };
+                if (sessions !== undefined) {
+                  const result = await sessions.using(
+                    threadId as SessionId,
+                    { source: "groupLivePreview" },
+                    (ref) => {
+                      if (expectedTurnKey !== null) {
+                        const latestTurn = inspectSessionLatestTurn(ref);
+                        if (
+                          latestTurn === null ||
+                          latestTurn.closed ||
+                          latestTurn.turnKey !== expectedTurnKey
+                        ) {
+                          return { ok: false as const };
+                        }
                       }
-                    }
-                    return ref.binding.session.cancel();
-                  },
-                );
-                accepted = result.ok;
+                      return ref.binding.session.cancel();
+                    },
+                  );
+                  accepted = result.ok;
+                } else if (stopMemberTurn !== undefined) {
+                  accepted = await stopMemberTurn({
+                    roomId: roomAtStart,
+                    memberId,
+                    threadId,
+                    ...(expectedTurnId !== undefined ? { expectedTurnId } : {}),
+                  });
+                }
               } catch {
                 accepted = false;
               }
@@ -1321,7 +1584,7 @@ export function GroupChatPage({
               }
             })();
           },
-    [sessions, liveObserver, clearStoppingTimer],
+    [sessions, stopMemberTurn, liveObserver, clearStoppingTimer],
   );
 
   const handleRetryStopRoom = useCallback((): void => {
@@ -1341,7 +1604,7 @@ export function GroupChatPage({
 
   const handleStopAll = useMemo(
     () =>
-      sessions === undefined
+      sessions === undefined && stopMemberTurn === undefined
         ? undefined
         : (): void => {
             if (handleStopMember === undefined) return;
@@ -1357,22 +1620,41 @@ export function GroupChatPage({
             const targetsToCancel: Array<{
               readonly memberId: string;
               readonly threadId: string;
-              readonly capturedTurnKey: string;
+              readonly capturedTurnKey?: string | undefined;
+              readonly expectedTurnId?: string | undefined;
             }> = [];
-            for (const target of latestLiveTargetsRef.current) {
-              if (stoppingMemberIdsRef.current.has(target.member.memberId)) continue;
-              const clickTurn = liveObserver.inspectMemberClickTurn(
-                target.member.memberId,
-                target.member.threadId,
+            if (sessions !== undefined) {
+              for (const target of latestLiveTargetsRef.current) {
+                if (stoppingMemberIdsRef.current.has(target.member.memberId)) continue;
+                const clickTurn = liveObserver.inspectMemberClickTurn(
+                  target.member.memberId,
+                  target.member.threadId,
+                );
+                if (clickTurn.status === "open") {
+                  targetsToCancel.push({
+                    memberId: target.member.memberId,
+                    threadId: target.member.threadId,
+                    capturedTurnKey: clickTurn.turnKey,
+                  });
+                } else if (clickTurn.status === "unknown") {
+                  skippedUnknownTurnCount += 1;
+                }
+              }
+            } else {
+              const steerByMember = new Map(
+                (currentRoom.steerTargets ?? []).map((entry) => [
+                  entry.memberId,
+                  entry.expectedTurnId,
+                ]),
               );
-              if (clickTurn.status === "open") {
+              for (const target of latestLiveTargetsRef.current) {
+                if (stoppingMemberIdsRef.current.has(target.member.memberId)) continue;
+                const expectedTurnId = steerByMember.get(target.member.memberId);
                 targetsToCancel.push({
                   memberId: target.member.memberId,
                   threadId: target.member.threadId,
-                  capturedTurnKey: clickTurn.turnKey,
+                  ...(expectedTurnId !== undefined ? { expectedTurnId } : {}),
                 });
-              } else if (clickTurn.status === "unknown") {
-                skippedUnknownTurnCount += 1;
               }
             }
             setStoppingRoomId(roomAtStart);
@@ -1403,55 +1685,94 @@ export function GroupChatPage({
                 setStoppingRoomId((prev) => (prev === roomAtStart ? null : prev));
               }
               for (const target of targetsToCancel) {
-                if (mountedRoomIdRef.current === roomAtStart) {
-                  const currentTarget = latestLiveTargetsRef.current.find(
-                    (item) => item.member.memberId === target.memberId,
-                  );
-                  const sameBinding =
-                    currentTarget !== undefined &&
-                    currentTarget.member.threadId === target.threadId;
-                  // Check Turn identity directly (not slotGeneration) so switching away and back
-                  // to the same room while the original Turn is still open still cancels it.
-                  const currentToken = sameBinding
-                    ? liveObserver.getMemberStopToken(target.memberId, target.threadId)
-                    : null;
-                  const turnReplaced =
-                    currentToken !== null &&
-                    currentToken.turnKey !== null &&
-                    currentToken.turnKey !== target.capturedTurnKey;
-                  if (!sameBinding || turnReplaced) {
-                    setStoppingMemberIds((prev) => {
-                      if (!prev.has(target.memberId)) return prev;
-                      const next = new Set(prev);
-                      next.delete(target.memberId);
-                      return next;
-                    });
-                    continue;
-                  }
-                  const graceGuard =
-                    currentToken !== null && currentToken.turnKey === target.capturedTurnKey
-                      ? currentToken
+                if (sessions !== undefined) {
+                  if (mountedRoomIdRef.current === roomAtStart) {
+                    const currentTarget = latestLiveTargetsRef.current.find(
+                      (item) => item.member.memberId === target.memberId,
+                    );
+                    const sameBinding =
+                      currentTarget !== undefined &&
+                      currentTarget.member.threadId === target.threadId;
+                    // Check Turn identity directly (not slotGeneration) so switching away and back
+                    // to the same room while the original Turn is still open still cancels it.
+                    const currentToken = sameBinding
+                      ? liveObserver.getMemberStopToken(target.memberId, target.threadId)
                       : null;
-                  handleStopMember(
-                    target.memberId,
-                    target.threadId,
-                    graceGuard,
-                    target.capturedTurnKey,
-                  );
-                } else {
-                  void sessions
-                    .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
-                      const latestTurn = inspectSessionLatestTurn(ref);
-                      if (
-                        latestTurn === null ||
-                        latestTurn.closed ||
-                        latestTurn.turnKey !== target.capturedTurnKey
-                      ) {
-                        return { ok: false as const };
-                      }
-                      return ref.binding.session.cancel();
-                    })
-                    .catch(() => undefined);
+                    const turnReplaced =
+                      currentToken !== null &&
+                      currentToken.turnKey !== null &&
+                      currentToken.turnKey !== target.capturedTurnKey;
+                    if (!sameBinding || turnReplaced) {
+                      setStoppingMemberIds((prev) => {
+                        if (!prev.has(target.memberId)) return prev;
+                        const next = new Set(prev);
+                        next.delete(target.memberId);
+                        return next;
+                      });
+                      continue;
+                    }
+                    const graceGuard =
+                      currentToken !== null && currentToken.turnKey === target.capturedTurnKey
+                        ? currentToken
+                        : null;
+                    handleStopMember(
+                      target.memberId,
+                      target.threadId,
+                      graceGuard,
+                      target.capturedTurnKey,
+                    );
+                  } else {
+                    void sessions
+                      .using(
+                        target.threadId as SessionId,
+                        { source: "groupLivePreview" },
+                        (ref) => {
+                          const latestTurn = inspectSessionLatestTurn(ref);
+                          if (
+                            latestTurn === null ||
+                            latestTurn.closed ||
+                            latestTurn.turnKey !== target.capturedTurnKey
+                          ) {
+                            return { ok: false as const };
+                          }
+                          return ref.binding.session.cancel();
+                        },
+                      )
+                      .catch(() => undefined);
+                  }
+                } else if (stopMemberTurn !== undefined) {
+                  if (mountedRoomIdRef.current === roomAtStart) {
+                    const currentTarget = latestLiveTargetsRef.current.find(
+                      (item) => item.member.memberId === target.memberId,
+                    );
+                    const sameBinding =
+                      currentTarget !== undefined &&
+                      currentTarget.member.threadId === target.threadId;
+                    if (!sameBinding) {
+                      setStoppingMemberIds((prev) => {
+                        if (!prev.has(target.memberId)) return prev;
+                        const next = new Set(prev);
+                        next.delete(target.memberId);
+                        return next;
+                      });
+                      continue;
+                    }
+                    handleStopMember(
+                      target.memberId,
+                      target.threadId,
+                      undefined,
+                      target.expectedTurnId ?? null,
+                    );
+                  } else {
+                    void stopMemberTurn({
+                      roomId: roomAtStart,
+                      memberId: target.memberId,
+                      threadId: target.threadId,
+                      ...(target.expectedTurnId !== undefined
+                        ? { expectedTurnId: target.expectedTurnId }
+                        : {}),
+                    }).catch(() => undefined);
+                  }
                 }
               }
               const notices: string[] = [];
@@ -1471,7 +1792,7 @@ export function GroupChatPage({
               }
             });
           },
-    [sessions, handleStopMember, liveObserver, groupStore],
+    [sessions, stopMemberTurn, handleStopMember, liveObserver, groupStore],
   );
 
   if (room === undefined) {
@@ -1479,6 +1800,7 @@ export function GroupChatPage({
     const listError = state.listStatus === "error" ? state.listError : null;
     return (
       <div className={css.page} data-group-chat-page="">
+        <div className={css.emptyDragBar} data-window-drag aria-hidden="true" />
         <div className={css.centerState} role={listError === null ? undefined : "alert"}>
           {listError !== null ? (
             <>
@@ -1534,8 +1856,12 @@ export function GroupChatPage({
         : liveMeta.needsYouMemberIds.filter((id) => selectedSenderIds.has(id))
       : [],
   );
-  const topNeedsYouItems =
-    timelineVisible && followingTail
+  // GroupInteractionTray renders interactive approval/plan-review/question cards directly
+  // above the composer for all pending members; keep the legacy banner hidden when the tray owns them.
+  const hasInlineInteractionTray = needsYouItems.length > 0;
+  const topNeedsYouItems = hasInlineInteractionTray
+    ? []
+    : timelineVisible && followingTail
       ? needsYouItems.filter((item) => !liveNeedsYouMemberIds.has(item.member.memberId))
       : needsYouItems;
 
@@ -1550,20 +1876,25 @@ export function GroupChatPage({
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
 
   return (
-    <div ref={pageRef} className={css.page} data-group-chat-page={room.roomId}>
+    <div className={css.page} data-group-chat-page={room.roomId}>
       <div className={css.pageSplit}>
-        <div ref={setPageMainEl} className={css.pageMain}>
+        <div ref={handlePageMainRef} className={css.pageMain} data-group-width-host="true">
           <GroupChatHeader
+            preview={previewControl}
             room={room}
             sessionList={sessionList}
             sessionStatuses={sessionStatuses}
             groupStore={groupStore}
             harnessLabelOf={harnessLabelOf}
+            workspacesSnapshot={workspacesSnapshot}
+            peersByHostId={remotePeersByHostId}
+            reconnectingPeerIds={reconnectingPeerIds}
+            onReconnectPeer={reconnectPeer}
             remotePeerOffline={remotePeerOffline}
             onOpenAddMember={handleOpenAddMember}
+            onRequestRemoveMember={handleRequestRemoveMember}
             loadModelCatalog={loadModelCatalog}
             onHandoffMember={handoffMember}
-            supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
             workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
             onToggleWorkspaceSidebar={handleToggleWorkspaceSidebar}
             onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
@@ -1634,8 +1965,13 @@ export function GroupChatPage({
             </div>
           )}
 
-          <div ref={bodyRef} className={css.pageBody} style={pageBodyStyle}>
-            <GroupWidthControls containerRef={bodyRef} />
+          <div
+            ref={bodyRef}
+            className={css.pageBody}
+            style={pageBodyStyle}
+            data-preview-open={previewMember ? "" : undefined}
+          >
+            <GroupWidthControls containerRef={bodyRef} widthHostRef={pageMainRef} />
             {state.roomError !== null && messages.length === 0 ? (
               <div className={css.centerState} role="alert">
                 <IconWarningOutlineRegular size={18} />
@@ -1657,6 +1993,7 @@ export function GroupChatPage({
               </div>
             ) : (
               <GroupTimeline
+                preview={previewControl}
                 room={room}
                 messages={messages}
                 hasMore={hasMore}
@@ -1664,6 +2001,8 @@ export function GroupChatPage({
                 liveObserver={liveObserver}
                 hasLiveEntries={hasLiveEntries}
                 harnessLabelOf={harnessLabelOf}
+                workspacesSnapshot={workspacesSnapshot}
+                peersByHostId={remotePeersByHostId}
                 cwdOfThread={cwdOfThread}
                 groupStore={groupStore}
                 revealAnnotationRequest={
@@ -1684,9 +2023,42 @@ export function GroupChatPage({
               />
             )}
 
+            {previewMember && sessions && renderSlot && SessionProvider && (
+              <GroupMemberPreview
+                key={JSON.stringify([room.roomId, previewMember.memberId, previewMember.threadId])}
+                panelId={previewId}
+                member={previewMember}
+                sessions={sessions}
+                offline={
+                  remotePeerOffline ||
+                  isMemberHostOffline(previewMember, room, workspacesSnapshot, remotePeersByHostId)
+                }
+                renderSlot={renderSlot}
+                SessionProvider={SessionProvider}
+                onCollapse={() => setPreview(null)}
+                onJumpThread={handleJumpThread}
+                t={t}
+              />
+            )}
+
+            {hasInlineInteractionTray && (
+              <GroupInteractionTray
+                room={room}
+                items={needsYouItems}
+                sessionStatuses={sessionStatuses}
+                workspacesSnapshot={workspacesSnapshot}
+                peersByHostId={remotePeersByHostId}
+                harnessLabelOf={harnessLabelOf}
+                onJumpThread={handleJumpThread}
+                t={t}
+              />
+            )}
+
             <GroupComposer
               key={room.roomId}
               room={room}
+              workspacesSnapshot={workspacesSnapshot}
+              peersByHostId={remotePeersByHostId}
               draftStore={groupStore.composerDrafts}
               leaderMemberId={
                 state.pendingLeaderByRoom[room.roomId] !== undefined
@@ -1697,6 +2069,7 @@ export function GroupChatPage({
                 replyFocusRequest?.roomId === room.roomId ? replyFocusRequest : null
               }
               runningCount={liveTargets.length}
+              runningMemberIds={runningMemberIds}
               stoppingAll={allTargetsStopping}
               willQueueForContent={willQueueForContent}
               queueDock={
@@ -1707,6 +2080,8 @@ export function GroupChatPage({
                   dispatching={queueSnapshot.dispatching}
                   paused={queueSnapshot.paused}
                   remotePeerOffline={remotePeerOffline}
+                  workspacesSnapshot={workspacesSnapshot}
+                  peersByHostId={remotePeersByHostId}
                   editingId={queueSnapshot.editingId}
                   cancellingMemberIds={cancellingMemberIds}
                   sessionList={sessionList}
@@ -1722,6 +2097,7 @@ export function GroupChatPage({
                   onMove={handleMoveQueueItem}
                   onReorder={handleReorderQueue}
                   onRetry={handleRetryQueuedItem}
+                  onSteer={handleSteer}
                   onJumpThread={handleJumpThread}
                   t={t}
                 />
@@ -1773,6 +2149,24 @@ export function GroupChatPage({
         open={addMemberOpen}
         mode="add-member"
         existingRoom={room}
+        memberManagement={{
+          groupStore,
+          sessionStatuses,
+          harnessLabelOf,
+          effectiveLeaderMemberId:
+            state.pendingLeaderByRoom[room.roomId] !== undefined
+              ? (state.pendingLeaderByRoom[room.roomId] ?? undefined)
+              : room.leaderMemberId,
+          memberSidebarVisibilitySupported: canToggleMemberSidebarVisibility(
+            room,
+            supportsMemberSidebarVisibility,
+          ),
+          reconnectingPeerIds,
+          onReconnectPeer: reconnectPeer,
+          onJumpMemberThread: handleJumpMemberFromModal,
+          onRequestRemoveMember: handleRequestRemoveMember,
+          onRequestResetAllMembers: handleRequestResetAllMembers,
+        }}
         rolesStore={rolesStore}
         loadRoles={loadRoles}
         harnessCatalog={harnessCatalog}
@@ -1783,6 +2177,16 @@ export function GroupChatPage({
         loadMoreSessions={loadMoreSessions}
         onAddMembers={handleAddMembers}
         onClose={handleCloseAddMember}
+        t={t}
+      />
+
+      <GroupMemberActionModals
+        roomId={room.roomId}
+        groupStore={groupStore}
+        removingMember={removingMember}
+        onCloseRemoveMember={() => setRemovingMember(null)}
+        resetAllOpen={resetAllRoomId === room.roomId}
+        onCloseResetAll={() => setResetAllRoomId(null)}
         t={t}
       />
     </div>

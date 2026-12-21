@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { harnessInspectionSchema } from "@codexhost/shared-contracts";
 import { HermesAdapter } from "../src/hermes-adapter.js";
 import { HermesGatewayTransport } from "../src/gateway-transport.js";
 import * as inventory from "../src/hermes-inventory.js";
@@ -56,6 +57,36 @@ function adapter() {
   vi.spyOn(HermesGatewayTransport, "probe").mockResolvedValue("/unused/python");
   return new HermesAdapter({ command: process.execPath });
 }
+
+it("advertises only the Thinking options declared by each native Model route", async () => {
+  vi.spyOn(inventory, "readHermesModelInventory").mockResolvedValue({
+    ...first,
+    models: [
+      { ...first.models[0]!, reasoningEfforts: ["none", "low", "high", "high", "unmapped"] },
+      { modelId: "other:first", label: "first", provider: "Other", reasoningEfforts: ["high"] },
+      { modelId: "test:fixed", label: "fixed", provider: "Test", reasoningEfforts: [] },
+      { modelId: "test:unknown", label: "unknown", provider: "Test" },
+    ],
+  });
+  const a = adapter();
+  try {
+    const inspection = harnessInspectionSchema.parse(await a.inspect());
+    if (inspection.status !== "ready") throw new Error("Expected a ready Hermes catalog");
+    expect(inspection.catalog.thinkingOptionsScope).toBeUndefined();
+    expect(inspection.catalog.models).toEqual([
+      {
+        ref: { id: "test:first" },
+        label: "Test / first",
+        supportedThinkingOptionIds: ["none", "low", "high"],
+      },
+      { ref: { id: "other:first" }, label: "Other / first", supportedThinkingOptionIds: ["high"] },
+      { ref: { id: "test:fixed" }, label: "Test / fixed", supportedThinkingOptionIds: [] },
+      { ref: { id: "test:unknown" }, label: "Test / unknown" },
+    ]);
+  } finally {
+    await a.close();
+  }
+});
 
 it("keeps the last native catalog on timeout and replaces it after recovery", async () => {
   const read = vi

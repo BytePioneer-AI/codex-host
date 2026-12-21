@@ -13,7 +13,8 @@
   border: 0.5px solid var(--dsw-alias-border-l3);
   border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-layer-3);
-  transition: transform 180ms ease;
+  box-shadow: var(--dsw-control-shadow);
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
   pointer-events: none;
 }
 
@@ -27,7 +28,13 @@
   line-height: 20px;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
-  transition: color 180ms ease;
+  transition:
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.tab:active {
+  transform: scale(var(--dsw-press-scale));
 }
 
 .tab:hover,

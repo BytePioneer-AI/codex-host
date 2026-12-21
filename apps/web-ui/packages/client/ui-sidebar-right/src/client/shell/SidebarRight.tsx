@@ -31,7 +31,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { SplitWorkspaceSummary } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { IconPanelLeftOutlineRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconPanelLeftOutlineRegular,
+  Tooltip,
+  useBackDismiss,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   HostObservable,
   InjectFace,
@@ -165,7 +169,6 @@ interface PanelProps {
   readonly useStore: Store["useStore"];
   readonly occurrence: SidebarRightInjected["occurrence"];
   readonly fullscreen: boolean;
-  readonly autoFullscreen: boolean;
   readonly overlay: boolean;
   readonly active: boolean;
   readonly retainTab: RightbarSeatProps["retainTab"];
@@ -284,9 +287,10 @@ function TabSlot({
     types.find((definition) => definition.kind === tab.kind),
   );
   const retained = seat === "sidebar.right.pane.tab" && definition?.keepMounted === true;
+  const pin = definition?.pinSessionView === true;
   useLayoutEffect(
-    () => (retained ? retainTab(tab.id, signal) : undefined),
-    [retained, retainTab, tab.id, signal],
+    () => (retained ? retainTab(tab.id, signal, pin ? { pin: true } : undefined) : undefined),
+    [retained, pin, retainTab, tab.id, signal],
   );
   const hookContext = useMemo(
     (): TabHookContext => ({
@@ -458,11 +462,27 @@ function PanelChrome({
 }
 
 /**
+ * Compute 1:1 horizontal slide transform for phone fullscreen rightbar docked surfaces.
+ * Uses pure horizontal translation (no per-element scale) so sibling dockkit header and
+ * body cells never split with a subpixel seam.
+ */
+export function phoneRightbarMotionStyle(offset: number): {
+  readonly transform: string;
+  readonly opacity: string;
+} {
+  const tx = Math.round(offset * 100) / 100;
+  return {
+    transform: `translate3d(${tx}px, 0, 0)`,
+    opacity: "1",
+  };
+}
+
+/**
  * The panel: the docked surface with the two controls in its top-right strip,
  * anchored to the frame's right edge and slid off it while collapsed.
  */
 function SidebarPanel(
-  panel: PanelProps & { width: number; panelRef: RefObject<HTMLDivElement> },
+  panel: PanelProps & { width: number; panelRef: RefObject<HTMLDivElement | null> },
 ): ReactNode {
   const {
     sessionId,
@@ -515,14 +535,15 @@ function SidebarPanel(
   const activeTabId = activePane?.kind === "pane" ? activePane.activeTabId : undefined;
   const activeTabKind =
     activeTabId === undefined ? undefined : surface.layout.tabs[activeTabId]?.kind;
+  const cssWidth = fullscreen ? "100vw" : width;
   return (
     <div
       ref={panelRef}
       className={css.panel}
       style={
         {
-          width: fullscreen ? "100vw" : width,
-          "--dsh-sidebar-width": fullscreen ? "100vw" : `${width}px`,
+          width: cssWidth,
+          "--dsh-sidebar-width": typeof cssWidth === "number" ? `${cssWidth}px` : cssWidth,
         } as CSSProperties
       }
       data-sidebar-right-session={sessionId}
@@ -632,6 +653,12 @@ export function RightbarSeat({
     previousTrackRef.current = shown ? track : undefined;
   }, [shown, track]);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useBackDismiss(
+    panelRef,
+    shown && (fullscreen || overlay),
+    () => actions.setExpanded(sessionId, false),
+    "drawer",
+  );
   const swipe = useRef<ReturnType<RightbarSeatProps["bindSwipeNavigation"]> | null>(null);
   const expanded = surface?.layout.expanded ?? false;
   const expandedRef = useRef(expanded);
@@ -641,14 +668,26 @@ export function RightbarSeat({
     const element = panelRef.current;
     if (!active || !initialized || element === null) return;
     const DOCK_MOTION_SELECTOR =
-      '[data-dockkit-host="dock"], [data-dockkit-empty], [data-dockkit-divider]';
+      '[data-dockkit-host="dock"], [data-dockkit-pane-header], [data-dockkit-pane-frame], [data-dockkit-empty], [data-dockkit-divider]';
     let motionActive = false;
     let lastVisible: boolean | null = null;
     let lastOffset = Number.NaN;
     let lastEmptyInert: boolean | null = null;
     let motionTargets: HTMLElement[] = [];
     const syncMotionTargets = () => {
-      motionTargets = Array.from(element.querySelectorAll<HTMLElement>(DOCK_MOTION_SELECTOR));
+      const nextTargets = Array.from(element.querySelectorAll<HTMLElement>(DOCK_MOTION_SELECTOR));
+      const nextSet = new Set(nextTargets);
+      for (const prev of motionTargets) {
+        if (!nextSet.has(prev)) {
+          prev.removeAttribute("data-sidebar-right-motion-target");
+          prev.style.removeProperty("transform");
+          prev.style.removeProperty("opacity");
+        }
+      }
+      for (const target of nextTargets) {
+        target.setAttribute("data-sidebar-right-motion-target", "");
+      }
+      motionTargets = nextTargets;
       lastOffset = Number.NaN;
     };
     const binding = bindSwipeNavigation({
@@ -663,7 +702,11 @@ export function RightbarSeat({
             lastOffset = Number.NaN;
             element.removeAttribute("data-sidebar-right-phone-motion");
             element.style.removeProperty("--dsh-rightbar-phone-visibility");
-            for (const target of motionTargets) target.style.removeProperty("transform");
+            for (const target of motionTargets) {
+              target.removeAttribute("data-sidebar-right-motion-target");
+              target.style.removeProperty("transform");
+              target.style.removeProperty("opacity");
+            }
             motionTargets = [];
           }
         } else {
@@ -688,10 +731,15 @@ export function RightbarSeat({
               visible ? "visible" : "hidden",
             );
           }
-          if (lastOffset !== offset) {
+          if (visibilityChanged || lastOffset !== offset) {
             lastOffset = offset;
-            const transform = `translate3d(${offset}px, 0, 0)`;
-            for (const target of motionTargets) target.style.transform = transform;
+            const { transform, opacity } = visible
+              ? phoneRightbarMotionStyle(offset)
+              : { transform: "translate3d(110%, 0, 0)", opacity: "0" };
+            for (const target of motionTargets) {
+              target.style.transform = transform;
+              target.style.opacity = opacity;
+            }
           }
         }
         // Dockkit already keeps collapsed tab sections inert. The unseeded empty
@@ -802,7 +850,6 @@ export function RightbarSeat({
     useStore,
     occurrence,
     fullscreen,
-    autoFullscreen,
     overlay,
     reportRoom,
     active,

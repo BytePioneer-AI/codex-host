@@ -38,6 +38,7 @@
  * session-scoped seat would force a Session binding, which would activate and
  * retain every listed Session.
  */
+import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
 import type {
@@ -55,6 +56,7 @@ import type {
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { WorkspaceReorderPinnedSessionRequest } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { SessionSearchResultItem } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { RemoteHostFacts } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
@@ -137,6 +139,26 @@ export interface SessionRowScheduleOwnerProps {
   readonly sessionId: SessionId;
 }
 
+/** Active/muted group-chat member metadata retained for sidebar fallback rows. */
+export interface SidebarGroupMemberItem {
+  readonly memberId: string;
+  readonly threadId: SessionId;
+  /** Earlier Threads previously bound to this seat before reset/rebind, most recent last. */
+  readonly formerThreadIds?: readonly SessionId[] | undefined;
+  readonly displayName: string;
+  /** Only local Threads can be opened natively; remote members stay listed but disabled. */
+  readonly openable: boolean;
+  readonly remote?:
+    | {
+        readonly hostId: string;
+        readonly displayName: string;
+        readonly state?: string | undefined;
+        readonly color?: string | undefined;
+        readonly online?: boolean | undefined;
+      }
+    | undefined;
+}
+
 /** Lightweight group-chat metadata projected into Pinned and Recent sidebar sections. */
 export interface SidebarGroupRoomItem {
   readonly roomId: string;
@@ -145,6 +167,7 @@ export interface SidebarGroupRoomItem {
   readonly updatedAt: number;
   readonly memberThreadIds?: readonly SessionId[] | undefined;
   readonly hiddenMemberThreadIds?: readonly SessionId[] | undefined;
+  readonly members?: readonly SidebarGroupMemberItem[] | undefined;
   readonly remote?:
     | {
         readonly hostId: string;
@@ -153,6 +176,11 @@ export interface SidebarGroupRoomItem {
         readonly color?: string | undefined;
       }
     | undefined;
+  /**
+   * True while the room has group messages newer than the user's read cursor and is not
+   * selected (same rule as the Group Chat sidebar row). Absent when the source has no cursor.
+   */
+  readonly hasUnreadMessages?: boolean | undefined;
 }
 
 /** Loading / remote-failure status for the Group Chats sidebar section. */
@@ -160,6 +188,14 @@ export interface SidebarGroupListStatus {
   readonly loading: boolean;
   readonly listError: boolean;
   readonly failedHostIds: readonly string[];
+}
+
+/** Expansion wiring supplied by ui-workspace when a Group Chat expands its member delegation tree. */
+export interface SidebarGroupMemberExpand {
+  readonly expanded: boolean;
+  readonly hasMembers: boolean;
+  readonly roving?: boolean | undefined;
+  readonly onToggle: () => void;
 }
 
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
@@ -172,6 +208,13 @@ export interface SidebarGroupSectionOwnerProps {
   readonly allowCreate?: boolean | undefined;
   /** Remote host IDs currently in scope (`undefined` means all remote hosts are in scope). */
   readonly scopedRemoteHostIds?: readonly string[] | undefined;
+  /** Wrap a Group Chat row in ui-workspace's shared delegation tree (`ThreadTreeRows`). */
+  readonly renderGroupBranch?:
+    | ((
+        roomId: string,
+        renderHeader: (memberExpand: SidebarGroupMemberExpand) => ReactNode,
+      ) => ReactNode)
+    | undefined;
 }
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
@@ -180,6 +223,7 @@ export interface SidebarGroupRowOwnerProps {
   readonly rowKey: string;
   readonly placement: "pinned" | "recent";
   readonly showHost?: boolean | undefined;
+  readonly memberExpand?: SidebarGroupMemberExpand | undefined;
 }
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
@@ -383,14 +427,18 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
-  /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
-  open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
+  /** Open a Session or split pane; report when the Session still needs asynchronous resolution. */
+  open: (sessionId: SessionId, options?: SessionOpenOptions) => "pending" | void;
+  /** Open a Group Chat member (or delegated) Thread while preserving source-group return context. */
+  openGroupMemberThread?: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Read-only single-slot speculative prewarm for pointerdown/hover. */
   prewarmSession?: ((sessionId: SessionId) => void) | undefined;
   /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
   cancelPrewarmSession?: (() => void) | undefined;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
+  /** Advance the Group Chat read cursor for the given rooms without opening them. */
+  markGroupRoomsRead?: ((roomIds: readonly string[]) => void) | undefined;
   /**
    * Search current visible conversation messages. The Host fixes the result
    * bound; `hasMore` means the query needs narrowing.
@@ -416,9 +464,16 @@ export type WorkspaceBrowserInjected = {
   notifyArchivedNotOpenable: () => void;
   /** Pin or unpin a Workspace in the shared sidebar projection. */
   setWorkspacePinned?: ((workspaceId: WorkspaceId, pinned: boolean) => Promise<void>) | undefined;
+  reorderPinnedSession?:
+    ((request: WorkspaceReorderPinnedSessionRequest) => Promise<void>) | undefined;
   /** Move a local Codex project into a native sidebar section, or back to Workspaces. */
   moveWorkspaceToSection?:
-    ((workspaceId: WorkspaceId, sectionId: string | null) => Promise<void>) | undefined;
+    | ((
+        workspaceId: WorkspaceId,
+        sectionId: string | null,
+        beforeWorkspaceId?: WorkspaceId | null,
+      ) => Promise<void>)
+    | undefined;
   /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
   renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>;
   /** Delete only a Host Workspace registration; directory and Session logs remain. */
@@ -467,6 +522,7 @@ export type RowToast =
   | { kind: "unarchiveFailed"; message: string }
   | { kind: "deleteFailed"; message: string }
   | { kind: "pinFailed"; message: string }
+  | { kind: "pinReorderFailed" }
   | { kind: "unpinFailed"; message: string }
   | { kind: "archivedNotOpenable" }
   | { kind: "defaultWorkspaceFailed" }
@@ -482,6 +538,7 @@ export type RowToast =
    * a report can be searched by it — and any other failure's own message.
    */
   | { kind: "createFailed"; message: string }
+  | { kind: "folderOpenFailed"; folder: string; message: string }
   | { kind: "forkFailed"; message: string }
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }

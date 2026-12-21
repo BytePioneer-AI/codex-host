@@ -3,30 +3,39 @@ import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
+  WEB_THREAD_PROGRESS_PROJECTION,
   clientItemTruncationSchema,
   measureTruncatedDiffStats,
   webToolOutputPreviews,
   type THREAD_STEER_STRICT_TARGET_FIELD,
+  type ClientChannelEvent,
   type ClientFileOperation,
   type ClientItemTruncation,
   type ClientTruncatedDiffStats,
   type ClientThreadImportSource,
   type ThreadRoleSnapshot,
   type ClientThreadSnapshot,
+  type NativeThreadProgress,
   type WebFileDiff,
   type WebToolOutputPreview,
   type WebToolOutputReference,
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { projectGeneratedImage } from "./generated-images.ts";
+import { nativeBrowserCommentary } from "./native-browser-commentary.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
+import {
+  normalizeCollabAgentToolCall,
+  normalizeNativeSubAgentSpawn,
+} from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
-import { SessionLog, type ProjectionListener } from "./session-log.ts";
+import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
-import { localImagePath } from "./native-user-input.ts";
+import { localImagePath, nativeUserInput, type NativeUserPart } from "./native-user-input.ts";
 import {
   HOST_TRUNCATED_VERSION_PREFIX,
   TOOL_OUTPUT_LIMIT,
@@ -79,10 +88,21 @@ export interface ChThread {
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";
   parentThreadId?: string | null;
+  attachedToThreadId?: string | null;
+  ephemeral?: boolean;
+  source?: unknown;
+  threadSource?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  agentNickname?: string | null;
+  agentRole?: string | null;
+  agentPath?: string | null;
   forkedFromId?: string | null;
   canAcceptDirectInput?: boolean;
   [THREAD_STEER_STRICT_TARGET_FIELD]?: boolean;
   codexhostImportSource?: ClientThreadImportSource | undefined;
+  /** Volatile progress of the active native Turn; never persisted with history. */
+  codexhostProgress?: NativeThreadProgress | undefined;
   /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
   roleSnapshot?: ThreadRoleSnapshot | undefined;
 }
@@ -159,6 +179,21 @@ function mcpResultText(item: ChItem): string {
     .join("\n");
 }
 
+const BROWSER_ACCESS_HOST_UNAVAILABLE = "The browser access host is unavailable";
+const BROWSER_ACCESS_DESKTOP_HINT =
+  "Browser tools require the official Codex Desktop. In the standalone desktop app, open CodexHost Settings → General → Open official Codex Desktop (or run `codexhost launch` on the host machine to attach the official Desktop), then retry.";
+
+/** Native browser tools need an attached Codex Desktop; show that dependency beside the raw error. */
+export function withBrowserAccessHint(text: string): string {
+  if (
+    !text.includes(BROWSER_ACCESS_HOST_UNAVAILABLE) ||
+    text.includes(BROWSER_ACCESS_DESKTOP_HINT)
+  ) {
+    return text;
+  }
+  return `${text}\n\n${BROWSER_ACCESS_DESKTOP_HINT}`;
+}
+
 /** Stable identity for one native imageView observation within a Thread. */
 export function imageViewProjectionKey(turnId: string, itemId: string): string {
   return JSON.stringify([turnId, itemId]);
@@ -206,6 +241,7 @@ function isReasoningTranscriptTwin(
 function finalAssistantItemIds(
   items: readonly ChItem[],
   reasoningPreviewIds: ReadonlySet<string>,
+  projected: ReadonlyMap<string, HostItem>,
 ): string[] {
   const selected = new Set<number>();
   let candidate: number | null = null;
@@ -219,6 +255,10 @@ function finalAssistantItemIds(
   };
   for (const [index, item] of items.entries()) {
     if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) continue;
+    if (item.type === "imageGeneration" && projected.get(item.id)?.type === "imageGeneration") {
+      selected.add(index);
+      continue;
+    }
     if (item.type === "userMessage") {
       flush();
       continue;
@@ -304,7 +344,7 @@ function itemOf(
         toolName: String(item.tool ?? ""),
         namespace: String(item.server ?? ""),
         arguments: item.arguments ?? {},
-        output: { content: [{ type: "text", text: mcpResultText(item) }] },
+        output: { content: [{ type: "text", text: withBrowserAccessHint(mcpResultText(item)) }] },
       };
     case "webSearch":
       return {
@@ -342,6 +382,31 @@ function itemOf(
         itemId,
         changes: hostFileChanges(item.changes, itemTruncation(item)),
       };
+    case "collabAgentToolCall":
+    case "subAgentActivity": {
+      const collab =
+        item.type === "subAgentActivity"
+          ? normalizeNativeSubAgentSpawn(item)
+          : normalizeCollabAgentToolCall(item);
+      if (!collab) return undefined;
+      const description =
+        collab.prompt?.split(/\r?\n/u)[0]?.trim() ||
+        (collab.receiverThreadIds.length > 0
+          ? `${collab.tool} (${collab.receiverThreadIds.length})`
+          : collab.tool);
+      return {
+        type: "toolExecution",
+        itemId,
+        toolName: "subagent_collab",
+        arguments: {
+          description,
+          codexhostCollab: collab,
+        },
+        output: {
+          content: [{ type: "text", text: JSON.stringify(collab) }],
+        },
+      };
+    }
     case "contextCompaction":
       return { type: "contextCompaction", itemId };
     default:
@@ -357,8 +422,11 @@ function nativeTime(seconds: number | null | undefined): number | undefined {
     ? seconds * 1000
     : undefined;
 }
-function finished(status: string): boolean {
+export function isFinishedTurnStatus(status: string): boolean {
   return status !== "inProgress" && status !== "running";
+}
+function finished(status: string): boolean {
+  return isFinishedTurnStatus(status);
 }
 function outcome(turn: ChTurn): TurnOutcomeShape {
   if (turn.status === "completed" && turn.codexhostTurnOutcome?.status === "unknown")
@@ -373,6 +441,41 @@ function outcome(turn: ChTurn): TurnOutcomeShape {
       : { status: "succeeded" };
 }
 
+function isEligibleHandoffTurnEnd(event: WireEvent): boolean {
+  if (event.type !== "turn/end") return false;
+  const kind = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind;
+  return kind === "completed" || kind === "unknown";
+}
+
+export type ChHandoffTurnBoundary =
+  { kind: "turn"; lastTurnId: string } | { kind: "deferToHost" } | { kind: "unavailable" };
+
+export interface ChRewindCapabilities {
+  readonly fork: boolean;
+  readonly rollbackLastTurn: boolean;
+}
+
+export interface ChRewindableMessage {
+  readonly seq: number;
+  readonly turnId: string;
+  readonly turnsToDrop: number;
+  readonly active: boolean;
+  readonly text: string;
+  readonly rpcId?: string | undefined;
+}
+
+function rewindTextFromContent(content: readonly unknown[]): string {
+  const parts = nativeUserInput(content);
+  return parts
+    .filter((part): part is Extract<NativeUserPart, { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
+
+export type ChItemDeltaEvent = Extract<ClientChannelEvent, { type: "item-delta" }>;
+
+const DEFAULT_DELTA_COALESCE_MS = 16;
+
 interface TurnView {
   readonly turn: number;
   projector: TurnProjector | undefined;
@@ -383,6 +486,8 @@ interface TurnView {
   completed: Set<string>;
   imageViewPaths: Map<string, string | undefined>;
   imageViewAttachments: Map<string, unknown>;
+  pendingTrailingWhitespace: Map<string, string>;
+  deltaBlockedItems: Set<string>;
   fileChangeSummary?: WebTurnFileSummary[];
   done: boolean;
 }
@@ -439,6 +544,28 @@ function truncateSnapshotValue(
 function itemTruncation(item: ChItem): ClientItemTruncation | undefined {
   const parsed = clientItemTruncationSchema.safeParse(item.codexhostTruncated);
   return parsed.success && parsed.data.fields.length > 0 ? parsed.data : undefined;
+}
+
+/** File diffs derived from one Turn's `fileChange` items, including truncation stats. */
+export function turnFileDiffs(turn: ChTurn): SummarizableFileDiff[] {
+  return turn.items.flatMap((item) =>
+    item.type === "fileChange"
+      ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
+      : [],
+  );
+}
+
+/** Project Turn diffs to the wire shape, optionally scoped to one file path. */
+export function selectTurnDiffs(
+  diffs: readonly SummarizableFileDiff[],
+  path?: string,
+): WebFileDiff[] {
+  const projected = diffs.map(({ path: filePath, oldText, newText }) => ({
+    path: filePath,
+    oldText,
+    newText,
+  }));
+  return path === undefined ? projected : projected.filter((diff) => diff.path === path);
 }
 
 function normalizeSnapshotItem(item: ChItem): {
@@ -528,12 +655,16 @@ function compactTurnToolOutputs(turn: ChTurn): ChTurn {
 }
 
 export interface ChThreadViewOptions {
+  /** Only session history with an attachment reader may publish generated results. */
+  generatedImages?: boolean;
   /** Compact settled tool output text across memory layers once a Turn finishes. */
   compactToolOutputs?: boolean;
   /** Re-read one native Turn on demand when `session/toolOutput` hits a compacted entry. */
   loadTurn?: (turnId: string) => Promise<ChTurn | undefined>;
   /** Rewrite projected text fields (for example translating peer thread links). */
   projectText?: ((text: string) => string) | undefined;
+  /** Micro-batch interval for rapid live `item-delta` bursts after 0 ms first-token flush (defaults to 16 ms). */
+  deltaCoalesceMs?: number;
 }
 
 /** The journal is a disposable rendering buffer; every authoritative value remains in CH. */
@@ -542,11 +673,39 @@ export class ChThreadView {
   private turns = new Map<string, TurnView>();
   private readonly liveOutput = new Map<string, string>();
   private readonly compactToolOutputs: boolean;
+  private readonly generatedImages: boolean;
   private readonly loadTurn: ((turnId: string) => Promise<ChTurn | undefined>) | undefined;
   private readonly projectText: (text: string) => string;
+  private readonly hasProjectText: boolean;
+  private readonly deltaCoalesceMs: number;
+  private lastDeltaFlushAt = -Infinity;
+  private deltaFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly pendingDeltas = new Map<
+    string,
+    {
+      turnId: string;
+      itemId: string;
+      kind: ChItemDeltaEvent["kind"];
+      chunks: string[];
+      length: number;
+    }
+  >();
+  private finishedInProgressTurn = false;
   private retired = false;
+  private rewindCapabilities: ChRewindCapabilities | null | undefined;
+  get lastUpdateFinishedInProgressTurn(): boolean {
+    return this.finishedInProgressTurn;
+  }
   retire(): void {
+    this.clearDeltaBatch();
     this.retired = true;
+  }
+  private clearDeltaBatch(): void {
+    if (this.deltaFlushTimer !== undefined) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    this.pendingDeltas.clear();
   }
   protected ensureCurrent(): void {
     if (this.retired)
@@ -558,15 +717,18 @@ export class ChThreadView {
     onProjection: ProjectionListener,
     private turnStart = 0,
     sequenceStart = 0,
-    hasEarlier: () => boolean = () => false,
+    private readonly hasEarlier: () => boolean = () => false,
     protected readonly projectInput: (content: unknown[]) => unknown[] = (content) => content,
     private readonly projectImage: (path: string, projectionKey: string) => unknown = () =>
       undefined,
     options?: ChThreadViewOptions,
   ) {
     this.compactToolOutputs = options?.compactToolOutputs === true;
+    this.generatedImages = options?.generatedImages === true;
     this.loadTurn = options?.loadTurn;
+    this.hasProjectText = options?.projectText !== undefined;
     this.projectText = options?.projectText ?? ((text) => text);
+    this.deltaCoalesceMs = Math.max(0, options?.deltaCoalesceMs ?? DEFAULT_DELTA_COALESCE_MS);
     const published = new Map<string, string>();
     this.log = new SessionLog(
       {
@@ -666,6 +828,22 @@ export class ChThreadView {
     return this.turnIdForRenderTurn(turn);
   }
 
+  /** Resolve a handoff boundary from the current view; omit lastTurnId when earlier pages may hold an eligible Turn. */
+  handoffTurnBoundary(atSeq?: number): ChHandoffTurnBoundary {
+    this.ensureCurrent();
+    if (atSeq !== undefined) {
+      const lastTurnId = this.forkTurnId(atSeq);
+      return lastTurnId ? { kind: "turn", lastTurnId } : { kind: "unavailable" };
+    }
+    for (let index = this.log.events.length - 1; index >= 0; index -= 1) {
+      const event = this.log.events[index];
+      if (!event || !isEligibleHandoffTurnEnd(event)) continue;
+      const lastTurnId = this.turnIdForRenderTurn((event.data as { turn: number }).turn);
+      if (lastTurnId) return { kind: "turn", lastTurnId };
+    }
+    return this.hasEarlier() ? { kind: "deferToHost" } : { kind: "unavailable" };
+  }
+
   /** Exact user/message coordinate of the settled native tail, never a Web Turn number. */
   editableMessage(): { seq: number; turnId: string; input: unknown[] } | undefined {
     this.ensureCurrent();
@@ -689,6 +867,92 @@ export class ChThreadView {
     }
   }
 
+  /** Remember Host rewind capabilities and refresh the `messageRewind` projection immediately. */
+  setRewindCapabilities(capabilities: ChRewindCapabilities | null): void {
+    this.ensureCurrent();
+    this.rewindCapabilities = capabilities;
+    this.publishMessageRewind();
+  }
+
+  /** All displayed opening user messages eligible for in-place rewind on this Thread. */
+  rewindableMessages(capabilities: ChRewindCapabilities): ChRewindableMessage[] {
+    this.ensureCurrent();
+    if (
+      this.thread.historyMode !== "paginated" ||
+      this.thread.parentThreadId ||
+      this.thread.canAcceptDirectInput === false ||
+      this.thread.archived
+    )
+      return [];
+    if (!capabilities.rollbackLastTurn && !capabilities.fork) return [];
+    const firstUserSeqByRenderTurn = new Map<number, number>();
+    let currentRenderTurn: number | undefined;
+    for (const event of this.log.events) {
+      if (event.type === "turn/start") {
+        currentRenderTurn = (event.data as { turn: number }).turn;
+        continue;
+      }
+      if (
+        currentRenderTurn !== undefined &&
+        event.type === "user/message" &&
+        !firstUserSeqByRenderTurn.has(currentRenderTurn)
+      ) {
+        firstUserSeqByRenderTurn.set(currentRenderTurn, event.seq);
+      }
+    }
+    const turns = this.thread.turns;
+    const total = turns.length;
+    const threadActive =
+      this.thread.status.type === "active" || turns.some((item) => !finished(item.status));
+    const targets: ChRewindableMessage[] = [];
+    for (let index = 0; index < total; index += 1) {
+      const turn = turns[index]!;
+      const turnsToDrop = total - index;
+      const supported =
+        turnsToDrop === 1 ? capabilities.rollbackLastTurn || capabilities.fork : capabilities.fork;
+      if (!supported) continue;
+      const items = this.displayItems(turn);
+      const opening = items[0]?.type === "userMessage" ? items[0] : undefined;
+      if (!opening || !Array.isArray(opening.content)) continue;
+      const view = this.turns.get(turn.id);
+      if (!view) continue;
+      const seq = firstUserSeqByRenderTurn.get(view.turn);
+      if (seq === undefined) continue;
+      const text = rewindTextFromContent(opening.content);
+      const rpcId = typeof opening.clientId === "string" ? opening.clientId : undefined;
+      targets.push({
+        seq,
+        turnId: turn.id,
+        turnsToDrop,
+        active: threadActive,
+        text,
+        ...(rpcId ? { rpcId } : {}),
+      });
+    }
+    return targets;
+  }
+
+  /** Resolve one displayed opening user message coordinate for in-place rewind. */
+  rewindTargetBySeq(
+    seq: number,
+    capabilities: ChRewindCapabilities,
+  ): ChRewindableMessage | undefined {
+    return this.rewindableMessages(capabilities).find((target) => target.seq === seq);
+  }
+
+  private publishMessageRewind(): void {
+    if (this.rewindCapabilities === undefined) return;
+    const targets =
+      this.rewindCapabilities === null
+        ? []
+        : this.rewindableMessages(this.rewindCapabilities).map(({ seq, turnsToDrop, active }) => ({
+            seq,
+            turnsToDrop,
+            active,
+          }));
+    this.log.setProjection("messageRewind", { targets });
+  }
+
   /** Older native pages are projected separately, without changing the visible tail. */
   prepend(turns: ChTurn[]): void {
     this.ensureCurrent();
@@ -706,7 +970,7 @@ export class ChThreadView {
       () => false,
       this.projectInput,
       this.projectImage,
-      { projectText: this.projectText },
+      { projectText: this.projectText, generatedImages: this.generatedImages },
     );
     page.update({ ...this.thread, turns });
     this.log.prepend(page.log.events);
@@ -719,10 +983,188 @@ export class ChThreadView {
     if (this.compactToolOutputs) compactLogToolOutputs(this.log);
     this.publishMessageTimes();
     this.publishFileChanges();
+    this.publishMessageRewind();
+  }
+
+  /**
+   * Append an offset-checked Host `item-delta` directly in O(1) without reading a full snapshot.
+   * Flushes the first token immediately (0 ms) and micro-batches rapid bursts within `deltaCoalesceMs`
+   * (16 ms). Returns `false` on any offset mismatch or missing Turn/Item so the caller reconciles
+   * via `/v1/snapshot`.
+   */
+  applyItemDelta(event: ChItemDeltaEvent): boolean {
+    if (this.retired) return false;
+    const view = this.turns.get(event.turnId);
+    if (!view || view.done || !view.projector) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (!view.started.has(event.itemId) || view.completed.has(event.itemId)) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const existing = view.items.get(event.itemId);
+    if (!existing) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (event.kind === "text") {
+      if (
+        existing.type !== "agentMessage" ||
+        this.hasProjectText ||
+        view.deltaBlockedItems.has(event.itemId)
+      ) {
+        this.flushPendingDeltas();
+        return false;
+      }
+      // Reconcile possible native directives from a snapshot before publishing any prefix.
+      const startsCommentary = existing.phase === "commentary" && event.offset === 0;
+      const mayHaveHeartbeat = existing.phase == null || existing.phase === "final_answer";
+      if (
+        this.harnessId === "codex" &&
+        ((startsCommentary && event.delta.startsWith(":")) ||
+          (mayHaveHeartbeat && event.delta.includes("<")))
+      ) {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else if (event.kind === "reasoning") {
+      if (existing.type !== "reasoning") {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else if (event.kind === "command") {
+      if (existing.type !== "commandExecution") {
+        this.flushPendingDeltas();
+        return false;
+      }
+    } else {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const key = `${event.turnId}\0${event.itemId}`;
+    const pending = this.pendingDeltas.get(key);
+    if (pending && pending.kind !== event.kind) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    const baseLength =
+      event.kind === "command"
+        ? existing.type === "commandExecution"
+          ? (existing.output ?? "").length
+          : -1
+        : existing.type === "agentMessage" || existing.type === "reasoning"
+          ? existing.text.length + (view.pendingTrailingWhitespace.get(event.itemId)?.length ?? 0)
+          : -1;
+    const localLength = baseLength + (pending?.length ?? 0);
+    if (localLength !== event.offset) {
+      this.flushPendingDeltas();
+      return false;
+    }
+    if (event.delta === "") return true;
+    if (pending) {
+      pending.chunks.push(event.delta);
+      pending.length += event.delta.length;
+    } else {
+      this.pendingDeltas.set(key, {
+        turnId: event.turnId,
+        itemId: event.itemId,
+        kind: event.kind,
+        chunks: [event.delta],
+        length: event.delta.length,
+      });
+    }
+    const now = Date.now();
+    const elapsed = now - this.lastDeltaFlushAt;
+    if (this.deltaFlushTimer === undefined) {
+      if (this.deltaCoalesceMs <= 0 || elapsed >= this.deltaCoalesceMs) {
+        this.flushPendingDeltas(now);
+      } else {
+        const delay = Math.max(1, this.deltaCoalesceMs - elapsed);
+        this.deltaFlushTimer = setTimeout(() => {
+          this.deltaFlushTimer = undefined;
+          this.flushPendingDeltas();
+        }, delay);
+        this.deltaFlushTimer.unref();
+      }
+    }
+    return true;
+  }
+
+  flushPendingDeltas(now = Date.now()): void {
+    if (this.deltaFlushTimer !== undefined) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    if (this.pendingDeltas.size === 0 || this.retired) {
+      this.pendingDeltas.clear();
+      return;
+    }
+    let commandUpdated = false;
+    for (const { turnId, itemId, kind, chunks } of this.pendingDeltas.values()) {
+      const delta = chunks.length === 1 ? chunks[0]! : chunks.join("");
+      if (!delta) continue;
+      const view = this.turns.get(turnId);
+      const projector = view?.projector;
+      const existing = view?.items.get(itemId);
+      if (!view || view.done || !projector || !existing || view.completed.has(itemId)) continue;
+      if (kind === "text" && existing.type === "agentMessage") {
+        if (
+          this.harnessId === "codex" &&
+          (existing.phase == null || existing.phase === "final_answer")
+        ) {
+          const combined = (view.pendingTrailingWhitespace.get(itemId) ?? "") + delta;
+          const trimmed = combined.trimEnd();
+          const trailing = combined.slice(trimmed.length);
+          if (trailing) view.pendingTrailingWhitespace.set(itemId, trailing);
+          else view.pendingTrailingWhitespace.delete(itemId);
+          if (trimmed) {
+            existing.text += trimmed;
+            projector.itemUpdated(itemId, { type: "text.append", text: trimmed });
+          }
+        } else {
+          existing.text += delta;
+          projector.itemUpdated(itemId, { type: "text.append", text: delta });
+        }
+      } else if (kind === "reasoning" && existing.type === "reasoning") {
+        existing.text += delta;
+        projector.itemUpdated(itemId, { type: "text.append", text: delta });
+      } else if (kind === "command" && existing.type === "commandExecution") {
+        existing.output = (existing.output ?? "") + delta;
+        projector.itemUpdated(itemId, { type: "output.append", text: delta });
+        commandUpdated = true;
+      }
+    }
+    this.pendingDeltas.clear();
+    this.lastDeltaFlushAt = now;
+    if (commandUpdated) {
+      this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
+    }
+  }
+
+  /** Match explicit local Markdown destinations in the loaded native assistant history. */
+  markdownImageCwd(path: string): string | undefined {
+    const forward = path.replaceAll("\\", "/");
+    const spellings = new Set([
+      forward,
+      forward.replaceAll("/", "\\"),
+      markdownImageDestination(forward),
+    ]);
+    const destinations = Array.from(spellings).flatMap((file) => [`](<${file}>)`, `](${file})`]);
+    const referenced = this.thread.turns.findLast((turn) =>
+      turn.items.some((item) => {
+        if (item.type !== "agentMessage") return false;
+        const text = agentItemText(item);
+        return destinations.some((destination) => text.includes(destination));
+      }),
+    );
+    return referenced ? this.thread.cwd : undefined;
   }
 
   update(thread: ChThread, activeTurnId?: string | null): void {
     this.ensureCurrent();
+    this.flushPendingDeltas();
+    this.finishedInProgressTurn = false;
     const existingTurns = new Map(this.thread.turns.map((turn) => [turn.id, turn]));
     const projectionsByTurn = new Map<string, ReadonlyMap<string, HostItem | undefined>>();
     // The journal is append-only. Same-Turn input can append in place; input
@@ -730,7 +1172,8 @@ export class ChThreadView {
     for (const turn of thread.turns) {
       const view = this.turns.get(turn.id);
       if (!view) continue;
-      if (view.done && turn === existingTurns.get(turn.id)) continue;
+      const previousTurn = existingTurns.get(turn.id);
+      if (view.done && turn === previousTurn) continue;
       const items = this.displayItems(turn);
       const ids = new Set(items.map((item) => item.id));
       const users = items.filter((item) => item.type === "userMessage");
@@ -748,6 +1191,19 @@ export class ChThreadView {
       const projections = new Map(
         items.map((item) => [item.id, this.projectItem(turn.id, item, view, reasoningPreviewIds)]),
       );
+      // A settled Turn drops its live items. Rebuild its journal if a displayed
+      // generation disappears or no longer supplies a readable result.
+      if (
+        view.done &&
+        this.generatedImages &&
+        previousTurn?.items.some(
+          (item) =>
+            item.type === "imageGeneration" &&
+            view.completed.has(item.id) &&
+            projections.get(item.id)?.type !== "imageGeneration",
+        )
+      )
+        throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
       projectionsByTurn.set(turn.id, projections);
       const retained = items.filter((item) => {
         const projected = projections.get(item.id);
@@ -787,20 +1243,22 @@ export class ChThreadView {
         throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
     }
     Object.assign(this.thread, thread);
+    this.log.setProjection(WEB_THREAD_PROGRESS_PROJECTION, this.thread.codexhostProgress ?? null);
     this.log.setProjection("title", threadListTitle(thread));
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);
     this.log.setProjection("sessionListMetadata", {
       blank: thread.turns.length === 0,
       lastPromptAt: threadRecencyMs(thread),
     });
+    let newlyCompleted: Set<string>;
     try {
-      this.projectTurns(thread, projectionsByTurn);
+      newlyCompleted = this.projectTurns(thread, projectionsByTurn);
     } finally {
       this.log.clock = undefined;
     }
-    if (this.compactToolOutputs) {
+    if (this.compactToolOutputs && newlyCompleted.size > 0) {
       this.thread.turns = this.thread.turns.map((turn) =>
-        this.turns.get(turn.id)?.done ? compactTurnToolOutputs(turn) : turn,
+        newlyCompleted.has(turn.id) ? compactTurnToolOutputs(turn) : turn,
       );
       compactLogToolOutputs(this.log);
     }
@@ -815,6 +1273,7 @@ export class ChThreadView {
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     this.publishMessageTimes();
     this.publishFileChanges();
+    this.publishMessageRewind();
   }
 
   private comparableItemFingerprint(
@@ -908,6 +1367,18 @@ export class ChThreadView {
     view: TurnView,
     reasoningPreviewIds: ReadonlySet<string>,
   ): HostItem | undefined {
+    if (item.type === "imageGeneration" && this.generatedImages) {
+      const attachment = projectGeneratedImage(this.thread.id, turnId, item);
+      const result = attachment && {
+        type: "imageGeneration" as const,
+        itemId: item.id,
+        attachment,
+      };
+      const previous = view.items.get(item.id);
+      if (previous && (!result || itemFingerprint(previous) !== itemFingerprint(result)))
+        throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
+      return result;
+    }
     return itemOf(
       item,
       reasoningPreviewIds,
@@ -927,11 +1398,20 @@ export class ChThreadView {
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
     if (this.harnessId !== "codex") return items;
-    return externalImportHistoryItems(turn, items).map((item) => {
-      if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
-        return item;
+    return externalImportHistoryItems(turn, items).map((item, index, visible) => {
+      if (item.type !== "agentMessage") return item;
       const original = String(item.codexhostNativeText ?? item.text ?? "");
-      const text = nativeHeartbeatText(original, finished(turn.status));
+      let text: string;
+      if (item.phase === "commentary") {
+        // Native messages can lack a status. A following item also closes the commentary.
+        const settled =
+          finished(turn.status) ||
+          index < visible.length - 1 ||
+          (typeof item.status === "string" && finished(item.status));
+        text = nativeBrowserCommentary(original, settled);
+      } else if (item.phase == null || item.phase === "final_answer") {
+        text = nativeHeartbeatText(original, finished(turn.status));
+      } else return item;
       return text === original ? item : { ...item, text, codexhostNativeText: text };
     });
   }
@@ -965,12 +1445,7 @@ export class ChThreadView {
     this.ensureCurrent();
     const native = this.thread.turns.find((item) => this.turns.get(item.id)?.turn === turn);
     if (!native) throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
-    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
-      path: filePath,
-      oldText,
-      newText,
-    }));
-    return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+    return selectTurnDiffs(turnFileDiffs(native), path);
   }
 
   async turnDiffsAsync(turn: number, path?: string): Promise<WebFileDiff[]> {
@@ -983,29 +1458,13 @@ export class ChThreadView {
     if (hasTruncatedFileChange && this.loadTurn) {
       const fresh = await this.loadTurn(native.id);
       this.ensureCurrent();
-      if (fresh && fresh.id === native.id) {
-        const diffs = this.fileDiffs(fresh).map(({ path: filePath, oldText, newText }) => ({
-          path: filePath,
-          oldText,
-          newText,
-        }));
-        return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
-      }
+      if (fresh && fresh.id === native.id) return selectTurnDiffs(turnFileDiffs(fresh), path);
     }
-    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
-      path: filePath,
-      oldText,
-      newText,
-    }));
-    return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+    return selectTurnDiffs(turnFileDiffs(native), path);
   }
 
   private fileDiffs(turn: ChTurn): SummarizableFileDiff[] {
-    return turn.items.flatMap((item) =>
-      item.type === "fileChange"
-        ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
-        : [],
-    );
+    return turnFileDiffs(turn);
   }
 
   private publishFileChanges(): void {
@@ -1028,14 +1487,41 @@ export class ChThreadView {
     );
   }
 
+  private syncCodexRawTrailingWhitespace(turn: ChTurn, view: TurnView): void {
+    for (const item of conversationItems(turn)) {
+      if (item.type !== "agentMessage" || (item.phase != null && item.phase !== "final_answer"))
+        continue;
+      const original = String(item.codexhostNativeText ?? item.text ?? "");
+      const projected = nativeHeartbeatText(original, false);
+      if (projected === original) {
+        view.pendingTrailingWhitespace.delete(item.id);
+        view.deltaBlockedItems.delete(item.id);
+      } else if (original.startsWith(projected)) {
+        const withheld = original.slice(projected.length);
+        if (!withheld.includes("<") && withheld.trim() === "") {
+          view.pendingTrailingWhitespace.set(item.id, withheld);
+          view.deltaBlockedItems.delete(item.id);
+        } else {
+          view.pendingTrailingWhitespace.delete(item.id);
+          view.deltaBlockedItems.add(item.id);
+        }
+      } else {
+        view.pendingTrailingWhitespace.delete(item.id);
+        view.deltaBlockedItems.add(item.id);
+      }
+    }
+  }
+
   private projectTurns(
     thread: ChThread,
     projections?: ReadonlyMap<string, ReadonlyMap<string, HostItem | undefined>>,
-  ): void {
+  ): Set<string> {
+    const newlyCompleted = new Set<string>();
     let previousEnd = thread.createdAt * 1000;
     for (const turn of thread.turns) {
       const items = this.displayItems(turn);
       let view = this.turns.get(turn.id);
+      const hadOpenView = view !== undefined && !view.done;
       const complete = finished(turn.status);
       const start = nativeTime(turn.startedAt) ?? (complete ? previousEnd : Date.now());
       const end = Math.max(
@@ -1073,6 +1559,8 @@ export class ChThreadView {
           completed: new Set(),
           imageViewPaths: new Map(),
           imageViewAttachments: new Map(),
+          pendingTrailingWhitespace: new Map(),
+          deltaBlockedItems: new Set(),
           done: false,
         };
         this.turns.set(turn.id, view);
@@ -1080,6 +1568,9 @@ export class ChThreadView {
       if (!complete) this.log.clock = undefined;
       const projector = view.projector;
       if (view.done || !projector) continue;
+      if (this.harnessId === "codex" && !complete) {
+        this.syncCodexRawTrailingWhitespace(turn, view);
+      }
       const reasoningPreviewIds = new Set(
         items.filter((item) => item.type === "reasoning").map((item) => item.id),
       );
@@ -1166,7 +1657,10 @@ export class ChThreadView {
         view.items.set(item.id, projected);
         // CH publishes these display Items only once they have succeeded; they carry no status.
         const itemOutcome: HostItemOutcome | undefined =
-          item.status === "completed" || item.type === "webSearch" || item.type === "imageView"
+          item.status === "completed" ||
+          item.type === "webSearch" ||
+          item.type === "imageView" ||
+          item.type === "subAgentActivity"
             ? { status: "succeeded" }
             : item.status === "failed"
               ? {
@@ -1209,12 +1703,16 @@ export class ChThreadView {
         const answer = items.findLast(
           (item) => item.type === "agentMessage" && item.phase === "final_answer",
         );
-        const finalItemIds = finalAssistantItemIds(items, reasoningPreviewIds);
+        const finalItemIds = finalAssistantItemIds(items, reasoningPreviewIds, view.items);
         if (finalItemIds.length > 0)
           projector.finish(outcome(turn), finalItemIds.at(-1)!, finalItemIds);
         else projector.finish(outcome(turn), answer?.id ?? null);
         this.applyHostTruncatedPreviews(items, view.turn);
         view.done = true;
+        newlyCompleted.add(turn.id);
+        if (hadOpenView) this.finishedInProgressTurn = true;
+        view.pendingTrailingWhitespace.clear();
+        view.deltaBlockedItems.clear();
         for (const [itemId, item] of view.items) {
           if (item.type === "imageView") view.imageViewAttachments.set(itemId, item.attachment);
         }
@@ -1232,5 +1730,6 @@ export class ChThreadView {
         view.projector = undefined;
       }
     }
+    return newlyCompleted;
   }
 }

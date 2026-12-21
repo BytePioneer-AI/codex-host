@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 import {
+  harnessAuthParamsSchema,
   harnessConfigurationStateSchema,
+  harnessInspectParamsSchema,
   harnessSessionImportCandidateSchema,
   harnessSessionImportIdSchema,
   harnessModelRefSchema,
@@ -89,8 +91,11 @@ export const brokerInspectInputSchema = z
     cwd: cwdSchema.optional(),
     refresh: z.boolean().optional(),
     purpose: z.literal("availability").optional(),
+    credentialAccess: harnessInspectParamsSchema.shape.credentialAccess,
   })
   .strict();
+
+export const brokerAuthHandleParamsSchema = harnessAuthParamsSchema;
 
 export const brokerNormalizeStoredModelRefSchema = z.strictObject({
   ref: harnessModelRefSchema,
@@ -147,6 +152,7 @@ const turnSteerSchema = z
     type: z.literal("turn.steer"),
     turnId: hostTurnIdSchema,
     input: z.array(textInputSchema),
+    imagePaths: z.array(z.string().min(1)).optional(),
   })
   .strict();
 const turnCancelSchema = z
@@ -237,6 +243,8 @@ export const harnessErrorSchema = z
       "notInstalled",
       "unavailable",
       "authenticationRequired",
+      "configurationRequired",
+      "credentialAccessRequired",
       "rateLimited",
       "quotaExhausted",
       "sessionNotFound",
@@ -307,7 +315,10 @@ const eventKeys = new Map<string, ReadonlySet<string>>([
   ["item.detached", new Set(["type", "turnId", "itemId"])],
   ["item.background.started", new Set(["type", "turnId", "item"])],
   ["interaction.closed", new Set(["type", "interactionId", "turnId", "reason"])],
-  ["turn.completed", new Set(["type", "turnId", "nativeTurnRef", "outcome"])],
+  [
+    "turn.completed",
+    new Set(["type", "turnId", "nativeTurnRef", "ephemeral", "identityPending", "outcome"]),
+  ],
   ["session.faulted", new Set(["type", "error"])],
 ]);
 const interactionKeys = new Map<string, ReadonlySet<string>>([
@@ -424,9 +435,14 @@ const terminalOutcomes = [
   z.strictObject({ status: z.literal("failed"), error: harnessErrorSchema }),
   z.strictObject({ status: z.literal("cancelled"), reason: z.string().optional() }),
 ] as const;
+const submissionIdSchema = z.string().min(1);
+const identityPendingSchema = z
+  .union([z.literal(true), z.strictObject({ submissionId: submissionIdSchema })])
+  .optional();
 const autonomousSnapshotSchema = z
   .strictObject({
     nativeTurnRef: nativeTurnRefSchema,
+    submissionId: submissionIdSchema.optional(),
     checkpoint: nativeCheckpointRefSchema.optional(),
     input: z.array(textInputSchema),
     items: z.array(
@@ -507,6 +523,11 @@ export const harnessOutputSchema = z.custom<HarnessOutput>((value) => {
       return (
         hostTurnIdSchema.safeParse(event.turnId).success &&
         usageRequestTimingSchema.safeParse(event.timing).success
+      );
+    if (event.type === "turn.completed")
+      return (
+        (event.ephemeral === undefined || event.ephemeral === true) &&
+        identityPendingSchema.safeParse(event.identityPending).success
       );
     return true;
   }

@@ -28,20 +28,99 @@ function latestInputCreatedAtMs(db: DatabaseSync): number | undefined {
   return nativeStepCreatedAtMs(row?.metadata);
 }
 
-async function withReadSnapshot<T>(dbPath: string, read: (db: DatabaseSync) => T): Promise<T> {
+type ReadSnapshotStage = "access" | "open" | "begin" | "query";
+
+async function withReadSnapshot<T>(
+  dbPath: string,
+  read: (db: DatabaseSync) => T,
+  onStage?: (stage: ReadSnapshotStage) => void,
+): Promise<T> {
+  onStage?.("access");
   await access(dbPath);
+  onStage?.("open");
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    onStage?.("begin");
     db.exec("BEGIN");
+    onStage?.("query");
     return read(db);
   } finally {
     db.close();
   }
 }
 
-const COMMIT_BUDGET_MS = 250;
-const COMMIT_RECHECK_MS = [0, 25, 75, 175, COMMIT_BUDGET_MS];
+const COMMIT_BUDGET_MS = 500;
+const COMMIT_RECHECK_MS = [0, 25, 75, 175, 325, COMMIT_BUDGET_MS];
+const CLOCK_SKEW_TOLERANCE_MS = 50;
+// SQLITE_BUSY (5), SQLITE_LOCKED (6), SQLITE_IOERR (10), SQLITE_CANTOPEN (14),
+// SQLITE_PROTOCOL (15), SQLITE_SCHEMA (17) can occur transiently on a live WAL store.
+const TRANSIENT_SQLITE_PRIMARY_CODES = new Set([5, 6, 10, 14, 15, 17]);
+const TRANSIENT_FS_ERROR_CODES = new Set(["ENOENT", "EBUSY", "EAGAIN", "EPERM", "EACCES"]);
+
+export interface NativeTurnBoundaryDiagnostic {
+  reason:
+    | "aborted"
+    | "nonTransientReadError"
+    | "transientReadErrorExhausted"
+    | "countNotReached"
+    | "timestampMismatch"
+    | "countMismatchWithoutMetadata";
+  stage: ReadSnapshotStage | "evaluate" | "wait";
+  attempts: number;
+  elapsedMs: number;
+  retry: boolean;
+  before: number | null;
+  expectedInputs: number;
+  observedCount?: number;
+  minCount?: number;
+  createdAtDeltaFromSubmittedMs?: number;
+  createdAtDeltaFromCompletedMs?: number;
+  errorCode?: string;
+  sqliteErrcode?: number;
+  sqlitePrimaryErrcode?: number;
+}
+
+function sqliteErrorInfo(error: unknown): {
+  errorCode?: string;
+  sqliteErrcode?: number;
+  sqlitePrimaryErrcode?: number;
+  transient: boolean;
+} {
+  const err = error as { code?: unknown; errcode?: unknown } | undefined;
+  const errorCode = typeof err?.code === "string" ? err.code : undefined;
+  const sqliteErrcode = typeof err?.errcode === "number" ? err.errcode : undefined;
+  const sqlitePrimaryErrcode =
+    errorCode === "ERR_SQLITE_ERROR" && sqliteErrcode !== undefined
+      ? sqliteErrcode & 0xff
+      : undefined;
+  const transient =
+    (sqlitePrimaryErrcode !== undefined &&
+      TRANSIENT_SQLITE_PRIMARY_CODES.has(sqlitePrimaryErrcode)) ||
+    (errorCode !== undefined && TRANSIENT_FS_ERROR_CODES.has(errorCode));
+  return {
+    ...(errorCode !== undefined ? { errorCode } : {}),
+    ...(sqliteErrcode !== undefined ? { sqliteErrcode } : {}),
+    ...(sqlitePrimaryErrcode !== undefined ? { sqlitePrimaryErrcode } : {}),
+    transient,
+  };
+}
+
+function emitBoundaryDiagnostic(
+  diagnostic: NativeTurnBoundaryDiagnostic,
+  onDiagnostic?: (entry: NativeTurnBoundaryDiagnostic) => void,
+): void {
+  if (onDiagnostic) {
+    onDiagnostic(diagnostic);
+    return;
+  }
+  if (diagnostic.reason === "aborted") return;
+  try {
+    process.stderr.write(`[antigravity-turn-boundary] ${JSON.stringify(diagnostic)}\n`);
+  } catch {
+    // Diagnostic emission must never affect Turn settlement.
+  }
+}
 
 /** Check fresh WAL snapshots until the current prompt's boundary is visible. */
 export async function observeNativeTurnCount(
@@ -54,43 +133,133 @@ export async function observeNativeTurnCount(
   options?: {
     expectedInputs?: number;
     latestSubmittedAtMs?: number;
+    previousCompletedAtMs?: number;
+    onDiagnostic?: (diagnostic: NativeTurnBoundaryDiagnostic) => void;
   },
 ): Promise<number | null> {
   const expectedInputs = Math.max(1, options?.expectedInputs ?? 1);
   const latestSubmittedAtMs = options?.latestSubmittedAtMs ?? submittedAtMs;
+  const previousCompletedAtMs = options?.previousCompletedAtMs;
+  const priorFloor =
+    previousCompletedAtMs !== undefined ? previousCompletedAtMs + 1 : Number.NEGATIVE_INFINITY;
   const started = performance.now();
+  let attempts = 0;
+  let lastStage: NativeTurnBoundaryDiagnostic["stage"] = "wait";
+  let lastReason: NativeTurnBoundaryDiagnostic["reason"] = "countNotReached";
+  let lastObservedCount: number | undefined;
+  let lastMinCount: number | undefined;
+  let lastDeltaFromSubmittedMs: number | undefined;
+  let lastDeltaFromCompletedMs: number | undefined;
+  let lastErrorCode: string | undefined;
+  let lastSqliteErrcode: number | undefined;
+  let lastSqlitePrimaryErrcode: number | undefined;
+
   for (const at of retry ? COMMIT_RECHECK_MS : [0]) {
     if (at > 0) {
+      lastStage = "wait";
       const elapsed = performance.now() - started;
       if (elapsed >= COMMIT_BUDGET_MS && at < COMMIT_BUDGET_MS) continue;
       if (elapsed < at)
         await delay(Math.ceil(at - elapsed), undefined, { signal }).catch(() => undefined);
-      if (signal.aborted) break;
+      if (signal.aborted) {
+        lastReason = "aborted";
+        break;
+      }
     }
+    attempts += 1;
     try {
-      const confirmed = await withReadSnapshot(dbPath, (db) => {
-        const count = countInputs(db);
-        const minCount = retry && before !== null ? before + expectedInputs : (before ?? 0) + 1;
-        if (count < minCount) return null;
-        // Commit time and prompt text cannot distinguish an earlier late write.
-        // Use the native input's creation time, not any reply or tool output.
-        const createdAtMs = latestInputCreatedAtMs(db);
-        if (createdAtMs !== undefined) {
-          if (retry && latestSubmittedAtMs > submittedAtMs) {
-            return createdAtMs >= latestSubmittedAtMs && createdAtMs <= completedAtMs
-              ? count
-              : null;
+      const confirmed = await withReadSnapshot(
+        dbPath,
+        (db) => {
+          const count = countInputs(db);
+          const minCount = retry && before !== null ? before + expectedInputs : (before ?? 0) + 1;
+          lastObservedCount = count;
+          lastMinCount = minCount;
+          lastErrorCode = undefined;
+          lastSqliteErrcode = undefined;
+          lastSqlitePrimaryErrcode = undefined;
+          if (count < minCount) {
+            lastStage = "evaluate";
+            lastReason = "countNotReached";
+            return null;
           }
-          return createdAtMs > submittedAtMs && createdAtMs <= completedAtMs ? count : null;
-        }
-        return before !== null && count <= before + expectedInputs ? count : null;
-      });
+          // Commit time and prompt text cannot distinguish an earlier late write.
+          // Use the native input's creation time, not any reply or tool output.
+          const createdAtMs = latestInputCreatedAtMs(db);
+          if (createdAtMs !== undefined) {
+            const isSteer = retry && latestSubmittedAtMs > submittedAtMs;
+            const referenceSubmittedAtMs = isSteer ? latestSubmittedAtMs : submittedAtMs;
+            const lowerBound = isSteer
+              ? before !== null
+                ? Math.max(
+                    latestSubmittedAtMs - CLOCK_SKEW_TOLERANCE_MS,
+                    submittedAtMs - CLOCK_SKEW_TOLERANCE_MS,
+                    priorFloor,
+                  )
+                : Math.max(
+                    latestSubmittedAtMs - CLOCK_SKEW_TOLERANCE_MS,
+                    latestSubmittedAtMs - submittedAtMs > CLOCK_SKEW_TOLERANCE_MS
+                      ? submittedAtMs + 1
+                      : submittedAtMs,
+                    priorFloor,
+                  )
+              : Math.max(submittedAtMs - CLOCK_SKEW_TOLERANCE_MS, priorFloor);
+            const upperBound = Math.max(completedAtMs, Date.now()) + CLOCK_SKEW_TOLERANCE_MS;
+            if (createdAtMs >= lowerBound && createdAtMs <= upperBound) return count;
+            lastStage = "evaluate";
+            lastReason = "timestampMismatch";
+            lastDeltaFromSubmittedMs = createdAtMs - referenceSubmittedAtMs;
+            lastDeltaFromCompletedMs = createdAtMs - completedAtMs;
+            return null;
+          }
+          if (before !== null && count <= before + expectedInputs) return count;
+          lastStage = "evaluate";
+          lastReason = "countMismatchWithoutMetadata";
+          return null;
+        },
+        (stage) => {
+          lastStage = stage;
+        },
+      );
       if (confirmed !== null) return confirmed;
     } catch (error) {
-      const { code } = nativeHistoryError(error);
-      if (code !== "sessionBusy" && code !== "sessionNotFound") break;
+      const info = sqliteErrorInfo(error);
+      lastErrorCode = info.errorCode;
+      lastSqliteErrcode = info.sqliteErrcode;
+      lastSqlitePrimaryErrcode = info.sqlitePrimaryErrcode;
+      if (!info.transient) {
+        lastReason = "nonTransientReadError";
+        break;
+      }
+      lastReason = "transientReadErrorExhausted";
     }
   }
+
+  emitBoundaryDiagnostic(
+    {
+      reason: signal.aborted ? "aborted" : lastReason,
+      stage: lastStage,
+      attempts,
+      elapsedMs: Math.round(performance.now() - started),
+      retry,
+      before,
+      expectedInputs,
+      ...(lastObservedCount !== undefined ? { observedCount: lastObservedCount } : {}),
+      ...(lastMinCount !== undefined ? { minCount: lastMinCount } : {}),
+      ...(lastDeltaFromSubmittedMs !== undefined
+        ? { createdAtDeltaFromSubmittedMs: lastDeltaFromSubmittedMs }
+        : {}),
+      ...(lastDeltaFromCompletedMs !== undefined
+        ? { createdAtDeltaFromCompletedMs: lastDeltaFromCompletedMs }
+        : {}),
+      ...(lastErrorCode !== undefined ? { errorCode: lastErrorCode } : {}),
+      ...(lastSqliteErrcode !== undefined ? { sqliteErrcode: lastSqliteErrcode } : {}),
+      ...(lastSqlitePrimaryErrcode !== undefined
+        ? { sqlitePrimaryErrcode: lastSqlitePrimaryErrcode }
+        : {}),
+    },
+    options?.onDiagnostic,
+  );
   return null;
 }
 

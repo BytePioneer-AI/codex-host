@@ -16,6 +16,11 @@
   display: grid;
   gap: 12px;
   min-width: 0;
+  transition: opacity 140ms ease;
+}
+
+.console-usage.is-pending {
+  opacity: 0.72;
 }
 
 .console-usage-header {
@@ -182,6 +187,7 @@
   z-index: 20;
   display: grid;
   gap: 6px;
+  box-sizing: border-box;
   width: min(360px, calc(100vw - 32px));
   padding: 8px;
   background: var(--settings-panel);
@@ -327,10 +333,19 @@
 }
 
 .console-usage-tile strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
   font-size: 22px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+
+.console-usage-tile__detail {
+  white-space: nowrap;
 }
 
 .console-usage-tile__detail,
@@ -383,8 +398,7 @@
   gap: 12px;
 }
 
-.console-usage-grid .console-panel,
-.console-usage > .console-panel {
+.console-usage .console-panel {
   margin-bottom: 0;
 }
 
@@ -503,6 +517,7 @@ button.console-usage-legend__item:hover {
 .console-usage-tooltip {
   position: absolute;
   top: 0;
+  left: 0;
   z-index: 5;
   display: grid;
   gap: 3px;
@@ -592,9 +607,11 @@ button.console-usage-legend__item:hover {
 
 .console-usage-heatmap {
   display: grid;
-  grid-template-columns: auto repeat(24, minmax(0, 1fr));
+  grid-template-columns: auto repeat(24, minmax(14px, 1fr));
   gap: 2px;
   align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .console-usage-heatmap__hour,
@@ -611,6 +628,7 @@ button.console-usage-legend__item:hover {
 
 .console-usage-heatmap__cell {
   aspect-ratio: 1;
+  min-width: 14px;
   min-height: 10px;
   background: var(--settings-surface);
   border-radius: 2px;
@@ -866,6 +884,13 @@ th[aria-sort] .console-usage-sort__mark {
   color: var(--settings-focus);
 }
 
+.console-usage-table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .console-usage-more {
   justify-self: start;
   padding: 2px 8px;
@@ -897,11 +922,448 @@ th[aria-sort] .console-usage-sort__mark {
   cursor: pointer;
 }
 
+/* Loading, cold-indexing card & warm incremental sync bar
+ * Adapted from affectUI Skeleton/Spinner (MIT), Beautiful UI LoadingState (MIT),
+ * and TUFFUI ProgressBar (MIT). */
+.console-usage-spinner {
+  --usage-spinner-speed: 800ms;
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  color: var(--usage-series-1);
+  animation: console-usage-spin var(--usage-spinner-speed) linear infinite;
+}
+
+@keyframes console-usage-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.console-usage-loading {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* affectUI Loading wrapper: 150ms delay prevents skeleton flash on <100ms warm cache hits. */
+.console-usage-loading.is-delayed {
+  animation: console-usage-loading-in 260ms ease 150ms both;
+}
+
+@keyframes console-usage-loading-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.console-usage-index-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px 24px;
+  min-width: 0;
+  padding: 18px 20px;
+  overflow: hidden;
+  background: var(--settings-panel);
+  border: 1px solid var(--settings-border);
+  border-radius: 14px;
+}
+
+.console-usage-index-card__info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.console-usage-index-card__heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.console-usage-index-card__title {
+  color: var(--settings-text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.console-usage-index-card__pct {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-top: 4px;
+  color: var(--settings-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.console-usage-index-card__pct[hidden] {
+  display: none;
+}
+
+.console-usage-index-card__pct-value {
+  font-size: 36px;
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+}
+
+.console-usage-index-card__pct-unit {
+  color: var(--settings-muted);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.console-usage-index-card__meta {
+  margin: 2px 0 0;
+  color: var(--settings-muted);
+  font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-usage-index-card__privacy {
+  margin: 0;
+  color: var(--settings-subtle);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.console-usage-index-card__bar {
+  display: none;
+  margin-top: 8px;
+}
+
+/* Beautiful UI Dots chevron wavefront expanded to an 18x6 scanning matrix. */
+.console-usage-matrix {
+  display: grid;
+  grid-template-columns: repeat(18, 4px);
+  grid-template-rows: repeat(6, 4px);
+  gap: 11px 12px;
+  padding: 6px 4px;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 94%, transparent 100%);
+}
+
+.console-usage-matrix__dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: light-dark(rgb(15 23 42 / 16%), rgb(255 255 255 / 16%));
+  transition:
+    opacity 220ms ease,
+    background-color 220ms ease,
+    transform 220ms ease;
+}
+
+.console-usage-matrix__dot[data-state="done"] {
+  background: color-mix(in srgb, var(--usage-series-1) 58%, light-dark(#64748b, #cbd5e1));
+  opacity: 0.72;
+}
+
+.console-usage-matrix__dot[data-state="active"] {
+  background: var(--usage-series-1);
+  animation: console-usage-dot-active 920ms ease-in-out var(--dot-delay, 0ms) infinite;
+}
+
+.console-usage-matrix__dot[data-state="sweep"] {
+  background: var(--usage-series-1);
+  opacity: 0.16;
+  animation: console-usage-dot-sweep 1350ms ease-in-out var(--dot-delay, 0ms) infinite;
+}
+
+@keyframes console-usage-dot-active {
+  0%,
+  100% {
+    opacity: 0.34;
+    transform: scale(0.92);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.28);
+  }
+}
+
+@keyframes console-usage-dot-sweep {
+  0%,
+  100% {
+    opacity: 0.16;
+    transform: scale(0.92);
+  }
+  40% {
+    opacity: 0.88;
+    transform: scale(1.18);
+  }
+}
+
+@container (max-width: 580px) {
+  .console-usage-index-card {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+  }
+
+  .console-usage-matrix {
+    display: none;
+  }
+
+  .console-usage-index-card__bar {
+    display: block;
+  }
+}
+
+/* TUFFUI ProgressBar: clip-path reveal keeps diagonal stripes crisp during transitions. */
+.console-usage-progress {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: light-dark(rgb(15 23 42 / 8%), rgb(255 255 255 / 9%));
+}
+
+.console-usage-progress__fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background-color: var(--usage-series-1);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgb(255 255 255 / 18%) 0 3px,
+    transparent 3px 7px
+  );
+  clip-path: inset(0 var(--progress-rest, 100%) 0 0 round 999px);
+  transition: clip-path 500ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.console-usage-progress.is-indeterminate .console-usage-progress__fill {
+  width: 38%;
+  clip-path: none;
+  transition: none;
+  animation: console-usage-progress-slide 1.35s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+@keyframes console-usage-progress-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+/* Warm incremental sync strip inside .console-usage-notices */
+.console-usage-notices {
+  display: grid;
+  gap: 8px;
+}
+
+.console-usage-notices:has(> .console-usage-slot > *) {
+  margin-bottom: 12px;
+}
+
+.console-usage-sync {
+  display: grid;
+  gap: 7px;
+  padding: 9px 12px;
+  background: var(--settings-panel);
+  border: 1px solid var(--settings-border);
+  border-radius: 10px;
+}
+
+.console-usage-sync__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.console-usage-sync__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--settings-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.console-usage-sync__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-usage-sync__pct {
+  flex: none;
+  color: var(--settings-text);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-usage-sync__pct[hidden] {
+  display: none;
+}
+
+.console-usage-host-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--settings-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* affectUI Clean Skeleton: synchronized sheen sweep + 1lh line boxes. */
+.console-usage-skel {
+  --usage-skel-fill: light-dark(rgb(15 23 42 / 6.5%), rgb(255 255 255 / 6.5%));
+  --usage-skel-sheen: light-dark(rgb(255 255 255 / 72%), rgb(255 255 255 / 9%));
+  position: relative;
+  display: block;
+  flex: none;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--usage-skel-fill);
+}
+
+.console-usage-skel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--usage-skel-sheen), transparent);
+  transform: translateX(-100%);
+  animation: console-usage-skel-sweep 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes console-usage-skel-sweep {
+  60%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.console-usage-skel__line {
+  display: flex;
+  align-items: center;
+  height: 1lh;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.console-usage-skel-panel[hidden] {
+  display: none;
+}
+
+.console-usage-skel-bars {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px;
+  height: 96px;
+  padding-top: 8px;
+}
+
+.console-usage-skel-list {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.console-usage-skel-row {
+  display: grid;
+  gap: 6px;
+  padding: 13px 16px;
+  font-size: 13px;
+}
+
+.console-usage-skel-row + .console-usage-skel-row {
+  border-top: 1px solid var(--settings-border);
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .console-usage-combo__search {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .console-usage-tile__breakdown {
+    grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  }
+
+  .console-usage-table thead th:first-child,
+  .console-usage-table tbody th {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--settings-panel);
+  }
+
+  .console-usage-table tbody tr:hover th {
+    background: color-mix(in srgb, var(--settings-text) 5%, var(--settings-panel));
+  }
+
+  .console-usage-table tbody tr.is-selected th {
+    background: color-mix(in srgb, var(--settings-focus) 8%, var(--settings-panel));
+  }
+
+  .console-usage-session {
+    width: min(20em, 56vw);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-usage-spinner {
+    animation: none;
+  }
+
+  .console-usage-loading.is-delayed {
+    animation: none;
+  }
+
+  .console-usage-skel::after {
+    display: none;
+  }
+
+  .console-usage-matrix__dot[data-state="active"] {
+    animation: none;
+    opacity: 0.96;
+  }
+
+  .console-usage-matrix__dot[data-state="sweep"] {
+    animation: none;
+    opacity: 0.34;
+  }
+
+  .console-usage-progress__fill {
+    transition: none;
+  }
+
+  .console-usage-progress.is-indeterminate .console-usage-progress__fill {
+    animation: none;
+    width: 45%;
+    transform: none;
+  }
+}
+
 @media (forced-colors: active) {
   .console-usage-chart__bar,
   .console-usage-hours__bar,
   .console-usage-share__fill,
-  .console-usage-heatmap__cell {
+  .console-usage-heatmap__cell,
+  .console-usage-progress__fill,
+  .console-usage-matrix__dot {
     forced-color-adjust: none;
   }
 }

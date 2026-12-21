@@ -59,6 +59,12 @@ function defaultModelIdForGroup(
   ) {
     return catalog.default.model;
   }
+  if (
+    group.defaultModelId !== undefined &&
+    group.models.some((model) => model.id === group.defaultModelId)
+  ) {
+    return group.defaultModelId;
+  }
   return group.models[0]?.id;
 }
 

@@ -7,6 +7,27 @@
   max-width: 100%;
 }
 
+/* Keep the Harness in normal flow only while measuring intrinsic demand. */
+:global([data-phone-toolbar]:not([data-toolbar-measuring])) .harnessSeat {
+  position: absolute;
+  inset-block: 2px 6px;
+  right: calc(
+    var(--dsh-composer-edge-inset) + var(--dsh-composer-end-width, 44px) +
+      var(--dsh-composer-edge-gap)
+  );
+  z-index: 1;
+  align-items: center;
+}
+
+:global([data-phone-toolbar]) .harnessSeat .trigger {
+  width: var(--dsh-composer-harness-width);
+  padding: 0;
+}
+
+:global([data-phone-toolbar]) .harnessSeat .roleTriggerName {
+  display: none;
+}
+
 .trigger {
   display: inline-flex;
   align-items: center;
@@ -21,11 +42,18 @@
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
   touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .trigger:hover:not(:disabled),
 .trigger[aria-expanded="true"] {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.trigger:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 .trigger:focus-visible {
@@ -117,6 +145,14 @@
   overscroll-behavior: contain;
 }
 
+.columnHighlight {
+  min-width: 0;
+}
+
+.slideIndicator {
+  border-radius: var(--dsw-radius-sm);
+}
+
 /* A bound Role shows its portrait and name; the plain Harness trigger stays icon-only. */
 .trigger.roleTrigger {
   width: auto;
@@ -186,6 +222,7 @@
 
 .row {
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
 }
@@ -213,10 +250,17 @@
   transition: background-color 120ms ease;
 }
 
-.rowButton:hover:not(:disabled),
 .rowButton:focus-visible:not(:disabled) {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.menu:not(.menuTwoCol) [data-highlight-disabled] .rowButton:hover:not(:disabled),
+.menu:not(.menuTwoCol) [data-highlight-disabled] .rowButton:focus-visible:not(:disabled),
+.columnHighlight[data-highlight-disabled] .rowButton:hover:not(:disabled),
+.columnHighlight[data-highlight-disabled] .rowButton:focus-visible:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
-  outline: none;
 }
 
 .rowButton[data-current],
@@ -351,6 +395,8 @@
 }
 
 .moreToggle {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -393,6 +439,8 @@
 }
 
 .manageLink {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   width: 100%;
@@ -418,6 +466,8 @@
 }
 
 .hideUnusedCta {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -480,6 +530,12 @@
   }
 }
 
+@media (pointer: coarse) {
+  .rowButton:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
 @media (max-width: 600px), (pointer: coarse) {
   .trigger {
     width: 40px;
@@ -498,5 +554,13 @@
 
   .manageLink {
     min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .rowButton,
+  .handoffIcon {
+    transition: none;
   }
 }

@@ -18,9 +18,14 @@ import { RequestError } from "@agentclientprotocol/sdk";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput, HarnessResult, HostSubagentState } from "@codexhost/harness-adapter";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
+import {
+  AcpRequestTimeoutError,
+  AcpTransport,
+  projectMiniMaxSessionObservation,
+} from "../src/acp-transport.js";
+import { MiniMaxCodeAdapter } from "../src/adapter.js";
 import { Configuration } from "../src/configuration.js";
-import { nativeError, supportsCliVersion } from "../src/native.js";
+import { MiniMaxError, nativeError, supportsCliVersion } from "../src/native.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
 const nativeSessionId = `mvs_${"1".repeat(32)}`;
@@ -850,6 +855,209 @@ test.each([
   expect(result.nativeTurnRef).toBeUndefined();
 });
 
+// This Turn exercises the not-yet-persisted history path: the fixture never
+// writes a ledger row, so the adapter waits out the full 5s correlation window
+// before failing retryable. That real wall-clock wait plus subprocess spawn and
+// RPC handoff can exceed the Linux CI default 5s test timeout, so this case
+// gets an explicit longer cap; it still drives the real session and transport.
+test("treats a not-yet-persisted durable history as a retryable unavailable failure", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("missing ledger")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", retryable: true },
+  });
+  expect(result.nativeTurnRef).toBeUndefined();
+  await session.close();
+}, 20_000);
+
+test("keeps a prewarm configuration update and applies it when the first Turn creates the Session", async () => {
+  await writeFile(join(cwd, "prewarm-config"), "");
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(session.initialState.effectivePermissionModeId).toBe("auto");
+  await session.close();
+});
+
+test("prefers the create response over a stale prewarm configuration update", async () => {
+  await writeFile(join(cwd, "prewarm-stale"), "");
+  const session = value(await adapter.open({ kind: "create", cwd, prewarm: true }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(session.initialState.effectivePermissionModeId).toBe("default");
+  await session.close();
+});
+
+test("reports a settled ingress conflict instead of retrying as unavailable", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("terminal conflict")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({ status: "failed", error: { code: "protocolError" } });
+  await session.close();
+});
+
+test("ignores a config update from another bound Session", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("foreign config")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(session.initialState.effectivePermissionModeId).toBe("default");
+  await session.close();
+});
+
+test("faults the transport when the prompt RPC times out", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  const rpc = vi
+    .spyOn(AcpTransport.prototype, "rpc")
+    .mockRejectedValueOnce(new AcpRequestTimeoutError());
+  const fault = vi.spyOn(AcpTransport.prototype, "fault");
+  try {
+    value(await session.execute(start("timeout")));
+    const result = await completed(outputs);
+    expect(result.outcome).toMatchObject({
+      status: "failed",
+      error: { code: "unavailable", retryable: true },
+    });
+    expect(fault).toHaveBeenCalledWith(expect.any(AcpRequestTimeoutError));
+  } finally {
+    rpc.mockRestore();
+    fault.mockRestore();
+    await session.close();
+  }
+});
+
+test.each(["idle progress", "idle tool progress"])(
+  "keeps a Turn alive beyond the idle window while it makes progress (%s)",
+  async (input) => {
+    await adapter.close();
+    adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+      promptIdleTimeoutMs: 500,
+    });
+    const session = value(await adapter.open({ kind: "create", cwd }));
+    const outputs = session.outputs[Symbol.asyncIterator]();
+    const started = performance.now();
+    value(await session.execute(start(input)));
+    const result = await completed(outputs);
+    expect(result.outcome.status).toBe("succeeded");
+    expect(performance.now() - started).toBeGreaterThan(500);
+    await session.close();
+  },
+);
+
+test("fails and faults the transport when a Turn is idle for the timeout window", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 100,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("timeout")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: {
+      code: "unavailable",
+      retryable: true,
+      message: "MiniMax Code ACP request timed out",
+    },
+  });
+  const fault = await nextMatching(
+    outputs,
+    (output) => output.kind === "event" && output.event.type === "session.faulted",
+  );
+  expect(fault).toMatchObject({
+    kind: "event",
+    event: {
+      type: "session.faulted",
+      error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+    },
+  });
+  await session.close();
+});
+
+test("does not restart the idle window for non-progress updates", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 500,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("idle noise")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+  });
+  await session.close();
+}, 2_500);
+
+test("does not let a previous Turn's background Subagent updates extend the idle window", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 400,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("spawn children")));
+  expect((await completed(outputs)).outcome).toMatchObject({ status: "succeeded" });
+  const nextTurnId = hostTurnIdSchema.parse("30000000-1111-4222-8333-444444444444");
+  value(await session.execute(start("idle old delegation", nextTurnId)));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+  });
+  expect(result.items).toContainEqual(
+    expect.objectContaining({
+      kind: "event",
+      event: expect.objectContaining({
+        type: "subagent.state.changed",
+        nativeSubagentId: `mvs_${"2".repeat(32)}`,
+      }),
+    }),
+  );
+  await session.close();
+}, 3_000);
+
+test("keeps active cancellation independent of the idle timer", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 100,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("idle cancel")));
+  value(await session.execute({ type: "turn.cancel", turnId }));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("cancelled");
+  await session.close();
+}, 3_000);
+
+test("restarts the idle window when progress resumes before the deadline", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 1_500,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  const started = performance.now();
+  value(await session.execute(start("idle resumed")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(performance.now() - started).toBeGreaterThan(1_500);
+  await session.close();
+}, 5_000);
+
 test.each(["owned", "foreign", "ambiguous", "unclaimed"])(
   "retains an output-free failure's identity only with unique current-process ownership (%s)",
   async (ownership) => {
@@ -889,6 +1097,11 @@ test("preserves native request failure reasons without copying credentials or RP
   expect(nativeError(new Error("private transport details")).message).toBe(
     "MiniMax Code reported a native failure",
   );
+});
+
+test("carries the captured stderr tail through the native error mapping", () => {
+  const mapped = nativeError(new MiniMaxError("processExited", "boom", "last stderr lines"));
+  expect(mapped.stderrTail).toBe("last stderr lines");
 });
 
 test.each([

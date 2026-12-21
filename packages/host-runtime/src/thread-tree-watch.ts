@@ -275,6 +275,16 @@ export class ThreadTreeWatch {
   #last: string | undefined;
   #pushInFlight = false;
   #dirty = false;
+  #structureDirty = true;
+  #structureEpoch = 0;
+  #cachedStructure:
+    | {
+        readonly external: Map<string, StoredThreadSummaryV1>;
+        readonly bounded: ReturnType<typeof limitTreeEdges>;
+      }
+    | undefined;
+  #pendingOfficialIds: string[] = [];
+  readonly #pendingOfficialSet = new Set<string>();
 
   constructor(
     private readonly options: {
@@ -294,10 +304,11 @@ export class ThreadTreeWatch {
   ) {
     this.#stopEvents = options.events.subscribe((event) => {
       if (
-        event.type === "changed" &&
-        /tree\/changed|pins\/changed|name\/updated|title|archiv|turn\/(started|completed)|status\/changed|questions\/updated|serverRequest\/resolved/u.test(
-          event.method,
-        )
+        event.type === "sections-changed" ||
+        (event.type === "changed" &&
+          /tree\/changed|pins\/changed|name\/updated|title|archiv|turn\/(started|completed)|status\/changed|questions\/updated|serverRequest\/resolved/u.test(
+            event.method,
+          ))
       )
         this.changed();
     });
@@ -356,12 +367,27 @@ export class ThreadTreeWatch {
       /^turn\/(started|completed)$|^thread\/(closed|status\/changed|name\/updated|archived|unarchived)$|requestApproval|requestUserInput|review\/request|serverRequest\/resolved/u.test(
         method,
       )
-    )
-      this.changed();
+    ) {
+      const metadataOnly =
+        official &&
+        this.#cachedStructure !== undefined &&
+        this.#cachedStructure.bounded.ids.has(id) &&
+        method !== "thread/archived" &&
+        method !== "thread/unarchived";
+      if (metadataOnly) this.#notifyMetadataChanged();
+      else this.changed();
+    }
   }
 
   resolveOfficial(id: string | number): void {
-    if (this.#interactions.delete(id)) this.changed();
+    const threadId = this.#interactions.get(id);
+    if (this.#interactions.delete(id)) {
+      if (threadId && this.#cachedStructure?.bounded.ids.has(threadId)) {
+        this.#notifyMetadataChanged();
+      } else {
+        this.changed();
+      }
+    }
   }
 
   /** A deleted Thread: drop what was read about it, so snapshots stop carrying it. */
@@ -380,6 +406,9 @@ export class ThreadTreeWatch {
     this.#official.clear();
     this.#read.clear();
     this.#interactions.clear();
+    this.#pendingOfficialIds = [];
+    this.#pendingOfficialSet.clear();
+    this.#cachedStructure = undefined;
     this.changed();
   }
 
@@ -389,6 +418,7 @@ export class ThreadTreeWatch {
     this.#officialRetryAt = 0;
     clearTimeout(this.#officialRetryTimer);
     this.#officialRetryTimer = undefined;
+    this.#cachedStructure = undefined;
     this.changed();
   }
 
@@ -449,6 +479,10 @@ export class ThreadTreeWatch {
     this.#officialRetryTimer = undefined;
     this.#rescanOnReadSlot = false;
     this.#last = undefined;
+    this.#cachedStructure = undefined;
+    this.#structureDirty = true;
+    this.#pendingOfficialIds = [];
+    this.#pendingOfficialSet.clear();
   }
 
   close(): void {
@@ -472,6 +506,17 @@ export class ThreadTreeWatch {
   }
 
   changed(): void {
+    this.#structureEpoch += 1;
+    this.#structureDirty = true;
+    this.#cachedStructure = undefined;
+    this.#schedulePush();
+  }
+
+  #notifyMetadataChanged(): void {
+    this.#schedulePush();
+  }
+
+  #schedulePush(): void {
     if (!this.#subscriptions.size || this.#timer) return;
     if (this.#pushInFlight) {
       this.#dirty = true;
@@ -486,7 +531,7 @@ export class ThreadTreeWatch {
           this.#pushInFlight = false;
           if (this.#dirty) {
             this.#dirty = false;
-            this.changed();
+            this.#schedulePush();
           }
         });
     }, COALESCE_MS);
@@ -513,6 +558,13 @@ export class ThreadTreeWatch {
   }
 
   async #snapshot(initial: boolean, onDemand = false) {
+    if (!initial && !onDemand && !this.#structureDirty && this.#cachedStructure !== undefined) {
+      return this.#buildSnapshotFromStructure(
+        this.#cachedStructure.external,
+        this.#cachedStructure.bounded,
+      );
+    }
+    const structureEpoch = this.#structureEpoch;
     const [{ parents: rawParents, delegations: rawDelegations }, records, storedHandoffs] =
       await Promise.all([
         this.options.tree.readWithDelegations(),
@@ -635,6 +687,17 @@ export class ThreadTreeWatch {
           this.options.events.changed(id, "codexhost/thread/tree/changed");
       });
     }
+    if (!onDemand && this.#structureEpoch === structureEpoch) {
+      this.#cachedStructure = { external, bounded };
+      this.#structureDirty = false;
+    }
+    return this.#buildSnapshotFromStructure(external, bounded);
+  }
+
+  #buildSnapshotFromStructure(
+    external: ReadonlyMap<string, StoredThreadSummaryV1>,
+    bounded: ReturnType<typeof limitTreeEdges>,
+  ) {
     const waiting = new Set(this.#interactions.values());
     const nodes = Object.fromEntries(
       [...bounded.ids].map((id) => {
@@ -704,16 +767,23 @@ export class ThreadTreeWatch {
     id: string,
     thread: JsonObject,
     generation: number,
-    notify: boolean,
-  ): Promise<void> {
+  ): Promise<{ updated: boolean; edgeChanged: boolean }> {
     const archived = await this.#officialArchived(thread);
-    if (!this.#read.has(id) || this.#closed || generation !== this.#officialGeneration) return;
+    if (!this.#read.has(id) || this.#closed || generation !== this.#officialGeneration) {
+      return { updated: false, edgeChanged: false };
+    }
     // A read that lands during a cooldown keeps the backoff growing.
     if (Date.now() >= this.#officialRetryAt) this.#officialFailures = 0;
     const before = this.#official.get(id);
     const updatedAtMs =
       normalizeTimestampMs(thread.updatedAt) ?? normalizeTimestampMs(thread.createdAt);
     const attachedToThreadId = attachedThreadSource(thread);
+    const newlyConfirmedSource =
+      before === undefined &&
+      [...this.#official.values()].some((entry) => entry.attachedToThreadId === id);
+    const edgeChanged =
+      newlyConfirmedSource ||
+      (attachedToThreadId !== undefined && before?.attachedToThreadId !== attachedToThreadId);
     this.#official.set(id, {
       ...(typeof thread.name === "string" ? { title: thread.name } : {}),
       ...(archived === undefined ? {} : { archived }),
@@ -724,7 +794,7 @@ export class ThreadTreeWatch {
     });
     this.#officialUpdates += 1;
     this.#lastOfficialUpdate = id;
-    if (notify && this.#subscriptions.size > 0) this.changed();
+    return { updated: true, edgeChanged };
   }
 
   #scheduleOfficialRetry(): void {
@@ -739,70 +809,136 @@ export class ThreadTreeWatch {
     this.#officialRetryTimer.unref();
   }
 
+  #enqueueOfficialReads(ids: readonly string[]): void {
+    for (const id of ids) {
+      if (this.#read.has(id) || this.#pendingOfficialSet.has(id)) continue;
+      this.#pendingOfficialSet.add(id);
+      this.#pendingOfficialIds.push(id);
+    }
+  }
+
   async #readInitial(ids: string[], allowEmptySubscriptions = false): Promise<void> {
     const generation = this.#officialGeneration;
-    const batch = ids.slice(0, INITIAL_READ_LIMIT);
-    let failed = false;
-    const count = Math.max(0, INITIAL_READ_CONCURRENCY - this.#readsInFlight);
-    if (count === 0 && !allowEmptySubscriptions && ids.length > 0 && this.#subscriptions.size > 0) {
-      this.#rescanOnReadSlot = true;
+    const initialWave = ids.slice(0, INITIAL_READ_LIMIT);
+    const overflow = ids.slice(INITIAL_READ_LIMIT);
+    if (!allowEmptySubscriptions && overflow.length > 0) {
+      this.#enqueueOfficialReads(overflow);
+    }
+    const drainWave = async (
+      wave: string[],
+    ): Promise<{ failed: boolean; updated: boolean; edgeChanged: boolean; exhausted: boolean }> => {
+      if (wave.length === 0) {
+        return { failed: false, updated: false, edgeChanged: false, exhausted: false };
+      }
+      let failed = false;
+      let updated = false;
+      let edgeChanged = false;
+      const count = Math.max(0, INITIAL_READ_CONCURRENCY - this.#readsInFlight);
+      if (count === 0) {
+        if (!allowEmptySubscriptions && this.#subscriptions.size > 0) {
+          this.#enqueueOfficialReads(wave);
+          this.#rescanOnReadSlot = true;
+        }
+        return { failed: false, updated: false, edgeChanged: false, exhausted: true };
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(count, wave.length) }, async () => {
+          this.#readsInFlight++;
+          try {
+            while (
+              !this.#closed &&
+              (this.#subscriptions.size > 0 || allowEmptySubscriptions) &&
+              generation === this.#officialGeneration
+            ) {
+              // During a cooldown, set by this batch or another one, no new request goes out. A batch
+              // with a failed request sends nothing more, even once the cooldown has ended.
+              if (failed || Date.now() < this.#officialRetryAt) break;
+              const id = wave.shift();
+              if (!id) break;
+              if (this.#read.has(id)) continue;
+              this.#read.add(id);
+              const reply = await this.options.readOfficial(id).catch(() => null);
+              if (generation !== this.#officialGeneration || this.#closed) break;
+              const error = reply?.error;
+              if (reply === null || (object(error) && !isOfficialThreadMissing(error.message))) {
+                // Transport failures and transient JSON-RPC errors share the same cooldown.
+                this.#read.delete(id);
+                if (!failed) {
+                  failed = true;
+                  this.#officialFailures += 1;
+                  this.#officialRetryAt =
+                    Date.now() +
+                    Math.min(
+                      OFFICIAL_RETRY_MAX_MS,
+                      OFFICIAL_RETRY_BASE_MS * 2 ** (this.#officialFailures - 1),
+                    );
+                  this.#scheduleOfficialRetry();
+                }
+                continue;
+              }
+              const thread = object(reply.result) ? reply.result.thread : null;
+              if (!object(thread) || thread.id !== id) continue;
+              const outcome = await this.#recordOfficialRead(id, thread, generation);
+              if (outcome.updated) updated = true;
+              if (outcome.edgeChanged) edgeChanged = true;
+            }
+          } finally {
+            this.#readsInFlight--;
+          }
+        }),
+      );
+      return { failed, updated, edgeChanged, exhausted: false };
+    };
+
+    const first = await drainWave(initialWave);
+    if (this.#subscriptions.size > 0 && generation === this.#officialGeneration) {
+      if (first.edgeChanged) this.changed();
+      else if (first.updated) this.#notifyMetadataChanged();
+    }
+    if (allowEmptySubscriptions || first.failed || first.exhausted) {
+      if (
+        (this.#rescanOnReadSlot || generation !== this.#officialGeneration) &&
+        this.#readsInFlight === 0
+      ) {
+        this.#rescanOnReadSlot = false;
+        this.changed();
+      }
       return;
     }
-    await Promise.all(
-      Array.from({ length: Math.min(count, batch.length) }, async () => {
-        this.#readsInFlight++;
-        try {
-          while (
-            !this.#closed &&
-            (this.#subscriptions.size > 0 || allowEmptySubscriptions) &&
-            generation === this.#officialGeneration
-          ) {
-            // During a cooldown, set by this batch or another one, no new request goes out. A batch
-            // with a failed request sends nothing more, even once the cooldown has ended.
-            if (failed || Date.now() < this.#officialRetryAt) break;
-            const id = batch.shift();
-            if (!id) break;
-            if (this.#read.has(id)) continue;
-            this.#read.add(id);
-            const reply = await this.options.readOfficial(id).catch(() => null);
-            if (generation !== this.#officialGeneration || this.#closed) break;
-            const error = reply?.error;
-            if (reply === null || (object(error) && !isOfficialThreadMissing(error.message))) {
-              // Transport failures and transient JSON-RPC errors share the same cooldown.
-              this.#read.delete(id);
-              if (!failed) {
-                failed = true;
-                this.#officialFailures += 1;
-                this.#officialRetryAt =
-                  Date.now() +
-                  Math.min(
-                    OFFICIAL_RETRY_MAX_MS,
-                    OFFICIAL_RETRY_BASE_MS * 2 ** (this.#officialFailures - 1),
-                  );
-                this.#scheduleOfficialRetry();
-              }
-              continue;
-            }
-            const thread = object(reply.result) ? reply.result.thread : null;
-            if (!object(thread) || thread.id !== id) continue;
-            await this.#recordOfficialRead(id, thread, generation, true);
-          }
-        } finally {
-          this.#readsInFlight--;
-          // A newer scan may have found all read slots still occupied.
-          if (this.#rescanOnReadSlot || generation !== this.#officialGeneration) {
-            this.#rescanOnReadSlot = false;
-            this.changed();
-          }
-        }
-      }),
-    );
-    if (
-      !allowEmptySubscriptions &&
-      !failed &&
+
+    // Drain queued remaining waves incrementally without rebuilding the entire tree or
+    // querying ThreadPins.list() between waves; coalesce into a single broadcast at wave/drain end.
+    let totalUpdated = false;
+    let totalEdgeChanged = false;
+    while (
+      !this.#closed &&
+      this.#subscriptions.size > 0 &&
       generation === this.#officialGeneration &&
-      ids.slice(INITIAL_READ_LIMIT).some((id) => !this.#read.has(id))
-    )
+      Date.now() >= this.#officialRetryAt &&
+      this.#pendingOfficialIds.length > 0
+    ) {
+      const nextWave: string[] = [];
+      while (nextWave.length < INITIAL_READ_LIMIT && this.#pendingOfficialIds.length > 0) {
+        const nextId = this.#pendingOfficialIds.shift()!;
+        this.#pendingOfficialSet.delete(nextId);
+        if (!this.#read.has(nextId)) nextWave.push(nextId);
+      }
+      if (nextWave.length === 0) break;
+      const result = await drainWave(nextWave);
+      if (result.updated) totalUpdated = true;
+      if (result.edgeChanged) totalEdgeChanged = true;
+      if (result.failed || result.exhausted) break;
+    }
+    if (this.#subscriptions.size > 0 && generation === this.#officialGeneration) {
+      if (totalEdgeChanged) this.changed();
+      else if (totalUpdated) this.#notifyMetadataChanged();
+    }
+    if (
+      (this.#rescanOnReadSlot || generation !== this.#officialGeneration) &&
+      this.#readsInFlight === 0
+    ) {
+      this.#rescanOnReadSlot = false;
       this.changed();
+    }
   }
 }

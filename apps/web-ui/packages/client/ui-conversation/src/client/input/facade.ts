@@ -61,11 +61,35 @@ import { SubmitMachine } from "./machine.ts";
 import { resolveDraftInput, snapshotDraft } from "../draft.ts";
 import { DraftEditorRuntime } from "./editor/runtime.ts";
 import type { EditorProjection } from "./editor/projection.ts";
-import { composeAnnotatedMessage, type ResponseAnnotation } from "@codexhost/shared-contracts";
+import {
+  composeAnnotatedMessage,
+  type ResponseAnnotation,
+} from "@codexhost/shared-contracts/annotations";
+
+function copyAnnotationInput(
+  annotation: DraftResponseAnnotationInput,
+): DraftResponseAnnotationInput {
+  return {
+    text: annotation.text.trim(),
+    ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
+    ...(annotation.from === undefined ? {} : { from: annotation.from }),
+    ...(annotation.sourceId === undefined ? {} : { sourceId: annotation.sourceId }),
+    ...(annotation.seq === undefined ? {} : { seq: annotation.seq }),
+    ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
+  };
+}
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
   dismiss(): void;
+}
+
+/** Lossless composer draft captured when a default submission mints its prompt requestId. */
+export interface SubmittedDraftSnapshot {
+  readonly draft: string;
+  readonly occurrences: readonly Occurrence[];
+  readonly responseAnnotations: readonly DraftResponseAnnotationInput[];
+  readonly attachmentIds: readonly DraftAttachmentId[];
 }
 
 /**
@@ -114,6 +138,11 @@ export interface SessionInputDeps {
   fallbackPersistDraft?: ((draft: DraftSnapshot) => void) | undefined;
   /** Retain the owning Session binding while an asynchronous submit flight is unsettled. */
   retainSession?: (() => { release(): void } | undefined) | undefined;
+  /** Record a default submission once its prompt requestId is minted. */
+  onSubmissionRegistered?:
+    ((requestId: string, snapshot: SubmittedDraftSnapshot) => void) | undefined;
+  /** Mark a minted requestId as already restored by failed-send handling. */
+  onSubmissionFailed?: ((requestId: string) => void) | undefined;
 }
 
 /** Guard tier from the machine phase. */
@@ -190,6 +219,7 @@ interface DetachedDraft {
   readonly occurrences: readonly Occurrence[];
   readonly attachmentIds: readonly DraftAttachmentId[];
   readonly responseAnnotations: readonly DraftResponseAnnotation[];
+  readonly requestIds: string[];
 }
 
 /**
@@ -220,6 +250,10 @@ export class SessionInputShell implements SessionInput {
     return this.generation;
   }
   private generation = 0;
+  /** Draft attachment IDs currently locked by an in-flight out-of-draft image replacement. */
+  private readonly replacingAttachments = new Set<DraftAttachmentId>();
+  private readonly failedReplacementAttachments = new Map<DraftAttachmentId, string>();
+
   /** The public provide-channel action face (one stable identity per session). */
   readonly actions: InputActions = {
     captureInsertion: (placement) => {
@@ -247,6 +281,9 @@ export class SessionInputShell implements SessionInput {
         return false;
       if (span.draftRev !== this.rev) return false;
       return this.draftEditor.insertAsyncText(span, text);
+    },
+    focus: (placement) => {
+      if (this.canInsertReferences()) this.focus(placement);
     },
     setDraft: (text) => {
       this.setDraft(text);
@@ -309,10 +346,13 @@ export class SessionInputShell implements SessionInput {
   /** Failure restoration must not mutate the draft captured by an async adjudication. */
   private adjudication: Promise<PickOutcome> | undefined;
   private disposed = false;
+  private static readonly memoryDrafts = new Set<SessionInputShell>();
   /** Conversation store writer for the current semantic document. */
   private persistDraft: ((draft: DraftSnapshot) => void) | undefined;
   private persistDraftTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingPersistDraft: DraftSnapshot | undefined;
+  private deferredFlushSeq = 0;
+  private deferredFlushScheduled = false;
   private removeUnloadFlush: (() => void) | undefined;
   private deferredTriggerTrack = false;
   /** The mounted composer's file-picker opener (scoped pick-files event target). */
@@ -459,6 +499,8 @@ export class SessionInputShell implements SessionInput {
     const draft = this.draftSnapshot;
     this.lastPublishedDraft = draft;
     this.clearPersistTimer();
+    this.deferredFlushSeq += 1;
+    this.deferredFlushScheduled = false;
     this.pendingPersistDraft = undefined;
     this.draftWriter?.(draft);
   }
@@ -466,10 +508,33 @@ export class SessionInputShell implements SessionInput {
   /** Flush any pending debounced draft write synchronously. */
   flushDraftPersistence(): void {
     this.clearPersistTimer();
+    this.deferredFlushSeq += 1;
+    this.deferredFlushScheduled = false;
     const pending = this.pendingPersistDraft;
     if (pending === undefined) return;
     this.pendingPersistDraft = undefined;
     this.draftWriter?.(pending);
+  }
+
+  /**
+   * Coalesce rapid Enter/commit draft persistence flushes into one deferred microtask
+   * write while keeping pagehide/beforeunload synchronous safety armed.
+   */
+  private scheduleDeferredDraftFlush(): void {
+    if (this.pendingPersistDraft === undefined || this.draftWriter === undefined) return;
+    if (this.persistDraftTimer !== undefined) {
+      clearTimeout(this.persistDraftTimer);
+      this.persistDraftTimer = undefined;
+    }
+    this.armUnloadFlush();
+    if (this.deferredFlushScheduled) return;
+    this.deferredFlushScheduled = true;
+    const seq = this.deferredFlushSeq;
+    queueMicrotask(() => {
+      if (seq !== this.deferredFlushSeq) return;
+      this.deferredFlushScheduled = false;
+      this.flushDraftPersistence();
+    });
   }
 
   private scheduleDraftPersistence(draft: DraftSnapshot): void {
@@ -597,7 +662,66 @@ export class SessionInputShell implements SessionInput {
       return false;
     const next = this.attachmentIds.filter((candidate) => candidate !== id);
     if (next.length === this.attachmentIds.length) return false;
+    this.replacingAttachments.delete(id);
+    this.failedReplacementAttachments.delete(id);
     this.attachmentIds = next;
+    this.publish();
+    return true;
+  }
+
+  /**
+   * Reserve exclusive replacement ownership for one draft attachment while its annotated
+   * replacement uploads outside the sendable draft. Prevents duplicate concurrent replacements
+   * and blocks premature submission of the unredacted original until the replacement settles.
+   */
+  beginAttachmentReplacement(id: DraftAttachmentId): boolean {
+    if (
+      this.disposed ||
+      this.snapshot.phase === "adjudicating" ||
+      this.snapshot.phase === "submitting" ||
+      !this.attachmentIds.includes(id) ||
+      this.replacingAttachments.has(id)
+    ) {
+      return false;
+    }
+    this.failedReplacementAttachments.delete(id);
+    this.replacingAttachments.add(id);
+    this.publish();
+    return true;
+  }
+
+  /**
+   * Atomically commit or abort a reserved replacement. When `newId` is non-null, swaps `oldId`
+   * in place only if the reservation is still held, admission is idle, and `oldId` is still present.
+   * When `newId` is null and `failureReason` is provided, records an attachment-level failure so
+   * sending stays blocked until the user retries replacement or removes the unredacted original.
+   */
+  finishAttachmentReplacement(
+    oldId: DraftAttachmentId,
+    newId: DraftAttachmentId | null,
+    failureReason?: string,
+  ): boolean {
+    const held = this.replacingAttachments.delete(oldId);
+    if (!held || this.disposed) return false;
+    if (
+      newId === null ||
+      this.snapshot.phase === "adjudicating" ||
+      this.snapshot.phase === "submitting"
+    ) {
+      if (failureReason !== undefined && this.attachmentIds.includes(oldId)) {
+        this.failedReplacementAttachments.set(oldId, failureReason);
+      }
+      this.publish();
+      return false;
+    }
+    const index = this.attachmentIds.indexOf(oldId);
+    if (index === -1) {
+      this.failedReplacementAttachments.delete(oldId);
+      this.publish();
+      return false;
+    }
+    this.failedReplacementAttachments.delete(oldId);
+    this.attachmentIds = this.attachmentIds.map((item, idx) => (idx === index ? newId : item));
     this.publish();
     return true;
   }
@@ -609,7 +733,20 @@ export class SessionInputShell implements SessionInput {
   pruneAttachments(available: readonly DraftAttachmentId[]): void {
     const keep = new Set(available);
     const next = this.attachmentIds.filter((id) => keep.has(id));
-    if (next.length === this.attachmentIds.length) return;
+    let replacingChanged = false;
+    for (const id of [...this.replacingAttachments]) {
+      if (!keep.has(id)) {
+        this.replacingAttachments.delete(id);
+        replacingChanged = true;
+      }
+    }
+    for (const id of [...this.failedReplacementAttachments.keys()]) {
+      if (!keep.has(id)) {
+        this.failedReplacementAttachments.delete(id);
+        replacingChanged = true;
+      }
+    }
+    if (next.length === this.attachmentIds.length && !replacingChanged) return;
     this.attachmentIds = next;
     this.publish();
   }
@@ -632,9 +769,7 @@ export class SessionInputShell implements SessionInput {
       ...this.responseAnnotations,
       {
         id,
-        text: annotation.text.trim(),
-        ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-        ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
+        ...copyAnnotationInput(annotation),
       },
     ];
     this.publish();
@@ -664,9 +799,7 @@ export class SessionInputShell implements SessionInput {
       ids.push(id);
       added.push({
         id,
-        text: annotation.text.trim(),
-        ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-        ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
+        ...copyAnnotationInput(annotation),
       });
     }
     this.responseAnnotations = [...this.responseAnnotations, ...added];
@@ -699,11 +832,9 @@ export class SessionInputShell implements SessionInput {
     requestId: string,
     annotations: readonly DraftResponseAnnotation[],
   ): void {
-    const entries: DraftResponseAnnotationInput[] = annotations.map((entry) => ({
-      text: entry.text,
-      ...(entry.annotation === undefined ? {} : { annotation: entry.annotation }),
-      ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
-    }));
+    const entries: DraftResponseAnnotationInput[] = annotations.map((entry) =>
+      copyAnnotationInput(entry),
+    );
     this.submittedAnnotationAnchors.delete(requestId);
     this.submittedAnnotationAnchors.set(requestId, entries);
     while (this.submittedAnnotationAnchors.size > MAX_SUBMITTED_ANNOTATION_ANCHORS) {
@@ -734,9 +865,14 @@ export class SessionInputShell implements SessionInput {
       if (entry.annotation === nextNote) return entry;
       updated = {
         id: entry.id,
-        text: entry.text,
-        ...(nextNote === undefined ? {} : { annotation: nextNote }),
-        ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
+        ...copyAnnotationInput({
+          text: entry.text,
+          ...(nextNote === undefined ? {} : { annotation: nextNote }),
+          ...(entry.from === undefined ? {} : { from: entry.from }),
+          ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }),
+          ...(entry.seq === undefined ? {} : { seq: entry.seq }),
+          ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
+        }),
       };
       return updated;
     });
@@ -871,7 +1007,13 @@ export class SessionInputShell implements SessionInput {
    * dismisses and the menu tracks frozen.
    */
   submit(mode: InputSubmitMode = "queue", source?: "click" | "enter"): void {
-    if (this.disposed) return;
+    if (
+      this.disposed ||
+      this.replacingAttachments.size > 0 ||
+      this.failedReplacementAttachments.size > 0
+    ) {
+      return;
+    }
     const timestamp = Date.now();
     let state: MessageSubmissionState | undefined;
     if (
@@ -900,15 +1042,28 @@ export class SessionInputShell implements SessionInput {
       if (this.snapshot.phase === "plain") {
         const attachmentIds = [...this.attachmentIds];
         const controller = new AbortController();
+        const requestIds: string[] = [];
         this.attachmentFlightSeq += 1;
         const flight = this.attachmentFlightSeq;
         this.attachmentFlights.set(flight, { controller, attachmentIds });
         this.commitSend(attachmentIds);
         this.notifySubmission(submission);
         const release = this.retainFlight();
+        const onRequestId =
+          this.deps.onSubmissionRegistered === undefined
+            ? undefined
+            : (requestId: string): void => {
+                requestIds.push(requestId);
+                this.deps.onSubmissionRegistered?.(requestId, {
+                  draft: "",
+                  occurrences: [],
+                  responseAnnotations: [],
+                  attachmentIds,
+                });
+              };
         let pending: Promise<SubmitOutcome>;
         try {
-          pending = this.deps.defaultSink("", attachmentIds, mode, controller.signal);
+          pending = this.deps.defaultSink("", attachmentIds, mode, controller.signal, onRequestId);
         } catch (error) {
           release();
           throw error;
@@ -917,12 +1072,17 @@ export class SessionInputShell implements SessionInput {
           .then(
             (outcome) => {
               if (this.disposed || !this.attachmentFlights.delete(flight)) return;
-              if (outcome.kind === "success") return;
+              if (outcome.kind === "success") {
+                this.syncMemoryDraft();
+                return;
+              }
+              for (const requestId of requestIds) this.deps.onSubmissionFailed?.(requestId);
               this.restoreAttachments(attachmentIds);
               if (outcome.text !== undefined) this.notify("error", outcome.text);
             },
             (error: unknown) => {
               if (this.disposed || !this.attachmentFlights.delete(flight)) return;
+              for (const requestId of requestIds) this.deps.onSubmissionFailed?.(requestId);
               this.restoreAttachments(attachmentIds);
               this.notify("error", error instanceof Error ? error.message : String(error));
             },
@@ -961,7 +1121,7 @@ export class SessionInputShell implements SessionInput {
         .inputTriggers?.()
         ?.track(this.projection.detectText, 0, { tier: "frozen" }, this.rev);
     }
-    this.flushDraftPersistence();
+    this.scheduleDeferredDraftFlush();
   }
 
   /**
@@ -1325,7 +1485,7 @@ export class SessionInputShell implements SessionInput {
       return null;
     });
     this.draftEditor.clearHistory();
-    this.flushDraftPersistence();
+    this.scheduleDeferredDraftFlush();
   }
 
   private retainFlight(): () => void {
@@ -1365,7 +1525,13 @@ export class SessionInputShell implements SessionInput {
     this.responseAnnotations = [];
     this.hoveredResponseAnnotationId = undefined;
     const occurrences = this.projection.occurrences;
-    const record = { draft, occurrences, attachmentIds, responseAnnotations };
+    const record: DetachedDraft = {
+      draft,
+      occurrences,
+      attachmentIds,
+      responseAnnotations,
+      requestIds: [],
+    };
     this.detachedDrafts.set(attempt.seq, record);
     if (this.failedRestoreRev === this.rev) {
       this.failedDetached.clear();
@@ -1375,11 +1541,25 @@ export class SessionInputShell implements SessionInput {
     const release = this.retainFlight();
     // Only the body is trimmed: the annotation block carries the Desktop
     // contract's own leading and trailing newlines.
-    const onRequestId = responseAnnotations.some((entry) => entry.anchor !== undefined)
-      ? (requestId: string): void => {
-          this.rememberSubmittedAnnotations(requestId, responseAnnotations);
-        }
-      : undefined;
+    const hasAnnotationAnchor = responseAnnotations.some((entry) => entry.anchor !== undefined);
+    const annotationInputs: readonly DraftResponseAnnotationInput[] = responseAnnotations.map(
+      (entry) => copyAnnotationInput(entry),
+    );
+    const onRequestId =
+      hasAnnotationAnchor || this.deps.onSubmissionRegistered !== undefined
+        ? (requestId: string): void => {
+            record.requestIds.push(requestId);
+            if (hasAnnotationAnchor) {
+              this.rememberSubmittedAnnotations(requestId, responseAnnotations);
+            }
+            this.deps.onSubmissionRegistered?.(requestId, {
+              draft,
+              occurrences,
+              responseAnnotations: annotationInputs,
+              attachmentIds,
+            });
+          }
+        : undefined;
     const send = (text: string): Promise<SubmitOutcome> =>
       this.deps.defaultSink(
         composeAnnotatedMessage(responseAnnotations, text.trim()),
@@ -1492,6 +1672,7 @@ export class SessionInputShell implements SessionInput {
     const record = this.detachedDrafts.get(attempt.seq);
     if (record === undefined) return;
     this.detachedDrafts.delete(attempt.seq);
+    for (const requestId of record.requestIds) this.deps.onSubmissionFailed?.(requestId);
     this.restoreAttachments(record.attachmentIds);
     const incomplete =
       record.draft !== "" ||
@@ -1556,6 +1737,59 @@ export class SessionInputShell implements SessionInput {
       this.restoringFailures = false;
     }
     this.publish();
+  }
+
+  /**
+   * Restore an uncommitted cancelled prompt into the composer without
+   * clobbering draft text, references, annotations, or attachments entered
+   * while cancellation was settling.
+   */
+  restoreCancelledDraft(input: {
+    readonly text: string;
+    readonly occurrences: readonly Occurrence[];
+    readonly responseAnnotations: readonly DraftResponseAnnotationInput[];
+    readonly attachmentIds: readonly DraftAttachmentId[];
+  }): boolean {
+    if (this.disposed || this.snapshot.phase !== "plain") return false;
+    if (input.attachmentIds.length > 0) {
+      const current = new Set(this.attachmentIds);
+      const added = input.attachmentIds.filter((id) => !current.has(id));
+      if (added.length > 0) {
+        this.attachmentIds = [...this.attachmentIds, ...added];
+      }
+    }
+    if (input.responseAnnotations.length > 0) {
+      const added: DraftResponseAnnotation[] = [];
+      for (const annotation of input.responseAnnotations) {
+        this.annotationSeq += 1;
+        const id = `response-annotation-${String(this.annotationSeq)}` as DraftAttachmentId;
+        added.push({
+          id,
+          ...copyAnnotationInput(annotation),
+        });
+      }
+      this.responseAnnotations = [...this.responseAnnotations, ...added];
+    }
+    if (input.text !== "") {
+      const existingText = this.projection.clipboardText;
+      const existingOccurrences = this.projection.occurrences;
+      const separator = "\n\n";
+      const base = existingText === "" ? 0 : existingText.length + separator.length;
+      const combinedText =
+        existingText === "" ? input.text : `${existingText}${separator}${input.text}`;
+      const combinedOccurrences: Occurrence[] = [
+        ...existingOccurrences,
+        ...input.occurrences.map((occurrence) => ({
+          ...occurrence,
+          offset: base + occurrence.offset,
+        })),
+      ];
+      this.draftEditor.restoreDraft(combinedText, combinedOccurrences);
+      this.draftEditor.clearHistory();
+    }
+    this.publish();
+    this.persistCurrentDraft();
+    return true;
   }
 
   /** Return failed-send attachments to the head of the rail; release happens only after success. */
@@ -1667,6 +1901,16 @@ export class SessionInputShell implements SessionInput {
     return {
       draft: this.projection.clipboardText,
       attachmentIds: this.attachmentIds,
+      ...(this.replacingAttachments.size === 0
+        ? {}
+        : { replacingAttachmentIds: [...this.replacingAttachments] }),
+      ...(this.failedReplacementAttachments.size === 0
+        ? {}
+        : {
+            failedReplacementAttachments: Object.fromEntries(
+              this.failedReplacementAttachments.entries(),
+            ),
+          }),
       responseAnnotations: this.responseAnnotations,
       ...(this.hoveredResponseAnnotationId === undefined
         ? {}
@@ -1680,7 +1924,35 @@ export class SessionInputShell implements SessionInput {
     };
   }
 
+  // A detached send can still fail and restore its files or annotations.
+  // Track all session shells, including drafts outside the focused pane.
+  private syncMemoryDraft(): void {
+    const report = (
+      globalThis as typeof globalThis & {
+        __codexhostSetDraftInMemory?: (source: string, active: boolean) => void;
+      }
+    ).__codexhostSetDraftInMemory;
+    if (report === undefined) return;
+    const drafts = SessionInputShell.memoryDrafts;
+    const hadDrafts = drafts.size > 0;
+    if (
+      !this.disposed &&
+      (this.attachmentIds.length > 0 ||
+        this.responseAnnotations.length > 0 ||
+        this.attachmentFlights.size > 0 ||
+        Array.from(this.detachedDrafts.values()).some(
+          (draft) => draft.attachmentIds.length > 0 || draft.responseAnnotations.length > 0,
+        ))
+    ) {
+      drafts.add(this);
+    } else {
+      drafts.delete(this);
+    }
+    if (hadDrafts !== drafts.size > 0) report("conversation", drafts.size > 0);
+  }
+
   private publish(): void {
+    this.syncMemoryDraft();
     const next = this.compose();
     this.state.set(next);
     const draft = this.draftSnapshot;

@@ -63,6 +63,8 @@ export interface TrendOptions {
   /** Called with a series key when its legend entry is clicked. */
   onSeries?: (key: string) => void;
   pointer: ChartPointer;
+  /** Cleans up ResizeObserver, resize listeners and scheduled animation frames on teardown. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -187,7 +189,7 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
     `${options.key}:chart`,
   );
   wrapper.append(chart);
-  const tooltip = tooltipCard(document, wrapper);
+  const tooltip = tooltipCard(document, wrapper, options.signal);
   const legend =
     series.length > 1
       ? h(
@@ -219,16 +221,78 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
         )
       : null;
 
+  const view = document.defaultView;
+  let geom: { chartLeft: number; chartWidth: number; wrapLeft: number } | null = null;
+  let renderedIndex = -1;
+  let moveRaf: number | null = null;
+  let restoreRaf: number | null = null;
+  let pendingClientX = 0;
+
+  const invalidateGeom = (): void => {
+    geom = null;
+    tooltip.invalidate();
+  };
+  const readGeom = (): { chartLeft: number; chartWidth: number; wrapLeft: number } => {
+    if (!geom) {
+      const chartBox = chart.getBoundingClientRect();
+      const wrapBox = wrapper.getBoundingClientRect();
+      geom = {
+        chartLeft: chartBox.left,
+        chartWidth: chartBox.width,
+        wrapLeft: wrapBox.left,
+      };
+    }
+    return geom;
+  };
+  let observer: ResizeObserver | null = null;
+  if (typeof ResizeObserver === "function") {
+    observer = new ResizeObserver(invalidateGeom);
+    observer.observe(wrapper);
+    observer.observe(chart);
+  }
+  view?.addEventListener("resize", invalidateGeom);
+
+  const cancelPendingMove = (): void => {
+    if (moveRaf !== null) {
+      (view?.cancelAnimationFrame ?? cancelAnimationFrame)(moveRaf);
+      moveRaf = null;
+    }
+  };
+  options.signal?.addEventListener(
+    "abort",
+    () => {
+      cancelPendingMove();
+      if (restoreRaf !== null) {
+        (view?.cancelAnimationFrame ?? cancelAnimationFrame)(restoreRaf);
+        restoreRaf = null;
+      }
+      observer?.disconnect();
+      observer = null;
+      view?.removeEventListener("resize", invalidateGeom);
+    },
+    { once: true },
+  );
+
   const xOf = (index: number): number => {
-    const box = chart.getBoundingClientRect();
-    const wrap = wrapper.getBoundingClientRect();
-    return box.left - wrap.left + ((left + index * slot + slot / 2) * box.width) / width;
+    const metrics = readGeom();
+    return (
+      metrics.chartLeft -
+      metrics.wrapLeft +
+      ((left + index * slot + slot / 2) * metrics.chartWidth) / width
+    );
   };
   const show = (index: number, x = xOf(index)): void => {
     const bucket = buckets[index];
     if (!bucket) return;
-    columns[pointer.index]?.classList.remove("is-active");
+    if (renderedIndex === index) {
+      pointer.x = x;
+      tooltip.move(x);
+      return;
+    }
+    if (renderedIndex >= 0) columns[renderedIndex]?.classList.remove("is-active");
+    else if (pointer.index >= 0) columns[pointer.index]?.classList.remove("is-active");
     columns[index]?.classList.add("is-active");
+    renderedIndex = index;
     pointer.index = index;
     pointer.x = x;
     const parts = series
@@ -271,25 +335,38 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
     );
   };
   const hide = (): void => {
-    columns[pointer.index]?.classList.remove("is-active");
+    cancelPendingMove();
+    if (renderedIndex >= 0) columns[renderedIndex]?.classList.remove("is-active");
+    else if (pointer.index >= 0) columns[pointer.index]?.classList.remove("is-active");
+    renderedIndex = -1;
     pointer.index = -1;
     tooltip.hide();
   };
   const indexAt = (clientX: number): number => {
-    const box = chart.getBoundingClientRect();
-    if (box.width <= 0) return -1;
-    const x = ((clientX - box.left) * width) / box.width;
+    const metrics = readGeom();
+    if (metrics.chartWidth <= 0) return -1;
+    const x = ((clientX - metrics.chartLeft) * width) / metrics.chartWidth;
     const index = Math.floor((x - left) / slot);
     return x < left || index < 0 || index >= buckets.length ? -1 : index;
   };
-  wrapper.addEventListener("pointermove", (event) => {
-    const index = indexAt(event.clientX);
+  const flushPointerMove = (): void => {
+    moveRaf = null;
+    if (!wrapper.isConnected || options.signal?.aborted) return;
+    const index = indexAt(pendingClientX);
     if (index < 0) hide();
-    else show(index, event.clientX - wrapper.getBoundingClientRect().left);
+    else show(index, pendingClientX - readGeom().wrapLeft);
+  };
+  wrapper.addEventListener("pointerenter", invalidateGeom);
+  wrapper.addEventListener("pointermove", (event) => {
+    pendingClientX = event.clientX;
+    if (moveRaf !== null) return;
+    const scheduleFrame = view?.requestAnimationFrame ?? requestAnimationFrame;
+    moveRaf = scheduleFrame(flushPointerMove);
   });
   wrapper.addEventListener("pointerleave", hide);
   wrapper.addEventListener("blur", hide);
   wrapper.addEventListener("click", (event) => {
+    invalidateGeom();
     const index = indexAt(event.clientX);
     const bucket = buckets[index];
     if (!options.onSelect || !bucket) return;
@@ -320,8 +397,10 @@ export function trendChart(document: Document, options: TrendOptions): HTMLEleme
   // Rebuilt by a refresh while hovered or focused: show the same column again once laid out.
   if (pointer.index >= 0 && pointer.index < buckets.length) {
     const restore = pointer.index;
-    requestAnimationFrame(() => {
-      if (wrapper.isConnected) show(restore, pointer.x);
+    const scheduleFrame = view?.requestAnimationFrame ?? requestAnimationFrame;
+    restoreRaf = scheduleFrame(() => {
+      restoreRaf = null;
+      if (wrapper.isConnected && !options.signal?.aborted) show(restore, pointer.x);
     });
   } else {
     pointer.index = -1;
@@ -348,6 +427,7 @@ export function hourlyChart(
     locale: string;
     weekStartsOnMonday: boolean;
     labels: Record<"cost" | "tokens", string>;
+    signal?: AbortSignal;
   },
 ): HTMLElement {
   const { measure } = options;
@@ -361,7 +441,7 @@ export function hourlyChart(
   }
   const max = Math.max(0, ...[...byHour.values()].map((totals) => measured(totals, measure)));
   const wrapper = h(document, "div", { className: "console-usage-hourly" });
-  const tooltip = tooltipCard(document, wrapper);
+  const tooltip = tooltipCard(document, wrapper, options.signal);
   const describe = (title: string, totals: Totals): Node[] => [
     h(document, "div", { className: "console-usage-tooltip__date" }, title),
     tooltipLine(document, options.labels.cost, formatMeasure("cost", totals.costUsd), {
@@ -377,22 +457,51 @@ export function hourlyChart(
     ),
   ];
   const hourLabel = (hour: number): string => `${String(hour).padStart(2, "0")}:00`;
-  const hover = (element: HTMLElement, title: string, totals: Totals): void => {
-    element.addEventListener("pointerenter", () => {
-      const box = wrapper.getBoundingClientRect();
-      const cell = element.getBoundingClientRect();
+  const cellMeta = new WeakMap<Element, { title: string; totals: Totals }>();
+  let activeCell: Element | null = null;
+  const clearHover = (): void => {
+    activeCell = null;
+    tooltip.hide();
+  };
+  wrapper.addEventListener("pointerleave", clearHover);
+  const bindGridHover = (grid: HTMLElement): void => {
+    grid.addEventListener("pointerover", (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const cell = target?.closest<HTMLElement>("[data-hour-cell]");
+      if (!cell) {
+        if (activeCell !== null) clearHover();
+        return;
+      }
+      if (cell === activeCell) return;
+      const meta = cellMeta.get(cell);
+      if (!meta) {
+        clearHover();
+        return;
+      }
+      activeCell = cell;
+      const wrapRect = wrapper.getBoundingClientRect();
+      const box = cell.getBoundingClientRect();
       tooltip.show(
-        describe(title, totals),
-        cell.left - box.left + cell.width / 2,
-        cell.bottom - box.top + 4,
+        describe(meta.title, meta.totals),
+        box.left - wrapRect.left + box.width / 2,
+        box.bottom - wrapRect.top + 4,
       );
     });
-    element.addEventListener("pointerleave", () => tooltip.hide());
+    grid.addEventListener("pointerout", (event) => {
+      const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+      const nextCell = next && grid.contains(next) ? next.closest("[data-hour-cell]") : null;
+      if (!nextCell && activeCell !== null) clearHover();
+    });
+  };
+  const registerCell = (element: HTMLElement, title: string, totals: Totals): void => {
+    element.dataset.hourCell = "1";
+    cellMeta.set(element, { title, totals });
   };
 
   if (options.singleDay) {
     const ceiling = niceCeiling(max);
     const grid = h(document, "div", { className: "console-usage-hours" });
+    bindGridHover(grid);
     for (let hour = 0; hour < 24; hour++) {
       const totals = byHour.get(hour) ?? emptyTotals();
       const value = measured(totals, measure);
@@ -400,7 +509,7 @@ export function hourlyChart(
       const fill = h(document, "div", { className: "console-usage-hours__bar" });
       fill.style.height = `${value > 0 ? Math.max(3, (value / ceiling) * 100) : 0}%`;
       column.append(fill);
-      hover(column, `${hourLabel(hour)} – ${hourLabel((hour + 1) % 24)}`, totals);
+      registerCell(column, `${hourLabel(hour)} – ${hourLabel((hour + 1) % 24)}`, totals);
       grid.append(column);
     }
     const axis = h(
@@ -420,6 +529,7 @@ export function hourlyChart(
   const order = options.weekStartsOnMonday ? [1, 2, 3, 4, 5, 6, 0] : [0, 1, 2, 3, 4, 5, 6];
   const grid = h(document, "div", { className: "console-usage-heatmap", role: "img" });
   grid.setAttribute("aria-label", options.labels.tokens);
+  bindGridHover(grid);
   grid.append(h(document, "span", {}));
   for (let hour = 0; hour < 24; hour++) {
     grid.append(
@@ -432,7 +542,8 @@ export function hourlyChart(
     );
   }
   for (const weekday of order) {
-    grid.append(h(document, "span", { className: "console-usage-heatmap__day" }, nameOf(weekday)));
+    const dayLabel = nameOf(weekday);
+    grid.append(h(document, "span", { className: "console-usage-heatmap__day" }, dayLabel));
     for (let hour = 0; hour < 24; hour++) {
       const totals = byHour.get(weekday * 24 + hour) ?? emptyTotals();
       const value = measured(totals, measure);
@@ -441,7 +552,7 @@ export function hourlyChart(
       const cell = h(document, "span", {
         className: `console-usage-heatmap__cell is-level-${level}`,
       });
-      hover(cell, `${nameOf(weekday)} ${hourLabel(hour)}`, totals);
+      registerCell(cell, `${dayLabel} ${hourLabel(hour)}`, totals);
       grid.append(cell);
     }
   }

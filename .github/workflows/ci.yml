@@ -97,7 +97,7 @@ jobs:
             exit 0
           fi
 
-          NON_DOCS=$(echo "$CHANGED" | grep -Ev '^(docs/|.*\.md$|.*\.(png|jpg|jpeg|webp|svg|gif|ico|mp4)$)' || true)
+          NON_DOCS=$(echo "$CHANGED" | grep -Ev '^(docs/|.*\.md$)' || true)
           if [ -z "$NON_DOCS" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
@@ -110,13 +110,14 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "docs_only=false" >> "$GITHUB_OUTPUT"
 
-          if echo "$NON_DOCS" | grep -qE '^(packages/|tests/|tools/|scripts/|apps/|package(-lock)?\.json|tsconfig|eslint\.config|\.github/workflows/ci\.yml)'; then
+          if echo "$NON_DOCS" | grep -qE '^(packages/|tests/|tools/|scripts/|apps/|package(-lock)?\.json|\.node-version|tsconfig|eslint\.config|\.github/workflows/ci\.yml)'; then
             echo "ts=true" >> "$GITHUB_OUTPUT"
           else
             echo "ts=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if echo "$NON_DOCS" | grep -qE '^(apps/web-ui/|packages/(web-server|shared-contracts|host-runtime|protocol-core)/|package(-lock)?\.json|\.github/workflows/ci\.yml)'; then
+          WEB_INPUTS='^(apps/web-ui/|packages/(web-server|renderer-extension|shared-contracts|desktop-control|remote-relay|session-runtime|harness-discovery|harness-adapter|harness-plugin-files|host-runtime|protocol-core|mapping-store)/|scripts/|tests/(run-web-tests|platform-tests)\.mjs|package(-lock)?\.json|\.node-version|tsconfig|\.github/workflows/ci\.yml)'
+          if echo "$NON_DOCS" | grep -qE "$WEB_INPUTS"; then
             echo "web=true" >> "$GITHUB_OUTPUT"
           else
             echo "web=false" >> "$GITHUB_OUTPUT"
@@ -219,9 +220,43 @@ jobs:
       - name: Build TypeScript
         run: npm run build:typescript
 
-      # test:web's pretest builds the Web UI assets used by these suites.
       - name: Test Web Host (full suite)
         run: npm run test:web
+
+  web-distribution:
+    name: Web UI distribution
+    needs: changes
+    # Assets, workspace dependencies and toolchain/packaging inputs are not
+    # limited to the Web UI source directory.
+    if: >-
+      needs.changes.outputs.skip != 'true' &&
+      needs.changes.outputs.docs_only != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'ubuntu-22.04')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Setup npm
+        run: npm install --global --prefer-offline npm@11.8.0
+
+      - name: Install dependencies
+        run: npm ci --prefer-offline
+
+      - name: Compile workspace packages
+        run: npm run typecheck
+
+      - name: Build Web UI bundle
+        run: npm run build:web:ui
+
+      - name: Verify Web UI bundle distribution
+        run: npm run test:web:bundle
 
   # Release and repository maintenance require these existing Check job names.
   # Native Rust checks and packaging smoke tests run on main, manual dispatch, or
@@ -266,6 +301,10 @@ jobs:
         id: dependencies
         run: npm ci --prefer-offline
 
+      - name: Build TypeScript and Renderer
+        id: js-build
+        run: npm run build:typescript && npm run build:renderer
+
       - name: Check Rust formatting
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -276,7 +315,6 @@ jobs:
         env:
           CODEXHOST_TEST_SCOPE: platform
         run: >
-          npm run build:typescript &&
           npx vitest run --config tests/vitest.config.js
           --exclude 'packages/repository-automation/test/**'
           --exclude 'packages/shared-contracts/test/**'
@@ -286,7 +324,7 @@ jobs:
 
       # Real Launcher + Node service, with isolated HOME/data and fake Harnesses.
       - name: Test independent Host lifecycle
-        run: npm run test:shared-host
+        run: npm run test:shared-host:run
 
       - name: Test Unix Desktop Controller recovery
         if: runner.os != 'Windows'
@@ -303,6 +341,7 @@ jobs:
           -- -D warnings && npm run test:rust
 
       - name: Setup cargo-zigbuild
+        id: zigbuild
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.dependencies.outcome == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
         run: |
           python3 -m venv "$RUNNER_TEMP/zigbuild"
@@ -312,10 +351,8 @@ jobs:
 
       # Keep packaging evidence on main or native/release PRs; reuse this runner.
       - name: Smoke-test Linux npm package
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.dependencies.outcome == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
-        run: |
-          npm run build:typescript
-          node scripts/release/smoke-npm-package.mjs --target linux-x64 --version 0.1.6-ci.0
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.js-build.outcome == 'success' && steps.zigbuild.outcome == 'success' }}
+        run: node scripts/release/smoke-npm-package.mjs --target linux-x64 --version 0.1.6-ci.0 --skip-js-build
 
   check-linux-arm64:
     name: Check Linux ARM64
@@ -353,9 +390,13 @@ jobs:
         id: dependencies
         run: npm ci --prefer-offline
 
+      - name: Build TypeScript and Renderer
+        id: js-build
+        run: npm run build:typescript && npm run build:renderer
+
       # Linux x64 owns TS tests; ARM64 verifies native code and the installed package.
       - name: Test independent Host lifecycle
-        run: npm run test:shared-host
+        run: npm run test:shared-host:run
 
       - name: Check Rust
         run: >
@@ -364,6 +405,7 @@ jobs:
           -- -D warnings && npm run test:rust
 
       - name: Setup cargo-zigbuild
+        id: zigbuild
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/zigbuild"
@@ -372,7 +414,5 @@ jobs:
           echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
 
       - name: Smoke-test Linux ARM64 npm package
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: |
-          npm run build:typescript
-          node scripts/release/smoke-npm-package.mjs --target linux-arm64 --version 0.1.6-ci.0
+        if: ${{ !cancelled() && steps.js-build.outcome == 'success' && steps.zigbuild.outcome == 'success' }}
+        run: node scripts/release/smoke-npm-package.mjs --target linux-arm64 --version 0.1.6-ci.0 --skip-js-build

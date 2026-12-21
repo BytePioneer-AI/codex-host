@@ -22,10 +22,15 @@ const MACHINE = {
   "vEthernet (WSL)": ipv4("172.24.0.1"),
   "vEthernet (External)": ipv4("192.168.1.8"),
   utun7: ipv4("100.89.178.38"),
+  // A public address on the interface itself (bridged modem, cloud server): never offered as LAN.
+  eth1: ipv4("203.0.113.20"),
+  // Carrier-grade NAT shares Tailscale's 100.64.0.0/10: not Tailscale unless Tailscale reports it.
+  "Ethernet 9": ipv4("100.80.12.34"),
 };
+const TAILSCALE = new Set(["100.89.178.38", "fd7a:115c:a1e0::1"]);
 
 it("orders addresses by how likely another device can reach them", () => {
-  assert.deepEqual(networkAccessUrls("0.0.0.0", 4400, MACHINE), [
+  assert.deepEqual(networkAccessUrls("0.0.0.0", 4400, MACHINE, TAILSCALE), [
     { kind: "tailscale", url: "http://100.89.178.38:4400/" },
     { kind: "lan", url: "http://10.11.26.162:4400/" },
     { kind: "lan", url: "http://192.168.1.8:4400/" },
@@ -33,6 +38,11 @@ it("orders addresses by how likely another device can reach them", () => {
     { kind: "virtual", url: "http://172.17.0.1:4400/" },
     { kind: "virtual", url: "http://172.24.0.1:4400/" },
   ]);
+  // Without Tailscale's report no 100.64.0.0/10 address is offered at all.
+  assert.equal(
+    networkAccessUrls("0.0.0.0", 4400, MACHINE).some((entry) => entry.url.includes("//100.")),
+    false,
+  );
 });
 
 it("rejects invalid public URLs before initializing Web or Host state", async (t) => {
@@ -66,6 +76,7 @@ it("treats an explicitly chosen address as reachable", () => {
   assert.deepEqual(networkAccessUrls("192.168.139.3", 4400, MACHINE), [
     { kind: "lan", url: "http://192.168.139.3:4400/" },
   ]);
+  assert.deepEqual(networkAccessUrls("203.0.113.20", 4400, MACHINE), []);
 });
 
 it("prints virtual addresses only when nothing else is available", () => {

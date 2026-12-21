@@ -42,7 +42,21 @@ export interface ActiveAttempt {
 /** Window sizing carried by follow and page requests. */
 export interface PageWindow {
   maxMessages?: number;
+  maxBytes?: number;
   turnWindow?: { minMessages: number; minTurns: number };
+}
+
+export const DEFAULT_SESSION_WINDOW_MAX_BYTES = 4 * 1024 * 1024;
+/** Per-record JSON wrapper overhead for `{"type":"event","event":...},`. */
+const EVENT_RECORD_OVERHEAD_BYTES = 26;
+const wireEventByteLengths = new WeakMap<WireEvent, number>();
+
+function eventRecordBytes(event: WireEvent): number {
+  const cached = wireEventByteLengths.get(event);
+  if (cached !== undefined) return cached;
+  const bytes = Buffer.byteLength(JSON.stringify(event), "utf8") + EVENT_RECORD_OVERHEAD_BYTES;
+  wireEventByteLengths.set(event, bytes);
+  return bytes;
 }
 
 export type ProjectionListener = (
@@ -402,17 +416,30 @@ export class SessionLog {
 
   /**
    * Choose where a backwards window starts. Walks back from `end` counting append-origin
-   * user/assistant messages and Turn starts; stops at a Turn start once both turn-window minima
-   * hold, or as soon as `maxMessages` messages are included.
+   * user/assistant messages, Turn starts, and serialized record bytes; stops at a Turn start once
+   * both turn-window minima hold, as soon as `maxMessages` messages are included, or when
+   * exceeding `maxBytes` (preserving at least the latest complete Turn).
    */
   private window(end: number, request: PageWindow): { start: number } {
+    if (end <= 0) return { start: 0 };
     const maxMessages = request.maxMessages ?? 500;
+    const maxBytes = request.maxBytes ?? DEFAULT_SESSION_WINDOW_MAX_BYTES;
     const minMessages = request.turnWindow?.minMessages ?? maxMessages;
     const minTurns = request.turnWindow?.minTurns ?? Number.POSITIVE_INFINITY;
     let messages = 0;
     let turns = 0;
+    let bytes = 0;
+    let lastTurnStart: number | undefined;
+    let budgetFallbackStart: number | undefined;
     for (let index = end - 1; index >= 0; index -= 1) {
       const event = this.events[index] as WireEvent;
+      bytes += eventRecordBytes(event);
+      if (bytes > maxBytes) {
+        if (lastTurnStart !== undefined) return { start: lastTurnStart };
+        if (budgetFallbackStart === undefined) {
+          budgetFallbackStart = Math.min(index + 1, end - 1);
+        }
+      }
       if (
         (event.type === "user/message" || event.type === "assistant/message") &&
         event.surfaceOp === "append"
@@ -420,6 +447,8 @@ export class SessionLog {
         messages += 1;
       if (event.type === "turn/start") {
         turns += 1;
+        lastTurnStart = index;
+        if (bytes > maxBytes) return { start: index };
         if (messages >= minMessages && turns >= minTurns) return { start: index };
       }
       if (messages >= maxMessages) {
@@ -430,7 +459,10 @@ export class SessionLog {
         return { start: index };
       }
     }
-    return { start: 0 };
+    return {
+      start:
+        lastTurnStart === undefined && budgetFallbackStart !== undefined ? budgetFallbackStart : 0,
+    };
   }
 
   /** Backwards page ending before `beforeSeq` (inclusive cut at `throughSeq`). */

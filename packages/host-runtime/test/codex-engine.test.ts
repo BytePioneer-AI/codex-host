@@ -34,6 +34,8 @@ async function makeTempDir(prefix: string): Promise<string> {
 
 const isWin32 = process.platform === "win32";
 const codexBinaryName = isWin32 ? "codex.exe" : "codex";
+// Discovery appends each PATHEXT entry verbatim, so a Windows hit keeps the `.EXE` casing.
+const discoveredBinaryName = isWin32 ? "codex.EXE" : codexBinaryName;
 
 function isolatedDiscoveryEnv(root: string, pathDir: string): NodeJS.ProcessEnv {
   return {
@@ -272,7 +274,7 @@ describe("official Codex discovery and channel classification", () => {
     );
 
     expect(discovered).toMatchObject({
-      executablePath: linkedBin,
+      executablePath: path.join(root, "bin", discoveredBinaryName),
       version: "0.165.0",
       source: "cli",
       installChannel: "homebrew",
@@ -297,7 +299,7 @@ describe("official Codex discovery and channel classification", () => {
       version: "0.150.0",
       source: "cli",
       rejectedCandidate: {
-        executablePath: oldBin,
+        executablePath: path.join(root, "bin", discoveredBinaryName),
         version: "0.150.0",
         reason: "outdated",
       },

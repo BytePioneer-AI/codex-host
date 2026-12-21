@@ -16,8 +16,18 @@
   font-family: var(--dsh-ui-font-family, Inter, var(--dsw-font-family));
   overflow-y: auto;
   resize: none;
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .editor:focus {
   border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor {
+    transition: none;
+  }
 }

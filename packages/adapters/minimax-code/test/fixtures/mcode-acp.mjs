@@ -17,8 +17,8 @@ const update = (update, id = sessionId) =>
 const commands = (availableCommands, id) =>
   update({ sessionUpdate: "available_commands_update", availableCommands }, id);
 const usage = (data) => update({ sessionUpdate: "usage_update", ...data });
-const text = (messageId, text) =>
-  update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } });
+const text = (messageId, text, id = sessionId) =>
+  update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } }, id);
 const replacementNotice = () => text(undefined, "Model replacement: requested A, served by B.");
 const result = (id, result) => send({ id, result });
 let mode = "default";
@@ -31,6 +31,7 @@ function slashChoice(value, name, providerId, modelId, variant) {
 const configOptions = () => [
   {
     id: "model",
+    name: "Model",
     type: "select",
     currentValue: model,
     options: slashModels
@@ -56,6 +57,7 @@ const configOptions = () => [
   },
   {
     id: "thinkingEffort",
+    name: "Thinking effort",
     type: "select",
     currentValue: "low",
     options: [
@@ -65,6 +67,7 @@ const configOptions = () => [
   },
   {
     id: "permissionMode",
+    name: "Permission mode",
     type: "select",
     currentValue: mode,
     options: [
@@ -79,8 +82,15 @@ if (process.argv.includes("--version")) {
   console.log(existsSync("old-version") ? "0.7.0" : version);
 } else {
   let prompt;
+  let promptInput = "";
   let questionInput;
   let selected;
+  let promptClosed = false;
+  const later = (ms, fn) => {
+    setTimeout(() => {
+      if (!promptClosed) fn();
+    }, ms);
+  };
   const questionToolId = "reused-model-tool-id";
   let delegationExtensions = false;
   let delegationWriter;
@@ -442,6 +452,13 @@ if (process.argv.includes("--version")) {
           },
           agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
         });
+        if (existsSync("prewarm-config")) mode = "auto";
+        if (existsSync("prewarm-config") || existsSync("prewarm-stale")) {
+          const options = configOptions().map((option) =>
+            option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
+          );
+          update({ sessionUpdate: "config_option_update", configOptions: options });
+        }
         break;
       case "session/new":
         commands([
@@ -454,7 +471,11 @@ if (process.argv.includes("--version")) {
         ]);
         commands([{ name: "foreign" }], "foreign-session");
         usage({ used: 20, size: 200, cost: { amount: 0, currency: "USD" } });
-        result(id, { sessionId, configOptions: existsSync("no-model") ? [] : configOptions() });
+        result(id, {
+          sessionId,
+          configOptions:
+            existsSync("no-model") || existsSync("prewarm-config") ? [] : configOptions(),
+        });
         break;
       case "session/load":
         text("own-output", "unexpected replay");
@@ -489,6 +510,7 @@ if (process.argv.includes("--version")) {
       case "session/prompt": {
         prompt = id;
         const input = params.prompt[0].text;
+        promptInput = input;
         if (input === "/help") {
           text(undefined, "MiniMax Code ");
           text(undefined, "help");
@@ -508,6 +530,12 @@ if (process.argv.includes("--version")) {
             usage({ used: 0, size: 0, cost: { amount: 0.25, currency: "USD" } });
             usage({ used: -1, size: 0.5, cost: { amount: -1, currency: "USD" } });
           }
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "terminal conflict") {
+          journal("conflict-turn", "conflict-output", input, undefined, "failed");
+          text("conflict-output", "answer");
           result(id, { stopReason: "end_turn" });
           break;
         }
@@ -545,6 +573,19 @@ if (process.argv.includes("--version")) {
           result(id, { stopReason: "end_turn" });
           break;
         }
+        if (input === "foreign config") {
+          const options = configOptions().map((option) =>
+            option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
+          );
+          update(
+            { sessionUpdate: "config_option_update", configOptions: options },
+            `mvs_${"9".repeat(32)}`,
+          );
+          journal("foreign-config", "foreign-config-output", input);
+          text("foreign-config-output", "answer");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
         if (input === "replacement" || input === "declared turns" || input === "foreign update") {
           journal("initial", "initial-output", input);
           if (input === "replacement") replacementNotice();
@@ -577,6 +618,24 @@ if (process.argv.includes("--version")) {
         }
         if (input === "missing-message-id") {
           text(undefined, "ordinary output");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "missing ledger") {
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: "ledger-tool",
+            name: "read",
+            kind: "other",
+          });
+          update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "ledger-tool",
+            status: "completed",
+            rawInput: {},
+            rawOutput: {},
+          });
+          text("ledger-output", "answer");
           result(id, { stopReason: "end_turn" });
           break;
         }
@@ -630,6 +689,86 @@ if (process.argv.includes("--version")) {
           send({ id, error: { code: -32603, message: "sensitive native error" } });
           break;
         }
+        if (input === "timeout" || input === "idle cancel") break;
+        if (input === "idle progress" || input === "idle tool progress") {
+          const textOnly = input === "idle progress";
+          const key = textOnly ? "idle-progress" : "idle-tool-progress";
+          const messageId = `${key}-output`;
+          journal(key, messageId, input);
+          let tick = 0;
+          const step = () => {
+            tick += 1;
+            if (textOnly) {
+              text(messageId, `chunk ${tick}`);
+            } else {
+              if (tick === 1) {
+                text(messageId, "tool progress");
+                update({
+                  sessionUpdate: "tool_call",
+                  toolCallId: "idle-tool",
+                  name: "bash",
+                  title: "Idle tool",
+                  kind: "execute",
+                  status: "in_progress",
+                });
+              }
+              update({
+                sessionUpdate: "tool_call_update",
+                toolCallId: "idle-tool",
+                status: "in_progress",
+                content: [{ type: "content", content: { type: "text", text: `output ${tick}` } }],
+              });
+            }
+            if (tick >= 8) {
+              result(id, { stopReason: "end_turn" });
+              return;
+            }
+            later(100, step);
+          };
+          later(100, step);
+          break;
+        }
+        if (input === "idle resumed") {
+          journal("idle-resumed", "idle-resumed-output", input);
+          later(1_000, () => {
+            text("idle-resumed-output", "resumed");
+            later(1_000, () => {
+              text("idle-resumed-output", "done");
+              result(id, { stopReason: "end_turn" });
+            });
+          });
+          break;
+        }
+        if (input === "idle old delegation") {
+          let beat = 0;
+          const progress = () => {
+            beat += 1;
+            const status = beat % 2 === 0 ? "running" : "completed";
+            delegation([member(backgroundId, sessionId, status, 400 + beat)]);
+            later(60, progress);
+          };
+          progress();
+          break;
+        }
+        if (input === "idle noise") {
+          journal("idle-noise", "idle-noise-output", input, undefined, "failed");
+          const foreignId = `mvs_${"9".repeat(32)}`;
+          const noise = () => {
+            text("idle-noise-output", " \n\t");
+            update({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "noise-tool",
+              status: "in_progress",
+              rawOutput: { details: { processOutput: { stdout: "same\n" } } },
+            });
+            text("foreign-noise", "foreign text", foreignId);
+            usage({ used: 50, size: 200 });
+            commands([{ name: "status", description: "Noise" }]);
+            later(100, noise);
+          };
+          noise();
+          break;
+        }
         if (input.startsWith("question")) {
           ask(input);
           break;
@@ -669,8 +808,11 @@ if (process.argv.includes("--version")) {
         break;
       }
       case "session/cancel":
-        result(prompt, { stopReason: "cancelled" });
+        if (promptInput === "idle cancel")
+          later(300, () => result(prompt, { stopReason: "cancelled" }));
+        else result(prompt, { stopReason: "cancelled" });
         break;
     }
   }
+  promptClosed = true;
 }

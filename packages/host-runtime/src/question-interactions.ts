@@ -80,6 +80,27 @@ export class QuestionInteractions {
     );
   }
 
+  nativeQuestionRequests(threadId: string): readonly {
+    readonly requestId: string | number;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly request: JsonObject;
+  }[] {
+    return [...this.#pending.values()]
+      .filter((request) => !request.client && request.threadId === threadId)
+      .map(({ requestId, threadId: id, turnId, request }) => ({
+        requestId,
+        threadId: id,
+        turnId,
+        request,
+      }));
+  }
+
+  hasPending(requestId: string | number, threadId: string): boolean {
+    const pending = this.#pending.get(requestId);
+    return pending !== undefined && pending.threadId === threadId;
+  }
+
   async answer(input: ThreadAnswerInput): Promise<ThreadAnswerResult> {
     if (typeof input.threadId !== "string" || !input.threadId.trim()) {
       throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
@@ -114,7 +135,11 @@ export class QuestionInteractions {
   }
 
   /** Clients sharing Threads must also dismiss the request answered by another client. */
-  async handleDesktopResponse(value: JsonValue, sharedClients: boolean): Promise<boolean> {
+  async handleDesktopResponse(
+    value: JsonValue,
+    sharedClients: boolean,
+    options?: { readonly rethrow?: boolean },
+  ): Promise<boolean> {
     if (!value || typeof value !== "object" || Array.isArray(value) || "method" in value)
       return false;
     if (typeof value.id !== "string" && typeof value.id !== "number") return false;
@@ -124,6 +149,7 @@ export class QuestionInteractions {
       await this.effects.run(request.threadId, () => this.#send(request, value, sharedClients));
     } catch (error) {
       this.effects.diagnose(error);
+      if (options?.rethrow) throw error;
     }
     return true;
   }

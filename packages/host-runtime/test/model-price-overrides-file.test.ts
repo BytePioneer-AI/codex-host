@@ -156,6 +156,24 @@ describe("pricing.json editing", () => {
     expect(await readFile(file, "utf8")).toBe(text);
   });
 
+  it("reads and edits a file that starts with a byte order mark", async () => {
+    await writeFile(file, `\uFEFF${JSON.stringify({ models: { x: { input: 1, output: 2 } } })}`);
+    expect(await readModelPriceOverridesFile(file)).toEqual({
+      path: file,
+      entries: [{ key: "x", price: { input: 1, output: 2 } }],
+      error: null,
+    });
+    expect((await new ModelPriceCatalog({ directory }).lookup()).find("x")).toEqual({
+      input: 1,
+      output: 2,
+    });
+    const view = await updateModelPriceOverridesFile(file, {
+      key: "y",
+      price: { input: 3, output: 4 },
+    });
+    expect(view.entries.map(({ key }) => key)).toEqual(["x", "y"]);
+  });
+
   it("is used by the next lookup without a restart", async () => {
     const catalog = new ModelPriceCatalog({ directory });
     expect((await catalog.lookup()).find("my-local-model")).toBeNull();

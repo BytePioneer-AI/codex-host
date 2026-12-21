@@ -1,20 +1,21 @@
 .section {
   display: flex;
   flex-direction: column;
-  margin-bottom: 4px;
+  margin-bottom: 0;
 }
 
 .heading {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 30px;
+  gap: 5px;
+  min-height: 26px;
   padding: 0 8px;
   border-radius: var(--dsw-radius-sm);
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 14px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
   font-weight: 500;
-  line-height: 21px;
+  line-height: 20px;
+  letter-spacing: -0.006em;
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
@@ -26,8 +27,8 @@
 
 .heading:focus-visible,
 .addButton:focus-visible,
-.headingRetryButton:focus-visible,
 .row:focus-visible,
+.expandTrigger:focus-visible,
 .menuTrigger:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
@@ -72,20 +73,32 @@
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
-  color: inherit;
+  color: var(--dsw-alias-label-secondary);
   background: transparent;
   cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
   transition:
-    opacity 120ms ease,
-    background 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) ease,
+    color var(--dsw-duration-fast) ease,
+    opacity var(--dsw-duration-fast) ease,
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
-.heading:is(:hover, :focus-visible, :has(:focus-visible)) .addButton {
-  opacity: 1;
-  pointer-events: auto;
+@media (hover: hover) and (pointer: fine) {
+  /* Invisible actions should not truncate the heading in a narrow sidebar. */
+  .heading:not(:hover, :focus-within) .headingActions {
+    max-width: 0;
+    overflow: hidden;
+  }
+
+  .addButton {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .heading:is(:hover, :focus-within) .addButton {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -99,34 +112,14 @@
   }
 }
 
-.addButton:hover {
+.addButton:hover,
+.addButton:focus-visible {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 
-.headingRetryButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 24px;
-  height: 24px;
-  padding: 0 6px;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  color: var(--dsw-alias-state-error-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  transition:
-    background 120ms ease,
-    color 120ms ease;
-}
-
-.headingRetryButton:hover {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
+.addButton:active {
+  transform: scale(0.9);
 }
 
 .loadingHint {
@@ -139,48 +132,11 @@
   font-size: 12.5px;
 }
 
-.remoteErrorBanner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 2px 4px 4px;
-  padding: 6px 8px;
-  border: 1px dashed color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
-  border-radius: var(--dsw-radius-md);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, transparent);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.remoteErrorText {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.remoteErrorRetry {
-  flex: none;
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent);
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-state-error-primary);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  cursor: pointer;
-}
-
-.remoteErrorRetry:hover {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
-}
-
 .rows {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-top: 4px;
+  gap: 1px;
+  margin-top: 2px;
 }
 
 .emptyAction {
@@ -212,31 +168,28 @@
 .row {
   --dsh-row-surface: var(--dsw-specific-sidebar-fill);
   --dsh-group-avatar-ring: var(--dsh-row-surface);
-  --ch-sidebar-text-primary: #1a1c1f;
   position: relative;
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 34px;
+  min-height: 30px;
   padding: 0 8px;
-  border-radius: var(--dsw-radius-md);
+  border-radius: var(--dsw-radius-sm);
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   font-family: var(--dsw-font-family);
-  font-size: 14px;
-  font-weight: 430;
+  font-size: 13.5px;
+  font-weight: 400;
   line-height: 20px;
-  color: color-mix(in oklab, var(--ch-sidebar-text-primary) 85%, transparent);
-}
-
-:global(body[data-ds-dark-theme]) .row {
-  --ch-sidebar-text-primary: #ffffff;
+  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  color: var(--dsw-alias-label-primary);
 }
 
 .row:hover,
 .row.menuOpen {
-  --dsh-row-surface: color-mix(
+  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-hover);
+  --dsh-group-avatar-ring: color-mix(
     in srgb,
     var(--dsw-alias-label-primary) 4%,
     var(--dsw-specific-sidebar-fill)
@@ -245,20 +198,22 @@
 }
 
 .row.selected {
-  --dsh-row-surface: color-mix(
+  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
+  --dsh-group-avatar-ring: color-mix(
     in srgb,
-    var(--dsw-alias-label-primary) 6%,
+    var(--dsw-alias-label-primary) 7%,
     var(--dsw-specific-sidebar-fill)
   );
   background: var(--dsh-row-surface);
-  color: var(--dsw-alias-label-primary);
+  color: var(--ch-sidebar-text-selected, var(--dsw-alias-label-primary));
   font-weight: 500;
 }
 
 .row.selected:hover {
-  --dsh-row-surface: color-mix(
+  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
+  --dsh-group-avatar-ring: color-mix(
     in srgb,
-    var(--dsw-alias-label-primary) 8%,
+    var(--dsw-alias-label-primary) 7%,
     var(--dsw-specific-sidebar-fill)
   );
 }
@@ -296,7 +251,6 @@
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  margin-inline-start: -4px;
 }
 
 .title {
@@ -322,6 +276,22 @@
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
+}
+
+/* Leave room for both the group title and the timestamp in a narrow Recent row. */
+.row[data-row-key^="recent-group:"] {
+  container: recent-group / inline-size;
+}
+
+@container recent-group (width < 280px) {
+  .remoteHostBadge {
+    padding: 0 3px;
+    background: transparent;
+  }
+
+  .remoteHostName {
+    display: none;
+  }
 }
 
 .remoteHostBadge[data-color="blue"] {
@@ -358,6 +328,77 @@
 :global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="green"] {
   --ch-peer-dot-color: #5fd0a8;
 }
+:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="slate"] {
+  --ch-peer-dot-color: #94a3b8;
+}
+
+.mixedHostBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.mixedHostDot {
+  --ch-peer-dot-color: #3b76cc;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ch-peer-dot-color);
+}
+
+.mixedHostDot[data-color="blue"] {
+  --ch-peer-dot-color: #3b76cc;
+}
+.mixedHostDot[data-color="purple"] {
+  --ch-peer-dot-color: #7460cc;
+}
+.mixedHostDot[data-color="cyan"] {
+  --ch-peer-dot-color: #0e8fa8;
+}
+.mixedHostDot[data-color="green"] {
+  --ch-peer-dot-color: #2f8c70;
+}
+.mixedHostDot[data-color="amber"] {
+  --ch-peer-dot-color: #c27803;
+}
+.mixedHostDot[data-color="rose"] {
+  --ch-peer-dot-color: #c94a6a;
+}
+.mixedHostDot[data-color="slate"] {
+  --ch-peer-dot-color: #64748b;
+}
+
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="blue"] {
+  --ch-peer-dot-color: #7bb0f8;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="purple"] {
+  --ch-peer-dot-color: #a899f2;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="cyan"] {
+  --ch-peer-dot-color: #4dd0e1;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="green"] {
+  --ch-peer-dot-color: #5fd0a8;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="amber"] {
+  --ch-peer-dot-color: #e8b55d;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="rose"] {
+  --ch-peer-dot-color: #ee829d;
+}
+:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="slate"] {
+  --ch-peer-dot-color: #94a3b8;
+}
 :global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="amber"] {
   --ch-peer-dot-color: #e8b55d;
 }
@@ -387,20 +428,73 @@
 .trailing {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 2px;
   flex-shrink: 0;
+  height: 24px;
   margin-inline-start: auto;
+}
+
+.trailingSlot {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+  min-width: 22px;
+}
+
+.trailingSlot > * {
+  grid-area: 1 / 1;
+}
+
+.expandTrigger {
+  display: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen, .expanded) .expandTrigger {
+  display: grid;
+}
+
+/* A sidebar extension can mount its own disclosure over the avatars. */
+.row:has(.avatarSlot > :global([data-cx-web-ext-mount]) button[aria-expanded]) .expandTrigger {
+  display: none;
+}
+
+.expandTrigger:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.expandChevron {
+  flex-shrink: 0;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.expandChevronCollapsed {
+  transform: rotate(-90deg);
 }
 
 .metaCluster {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 5px;
+  min-width: 22px;
 }
 
 .statusCluster {
   justify-content: center;
-  min-width: 16px;
+  min-width: 22px;
   height: 20px;
 }
 
@@ -409,7 +503,9 @@
 }
 
 .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
-  display: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .memberCount {
@@ -420,20 +516,25 @@
 }
 
 .menuTrigger {
-  display: none;
+  display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .menuTrigger {
-  display: grid;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .menuTrigger:hover {
@@ -455,25 +556,51 @@
     height: 44px;
   }
 
-  .headingRetryButton {
-    min-width: 44px;
-    height: 44px;
-    padding: 0 10px;
-  }
-
   .row {
-    min-height: 42px;
+    min-height: 44px;
   }
 
+  .remoteHostBadge {
+    padding: 0 3px;
+    background: transparent;
+  }
+
+  .remoteHostName {
+    display: none;
+  }
+
+  .trailing {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .trailingSlot {
+    display: contents;
+  }
+
+  .expandTrigger,
   .menuTrigger {
     display: grid;
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .metaCluster {
+    order: -1;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
     display: inline-flex;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
 }
 
@@ -492,30 +619,48 @@
   display: none;
 }
 
-:global([data-phone-drawer]) .headingRetryButton {
-  min-width: 44px;
-  height: 44px;
-  padding: 0 10px;
-}
-
 :global([data-phone-drawer]) .row {
-  min-height: 42px;
+  min-height: 44px;
 }
 
+:global([data-phone-drawer]) .trailing {
+  height: auto;
+  min-height: 44px;
+}
+
+:global([data-phone-drawer]) .trailingSlot {
+  display: contents;
+}
+
+:global([data-phone-drawer]) .expandTrigger,
 :global([data-phone-drawer]) .menuTrigger {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+:global([data-phone-drawer]) .metaCluster {
+  order: -1;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 :global([data-phone-drawer])
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
   :is(.metaCluster, .remoteHostBadge) {
   display: inline-flex;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chevron {
+  .chevron,
+  .expandChevron {
     animation: none;
     transition: none;
   }

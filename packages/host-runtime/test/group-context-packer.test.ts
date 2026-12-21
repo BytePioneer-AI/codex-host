@@ -13,6 +13,7 @@ import {
   packGroupContext,
   packGroupContextWithImages,
 } from "../src/group-context-packer.js";
+import { validateGroupRoster } from "../src/group-room-members.js";
 import { groupMember, groupMessage, groupRoom } from "./group-chat-fixture.js";
 
 it("packs only unread public messages from other Threads and includes rules and roster only when needed", () => {
@@ -510,10 +511,38 @@ it("marks the group leader in <roster> and injects role-specific leader-mode gui
   expect(leadCtx).toContain('<member name="Architect" leader="true"/>');
   expect(leadCtx).toContain("Leader mode: you are the group leader.");
 
+  // A locally hosted leader learns the member-reset command in the first-wake rules block. Only
+  // dynamic names are escaped, so the CLI path keeps its shell quotes.
+  const resetHint = `You may reset an idle teammate session between topics using "$CODEXHOST_CLI_PATH" group member reset ${room.roomId} --member @Name, where Name is the teammate's roster name (quote names with spaces).`;
+  expect(leadCtx).toContain("Public group chat:");
+  expect(leadCtx).toContain(resetHint);
+  expect(leadCtx).not.toMatch(/&quot;|&lt;|&gt;/u);
+
   const workerCtx = packGroupContext(room, worker, messages);
   expect(workerCtx).toContain('<member name="Architect" leader="true"/>');
   expect(workerCtx).toContain("Leader mode: Architect is the group leader.");
   expect(workerCtx).toContain("only @mention @Architect");
+  expect(workerCtx).not.toContain("group member reset");
+
+  // The lead of a later wake read (no first-wake rules) still gets the hint in <leader_mode>.
+  const laterLeadCtx = packGroupContext(
+    { ...room, rosterVersion: 2 },
+    { ...lead, lastRosterVersion: 1 },
+    messages,
+  );
+  expect(laterLeadCtx).not.toContain("Public group chat:");
+  expect(laterLeadCtx).toContain(
+    `<leader_mode>Leader mode: you are the group leader. Break down tasks, @mention teammates only when needed, and synthesize results for the user. ${resetHint}</leader_mode>`,
+  );
+  expect(laterLeadCtx).not.toMatch(/&quot;|&lt;|&gt;/u);
+
+  // A remote leader's CLI would run against its own Host, which does not hold this seat, so no hint.
+  const remoteLead = { ...lead, hostId: "remote-peer:lab" };
+  const remoteRoom = groupRoom([remoteLead, worker], { leaderMemberId: remoteLead.memberId });
+  const remoteLeadCtx = packGroupContext(remoteRoom, remoteLead, messages);
+  expect(remoteLeadCtx).toContain("Public cross-host group chat:");
+  expect(remoteLeadCtx).toContain("Leader mode: you are the group leader.");
+  expect(remoteLeadCtx).not.toContain("group member reset");
 
   // Mid-room leader switch (rosterChanged without first-wake rules) still delivers <leader_mode>.
   const updatedRoom = { ...room, rosterVersion: 2 };
@@ -573,6 +602,155 @@ it("marks the group leader in <roster> and injects role-specific leader-mode gui
     leaderClearedRosterVersion: 2,
   });
   expect(groupRosterFits(tightClearedRoom)).toBe(true);
+
+  // The optional reset hint must not shrink the maximum valid roster size: find the exact ceiling
+  // with a remote leader (which never gets the reset hint, so the bound is governed by the local
+  // worker), then verify the identical room with a local leader still validates and packs within
+  // GROUP_CONTEXT_MAX_BYTES by omitting the reset hint.
+  const tightLocalLead = groupMember("tight-lead", {
+    displayName: "Lead",
+    lastRosterVersion: 0,
+  });
+  const tightWorker = groupMember("tight-worker", {
+    displayName: "Worker",
+    lastRosterVersion: 0,
+  });
+  let workerLo = 0;
+  let workerHi = GROUP_CONTEXT_MAX_BYTES;
+  while (workerLo < workerHi) {
+    const mid = Math.ceil((workerLo + workerHi) / 2);
+    const probe = groupRoom(
+      [
+        { ...tightLocalLead, hostId: "remote-peer:lab" },
+        { ...tightWorker, note: "n".repeat(mid) },
+      ],
+      { roomId: room.roomId, leaderMemberId: tightLocalLead.memberId },
+    );
+    if (groupRosterFits(probe)) workerLo = mid;
+    else workerHi = mid - 1;
+  }
+  const tightLocalLeaderRoom = groupRoom(
+    [tightLocalLead, { ...tightWorker, note: "n".repeat(workerLo) }],
+    { roomId: room.roomId, leaderMemberId: tightLocalLead.memberId },
+  );
+  expect(() => validateGroupRoster(tightLocalLeaderRoom)).not.toThrow();
+  const tightLeadPacked = packGroupContextWithImages(tightLocalLeaderRoom, tightLocalLead, [
+    groupMessage(tightLocalLeaderRoom.roomId, 1, "m".repeat(1_000)),
+  ]);
+  expect(Buffer.byteLength(tightLeadPacked.context, "utf8")).toBeLessThanOrEqual(
+    GROUP_CONTEXT_MAX_BYTES,
+  );
+  expect(tightLeadPacked.context).toContain("Leader mode: you are the group leader.");
+  expect(tightLeadPacked.context).not.toContain("group member reset");
+  expect(tightLeadPacked.packedMessageCount).toBe(1);
+});
+
+it("keeps the private-message note ahead of the optional leader reset hint under the 16 KiB budget", () => {
+  const lead = groupMember("lead", { displayName: "Lead", lastRosterVersion: 0 });
+  const peer = groupMember("peer", { displayName: "Peer", lastRosterVersion: 0 });
+  const roomWithNote = (noteLength: number) =>
+    groupRoom([lead, { ...peer, note: "n".repeat(noteLength) }], {
+      leaderMemberId: lead.memberId,
+    });
+  const packWithPrivateWhisper = (noteLength: number) => {
+    const room = roomWithNote(noteLength);
+    return packGroupContextWithImages(room, lead, [
+      groupMessage(room.roomId, 1, "private whisper", {
+        visibleToMemberIds: [lead.memberId],
+        mentionedMemberIds: [lead.memberId],
+      }),
+    ]);
+  };
+
+  // A roomy roster carries both the hint and the privacy note.
+  const roomy = packWithPrivateWhisper(0);
+  expect(roomy.hasPrivateMessages).toBe(true);
+  expect(roomy.context).toContain("Messages marked private");
+  expect(roomy.context).toContain('"$CODEXHOST_CLI_PATH" group member reset');
+
+  // Stay within the largest roster note the room itself accepts, then find the largest one that
+  // still delivers the privacy note. At that boundary the optional reset hint must already be
+  // omitted instead of crowding the privacy note out.
+  let valid = 0;
+  let validHi = GROUP_CONTEXT_MAX_BYTES;
+  while (valid < validHi) {
+    const mid = Math.ceil((valid + validHi) / 2);
+    if (groupRosterFits(roomWithNote(mid))) valid = mid;
+    else validHi = mid - 1;
+  }
+  expect(valid).toBeGreaterThan(0);
+  let lo = 0;
+  let hi = valid;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (packWithPrivateWhisper(mid).context.includes("Messages marked private")) lo = mid;
+    else hi = mid - 1;
+  }
+  expect(groupRosterFits(roomWithNote(lo))).toBe(true);
+  const tight = packWithPrivateWhisper(lo);
+  expect(tight.hasPrivateMessages).toBe(true);
+  expect(tight.context).toContain("Messages marked private");
+  expect(tight.context).not.toContain("group member reset");
+  expect(Buffer.byteLength(tight.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+});
+
+it("keeps the superseded-by-self note ahead of the optional leader reset hint under the 16 KiB budget", () => {
+  const lead = groupMember("lead", { displayName: "Lead", lastRosterVersion: 0 });
+  const peer = groupMember("peer", { displayName: "Peer", lastRosterVersion: 0 });
+  const roomWithNote = (noteLength: number) =>
+    groupRoom([lead, { ...peer, note: "n".repeat(noteLength) }], {
+      leaderMemberId: lead.memberId,
+    });
+  const packWithPrivateWhisper = (noteLength: number) => {
+    const room = roomWithNote(noteLength);
+    return packGroupContextWithImages(room, lead, [
+      groupMessage(room.roomId, 1, "private whisper", {
+        visibleToMemberIds: [lead.memberId],
+        mentionedMemberIds: [lead.memberId],
+      }),
+    ]);
+  };
+  const packWithPrivateWhisperAndSuperseded = (noteLength: number) => {
+    const room = roomWithNote(noteLength);
+    return packGroupContextWithImages(
+      room,
+      lead,
+      [
+        groupMessage(room.roomId, 1, "private whisper", {
+          visibleToMemberIds: [lead.memberId],
+          mentionedMemberIds: [lead.memberId],
+        }),
+      ],
+      { supersededBySelfSeq: 2 },
+    );
+  };
+
+  // Find the largest roster note where the private-message note and optional reset hint both fit.
+  // At that boundary adding the required superseded-by-self note must drop the optional reset
+  // hint instead of dropping the superseded note.
+  let valid = 0;
+  let validHi = GROUP_CONTEXT_MAX_BYTES;
+  while (valid < validHi) {
+    const mid = Math.ceil((valid + validHi) / 2);
+    if (groupRosterFits(roomWithNote(mid))) valid = mid;
+    else validHi = mid - 1;
+  }
+  expect(valid).toBeGreaterThan(0);
+  let lo = 0;
+  let hi = valid;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (packWithPrivateWhisper(mid).context.includes("group member reset")) lo = mid;
+    else hi = mid - 1;
+  }
+  expect(lo).toBeGreaterThan(0);
+  expect(groupRosterFits(roomWithNote(lo))).toBe(true);
+  const tight = packWithPrivateWhisperAndSuperseded(lo);
+  expect(tight.hasPrivateMessages).toBe(true);
+  expect(tight.context).toContain("Messages marked private");
+  expect(tight.context).toContain("arrived before your latest reply (seq 2)");
+  expect(tight.context).not.toContain("group member reset");
+  expect(Buffer.byteLength(tight.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
 });
 
 it("XML-escapes leader display names in first-wake rules and mid-room <leader_mode> blocks without double escaping", () => {
@@ -886,4 +1064,74 @@ it("protects <response-annotations> JSON and preserves the user request body und
     seq: 8,
   });
   expect(unpacked.body).toContain(userBody);
+});
+
+it("filters private whispers by visibleToMemberIds, marks visible ones private, and adds a privacy note", () => {
+  const alice = groupMember("alice", { displayName: "Alice", lastRosterVersion: 1 });
+  const bob = groupMember("bob", { displayName: "Bob", lastRosterVersion: 1 });
+  const carol = groupMember("carol", { displayName: "Carol", lastRosterVersion: 1 });
+  const room = groupRoom([alice, bob, carol]);
+  const messages = [
+    groupMessage(room.roomId, 1, "public kickoff"),
+    groupMessage(room.roomId, 2, "whisper to Alice and Bob", {
+      visibleToMemberIds: [alice.memberId, bob.memberId],
+      mentionedMemberIds: [alice.memberId, bob.memberId],
+    }),
+    groupMessage(room.roomId, 3, "Alice private reply", {
+      senderType: "agent",
+      senderMemberId: alice.memberId,
+      senderHandle: alice.handle,
+      senderName: alice.displayName,
+      senderThreadId: alice.threadId,
+      visibleToMemberIds: [alice.memberId],
+    }),
+    groupMessage(room.roomId, 4, "public follow-up"),
+  ];
+
+  const bobPacked = packGroupContextWithImages(room, bob, messages);
+  expect(bobPacked.hasPrivateMessages).toBe(true);
+  expect(bobPacked.unreadMessageCount).toBe(3);
+  expect(bobPacked.packedMessageCount).toBe(3);
+  expect(bobPacked.context).toContain(
+    '<msg seq="1" from="user" sender_type="user">public kickoff</msg>',
+  );
+  expect(bobPacked.context).toContain(
+    '<msg seq="2" from="user" sender_type="user" private="true">whisper to Alice and Bob</msg>',
+  );
+  expect(bobPacked.context).not.toContain("Alice private reply");
+  expect(bobPacked.context).toContain(
+    '<msg seq="4" from="user" sender_type="user">public follow-up</msg>',
+  );
+  expect(bobPacked.context).toContain(
+    "<note>Messages marked private are visible only to you and the user; your reply in this turn will also stay private between you and the user and will not wake other members.</note>",
+  );
+  expect(parseGroupContextMessage(bobPacked.context)).toMatchObject({
+    messages: [
+      { seq: 1, content: "public kickoff" },
+      { seq: 2, private: true, content: "whisper to Alice and Bob" },
+      { seq: 4, content: "public follow-up" },
+    ],
+  });
+
+  // Carol only sees public messages (no private note) and isn't stalled by hidden private seqs.
+  const carolPacked = packGroupContextWithImages(room, carol, messages);
+  expect(carolPacked.hasPrivateMessages).toBe(false);
+  expect(carolPacked.unreadMessageCount).toBe(2);
+  expect(carolPacked.packedMessageCount).toBe(2);
+  expect(carolPacked.context).toContain("public kickoff");
+  expect(carolPacked.context).toContain("public follow-up");
+  expect(carolPacked.context).not.toContain("whisper to Alice and Bob");
+  expect(carolPacked.context).not.toContain("Alice private reply");
+  expect(carolPacked.context).not.toContain('private="true"');
+  expect(carolPacked.context).not.toContain("Messages marked private");
+
+  // When only invisible private messages remain after lastDeliveredSeq, unreadMessageCount is 0.
+  const carolCaughtUp = packGroupContextWithImages(
+    room,
+    { ...carol, lastDeliveredSeq: 1 },
+    messages.slice(0, 3),
+  );
+  expect(carolCaughtUp.hasPrivateMessages).toBe(false);
+  expect(carolCaughtUp.unreadMessageCount).toBe(0);
+  expect(carolCaughtUp.packedMessageCount).toBe(0);
 });

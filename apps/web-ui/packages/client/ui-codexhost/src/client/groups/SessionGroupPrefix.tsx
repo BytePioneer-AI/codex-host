@@ -1,8 +1,8 @@
-/** Lightweight `GroupName /` prefix rendered in sidebar session rows for active Group Chat member Threads. */
+/** Current group prefix or read-only former seats on a sidebar session row. */
 import { memo, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { GroupStore, SessionGroupPrefixInfo } from "./store.ts";
+import type { GroupStore } from "./store.ts";
 import css from "./SessionGroupPrefix.module.css";
 
 export function resolveSessionGroupPrefixRoom(
@@ -33,12 +33,23 @@ export const SessionGroupPrefix = memo(function SessionGroupPrefix({
     [groupStore],
   );
   const getPrefix = useCallback(
-    (): SessionGroupPrefixInfo | null =>
-      groupStore.memberPrefixes.getSnapshot().get(sessionId) ?? null,
+    () => groupStore.memberPrefixes.getSnapshot().get(sessionId),
     [groupStore, sessionId],
   );
   const prefix = useSyncExternalStore(subscribe, getPrefix, getPrefix);
-  if (prefix === null || prefix.title.length === 0) return null;
+  if (prefix === undefined) return null;
+  if ("formerSeats" in prefix) {
+    return prefix.formerSeats.map(({ roomId, memberId }) => (
+      <span
+        key={`${roomId}:${memberId}`}
+        data-former-group-room-id={roomId}
+        data-former-group-member-id={memberId}
+        hidden
+        aria-hidden="true"
+      />
+    ));
+  }
+  if (prefix.title.length === 0) return null;
   return (
     <span
       data-group-prefix=""

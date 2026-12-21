@@ -4,10 +4,10 @@ import type { ReactNode, RefObject } from "react";
 import {
   parseAnnotatedMessage,
   splitAnnotatedMessage,
-  type GroupMessage,
   type ParsedAnnotatedMessage,
   type ResponseAnnotation,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/annotations";
+import type { GroupMessage } from "@codexhost/shared-contracts";
 import {
   ResponseAnnotationMarks,
   type ResponseAnnotationLabels,

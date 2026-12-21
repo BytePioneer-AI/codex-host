@@ -9,6 +9,7 @@ import {
   IconWarningOutlineRegular,
   Menu,
   type MenuEntry,
+  SlidingListHighlight,
   StateDot,
   Toast,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -26,6 +27,7 @@ const noopHandoffStatus = (): HarnessHandoffStatus => "unsupported";
 const noopNull = () => null;
 const EMPTY_ROLES: AgentRoleState = { roles: [], status: "idle", error: null };
 const emptyRoles = () => EMPTY_ROLES;
+const COLUMN_SLIDE_ITEM_SELECTOR = 'button[role="menuitem"]';
 
 function HandoffSwapIcon({ className }: { className?: string }) {
   return (
@@ -149,8 +151,8 @@ export function HarnessSelect({
   const roleRows = draftMode && roles !== undefined ? roleState.roles : [];
 
   useEffect(() => {
-    if (draftMode || roleSnapshot !== null) roles?.load();
-  }, [draftMode, roleSnapshot, roles]);
+    if (draftMode || roleSnapshot !== null) roles?.load(true);
+  }, [draftMode, roleSnapshot, roles, iconHostId, iconHostOnline]);
 
   const layout = useMemo(
     () =>
@@ -491,9 +493,18 @@ export function HarnessSelect({
           <span className={css.roleIcon}>
             <RoleAvatar
               avatar={role.avatar}
+              hostId={iconHostId}
+              hostOnline={iconHostOnline}
               accentColor={role.accentColor}
               size={24}
-              fallback={<HarnessIcon id={role.harnessId} size={16} />}
+              fallback={
+                <HarnessIcon
+                  id={role.harnessId}
+                  hostId={iconHostId}
+                  deferRemote={deferRemoteIcon}
+                  size={16}
+                />
+              }
             />
           </span>
           <span className={css.roleName}>{role.name}</span>
@@ -525,9 +536,11 @@ export function HarnessSelect({
     <>
       <Menu
         open={open}
+        className={css.harnessSeat}
         portal
         side="top"
         align="end"
+        slidingHighlight={!twoColumn}
         listClassName={
           twoColumn
             ? `${css.menu} ${css.menuTwoCol}`
@@ -540,6 +553,7 @@ export function HarnessSelect({
         anchor={
           <button
             ref={trigger}
+            data-toolbar-fixed="harness"
             type="button"
             className={shownRole === undefined ? css.trigger : `${css.trigger} ${css.roleTrigger}`}
             title={triggerTitle}
@@ -553,7 +567,7 @@ export function HarnessSelect({
               else {
                 setOpen(true);
                 load();
-                if (draftMode) roles?.load();
+                if (draftMode) roles?.load(true);
               }
             }}
           >
@@ -569,7 +583,12 @@ export function HarnessSelect({
                   size={24}
                   fallback={
                     currentId === undefined ? undefined : (
-                      <HarnessIcon id={currentId} hostId={iconHostId} size={16} />
+                      <HarnessIcon
+                        id={currentId}
+                        hostId={iconHostId}
+                        deferRemote={deferRemoteIcon}
+                        size={16}
+                      />
                     )
                   }
                 />
@@ -596,14 +615,30 @@ export function HarnessSelect({
                 {t("roles.section")}
               </div>
               <div className={css.columnScroll}>
-                <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+                <SlidingListHighlight
+                  className={css.columnHighlight}
+                  itemSelector={COLUMN_SLIDE_ITEM_SELECTOR}
+                  indicatorClassName={css.slideIndicator}
+                  disabled={!open || locked || busy}
+                >
+                  <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+                </SlidingListHighlight>
               </div>
             </div>
             <div className={`${css.column} ${css.harnessColumn}`}>
               <div className={`${css.sectionLabel} ${css.columnTitle}`} role="presentation">
                 {t("roles.harnessSection")}
               </div>
-              <div className={css.columnScroll}>{harnessListContent}</div>
+              <div className={css.columnScroll}>
+                <SlidingListHighlight
+                  className={css.columnHighlight}
+                  itemSelector={COLUMN_SLIDE_ITEM_SELECTOR}
+                  indicatorClassName={css.slideIndicator}
+                  disabled={!open || locked || busy}
+                >
+                  {harnessListContent}
+                </SlidingListHighlight>
+              </div>
             </div>
           </div>
         ) : (

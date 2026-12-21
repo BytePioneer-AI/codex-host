@@ -29,6 +29,13 @@ export interface MarkdownDelegate {
         /** Absolute preview URL; non-data/blob URLs receive a per-mount `load` query parameter. */
         resolve: (path: string) => string | undefined;
         labels: ImageLightboxLabels & { open: string; loading: string; failed: string };
+        /**
+         * Optional callback inserting an exported annotated image into the owner's composer.
+         * Pass `null` to explicitly disable composer insertion on surfaces that do not accept uploads;
+         * omit (`undefined`) to fall back to scoped document composer routing.
+         */
+        onInsertAnnotatedImage?:
+          ((file: File) => boolean | void | Promise<boolean | void>) | null | undefined;
       }
     | undefined;
   /** Ordinary HTTP(S) activation; absent handlers retain native anchor behavior. */
@@ -47,6 +54,8 @@ export interface MarkdownDelegate {
   readonly expandCodeLabel?: ((totalLines: number) => string) | undefined;
   /** Localized collapse label for expanded foldable code fences. */
   readonly collapseCodeLabel?: string | undefined;
+  /** Subscribe a wide Markdown table wrapper (`.md-table-wide`) to viewport-width updates. */
+  readonly registerWideTable?: ((element: HTMLElement) => () => void) | undefined;
 }
 
 const MarkdownDelegateContext = createContext<MarkdownDelegate>({});
@@ -72,6 +81,7 @@ export function MarkdownDelegateProvider({
   collapsibleCodeBlocks,
   expandCodeLabel,
   collapseCodeLabel,
+  registerWideTable,
 }: MarkdownDelegateProviderProps): ReactNode {
   const delegate = useMemo(
     () => ({
@@ -83,6 +93,7 @@ export function MarkdownDelegateProvider({
       collapsibleCodeBlocks,
       expandCodeLabel,
       collapseCodeLabel,
+      registerWideTable,
     }),
     [
       openExternalLink,
@@ -93,6 +104,7 @@ export function MarkdownDelegateProvider({
       collapsibleCodeBlocks,
       expandCodeLabel,
       collapseCodeLabel,
+      registerWideTable,
     ],
   );
   return (

@@ -119,75 +119,20 @@
 .sectionTabs {
   display: flex;
   flex: 0 0 auto;
-  gap: 16px;
   padding: 2px 12px 0;
   border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 65%, transparent);
 }
 
-.sectionTab {
-  position: relative;
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  height: 30px;
-  padding: 0 2px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  font-weight: 500;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  transition: color 120ms ease;
+.sectionTabsControl {
+  --dsh-st-h: 24px;
+  --dsh-st-gap: 16px;
+  --dsh-st-text: var(--dsw-alias-label-tertiary);
+  --dsh-st-ink: var(--dsw-alias-label-primary);
+  box-shadow: none;
 }
 
-.sectionTab::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: -0.5px;
-  left: 0;
-  height: 1.5px;
-  border-radius: 1.5px 1.5px 0 0;
+.sectionTabsControl [role="tablist"] > [aria-hidden="true"] {
   background: var(--dsw-alias-state-business-primary);
-  opacity: 0;
-  transform: scaleX(0.5);
-  transition:
-    opacity 140ms ease,
-    transform 140ms ease;
-}
-
-.sectionTab:hover {
-  color: var(--dsw-alias-label-primary);
-}
-
-.sectionTabActive {
-  color: var(--dsw-alias-label-primary);
-  font-weight: 600;
-}
-
-.sectionTabActive::after {
-  opacity: 1;
-  transform: scaleX(1);
-}
-
-.tabBadge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 15px;
-  padding: 0 5px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
-  border-radius: 999px;
-}
-
-.sectionTabActive .tabBadge {
-  color: var(--dsw-alias-state-business-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
 }
 
 /* ── Flat Borderless Wide Diff Open-File Tab Strip ───────────────────────── */
@@ -216,7 +161,7 @@
   flex: 0 0 auto;
   gap: 5px;
   align-items: center;
-  max-width: 192px;
+  max-width: 290px;
   height: 34px;
   padding: 0 6px 0 8px;
   color: var(--dsw-alias-label-tertiary);
@@ -387,4 +332,118 @@
 .noticeClose:hover {
   opacity: 1;
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* ── Desktop Center-Stage Diff Review Overlay (Portaled to centerCol) ────── */
+
+.centerOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.5;
+  background: var(--dsw-alias-bg-base);
+  border-radius: inherit;
+  animation: git-center-overlay-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:global([data-layout-center-col]:has([data-split-pane="true"])) > .centerOverlay {
+  box-sizing: border-box;
+  border-radius: var(--dsh-main-seam-radius, 13px);
+  border: 1px solid
+    var(--dsh-main-seam-border, color-mix(in srgb, var(--dsw-alias-border-l3) 35%, transparent));
+}
+
+.centerOverlayHeader {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  padding: 0 10px 0 var(--dsh-frame-leading-clearance, 0px);
+  background: var(--dsw-alias-bg-base);
+  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 55%, transparent);
+}
+
+.centerOverlayTabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.centerOverlayTabs .openTabsBar {
+  height: 36px;
+  border-bottom: none;
+}
+
+.centerOverlayTabs .openTab {
+  height: 36px;
+}
+
+.backToChatBtn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 55%, transparent);
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease,
+    border-color 110ms ease;
+}
+
+.backToChatBtn:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-border-l1);
+}
+
+.escKeycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 70%, transparent);
+  border-radius: 3px;
+}
+
+@keyframes git-center-overlay-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .centerOverlay {
+    animation: none;
+  }
 }

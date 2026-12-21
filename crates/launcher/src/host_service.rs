@@ -122,6 +122,19 @@ fn options(arguments: &[String]) -> Result<Options, Box<dyn Error>> {
 }
 
 pub(super) fn clean(command: &mut Command) {
+    // Drop matching Windows fallbacks with their markers. The supervisor will
+    // read system settings again, while explicit or changed values survive.
+    #[cfg(windows)]
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        use sha2::{Digest, Sha256};
+        if let (Ok(value), Ok(marker)) =
+            (env::var(key), env::var(format!("CODEXHOST_SYSTEM_{key}")))
+            && !value.is_empty()
+            && format!("{:x}", Sha256::digest(value)) == marker
+        {
+            command.env_remove(key);
+        }
+    }
     command
         .env_remove(codexhost_platform::CODEX_DESKTOP_MANAGED_ENV)
         .env_remove(codexhost_platform::CODEX_SERVICE_OWNER_ENV);
@@ -238,7 +251,7 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
     clean(&mut command);
     command
         .current_dir(&options.data)
-        .arg("--disable-warning=UNDICI-EHPA")
+        .args(crate::NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&options.runtime))
         .arg("--codexhost-shared-host")
         .arg("--data")

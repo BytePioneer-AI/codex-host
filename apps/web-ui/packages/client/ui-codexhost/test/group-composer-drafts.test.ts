@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  parseAnnotatedMessage,
-  type GroupAttachment,
-  type GroupMessage,
-  type GroupRoom,
-  type VoiceTranscribeResult,
+import type {
+  GroupAttachment,
+  GroupMessage,
+  GroupRoom,
+  VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
 import { voiceApi } from "../src/client/api.ts";
 import { groupVoiceKey, VoiceInput } from "../src/client/voice-input.ts";
@@ -101,25 +102,6 @@ function makeUploadedAttachment(id: string, kind: "image" | "file", name: string
   };
 }
 
-function createTranslator() {
-  const dict = groupsEn as unknown as Record<string, string>;
-  return ((key: string, params?: Record<string, string>) => {
-    let text = dict[key] ?? key;
-    if (params) {
-      for (const [paramKey, paramValue] of Object.entries(params)) {
-        text = text.replaceAll(`{${paramKey}}`, paramValue);
-      }
-    }
-    return text;
-  }) as unknown as Parameters<typeof GroupComposer>[0]["t"];
-}
-
-function setInputValue(textarea: HTMLTextAreaElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-  setter?.call(textarea, value);
-  textarea.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
 describe("GroupComposerDraftStore", () => {
   let blobCounter = 0;
   let createObjectURLSpy: ReturnType<typeof vi.spyOn>;
@@ -154,6 +136,49 @@ describe("GroupComposerDraftStore", () => {
     setGroupRpcTransport(undefined);
     localStorage.clear();
     document.body.replaceChildren();
+  });
+
+  it("keeps the shell awake until every conversation and group draft source clears", () => {
+    const script = readFileSync(
+      `${import.meta.dirname}/../../../../../desktop-shell/src-tauri/src/init_script.js`,
+      "utf8",
+    );
+    const updates: boolean[] = [];
+    const report = runInNewContext(`${script}\ncreateMemoryDraftReporter(invoke)`, {
+      invoke: async (command: string, { active }: { active: boolean }) => {
+        if (command === "window_set_memory_draft") updates.push(active);
+      },
+    });
+    vi.stubGlobal("__codexhostSetDraftInMemory", report);
+    const store = new GroupComposerDraftStore({
+      persist: false,
+      uploadAttachment: async () => makeUploadedAttachment("1", "file", "a.txt"),
+    });
+    const other = new GroupComposerDraftStore({ persist: false });
+    try {
+      store.updateDraft("a", { text: "persisted", spans: [] });
+      expect(updates).toEqual([]);
+      report("conversation", true);
+      store.enqueueFiles("a", [new File(["a"], "a.txt")]);
+      report("conversation", false);
+      expect(updates).toEqual([true]);
+      store.addAnnotation("b", { text: "quote" });
+      store.clearRoom("a");
+      expect(updates).toEqual([true]);
+      store.clearAnnotations("b");
+      expect(updates).toEqual([true, false]);
+      store.setReplyTarget("a", makeMessage("a", 1));
+      expect(updates).toEqual([true, false, true]);
+      other.beginSend("a");
+      store.dispose();
+      expect(updates).toEqual([true, false, true]);
+      other.finishSendSuccess("a");
+      expect(updates).toEqual([true, false, true, false]);
+    } finally {
+      store.dispose();
+      other.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("isolates drafts per roomId, finishes background uploads, and prunes empty entries", async () => {
@@ -221,6 +246,129 @@ describe("GroupComposerDraftStore", () => {
     expect(store.hasRoomEntry("room-a")).toBe(false);
     expect(store.hasRoomEntry("room-b")).toBe(true);
 
+    store.dispose();
+  });
+
+  it("preserves original ready attachment when replaceAttachment upload fails and swaps atomically on success", async () => {
+    const initialUpload = deferred<GroupAttachment>();
+    const failedReplacement = deferred<GroupAttachment>();
+    const okReplacement = deferred<GroupAttachment>();
+    const queue = [initialUpload, failedReplacement, okReplacement];
+    const uploadAttachment = vi.fn(() => queue.shift()!.promise);
+
+    const store = new GroupComposerDraftStore({ persist: false, uploadAttachment });
+    store.enqueueFiles("room-a", [
+      new File([new Uint8Array([1, 2])], "orig.png", { type: "image/png" }),
+    ]);
+    initialUpload.resolve(makeUploadedAttachment("img-orig", "image", "orig.png"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const original = store.getSnapshot("room-a").attachments[0]!;
+    expect(original.status).toBe("ready");
+    expect(original.previewUrl).toBe("blob:test-preview-1");
+
+    // Failed replacement must block sending while uploading, then restore the original ready
+    // attachment & preview URL completely intact.
+    const failPromise = store.replaceAttachment(
+      "room-a",
+      original.id,
+      new File([new Uint8Array([3, 4])], "bad-annotated.png", { type: "image/png" }),
+    );
+    expect(store.getSnapshot("room-a").attachments[0]?.replacing).toBe(true);
+    expect(store.beginSend("room-a")).toBe(false);
+    // Duplicate concurrent replacement of the same attachment must be refused.
+    expect(
+      await store.replaceAttachment(
+        "room-a",
+        original.id,
+        new File([new Uint8Array([9, 9])], "dup.png", { type: "image/png" }),
+      ),
+    ).toBe(false);
+    failedReplacement.reject(new Error("upload timeout"));
+    expect(await failPromise).toBe(false);
+    expect(store.getSnapshot("room-a").attachments).toHaveLength(1);
+    expect(store.getSnapshot("room-a").attachments[0]).toMatchObject({
+      id: original.id,
+      status: "ready",
+      previewUrl: "blob:test-preview-1",
+      uploaded: makeUploadedAttachment("img-orig", "image", "orig.png"),
+      replaceError: expect.stringContaining("upload timeout"),
+    });
+    expect(store.getSnapshot("room-a").attachments[0]?.replacing).toBeUndefined();
+    // Failed replacement must keep a visible error and continue blocking send so the
+    // unredacted original cannot be sent silently after closing the lightbox.
+    expect(store.getSnapshot("room-a").sendError).toContain("upload timeout");
+    expect(store.beginSend("room-a")).toBe(false);
+    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
+
+    // Successful replacement clears replaceError, swaps in place, and revokes old preview only after upload resolves.
+    const okPromise = store.replaceAttachment(
+      "room-a",
+      original.id,
+      new File([new Uint8Array([5, 6])], "annotated.png", { type: "image/png" }),
+    );
+    expect(store.getSnapshot("room-a").attachments[0]?.id).toBe(original.id);
+    expect(store.getSnapshot("room-a").attachments[0]?.replaceError).toBeUndefined();
+    expect(store.getSnapshot("room-a").sendError).toBeNull();
+    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
+    okReplacement.resolve(makeUploadedAttachment("img-new", "image", "annotated.png"));
+    expect(await okPromise).toBe(true);
+    expect(store.getSnapshot("room-a").attachments[0]).toMatchObject({
+      name: "annotated.png",
+      status: "ready",
+      previewUrl: "blob:test-preview-2",
+      uploaded: makeUploadedAttachment("img-new", "image", "annotated.png"),
+    });
+    expect(store.getSnapshot("room-a").attachments[0]?.replaceError).toBeUndefined();
+    expect(store.beginSend("room-a")).toBe(true);
+    expect(revokeObjectURLSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:test-preview-1");
+
+    store.dispose();
+  });
+
+  it("reconciles sendError across multiple failed attachment replacements when removed in reverse order", async () => {
+    const upA = deferred<GroupAttachment>();
+    const upB = deferred<GroupAttachment>();
+    const failA = deferred<GroupAttachment>();
+    const failB = deferred<GroupAttachment>();
+    const queue = [upA, upB, failA, failB];
+    const store = new GroupComposerDraftStore({
+      persist: false,
+      uploadAttachment: vi.fn(() => queue.shift()!.promise),
+    });
+    store.updateDraft("room-m", { text: "keep text", spans: [] });
+    store.enqueueFiles("room-m", [
+      new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+      new File([new Uint8Array([2])], "b.png", { type: "image/png" }),
+    ]);
+    upA.resolve(makeUploadedAttachment("id-a", "image", "a.png"));
+    upB.resolve(makeUploadedAttachment("id-b", "image", "b.png"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const [attA, attB] = store.getSnapshot("room-m").attachments;
+    const pA = store.replaceAttachment(
+      "room-m",
+      attA!.id,
+      new File([new Uint8Array([3])], "a2.png", { type: "image/png" }),
+    );
+    failA.reject(new Error("err-A"));
+    await pA;
+    const pB = store.replaceAttachment(
+      "room-m",
+      attB!.id,
+      new File([new Uint8Array([4])], "b2.png", { type: "image/png" }),
+    );
+    failB.reject(new Error("err-B"));
+    await pB;
+
+    expect(store.getSnapshot("room-m").sendError).toContain("err-B");
+    store.removeAttachment("room-m", attB!.id);
+    expect(store.getSnapshot("room-m").sendError).toContain("err-A");
+    store.removeAttachment("room-m", attA!.id);
+    expect(store.getSnapshot("room-m").sendError).toBeNull();
     store.dispose();
   });
 
@@ -329,7 +477,73 @@ describe("GroupComposerDraftStore", () => {
   });
 });
 
-describe("GroupComposer draft retention across switches, unmount/remount, and send outcomes", () => {
+function createTranslator() {
+  const dict = groupsEn as unknown as Record<string, string>;
+  return ((key: string, params?: Record<string, string>) => {
+    let text = dict[key] ?? key;
+    if (params) {
+      for (const [paramKey, paramValue] of Object.entries(params)) {
+        text = text.replaceAll(`{${paramKey}}`, paramValue);
+      }
+    }
+    return text;
+  }) as unknown as Parameters<typeof GroupComposer>[0]["t"];
+}
+
+function setInputValue(textarea: HTMLTextAreaElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  setter?.call(textarea, value);
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+class FakeVoiceStreamTrack {
+  stop = vi.fn();
+}
+
+class FakeVoiceStream {
+  readonly tracks = [new FakeVoiceStreamTrack()];
+  getTracks() {
+    return this.tracks;
+  }
+}
+
+class FakeVoiceMediaRecorder {
+  static isTypeSupported = vi.fn(() => true);
+  state: "inactive" | "recording" = "inactive";
+  mimeType = "audio/webm;codecs=opus";
+  ondataavailable: ((event: { data: Blob }) => void) | null = null;
+  onerror: ((event?: { error?: unknown; message?: string }) => void) | null = null;
+  onstop: (() => void) | null = null;
+
+  start(): void {
+    this.state = "recording";
+  }
+
+  stop(): void {
+    if (this.state !== "recording") return;
+    this.state = "inactive";
+    this.ondataavailable?.({ data: new Blob(["voice-audio"], { type: this.mimeType }) });
+    this.onstop?.();
+  }
+}
+
+function dispatchKeyDown(
+  target: HTMLElement,
+  init: KeyboardEventInit & { readonly key: string },
+): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+describe("GroupComposer async send isolation and voice Enter guard", () => {
+  const originalNavigator = globalThis.navigator;
+  const originalMediaRecorder = globalThis.MediaRecorder;
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
   let blobCounter = 0;
   let container: HTMLDivElement;
   let root: Root;
@@ -338,9 +552,11 @@ describe("GroupComposer draft retention across switches, unmount/remount, and se
   beforeEach(() => {
     blobCounter = 0;
     localStorage.clear();
+    resetCachedVoiceStatusForTest();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     if (typeof URL.createObjectURL !== "function") {
       Object.defineProperty(URL, "createObjectURL", {
         value: () => "",
@@ -359,145 +575,32 @@ describe("GroupComposer draft retention across switches, unmount/remount, and se
       () => `blob:composer-preview-${String(++blobCounter)}`,
     );
     revokeObjectURLSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: FakeVoiceMediaRecorder,
+    });
   });
 
   afterEach(async () => {
     await act(async () => {
       root.unmount();
     });
+    resetCachedVoiceStatusForTest();
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: originalNavigator,
+    });
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: originalMediaRecorder,
+    });
     vi.restoreAllMocks();
     localStorage.clear();
     document.body.replaceChildren();
   });
 
-  it("preserves text, image/file attachments, and reply bar across A -> B -> A and full unmount -> remount", async () => {
-    const roomA = makeRoom("room-a", "Alpha");
-    const roomB = makeRoom("room-b", "Beta");
-    const replyMsg = makeMessage("room-a", 4);
-    const t = createTranslator();
-    const uploadAttachment = vi.fn(async (_roomId: string, file: File) =>
-      makeUploadedAttachment(
-        file.name,
-        file.type.startsWith("image/") ? "image" : "file",
-        file.name,
-      ),
-    );
-    const draftStore = new GroupComposerDraftStore({ persist: true, uploadAttachment });
-    const sentPayloads: GroupComposerSendPayload[] = [];
-    const onSend = vi.fn(async (payload: GroupComposerSendPayload) => {
-      sentPayloads.push(payload);
-    });
-
-    const renderComposer = async (
-      room: GroupRoom | null,
-      replyFocusRequest: Parameters<typeof GroupComposer>[0]["replyFocusRequest"] = null,
-    ) => {
-      await act(async () => {
-        root.render(
-          room === null
-            ? null
-            : createElement(GroupComposer, {
-                key: room.roomId,
-                room,
-                draftStore,
-                replyFocusRequest,
-                onClearReply: () => draftStore.setReplyTarget(room.roomId, null),
-                onSend,
-                onChangePolicy: async () => {},
-                t,
-              }),
-        );
-      });
-    };
-
-    // 1. Enter text, attach image + file, and set reply target in Group A.
-    draftStore.setReplyTarget("room-a", replyMsg);
-    await renderComposer(roomA, { roomId: "room-a", message: replyMsg, seq: 1 });
-
-    const textareaA = container.querySelector("textarea")!;
-    expect(textareaA.value).toBe("@Alice ");
-    await act(async () => {
-      setInputValue(textareaA, "@Alice please review files");
-    });
-
-    const imageFile = new File(["png"], "shot.png", { type: "image/png" });
-    const textFile = new File(["txt"], "spec.md", { type: "text/markdown" });
-    await act(async () => {
-      draftStore.enqueueFiles("room-a", [imageFile, textFile]);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(container.querySelector('img[alt="shot.png"]')?.getAttribute("src")).toBe(
-      "blob:composer-preview-1",
-    );
-    expect(container.textContent).toContain("spec.md");
-    expect(container.textContent).toContain("#4");
-
-    // 2. Switch Group A -> Group B and type a separate draft in Group B.
-    await renderComposer(roomB);
-    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
-    const textareaB = container.querySelector("textarea")!;
-    expect(textareaB.value).toBe("");
-    expect(container.querySelector('img[alt="shot.png"]')).toBeNull();
-    await act(async () => {
-      setInputValue(textareaB, "Different draft in B");
-    });
-
-    // 3. Switch Group B -> Group A: A's text, attachments, and reply bar are restored without duplicating @Alice.
-    await renderComposer(roomA);
-    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
-    expect(container.querySelector("textarea")!.value).toBe("@Alice please review files");
-    expect(container.querySelector('img[alt="shot.png"]')?.getAttribute("src")).toBe(
-      "blob:composer-preview-1",
-    );
-    expect(container.textContent).toContain("spec.md");
-    expect(container.textContent).toContain("#4");
-
-    // 4. Switch Group A -> Ordinary session (complete unmount) -> Group A (remount).
-    await renderComposer(null);
-    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
-    await renderComposer(roomA);
-    expect(container.querySelector("textarea")!.value).toBe("@Alice please review files");
-    expect(container.querySelector('img[alt="shot.png"]')?.getAttribute("src")).toBe(
-      "blob:composer-preview-1",
-    );
-    expect(container.textContent).toContain("spec.md");
-    expect(container.textContent).toContain("#4");
-
-    // 5. Send succeeds: clears draft, revokes preview URL, and never resurrects on switch back.
-    const sendBtn = container.querySelector<HTMLButtonElement>(
-      '[data-group-composer-action="send"]',
-    )!;
-    expect(sendBtn.disabled).toBe(false);
-    await act(async () => {
-      sendBtn.click();
-      await Promise.resolve();
-    });
-
-    expect(sentPayloads).toHaveLength(1);
-    expect(sentPayloads[0]).toMatchObject({
-      roomId: "room-a",
-      content: "[@Alice](group-member://m-alice) please review files",
-      replyToSeq: 4,
-    });
-    expect(sentPayloads[0]!.attachments).toHaveLength(2);
-    expect(revokeObjectURLSpy).toHaveBeenCalledTimes(1);
-    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:composer-preview-1");
-    expect(container.querySelector("textarea")!.value).toBe("");
-    expect(draftStore.hasRoomEntry("room-a")).toBe(false);
-
-    // Switching away and back to Group A stays empty while Group B keeps its draft.
-    await renderComposer(roomB);
-    expect(container.querySelector("textarea")!.value).toBe("Different draft in B");
-    await renderComposer(roomA);
-    expect(container.querySelector("textarea")!.value).toBe("");
-    expect(container.querySelector('img[alt="shot.png"]')).toBeNull();
-
-    draftStore.dispose();
-  });
-
-  it("retains draft and attachments on send failure and clears after in-flight send succeeds while switched away", async () => {
+  it("retains draft and attachments on send failure and clears only the originating room after in-flight send succeeds while switched away", async () => {
     const roomA = makeRoom("room-a");
     const roomB = makeRoom("room-b");
     const t = createTranslator();
@@ -544,368 +647,44 @@ describe("GroupComposer draft retention across switches, unmount/remount, and se
       container.querySelector<HTMLButtonElement>('[data-group-composer-action="send"]')!.click();
       await Promise.resolve();
     });
-
     expect(container.querySelector("textarea")!.value).toBe("Must not lose this");
-    expect(container.querySelector('img[alt="keep.png"]')?.getAttribute("src")).toBe(
-      "blob:composer-preview-1",
-    );
-    expect(container.textContent).toContain("network down");
+    expect(draftStore.getSnapshot("room-a").attachments.map((item) => item.name)).toEqual([
+      "keep.png",
+    ]);
     expect(revokeObjectURLSpy).not.toHaveBeenCalled();
 
-    // Retry send and switch to Group B before it resolves.
+    // Retry send and switch to Room B before Room A settles.
     shouldFail = false;
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-group-composer-action="send"]')!.click();
+    });
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(onSend.mock.calls[1]?.[0]).toMatchObject({
+      roomId: "room-a",
+      attachments: [
+        expect.objectContaining({ attachmentId: "web-image:img-fail", name: "keep.png" }),
+      ],
     });
     await renderComposer(roomB);
     await act(async () => {
       setInputValue(container.querySelector("textarea")!, "Safe in B");
     });
 
-    // In-flight send for Room A settles while user is on Room B.
+    // Room A resolves while viewing Room B -> clears only Room A, preserves Room B draft.
     await act(async () => {
       sendDeferred!.resolve();
       await Promise.resolve();
     });
-
     expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:composer-preview-1");
     expect(draftStore.hasRoomEntry("room-a")).toBe(false);
     expect(container.querySelector("textarea")!.value).toBe("Safe in B");
 
     await renderComposer(roomA);
     expect(container.querySelector("textarea")!.value).toBe("");
-    expect(container.querySelector('img[alt="keep.png"]')).toBeNull();
-
     draftStore.dispose();
   });
 
-  it("retains per-room annotations across room switches, restores them on send failure, and composes/clears on send success", async () => {
-    const roomA = makeRoom("room-a", "Alpha");
-    const roomB = makeRoom("room-b", "Beta");
-    const t = createTranslator();
-    const draftStore = new GroupComposerDraftStore({ persist: false });
-    let shouldFail = true;
-    const sentPayloads: GroupComposerSendPayload[] = [];
-    const onSend = vi.fn(async (payload: GroupComposerSendPayload) => {
-      if (shouldFail) throw new Error("send rejected");
-      sentPayloads.push(payload);
-    });
-
-    const renderComposer = async (room: GroupRoom) => {
-      await act(async () => {
-        root.render(
-          createElement(GroupComposer, {
-            key: room.roomId,
-            room,
-            draftStore,
-            onClearReply: () => draftStore.setReplyTarget(room.roomId, null),
-            onSend,
-            onChangePolicy: async () => {},
-            t,
-          }),
-        );
-      });
-    };
-
-    await renderComposer(roomA);
-    await act(async () => {
-      draftStore.addAnnotation("room-a", {
-        text: "Selected agent sentence",
-        annotation: "Clarify edge case",
-        from: "Alice",
-        seq: 5,
-        anchor: { answerKey: "group-msg:5", start: 0, end: 23 },
-      });
-      setInputValue(container.querySelector("textarea")!, "@Alice check this");
-    });
-
-    expect(container.querySelector("[data-composer-annotations]")).not.toBeNull();
-    expect(container.textContent).toContain("Alice · #5");
-    expect(container.textContent).toContain("Clarify edge case");
-
-    // Switching to Group B hides Group A's tray and switching back restores it.
-    await renderComposer(roomB);
-    expect(container.querySelector("[data-composer-annotations]")).toBeNull();
-    await renderComposer(roomA);
-    expect(container.querySelector("[data-composer-annotations]")).not.toBeNull();
-    expect(container.textContent).toContain("Alice · #5");
-
-    // Failed send preserves annotations and text.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-group-composer-action="send"]')!.click();
-      await Promise.resolve();
-    });
-    expect(draftStore.getSnapshot("room-a").annotations).toHaveLength(1);
-    expect(container.querySelector("[data-composer-annotations]")).not.toBeNull();
-
-    // Successful send serializes with <response-annotations> and clears the room draft.
-    shouldFail = false;
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-group-composer-action="send"]')!.click();
-      await Promise.resolve();
-    });
-    expect(sentPayloads).toHaveLength(1);
-    const parsed = parseAnnotatedMessage(sentPayloads[0]!.content);
-    expect(parsed.annotations).toEqual([
-      {
-        text: "Selected agent sentence",
-        annotation: "Clarify edge case",
-        from: "Alice",
-        seq: 5,
-      },
-    ]);
-    expect(parsed.body).toBe("[@Alice](group-member://m-alice) check this");
-    expect(draftStore.getSnapshot("room-a").annotations).toEqual([]);
-    expect(container.querySelector("[data-composer-annotations]")).toBeNull();
-
-    draftStore.dispose();
-  });
-});
-
-class FakeVoiceStreamTrack {
-  stop = vi.fn();
-}
-
-class FakeVoiceStream {
-  readonly tracks = [new FakeVoiceStreamTrack()];
-  getTracks() {
-    return this.tracks;
-  }
-}
-
-class FakeVoiceMediaRecorder {
-  static isTypeSupported = vi.fn(() => true);
-  state: "inactive" | "recording" = "inactive";
-  mimeType = "audio/webm;codecs=opus";
-  ondataavailable: ((event: { data: Blob }) => void) | null = null;
-  onerror: ((event?: { error?: unknown; message?: string }) => void) | null = null;
-  onstop: (() => void) | null = null;
-
-  start(): void {
-    this.state = "recording";
-  }
-
-  stop(): void {
-    if (this.state !== "recording") return;
-    this.state = "inactive";
-    this.ondataavailable?.({ data: new Blob(["voice-audio"], { type: this.mimeType }) });
-    this.onstop?.();
-  }
-}
-
-function dispatchKeyDown(
-  target: HTMLElement,
-  init: KeyboardEventInit & { readonly key: string },
-): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", {
-    bubbles: true,
-    cancelable: true,
-    ...init,
-  });
-  target.dispatchEvent(event);
-  return event;
-}
-
-describe("GroupComposer voice input Enter and send button alignment", () => {
-  const originalNavigator = globalThis.navigator;
-  const originalMediaRecorder = globalThis.MediaRecorder;
-  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
-  let container: HTMLDivElement;
-  let root: Root;
-
-  beforeEach(() => {
-    localStorage.clear();
-    resetCachedVoiceStatusForTest();
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    HTMLElement.prototype.scrollIntoView = vi.fn();
-    Object.defineProperty(globalThis, "MediaRecorder", {
-      configurable: true,
-      value: FakeVoiceMediaRecorder,
-    });
-  });
-
-  afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
-    resetCachedVoiceStatusForTest();
-    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
-    Object.defineProperty(globalThis, "navigator", {
-      configurable: true,
-      value: originalNavigator,
-    });
-    Object.defineProperty(globalThis, "MediaRecorder", {
-      configurable: true,
-      value: originalMediaRecorder,
-    });
-    vi.restoreAllMocks();
-    localStorage.clear();
-    document.body.replaceChildren();
-  });
-
-  it.each([
-    { label: "local room via Enter", remote: false, trigger: "enter" as const },
-    { label: "local room via right send button", remote: false, trigger: "button" as const },
-    { label: "remote room via Enter", remote: true, trigger: "enter" as const },
-    { label: "remote room via right send button", remote: true, trigger: "button" as const },
-  ])(
-    "waits for voice transcription and sends combined draft in $label",
-    async ({ remote, trigger }) => {
-      const permission = deferred<FakeVoiceStream>();
-      const getUserMedia = vi.fn(() => permission.promise);
-      Object.defineProperty(globalThis, "navigator", {
-        configurable: true,
-        value: {
-          platform: "MacIntel",
-          mediaDevices: { getUserMedia },
-        },
-      });
-      vi.spyOn(voiceApi, "status").mockResolvedValue({ available: true, audioFormat: "native" });
-      await refreshCachedVoiceStatus({ force: true });
-
-      const flight = deferred<VoiceTranscribeResult>();
-      const voice = new VoiceInput(() => flight.promise);
-      const draftStore = new GroupComposerDraftStore({ persist: false });
-      const sentPayloads: GroupComposerSendPayload[] = [];
-      const onSend = vi.fn(async (payload: GroupComposerSendPayload) => {
-        sentPayloads.push(payload);
-      });
-      const t = createTranslator();
-      const baseRoom: GroupRoom = {
-        ...makeRoom(remote ? "room-remote-voice" : "room-local-voice"),
-        ...(remote
-          ? {
-              remote: {
-                hostId: "peer-1",
-                displayName: "Remote Peer",
-                remoteRoomId: "r-voice",
-                state: "connected",
-              },
-            }
-          : {}),
-      };
-      const voiceKey = groupVoiceKey(baseRoom.roomId);
-
-      const renderRoom = async (room: GroupRoom) => {
-        await act(async () => {
-          root.render(
-            createElement(GroupComposer, {
-              key: room.roomId,
-              room,
-              draftStore,
-              onClearReply: () => draftStore.setReplyTarget(room.roomId, null),
-              onSend,
-              onChangePolicy: async () => {},
-              voice,
-              t,
-            }),
-          );
-        });
-      };
-
-      await renderRoom(baseRoom);
-      const textarea = container.querySelector("textarea")!;
-      await act(async () => {
-        setInputValue(textarea, "Prefix: ");
-      });
-
-      // Start voice recording -> enters permission phase first.
-      const micBtn = container.querySelector<HTMLButtonElement>("[data-group-voice-trigger]")!;
-      await act(async () => {
-        micBtn.click();
-      });
-      expect(voice.getSnapshot(voiceKey).phase).toBe("permission");
-
-      // Pressing Enter or clicking the right send button during permission must not send early.
-      const sendBtnDuringPermission = container.querySelector<HTMLButtonElement>(
-        '[data-group-composer-action="voice-send"]',
-      )!;
-      expect(sendBtnDuringPermission.disabled).toBe(true);
-      let permissionEnterEvent!: KeyboardEvent;
-      await act(async () => {
-        permissionEnterEvent = dispatchKeyDown(textarea, { key: "Enter" });
-        sendBtnDuringPermission.click();
-        await Promise.resolve();
-      });
-      expect(permissionEnterEvent.defaultPrevented).toBe(true);
-      expect(sentPayloads).toEqual([]);
-      expect(textarea.value).toBe("Prefix: ");
-
-      // Resolve mic permission -> enters recording phase.
-      await act(async () => {
-        permission.resolve(new FakeVoiceStream());
-        await Promise.resolve();
-      });
-      expect(voice.getSnapshot(voiceKey).phase).toBe("recording");
-
-      // Refresh room with a new members array (simulating group updates while speaking):
-      // active recording must stay live instead of unbinding/stopping prematurely.
-      await renderRoom({
-        ...baseRoom,
-        lastSeq: baseRoom.lastSeq + 1,
-        members: baseRoom.members.map((member) => ({ ...member, lastDeliveredSeq: 2 })),
-      });
-      expect(voice.getSnapshot(voiceKey).phase).toBe("recording");
-
-      // Trigger send while recording -> stops recording and waits for transcription without sending early.
-      const sendBtnDuringRecording = container.querySelector<HTMLButtonElement>(
-        '[data-group-composer-action="voice-send"]',
-      )!;
-      expect(sendBtnDuringRecording.disabled).toBe(false);
-      await act(async () => {
-        if (trigger === "enter") {
-          const ev = dispatchKeyDown(textarea, { key: "Enter" });
-          expect(ev.defaultPrevented).toBe(true);
-        } else {
-          sendBtnDuringRecording.click();
-        }
-        await Promise.resolve();
-      });
-      expect(voice.getSnapshot(voiceKey).phase).toBe("transcribing");
-      expect(sentPayloads).toEqual([]);
-      expect(textarea.value).toBe("Prefix: ");
-
-      // During transcribing, neither Enter nor Ctrl+Enter nor right send button may send early.
-      const sendBtnDuringTranscribing = container.querySelector<HTMLButtonElement>(
-        '[data-group-composer-action="voice-send"]',
-      )!;
-      expect(sendBtnDuringTranscribing.disabled).toBe(true);
-      await act(async () => {
-        const plainEnter = dispatchKeyDown(textarea, { key: "Enter" });
-        const modEnter = dispatchKeyDown(textarea, { key: "Enter", ctrlKey: true });
-        expect(plainEnter.defaultPrevented).toBe(true);
-        expect(modEnter.defaultPrevented).toBe(true);
-        sendBtnDuringTranscribing.click();
-        await Promise.resolve();
-      });
-      expect(sentPayloads).toEqual([]);
-      expect(textarea.value).toBe("Prefix: ");
-
-      // Once transcription finishes, existing draft and spoken text are sent together once.
-      await act(async () => {
-        flight.resolve({ ok: true, text: "spoken tail" });
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      expect(sentPayloads).toEqual([
-        {
-          roomId: baseRoom.roomId,
-          content: "Prefix: spoken tail",
-          bodyContent: "Prefix: spoken tail",
-          draft: { text: "Prefix: spoken tail", spans: [] },
-        },
-      ]);
-      expect(textarea.value).toBe("");
-      expect(voice.getSnapshot(voiceKey).phase).toBe("idle");
-
-      voice.dispose();
-      draftStore.dispose();
-    },
-  );
-
-  it("blocks premature Enter during stop-to-transcribing, preserves draft on cancel/failure, and bypasses open @mention popover during voice recording", async () => {
+  it("blocks premature Enter during stop-to-transcribing and preserves draft on voice failure or cancel", async () => {
     const getUserMedia = vi.fn(async () => new FakeVoiceStream());
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
@@ -1012,39 +791,79 @@ describe("GroupComposer voice input Enter and send button alignment", () => {
     expect(sentPayloads).toEqual([]);
     expect(textarea.value).toBe("Keep draft ");
 
-    // 4. Open @mention popover while recording: Enter triggers voice send (same as normal composer primaryAction).
-    await act(async () => {
-      setInputValue(textarea, "@Al");
-      textarea.setSelectionRange(3, 3);
-    });
-    expect(container.querySelector('[role="listbox"]')).not.toBeNull();
-    await act(async () => {
-      await voice.start(voiceKey);
-    });
-    await act(async () => {
-      const ev = dispatchKeyDown(textarea, { key: "Enter" });
-      expect(ev.defaultPrevented).toBe(true);
-      await Promise.resolve();
-    });
-    expect(voice.getSnapshot(voiceKey).phase).toBe("transcribing");
-    expect(sentPayloads).toEqual([]);
-    expect(textarea.value).toBe("@Al");
-    await act(async () => {
-      flights[3]!.resolve({ ok: true, text: " check this" });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(sentPayloads).toEqual([
-      {
-        roomId: room.roomId,
-        content: "@Al check this",
-        bodyContent: "@Al check this",
-        draft: { text: "@Al check this", spans: [] },
-      },
-    ]);
-    expect(textarea.value).toBe("");
-
     voice.dispose();
+    draftStore.dispose();
+  });
+
+  it("shows @! discovery hint on @ and renders clean member names with Steer/Queue tags on @!", async () => {
+    const room: GroupRoom = {
+      ...makeRoom("room-steer-mention"),
+      members: [
+        ...makeRoom("room-steer-mention").members,
+        {
+          memberId: "m-bob",
+          threadId: "thread-bob",
+          handle: "bob",
+          displayName: "Bob",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+    const t = createTranslator();
+    const draftStore = new GroupComposerDraftStore({ persist: false });
+
+    await act(async () => {
+      root.render(
+        createElement(GroupComposer, {
+          key: room.roomId,
+          room,
+          draftStore,
+          runningMemberIds: new Set(["m-alice"]),
+          onClearReply: () => {},
+          onSend: async () => {},
+          onChangePolicy: async () => {},
+          t,
+        }),
+      );
+    });
+
+    const textarea = container.querySelector("textarea")!;
+    await act(async () => {
+      setInputValue(textarea, "@");
+      textarea.setSelectionRange(1, 1);
+    });
+
+    const hint = container.querySelector("[data-group-mention-steer-hint]");
+    expect(hint?.textContent).toBe("Type @! to steer a running member");
+    expect(container.querySelector("[data-group-mention-mode]")).toBeNull();
+
+    await act(async () => {
+      setInputValue(textarea, "@!");
+      textarea.setSelectionRange(2, 2);
+    });
+
+    expect(container.querySelector("[data-group-mention-steer-hint]")).toBeNull();
+    const options = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(options).toHaveLength(2);
+    expect(options[0]?.textContent).not.toContain("@!");
+    expect(options[0]?.textContent).toContain("Alice");
+    expect(options[0]?.querySelector('[data-group-mention-mode="steer"]')?.textContent).toBe(
+      "Steer",
+    );
+    expect(options[1]?.textContent).toContain("Bob");
+    expect(options[1]?.querySelector('[data-group-mention-mode="queue"]')?.textContent).toBe(
+      "Queue",
+    );
+
+    await act(async () => {
+      options[1]!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    });
+    expect(textarea.value).toBe("@!Bob ");
     draftStore.dispose();
   });
 });

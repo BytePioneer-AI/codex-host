@@ -54,12 +54,20 @@
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .helpButton[aria-expanded="true"],
 .helpButton:active {
   background: var(--dsw-alias-bg-layer-4);
   color: var(--dsw-alias-label-secondary);
+}
+
+.helpButton:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .helpButton:focus-visible {
@@ -121,11 +129,15 @@
   font-size: 13px;
   line-height: 1.5;
   color: var(--dsw-alias-label-primary);
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .input:focus-visible {
   outline: none;
   border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
 }
 
 .input:disabled {
@@ -176,5 +188,12 @@
   .input {
     min-height: 44px;
     font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helpButton,
+  .input {
+    transition: none;
   }
 }

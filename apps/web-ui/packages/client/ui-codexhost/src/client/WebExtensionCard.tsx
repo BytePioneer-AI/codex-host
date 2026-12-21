@@ -1,4 +1,4 @@
-/** Kettu-inspired minimalist extension card / lightweight row and non-blank fading icon. */
+/** Minimalist extension card / lightweight row and non-blank fading icon. */
 import {
   useEffect,
   useRef,
@@ -262,6 +262,7 @@ export interface WebExtensionCardProps {
   readonly update?:
     { readonly version: string; readonly label: string; readonly action?: ReactNode } | undefined;
   readonly attention?: { readonly tone: "warning" | "danger"; readonly text: string } | undefined;
+  readonly archived?: boolean | undefined;
   readonly secondaryAction?: ReactNode;
   readonly actionControl: ReactNode;
   readonly busy?: boolean | undefined;
@@ -295,6 +296,7 @@ export function WebExtensionCard({
   stateBadge,
   update,
   attention,
+  archived = false,
   secondaryAction,
   actionControl,
   busy = false,
@@ -569,6 +571,7 @@ export function WebExtensionCard({
       data-card-kind={cardKind}
       data-layout={layout}
       data-install-state={installState}
+      data-archived={archived ? "true" : undefined}
       data-busy={busy ? "true" : undefined}
       data-update-available={update ? "true" : undefined}
       tabIndex={0}

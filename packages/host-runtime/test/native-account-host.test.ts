@@ -107,6 +107,7 @@ function nativeFixture() {
   });
   return {
     requests,
+    connections,
     start,
     connect,
     stop,
@@ -363,7 +364,7 @@ describe("local Codex read-only identity startup", () => {
         ({
           closed: Promise.resolve({ code: 1, signal: null }),
           start: vi.fn(async () => {
-            throw new Error("Synthetic spawn failure");
+            throw Object.assign(new Error("sensitive startup details"), { code: "ENOENT" });
           }),
           connect: vi.fn(async () => {
             throw new Error("Synthetic connection failure");
@@ -373,11 +374,12 @@ describe("local Codex read-only identity startup", () => {
     );
     const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-recovery-startup-"));
     temporaryDirectories.add(directory);
+    const diagnostics = new PassThrough();
     const local = await prepareLocalCodex({
       stockCodexPath: "/synthetic/broken",
       arguments: ["app-server"],
       environment: { CODEX_HOME: path.join(directory, "home"), CODEXHOST_DATA_DIR: directory },
-      diagnosticOutput: new PassThrough(),
+      diagnosticOutput: diagnostics,
       deferStart: true,
       remoteControl: true,
     });
@@ -388,6 +390,9 @@ describe("local Codex read-only identity startup", () => {
       environment: { BROWSER_USE_ACCESS_PIPE_PATH: "first" },
     });
     await expect(local.officialRuntimeScope.start()).rejects.toThrow("unavailable");
+    const log = diagnostics.read()?.toString();
+    expect(log).toContain("ENOENT");
+    expect(log).not.toContain("sensitive startup details");
     const attachment = new AbortController();
     const configuration = {
       stockCodexPath: "/synthetic/desktop-codex",
@@ -415,20 +420,24 @@ describe("local Codex read-only identity startup", () => {
       nativeFixture();
       if (factoryThrows)
         vi.mocked(createOwnedLoopbackBackend).mockImplementationOnce(() => {
-          throw new Error("Synthetic factory failure");
+          throw Object.assign(new Error("sensitive factory details"), { code: "EACCES" });
         });
       const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-factory-recovery-"));
       temporaryDirectories.add(directory);
+      const diagnostics = new PassThrough();
       const local = await prepareLocalCodex({
         stockCodexPath: factoryThrows ? "/synthetic/broken" : path.resolve("codexhost-shim"),
         arguments: ["app-server"],
         environment: { CODEX_HOME: path.join(directory, "home") },
-        diagnosticOutput: new PassThrough(),
+        diagnosticOutput: diagnostics,
         deferStart: true,
         remoteControl: true,
       });
       prepared.add(local);
       await expect(local.officialRuntimeScope.start()).rejects.toThrow("unavailable");
+      const log = diagnostics.read()?.toString();
+      expect(log).toContain(factoryThrows ? "EACCES" : "no compatible Codex executable found");
+      expect(log).not.toContain("sensitive factory details");
       expect(local.officialRuntimeScope.owner.generation).toBe(0);
       const configuration = {
         stockCodexPath: "/synthetic/desktop-codex",
@@ -657,6 +666,46 @@ describe("local Codex read-only identity startup", () => {
     expect(saved.arguments).toEqual(["app-server"]);
   });
 
+  it("drops Desktop browser MCP arguments and access context after the last disconnect", async () => {
+    nativeFixture();
+    const local = await startLocal(true);
+    const attachment = new AbortController();
+    const overrides = ["-c", 'mcp_servers.node_repl.args=["fixture"]'];
+    await configureStartup(
+      local,
+      {
+        stockCodexPath: "/synthetic/codex",
+        arguments: ["app-server"],
+        environment: {
+          CODEXHOST_DESKTOP_BROWSER_MCP_ARGUMENTS: JSON.stringify(overrides),
+          BROWSER_USE_ACCESS_EXECUTOR_ID: "executor",
+          BROWSER_USE_ACCESS_PIPE_PATH: "pipe",
+          BROWSER_USE_ACCESS_VERIFYING_IDENTITY: "identity",
+        },
+      },
+      attachment.signal,
+    );
+    await local.officialRuntimeScope.start();
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        arguments: ["app-server", ...overrides],
+        environment: expect.objectContaining({
+          BROWSER_USE_ACCESS_EXECUTOR_ID: "executor",
+          BROWSER_USE_ACCESS_PIPE_PATH: "pipe",
+          BROWSER_USE_ACCESS_VERIFYING_IDENTITY: "identity",
+        }),
+      }),
+    );
+    attachment.abort();
+    nativeFixture();
+    await local.officialRuntimeScope.refreshBeforeRequest();
+    const invocation = vi.mocked(createOwnedLoopbackBackend).mock.calls.at(-1)?.[0];
+    expect(invocation?.arguments).toEqual(["app-server"]);
+    expect(invocation?.environment).not.toHaveProperty("BROWSER_USE_ACCESS_EXECUTOR_ID");
+    expect(invocation?.environment).not.toHaveProperty("BROWSER_USE_ACCESS_PIPE_PATH");
+    expect(invocation?.environment).not.toHaveProperty("BROWSER_USE_ACCESS_VERIFYING_IDENTITY");
+  });
+
   it.each(desktopConnectionVariables)("refreshes idle backend on %s", async (key) => {
     const first = nativeFixture();
     const local = await startLocal(true);
@@ -877,6 +926,162 @@ describe("local Codex read-only identity startup", () => {
     expect(diagnostics.read()?.toString()).toContain("preserving active official Codex work");
   });
 
+  it("replaces an idle backend with updated Desktop arguments after an active Turn", async () => {
+    const first = nativeFixture();
+    const diagnostics = new PassThrough();
+    const local = await startLocal(true, undefined, diagnostics);
+    const scope = local.officialRuntimeScope;
+    const client = new OfficialRuntimeClient({ scope, output: async () => {} });
+    await client.initialize();
+    await client.initializeProtocol({ clientInfo: { name: "fixture", version: "1" } });
+    const turn = {
+      threadId: "active-thread",
+      turn: { id: "active-turn", status: "inProgress" },
+    };
+    first.notify({ method: "turn/started", params: turn });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+    const configuration = {
+      stockCodexPath: "/synthetic/codex",
+      arguments: ["app-server", "--analytics-default-enabled"],
+      environment: {},
+    };
+    await configureStartup(local, configuration);
+    expect(first.stop).not.toHaveBeenCalled();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(1);
+    expect(diagnostics.read()?.toString()).toContain("preserving active official Codex work");
+
+    first.notify({
+      method: "turn/completed",
+      params: { ...turn, turn: { ...turn.turn, status: "completed" } },
+    });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(false));
+    const replacement = nativeFixture();
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(2);
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({ arguments: configuration.arguments }),
+    );
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(scope.owner.generation).toBe(2);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledTimes(2);
+    expect(replacement.requests.filter(({ method }) => method === "thread/start")).toHaveLength(2);
+    await client.close();
+  });
+
+  it("replaces an idle backend with an updated stock Codex path after an active Turn", async () => {
+    const first = nativeFixture();
+    const diagnostics = new PassThrough();
+    const local = await startLocal(true, undefined, diagnostics);
+    const scope = local.officialRuntimeScope;
+    const client = new OfficialRuntimeClient({ scope, output: async () => {} });
+    await client.initialize();
+    await client.initializeProtocol({ clientInfo: { name: "fixture", version: "1" } });
+    const turn = {
+      threadId: "active-thread",
+      turn: { id: "active-turn", status: "inProgress" },
+    };
+    first.notify({ method: "turn/started", params: turn });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+    const configuration = {
+      stockCodexPath: "/synthetic/replacement-codex",
+      arguments: ["-c", "features.code_mode_host=true", "app-server"],
+      environment: {},
+    };
+    await configureStartup(local, configuration);
+    expect(first.stop).not.toHaveBeenCalled();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(1);
+    expect(diagnostics.read()?.toString()).toContain("preserving active official Codex work");
+
+    first.notify({
+      method: "turn/completed",
+      params: { ...turn, turn: { ...turn.turn, status: "completed" } },
+    });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(false));
+    const replacement = nativeFixture();
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(2);
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stockCodexPath: configuration.stockCodexPath }),
+    );
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(scope.owner.generation).toBe(2);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledTimes(2);
+    expect(replacement.requests.filter(({ method }) => method === "thread/start")).toHaveLength(2);
+    await client.close();
+  });
+
+  it("keeps the Remote Control invocation when refreshing for attached Desktop context", async () => {
+    const first = nativeFixture();
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-remote-refresh-"));
+    temporaryDirectories.add(directory);
+    const local = await prepareLocalCodex({
+      stockCodexPath: "/synthetic/remote-codex",
+      arguments: ["app-server"],
+      environment: { CODEX_HOME: path.join(directory, "home") },
+      diagnosticOutput: new PassThrough(),
+      deferStart: true,
+      remoteControl: true,
+    });
+    prepared.add(local);
+    const scope = local.officialRuntimeScope;
+    const client = new OfficialRuntimeClient({ scope, output: async () => {} });
+    await client.initialize();
+    await client.initializeProtocol({ clientInfo: { name: "fixture", version: "1" } });
+    const turn = {
+      threadId: "active-thread",
+      turn: { id: "active-turn", status: "inProgress" },
+    };
+    first.notify({ method: "turn/started", params: turn });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+    await configureStartup(local, {
+      stockCodexPath: "/synthetic/desktop-codex",
+      arguments: ["app-server", "--analytics-default-enabled"],
+      environment: { BROWSER_USE_ACCESS_PIPE_PATH: "pipe-2" },
+    });
+    expect(first.stop).not.toHaveBeenCalled();
+    expect(scope.owner.generation).toBe(1);
+
+    first.notify({
+      method: "turn/completed",
+      params: { ...turn, turn: { ...turn.turn, status: "completed" } },
+    });
+    await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(false));
+    nativeFixture();
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(scope.owner.generation).toBe(2);
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stockCodexPath: "/synthetic/remote-codex",
+        arguments: ["app-server"],
+        environment: expect.objectContaining({ BROWSER_USE_ACCESS_PIPE_PATH: "pipe-2" }),
+      }),
+    );
+    await expect(client.request("thread/start", {})).resolves.toMatchObject({
+      result: { thread: { id: "voice-thread" } },
+    });
+    expect(scope.owner.generation).toBe(2);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(createOwnedLoopbackBackend).toHaveBeenCalledTimes(2);
+    await client.close();
+  });
+
   it("recovers the local backend so an existing client can explicitly retry voice startup", async () => {
     const first = nativeFixture();
     const local = await startLocal();
@@ -975,4 +1180,151 @@ describe("local Codex read-only identity startup", () => {
     ).toBe(true);
     expect(f.connect).toHaveBeenCalledOnce();
   });
+
+  it("finishes an in-flight account refresh before releasing Desktop registration", async () => {
+    const fakeHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-refresh-"));
+    temporaryDirectories.add(fakeHome);
+    vi.stubEnv("HOME", fakeHome);
+    vi.stubEnv("USERPROFILE", fakeHome);
+    try {
+      const startup = {
+        stockCodexPath: "/synthetic/codex",
+        arguments: ["app-server"],
+        environment: {},
+      };
+      const local = await prepareLocalCodex({
+        ...startup,
+        diagnosticOutput: new PassThrough(),
+        deferStart: true,
+      });
+      prepared.add(local);
+      const desktop = new AbortController();
+      await configureStartup(local, startup, desktop.signal);
+      const backend = nativeFixture();
+      const scope = local.officialRuntimeScope;
+      await scope.start();
+      const { stdout } = backend.connections[0]!;
+      stdout.cork();
+      const refresh = local.accountControl.refresh?.().catch((error: unknown) => error);
+      await vi.waitFor(() => expect(backend.requests.at(-1)?.method).toBe("account/read"));
+      expect(scope.gate.busy).toBe(false);
+      desktop.abort();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(backend.stop).not.toHaveBeenCalled();
+      stdout.uncork();
+      expect(await refresh).toMatchObject({ phase: "ready" });
+      await vi.waitFor(() => expect(backend.stop).toHaveBeenCalledOnce());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([false, true])(
+    "reconciles shared-home Remote Control without another request (active Turn=%s)",
+    async (active) => {
+      const fakeHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-attach-"));
+      temporaryDirectories.add(fakeHome);
+      vi.stubEnv("HOME", fakeHome);
+      vi.stubEnv("USERPROFILE", fakeHome);
+      try {
+        const startup = {
+          stockCodexPath: "/synthetic/codex",
+          arguments: ["-c", "features.code_mode_host=true", "app-server"],
+          environment: {},
+        };
+        const local = await prepareLocalCodex({
+          ...startup,
+          diagnosticOutput: new PassThrough(),
+          deferStart: true,
+        });
+        prepared.add(local);
+        const scope = local.officialRuntimeScope;
+        const disabled = () =>
+          vi.mocked(createOwnedLoopbackBackend).mock.lastCall?.[0].environment
+            .CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED;
+        const web = nativeFixture();
+        await scope.start();
+        expect(disabled()).toBe("1");
+        const turn = { threadId: "shared", turn: { id: "turn", status: "inProgress" } };
+        const beginWork = async (backend: ReturnType<typeof nativeFixture>) => {
+          backend.notify({ method: "turn/started", params: turn });
+          await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+        };
+        const finishWork = (backend: ReturnType<typeof nativeFixture>) => {
+          expect(backend.stop).not.toHaveBeenCalled();
+          backend.notify({
+            method: "turn/completed",
+            params: { ...turn, turn: { ...turn.turn, status: "completed" } },
+          });
+        };
+        if (active) await beginWork(web);
+        const first = new AbortController();
+        const desktop = nativeFixture();
+        await configureStartup(local, startup, first.signal);
+        if (active) {
+          finishWork(web);
+          await vi.waitFor(() => expect(scope.owner.generation).toBe(2));
+        } else {
+          await scope.start();
+        }
+        expect(web.stop).toHaveBeenCalledOnce();
+        expect(disabled()).toBeUndefined();
+        const second = new AbortController();
+        await configureStartup(local, startup, second.signal);
+        first.abort();
+        await scope.refreshBeforeRequest();
+        expect(desktop.stop).not.toHaveBeenCalled();
+        await scope.stop();
+        const restarted = nativeFixture();
+        await scope.start();
+        expect(disabled()).toBeUndefined();
+        if (active) await beginWork(restarted);
+        second.abort();
+        if (active) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          finishWork(restarted);
+        }
+        await vi.waitFor(() => expect(restarted.stop).toHaveBeenCalledOnce());
+        expect(scope.owner.running).toBe(false);
+        nativeFixture();
+        await scope.start();
+        expect(disabled()).toBe("1");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    ["direct Desktop", false, false, undefined, true],
+    ["default ~/.codex", false, undefined, "1", false],
+    ["default ~/.codex with remoteControl: false", false, false, "1", false],
+    ["default ~/.codex with remoteControl: true", false, true, undefined, false],
+    ["custom CODEX_HOME", true, undefined, undefined, false],
+  ] as const)(
+    "wires Remote Control disable env for %s",
+    async (_label, customHome, remoteControl, disabled, directDesktop) => {
+      nativeFixture();
+      const fakeHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-env-"));
+      temporaryDirectories.add(fakeHome);
+      vi.stubEnv("HOME", fakeHome);
+      vi.stubEnv("USERPROFILE", fakeHome);
+      try {
+        const local = await prepareLocalCodex({
+          stockCodexPath: "/synthetic/codex",
+          arguments: ["app-server"],
+          environment: customHome ? { CODEX_HOME: path.join(fakeHome, "custom") } : {},
+          diagnosticOutput: new PassThrough(),
+          directDesktop,
+          ...(remoteControl !== undefined ? { remoteControl } : {}),
+        });
+        prepared.add(local);
+        expect(createOwnedLoopbackBackend).toHaveBeenCalledOnce();
+        const env = vi.mocked(createOwnedLoopbackBackend).mock.lastCall?.[0].environment;
+        expect(env?.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED).toBe(disabled);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });

@@ -26,11 +26,12 @@ import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
 import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
+import { MarkdownTable } from "./MarkdownTable.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
-import { parseFileLink } from "./file-link.ts";
+import { isLocalFilePath, parseFileLink } from "./file-link.ts";
 import { linkContextMenuProps } from "./link-context-menu.ts";
 import { freshImageUrl, nextImageLoad } from "./image-load.ts";
-import { renderTexToReact } from "./katex.tsx";
+import { LazyKatexMath } from "./lazy-katex.tsx";
 import { LinkIconMedium, classifyLinkPath } from "../LinkIcon.tsx";
 import { useMarkdownDelegate } from "./MarkdownDelegate.tsx";
 import {
@@ -40,10 +41,11 @@ import {
   withLeadingGlyph,
 } from "./MarkdownAnchor.tsx";
 import { HoverCard } from "../HoverCard.tsx";
-import { responseAnnotationIndex } from "@codexhost/shared-contracts";
+import { responseAnnotationIndex } from "@codexhost/shared-contracts/annotations";
 import { ResponseAnnotationLabel } from "../ResponseAnnotation.tsx";
 import type { ResponseAnnotationLabels, ResponseAnnotationView } from "../ResponseAnnotation.tsx";
 import { ImageLightbox } from "../ImageLightbox.tsx";
+import { routeAnnotatedFileToComposer } from "../image-annotator-core.ts";
 import { ImagePreview } from "../ImagePreview.tsx";
 import { IconLoadingOutlineRegular } from "../icons/index.tsx";
 import type { PositionedBlock } from "./incremental.ts";
@@ -189,10 +191,19 @@ export interface MarkdownFileMentions {
   /**
    * Resolve one inline-code token.
    * @param value - The authored token, exactly as written.
-   * @returns The opener with its accessible label and full-path title, or
-   * undefined when the token names no known file — it then stays inert code.
+   * @returns The opener with its accessible label, full-path title, and
+   * optional resolved path and line for file actions and icon classification,
+   * or undefined when the token names no known file — it then stays inert code.
    */
-  resolve(value: string): { open: () => void; label: string; title: string } | undefined;
+  resolve(value: string):
+    | {
+        open: () => void;
+        label: string;
+        title: string;
+        path?: string | undefined;
+        line?: number | undefined;
+      }
+    | undefined;
 }
 
 /**
@@ -453,28 +464,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       // file; the resolver, not this renderer, decides what names a file.
       // Inside an anchor the token stays inert — a button cannot nest there.
       const mention = context.inLink === true ? undefined : context.fileMentions?.resolve(value);
-      if (mention !== undefined) {
-        return (
-          <code key={key}>
-            <button
-              type="button"
-              className={css.fileMention}
-              title={mention.title}
-              aria-label={mention.label}
-              aria-description={mention.title}
-              onClick={(event) => {
-                if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
-                mention.open();
-              }}
-            >
-              {withLeadingGlyph(
-                <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />,
-                [value],
-              )}
-            </button>
-          </code>
-        );
-      }
+      if (mention !== undefined)
+        return <MarkdownFileCitation key={key} path={value} citation={mention} inline />;
       return <code key={key}>{value}</code>;
     }
     case "codexAnnotation": {
@@ -502,24 +493,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
         context.inLink === true || node.path.trim() === ""
           ? undefined
           : context.fileCitations?.resolve(node.path);
-      if (citation !== undefined) {
-        return (
-          <code key={key}>
-            <button
-              type="button"
-              className={css.fileMention}
-              title={citation.title}
-              aria-label={citation.label}
-              onClick={citation.open}
-            >
-              {withLeadingGlyph(
-                <LinkIconMedium kind={classifyLinkPath(node.path)} className={css.linkIcon} />,
-                [node.path],
-              )}
-            </button>
-          </code>
-        );
-      }
+      if (citation !== undefined)
+        return <MarkdownFileCitation key={key} path={node.path} citation={citation} />;
       // Without an opener vocabulary the marker keeps its raw spelling, so no
       // citation information is lost (matching the file-mention fallback).
       return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
@@ -530,9 +505,9 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case "code":
       return renderCode(node, key, context);
     case "math":
-      return <Fragment key={key}>{renderTexToReact(node.value, true)}</Fragment>;
+      return <LazyKatexMath key={key} value={node.value} displayMode={true} />;
     case "inlineMath":
-      return <Fragment key={key}>{renderTexToReact(node.value, false)}</Fragment>;
+      return <LazyKatexMath key={key} value={node.value} displayMode={false} />;
     case "list":
       return renderList(node, key, context);
     case "listItem":
@@ -606,7 +581,7 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
   if (!context.streaming && lang === "math") {
     // ```math fences render as display TeX once settled (rehype-katex parity);
     // its text extraction saw the code block's trailing newline.
-    return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>;
+    return <LazyKatexMath key={key} value={`${node.value}\n`} displayMode={true} />;
   }
   const source = (
     <MarkdownCodeBlock
@@ -707,25 +682,25 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
   // column. Narrower tables — and any table inside a blockquote — fill the
   // column and wrap instead (deepsuite chat TableWrapper parity).
   const wide = columns >= 4 && context.inBlockquote !== true;
+  const table = (
+    <table>
+      {headRow !== undefined && <thead>{renderTableRow(headRow, "th", align, 0, context)}</thead>}
+      {bodyRows.length > 0 && (
+        <tbody>
+          {bodyRows.map((row, index) => renderTableRow(row, "td", align, index + 1, context))}
+        </tbody>
+      )}
+    </table>
+  );
   return (
-    // Wide tables rest with overflow-x hidden (the hover-revealed bar in
-    // MarkdownText.module.css), which drops Chromium's implicit scroller
-    // focusability — the explicit tabindex keeps them keyboard-reachable,
-    // and :focus-visible restores scrolling.
-    <div
+    <MarkdownTable
       key={key}
-      className={clsx(css.tableScroll, wide ? "md-table-wide" : css.tableFill)}
-      tabIndex={wide ? 0 : undefined}
+      wide={wide}
+      copyLabel={context.labels?.code.copyLabel ?? "Copy"}
+      copiedLabel={context.labels?.code.copiedLabel ?? "Copied"}
     >
-      <table>
-        {headRow !== undefined && <thead>{renderTableRow(headRow, "th", align, 0, context)}</thead>}
-        {bodyRows.length > 0 && (
-          <tbody>
-            {bodyRows.map((row, index) => renderTableRow(row, "td", align, index + 1, context))}
-          </tbody>
-        )}
-      </table>
-    </div>
+      {table}
+    </MarkdownTable>
   );
 }
 
@@ -849,7 +824,7 @@ function MarkdownFileLink({
   children,
 }: {
   readonly href: string;
-  readonly file: { path: string; line?: number };
+  readonly file: { path: string; line?: number; endLine?: number };
   readonly glyph: boolean;
   readonly children: ReactNode[];
 }): ReactNode {
@@ -870,6 +845,11 @@ function MarkdownFileLink({
       tabIndex={0}
       className={clsx(css.fileMention, css.fileLink)}
       title={src === undefined ? file.path : undefined}
+      data-file-path={src === undefined ? file.path : undefined}
+      data-file-line={src === undefined && file.line !== undefined ? String(file.line) : undefined}
+      data-file-end-line={
+        src === undefined && file.endLine !== undefined ? String(file.endLine) : undefined
+      }
       {...linkContextMenuProps(onLinkContextMenu, { kind: "file", href, ...file })}
       onClick={(event) => {
         if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
@@ -906,6 +886,48 @@ function MarkdownFileLink({
         </>
       }
     />
+  );
+}
+
+function MarkdownFileCitation({
+  path,
+  citation,
+  inline = false,
+}: {
+  readonly inline?: boolean;
+  readonly path: string;
+  readonly citation: NonNullable<ReturnType<MarkdownFileMentions["resolve"]>>;
+}): ReactNode {
+  const { openFile, onLinkContextMenu } = useMarkdownDelegate();
+  // Keep literal # and % characters in filenames. The owner decides which actions are available.
+  const target = inline ? citation.path : path;
+  const menu = openFile && target && isLocalFilePath(target) ? onLinkContextMenu : undefined;
+  return (
+    <code>
+      <button
+        type="button"
+        className={css.fileMention}
+        title={citation.title}
+        aria-label={citation.label}
+        aria-description={inline ? citation.title : undefined}
+        onClick={(event) => {
+          if (inline && event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false)
+            return;
+          citation.open();
+        }}
+        {...linkContextMenuProps(menu, {
+          kind: "file",
+          href: path,
+          path: target ?? path,
+          ...(inline && citation.line !== undefined ? { line: citation.line } : {}),
+        })}
+      >
+        {withLeadingGlyph(
+          <LinkIconMedium kind={classifyLinkPath(target ?? path)} className={css.linkIcon} />,
+          [path],
+        )}
+      </button>
+    </code>
   );
 }
 
@@ -1114,9 +1136,21 @@ function LoadedMarkdownImage({
         {placeholder}
         {img}
       </button>
-      {open && (
-        <ImageLightbox src={effectiveSrc} alt={alt} labels={preview.labels} onClose={close} />
-      )}
+      <ImageLightbox
+        open={open}
+        src={effectiveSrc}
+        alt={alt}
+        labels={preview.labels}
+        onClose={close}
+        annotate={{
+          fileName: alt || destination,
+          onInsert:
+            preview.onInsertAnnotatedImage === null
+              ? undefined
+              : (preview.onInsertAnnotatedImage ??
+                ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
+        }}
+      />
     </>
   );
 }

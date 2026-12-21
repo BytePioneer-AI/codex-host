@@ -6,11 +6,13 @@ import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { performance } from "node:perf_hooks";
 
 import { describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 
 import { killDeepSeekProcessTree } from "../../src/executable.js";
+import { ModernControlStore } from "../../src/modern/control-store.js";
 import {
   ModernRemoteConnection,
   type ModernRemoteConnectionDependencies,
@@ -47,6 +49,7 @@ function sessionCookie(
     readonly issuedAt?: number;
     readonly expiresAt?: number;
     readonly payloadAuthority?: string;
+    readonly metadata?: Readonly<Record<string, unknown>>;
   } = {},
 ): { readonly cookie: string; readonly setCookie: string } {
   const issuedAt = options.issuedAt ?? COOKIE_ISSUED_AT;
@@ -57,6 +60,7 @@ function sessionCookie(
       authority: options.payloadAuthority ?? authority,
       issuedAt,
       expiresAt,
+      ...options.metadata,
     }),
   ).toString("base64url");
   const signature = createHmac("sha256", COOKIE_SECRET).update(body).digest("base64url");
@@ -933,6 +937,78 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
     await connection.close();
   });
 
+  it.each([8_000, 10_000])(
+    "excludes close handshake time from control recovery health: %i",
+    async (duration) => {
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const sockets: FakeWebSocket[] = [];
+      const { connection } = harness(
+        vi.fn(() => Promise.resolve(authResponse())),
+        {
+          connectionOptions: { closeTimeoutMs: 1 },
+          createWebSocket: () => {
+            if (sockets.length >= 3) {
+              throw new Error("probe connection bound");
+            }
+            const generation = sockets.length + 1;
+            const socket = new FakeWebSocket((message) => {
+              if (message.type === "open") {
+                queueMicrotask(() =>
+                  socket.server(
+                    {
+                      type: "item",
+                      value: {
+                        type: "baseline",
+                        value: {
+                          projections: {
+                            loaded: { asOfSeq: generation, values: { key: generation } },
+                          },
+                        },
+                      },
+                    },
+                    String(message.streamId),
+                  ),
+                );
+              }
+            }, false);
+            const close = socket.close.bind(socket);
+            socket.close = () => {
+              now += 3_000;
+              close();
+            };
+            sockets.push(socket);
+            queueMicrotask(() => socket.open());
+            return socket;
+          },
+        },
+      );
+      const store = new ModernControlStore(connection);
+      try {
+        store.attach("loaded", { asOfSeq: 0, values: { key: 0 } });
+        await store.start();
+        const end = (socket: FakeWebSocket) =>
+          socket.server({ type: "end" }, String(socket.sent[0]!.streamId));
+        end(sockets[0]!);
+        await vi.waitFor(() => expect(store.snapshot("loaded")?.key.value).toBe(2));
+        now += duration;
+        end(sockets[1]!);
+        await vi.waitFor(() => expect(Boolean(store.fault) || sockets.length === 3).toBe(true));
+        if (duration < 10_000) {
+          expect(store.fault?.code).toBe("unavailable");
+          expect(store.snapshot("loaded")?.key.value).toBe(2);
+        } else {
+          await vi.waitFor(() => expect(store.snapshot("loaded")?.key.value).toBe(3));
+          expect(store.fault).toBeUndefined();
+        }
+      } finally {
+        await store.close();
+        await connection.close();
+        clock.mockRestore();
+      }
+    },
+  );
+
   it("terminates each completed stream whose close handshake exceeds the bound", async () => {
     const sockets: FakeWebSocket[] = [];
     const { connection } = harness(
@@ -1208,7 +1284,7 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
     expect(spawnedCommand).toBe(environment.ComSpec);
     expect(spawnedArguments.slice(0, 4)).toEqual(["/d", "/v:off", "/s", "/c"]);
     expect(spawnedArguments.at(-1)).toContain(
-      String.raw`"C:\Program Files\100%% tools\dsh.cmd" "--offline" "--no-install" "@deepseek-ai/dsh" "web" "--no-open" "--host" "127.0.0.1" "--port" "0"`,
+      String.raw`"C:\Program Files\100"^%" tools\dsh.cmd" "--offline" "--no-install" "@deepseek-ai/dsh" "web" "--no-open" "--host" "127.0.0.1" "--port" "0"`,
     );
     expect(spawnedOptions).toMatchObject({ windowsVerbatimArguments: true, detached: false });
     await connection.close();
@@ -1308,6 +1384,13 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
         "invalid session cookie",
       );
     }
+  });
+
+  it("accepts the login metadata DSH 0.3.0 signs into the cookie payload", () => {
+    const { cookie, setCookie } = sessionCookie(AUTHORITY, {
+      metadata: { deviceKind: "unknown", nonce: "A".repeat(22), loginAt: COOKIE_ISSUED_AT },
+    });
+    expect(parseSessionCookie(new Headers({ "set-cookie": setCookie }), AUTHORITY)).toBe(cookie);
   });
 
   it("accepts a dsh-purge port-less cookie name only for the same host", () => {

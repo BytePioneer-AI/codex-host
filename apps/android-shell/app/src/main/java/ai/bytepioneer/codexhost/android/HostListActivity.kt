@@ -68,6 +68,7 @@ internal class HostListActivity : NativeActivity() {
         val openPair = { if (!deleting) startActivity(Intent(this, PairHostActivity::class.java)) }
         findViewById<MaterialButton>(R.id.emptyAddButton).setOnClickListener { openPair() }
         findViewById<MaterialButton>(R.id.addHostButton).setOnClickListener { openPair() }
+        findViewById<MaterialButton>(R.id.notificationsButton).setOnClickListener { showNotificationSettings() }
         findViewById<MaterialButton>(R.id.checkUpdateButton).setOnClickListener {
             HostActions.checkForUpdates(this, { checking }, { checking = it }, ::openInBrowser)
         }
@@ -194,11 +195,14 @@ internal class HostListActivity : NativeActivity() {
         fun bind(value: HostProfile) {
             profile = value
             name.text = value.name
-            address.text = value.origin
+            address.text = value.displayAddress
 
             val parsedOrigin = Origin.parse(value.origin)
-            val secure = parsedOrigin?.secure == true
-            val privateCleartext = parsedOrigin != null && !secure && NetworkSecurityPolicy.isPrivateOrLoopback(parsedOrigin)
+            val parsedRelayOrigin = value.relayV2?.let { Origin.parse(it.relayUrl) }
+            val secure = parsedOrigin?.secure == true && (parsedRelayOrigin == null || parsedRelayOrigin.secure)
+            val privateCleartext = parsedOrigin != null && !secure &&
+                NetworkSecurityPolicy.isPrivateOrLoopback(parsedOrigin) &&
+                (parsedRelayOrigin == null || parsedRelayOrigin.secure || NetworkSecurityPolicy.isPrivateOrLoopback(parsedRelayOrigin))
             val accent = ContextCompat.getColor(
                 this@HostListActivity,
                 if (secure) R.color.brand_emerald_text else R.color.warn_amber,

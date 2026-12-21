@@ -478,11 +478,27 @@ describe("real Adapter inside the real Host", () => {
         params: { turn: { status: "completed" } },
       });
       // Asked before the prompt returned: completing the Turn keeps the card of
-      // the still open owner, and the idle Thread still lists it.
+      // the still open owner, and the idle Thread still lists it without staying active.
       await vi.waitFor(async () => expect(await list()).toHaveLength(1));
       expect((await list())[0]).toMatchObject({
         turnId: first,
         questions: [{ type: "choice", multiple: true }],
+      });
+      const afterAskStatus = fixture.collector.messages
+        .filter(
+          (message) =>
+            message.method === "thread/status/changed" &&
+            (message.params as JsonObject | undefined)?.threadId === thread.id,
+        )
+        .at(-1);
+      expect(afterAskStatus?.params).toMatchObject({
+        threadId: thread.id,
+        status: { type: "idle" },
+      });
+      expect(
+        await request("thread/read", { threadId: thread.id, includeTurns: false }),
+      ).toMatchObject({
+        thread: { status: { type: "idle" } },
       });
 
       const secondOffset = fixture.collector.messages.length;

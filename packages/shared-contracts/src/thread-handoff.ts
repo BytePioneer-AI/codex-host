@@ -1,13 +1,18 @@
 import { z } from "zod";
 
+import { roleSlugSchema } from "./agent-role.js";
 import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "./ids.js";
 
 const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0, {
   message: "Value must not be empty or whitespace",
 });
 
-export const THREAD_HANDOFF_METHOD = "codexhost/thread/handoff";
-export const WEB_HANDOFF_PROJECTION = "codexhostHandoff";
+export { THREAD_HANDOFF_METHOD, WEB_HANDOFF_PROJECTION } from "./web-constants.js";
+export const THREAD_HANDOFF_CAPABILITIES_METHOD = "codexhost/thread/handoff/capabilities";
+export const THREAD_HANDOFF_HISTORY_METHOD = "codexhost/thread/handoff/history";
+
+export const threadHandoffCapabilitiesResultSchema = z.object({ watchRebindV1: z.boolean() });
+export type ThreadHandoffCapabilitiesResult = z.infer<typeof threadHandoffCapabilitiesResultSchema>;
 
 export const threadHandoffExpectedGroupMemberSchema = z
   .object({
@@ -30,7 +35,14 @@ export const threadHandoffParamsSchema = z
       .max(128)
       .regex(/^[A-Za-z0-9._~-]+$/u, "Thinking option ID must use transport-safe characters")
       .optional(),
+    /**
+     * Hand off to a configured Role. The Host reads the Role and uses its Harness, Model,
+     * Thinking option, instructions, and identity. `targetHarnessId` must equal the Role's
+     * Harness; explicit `targetModel` / `targetThinkingOptionId` still take precedence.
+     */
+    targetRoleSlug: roleSlugSchema.optional(),
     rebindGroupMembers: z.boolean().optional(),
+    rebindWatches: z.boolean().optional(),
     expectedGroupMember: threadHandoffExpectedGroupMemberSchema.optional(),
   })
   .strict();
@@ -56,6 +68,40 @@ export const threadHandoffGroupRebindFailureSchema = z.object({
 
 export type ThreadHandoffGroupRebindFailure = z.infer<typeof threadHandoffGroupRebindFailureSchema>;
 
+const watchIdentitySchema = z.object({
+  id: nonBlankTextSchema,
+  provider: nonBlankTextSchema.max(128),
+  kind: nonBlankTextSchema.max(128),
+  threadId: nonBlankTextSchema.optional(),
+  memberCount: z.int().positive().optional(),
+  hostId: nonBlankTextSchema.optional(),
+});
+
+function hasWatchThread(item: { kind: string; threadId?: string | undefined }) {
+  return item.kind === "watchSet" || item.threadId !== undefined;
+}
+
+export const threadHandoffReboundWatchSchema = watchIdentitySchema
+  .extend({
+    previousState: nonBlankTextSchema,
+    status: z.enum(["rebound"]),
+  })
+  .refine(hasWatchThread, "A single watch requires a Thread identifier");
+export type ThreadHandoffReboundWatch = z.infer<typeof threadHandoffReboundWatchSchema>;
+
+export const threadHandoffInFlightWatchSchema = watchIdentitySchema
+  .extend({
+    reason: nonBlankTextSchema,
+  })
+  .refine(hasWatchThread, "A single watch requires a Thread identifier");
+export type ThreadHandoffInFlightWatch = z.infer<typeof threadHandoffInFlightWatchSchema>;
+
+export const threadHandoffWatchRebindFailureSchema = watchIdentitySchema.partial().extend({
+  code: nonBlankTextSchema.optional(),
+  message: nonBlankTextSchema,
+});
+export type ThreadHandoffWatchRebindFailure = z.infer<typeof threadHandoffWatchRebindFailureSchema>;
+
 export const threadHandoffMetadataSchema = z
   .object({
     sourceThreadId: hostThreadIdSchema,
@@ -76,11 +122,38 @@ export const threadHandoffMetadataSchema = z
 
 export type ThreadHandoffMetadata = z.infer<typeof threadHandoffMetadataSchema>;
 
+export const threadHandoffHistoryTurnSchema = z.object({
+  turnNumber: z.number().int().positive(),
+  messages: z.array(
+    z.object({
+      id: z.string(),
+      role: z.enum(["user", "agent"]),
+      text: z.string(),
+    }),
+  ),
+});
+
+export const threadHandoffHistoryParamsSchema = z.strictObject({
+  targetThreadId: hostThreadIdSchema,
+  beforeTurn: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+});
+
+export const threadHandoffHistoryPageSchema = z.object({
+  turns: z.array(threadHandoffHistoryTurnSchema),
+  nextBeforeTurn: z.number().int().positive().nullable(),
+  sourceHandoff: threadHandoffMetadataSchema.nullable(),
+});
+
+export type ThreadHandoffHistoryPage = z.infer<typeof threadHandoffHistoryPageSchema>;
+
 export const threadHandoffResultSchema = z.object({
   threadId: hostThreadIdSchema,
   handoff: threadHandoffMetadataSchema,
   reboundGroups: z.array(threadHandoffReboundGroupSchema).optional(),
   groupRebindFailures: z.array(threadHandoffGroupRebindFailureSchema).optional(),
+  reboundWatches: z.array(threadHandoffReboundWatchSchema).optional(),
+  inFlightWatches: z.array(threadHandoffInFlightWatchSchema).optional(),
+  watchRebindFailures: z.array(threadHandoffWatchRebindFailureSchema).optional(),
 });
 
 export type ThreadHandoffResult = z.infer<typeof threadHandoffResultSchema>;

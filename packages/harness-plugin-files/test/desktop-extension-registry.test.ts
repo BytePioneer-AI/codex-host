@@ -209,17 +209,18 @@ it("indexes a commit-pinned Raw logo for a source zipball", async () => {
     manifest: { icon: "images/my logo.png" },
     extras: [{ name: "owner-repo-sha/images/my logo.png", data: png }],
   });
+  const codeloadZip = `https://codeload.github.com/owner/repo/legacy.zip/${sha}`;
   vi.stubGlobal("fetch", async (url: URL) => {
     if (url.href === `${api}/releases/latest`) return new Response(null, { status: 404 });
     if (url.href === `${api}/commits?per_page=1`)
       return Response.json([{ sha, commit: { committer: { date: publishedAt } } }]);
-    if (url.href === `${api}/zipball/${sha}`) return new Response(new Uint8Array(archive));
+    if (url.href === codeloadZip) return new Response(new Uint8Array(archive));
     if (url.href === rawIcon) return new Response(new Uint8Array(png));
     if (url.href === api) return Response.json({});
     throw new Error(`Unexpected request: ${url.href}`);
   });
   expect(JSON.parse(await syncCatalog()).extensions).toMatchObject([
-    { id: "sample", icon: rawIcon },
+    { id: "sample", icon: rawIcon, downloadUrl: codeloadZip },
   ]);
 });
 

@@ -8,6 +8,10 @@
 export { Button } from "./Button.tsx";
 export type { ButtonVariant } from "./Button.tsx";
 export { Input } from "./Input.tsx";
+export { NumberInput } from "./NumberInput.tsx";
+export type { NumberInputProps } from "./NumberInput.tsx";
+export { ColorPickerPanel } from "./ColorPickerPanel.tsx";
+export type { ColorPickerPanelProps, ColorPreset } from "./ColorPickerPanel.tsx";
 export { Textarea } from "./Textarea.tsx";
 export type { TextareaProps } from "./Textarea.tsx";
 export { SelectField } from "./SelectField.tsx";
@@ -16,10 +20,20 @@ export { SearchField } from "./SearchField.tsx";
 export { InlineEditor } from "./InlineEditor.tsx";
 export { Switch } from "./Switch.tsx";
 export { Checkbox } from "./Checkbox.tsx";
+export type { CheckboxProps } from "./Checkbox.tsx";
 export { SegmentedControl } from "./SegmentedControl.tsx";
 export type { SegmentedControlOption } from "./SegmentedControl.tsx";
 export { SegmentedTabs } from "./SegmentedTabs.tsx";
 export type { SegmentedTab } from "./SegmentedTabs.tsx";
+export { SlidingTabs } from "./SlidingTabs.tsx";
+export type {
+  SlidingTabOption,
+  SlidingTabsProps,
+  SlidingTabsSize,
+  SlidingTabsVariant,
+} from "./SlidingTabs.tsx";
+export { SlidingListHighlight } from "./SlidingListHighlight.tsx";
+export type { SlidingListHighlightProps } from "./SlidingListHighlight.tsx";
 
 /* ==================== Overlays, Menus & Feedback ==================== */
 
@@ -44,6 +58,33 @@ export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
+export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
+export {
+  ANNOTATED_IMAGE_INSERT_EVENT,
+  ANNOTATION_COLORS,
+  ANNOTATION_SIZE_PRESETS,
+  DEFAULT_IMAGE_ANNOTATOR_LABELS,
+  buildAnnotatedFilename,
+  constrainDragPoint,
+  interpolateMosaicPoints,
+  nextAnnotationNumber,
+  renderAnnotationItem,
+  resolveImageAnnotatorLabels,
+  routeAnnotatedFileToComposer,
+  scaleAnnotationItem,
+  scaleStrokeWidth,
+} from "./image-annotator-core.ts";
+export type {
+  AnnotatedImageInsertDetail,
+  AnnotationItem,
+  AnnotationPoint,
+  AnnotationSizeKey,
+  AnnotationSizePreset,
+  AnnotationTool,
+  ImageAnnotatorLabels,
+  ImageLightboxAnnotateProps,
+} from "./image-annotator-core.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 
@@ -61,6 +102,8 @@ export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export { Skeleton } from "./Skeleton.tsx";
+export type { SkeletonProps } from "./Skeleton.tsx";
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
 export { ApprovalCard, partitionApprovalCardActions } from "./ApprovalCard.tsx";
 export type {
@@ -195,7 +238,13 @@ export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
 export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
-export { harnessIconSources, setHarnessIconSourceResolver } from "./harness-icon-sources.ts";
+export {
+  harnessIconSources,
+  harnessIconSourcesVersion,
+  notifyHarnessIconSourcesChanged,
+  setHarnessIconSourceResolver,
+  subscribeHarnessIconSources,
+} from "./harness-icon-sources.ts";
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export { RoleAvatar } from "./RoleAvatar.tsx";
 export type { RoleAvatarProps } from "./RoleAvatar.tsx";
@@ -210,6 +259,7 @@ export {
   subscribeRoleAvatars,
 } from "./role-avatars.ts";
 export type { RoleAvatarIdentity } from "./role-avatars.ts";
+export { groupAvatarUrl, setGroupAvatarUrlResolver } from "./group-avatars.ts";
 export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
 export { IconBellOutlineRegular } from "./icons/bell.tsx";
 export * from "./icons/index.tsx";
@@ -222,6 +272,7 @@ export {
   IconSettingsExtensionsOutline,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
+  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";
@@ -237,6 +288,8 @@ export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./Ref
 export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
 export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
 export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";
+export { OsPlatformIcon, normalizeOsPlatform } from "./OsPlatformIcon.tsx";
+export type { OsPlatformIconProps, OsPlatformKind } from "./OsPlatformIcon.tsx";
 export { FileTypeIcon, classifyFileType, fileExtension } from "./FileTypeIcon.tsx";
 export type {
   CodeFileType,
@@ -261,14 +314,19 @@ export { useAnchoredMaxHeight } from "./useAnchoredMaxHeight.ts";
 export { useAnchoredPosition } from "./useAnchoredPosition.ts";
 export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
 export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
+export { usePresenceExit } from "./usePresenceExit.ts";
+export type { PresenceExitState } from "./usePresenceExit.ts";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
 export {
   closeTopModal,
+  dismissBackLayer,
   foregroundModals,
   isBehindModal,
   modalSelector,
   topModal,
+  subscribeBackLayerOpen,
+  useBackDismiss,
   useModalLayer,
 } from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
@@ -279,3 +337,57 @@ export { relativeTime } from "./relative-time.ts";
 export type { RelativeTime, RelativeTimeUnit } from "./relative-time.ts";
 export { rankByName } from "./rank-by-name.ts";
 export { isDarwinDesktop } from "./darwin-desktop.ts";
+
+/* ==================== Virtualized Transcript Scroll Primitives ==================== */
+
+export {
+  canWriteFollow,
+  computeDistanceFromBottom,
+  computePreSubmitDistanceFromBottom,
+  computeShowReturnButton,
+  createFollowPolicyState,
+  hasUnseenScrollWrite,
+  MAX_PROGRAMMATIC_MARKS,
+  OWN_INPUT_FOLLOW_THRESHOLD_PX,
+  PROGRAMMATIC_SCROLL_TOLERANCE_PX,
+  ProgrammaticScrollMarks,
+  REATTACH_DISTANCE_PX,
+  reduceFollowPolicy,
+  shouldAdjustForRowResize,
+  SHOW_RETURN_BUTTON_DISTANCE_PX,
+} from "./chat-scroll/follow-policy.ts";
+export type {
+  FollowMetrics,
+  FollowMode,
+  FollowPolicyAction,
+  FollowPolicyState,
+  ProgrammaticScrollMark,
+  ScrollCause,
+  ScrollDirection,
+} from "./chat-scroll/follow-policy.ts";
+export {
+  applyMarkedReflowScroll,
+  isReversedVerticalScroller,
+  logicalToRawScrollTop,
+  normalizedScrollMetrics,
+  normalizeScrollPosition,
+  registerReflowScrollWriter,
+  scrollMetrics,
+  writeLogicalScrollTop,
+} from "./chat-scroll/scroll-metrics.ts";
+export type { NormalizedScrollMetrics, ViewportMetrics } from "./chat-scroll/scroll-metrics.ts";
+export {
+  MAX_KEPT_ROW_SIZE_SESSIONS,
+  SessionRowSizeCache,
+  sessionRowSizeCache,
+} from "./chat-scroll/session-row-sizes.ts";
+export type { SessionRowSizeEntry } from "./chat-scroll/session-row-sizes.ts";
+export {
+  estimateMarkdownVisualLines,
+  isEditableScrollTarget,
+  isIOSWebKitBrowser,
+  measureExactBlockHeight,
+  OLDER_HISTORY_PREFETCH_PX,
+  useRetainedKeySequence,
+  VIRTUAL_WINDOW_OVERSCAN,
+} from "./chat-scroll/virtual-helpers.ts";

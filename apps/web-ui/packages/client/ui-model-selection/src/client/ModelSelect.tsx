@@ -28,7 +28,11 @@
  * chevron, and each row whose value that selection carries shows one in place
  * of its check mark.
  */
-import { MenuSurface } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  MenuSurface,
+  SlidingListHighlight,
+  usePresenceExit,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   useEffect,
   useId,
@@ -58,6 +62,7 @@ import {
   shouldAutoFocusTextInput,
   StateDot,
   Toast,
+  useBackDismiss,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ModelSelectInjected } from "./slots.ts";
@@ -96,6 +101,7 @@ interface EffortChoice {
 
 /** Unplaced portal card: hidden but laid out at a fixed origin so offsetWidth/offsetHeight are real (Menu primitive's measure pass). */
 const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
+const MENU_EXIT_MS = 140;
 
 /**
  * Render the composer model seat.
@@ -121,6 +127,7 @@ export function ModelSelect({
   const [pane, setPane] = useState<Pane>("root");
   const [query, setQuery] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
+  const [modelKeyboardNav, setModelKeyboardNav] = useState(false);
   const [selectionFocus, setSelectionFocus] = useState(false);
   const favorites = useMemo(
     () =>
@@ -134,6 +141,12 @@ export function ModelSelect({
   const [favoritePending, setFavoritePending] = useState(false);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [modelSide, setModelSide] = useState<"left" | "right" | "replace">("left");
+  const [menuSide, setMenuSide] = useState<"top" | "bottom">("top");
+  const { mounted: menuMounted, leaving: menuLeaving } = usePresenceExit(open, MENU_EXIT_MS);
+  const { mounted: modelPanelMounted, leaving: modelPanelLeaving } = usePresenceExit(
+    pane === "model",
+    open && modelSide !== "replace" ? MENU_EXIT_MS : 0,
+  );
   // The in-menu error strip serves catalog loads (its Retry re-runs the
   // load); a rejected SELECTION announces through the transient toast
   // instead, so the strip renders only while the latest failure-capable
@@ -148,6 +161,7 @@ export function ModelSelect({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const modelPanelRef = useRef<HTMLDivElement | null>(null);
   const [menuPos, setMenuPos] = useState<CSSProperties | null>(null);
+  const lastMenuPosRef = useRef<CSSProperties | null>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const modelRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const id = useId();
@@ -238,7 +252,9 @@ export function ModelSelect({
   );
   const effortLabel =
     reasoning === undefined
-      ? state.retainedEffort
+      ? currentChoice === undefined
+        ? state.retainedEffort
+        : undefined
       : (effortChoices.find((level) => level.effort === effectiveEffort)?.label ?? effectiveEffort);
   const { pending } = state;
   const busy = pending !== null;
@@ -340,6 +356,7 @@ export function ModelSelect({
             ? "left"
             : "right";
       setModelSide(side);
+      setMenuSide(y + placedHeight <= rect.top + 1 ? "top" : "bottom");
       const panelMaxHeight = Math.max(0, y + placedHeight - MARGIN);
       setMenuPos({
         left: x,
@@ -362,13 +379,21 @@ export function ModelSelect({
   }, [open, pane, state, query]);
   /* jscpd:ignore-end */
 
-  if (!available) return null;
+  if (menuPos !== null) lastMenuPosRef.current = menuPos;
+  const effectiveMenuPos = menuLeaving ? lastMenuPosRef.current : menuPos;
+
+  useEffect(() => {
+    if (menuMounted) return;
+    lastMenuPosRef.current = null;
+    setPane("root");
+  }, [menuMounted]);
 
   const show = (): void => {
     setSelectionFocus(false);
     triggerRef.current?.focus();
     setQuery("");
     setHighlightedIndex(null);
+    setModelKeyboardNav(false);
     if (state.current === null) paneFocus.current = "model";
     setPane(state.current === null ? "model" : "root");
     setOpen(true);
@@ -378,11 +403,11 @@ export function ModelSelect({
   const changeQuery = (next: string): void => {
     setQuery(next);
     setHighlightedIndex(0);
+    setModelKeyboardNav(true);
   };
 
   const close = (restoreFocus = false): void => {
     setOpen(false);
-    setPane("root");
     if (restoreFocus)
       queueMicrotask(() => {
         triggerRef.current?.focus();
@@ -397,6 +422,7 @@ export function ModelSelect({
   const drill = (): void => {
     setQuery("");
     setHighlightedIndex(null);
+    setModelKeyboardNav(false);
     if (pane === "model") {
       if (showSearch && shouldAutoFocusTextInput()) searchRef.current?.focus();
       else
@@ -416,6 +442,14 @@ export function ModelSelect({
     paneFocus.current = "model-cell";
     setPane("root");
   };
+
+  const dismissMenu = (): void => {
+    if (pane === "model" && state.current !== null) back();
+    else close(true);
+  };
+  useBackDismiss(menuRef, available && open, dismissMenu);
+
+  if (!available) return null;
 
   const moveFocus = (offset: number): void => {
     const inModel =
@@ -441,9 +475,7 @@ export function ModelSelect({
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape" && open) {
       event.preventDefault();
-      // Escape backs out of the Model sibling first, then closes.
-      if (pane === "model" && state.current !== null) back();
-      else close(true);
+      dismissMenu();
       return;
     }
     if (!open) return;
@@ -456,6 +488,7 @@ export function ModelSelect({
       event.preventDefault();
       if (!busy && visibleModels.length > 0) {
         const direction = event.key === "ArrowDown" ? 1 : -1;
+        setModelKeyboardNav(true);
         setHighlightedIndex(
           (activeModelIndex + direction + visibleModels.length) % visibleModels.length,
         );
@@ -685,25 +718,37 @@ export function ModelSelect({
       {/* Portaled to body (Menu primitive's portal mode) so the sidebar and
           column overflow clips cannot crop the card; synthetic events still
           bubble through this React subtree, keeping onKeyDown/onBlur live. */}
-      {open &&
+      {menuMounted &&
         createPortal(
           <div
             ref={menuRef}
             id={`${id}-menu`}
+            data-leaving={menuLeaving ? "true" : undefined}
             className={clsx(
               css.menu,
               pane === "model" && css.modelOpen,
-              pane === "model" && modelSide === "right" && css.modelRight,
+              modelPanelMounted && modelSide === "right" && css.modelRight,
               pane === "model" && modelSide === "replace" && css.modelReplace,
             )}
-            style={menuPos ?? MEASURE_STYLE}
+            style={effectiveMenuPos ?? MEASURE_STYLE}
             aria-label={t("menu.aria")}
             aria-busy={state.status === "loading" || busy}
           >
-            {pane === "model" && (
+            {modelPanelMounted && (
               <MenuSurface
                 ref={modelPanelRef}
                 className={clsx(css.panel, css.modelPanel)}
+                animateSide={
+                  effectiveMenuPos === null
+                    ? undefined
+                    : modelSide === "left"
+                      ? "left"
+                      : modelSide === "right"
+                        ? "right"
+                        : menuSide
+                }
+                animateAlign="end"
+                leaving={menuLeaving || modelPanelLeaving}
                 role="group"
                 aria-label={t("menu.model")}
               >
@@ -832,6 +877,7 @@ export function ModelSelect({
                           className={css.retry}
                           disabled={refreshingModels}
                           onClick={() => {
+                            lastActionRef.current = "load";
                             setRefreshingModels(true);
                             void refreshModels(failure.id)
                               .catch(() => undefined)
@@ -840,6 +886,21 @@ export function ModelSelect({
                         >
                           {t("action.refreshModels")}
                         </button>
+                      ) : refreshModels ? (
+                        <button
+                          type="button"
+                          className={css.retry}
+                          disabled={refreshingModels}
+                          onClick={() => {
+                            lastActionRef.current = "load";
+                            setRefreshingModels(true);
+                            void refreshModels(failure.id)
+                              .catch(() => undefined)
+                              .finally(() => setRefreshingModels(false));
+                          }}
+                        >
+                          {t("action.reload")}
+                        </button>
                       ) : (
                         <button type="button" className={css.retry} onClick={reload}>
                           {t("action.reload")}
@@ -847,12 +908,22 @@ export function ModelSelect({
                       )}
                     </div>
                   ))}
-                <div
+                <SlidingListHighlight
                   id={`${id}-models`}
                   className={clsx(css.groups, "scrollable")}
+                  indicatorClassName={css.listHighlight}
+                  disabled={busy || menuLeaving || modelPanelLeaving || modelKeyboardNav}
                   role="menu"
                   aria-label={t("menu.model")}
                   hidden={filteredGroups.length === 0}
+                  onPointerMove={(event) => {
+                    if (event.pointerType !== "touch" && modelKeyboardNav) {
+                      setModelKeyboardNav(false);
+                    }
+                  }}
+                  onPointerLeave={() => {
+                    if (showSearch) setModelKeyboardNav(true);
+                  }}
                 >
                   {filteredGroups.map((group) =>
                     group.models.map((model) => {
@@ -865,6 +936,8 @@ export function ModelSelect({
                         <div
                           className={css.modelRow}
                           role="none"
+                          data-slide-item=""
+                          aria-disabled={busy || undefined}
                           key={modelKey(group.id, model.id)}
                         >
                           <button
@@ -931,7 +1004,7 @@ export function ModelSelect({
                       );
                     }),
                   )}
-                </div>
+                </SlidingListHighlight>
                 {state.status === "ready" && filteredGroups.length === 0 && (
                   <div className={css.empty} role="status">
                     {t(choices.length === 0 ? "empty.models" : "search.empty")}
@@ -942,11 +1015,18 @@ export function ModelSelect({
 
             <MenuSurface
               className={clsx(css.panel, css.thinkingPanel)}
+              animateSide={effectiveMenuPos !== null ? menuSide : undefined}
+              animateAlign="end"
+              leaving={menuLeaving}
               role="menu"
               aria-label={t("menu.effort")}
             >
               <div className={css.panelHeader}>{t("menu.effort")}</div>
-              <div className={css.thinkingOptions}>
+              <SlidingListHighlight
+                className={css.thinkingOptions}
+                indicatorClassName={css.listHighlight}
+                disabled={busy || menuLeaving}
+              >
                 {state.error !== null && lastActionRef.current === "load" && (
                   <div className={css.error}>
                     <span>{t("error.action", { message: state.error })}</span>
@@ -964,6 +1044,7 @@ export function ModelSelect({
                       type="button"
                       role="menuitemradio"
                       aria-checked={effectiveEffort === level.effort}
+                      data-slide-item=""
                       className={clsx(css.option, effectiveEffort === level.effort && css.selected)}
                       key={level.key}
                       disabled={busy}
@@ -987,7 +1068,7 @@ export function ModelSelect({
                     </button>
                   ))
                 )}
-              </div>
+              </SlidingListHighlight>
               <div className={css.modelCellWrap}>
                 <button
                   ref={itemRef()}

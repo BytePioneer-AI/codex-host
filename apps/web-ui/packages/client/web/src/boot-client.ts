@@ -14,6 +14,26 @@ import type {
 } from "@deepseek-ai/dsh-client-modules/client";
 import { STATE_LABELS } from "./loader-status.ts";
 
+/** One statically bundled built-in plugin entry (already in the ESM graph). */
+export interface BuiltinStaticPluginEntry {
+  readonly id: string;
+  readonly module: unknown;
+}
+
+/** One lazily code-split built-in plugin loaded via dynamic ESM `import()`. */
+export interface BuiltinLazyPluginEntry {
+  readonly id: string;
+  readonly load: () => Promise<unknown>;
+}
+
+/** In-memory Cordis Loader.internal adapter backed by statically & lazily bundled ESM modules. */
+export interface StaticBuiltinLoaderInternal {
+  import(specifier: string): Promise<unknown>;
+  importError(id: string): Error | undefined;
+  registerLazy(entries: readonly BuiltinLazyPluginEntry[]): void;
+  setFallback(fallback: Pick<ClientModuleLoader, "import" | "importError">): void;
+}
+
 /**
  * Built-in client plugins shipped by CodexHost (aligned with `apps/web-ui/import-manifest.json`).
  * Any manifest entry outside this set is treated as an optional external DSH extension.
@@ -151,6 +171,130 @@ export async function bootClient(options: ClientBootOptions): Promise<void> {
   } finally {
     offStatus();
   }
+}
+
+/** Create an in-memory Loader.internal serving unified static & lazy ESM built-in plugins. */
+export function createStaticBuiltinLoader(
+  eager: readonly BuiltinStaticPluginEntry[],
+  lazy: readonly BuiltinLazyPluginEntry[] = [],
+): StaticBuiltinLoaderInternal {
+  const staticModules = new Map<string, unknown>();
+  for (const entry of eager) staticModules.set(entry.id, entry.module);
+  const lazyLoaders = new Map<string, () => Promise<unknown>>();
+  for (const entry of lazy) lazyLoaders.set(entry.id, entry.load);
+  const inflight = new Map<string, Promise<unknown>>();
+  const errors = new Map<string, Error>();
+  let fallback: Pick<ClientModuleLoader, "import" | "importError"> | undefined;
+
+  return {
+    registerLazy(entries) {
+      for (const entry of entries) lazyLoaders.set(entry.id, entry.load);
+    },
+    setFallback(nextFallback) {
+      fallback = nextFallback;
+    },
+    importError(id) {
+      return errors.get(id) ?? fallback?.importError(id);
+    },
+    async import(specifier) {
+      if (staticModules.has(specifier)) {
+        errors.delete(specifier);
+        return staticModules.get(specifier);
+      }
+      const load = lazyLoaders.get(specifier);
+      if (load !== undefined) {
+        let pending = inflight.get(specifier);
+        if (pending === undefined) {
+          pending = load()
+            .then((mod) => {
+              staticModules.set(specifier, mod);
+              errors.delete(specifier);
+              return mod;
+            })
+            .catch((error: unknown) => {
+              const err = error instanceof Error ? error : new Error(String(error));
+              errors.set(specifier, err);
+              throw err;
+            })
+            .finally(() => {
+              inflight.delete(specifier);
+            });
+          inflight.set(specifier, pending);
+        }
+        return await pending;
+      }
+      if (fallback !== undefined) return await fallback.import(specifier);
+      const err = new Error(`web boot: unknown built-in plugin "${specifier}"`);
+      errors.set(specifier, err);
+      throw err;
+    },
+  };
+}
+
+/**
+ * Boot statically compiled Tier-0 built-in plugins directly through Cordis Loader
+ * without fetching a runtime `/plugins/??...` combo script.
+ */
+export async function bootStaticBuiltins(options: {
+  readonly ctx: Context;
+  readonly eager: readonly BuiltinStaticPluginEntry[];
+  readonly deferred?: readonly BuiltinLazyPluginEntry[];
+  readonly onEntryState?: (name: string, state: EntryStateLabel) => void;
+}): Promise<StaticBuiltinLoaderInternal> {
+  const { ctx, eager, deferred = [], onEntryState } = options;
+  const internal = createStaticBuiltinLoader(eager, deferred);
+  await ctx.plugin(Loader);
+  const loader = ctx.loader;
+  loader.internal = internal as never;
+
+  const expectedIds = new Set(eager.map((entry) => entry.id));
+  const offStatus = ctx.on("internal/status", (fiber) => {
+    const entry = fiber.entry;
+    if (entry === undefined || entry.fiber === undefined) return;
+    if (!expectedIds.has(entry.options.name)) return;
+    onEntryState?.(entry.options.name, STATE_LABELS[entry.fiber.state]);
+  });
+
+  try {
+    for (const id of expectedIds) onEntryState?.(id, "loading");
+    await Promise.all(eager.map(({ id }) => loader.create({ name: id })));
+    for (const entry of loader.entries()) {
+      if (expectedIds.has(entry.options.name) && entry.fiber === undefined) {
+        onEntryState?.(entry.options.name, "failed");
+      }
+    }
+    await loader.await();
+    assertEntriesActive(ctx, internal, expectedIds);
+    return internal;
+  } finally {
+    offStatus();
+  }
+}
+
+/**
+ * Dynamically load and activate a batch of deferred built-in plugins after first paint
+ * with per-plugin failure isolation so a non-critical chunk failure never crashes the UI.
+ */
+export async function loadDeferredBuiltins(
+  ctx: Context,
+  entries: readonly BuiltinLazyPluginEntry[],
+): Promise<void> {
+  if (entries.length === 0) return;
+  const loader = ctx.get("loader");
+  if (loader === undefined) return;
+  const existing = new Set([...loader.entries()].map((entry) => entry.options.name));
+  const toLoad = entries.filter((entry) => !existing.has(entry.id));
+  if (toLoad.length === 0) return;
+  await Promise.all(
+    toLoad.map(async ({ id }) => {
+      try {
+        await loader.create({ name: id });
+      } catch (error: unknown) {
+        console.warn(`[web-boot] deferred built-in plugin "${id}" failed to load:`, error);
+      }
+    }),
+  );
+  await loader.await();
 }
 
 /** Extract a concise human-readable message from an unknown plugin failure reason. */

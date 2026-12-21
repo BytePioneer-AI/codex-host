@@ -1,6 +1,7 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
-import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts";
+import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
+import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { Session } from "../src/client/sessions/session.ts";
 // The browser export is a loader bundle. Load the same Gateway source in Node.
 vi.mock("@deepseek-ai/dsh-api-gateway/client", () => import("../../gateway/src/client/index.ts"));
 
+const lostReply = carrierFailure("session/prompt", new Error("HTTP 503")).error;
 const sessionId = SessionId("thread");
 const text = "Steer the visible Turn";
 const content = [{ type: "text" as const, text }];
@@ -26,6 +28,173 @@ function fixture(id = sessionId) {
   });
   return { prompt, projections, session };
 }
+
+it("keeps the browser-local clock anchor across observed echo retirement, idle relays, and follow-ups", async () => {
+  const frames: FrameRequestCallback[] = [];
+  const originalRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  }) as typeof globalThis.requestAnimationFrame;
+
+  const { push, session } = createLiveFollowFixture({ cursor: -1, records: [] });
+  const submittedAt = 1_700_000_000_000;
+  vi.useFakeTimers({ now: submittedAt, toFake: ["Date"] });
+  try {
+    await session.open();
+    const first = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // A repeated idle relay (e.g. session list refresh during upload) must not drop the anchor.
+    session.handleRunning(false);
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // Durable admission retires the echo before running=true arrives, while preserving the anchor.
+    push({
+      type: "event",
+      event: {
+        type: "user/message",
+        seq: SessionSeq(0),
+        time: submittedAt - 30_000,
+        surfaceOp: "append",
+        data: {
+          id: MessageId("msg-anchor-1"),
+          role: "user",
+          content,
+          source: { kind: "user", rpcId: first.requestId },
+        },
+      },
+    });
+    await vi.waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(1));
+    while (frames.length > 0) frames.shift()!(16);
+    expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // A follow-up submitted while running=true is still in flight must not reset the anchor.
+    vi.setSystemTime(submittedAt + 5_000);
+    session.beginSubmission({ mode: "queue", text: "Follow-up", attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    session.handleRunning(true);
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // Queued additions during the run do not reset the clock; ending the run clears it.
+    vi.setSystemTime(submittedAt + 12_000);
+    session.beginSubmission({ mode: "queue", text: "Queued while running", attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    session.handleRunning(false);
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+    await session.dispose();
+    globalThis.requestAnimationFrame = originalRaf;
+  }
+});
+
+it("clears the local clock anchor on definite failure while keeping unconfirmed sends until retry", async () => {
+  const { prompt, session } = fixture();
+  const baseTime = 1_700_000_000_000;
+  vi.useFakeTimers({ now: baseTime });
+  try {
+    // Pre-prompt abandon (e.g. attachment failure) clears the anchor so another client's run
+    // does not inherit a stale local timestamp.
+    const abandoned = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(baseTime);
+    abandoned.abandon();
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+    session.handleRunning(true);
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+    session.handleRunning(false);
+
+    // Definite prompt rejection clears the anchor for both echo-backed and direct prompt paths.
+    vi.setSystemTime(baseTime + 10_000);
+    prompt.mockResolvedValueOnce({
+      ok: false,
+      error: new RemoteError("host/rejected", "Busy", { hostCode: -32072 }),
+    });
+    const rejected = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    await session.prompt(content, "queue", undefined, rejected.requestId);
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+
+    vi.setSystemTime(baseTime + 20_000);
+    prompt.mockResolvedValueOnce({
+      ok: false,
+      error: new RemoteError("host/rejected", "Busy", { hostCode: -32072 }),
+    });
+    await session.prompt(content, "queue");
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+
+    // Unconfirmed send keeps the anchor if Host starts running, but a new idle retry refreshes it.
+    vi.setSystemTime(baseTime + 30_000);
+    prompt.mockResolvedValueOnce({ ok: false, error: lostReply });
+    const uncertain = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    await session.prompt(content, "queue", undefined, uncertain.requestId);
+    expect(session.getSnapshot().localRunStartTime).toBe(baseTime + 30_000);
+
+    vi.setSystemTime(baseTime + 45_000);
+    session.beginSubmission({ mode: "queue", text: "Retry", attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(baseTime + 45_000);
+  } finally {
+    vi.useRealTimers();
+    await session.dispose();
+  }
+});
+
+it("clears the local clock anchor when a reconnect snapshot shows the anchored turn ended", async () => {
+  const { replace, session } = createLiveFollowFixture({ cursor: -1, records: [] });
+  const submittedAt = 1_700_000_000_000;
+  vi.useFakeTimers({ now: submittedAt, toFake: ["Date"] });
+  try {
+    await session.open();
+    const submission = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // Browser missed both running=true and running=false; resync delivers the completed turn.
+    replace({
+      cursor: 2,
+      records: [
+        {
+          type: "event",
+          event: {
+            type: "turn/start",
+            seq: SessionSeq(0),
+            time: submittedAt,
+            data: { turn: 1 },
+          },
+        },
+        {
+          type: "event",
+          event: {
+            type: "user/message",
+            seq: SessionSeq(1),
+            time: submittedAt,
+            surfaceOp: "append",
+            data: {
+              id: MessageId("msg-missed-run"),
+              role: "user",
+              content,
+              source: { kind: "user", rpcId: submission.requestId },
+            },
+          },
+        },
+        {
+          type: "event",
+          event: {
+            type: "turn/end",
+            seq: SessionSeq(2),
+            time: submittedAt + 5_000,
+            data: { turn: 1, reason: { kind: "completed" } },
+          },
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(session.getSnapshot().localRunStartTime).toBeUndefined());
+  } finally {
+    vi.useRealTimers();
+    await session.dispose();
+  }
+});
 
 it("rejects a prepared steer after its Session retires the submission", async () => {
   const { prompt, projections, session } = fixture();
@@ -124,7 +293,11 @@ it("routes an in-flight prompt rejection to its canonical echo", async () => {
   await canonical.dispose();
 });
 
-it("retires a transferred echo once when the canonical history already contains its message", async () => {
+it.each([
+  new RemoteError("remote/outcome-unknown", "Disconnected", {}),
+  lostReply,
+  new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }),
+])("retires a transferred echo once when history confirms the send before %s", async (error) => {
   const { session: draft, prompt } = fixture(SessionId("draft-thread"));
   const { session: canonical } = fixture(SessionId("canonical-thread"));
   let complete!: (value: Awaited<ReturnType<typeof prompt>>) => void;
@@ -166,12 +339,44 @@ it("retires a transferred echo once when the canonical history already contains 
   await vi.waitFor(() => expect(canonical.getSnapshot().pendingSubmissions).toEqual([]));
   expect(retired).toEqual([{ reason: "observed", attachments: [] }]);
   canonical.eventSource.replace([], false);
-  complete({ ok: false, error: new RemoteError("remote/outcome-unknown", "Disconnected", {}) });
+  complete({ ok: false, error });
   await expect(sending).resolves.toEqual({ ok: true, value: { accepted: true } });
   expect(canonical.getSnapshot().promptError).toBeNull();
   submission.abandon();
   await canonical.dispose();
   expect(retired).toHaveLength(1);
+});
+
+it.each([
+  [lostReply, true],
+  [new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }), true],
+  [new RemoteError("host/rejected", "Unavailable", { hostCode: -32090 }), true],
+  [new RemoteError("host/rejected", "Busy", { hostCode: -32072 }), false],
+  [new RemoteError("gateway/internal", "Dispatch failed", {}), false],
+] as const)("reconciles only uncertain sends for %s", async (error, uncertain) => {
+  const { session, projections, prompt } = fixture();
+  const submission = session.beginSubmission({ mode: "queue", text, attachments: [] });
+  prompt.mockResolvedValue({ ok: false, error });
+  await session.prompt(content, "queue", undefined, submission.requestId);
+
+  const receipt = (rpcId: string, seq: number) =>
+    projections.apply(
+      "inbox",
+      {
+        "next-turn": [
+          { id: MessageId("queued"), role: "user", content, source: { kind: "user", rpcId } },
+        ],
+        "next-step": [],
+      },
+      SessionSeq(seq),
+    );
+  receipt("another-send", 1);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(error);
+  receipt(submission.requestId, 2);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(uncertain ? undefined : error);
+  await session.dispose();
 });
 
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
@@ -708,6 +913,460 @@ it("still replaces eventSource on 0-delta resume when transient assistant chunks
       );
     });
     expect(session.eventSource.getSnapshot().entries).toHaveLength(1);
+  } finally {
+    await session.dispose();
+  }
+});
+
+it("suppresses promptError when options.suppressError returns true, while still retiring the failed echo and forwarding across handoff", async () => {
+  const { session: draft, prompt: draftPrompt } = fixture(SessionId("draft-suppress"));
+  const { session: canonical, prompt: canonicalPrompt } = fixture(SessionId("canonical-suppress"));
+  const fileNotStaged = new RemoteError(
+    "session/attachment-invalid",
+    "File was not uploaded for this session.",
+    { reason: "FILE_NOT_STAGED" },
+  );
+  canonicalPrompt
+    .mockResolvedValueOnce({ ok: false, error: fileNotStaged })
+    .mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+  draftPrompt.mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+
+  const retired: unknown[] = [];
+  const first = canonical.beginSubmission({
+    mode: "queue",
+    text,
+    attachments: [],
+    onRetire: (result) => retired.push(result),
+  });
+  const firstResult = await canonical.prompt(content, "queue", undefined, first.requestId, {
+    suppressError: (error) =>
+      error.code === "session/attachment-invalid" && error.details.reason === "FILE_NOT_STAGED",
+  });
+  expect(firstResult.ok).toBe(false);
+  expect(canonical.getSnapshot().pendingSubmissions).toEqual([]);
+  expect(retired).toEqual([{ reason: "failed" }]);
+  expect(canonical.getSnapshot().promptError).toBeNull();
+
+  // When suppressError returns false, promptError is populated normally.
+  const second = canonical.beginSubmission({ mode: "queue", text, attachments: [] });
+  await canonical.prompt(content, "queue", undefined, second.requestId, {
+    suppressError: () => false,
+  });
+  expect(canonical.getSnapshot().promptError).toMatchObject({
+    op: "send",
+    requestId: second.requestId,
+    error: { code: "session/attachment-invalid", details: { reason: "FILE_NOT_STAGED" } },
+  });
+
+  // Handoff forwards options.suppressError to the canonical target.
+  canonicalPrompt.mockResolvedValueOnce({ ok: false, error: fileNotStaged });
+  const handed = draft.beginSubmission({ mode: "queue", text, attachments: [] });
+  draft.handoffSubmissions(canonical);
+  await draft.prompt(content, "queue", undefined, handed.requestId, {
+    suppressError: (error) =>
+      error.code === "session/attachment-invalid" && error.details.reason === "FILE_NOT_STAGED",
+  });
+  expect(canonical.getSnapshot().promptError).toBeNull();
+  expect(draftPrompt).not.toHaveBeenCalled();
+
+  await draft.dispose();
+  await canonical.dispose();
+});
+
+function createLiveFollowFixture(initialSnapshot: {
+  readonly cursor: number;
+  readonly records: readonly unknown[];
+  readonly projections: { readonly asOfSeq: number; readonly values: Record<string, unknown> };
+}) {
+  const queue: unknown[] = [];
+  let currentSnapshot = initialSnapshot;
+  let wake: (() => void) | undefined;
+  let closed = false;
+  let snapshotIndex = 0;
+  let restartStream: (() => void) | undefined;
+  const push = (frame: unknown) => {
+    queue.push(frame);
+    wake?.();
+    wake = undefined;
+  };
+  const replace = (nextSnapshot: typeof initialSnapshot) => {
+    currentSnapshot = nextSnapshot;
+    queue.length = 0;
+    restartStream?.();
+  };
+  const prompt = vi
+    .fn<SessionRemotes["session"]["prompt"]>()
+    .mockResolvedValue({ ok: true, value: { accepted: true } });
+  const projections = new ProjectionValueStore();
+
+  const session = new Session(
+    sessionId,
+    {
+      $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => {
+        let controller = new AbortController();
+        restartStream = () => {
+          controller.abort();
+          controller = new AbortController();
+          wake?.();
+        };
+        return {
+          get signal() {
+            return controller.signal;
+          },
+          restart: () => restartStream?.(),
+          dispose: vi.fn(async () => {
+            closed = true;
+            wake?.();
+            controller.abort();
+          }),
+          [Symbol.asyncIterator]: async function* () {
+            let generation = 0;
+            while (!closed) {
+              generation += 1;
+              const current = controller;
+              for await (const value of open(current.signal)) {
+                yield { generation, signal: current.signal, value, accept: () => {} };
+              }
+              if (closed) break;
+              if (current === controller) {
+                await new Promise<void>((resolve) => {
+                  wake = resolve;
+                });
+              }
+            }
+          },
+        };
+      },
+      session: {
+        prompt,
+        follow: async function* (_req: unknown, signal: AbortSignal) {
+          snapshotIndex += 1;
+          yield {
+            type: "snapshot",
+            epoch: `ep-${snapshotIndex}`,
+            cursor: currentSnapshot.cursor,
+            records: currentSnapshot.records,
+            hasMore: false,
+            projections: currentSnapshot.projections,
+            assistantStream: { revision: 0, blocks: [] },
+          };
+          while (!closed && !signal.aborted) {
+            if (queue.length === 0) {
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+                signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+              continue;
+            }
+            yield queue.shift();
+          }
+        },
+      },
+    } as unknown as SessionRemotes,
+    { projections },
+  );
+
+  return { session, prompt, projections, push, replace };
+}
+
+it("retires unadmitted steering echoes when the steered turn ends or is interrupted", async () => {
+  const { session, push } = createLiveFollowFixture({
+    cursor: 0,
+    records: [
+      {
+        type: "event",
+        event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      },
+    ],
+    projections: { asOfSeq: 0, values: { [WEB_ACTIVE_TURN_PROJECTION]: "turn-1" } },
+  });
+
+  try {
+    await session.open();
+    session.handleRunning(true);
+
+    const retiredFirst: unknown[] = [];
+    const retiredSecond: unknown[] = [];
+    const first = session.beginSubmission({
+      mode: "steer",
+      text: "first steer",
+      attachments: [],
+      onRetire: (result) => retiredFirst.push(result),
+    });
+    const second = session.beginSubmission({
+      mode: "steer",
+      text: "second steer",
+      attachments: [],
+      onRetire: (result) => retiredSecond.push(result),
+    });
+
+    await session.prompt(
+      [{ type: "text", text: "first steer" }],
+      "steer",
+      undefined,
+      first.requestId,
+    );
+    await session.prompt(
+      [{ type: "text", text: "second steer" }],
+      "steer",
+      undefined,
+      second.requestId,
+    );
+
+    expect(session.getSnapshot().pendingSubmissions).toHaveLength(2);
+    expect(session.getSnapshot().pendingSubmissions.every((s) => s.placement === "steering")).toBe(
+      true,
+    );
+
+    push({
+      type: "event",
+      event: {
+        type: "turn/end",
+        seq: SessionSeq(1),
+        time: 2,
+        data: { turn: 1, reason: { kind: "aborted" } },
+      },
+    });
+    push({
+      type: "projection",
+      sessionId,
+      key: WEB_ACTIVE_TURN_PROJECTION,
+      value: null,
+      seq: 1,
+    });
+
+    await vi.waitFor(() => {
+      expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+    });
+    expect(retiredFirst).toEqual([{ reason: "failed" }]);
+    expect(retiredSecond).toEqual([{ reason: "failed" }]);
+  } finally {
+    await session.dispose();
+  }
+});
+
+it("preserves newTurn external steers and active-turn reconnects, while retiring unadmitted steers on turn-change replace", async () => {
+  const frames: FrameRequestCallback[] = [];
+  const originalRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  }) as typeof globalThis.requestAnimationFrame;
+
+  const { session, push, replace } = createLiveFollowFixture({
+    cursor: 0,
+    records: [
+      {
+        type: "event",
+        event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      },
+    ],
+    projections: { asOfSeq: 0, values: { [WEB_ACTIVE_TURN_PROJECTION]: "turn-1" } },
+  });
+
+  try {
+    await session.open();
+    session.handleRunning(true);
+
+    // Case A: external harness newTurn steer ends turn-1, starts turn-2, admits r1, then updates projection.
+    const observedA: unknown[] = [];
+    const retiredA: unknown[] = [];
+    const r1 = session.beginSubmission({
+      mode: "steer",
+      text: "newTurn steer",
+      attachments: [],
+      onObserved: (attachments) => observedA.push(attachments),
+      onRetire: (result) => retiredA.push(result),
+    });
+    await session.prompt(
+      [{ type: "text", text: "newTurn steer" }],
+      "steer",
+      undefined,
+      r1.requestId,
+    );
+
+    push({
+      type: "event",
+      event: {
+        type: "turn/end",
+        seq: SessionSeq(1),
+        time: 2,
+        data: { turn: 1, reason: { kind: "aborted" } },
+      },
+    });
+    push({
+      type: "event",
+      event: { type: "turn/start", seq: SessionSeq(2), time: 3, data: { turn: 2 } },
+    });
+    push({
+      type: "event",
+      event: {
+        type: "user/message",
+        seq: SessionSeq(3),
+        time: 4,
+        surfaceOp: "append",
+        data: {
+          id: MessageId("msg-newturn-1"),
+          role: "user",
+          content: [{ type: "text", text: "newTurn steer" }],
+          source: { kind: "user", rpcId: r1.requestId },
+        },
+      },
+    });
+    push({
+      type: "projection",
+      sessionId,
+      key: WEB_ACTIVE_TURN_PROJECTION,
+      value: "turn-2",
+      seq: 3,
+    });
+
+    await vi.waitFor(() => {
+      expect(observedA).toEqual([[]]);
+    });
+    while (frames.length > 0) frames.shift()!(16);
+    expect(retiredA).toEqual([{ reason: "observed", attachments: [] }]);
+    expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+
+    // Case B: reconnect replace keeps steering targeting still-open turn-2, then retires when turn-3 replaces it.
+    const retiredB: unknown[] = [];
+    const r2 = session.beginSubmission({
+      mode: "steer",
+      text: "turn-2 steer",
+      attachments: [],
+      onRetire: (result) => retiredB.push(result),
+    });
+    await session.prompt(
+      [{ type: "text", text: "turn-2 steer" }],
+      "steer",
+      undefined,
+      r2.requestId,
+    );
+
+    replace({
+      cursor: 2,
+      records: [
+        {
+          type: "event",
+          event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+        },
+        {
+          type: "event",
+          event: {
+            type: "turn/end",
+            seq: SessionSeq(1),
+            time: 2,
+            data: { turn: 1, reason: { kind: "aborted" } },
+          },
+        },
+        {
+          type: "event",
+          event: { type: "turn/start", seq: SessionSeq(2), time: 3, data: { turn: 2 } },
+        },
+      ],
+      projections: { asOfSeq: 2, values: { [WEB_ACTIVE_TURN_PROJECTION]: "turn-2" } },
+    });
+
+    await vi.waitFor(() => {
+      expect(session.eventSource.getSnapshot().entries).toHaveLength(3);
+    });
+    expect(session.getSnapshot().pendingSubmissions).toHaveLength(1);
+    expect(retiredB).toEqual([]);
+
+    replace({
+      cursor: 3,
+      records: [
+        {
+          type: "event",
+          event: { type: "turn/start", seq: SessionSeq(0), time: 3, data: { turn: 2 } },
+        },
+        {
+          type: "event",
+          event: {
+            type: "turn/end",
+            seq: SessionSeq(1),
+            time: 5,
+            data: { turn: 2, reason: { kind: "aborted" } },
+          },
+        },
+        {
+          type: "event",
+          event: { type: "turn/start", seq: SessionSeq(2), time: 6, data: { turn: 3 } },
+        },
+        {
+          type: "event",
+          event: {
+            type: "user/message",
+            seq: SessionSeq(3),
+            time: 7,
+            surfaceOp: "append",
+            data: {
+              id: MessageId("msg-turn3"),
+              role: "user",
+              content: [{ type: "text", text: "unrelated turn 3" }],
+              source: { kind: "user" },
+            },
+          },
+        },
+      ],
+      projections: { asOfSeq: 3, values: { [WEB_ACTIVE_TURN_PROJECTION]: "turn-3" } },
+    });
+
+    await vi.waitFor(() => {
+      expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+    });
+    expect(retiredB).toEqual([{ reason: "failed" }]);
+  } finally {
+    await session.dispose();
+    globalThis.requestAnimationFrame = originalRaf;
+  }
+});
+
+it("retires unadmitted steering echoes on live turn/end when WEB_ACTIVE_TURN_PROJECTION is absent", async () => {
+  const { session, push } = createLiveFollowFixture({
+    cursor: 0,
+    records: [
+      {
+        type: "event",
+        event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      },
+    ],
+    projections: { asOfSeq: 0, values: {} },
+  });
+
+  try {
+    await session.open();
+    session.handleRunning(true);
+
+    const retired: unknown[] = [];
+    const submission = session.beginSubmission({
+      mode: "steer",
+      text: "steer without active turn projection",
+      attachments: [],
+      onRetire: (result) => retired.push(result),
+    });
+    await session.prompt(
+      [{ type: "text", text: "steer without active turn projection" }],
+      "steer",
+      undefined,
+      submission.requestId,
+    );
+    expect(session.getSnapshot().pendingSubmissions).toHaveLength(1);
+
+    push({
+      type: "event",
+      event: {
+        type: "turn/end",
+        seq: SessionSeq(1),
+        time: 2,
+        data: { turn: 1, reason: { kind: "aborted" } },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+    });
+    expect(retired).toEqual([{ reason: "failed" }]);
   } finally {
     await session.dispose();
   }

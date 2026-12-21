@@ -25,7 +25,10 @@ import {
   Toast,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { ResponseAnnotationTrayLabels } from "@deepseek-ai/dsh-client-ui-primitives";
+import type {
+  ResponseAnnotationLabels,
+  ResponseAnnotationTrayLabels,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 // Type-only: the `plan` projection key merge (the TodoDock posture — the
 // composer reads a host-computed value; the domain owns the key).
 import type {} from "@deepseek-ai/dsh-plan-mode/client";
@@ -56,6 +59,14 @@ import { ContextMeter } from "./ContextMeter.tsx";
 import rootCss from "./ConversationRoot.module.css";
 import { observeControlRow, type ControlRowLayout } from "./control-row-layout.ts";
 import { shouldAutoFocusSplitPane, useSplitPaneContext } from "../split/context.ts";
+import { readEditorDetectText } from "../input/editor/projection.ts";
+import {
+  WORKSPACE_FILE_DRAG_MIME,
+  formatMentionInsertionText,
+  formatWorkspaceFileDropMention,
+  isSameWorkspaceDropTarget,
+  parseWorkspaceFileDrag,
+} from "../workspace-file-drag.ts";
 import css from "./InputBar.module.css";
 
 export type InputBarProps = ComposerBarProps;
@@ -65,6 +76,7 @@ const EMPTY_ANNOTATIONS: readonly DraftResponseAnnotation[] = [];
 
 export const InputBar = memo(function InputBar({
   useSession,
+  useSessions,
   useInput,
   inputActions,
   keyboard,
@@ -72,14 +84,17 @@ export const InputBar = memo(function InputBar({
   registerFileIntake,
   addFiles,
   removeAttachment,
+  replaceAttachment: replaceDraftAttachment,
   resolveDraftAttachments,
   retryFileUpload,
   revealResponseAnnotation,
   toggleCommandMenu,
+  resumeInterruptedTurn,
   stop,
   t,
   renderSlot,
   usePendingDraftText,
+  usePendingResumes,
   useBusyEnter,
   useFileUploads,
   useNotices,
@@ -100,10 +115,50 @@ export const InputBar = memo(function InputBar({
   topBar,
   accessory,
 }: InputBarProps) {
-  const input = useInput((s) => s);
-  const pendingDraftText = usePendingDraftText((s) => s);
-  const responseAnnotations = input?.responseAnnotations ?? EMPTY_ANNOTATIONS;
-  const hoveredAnnotationId = input?.hoveredResponseAnnotationId;
+  const hasInput = useInput(() => true) === true;
+  const inputHasDraft = useInput((s) => s.draft !== "") ?? false;
+  const inputDraftBlank = useInput((s) => s.draft.trim() === "") ?? true;
+  const inputStartsWithSlash = useInput((s) => s.draft.trimStart().startsWith("/")) ?? false;
+  const inputPhase = useInput((s) => s.phase);
+  const inputAttachmentIds = useInput((s) => s.attachmentIds);
+  const replacingAttachments =
+    useInput((s) => (s.replacingAttachmentIds?.length ?? 0) > 0) ?? false;
+  const failedReplacementAttachments = useInput((s) => s.failedReplacementAttachments);
+  const attachmentReplaceError =
+    failedReplacementAttachments === undefined
+      ? undefined
+      : Object.values(failedReplacementAttachments)[0];
+  const attachmentReplaceBlocked = replacingAttachments || attachmentReplaceError !== undefined;
+  const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
+  const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
+  const primaryAction = useInput((s) => s.primaryAction);
+  const hasQueuedMessages = useInput((s) => s.queue.length > 0) ?? false;
+  const claimActive =
+    useInput(
+      (s) =>
+        (s.phase === "claimed" || s.phase === "submitting") &&
+        s.claim !== undefined &&
+        s.draft.startsWith(s.claim.token),
+    ) ?? false;
+  const rawHint =
+    useInput((s) =>
+      (s.phase === "claimed" || s.phase === "submitting") &&
+      s.claim !== undefined &&
+      s.claim.hint !== undefined &&
+      s.draft.startsWith(s.claim.token) &&
+      s.draft.slice(s.claim.token.length).trim() === ""
+        ? s.claim.hint
+        : null,
+    ) ?? null;
+  const claimCommandName =
+    useInput((s) =>
+      (s.phase === "claimed" || s.phase === "submitting") && s.claim !== undefined
+        ? s.claim.name
+        : "",
+    ) ?? "";
+  const pendingHasDraft = usePendingDraftText((s) => s !== "");
+  const pendingDraftBlank = usePendingDraftText((s) => s.trim() === "");
+  const pendingStartsWithSlash = usePendingDraftText((s) => s.trimStart().startsWith("/"));
   const annotationTrayLabels = useMemo<ResponseAnnotationTrayLabels>(
     () => ({
       regionAria: t("annotation.rail"),
@@ -116,12 +171,30 @@ export const InputBar = memo(function InputBar({
     }),
     [t],
   );
+  const annotationCardLabels = useMemo<ResponseAnnotationLabels>(
+    () => ({
+      label: (index) => t("annotation.label", { index }),
+      railLabel: (index) => `${String(index)}.`,
+      selectedText: t("annotation.quotedText"),
+      userComment: t("annotation.userComment"),
+      railTitle: (index, excerpt) => `${String(index)}. ${excerpt}`,
+      remove: (index) => t("annotation.remove", { index }),
+      editPlaceholder: t("annotation.editPlaceholder"),
+      save: t("annotation.save"),
+      cancel: t("annotation.cancel"),
+      removeAction: t("annotation.removeAction"),
+    }),
+    [t],
+  );
   const annotationTrayItems = useMemo(
     () =>
       responseAnnotations.map((annotation) => ({
         id: annotation.id,
         text: annotation.text,
         ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
+        ...(annotation.from === undefined ? {} : { from: annotation.from }),
+        ...(annotation.sourceId === undefined ? {} : { sourceId: annotation.sourceId }),
+        ...(annotation.seq === undefined ? {} : { seq: annotation.seq }),
         canReveal: annotation.anchor !== undefined,
       })),
     [responseAnnotations],
@@ -132,13 +205,18 @@ export const InputBar = memo(function InputBar({
   const commandMenuOpen = useMenuLauncher((source) => source === "command");
   void useLexicon; // hook seat stays bound by the inject compartment; text-ref decoration rides the shell's editor transforms
   const [activity, setActivity] = useState(false);
+  const [workspaceFileDropActive, setWorkspaceFileDropActive] = useState(false);
   useEffect(() => {
     setActivity(false);
+    setWorkspaceFileDropActive(false);
   }, [sessionId]);
   const promptError = useSession((s) => s.promptError) ?? null;
   const running = useSession((s) => s.running) ?? false;
   const subagent = useSession((s) => s.subagent) ?? null;
   const removed = useSession((s) => s.removed) ?? false;
+  const targetCwd = useSessions((s) =>
+    sessionId === undefined ? undefined : s.byId[sessionId]?.cwd || undefined,
+  );
   // Plan mode swaps the composer placeholder (the projection is the folded
   // host value; owner-prop placeholders — hero, session-unavailable — win).
   const planActive = useProjection(
@@ -160,20 +238,21 @@ export const InputBar = memo(function InputBar({
   const pendingCreating = pendingCreation && sessionCreation.state === "creating";
   const pendingFailed = pendingCreation && sessionCreation.state === "error";
   const pendingCreationToken = pendingCreation ? sessionCreation.token : undefined;
-  const live = input !== undefined && keyboard !== undefined && inputActions !== undefined;
-  const draft = pendingCreation ? pendingDraftText : (input?.draft ?? "");
-  const primaryAction = input?.primaryAction;
+  const live = hasInput && keyboard !== undefined && inputActions !== undefined;
+  const hasDraftText = pendingCreation ? pendingHasDraft : inputHasDraft;
+  const draftBlank = pendingCreation ? pendingDraftBlank : inputDraftBlank;
+  const startsWithSlash = pendingCreation ? pendingStartsWithSlash : inputStartsWithSlash;
   const editor = pendingCreation ? pendingDraft.editor : (keyboard?.editor ?? null);
   const attachments = useMemo(
     () =>
-      input === undefined || resolveDraftAttachments === undefined
+      inputAttachmentIds === undefined || resolveDraftAttachments === undefined
         ? []
-        : resolveDraftAttachments(input.attachmentIds),
-    [resolveDraftAttachments, input?.attachmentIds],
+        : resolveDraftAttachments(inputAttachmentIds),
+    [resolveDraftAttachments, inputAttachmentIds],
   );
   // Attached annotations are content on their own: the user may send only the
   // selections, and Desktop sends the same block with an empty request body.
-  const empty = draft.trim() === "" && attachments.length === 0 && responseAnnotations.length === 0;
+  const empty = draftBlank && attachments.length === 0 && responseAnnotations.length === 0;
   const uploads = useFileUploads((snapshot) => snapshot);
   const uploadsFailed = attachments.some(
     (attachment) => uploads[attachment.id]?.status === "error",
@@ -258,7 +337,7 @@ export const InputBar = memo(function InputBar({
   // the composer asking for the only thing it prevents. The other reasons to
   // be disabled do lock it — there is no session to choose a model for.
   const modelSeatLocked = pendingCreation || removed || inert || !live;
-  const machineBusy = input?.phase === "adjudicating" || input?.phase === "submitting";
+  const machineBusy = inputPhase === "adjudicating" || inputPhase === "submitting";
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer
@@ -277,7 +356,7 @@ export const InputBar = memo(function InputBar({
     running &&
     steeringAvailable &&
     queueState?.previewOnly !== true &&
-    input.queue.length > 0;
+    hasQueuedMessages;
 
   const wasPendingCreation = useRef(pendingCreation);
   const preservePendingFocus = useRef(false);
@@ -292,11 +371,11 @@ export const InputBar = memo(function InputBar({
   }, [pendingCreation]);
 
   useEffect(() => {
-    if (input === undefined || inputActions === undefined) return;
-    if (attachments.length !== input.attachmentIds.length) {
+    if (inputAttachmentIds === undefined || inputActions === undefined) return;
+    if (attachments.length !== inputAttachmentIds.length) {
       inputActions.pruneAttachments(attachments.map((attachment) => attachment.id));
     }
-  }, [attachments, input?.attachmentIds, inputActions]);
+  }, [attachments, inputAttachmentIds, inputActions]);
 
   // Scroll the draft scrollport the minimum that brings the selection focus
   // into view — the browser's own behavior for typing, performed for the
@@ -341,9 +420,9 @@ export const InputBar = memo(function InputBar({
   // not focus: send-clear, failed-send restore, and first-character transitions
   // must not steal focus from another control the user moved to.
   useEffect(() => {
-    if (locked || draft === "") return;
+    if (locked || !hasDraftText) return;
     revealSelection();
-  }, [draft !== ""]);
+  }, [hasDraftText]);
 
   // Wheel chaining on the draft scrollport, one lifetime (it is never
   // unmounted — the inert state renders the same element disabled). While the
@@ -396,7 +475,12 @@ export const InputBar = memo(function InputBar({
     const countChanged = prev.count !== attachments.length;
     prev.count = attachments.length;
 
-    const shouldRestoreFocus = (added || intakeTriggered) && shouldAutoFocusTextInput();
+    const annotatorLightboxOpen =
+      typeof document !== "undefined" &&
+      document.querySelector('[role="dialog"][aria-modal="true"][data-image-annotator-native]') !==
+        null;
+    const shouldRestoreFocus =
+      !annotatorLightboxOpen && (added || intakeTriggered) && shouldAutoFocusTextInput();
     if (!shouldRestoreFocus && !countChanged && !added && !intakeTriggered) return;
     if (editor === null || !editable || locked) return;
 
@@ -427,15 +511,15 @@ export const InputBar = memo(function InputBar({
   // refused as a whole batch, announced immediately, and never enters the
   // rail. Only images have projected size/count limits. Ordinary files upload
   // verbatim as soon as they are picked, without size/count/total quotas.
-  // Shown Session, read when a Host folder lookup settles after the user may have switched away.
+  // Shown Session, checked when asynchronous composer actions settle.
   const shownSessionRef = useRef(sessionId);
   shownSessionRef.current = sessionId;
   const intakeFiles = useCallback(
-    (files: readonly File[], directories?: DroppedDirectories): void => {
-      if (subagent !== null || addFiles === undefined || files.length === 0) return;
+    (files: readonly File[], directories?: DroppedDirectories): boolean | Promise<boolean> => {
+      if (subagent !== null || addFiles === undefined || files.length === 0) return false;
       if (!attachmentsEnabled) {
         showToast(t("attachment.unavailable"));
-        return;
+        return false;
       }
       const rejected = ((): string | null | Promise<string | null | undefined> => {
         if (
@@ -471,27 +555,33 @@ export const InputBar = memo(function InputBar({
         // Folders located on the Host land later; report what they settle to,
         // and refocus only if the Session they were dropped on is still shown.
         const dropSession = sessionId;
-        void rejected.then(
+        return rejected.then(
           (message) => {
             // A Session shown since the drop is not told about another Session's folders.
             // undefined: the draft was sent or replaced meanwhile; nothing landed.
-            if (message === undefined || shownSessionRef.current !== dropSession) return;
-            if (message !== null) showToast(message);
+            if (message === undefined || shownSessionRef.current !== dropSession) return false;
+            if (message !== null) {
+              showToast(message);
+              return false;
+            }
             // In a split view, refocus only while this pane still holds focus.
-            else if (splitFocusedRef.current) setIntakeFocusSeq((seq) => seq + 1);
+            if (splitFocusedRef.current) setIntakeFocusSeq((seq) => seq + 1);
+            return true;
           },
           (error: unknown) => {
-            if (shownSessionRef.current !== dropSession) return;
-            showToast(error instanceof Error ? error.message : String(error));
+            if (shownSessionRef.current === dropSession) {
+              showToast(error instanceof Error ? error.message : String(error));
+            }
+            return false;
           },
         );
-        return;
       }
       if (rejected !== null) {
         showToast(rejected);
-        return;
+        return false;
       }
       setIntakeFocusSeq((seq) => seq + 1);
+      return true;
     },
     [
       subagent,
@@ -508,6 +598,68 @@ export const InputBar = memo(function InputBar({
 
   const canAcceptDrop =
     attachmentsEnabled && subagent === null && !locked && !machineBusy && addFiles !== undefined;
+
+  const replaceAttachment = useCallback(
+    async (id: DraftAttachmentId, file: File): Promise<boolean> => {
+      if (
+        !canAcceptDrop ||
+        replaceDraftAttachment === undefined ||
+        !attachments.some((attachment) => attachment.id === id)
+      ) {
+        return false;
+      }
+      if (
+        imagesOnly &&
+        !(imageLimits?.mediaTypes as readonly string[] | undefined)?.includes(file.type)
+      ) {
+        showToast(t("image.unsupportedType"));
+        return false;
+      }
+      if (imageLimits !== undefined) {
+        const mediaTypes = imageLimits.mediaTypes as readonly string[];
+        if (mediaTypes.includes(file.type)) {
+          // Exclude the attachment being replaced when computing projected count and total bytes.
+          const remainingImages = attachments.filter(
+            (attachment) => attachment.kind === "image" && attachment.id !== id,
+          );
+          if (remainingImages.length + 1 > imageLimits.maxImagesPerMessage) {
+            showToast(t("image.tooMany", { count: imageLimits.maxImagesPerMessage }));
+            return false;
+          }
+          if (file.size > imageLimits.maxImageBytes) {
+            showToast(t("image.fileTooLarge", { size: imageSizeText(imageLimits.maxImageBytes) }));
+            return false;
+          }
+          const total =
+            remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) + file.size;
+          if (total > imageLimits.maxMessageImageBytes) {
+            showToast(
+              t("image.totalTooLarge", { size: imageSizeText(imageLimits.maxMessageImageBytes) }),
+            );
+            return false;
+          }
+        }
+      }
+      const dropSession = sessionId;
+      const error = await replaceDraftAttachment(id, file, imageLimits);
+      if (error !== null) {
+        if (shownSessionRef.current === dropSession) showToast(error);
+        return false;
+      }
+      return true;
+    },
+    [
+      canAcceptDrop,
+      replaceDraftAttachment,
+      imagesOnly,
+      attachments,
+      imageLimits,
+      showToast,
+      t,
+      sessionId,
+    ],
+  );
+
   const commandMenuLabel = t(
     !attachmentsEnabled
       ? "input.commandsOnly"
@@ -536,6 +688,8 @@ export const InputBar = memo(function InputBar({
     busyEnter,
     intakeFiles,
     uploadsFailed,
+    attachmentReplaceBlocked,
+    attachmentReplaceError,
     showToast,
     t,
     canAcceptDrop,
@@ -551,6 +705,8 @@ export const InputBar = memo(function InputBar({
     busyEnter,
     intakeFiles,
     uploadsFailed,
+    attachmentReplaceBlocked,
+    attachmentReplaceError,
     showToast,
     t,
     canAcceptDrop,
@@ -567,11 +723,146 @@ export const InputBar = memo(function InputBar({
       card,
       occurrence,
       accepts: () => gate.current.canAcceptDrop,
-      add: (files, directories) => {
-        gate.current.intakeFiles(files, directories);
-      },
+      add: (files, directories) => gate.current.intakeFiles(files, directories),
     });
   }, [registerFileIntake]);
+
+  const workspaceDropRef = useRef({
+    editable,
+    locked,
+    machineBusy,
+    pendingCreation,
+    pendingDraft,
+    inputActions,
+    editor,
+    revealSelection,
+    sessionId,
+    targetCwd,
+    showToast,
+    t,
+  });
+  workspaceDropRef.current = {
+    editable,
+    locked,
+    machineBusy,
+    pendingCreation,
+    pendingDraft,
+    inputActions,
+    editor,
+    revealSelection,
+    sessionId,
+    targetCwd,
+    showToast,
+    t,
+  };
+
+  useEffect(() => {
+    const card = cardRef.current;
+    if (card === null) return;
+    const isWorkspaceFileDrag = (transfer: DataTransfer | null): boolean =>
+      transfer !== null &&
+      transfer.types.includes(WORKSPACE_FILE_DRAG_MIME) &&
+      !transfer.types.includes("Files");
+    const canDrop = (): boolean => {
+      const current = workspaceDropRef.current;
+      return current.editable && !current.locked && !current.machineBusy;
+    };
+    const clear = (): void => {
+      setWorkspaceFileDropActive(false);
+    };
+    const onDragEnter = (event: DragEvent): void => {
+      if (!isWorkspaceFileDrag(event.dataTransfer)) return;
+      if (!canDrop()) {
+        clear();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
+      setWorkspaceFileDropActive(true);
+    };
+    const onDragOver = (event: DragEvent): void => {
+      if (!isWorkspaceFileDrag(event.dataTransfer)) return;
+      if (!canDrop()) {
+        clear();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
+      setWorkspaceFileDropActive(true);
+    };
+    const onDragLeave = (event: DragEvent): void => {
+      if (!isWorkspaceFileDrag(event.dataTransfer)) return;
+      if (event.relatedTarget instanceof Node && card.contains(event.relatedTarget)) return;
+      const bounds = card.getBoundingClientRect();
+      if (
+        event.relatedTarget !== null ||
+        event.target === card ||
+        event.clientX <= bounds.left ||
+        event.clientX >= bounds.right ||
+        event.clientY <= bounds.top ||
+        event.clientY >= bounds.bottom
+      ) {
+        clear();
+      }
+    };
+    const onDrop = (event: DragEvent): void => {
+      if (!isWorkspaceFileDrag(event.dataTransfer)) return;
+      clear();
+      event.preventDefault();
+      event.stopPropagation();
+      if (!canDrop() || event.dataTransfer === null) return;
+      const payload = parseWorkspaceFileDrag(event.dataTransfer.getData(WORKSPACE_FILE_DRAG_MIME));
+      if (payload === undefined) return;
+      const current = workspaceDropRef.current;
+      if (
+        !isSameWorkspaceDropTarget(payload, {
+          sessionId: current.sessionId,
+          cwd: current.targetCwd,
+        })
+      ) {
+        current.showToast(current.t("workspaceFile.wrongWorkspace"));
+        return;
+      }
+      const mention = formatWorkspaceFileDropMention(payload);
+      if (mention === undefined) return;
+      if (current.pendingCreation && current.pendingDraft !== undefined) {
+        const pendingText = readEditorDetectText(current.pendingDraft.editor);
+        const text = formatMentionInsertionText(pendingText, pendingText.length, mention);
+        current.pendingDraft.paste(text);
+        if (current.editor !== null) focusDraftEditor(current.editor, current.revealSelection);
+        return;
+      }
+      if (current.inputActions === undefined) return;
+      const span = current.inputActions.captureInsertion();
+      const draftText = current.editor !== null ? readEditorDetectText(current.editor) : "";
+      const text = formatMentionInsertionText(draftText, span.start, mention);
+      const inserted = current.inputActions.insertText(text, span);
+      if (inserted && current.editor !== null) {
+        focusDraftEditor(current.editor, current.revealSelection);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === "Escape") clear();
+    };
+    card.addEventListener("dragenter", onDragEnter, true);
+    card.addEventListener("dragover", onDragOver, true);
+    card.addEventListener("dragleave", onDragLeave, true);
+    card.addEventListener("drop", onDrop, true);
+    window.addEventListener("dragend", clear);
+    window.addEventListener("blur", clear);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      card.removeEventListener("dragenter", onDragEnter, true);
+      card.removeEventListener("dragover", onDragOver, true);
+      card.removeEventListener("dragleave", onDragLeave, true);
+      card.removeEventListener("drop", onDrop, true);
+      window.removeEventListener("dragend", clear);
+      window.removeEventListener("blur", clear);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, []);
 
   useEffect(() => {
     if (keyboard === undefined) return;
@@ -640,26 +931,41 @@ export const InputBar = memo(function InputBar({
   // describes a delivery the click cannot or does not perform; every other
   // state keeps plain Send. A continuable child keeps Send primary and
   // exposes Stop independently.
+  const resumableTurnId = useProjection("codexhostResumableTurnId");
+  const resumePending = usePendingResumes((pending) =>
+    pending.some((entry) => entry.sessionId === sessionId && entry.turnId === resumableTurnId),
+  );
+  const primaryResumes =
+    primaryAction === undefined &&
+    !running &&
+    empty &&
+    !!resumableTurnId &&
+    !!resumeInterruptedTurn;
   const primaryStops =
     primaryAction === undefined && running && subagent === null && (empty || blocked !== undefined);
   // Disabled native buttons may omit mouseleave; their tooltip must close from state.
   const primaryDisabled = primaryStops
     ? stop === undefined
-    : (primaryAction === undefined ? empty : primaryAction.disabled) || disabled || machineBusy;
+    : (primaryAction === undefined ? empty && !primaryResumes : primaryAction.disabled) ||
+      disabled ||
+      machineBusy ||
+      attachmentReplaceBlocked ||
+      (primaryResumes && resumePending);
   const interruptible = running && continuable;
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, "enter", steeringAvailable);
-  const plainMessageDraft =
-    !empty && input?.phase === "plain" && !draft.trimStart().startsWith("/");
+  const plainMessageDraft = !empty && inputPhase === "plain" && !startsWithSlash;
   const primaryLabel = primaryStops
     ? t("input.stop")
-    : primaryAction === undefined &&
-        running &&
-        steeringAvailable &&
-        !disabled &&
-        !uploadsFailed &&
-        plainMessageDraft
-      ? t(primarySubmitMode === "steer" ? "input.send.steer" : "input.send.queue")
-      : t("input.send");
+    : primaryResumes
+      ? t("input.resume")
+      : primaryAction === undefined &&
+          running &&
+          steeringAvailable &&
+          !disabled &&
+          !uploadsFailed &&
+          plainMessageDraft
+        ? t(primarySubmitMode === "steer" ? "input.send.steer" : "input.send.queue")
+        : t("input.send");
   const dismissTouchDraftFocus = (): void => {
     if (!shouldAutoFocusTextInput()) blurDraftEditor(editor);
   };
@@ -672,8 +978,30 @@ export const InputBar = memo(function InputBar({
       onStop();
       return;
     }
+    if (primaryResumes) {
+      if (!primaryDisabled) {
+        dismissTouchDraftFocus();
+        void resumeInterruptedTurn(resumableTurnId).catch((error: unknown) => {
+          console.warn("Could not resume interrupted task", error);
+          if (shownSessionRef.current !== sessionId) return;
+          const code = error instanceof Error && "code" in error ? error.code : undefined;
+          if (code === "session/turn-changed") {
+            showToast(t("error.resumeTurnChanged"));
+          } else if (code === "session/resume-invalid") {
+            showToast(t("error.resumeFailed"));
+          } else {
+            showToast(t("error.resumeUnconfirmed"));
+          }
+        });
+      }
+      return;
+    }
     if (uploadsFailed) {
       showToast(t("file.retryOrRemove"));
+      return;
+    }
+    if (attachmentReplaceBlocked) {
+      if (attachmentReplaceError !== undefined) showToast(attachmentReplaceError);
       return;
     }
     if (primaryAction !== undefined) {
@@ -684,7 +1012,7 @@ export const InputBar = memo(function InputBar({
       return;
     }
     if (keyboard === undefined) return; // absent machine: the button is disabled
-    if (!empty && !disabled && !machineBusy) {
+    if (!empty && !disabled && !machineBusy && !attachmentReplaceBlocked) {
       dismissTouchDraftFocus();
       keyboard.submit(primarySubmitMode, "click");
     }
@@ -693,20 +1021,9 @@ export const InputBar = memo(function InputBar({
   // Claim ghost hint: rendered by CSS as generated content after the last
   // paragraph while the claim's args are blank (a hint implies a single-line
   // token draft). The translated per-command hint wins over the claim's own.
-  const claimActive =
-    (input?.phase === "claimed" || input?.phase === "submitting") &&
-    input.claim !== undefined &&
-    draft.startsWith(input.claim.token);
-  const rawHint =
-    claimActive &&
-    input.claim.hint !== undefined &&
-    draft.slice(input.claim.token.length).trim() === ""
-      ? input.claim.hint
-      : null;
   const hint = ((): string | null => {
     if (rawHint === null) return null;
-    const commandName = input?.claim?.name ?? "";
-    const hintKey = `hint.${commandName === "goal" && hasGoal ? "goal.active" : commandName}`;
+    const hintKey = `hint.${claimCommandName === "goal" && hasGoal ? "goal.active" : claimCommandName}`;
     // Dynamic lookup by claimed command name: unknown commands miss the
     // dictionary and keep the machine's own hint, so the call is wide.
     const translated = (t as Translate)(hintKey);
@@ -744,6 +1061,11 @@ export const InputBar = memo(function InputBar({
           {notice.text}
         </div>
       )}
+      {attachmentReplaceError !== undefined && (
+        <div className={css.notice} role="alert">
+          {attachmentReplaceError}
+        </div>
+      )}
       {/* Trigger clicks land on the card, not the editor: the toolbar row's
           disabled controls swallow clicks otherwise (the CSS state disarms
           their pointer events), so the WHOLE capsule is the pick target.
@@ -766,8 +1088,13 @@ export const InputBar = memo(function InputBar({
         )}
         <div
           ref={cardRef}
-          className={clsx(css.card, workspaceTrigger && css.cardWorkspaceTrigger)}
+          className={clsx(
+            css.card,
+            workspaceTrigger && css.cardWorkspaceTrigger,
+            workspaceFileDropActive && css.cardWorkspaceFileDrop,
+          )}
           data-composer-card
+          data-workspace-file-drop={workspaceFileDropActive ? "true" : undefined}
           onClick={workspaceTrigger ? onRequestWorkspace : undefined}
           onPointerDown={
             workspaceTrigger
@@ -777,6 +1104,11 @@ export const InputBar = memo(function InputBar({
               : undefined
           }
         >
+          {workspaceFileDropActive && (
+            <div className={css.workspaceFileDropHint} role="status" aria-live="polite">
+              {t("workspaceFile.dropTitle")}
+            </div>
+          )}
           {sessionId !== undefined && (
             <div className={css.overlayAnchor}>{renderSlot("conversation.input.overlay", {})}</div>
           )}
@@ -813,6 +1145,7 @@ export const InputBar = memo(function InputBar({
                 hoveredId={hoveredAnnotationId}
                 disabled={locked || machineBusy}
                 labels={annotationTrayLabels}
+                cardLabels={annotationCardLabels}
                 onHover={(id) => {
                   inputActions?.hoverResponseAnnotation(id as DraftAttachmentId | null);
                 }}
@@ -835,13 +1168,14 @@ export const InputBar = memo(function InputBar({
               />
             </div>
           )}
-          {input === undefined || sessionId === undefined ? null : (
+          {!hasInput || sessionId === undefined ? null : (
             <div className={css.inlineNotices}>{renderSlot("conversation.input.notice", {})}</div>
           )}
           {renderSlot("conversation.input.attachments", {
             attachments,
             canAcceptDrop,
             onAddFiles: intakeFiles,
+            onReplaceAttachment: replaceAttachment,
             onRemoveAttachment: (id) => {
               removeAttachment?.(id);
             },
@@ -869,14 +1203,14 @@ export const InputBar = memo(function InputBar({
             editable={editable}
             editorDisabled={editorDisabled}
             preserveFocus={preservePendingFocus.current}
-            phase={pendingCreation ? "plain" : (input?.phase ?? "inert")}
+            phase={pendingCreation ? "plain" : (inputPhase ?? "inert")}
             placeholderText={placeholderText}
             ariaLabel={workspaceTrigger ? t("hero.chooseWorkspace") : placeholderText}
             workspaceTrigger={workspaceTrigger}
             workspacePickerOpen={workspacePickerOpen}
             onWorkspaceKeyDown={onWorkspaceKeyDown}
             hint={hint}
-            showPlaceholder={draft === "" && attachments.length === 0 && !claimActive}
+            showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
           />
           <div
             ref={rowRef}
@@ -920,13 +1254,13 @@ export const InputBar = memo(function InputBar({
                     ? null
                     : renderSlot("conversation.input.plan", { locked })}
                 </div>
-                {input === undefined || sessionId === undefined
+                {!hasInput || sessionId === undefined
                   ? null
                   : renderSlot("conversation.input.left", {})}
               </div>
               <div className={clsx(css.trailing, activity && css.trailingActive)}>
                 <div className={css.standardControls} hidden={activity}>
-                  {input === undefined || sessionId === undefined
+                  {!hasInput || sessionId === undefined
                     ? null
                     : renderSlot("conversation.input.right", {
                         overflowActions: toolbarLayout.overflowActions,
@@ -960,10 +1294,10 @@ export const InputBar = memo(function InputBar({
                     renderSlot("conversation.input.model", { locked: modelSeatLocked })
                   )}
                 </div>
-                {input === undefined || sessionId === undefined ? null : (
+                {!hasInput || sessionId === undefined ? null : (
                   <div className={activity ? css.activityExpanded : css.activity}>
                     {renderSlot("conversation.input.activity", {
-                      locked,
+                      locked: locked || attachmentReplaceBlocked,
                       onActiveChange: setActivity,
                     })}
                   </div>
@@ -1003,23 +1337,50 @@ export const InputBar = memo(function InputBar({
                     <button
                       type="button"
                       className={css.primary}
+                      data-primary-mode={primaryStops ? "stop" : primaryResumes ? "resume" : "send"}
                       aria-label={primaryLabel}
                       disabled={primaryDisabled}
                       onMouseDown={keepPrimaryFocus}
                       onClick={onPrimary}
                     >
-                      {primaryStops ? (
-                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
-                          <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
-                        </svg>
-                      ) : (
-                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+                      <span className={css.primaryGlyphStack} aria-hidden="true">
+                        <svg
+                          className={clsx(css.primaryGlyph, css.primaryGlyphSend)}
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          aria-hidden="true"
+                        >
                           <path
                             d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"
                             fill="currentColor"
                           />
                         </svg>
-                      )}
+                        <svg
+                          className={clsx(css.primaryGlyph, css.primaryGlyphStop)}
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          aria-hidden="true"
+                        >
+                          <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                        </svg>
+                        <svg
+                          className={clsx(css.primaryGlyph, css.primaryGlyphResume)}
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M4.7 1.85a1 1 0 0 0-1.5.86v10.58a1 1 0 0 0 1.5.86l9.1-5.29a1 1 0 0 0 0-1.72z"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </span>
                     </button>
                   </Tooltip>
                 </div>
@@ -1029,7 +1390,7 @@ export const InputBar = memo(function InputBar({
         </div>
       </div>
       <div className={css.dock} data-composer-dock data-cx-region="composer-dock">
-        {variant === "composer" && input !== undefined && sessionId !== undefined
+        {variant === "composer" && hasInput && sessionId !== undefined
           ? renderSlot("conversation.composer.dock", {})
           : null}
         {activity ? null : <ContextMeter useProjection={useProjection} t={t} />}

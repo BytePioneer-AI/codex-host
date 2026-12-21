@@ -432,6 +432,129 @@ describe("WorkBuddy Adapter identity", () => {
     });
   });
 
+  it.each(["darwin", "linux", "win32"] as const)(
+    "supplements the four global tiers on %s and requires a known ID and native confirmation",
+    async (platform) => {
+      const tiers = ["fast-model", "balanced-model", "primary-model", "deep-model"] as const;
+      const options = (currentValue: string) => [
+        {
+          id: "model",
+          currentValue,
+          options: [...tiers, "custom-local:extra", "custom-local:team/local"].map((value) => ({
+            value,
+            name: value,
+          })),
+        },
+        ...configOptions.slice(1),
+      ];
+      let current = "team/local";
+      const adapter = new WorkBuddyAdapter({
+        platform,
+        environment: {},
+        readHistory: async () => "",
+        productModels: async () => [
+          { id: "extra", name: "Extra", bundledCandidate: true },
+          { id: "refused", name: "Refused", bundledCandidate: true },
+        ],
+        clientFactory: (context) => ({
+          ...fakeFactory()(context),
+          open: async () => ({ sessionId: "tiers", configOptions: options(current) }),
+          configure: async (_session, id, value) => {
+            if (id === "model")
+              current = value === "refused" ? tiers[0] : value.replace(/^custom-local:/u, "");
+            return { configOptions: options(current) };
+          },
+        }),
+      });
+      adapters.push(adapter);
+      const inspection = await adapter.inspect({ cwd: process.cwd() });
+      if (inspection.status !== "ready") throw Error("inspection failed");
+      expect(inspection.catalog.defaultModel?.id).toBe("custom-local:team/local");
+      expect(inspection.catalog.models.map((m) => m.ref.id)).toEqual([
+        ...tiers,
+        "custom-local:extra",
+        "custom-local:team/local",
+        "extra",
+        "refused",
+      ]);
+      expect(inspection.catalog.models.at(-1)?.label).toBe("Refused · Bundled");
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        model: modelRef("extra"),
+      });
+      if (!opened.ok) throw Error(opened.error.message);
+      expect(opened.value.initialState.effectiveModel?.id).toBe("extra");
+      const refreshed = await adapter.inspect({ cwd: process.cwd(), refresh: true });
+      if (refreshed.status !== "ready") throw Error("refresh failed");
+      expect(refreshed.catalog.models.map((m) => m.ref.id)).toEqual(
+        inspection.catalog.models.map((m) => m.ref.id),
+      );
+      expect(refreshed.catalog.defaultModel?.id).toBe("extra");
+      expect(refreshed.catalog.models.at(-2)?.label).toBe("Extra · Bundled");
+      const select = (id: string) =>
+        opened.value.execute({ type: "model.select", model: modelRef(id) });
+      expect(await select("unknown")).toMatchObject({
+        ok: false,
+        error: { code: "invalidRequest" },
+      });
+      expect(await select("refused")).toMatchObject({
+        ok: false,
+        error: { code: "protocolError" },
+      });
+      expect(await select("custom-local:extra")).toMatchObject({ ok: true });
+      expect(
+        await opened.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await opened.value.readSnapshot()).toMatchObject({
+        value: { state: { effectiveModel: modelRef("custom-local:extra") } },
+      });
+      expect(await select("extra")).toMatchObject({ ok: true });
+      expect(await opened.value.readSnapshot()).toMatchObject({
+        value: { state: { effectiveModel: modelRef("extra") } },
+      });
+    },
+  );
+
+  it("checks the exact Model echo when ACP replaces the tier list during a switch back", async () => {
+    const tiers = ["fast-model", "balanced-model", "primary-model", "deep-model"];
+    const options = (currentValue: string, ids: string[]) => [
+      { id: "model", currentValue, options: ids.map((value) => ({ value, name: value })) },
+      ...configOptions.slice(1),
+    ];
+    const configure = vi
+      .fn<CodeBuddyClient["configure"]>()
+      .mockResolvedValueOnce({ configOptions: options("extra", tiers) })
+      .mockResolvedValueOnce({ configOptions: options("extra", tiers) })
+      .mockResolvedValueOnce({ configOptions: options("fast-model", ["extra", "native"]) });
+    const adapter = new WorkBuddyAdapter({
+      platform: "darwin",
+      environment: {},
+      productModels: async () => [{ id: "extra", name: "Extra", bundledCandidate: true }],
+      clientFactory: (context) => ({
+        ...fakeFactory()(context),
+        open: async () => ({ sessionId: "tiers", configOptions: options("fast-model", tiers) }),
+        configure,
+      }),
+    });
+    adapters.push(adapter);
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: process.cwd(),
+      model: modelRef("extra"),
+    });
+    if (!opened.ok) throw Error(opened.error.message);
+    const select = (id: string) =>
+      opened.value.execute({ type: "model.select", model: modelRef(id) });
+    expect(await select("fast-model")).toMatchObject({ error: { code: "protocolError" } });
+    expect(await select("fast-model")).toMatchObject({ ok: true });
+    expect(await select("deep-model")).toMatchObject({ error: { code: "invalidRequest" } });
+    expect(configure).toHaveBeenCalledTimes(3);
+  });
+
   it("adds deduplicated WorkBuddy product-file Models to the selectable catalog", async () => {
     const adapter = new WorkBuddyAdapter({
       platform: "win32",
@@ -645,6 +768,42 @@ describe("WorkBuddy Adapter identity", () => {
       expect(await opened.value.readSnapshot()).toMatchObject({
         value: { turns: [{ input: [{ text: expectedInput }] }] },
       });
+    },
+  );
+
+  it.each([
+    ["global", "workbuddy", "WorkBuddy"],
+    ["cn", "workbuddy-cn", "WorkBuddy CN"],
+  ] as const)(
+    "keeps %s availability light and preserves its authentication failure",
+    async (distribution, harnessId, brand) => {
+      const open = vi.fn<CodeBuddyClient["open"]>();
+      const initialize = vi
+        .fn<CodeBuddyClient["initialize"]>()
+        .mockResolvedValue({ protocolVersion: 1 });
+      const adapter = new WorkBuddyAdapter({
+        distribution,
+        platform: "win32",
+        clientFactory: (context) => ({ ...fakeFactory()(context), initialize, open }),
+        productModels: async () => [{ id: "static-model", name: "Static Model" }],
+      });
+      adapters.push(adapter);
+
+      expect(adapter.harnessId).toBe(harnessId);
+      await expect(adapter.inspect({ purpose: "availability" })).resolves.toMatchObject({
+        status: "ready",
+        catalog: { models: [{ ref: { id: "static-model" } }] },
+      });
+      initialize.mockRejectedValueOnce(
+        new CodeBuddyError("authenticationRequired", "Sign in again"),
+      );
+      await expect(
+        adapter.inspect({ purpose: "availability", refresh: true }),
+      ).resolves.toMatchObject({
+        status: "unavailable",
+        error: { code: "authenticationRequired", message: `${brand}: Sign in again` },
+      });
+      expect(open).not.toHaveBeenCalled();
     },
   );
 

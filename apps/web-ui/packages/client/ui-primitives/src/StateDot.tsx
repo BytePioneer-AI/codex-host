@@ -16,12 +16,29 @@ export type StateDotState = "done" | "warning" | "ongoing" | "error" | "idle";
  * element's own `animationstart` listener pins each restart.
  * @param element - the mounted loader, or null on unmount.
  */
-function syncSpinner(element: SVGSVGElement | null): void {
+function syncSpinner(element: SVGSVGElement | null): (() => void) | void {
   if (element === null) return;
-  pinSpinner(element);
-  element.addEventListener("animationstart", () => {
+  let frameId: number | null = null;
+  const onAnimationStart = (): void => {
     pinSpinner(element);
-  });
+  };
+  element.addEventListener("animationstart", onAnimationStart);
+  // Defer initial getAnimations() to the next animation frame so mounting a spinner
+  // never forces synchronous style recalc + layout mid-React-commit.
+  if (typeof requestAnimationFrame === "function") {
+    frameId = requestAnimationFrame(() => {
+      frameId = null;
+      if (element.isConnected) pinSpinner(element);
+    });
+  } else {
+    pinSpinner(element);
+  }
+  return () => {
+    if (frameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(frameId);
+    }
+    element.removeEventListener("animationstart", onAnimationStart);
+  };
 }
 
 /**
@@ -32,7 +49,12 @@ function pinSpinner(element: SVGSVGElement): void {
   // jsdom (the unit lane) implements no Web Animations despite lib.dom's
   // non-optional typing; the optional call leaves that lane unsynced.
   const spinner = element as { getAnimations?: SVGSVGElement["getAnimations"] };
-  for (const animation of spinner.getAnimations?.({ subtree: true }) ?? []) animation.startTime = 0;
+  try {
+    for (const animation of spinner.getAnimations?.({ subtree: true }) ?? [])
+      animation.startTime = 0;
+  } catch {
+    // Ignore Web Animations timeline errors so a suspended view never aborts commit.
+  }
 }
 
 /**

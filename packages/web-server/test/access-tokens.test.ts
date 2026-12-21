@@ -9,7 +9,12 @@ import { it, type TestContext } from "node:test";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { CredentialConnections, FailedSignInLimit } from "../src/auth.ts";
 import { PushNotifier } from "../src/push.ts";
-import { isLocalConnection, RequestTrust } from "../src/request-trust.ts";
+import {
+  isLocalConnection,
+  RELAY_V2_BRIDGE_HEADER,
+  relayV2BridgeHeaderValue,
+  RequestTrust,
+} from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
 
@@ -27,7 +32,7 @@ function store(t: TestContext, data: DataDir, options: { token?: string } = {}):
 
 function request(
   headers: Record<string, string>,
-  socket: { remoteAddress?: string; localPort?: number } = {},
+  socket: { remoteAddress?: string; localAddress?: string; localPort?: number } = {},
 ): IncomingMessage {
   return {
     headers,
@@ -160,6 +165,69 @@ it("reads forwarding headers only from a configured proxy", () => {
   assert.equal(new RequestTrust(undefined).sameOrigin(request({ origin: "null" })), false);
   assert.equal(new RequestTrust(undefined).sameOrigin(request({})), true);
   assert.throws(() => new RequestTrust("proxy.example"), /not an IP address/u);
+});
+
+it("admits internet peers only through a relay, a configured proxy or a public URL", () => {
+  const from = (remoteAddress: string | undefined) => request({}, { remoteAddress });
+  // The IPv6 proxy is configured in expanded form; Node reports peers in compressed form.
+  const lanOnly = new RequestTrust("198.51.100.7, 2001:DB8:0:0:0:0:0:7");
+  for (const address of [
+    "127.0.0.1",
+    "::1",
+    "::ffff:192.168.0.14",
+    "10.1.2.3",
+    "172.31.0.9",
+    "169.254.10.1",
+    "fd7a:115c:a1e0::1",
+    "fe80::1%eth0",
+    "198.51.100.7",
+    "2001:db8::7",
+  ]) {
+    assert.equal(lanOnly.admitsPeer(from(address)), true, address);
+  }
+  // A peer whose address is unknown (for example a connection already reset) fails closed.
+  for (const address of [
+    "203.0.113.7",
+    "::ffff:203.0.113.7",
+    "172.32.0.1",
+    "240e:3a1::14",
+    "2001:db8::8",
+    undefined,
+  ]) {
+    assert.equal(lanOnly.admitsPeer(from(address)), false, String(address));
+  }
+  // 100.64.0.0/10 is shared with carrier-grade NAT: a peer there is admitted only when it reached
+  // this computer's own Tailscale address, as Tailscale reports it.
+  const via = (remoteAddress: string, localAddress: string) =>
+    lanOnly.admitsPeer(request({}, { remoteAddress, localAddress }));
+  assert.equal(via("100.89.178.38", "100.101.102.103"), false);
+  lanOnly.tailscaleAddresses = new Set(["100.101.102.103", "fd7a:115c:a1e0::1"]);
+  assert.equal(via("100.89.178.38", "100.101.102.103"), true);
+  assert.equal(via("::ffff:100.89.178.38", "::ffff:100.101.102.103"), true);
+  assert.equal(via("100.89.178.38", "192.168.0.14"), false);
+  assert.equal(via("100.80.0.9", "100.80.12.34"), false);
+  const relayed = from("203.0.113.7");
+  lanOnly.relaySockets.set(relayed.socket as never, {
+    address: "203.0.113.7",
+    origin: "https://a",
+  });
+  assert.equal(lanOnly.admitsPeer(relayed), true);
+  const relayedV2 = request(
+    { [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue() },
+    { remoteAddress: "127.0.0.1" },
+  );
+  assert.equal(lanOnly.isRelay(relayedV2), true);
+  assert.equal(lanOnly.admitsPeer(relayedV2), true);
+  for (const address of ["203.0.113.7", undefined]) {
+    const spoofed = request(
+      { [RELAY_V2_BRIDGE_HEADER]: relayV2BridgeHeaderValue() },
+      { remoteAddress: address },
+    );
+    assert.equal(lanOnly.isRelay(spoofed), false, String(address));
+    assert.equal(lanOnly.admitsPeer(spoofed), false, String(address));
+  }
+  const opened = new RequestTrust(undefined, { internetPeers: true });
+  assert.equal(opened.admitsPeer(from("203.0.113.7")), true);
 });
 
 it("blocks an address for a minute after ten failures in a minute", () => {

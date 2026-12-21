@@ -69,6 +69,8 @@ WorkBuddy AI 5.8.4 的 macOS 安装包仅包含 `dist/codebuddy-lite-wb.mjs`，�
 
 直接运行内置 CLI 时，其内部默认值可能回退到 `~/.codebuddy`。插件不会沿用这一跨产品默认值：它只把所选发行的数据根覆盖（`WORKBUDDY_CONFIG_DIR` / `WORKBUDDYCN_CONFIG_DIR`）视为用户选择；没有该值时，各平台都使用所选发行的根（国际版 `~/.workbuddy-ai`，国内版 `~/.workbuddy`），随后强制传给子进程的 `WORKBUDDY_CONFIG_DIR` 与 `CODEBUDDY_CONFIG_DIR` 指向同一 WorkBuddy 根。这样即使普通 CodeBuddy 配置了自己的 `CODEBUDDY_CONFIG_DIR`，WorkBuddy 的历史、认证和设置也不会泄漏到该目录。WorkBuddy CLI 负责认证、原生设置、工具和 MCP 配置；codexhost 不保存、复制或推断其凭据。
 
+WorkBuddy CN 5.13.1 将登录文件迁移到国内版数据根下的 `auth/workbuddy-desktop.info`。启动国内版内置 CLI 时，若调用方没有指定 `CODEBUDDY_AUTH_FILE_PATH`，插件按产品快照相同的目录、文件类型和权限规则检查登录文件，仅向子进程传入路径。登录文件缺失但同名的 `.migrated` 或 `.logged-out` 标记通过检查时，仍传入新路径，避免退出登录后重新读取旧目录。没有迁移迹象时保留 CLI 默认行为。国际版和独立 CLI 不自动设置此变量。
+
 新版内置 CLI 的独立 ACP 启动不会自行初始化加密凭据读取能力。对于应用内置入口，插件先在同一个 WorkBuddy Electron 进程中调用其 `electron_browser_workbuddy_storage` 原生绑定，再通过内置 CLI 的 credential bootstrap 接收器初始化字段加密。密钥按原生 `normalizeAtRestKeyPayload` 规则规范化，只在该进程内存与本次随机管道中传递；不写入参数、环境变量或文件，也不由 Host 解密、复制登录 Token。CLI 随后按自己的认证逻辑读取已有登录文件。完整的受管 bootstrap 环境保持原样；已有 socket、Token 或 Session ID 配置时，要求加密策略与四项通信配置均非空，否则在加载 CLI 前明确报错。`disabled` 策略交给原生 CLI；`fields`、`required` 或空策略执行字段加密引导；旧应用没有该原生绑定时继续原有启动流程。
 
 内置 CLI 的接收器存在两种线格式，插件读取 CLI 自身 `package.json` 的发布版本选择：真实版本在 `publishConfig.customPackage.version`，顶层 `version` 固定为 `0.0.0`。不能在同一次启动中试错重发，接收器只接受一次连接：
@@ -106,11 +108,21 @@ WorkBuddy App 会把账号、版本和服务可用性共同解析出的产品快
 
 对于自动发现或显式 Desktop 入口配对的内置 CLI，插件会沿用现有的 WorkBuddy 产品快照文件。调用方没有显式设置路径或任一内联产品配置环境变量时，插件检查 WorkBuddy 根目录及其 `cache` 均为非符号链接目录、快照为非符号链接且非空的普通文件，再传递 `ACC_PRODUCT_CONFIG_PATH`。POSIX 平台还校验当前用户所有权、目录不可由其他用户写入、文件不可由组或其他用户读取；Windows 文件隔离依赖原生目录 ACL，插件不以 POSIX mode/uid 判断 ACL。真正缺失、不可读或无法解析的根快照保留内置配置；非普通节点在读取前拒绝。可读普通快照始终验证身份，声明另一发行时明确失败；权限、所有者或链接不适合自动转发时只禁止转发。显式指定独立 CLI 不自动转发私有缓存，调用方显式提供的产品配置仍校验并保留。
 
-macOS 保持 ACP 原生目录和选择行为，不从产品文件追加 Model。Windows 独立启动的 CLI 可能因无法继承 WorkBuddy App 进程内快照而得到不完整的 ACP 目录，因此插件在 Windows 上读取传给当前 CLI 的产品配置作为补偿：以 resolved snapshot 中 `agents[name="cli"].models` 为目录，只关联顶层 `models` 中对应项的 `id`、`name` 和非空 `credits`，不会把供内部 Agent 使用的全部顶层 Model 当作 CLI 目录。结果按原生 ID 去重并追加到 ACP Session 的 `configOptions`；ACP 已列出的模型保持在前，同名但不同 ID 的模型分别保留。`credits` 只作为快照中的倍率标签展示，零倍率标为 `Free`，空值不推断为免费。插件不会读取或投影认证、Endpoint、功能配置等其他快照内容。
+ACP 的 `configOptions` 决定原生可选目录。Windows 还会从传给当前 CLI 的产品配置补入 `agents[name="cli"].models` 明列的项，只关联顶层 `models` 中对应项的 ID、名称和倍率。macOS 与 Linux 通常沿用 ACP 原生目录。合并时保留 ACP 顺序和默认项，按原生 ID 去重。
 
-ACP 模型标签使用 `models.availableModels[*]._meta.credits` 的倍率，缺失时读取该模型 `configOptions` 选项的 `description`；只识别 `x数字`（可带 `credits` 后缀），零值显示 `Free`，非零值显示倍率。它们是原生产品的消耗倍率，不是美元价格或可用性承诺。每模型 `_meta.effortOptions` 限定其 Thinking 档位，`supportsReasoning: false` 的模型不展示 Thinking。原生 `thought_level` 提供的 `enabled` 作为 `On (default)` 保留，并通过已有默认项契约传递，避免额外的合成 Default；缺少每模型元数据时沿用 ACP 当前会话的选项。配置回复或通知未重复发送模型元数据时，复用该原生会话已收到的目录。Windows 追加的产品模型尚未观测到 Thinking 选项，目录以 `activeModel` 范围交由 Adapter 在选择后校验；原生模型已知的支持或不支持信息保持明确，未追加模型时保留原目录范围。Web 的外部模型选择始终等待 Host 确认保存成功；模型与原生已确认状态相同时，Host 跳过原生模型重选，仍保存当前配置。仅切换 Thinking 不会重选原生模型，保存失败后重试同一模型也会再次尝试落盘。
+国际版存在一种特殊情况。WorkBuddy AI 5.12.4 的内置 CLI 2.181.0 在缺少动态配置时可能只列出 Fast、Balanced、Primary、Deep。Windows、macOS 和 Linux 在以下条件同时满足时补充安装包中的对话模型候选。
 
-WorkBuddy Windows ACP 配置接口允许把上述 CLI 目录中的 Model ID 设为 `currentValue`，即使该 ID 没有重复出现在 ACP option rows 中；因此只有 Windows WorkBuddy Profile 允许这条补偿选择路径。选择仍使用同一个原生 Model ID 并等待 ACP `currentValue` 确认；真正的模型请求、账号授权、服务可用性和计费由后续原生 Turn 决定，Host 不重写路由或模拟响应。`ACC_PRODUCT_CONFIG_PATH` 是 WorkBuddy 第一方 App 到 Hosted CLI 的实际兼容机制，但不是 ACP 标准或已公开承诺稳定的 WorkBuddy API，因此升级 WorkBuddy 后需要通过原生边界测试复核。小于 WorkBuddy 内联阈值的快照只存在于 App 进程环境且旧缓存会被删除，独立启动的 CodexHost 无法自动取得，这种情况下使用内置 `product.json` 作为回退，只能得到安装包内置 CLI 目录，不能复现 App 当前的完整动态目录。
+- 当前使用国际版内置 CLI，未使用显式或自动转发的产品配置，且安装包声明国际版身份。
+- ACP 和内置 `product.json` 的 CLI 目录去除自定义项后都恰好为上述四档。
+- 候选有名称、有效 ID、输入输出长度、工具调用能力和倍率字段。排除默认占位、隐藏、禁用、其他 Agent 明列的依赖和媒体等非对话标签。
+
+补充项标为 `Bundled`，同名候选按 ID 区分。安装包无法证明当前账号权益、价格或请求可用性，因此候选不展示静态倍率或免费标记。国内版、已有更完整原生目录的会话及动态配置不会触发这项推断。
+
+ACP 模型标签使用 `models.availableModels[*]._meta.credits` 的倍率，缺失时读取该模型 `configOptions` 选项的 `description`；只识别 `x数字`（可带 `credits` 后缀），零值显示 `Free`，非零值显示倍率。它们是原生产品的消耗倍率，不是美元价格或可用性承诺。每模型 `_meta.effortOptions` 限定其 Thinking 档位，`supportsReasoning: false` 的模型不展示 Thinking。原生 `thought_level` 提供的 `enabled` 作为 `On (default)` 保留，并通过已有默认项契约传递，避免额外的合成 Default；缺少每模型元数据时沿用 ACP 当前会话的选项。配置回复或通知未重复发送模型元数据时，复用该原生会话已收到的目录。追加的产品模型缺少可靠的 Thinking 选项，目录以 `activeModel` 范围交由 Adapter 在选择后校验；原生模型已知的支持或不支持信息保持明确，未追加模型时保留原目录范围。Web 的外部模型选择始终等待 Host 确认保存成功；模型与原生已确认状态相同时，Host 跳过原生模型重选，仍保存当前配置。仅切换 Thinking 不会重选原生模型，保存失败后重试同一模型也会再次尝试落盘。
+
+选择原生列表之外的模型前，插件依据当前会话的环境重新核对补充目录，并等待 ACP 返回相同 ID 的 `currentValue`。如果国际版在确认时同时更新了选项列表，已通过校验且回显一致的 ID 仍是当前模型。后续选择按新目录校验。回显不匹配时返回协议错误。
+
+真正的模型请求、账号授权、服务可用性和计费由原生 Turn 决定。Host 不重写路由。WorkBuddy 升级后需复核上述兼容行为，尤其是 App 只在进程内传递小快照时，独立启动的 CodexHost 无法取得 App 的完整动态目录。
 
 ## Desktop 私有运行时边界
 
@@ -132,7 +144,7 @@ WorkBuddy 插件复用经过验证的 CodeBuddy ACP Session 语义，但保持�
 | Inspect、Create、多个 Turn、可写 Resume | 已实现。创建和恢复使用 WorkBuddy ACP Session；恢复校验 Harness 身份、cwd 与原生 Session 身份。 |
 | 流式文本、Reasoning 与工具 | 按 ACP 事件投影为公共 Item；工具调用、结果和原生权限请求保持同一调用身份。 |
 | Cancel | 使用原生取消；取消后的连接恢复沿用 ACP Session 的进程重建与状态恢复约束，不能把仅收到取消回执当作新 Turn 已可用。 |
-| Model、Thinking、Permission Mode | macOS 与 Linux 使用 ACP 原生 Model List（Linux 的清单已包含 WorkBuddy `models.json` 中的自定义模型，原生 ID 带 `custom-local:` 前缀）；Windows 将 resolved snapshot 的 CLI Model 目录与 ACP 配置目录合并去重，并允许选择补充项，选择后等待 ACP `currentValue` 确认。Thinking 和 Permission Mode 仍只使用 ACP 原生选项。 |
+| Model、Thinking、Permission Mode | 三个平台均保留 ACP 原生目录和自定义项。国际版仅有四档时按上文条件补入安装包候选，Windows 另合并产品配置明列的 CLI 模型。若 ACP 回显省略 `custom-local:` 前缀，切换时按所选 ID 区分同名自定义项和安装包模型。Thinking 和 Permission Mode 仍只使用 ACP 原生选项。 |
 | Question | 使用原生 interruption/question 流程映射到 Host Question；只调用公开会话支持的扩展。 |
 | Usage | 读取原生模型请求用量，上下文窗口沿用 ACP 当前会话预算，不替换为模型最大支持值。确认模型改变时旧上下文失效，累计用量保留；重复确认同一模型不清除其新用量。未实现账号总额度，也不把 credits 推断为美元。 |
 | Native history | 从隔离的 WorkBuddy 原生历史读取当前父链，保留持久化用户消息 ID；缺失、歧义、损坏或不完整状态不会伪装成成功。 |

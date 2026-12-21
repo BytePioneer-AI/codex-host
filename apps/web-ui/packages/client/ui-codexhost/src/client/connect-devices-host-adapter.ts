@@ -6,22 +6,26 @@
  * rendering the exact same `ConnectDevicesSection` React tree.
  */
 import { createContext, createElement, useContext, type ReactNode } from "react";
+import { REMOTE_PEERS_METHODS } from "@codexhost/shared-contracts/remote-peers";
 import {
-  REMOTE_PEERS_METHODS,
   remotePeerEnableRelayResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
+  remotePeerSetLocalNameResultSchema,
   remotePeerTestResultSchema,
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
   webAutostartStateSchema,
   webRelayStateSchema,
   webServeResultSchema,
+  type RelayMigrateToV2Params,
+  type RelayMigrateToV2Result,
   type RemotePeerAddParams,
   type RemotePeerEnableRelayParams,
   type RemotePeerEnableRelayResult,
   type RemotePeerPairingReport,
   type RemotePeerRemoveResult,
+  type RemotePeerSetLocalNameResult,
   type RemotePeerSyncLinksParams,
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
@@ -39,6 +43,7 @@ import {
 import { accessTokenApi, ApiError, copyText, readWebAccessAuth, remotePeersApi } from "./api.ts";
 import { runWithTokenRenewal, signOut } from "./auth-watch.ts";
 import { resubmitNotifications } from "./notifications.ts";
+import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
@@ -76,17 +81,16 @@ export interface DesktopConnectDevicesBridge {
 export interface ConnectDevicesAccessTokenApi {
   get(): Promise<WebAccessState>;
   regenerate(): Promise<WebAccessState>;
-  lan(enabled: boolean): Promise<{ changed: boolean }>;
+  lan(enabled: boolean): Promise<{ changed: boolean; restarting?: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
-  relay(
-    enabled: boolean,
-    settings?: { name?: string; invite?: string; kind?: "official" | "self-hosted"; host?: string },
-  ): Promise<WebRelayState>;
+  relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
+  migrateToV2?(params?: RelayMigrateToV2Params): Promise<RelayMigrateToV2Result>;
 }
 
 export interface ConnectDevicesRemotePeersApi {
   list(options?: { refreshLatest?: boolean }): Promise<RemotePeerListResultWithSsh>;
+  setLocalName(name: string | null): Promise<RemotePeerSetLocalNameResult>;
   upgrade(input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult>;
   add(input: RemotePeerAddParams): Promise<{
     peer: RemotePeerSummaryWithSsh;
@@ -196,13 +200,16 @@ export function createDesktopConnectDevicesHostAdapter(
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
       regenerate: async () =>
         webAccessStateSchema.parse(await call("codexhost/accessTokenRegenerate", {})),
-      lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
+      lan: (enabled: boolean) =>
+        call<{ changed: boolean; restarting?: boolean }>("codexhost/lanSet", { enabled }),
       autostart: async (enabled: boolean) =>
         webAutostartStateSchema.parse(await call("codexhost/autostartSet", { enabled })),
       serve: async (enabled: boolean) =>
         webServeResultSchema.parse(await call("codexhost/tailscaleServeSet", { enabled })),
       relay: async (enabled, settings) =>
-        webRelayStateSchema.parse(await call("codexhost/relaySet", { enabled, ...settings })),
+        webRelayStateSchema.parse(
+          await call("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
+        ),
     },
     remotePeers: {
       list: async (options) =>
@@ -211,6 +218,10 @@ export function createDesktopConnectDevicesHostAdapter(
             REMOTE_PEERS_METHODS.list,
             options?.refreshLatest ? { refreshLatest: true } : {},
           ),
+        ),
+      setLocalName: async (name) =>
+        remotePeerSetLocalNameResultSchema.parse(
+          await call(REMOTE_PEERS_METHODS.setLocalName, { name }),
         ),
       upgrade: async (input) =>
         remotePeerUpgradeResultSchema.parse(

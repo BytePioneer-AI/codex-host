@@ -145,7 +145,7 @@ export function observeStickyMenuGroups(viewport: HTMLElement): () => void {
  *   or null when the menu is closed or has no sticky groups.
  */
 export function useStickyMenuGroups(
-  viewportRef: RefObject<HTMLElement>,
+  viewportRef: RefObject<HTMLElement | null>,
   groupStructureKey: string | null,
 ): void {
   useEffect(() => {

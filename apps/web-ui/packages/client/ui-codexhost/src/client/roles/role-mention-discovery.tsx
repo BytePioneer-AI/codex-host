@@ -3,7 +3,8 @@ import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-client-ui-model-selection/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { InputTriggerCandidate } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
-import { formatDelegationMentionLink, type AgentRole } from "@codexhost/shared-contracts";
+import { formatDelegationMentionLink } from "@codexhost/shared-contracts/mentions";
+import type { AgentRole } from "@codexhost/shared-contracts";
 import { RoleAvatar, RoleBadgeGlyph, type IconProps } from "@deepseek-ai/dsh-client-ui-primitives";
 
 const ROLE_MENTION_SOURCE = "codexhost-roles";
@@ -112,10 +113,10 @@ export function registerRoleMentionDiscovery(ctx: Context): void {
           return roles
             .filter((role) => {
               if (query.length === 0) return true;
-              const harnessName = harnessLabelOf(role.harnessId);
-              return `${role.name} ${role.slug} ${role.description} ${harnessName}`
-                .toLocaleLowerCase()
-                .includes(query);
+              return (
+                role.name.toLocaleLowerCase().includes(query) ||
+                role.slug.toLocaleLowerCase().includes(query)
+              );
             })
             .map((role) => {
               const harnessName = harnessLabelOf(role.harnessId);

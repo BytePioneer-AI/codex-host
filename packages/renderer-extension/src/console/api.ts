@@ -112,7 +112,7 @@ export function hostRequestManager(): {
 }
 
 export function subscribeHarnessInspectionChanged(
-  listener: (harnessId?: string) => void,
+  listener: (harnessId?: string, directoryChanged?: boolean) => void,
 ): () => void {
   const source = new EventSource("/api/host/display-events");
   // Events published before the stream (re)opened are not replayed, so every open resyncs.
@@ -126,7 +126,9 @@ export function subscribeHarnessInspectionChanged(
     }
     const event = clientChannelEventSchema.safeParse(value);
     if (event.success && event.data.type === "harness-inspection-changed") {
-      listener(event.data.harnessId);
+      const { harnessId, directoryChanged } = event.data;
+      if (directoryChanged === undefined) listener(harnessId);
+      else listener(harnessId, directoryChanged);
     }
   });
   return () => source.close();

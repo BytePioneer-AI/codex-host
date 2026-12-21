@@ -9,6 +9,9 @@
   margin-top: -11px;
   pointer-events: none;
   color: var(--dsw-alias-state-business-primary);
+  transition:
+    color 180ms ease,
+    opacity 180ms ease;
 }
 
 .ring svg {
@@ -22,8 +25,13 @@
   stroke-width: 1.5;
 }
 
+.ring[data-thread-ring="completed"] {
+  animation: ring-settle 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .ring[data-thread-ring="pending"] {
   color: var(--dsw-alias-state-warn-primary);
+  animation: ring-warn-breathe 2.2s ease-in-out infinite;
 }
 
 .ring[data-thread-ring="running"] {
@@ -32,6 +40,19 @@
     var(--dsw-alias-state-business-primary),
     var(--dsw-alias-state-success-primary)
   );
+}
+
+/* Soft compositor-only breathing halo around active delegated thread trees. */
+.ring[data-thread-ring="running"]::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 1.25px solid currentColor;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: ring-ripple 2.3s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 .ring[data-thread-ring="running"] svg {
@@ -60,8 +81,63 @@
   }
 }
 
+@keyframes ring-ripple {
+  0% {
+    transform: scale(0.94);
+    opacity: 0.42;
+  }
+  70% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+@keyframes ring-warn-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.65;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes ring-settle {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.84);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .ring,
+  .ring circle {
+    transition: none;
+  }
+
+  .ring[data-thread-ring="completed"],
+  .ring[data-thread-ring="pending"],
+  .ring[data-thread-ring="running"]::after,
   .ring[data-thread-ring="running"] svg {
     animation: none;
+    will-change: auto;
+  }
+
+  .ring[data-thread-ring="running"]::after {
+    display: none;
   }
 }

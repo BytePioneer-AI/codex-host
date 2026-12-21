@@ -38,6 +38,17 @@
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   font: var(--dsw-font-xs-13);
+  transition:
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.copyButton:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.copyButton:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .body {
@@ -100,6 +111,7 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
+  transition: color var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .expand:hover {
@@ -110,4 +122,11 @@
   padding: 12px 14px;
   font: var(--dsw-font-markdown-code-block);
   color: var(--dsw-alias-label-tertiary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copyButton,
+  .expand {
+    transition: none;
+  }
 }

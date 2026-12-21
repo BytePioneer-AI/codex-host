@@ -150,6 +150,21 @@
   cursor: pointer;
   font: var(--dsw-font-xs-13);
   line-height: var(--dsl-terminal-line-height);
+  transition:
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.copyButton:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.copyButton:active {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.copyButton[data-copied="true"] {
+  color: var(--dsw-alias-state-success-primary);
 }
 
 /* Vertical scrolling lives on the OUTPUT, not the card root: a root scroller
@@ -200,6 +215,7 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
+  transition: color var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .expand:hover {
@@ -210,4 +226,11 @@
   padding: 12px 14px 12px 0;
   font: var(--dsl-terminal-font);
   color: var(--dsw-alias-label-tertiary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copyButton,
+  .expand {
+    transition: none;
+  }
 }

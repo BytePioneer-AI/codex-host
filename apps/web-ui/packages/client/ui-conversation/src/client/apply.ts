@@ -23,6 +23,7 @@ import type {
 import { UiConversation } from "./conversation/assembly.ts";
 import type { ViewTab } from "./contract/views.ts";
 import type {
+  ComposerAttachment,
   ComposerBarInjected,
   ConversationInjected,
   ConversationSessionHeaderInjected,
@@ -32,8 +33,13 @@ import type {
 } from "./contract/slots.ts";
 import type { InputNotice } from "./contract/input.ts";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
-import { createConversationStore, readConversationViewPreference } from "./stores.ts";
+import {
+  createConversationStore,
+  readConversationViewPreference,
+  writeConversationViewPreference,
+} from "./stores.ts";
 import { describeDroppedFolder, hostPathReferenceInsert } from "./host-path-reference.ts";
+import { imageSizeText } from "./image-labels.ts";
 import { ConversationController, isImageMediaType } from "./service.ts";
 import type { IConversation } from "./service.ts";
 import { ComposerBlockRegistry } from "./input/blocks.ts";
@@ -203,6 +209,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-conversation: dictionaries");
   const t = ctx.locale.bind(NS);
   const conversationStore = createConversationStore();
+  const viewSetters = new Map<SessionId, (view: string) => void>();
   const registerFileIntake = createComposerFileIntake();
   const submissionPolicy = new ComposerSubmissionPolicy(
     ctx.configForms.get<ConversationSettings>(CONVERSATION_SETTINGS_NAMESPACE),
@@ -293,14 +300,47 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     };
   }, "ui-conversation: View selection");
 
+  const pendingDraft = new PendingDraftBuffer();
+  ctx.effect(() => {
+    const source = workspaceNavigation.creating;
+    if (source !== undefined) pendingDraft.syncCreation(source.getSnapshot());
+    const off = source?.subscribe(() => {
+      pendingDraft.syncCreation(source.getSnapshot());
+    });
+    return () => {
+      off?.();
+      pendingDraft.dispose();
+    };
+  }, "ui-conversation: pending new-session draft");
+  const inputHub = new InputHub(ctx, t, pendingDraft);
+  ctx.provide("chatComposerRestore", {
+    restoreRewoundPrompt: (sessionId, input) => {
+      inputHub.restoreRewoundPrompt(sessionId, input);
+    },
+  });
+  ctx.effect(
+    () => () => {
+      inputHub.dispose();
+    },
+    "ui-conversation: input hub",
+  );
+
   const stop = (sessionId: SessionId): void => {
+    const watch = inputHub.watchCancel(sessionId);
     scopedConversation(sessions, sessionId)
       .cancel()
-      .catch((_error: unknown) => {
-        // Stop failure is published through Session promptError.
-      });
+      .then(
+        () => {
+          watch.confirmAccepted();
+        },
+        (_error: unknown) => {
+          watch.abort();
+          // Stop failure is published through Session promptError.
+        },
+      );
   };
   const stopShortcut = createSnapshotStore<readonly string[]>([]);
+  const pendingResumes = createSnapshotStore<readonly { sessionId: string; turnId: string }[]>([]);
   ctx.inject(["shortcuts"], (scope) => {
     const fixedInputs: readonly ShortcutFixedCommand[] = [
       {
@@ -373,19 +413,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     }, "ui-conversation: fixed stop reference");
   });
 
-  const pendingDraft = new PendingDraftBuffer();
-  ctx.effect(() => {
-    const source = workspaceNavigation.creating;
-    if (source !== undefined) pendingDraft.syncCreation(source.getSnapshot());
-    const off = source?.subscribe(() => {
-      pendingDraft.syncCreation(source.getSnapshot());
-    });
-    return () => {
-      off?.();
-      pendingDraft.dispose();
-    };
-  }, "ui-conversation: pending new-session draft");
-  const inputHub = new InputHub(ctx, t, pendingDraft);
   const composerBlocks = new ComposerBlockRegistry();
   const workspacesService = ctx.get("workspaces") as
     | { readonly list: ObservableSnapshot<{ readonly archivedSessionIds: readonly SessionId[] }> }
@@ -533,6 +560,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           sessionId: SessionId,
           actions: BoundActions<typeof conversationStore>,
         ): ConversationSessionInjected => {
+          viewSetters.set(sessionId, actions.setView);
           const openView = (view: string, focus: string): void => {
             if (!viewTabs().some((tab) => tab.id === view)) return;
             activateView(sessionId, view);
@@ -730,6 +758,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               registerFileIntake,
               addFiles: undefined,
               removeAttachment: undefined,
+              replaceAttachment: undefined,
               resolveDraftAttachments: undefined,
               retryFileUpload: undefined,
               revealResponseAnnotation: undefined,
@@ -737,6 +766,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               stop: undefined,
               hooks: {
                 pendingDraftText: pendingDraft.text,
+                pendingResumes,
                 stopShortcut,
                 busyEnter: submissionPolicy.busyEnter,
                 fileUploads: ABSENT_FILE_UPLOADS,
@@ -750,7 +780,24 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           const shell = inputHub.shell(sessionId);
           const inputTriggers = inputHub.inputTriggers(sessionId);
           const bridge = hostPathBridge();
+          const resume = ctx.get("interruptedTurnResume");
           return {
+            ...(resume && {
+              resumeInterruptedTurn: async (turnId: string) => {
+                const pending = pendingResumes.getSnapshot();
+                if (
+                  pending.some((entry) => entry.sessionId === sessionId && entry.turnId === turnId)
+                )
+                  return;
+                const entry = { sessionId, turnId };
+                pendingResumes.set([...pending, entry]);
+                try {
+                  await resume.resume(sessionId, turnId);
+                } finally {
+                  pendingResumes.set(pendingResumes.getSnapshot().filter((item) => item !== entry));
+                }
+              },
+            }),
             keyboard: shell,
             pendingDraft: undefined,
             registerFileIntake,
@@ -827,6 +874,69 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             removeAttachment: (id) => {
               if (shell.removeAttachment(id)) conversation.releaseDraftAttachment(id);
             },
+            replaceAttachment: async (oldId, file, limits) => {
+              if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
+              if (!shell.beginAttachmentReplacement(oldId)) return t("attachment.dropBlocked");
+              let replacementDraft: ComposerAttachment | undefined;
+              try {
+                const staged = await conversation.stageAndUploadReplacement(sessionId, file);
+                if (!staged.ok) {
+                  const message = staged.message ?? t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
+                  return message;
+                }
+                replacementDraft = staged.draft;
+                if (replacementDraft.kind === "image") {
+                  // Re-validate image count and total bytes against the latest draft right before
+                  // atomic commit so concurrent additions while uploading cannot exceed the cap.
+                  const latestAttachments = conversation.resolveDraftAttachments(
+                    shell.snapshot.attachmentIds,
+                  );
+                  const remainingImages = latestAttachments.filter(
+                    (attachment) => attachment.kind === "image" && attachment.id !== oldId,
+                  );
+                  const maxMessageBytes = limits?.maxMessageImageBytes ?? 50 * 1024 * 1024;
+                  if (
+                    limits !== undefined &&
+                    remainingImages.length + 1 > limits.maxImagesPerMessage
+                  ) {
+                    const message = t("image.tooMany", { count: limits.maxImagesPerMessage });
+                    shell.finishAttachmentReplacement(oldId, null, message);
+                    conversation.releaseDraftAttachments([replacementDraft]);
+                    return message;
+                  }
+                  const totalBytes =
+                    remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) +
+                    replacementDraft.file.size;
+                  if (totalBytes > maxMessageBytes) {
+                    const message = t("image.totalTooLarge", {
+                      size: imageSizeText(maxMessageBytes),
+                    });
+                    shell.finishAttachmentReplacement(oldId, null, message);
+                    conversation.releaseDraftAttachments([replacementDraft]);
+                    return message;
+                  }
+                }
+                if (
+                  sessions.binding(sessionId) === undefined ||
+                  !shell.finishAttachmentReplacement(oldId, replacementDraft.id)
+                ) {
+                  const message = t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                  return message;
+                }
+                conversation.releaseDraftAttachment(oldId);
+                return null;
+              } catch (error: unknown) {
+                const message = error instanceof Error ? error.message : String(error);
+                shell.finishAttachmentReplacement(oldId, null, message);
+                if (replacementDraft !== undefined) {
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                }
+                return message;
+              }
+            },
             resolveDraftAttachments: (ids) => conversation.resolveDraftAttachments(ids),
             retryFileUpload: (id) => {
               if (sessions.binding(sessionId) !== undefined)
@@ -858,6 +968,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             },
             hooks: {
               pendingDraftText: ABSENT_PENDING_DRAFT_TEXT,
+              pendingResumes,
               stopShortcut,
               busyEnter: submissionPolicy.busyEnter,
               fileUploads: conversation.fileUploads,
@@ -927,6 +1038,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     splitWorkspace: splitController.visibleWorkspaceSnapshot,
     focusSplitSession: (sessionId) => {
       splitController.focusSession(sessionId);
+    },
+    activateChatView: (sessionId) => {
+      const active = resolveActiveView(viewTabs(), "chat");
+      if (active === undefined) return;
+      activateView(sessionId, active.id);
+      const setView = viewSetters.get(sessionId);
+      if (setView !== undefined) setView(active.id);
+      else writeConversationViewPreference(sessionId, active.id);
     },
   });
   ctx.plugin(todoDockEntry);

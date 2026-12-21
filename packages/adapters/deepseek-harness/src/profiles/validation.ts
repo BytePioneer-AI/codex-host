@@ -56,16 +56,29 @@ export function validateFinishReason(value: Record<string, unknown>): void {
 }
 
 export function validateLlmFailure(value: unknown, label: string): void {
-  if (!isRecord(value)) fail(`Modern history ${label} is malformed`);
-  requiredOptionalKeys(value, ["message", "code"], ["status", "providerRetryAfterMs", "requestId"]);
+  if (!isRecord(value)) {
+    fail(`Modern history ${label} is malformed`);
+  }
+  requiredOptionalKeys(
+    value,
+    ["message", "code"],
+    ["status", "providerRetryAfterMs", "requestId", "offloadImages"],
+  );
   if (typeof value.message !== "string" || typeof value.code !== "string") {
     fail(`Modern history ${label} is malformed`);
   }
-  if (value.status !== undefined) nonNegativeInteger(value.status, `${label} status`);
+  if (value.status !== undefined) {
+    nonNegativeInteger(value.status, `${label} status`);
+  }
   if (value.providerRetryAfterMs !== undefined) {
     nonNegativeInteger(value.providerRetryAfterMs, `${label} providerRetryAfterMs`);
   }
-  if (value.requestId !== undefined) requiredString(value.requestId, `${label} requestId`);
+  if (value.requestId !== undefined) {
+    requiredString(value.requestId, `${label} requestId`);
+  }
+  if (value.offloadImages !== undefined) {
+    nonNegativeInteger(value.offloadImages, `${label} offloadImages`);
+  }
 }
 
 export function enumValue<T extends string>(

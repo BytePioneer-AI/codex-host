@@ -4,10 +4,16 @@ import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
-import { fileURLToPath } from "node:url";
+import type { RuntimeLaunch, resolveHostRuntimePaths } from "./runtime-launch.js";
+export { runHostRuntime, resolveHostRuntimePaths } from "./runtime-launch.js";
 
+import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { UPDATE_RUNTIME_ENV } from "@codexhost/update-manager";
 
+import {
+  FileDelegationWatchSetStore,
+  defaultDelegationWatchSetDirectory,
+} from "./delegation-watch-set-store.js";
 import { AppServerHost, officialEnvironment } from "./app-server-host.js";
 import { prepareLocalCodex } from "./native-account-host.js";
 import { SingleNativeCodexAccount } from "./account/codex-account-control.js";
@@ -74,20 +80,18 @@ import { startConsoleControlServer } from "./console-control-server.js";
 import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js";
 import { createHostDesktopShellOpener } from "./desktop-shell-opener.js";
 import { createHostWebOpener } from "./web-opener.js";
-import { createHostUpdateCoordinator, type HostUpdateCoordinator } from "./update-coordinator.js";
+import { createHostUpdateCoordinator } from "./update-coordinator.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
 import { UsageStatistics } from "./usage-statistics.js";
 import {
-  runLocalDesktopBridge,
   connectLocalSharedExternalHost,
   sharedHostLauncherPath,
   sharedHostDataDirectory,
 } from "./local-shared-host.js";
 import { HarnessAvailabilityCache } from "./availability-cache.js";
 
-const STOCK_CODEX_PATH_ENV = "CODEXHOST_STOCK_CODEX_PATH";
 export const MANAGED_REMOTE_APP_SERVER_PROCESS_TITLE = "codexhost remote app-server listener";
 
 export function createRemoteOfficialAppServerPlan(
@@ -129,19 +133,18 @@ function ordinaryWindowsUpdatePath(value: string): string {
   return value.replace(/^\\\\\?\\UNC\\/iu, "\\\\").replace(/^\\\\\?\\(?=[a-z]:[\\/])/iu, "");
 }
 
-/**
- * Only a packaged entry passes its own URL, so only it has distribution metadata
- * for application updates. Runtime maintenance also works from a source launch,
- * where the Launcher exports the path instead.
- */
-export function resolveHostRuntimePaths(input: {
-  environment: NodeJS.ProcessEnv;
-  hostRuntimeUrl?: string;
-}): { packaged: string | undefined; maintenance: string | undefined } {
-  const packaged = input.hostRuntimeUrl ? fileURLToPath(input.hostRuntimeUrl) : undefined;
+function remoteSharedHostLaunch(
+  runtime: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  stockCodex: string,
+) {
+  if (!runtime) throw new Error("Shared Host runtime path is unavailable");
   return {
-    packaged,
-    maintenance: packaged ?? input.environment.CODEXHOST_HOST_RUNTIME_PATH,
+    launcher: sharedHostLauncherPath(runtime, environment),
+    runtime,
+    stockCodex,
+    dataDirectory: sharedHostDataDirectory(environment),
+    ...(environment.CODEX_HOME ? { codexHome: environment.CODEX_HOME } : {}),
   };
 }
 
@@ -152,27 +155,11 @@ export function createRemoteSharedExternalBridge(
   stockCodex: string,
 ): SharedThreadBridge {
   return new SharedThreadBridge({
-    connect: async () => {
-      if (!runtime) throw new Error("Shared external Host runtime path is unavailable");
-      return connectLocalSharedExternalHost({
-        launcher: sharedHostLauncherPath(runtime, environment),
-        runtime,
-        stockCodex,
-        dataDirectory: sharedHostDataDirectory(environment),
-        ...(environment.CODEX_HOME ? { codexHome: environment.CODEX_HOME } : {}),
-      });
-    },
+    connect: async () =>
+      connectLocalSharedExternalHost(remoteSharedHostLaunch(runtime, environment, stockCodex)),
     delegateCreates: true,
     diagnose: (error) => process.stderr.write(`codexhost shared external Host: ${String(error)}\n`),
   });
-}
-
-function requiredRuntimeConfiguration(environment: NodeJS.ProcessEnv): {
-  stockCodexPath: string;
-} {
-  const stockCodexPath = environment[STOCK_CODEX_PATH_ENV];
-  if (!stockCodexPath) throw new Error(`${STOCK_CODEX_PATH_ENV} is required`);
-  return { stockCodexPath };
 }
 
 /**
@@ -234,6 +221,10 @@ export async function prepareDelegationRuntime(input: {
       path.join(codexhostDataDirectory(input.environment), "peer-delegation-requests"),
     ),
     diagnose: diagnoseWatch,
+    watchSetStore: new FileDelegationWatchSetStore(
+      defaultDelegationWatchSetDirectory(input.environment),
+      diagnoseWatch,
+    ),
     watchStore: new FileDelegationWatchStore(
       defaultDelegationWatchDirectory(input.environment),
       diagnoseWatch,
@@ -350,7 +341,12 @@ async function runWithConsoleControl(
     ? await startClientChannelServer({
         target: host,
         peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
-        peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
+        watchSets: registry,
+        peerWatchNudge: (params) => {
+          const result = registry.handlePeerWatchNudgeChannelRequest(params);
+          host.observeRemotePeerEvent(params);
+          return result;
+        },
         environment,
       }).catch((error: unknown) => {
         process.stderr.write(
@@ -367,28 +363,14 @@ async function runWithConsoleControl(
   }
 }
 
-export async function runHostRuntime(input: {
-  arguments: string[];
-  environment: NodeJS.ProcessEnv;
-  hostRuntimeUrl?: string;
-  updateCoordinator?: HostUpdateCoordinator;
-}): Promise<number> {
-  const { stockCodexPath } = requiredRuntimeConfiguration(input.environment);
-  const { packaged: hostRuntimePath, maintenance: maintenanceRuntimePath } =
-    resolveHostRuntimePaths(input);
-  if (
-    maintenanceRuntimePath &&
-    input.environment.CODEXHOST_LAUNCHER_EXECUTABLE &&
-    input.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1" &&
-    !isRemoteUnixListenerInvocation(input.arguments)
-  ) {
-    return runLocalDesktopBridge(
-      input.environment,
-      maintenanceRuntimePath,
-      stockCodexPath,
-      input.arguments,
-    );
-  }
+export async function runFullHostRuntime(
+  input: RuntimeLaunch,
+  stockCodexPath: string,
+  {
+    packaged: hostRuntimePath,
+    maintenance: maintenanceRuntimePath,
+  }: ReturnType<typeof resolveHostRuntimePaths>,
+): Promise<number> {
   const runtimeMaintenance = maintenanceRuntimePath
     ? new RuntimeMaintenance({
         runtimePath: maintenanceRuntimePath,
@@ -469,11 +451,19 @@ export async function runHostRuntime(input: {
             arguments: remoteControlPlan?.officialArguments ?? input.arguments,
             environment: delegationEnvironment,
             diagnosticOutput: process.stderr,
+            authSlotsDir: path.join(codexhostDataDirectory(delegationEnvironment), "auth-slots"),
+            remoteControl: remoteControlPlan !== null,
+            directDesktop:
+              remoteControlPlan === null && input.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1",
           });
           const shared = {
             officialRuntimeScope: official.officialRuntimeScope,
             codexRuntimeControl: official.codexRuntimeControl,
             accountControl: official.accountControl,
+            officialRateLimits: official.accountRateLimits,
+            ...(official.codexAuth ? { codexAuth: official.codexAuth } : {}),
+            subscribeCodexAuthChanged: official.subscribeCodexAuthChanged,
+            broadcastCodexAuthChanged: official.broadcastCodexAuthChanged,
           };
           if (!remoteControlPlan) {
             const availabilityCache = new HarnessAvailabilityCache(
@@ -485,6 +475,7 @@ export async function runHostRuntime(input: {
             );
             try {
               const host = new AppServerHost({
+                harnessEnablementWritable: process.platform === "win32",
                 ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                 modelPrices,
                 usageStatistics,
@@ -508,6 +499,7 @@ export async function runHostRuntime(input: {
                   false,
                   input.hostRuntimeUrl,
                 ),
+                watchRebindRegistry: registry,
                 onDelegationApi,
                 ...announcementOptions,
                 ...(updateCoordinator ? { updateCoordinator } : {}),
@@ -543,6 +535,8 @@ export async function runHostRuntime(input: {
           try {
             await mappingStore.initialize();
             const common = {
+              watchRebindRegistry: registry,
+              harnessEnablementWritable: false,
               stockCodexPath,
               environment: delegationEnvironment,
               availabilityCache,
@@ -556,11 +550,13 @@ export async function runHostRuntime(input: {
               ...(webOpener ? { webOpener } : {}),
               ...(desktopShellOpener ? { desktopShellOpener } : {}),
             };
+            const roomLocks = new Map<string, Promise<unknown>>();
             const host = new AppServerHost({
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
               ...common,
+              remoteControlGroupRooms: { locks: roomLocks, primary: true },
               arguments: input.arguments,
               // Every Remote Control client shares this backend and Mapping Store.
               onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
@@ -574,6 +570,7 @@ export async function runHostRuntime(input: {
                   modelPrices,
                   usageStatistics,
                   ...common,
+                  remoteControlGroupRooms: { locks: roomLocks, primary: false },
                   hostExtensions: host.hostExtensions,
                   arguments: [],
                   desktopInput,
@@ -623,6 +620,7 @@ export async function runHostRuntime(input: {
       createHost: async (delegationEnvironment, _onDelegationApi, registry) => {
         const socketPath = remoteAppServerSocketPath(delegationEnvironment, listenUrl);
         const officialPlan = createRemoteOfficialAppServerPlan(input.arguments, socketPath);
+        const shareNative = delegationEnvironment.CODEXHOST_SSH_NATIVE_HOST === "shared";
         const officialRuntimeScope = new OfficialRuntimeScope({
           permanentHome: path.resolve(
             delegationEnvironment.CODEX_HOME ?? path.join(homedir(), ".codex"),
@@ -632,8 +630,14 @@ export async function runHostRuntime(input: {
           // reconnect, so a failed official generation must be replaced here.
           recovery: {},
           createBackend: () =>
-            delegationEnvironment.CODEXHOST_SSH_NATIVE_HOST === "shared"
-              ? sharedNativeBackend(sharedHostDataDirectory(delegationEnvironment))
+            shareNative
+              ? sharedNativeBackend(
+                  remoteSharedHostLaunch(
+                    maintenanceRuntimePath,
+                    delegationEnvironment,
+                    stockCodexPath,
+                  ),
+                )
               : createOwnedUnixBackend({
                   stockCodexPath,
                   arguments: officialPlan.listenerArguments,
@@ -672,6 +676,10 @@ export async function runHostRuntime(input: {
           desktopOutput: sharedOwner.output,
           diagnosticOutput: process.stderr,
           externalOnly: true,
+          harnessEnablementWritable: false,
+          sharedHarnessEnablement: new HarnessEnablementStore({
+            CODEXHOST_DATA_DIR: sharedHostDataDirectory(delegationEnvironment),
+          }),
           ...announcementOptions,
           sharedThreads: createRemoteSharedExternalBridge(
             maintenanceRuntimePath,
@@ -722,6 +730,7 @@ export async function runHostRuntime(input: {
               mappingStore,
               closeMappingStoreOnExit: false,
               officialRuntimeScope,
+              listenerOwnsOfficialStartup: shareNative,
               accountControl,
               onDelegationApi: (api) => registry.register(api),
               ...announcementOptions,
@@ -756,17 +765,17 @@ export async function runHostRuntime(input: {
           );
           // Also covers a loss reported while the directory was being prepared.
           if (supervisorLost) return 0;
-          // Native Codex failure never closes this listener: external Harness
-          // sessions stay alive while the Scope restarts the official generation.
-          await officialRuntimeScope.start().catch(() => {
-            officialRuntimeScope.gate.unavailable();
-          });
-          if (supervisorLost) return 0;
           await listener.listen();
           await sharedListener.listen();
+          if (supervisorLost) return 0;
           process.title = MANAGED_REMOTE_APP_SERVER_PROCESS_TITLE;
           process.once("SIGINT", stop);
           process.once("SIGTERM", stop);
+          // The Shim waits for the sockets. A cold shared Host can take longer
+          // than that deadline, so let the Scope gate and retry native work.
+          void officialRuntimeScope.start().catch(() => {
+            officialRuntimeScope.gate.unavailable();
+          });
           await listener.closed;
           return 0;
         } finally {

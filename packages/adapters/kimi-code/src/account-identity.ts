@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -10,8 +9,18 @@ import {
 } from "@codexhost/shared-contracts";
 import { z } from "zod";
 
+import {
+  discoverLiveKimiCredentialTargets,
+  MAINLAND_CREDENTIAL_REL,
+  type KimiRegion,
+  type LiveKimiCredentialTarget,
+} from "./auth.js";
+import { getKimiCodeHome } from "./history.js";
+
 export const KIMI_USAGES_ENDPOINT = "https://api.kimi.com/coding/v1/usages";
+export const KIMI_GLOBAL_USAGES_ENDPOINT = "https://api.kimi.ai/coding/v1/usages";
 const KIMI_OAUTH_TOKEN_ENDPOINT = "https://auth.kimi.com/api/oauth/token";
+const KIMI_GLOBAL_OAUTH_TOKEN_ENDPOINT = "https://auth.kimi.ai/api/oauth/token";
 const KIMI_CODE_CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098";
 const REQUEST_TIMEOUT_MS = 8_000;
 const REFRESH_SKEW_MS = 60_000;
@@ -35,17 +44,16 @@ const refreshResponseSchema = z.object({
 type NativeCredentials = z.infer<typeof credentialSchema>;
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
-function kimiHome(environment: NodeJS.ProcessEnv): string {
-  return environment.KIMI_CODE_HOME ?? join(environment.HOME ?? homedir(), ".kimi-code");
+function usagesEndpointUrl(environment: NodeJS.ProcessEnv, region: KimiRegion): string {
+  const baseUrl = environment.KIMI_CODE_BASE_URL?.trim();
+  if (baseUrl) return `${baseUrl.replace(/\/+$/u, "")}/usages`;
+  return region === "global" ? KIMI_GLOBAL_USAGES_ENDPOINT : KIMI_USAGES_ENDPOINT;
 }
 
-function credentialPath(environment: NodeJS.ProcessEnv): string {
-  return join(kimiHome(environment), "credentials", "kimi-code.json");
-}
-
-function oauthTokenUrl(environment: NodeJS.ProcessEnv): string {
-  const host = environment.KIMI_CODE_OAUTH_HOST ?? environment.KIMI_OAUTH_HOST;
-  return host ? `${host.replace(/\/$/u, "")}/api/oauth/token` : KIMI_OAUTH_TOKEN_ENDPOINT;
+function oauthTokenUrl(environment: NodeJS.ProcessEnv, region: KimiRegion): string {
+  const host = (environment.KIMI_CODE_OAUTH_HOST ?? environment.KIMI_OAUTH_HOST)?.trim();
+  if (host) return `${host.replace(/\/+$/u, "")}/api/oauth/token`;
+  return region === "global" ? KIMI_GLOBAL_OAUTH_TOKEN_ENDPOINT : KIMI_OAUTH_TOKEN_ENDPOINT;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -81,6 +89,38 @@ function usageShare(detail: unknown): { usedPercent: number; resetsAt?: string }
   return { usedPercent: Math.min(100, (used / limit) * 100), ...(resetsAt ? { resetsAt } : {}) };
 }
 
+/** Newer `/usages` payloads report a `used_ratio` per limit instead of absolute counts. */
+function ratioShare(entry: unknown): { usedPercent: number; resetsAt?: string } | undefined {
+  if (!isRecord(entry)) return undefined;
+  const ratio = quantity(entry.used_ratio);
+  if (ratio === undefined || ratio < 0) return undefined;
+  const resetsAt =
+    typeof entry.reset_time === "string" && entry.reset_time ? entry.reset_time : undefined;
+  return { usedPercent: Math.min(100, ratio * 100), ...(resetsAt ? { resetsAt } : {}) };
+}
+
+function fiveHourLimitShare(
+  limits: unknown,
+): { usedPercent: number; resetsAt?: string } | undefined {
+  if (!Array.isArray(limits)) return undefined;
+  for (const entry of limits) {
+    if (!isRecord(entry) || !isFiveHourWindow(entry.window)) continue;
+    const share = usageShare(entry.detail);
+    if (share) return share;
+  }
+  return undefined;
+}
+
+function fiveHourProductUsage(share: { usedPercent: number; resetsAt?: string }) {
+  return {
+    product: "Kimi Code · 5-hour window",
+    periodType: "five_hour" as const,
+    scope: { id: "kimi-code", label: "Kimi Code" },
+    usagePercent: share.usedPercent,
+    ...(share.resetsAt ? { resetsAt: share.resetsAt } : {}),
+  };
+}
+
 function membershipPlan(user: unknown): string | undefined {
   if (!isRecord(user) || !isRecord(user.membership) || typeof user.membership.level !== "string")
     return undefined;
@@ -105,27 +145,17 @@ function accessTokenFresh(credentials: NativeCredentials, now: number): boolean 
 /** Project the public coding-plan usages payload. Never accepts a token. */
 export function projectKimiUsages(payload: unknown): HarnessAccountSnapshot | null {
   if (!isRecord(payload)) return null;
+  const usages = isRecord(payload.usages) ? payload.usages : {};
   const weekly = usageShare(payload.usage);
-  if (!weekly) return null;
-  const productUsage = (Array.isArray(payload.limits) ? payload.limits : []).flatMap((entry) => {
-    if (!isRecord(entry)) return [];
-    const share = usageShare(entry.detail);
-    if (!share || !isFiveHourWindow(entry.window)) return [];
-    return [
-      {
-        product: "Kimi Code · 5-hour window",
-        periodType: "five_hour" as const,
-        scope: { id: "kimi-code", label: "Kimi Code" },
-        usagePercent: share.usedPercent,
-        ...(share.resetsAt ? { resetsAt: share.resetsAt } : {}),
-      },
-    ];
-  });
+  const monthly = ratioShare(usages.limit_month_total) ?? ratioShare(usages.limit_month_code);
+  const fiveHour = fiveHourLimitShare(payload.limits) ?? ratioShare(usages.limit_5h);
+  const primary = weekly ?? monthly ?? fiveHour;
+  if (!primary) return null;
   const credits: AccountCreditsSnapshot = {
-    usedPercent: weekly.usedPercent,
-    periodType: "weekly",
-    ...(weekly.resetsAt ? { resetsAt: weekly.resetsAt } : {}),
-    ...(productUsage.length ? { productUsage } : {}),
+    usedPercent: primary.usedPercent,
+    periodType: weekly ? "weekly" : monthly ? "monthly" : "five_hour",
+    ...(primary.resetsAt ? { resetsAt: primary.resetsAt } : {}),
+    ...((weekly ?? monthly) && fiveHour ? { productUsage: [fiveHourProductUsage(fiveHour)] } : {}),
   };
   const plan = membershipPlan(payload.user);
   const label = nickname(payload.user);
@@ -163,6 +193,7 @@ async function defaultWriteAuthFile(filePath: string, contents: string): Promise
 
 async function refreshNativeCredentials(
   environment: NodeJS.ProcessEnv,
+  region: KimiRegion,
   stored: { raw: Record<string, unknown>; credentials: NativeCredentials },
   filePath: string,
   fetchImpl: FetchLike,
@@ -172,7 +203,7 @@ async function refreshNativeCredentials(
 ): Promise<string | undefined> {
   const refreshToken = stored.credentials.refresh_token;
   if (!refreshToken) return undefined;
-  const response = await fetchImpl(oauthTokenUrl(environment), {
+  const response = await fetchImpl(oauthTokenUrl(environment, region), {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -234,14 +265,36 @@ export async function fetchKimiAccount(
         ? AbortSignal.any([input.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
         : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const now = input.now ?? Date.now();
-    const filePath = credentialPath(environment);
-    const stored = fromEnv ? undefined : await readNativeCredentials(filePath, readAuthFile);
+    const home = getKimiCodeHome(undefined, environment);
+    let resolvedTarget: LiveKimiCredentialTarget | undefined;
+    let stored: { raw: Record<string, unknown>; credentials: NativeCredentials } | undefined;
+    if (!fromEnv) {
+      const targets: LiveKimiCredentialTarget[] = input.readAuthFile
+        ? [{ filePath: join(home, MAINLAND_CREDENTIAL_REL), region: "mainland-cn" }]
+        : await discoverLiveKimiCredentialTargets(home);
+      for (const target of targets) {
+        const candidate = await readNativeCredentials(target.filePath, readAuthFile);
+        if (candidate) {
+          resolvedTarget = target;
+          stored = candidate;
+          break;
+        }
+      }
+    }
+    const region: KimiRegion = resolvedTarget?.region ?? "mainland-cn";
+    const filePath = resolvedTarget?.filePath;
     let token = fromEnv ?? stored?.credentials.access_token;
     if (!token) return null;
-    if (stored && allowCredentialRefresh && !accessTokenFresh(stored.credentials, now)) {
+    if (
+      stored &&
+      filePath &&
+      allowCredentialRefresh &&
+      !accessTokenFresh(stored.credentials, now)
+    ) {
       token =
         (await refreshNativeCredentials(
           environment,
+          region,
           stored,
           filePath,
           fetchImpl,
@@ -250,16 +303,23 @@ export async function fetchKimiAccount(
           now,
         )) ?? token;
     }
+    const usagesUrl = usagesEndpointUrl(environment, region);
     const requestUsages = (accessToken: string) =>
-      fetchImpl(KIMI_USAGES_ENDPOINT, {
+      fetchImpl(usagesUrl, {
         method: "GET",
         headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
         signal: requestSignal(),
       });
     let response = await requestUsages(token);
-    if (response.status === 401 && allowCredentialRefresh && stored?.credentials.refresh_token) {
+    if (
+      response.status === 401 &&
+      allowCredentialRefresh &&
+      filePath &&
+      stored?.credentials.refresh_token
+    ) {
       const refreshed = await refreshNativeCredentials(
         environment,
+        region,
         stored,
         filePath,
         fetchImpl,

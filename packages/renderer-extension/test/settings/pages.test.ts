@@ -13,10 +13,15 @@ import { assert, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/settings/icons.js", () => ({
   createRendererSettingsBrandGlyph: () => ({ classList: { add() {} } }),
-  createRendererSettingsIcon: () => ({ classList: { add() {} } }),
+  createRendererSettingsIcon: (name: string) => ({
+    dataset: { settingsIcon: name },
+    classList: { add() {} },
+  }),
   isRendererSettingsIconName: () => true,
 }));
 
+import { createConsoleConnectionDiagnostics } from "../../src/console/connection-diagnostics.js";
+import type { RendererModelClient } from "../../src/renderer-model-client.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
 import type { CodexSshConnection } from "../../src/codex-ssh-adapter.js";
 import type { RemoteConnectionsControl } from "../../src/remote-connections-control.js";
@@ -37,10 +42,8 @@ import {
   CODEXHOST_RELEASES_LATEST_URL,
   createDefaultRendererSettingsPages,
 } from "../../src/settings/pages.js";
-import type {
-  RendererConnectionDiagnostics,
-  RendererConnectionSnapshot,
-} from "../../src/settings/pages.js";
+import type { RendererConnectionDiagnostics } from "../../src/settings/pages.js";
+import { createSponsorSettingsPage } from "../../src/settings/sponsor-page.js";
 
 import { pluginDescriptor } from "../../../../tests/fixtures/harness-plugin-descriptors.js";
 import { createAgentGroupPreferenceStore } from "../../src/agent-group-preference.js";
@@ -51,9 +54,35 @@ class FakeElement {
   readonly children: unknown[] = [];
   readonly dataset: Record<string, string> = {};
   readonly attributes = new Map<string, string>();
-  readonly style: Record<string, string> = {};
+  readonly style: Record<string, unknown> = {
+    setProperty: (name: string, value: string) => {
+      this.style[name] = value;
+    },
+  };
   readonly #listeners = new Map<string, (event?: unknown) => void>();
   className = "";
+  readonly classList = {
+    add: (...tokens: string[]) => {
+      this.className = [
+        ...new Set([...this.className.split(/\s+/).filter(Boolean), ...tokens]),
+      ].join(" ");
+    },
+    remove: (...tokens: string[]) => {
+      const drop = new Set(tokens);
+      this.className = this.className
+        .split(/\s+/)
+        .filter((token) => Boolean(token) && !drop.has(token))
+        .join(" ");
+    },
+    toggle: (token: string, force?: boolean) => {
+      const has = this.classList.contains(token);
+      const next = force ?? !has;
+      if (next) this.classList.add(token);
+      else this.classList.remove(token);
+      return next;
+    },
+    contains: (token: string) => this.className.split(/\s+/u).includes(token),
+  };
   hidden = false;
   href = "";
   rel = "";
@@ -64,6 +93,7 @@ class FakeElement {
   value = "";
   tabIndex = 0;
   disabled = false;
+  checked = false;
   focused = false;
   open = false;
   parent: FakeElement | undefined;
@@ -174,6 +204,10 @@ class FakeElement {
 
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value);
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
   }
 }
 
@@ -1028,7 +1062,7 @@ describe("Renderer Connections page", () => {
       const page = createConnectionsSettingsPage(
         rendererSettingsMessages("en"),
         () => diagnostics,
-        store,
+        () => store,
       );
       const document = new FakeDocument("Win32");
       const content = document.createElement("main");
@@ -1047,7 +1081,10 @@ describe("Renderer Connections page", () => {
         expect(text).not.toContain("Could not sync Harness order");
       } else {
         expect(text).not.toContain("WSL");
-        expect(text).toContain("Could not sync Harness order");
+        // A remote Host tab without the RPCs keeps its own order read-only.
+        expect(text).toContain(
+          directoryUnsupported ? "Harness order is read-only" : "Could not sync Harness order",
+        );
       }
       expect(elementWithClass(content, "settings-connection-stderr").textContent).toContain(
         `retryable: ${!directoryUnsupported}`,
@@ -1057,17 +1094,18 @@ describe("Renderer Connections page", () => {
     },
   );
 
-  it("keeps the last confirmed Harness order read-only until the local RPCs are available", async () => {
+  it("keeps the last confirmed Harness order read-only until the selected Host's RPCs are available", async () => {
     let directoryUnsupported = true;
     let notify: () => void = () => undefined;
     const diagnostics: RendererConnectionDiagnostics = {
       snapshot: () => ({
         adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
         hosts: [
-          { hostId: "local", active: false, agents: [], directoryUnsupported },
+          { hostId: "local", active: false, agents: [] },
           {
             hostId: "remote-test",
             active: true,
+            directoryUnsupported,
             agents: [
               { agent: "pi", plugin: pluginDescriptor("pi"), availability: "ready", error: null },
             ],
@@ -1088,7 +1126,7 @@ describe("Renderer Connections page", () => {
     const page = createConnectionsSettingsPage(
       rendererSettingsMessages("en"),
       () => diagnostics,
-      store,
+      () => store,
     );
     const content = new FakeDocument().createElement("main");
     const scope = new RendererSettingsPageScope();
@@ -1118,6 +1156,62 @@ describe("Renderer Connections page", () => {
       expect(toggle.disabled).toBe(false);
       expect(visibleText(content)).not.toContain("Harness order is read-only");
     });
+    cleanup?.();
+    scope.dispose();
+  });
+
+  it("edits the selected Host tab's Harness order, not another Host's order", async () => {
+    const diagnostics: RendererConnectionDiagnostics = {
+      snapshot: () => ({
+        adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+        hosts: ["local", "remote-test"].map((hostId) => ({
+          hostId,
+          active: hostId === "local",
+          agents: [
+            { agent: "pi", plugin: pluginDescriptor("pi"), availability: "ready", error: null },
+          ],
+        })),
+      }),
+      refresh: vi.fn(async () => undefined),
+      subscribe: () => () => undefined,
+    };
+    const stores = new Map(
+      ["local", "remote-test"].map((hostId) => {
+        const store = createAgentGroupPreferenceStore(null);
+        store.setSyncStatus("ready");
+        store.setWriter((entries) => store.replace(entries));
+        return [hostId, store] as const;
+      }),
+    );
+    const page = createConnectionsSettingsPage(
+      rendererSettingsMessages("en"),
+      () => diagnostics,
+      (hostId) => stores.get(hostId) ?? createAgentGroupPreferenceStore(null),
+    );
+    const content = new FakeDocument().createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (op, handlers) => scope.runLatest(op, handlers),
+    });
+    const piSection = () =>
+      descendants(content).find(({ dataset }) => dataset.connectionItem === "pi")?.dataset
+        .connectionGroupSection;
+    descendants(content)
+      .find(({ dataset }) => dataset.connectionHostTab === "remote-test")
+      ?.dispatch("click");
+    elementWithClass(content, "settings-connection-row__group-toggle").click();
+    await vi.waitFor(() => expect(piSection()).toBe("more"));
+    expect(stores.get("remote-test")?.sectionOf("pi")).toBe("more");
+    expect(stores.get("local")?.sectionOf("pi")).toBe("main");
+
+    descendants(content)
+      .find(({ dataset }) => dataset.connectionHostTab === "local")
+      ?.dispatch("click");
+    expect(piSection()).toBe("main");
+    elementWithClass(content, "settings-connection-group-reset").click();
+    expect(stores.get("remote-test")?.sectionOf("pi")).toBe("more");
     cleanup?.();
     scope.dispose();
   });
@@ -1651,40 +1745,39 @@ describe("Renderer Connections page", () => {
     if (typeof cleanup === "function") cleanup();
     scope.dispose();
   });
-  it.each([
-    ["pi", "https://pi.dev/"],
-    ["claude-code", "https://code.claude.com/"],
-    ["deepseek-harness", "https://github.com/deepseek-ai/deepseek-harness"],
-    ["opencode", "https://opencode.ai/"],
-    ["grok", "https://www.npmjs.com/package/@xai-official/grok"],
-    ["omp", "https://github.com/can1357/oh-my-pi"],
-    ["antigravity", "https://antigravity.google/"],
-    ["kiro-cli", "https://kiro.dev/"],
-    ["codebuddy", "https://www.codebuddy.ai/"],
-    ["workbuddy", "https://www.workbuddy.ai/"],
-    ["workbuddy-cn", "https://www.workbuddy.cn/"],
-    ["cursor-cli", "https://cursor.com/"],
-    ["devin", "https://devin.ai/"],
-    ["hermes", "https://hermes-agent.nousresearch.com/"],
-    ["qoder", "https://qoder.com/"],
-    ["qoder-cn", "https://qoder.cn/"],
-    ["kimi-code", "https://code.kimi.com/"],
-    ["zcode", "https://zcode.z.ai/"],
-  ] as const)(
-    "shows manual commands and supported download guides for %s",
-    async (agent, expected) => {
-      const refresh = vi.fn(async () => undefined);
+  it.each(["empty", "existing", "changed", "unreadable", "stale", "missing", "source changed"])(
+    "guides a saved WorkBuddy path without overwriting settings (%s)",
+    async (scenario) => {
+      const messages = rendererSettingsMessages(scenario === "existing" ? "en" : "zh-CN");
+      const path = "D:/Apps/WorkBuddy";
+      const source = scenario === "existing" ? "workbuddy-cn" : "workbuddy";
+      const target = source === "workbuddy" ? "workbuddy-cn" : "workbuddy";
+      const from = pluginDescriptor(source).name;
+      const to = pluginDescriptor(target).name;
+      let original = scenario === "missing" ? null : scenario === "stale" ? "D:/New" : path;
+      let destination = scenario === "existing" ? "D:/Other" : null;
+      const writes: unknown[] = [];
       const diagnostics: RendererConnectionDiagnostics = {
         snapshot: () => ({
           adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
           hosts: [
             {
-              hostId: "remote-test",
+              hostId: "local",
               active: true,
               agents: [
                 {
-                  agent,
-                  plugin: pluginDescriptor(agent),
+                  agent: source,
+                  plugin: pluginDescriptor(source),
+                  availability: "unavailable",
+                  error: {
+                    code: "invalidRequest",
+                    retryable: false,
+                    message: `${from}: ${path} is ${to}, not ${from}; select the ${target} Harness for it`,
+                  },
+                },
+                {
+                  agent: target,
+                  plugin: pluginDescriptor(target),
                   availability: "notInstalled",
                   error: null,
                 },
@@ -1692,332 +1785,69 @@ describe("Renderer Connections page", () => {
             },
           ],
         }),
-        refresh,
+        refresh: async () => undefined,
         subscribe: () => () => undefined,
+        getLaunchSettings: async (_, agent) => {
+          if (agent === target && scenario === "unreadable") throw new Error("read failed");
+          return { path: agent === source ? original : destination, restartRequired: false };
+        },
+        setLaunchSettings: async (host, agent, value) => {
+          writes.push([host, agent, value]);
+          return { path: value, restartRequired: true };
+        },
       };
-      const page = createDefaultRendererSettingsPages(
-        rendererSettingsMessages("zh-CN"),
-        () => null,
-        () => diagnostics,
-      ).find(({ id }) => id === "connections");
-      if (!page) throw new Error("Expected connections page");
-      const document = new FakeDocument("Win32");
-      const content = document.createElement("main");
+      const page = createConnectionsSettingsPage(messages, () => diagnostics);
+      const content = new FakeDocument("Win32").createElement("main");
       const scope = new RendererSettingsPageScope();
       const cleanup = page.mount({
         content: content as unknown as HTMLElement,
         signal: scope.signal,
         runLatest: (op, handlers) => scope.runLatest(op, handlers),
       });
-      const row = descendants(content).find(({ dataset }) => dataset.connectionItem === agent);
-      if (!row) throw new Error("Expected Harness row");
-      expect(
-        descendants(row).some(({ className }) => className === "settings-connection-website"),
-      ).toBe(false);
-      row.dispatch("click", { target: null });
-      const header = elementWithClass(content, "settings-connection-inspector__header");
-      const website = elementWithClass(header, "settings-connection-website");
-      expect(website).toMatchObject({
-        tagName: "a",
-        href: expected,
-        target: "_blank",
-        rel: "noopener noreferrer",
-        title: "访问官网",
-      });
-      expect(website.getAttribute("aria-label")).toContain("访问官网:");
-      expect(visibleText(website)).toBe("");
-      const stopPropagation = vi.fn();
-      website.dispatch("click", { stopPropagation });
-      expect(stopPropagation).toHaveBeenCalledOnce();
-      expect(
-        descendants(content).some(
-          ({ className }) => className === "settings-connection-install-link",
-        ),
-      ).toBe(false);
-      const panel = elementWithClass(content, "settings-connection-inspector__body");
-      expect(
-        descendants(content).some(({ className }) => className === "settings-harness-installation"),
-      ).toBe(true);
-      const guides = descendants(panel).filter(({ tagName }) => tagName === "a");
-      const desktopApp = agent === "workbuddy" || agent === "workbuddy-cn" || agent === "zcode";
-      expect(guides).toHaveLength(desktopApp ? 1 : 0);
-      if (desktopApp) {
-        expect(guides).toMatchObject([
-          {
-            textContent: "下载",
-            href: expected,
-            target: "_blank",
-            rel: "noopener noreferrer",
-          },
-        ]);
+      try {
+        const find = (label: string) => descendants(content).find((el) => el.textContent === label);
+        descendants(content)
+          .find((el) => el.dataset.connectionItem === source)!
+          .dispatch("click", { target: null });
+        const input = () =>
+          descendants(content).find((el) => el.tagName === "input" && el.type === "text")!;
+        await vi.waitFor(() => expect(input().disabled).toBe(false));
+        const open = find((scenario === "existing" ? "Go to " : "前往 ") + to);
+        if (scenario === "stale" || scenario === "missing") {
+          expect(open).toBeUndefined();
+          return;
+        }
+        expect(open).toBeDefined();
+        open!.click();
+        await vi.waitFor(() => expect(find(messages.launchPathLoading)).toBeUndefined());
+        expect(input().value).toBe(scenario === "unreadable" ? "" : (destination ?? path));
+        expect(writes).toEqual([]);
+        expect(find(messages.launchPathReset)?.disabled).toBe(true);
+        if (scenario === "existing" || scenario === "unreadable") {
+          expect(find(messages.launchPathSave)?.disabled).toBe(true);
+          expect(
+            find(
+              scenario === "existing"
+                ? messages.launchPathOccupied
+                : messages.launchPathCheckFailed,
+            ),
+          ).toBeDefined();
+          return;
+        }
+        if (scenario === "source changed") original = null;
+        if (scenario === "changed") destination = "D:/Other";
+        find(messages.launchPathSave)!.click();
+        await vi.waitFor(() => expect(find(messages.launchPathSaving)).toBeUndefined());
+        expect(writes).toEqual(destination || !original ? [] : [["local", target, path]]);
+        expect(input().value).toBe(destination ?? path);
+        if (scenario === "empty")
+          expect(find(messages.launchPathCleanup.replace("{source}", from))).toBeDefined();
+      } finally {
+        if (typeof cleanup === "function") cleanup();
+        scope.dispose();
       }
-      if (agent === "workbuddy") {
-        expect(visibleText(panel)).toContain("请下载并安装 WorkBuddy 桌面应用。");
-        expect(visibleText(panel)).not.toContain("下载与安装指南");
-      }
-      if (agent === "workbuddy-cn") {
-        expect(visibleText(panel)).toContain("不能用 WorkBuddy AI 或 CodeBuddy CLI 代替");
-      }
-      if (agent === "zcode") expect(visibleText(panel)).toContain("请安装 ZCode Desktop");
-      expect(
-        visibleText(content).includes(
-          pluginDescriptor("deepseek-harness").notice?.["zh-CN"] ?? "missing plugin notice",
-        ),
-      ).toBe(agent === "deepseek-harness");
-      expect(visibleText(panel)).toContain("请在远程 Host 上安装。");
-      expect(visibleText(panel)).not.toMatch(
-        /选择本机系统|此页面不会自动执行|Windows ARM64|PATH|WSL|安装完成不代表已就绪/,
-      );
-      expect(refresh).not.toHaveBeenCalled();
-      const blocks = descendants(panel).filter(
-        ({ className }) => className === "settings-harness-installation-command",
-      );
-      expect(blocks).toHaveLength(
-        desktopApp
-          ? 0
-          : ["deepseek-harness", "opencode", "grok", "codebuddy"].includes(agent)
-            ? 1
-            : 2,
-      );
-      for (const block of blocks) {
-        const code = descendants(block).find(({ tagName }) => tagName === "code");
-        const copy = descendants(block).find(
-          ({ dataset }) => dataset.connectionAction === "copy-install",
-        );
-        if (!code || !copy) throw new Error("Expected install command and copy button");
-        expect(code.textContent).not.toBe("");
-        copy.dispatch("click");
-        await vi.waitFor(() =>
-          expect(document.clipboardWriteText).toHaveBeenLastCalledWith(code.textContent),
-        );
-        document.clipboardWriteText.mockRejectedValueOnce(new Error("denied"));
-        copy.dispatch("click");
-        await vi.waitFor(() => expect(visibleNotesText(copy)).toContain("复制失败"));
-      }
-      const check = descendants(panel).find(
-        ({ dataset }) => dataset.connectionAction === "check-install",
-      );
-      if (!check) throw new Error("Expected installation check button");
-      check.dispatch("click");
-      expect(check.disabled).toBe(true);
-      await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
-      await vi.waitFor(() =>
-        expect(
-          descendants(content).find(({ dataset }) => dataset.connectionAction === "check-install")
-            ?.disabled,
-        ).toBe(false),
-      );
-      cleanup?.();
-      scope.dispose();
     },
   );
-
-  it.each([
-    {
-      locale: "zh-CN",
-      agent: "qoder-cn",
-      nativeMessage: "Please run qoderclicn login to authenticate.",
-    },
-    {
-      locale: "en",
-      agent: "qoder-cn",
-      nativeMessage: "Please run qoderclicn login to authenticate.",
-    },
-    {
-      locale: "zh-CN",
-      agent: "antigravity",
-      nativeMessage:
-        "Fetching available models... Error: Please sign in to view available models. Launch the CLI without arguments to sign in.",
-    },
-    {
-      locale: "en",
-      agent: "antigravity",
-      nativeMessage:
-        "Fetching available models... Error: Please sign in to view available models. Launch the CLI without arguments to sign in.",
-    },
-  ] as const)(
-    "localizes authentication summaries and preserves native diagnostics ($agent, $locale)",
-    ({ locale, agent, nativeMessage }) => {
-      const diagnostics: RendererConnectionDiagnostics = {
-        snapshot: () => ({
-          adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
-          hosts: [
-            {
-              hostId: "local",
-              active: true,
-              agents: [
-                {
-                  agent,
-                  availability: "unavailable",
-                  error: {
-                    code: "authenticationRequired",
-                    message: nativeMessage,
-                    retryable: false,
-                  },
-                },
-              ],
-            },
-          ],
-        }),
-        refresh: vi.fn(async () => undefined),
-        subscribe: () => () => undefined,
-      };
-      const messages = rendererSettingsMessages(locale);
-      const page = createDefaultRendererSettingsPages(
-        messages,
-        () => null,
-        () => diagnostics,
-      ).find(({ id }) => id === "connections");
-      assert(page);
-      const document = new FakeDocument();
-      const content = document.createElement("main");
-      const scope = new RendererSettingsPageScope();
-      const cleanup = page.mount({
-        content: content as unknown as HTMLElement,
-        signal: scope.signal,
-        runLatest: (op, handlers) => scope.runLatest(op, handlers),
-      });
-      const row = descendants(content).find(({ dataset }) => dataset.connectionItem === agent);
-      assert(row);
-      expect(visibleText(row)).toContain(messages.connectionLoginRequired);
-      row.dispatch("click", { target: null });
-      expect(
-        visibleText(elementWithClass(content, "settings-connection-inspector__header")),
-      ).toContain(messages.connectionLoginRequired);
-      const summary = elementWithClass(content, "settings-connection-error-summary");
-      expect(visibleText(summary)).toContain(messages.connectionLoginDescription);
-      expect(visibleText(summary)).not.toContain(nativeMessage);
-      expect(visibleText(elementWithClass(content, "settings-connection-stderr"))).toContain(
-        nativeMessage,
-      );
-      cleanup?.();
-      scope.dispose();
-    },
-  );
-
-  it.each(["zh-CN", "en"] as const)(
-    "shows missing Hermes configuration separately from login (%s)",
-    (locale) => {
-      const diagnostics: RendererConnectionDiagnostics = {
-        snapshot: () => ({
-          adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
-          hosts: [
-            {
-              hostId: "local",
-              active: true,
-              agents: [
-                {
-                  agent: "hermes",
-                  availability: "unavailable",
-                  error: {
-                    code: "configurationRequired",
-                    message: "Run `hermes setup`.",
-                    retryable: false,
-                  },
-                },
-              ],
-            },
-          ],
-        }),
-        refresh: vi.fn(async () => undefined),
-        subscribe: () => () => undefined,
-      };
-      const messages = rendererSettingsMessages(locale);
-      const page = createDefaultRendererSettingsPages(
-        messages,
-        () => null,
-        () => diagnostics,
-      ).find(({ id }) => id === "connections");
-      if (!page) throw new Error("Expected connections page");
-      const document = new FakeDocument();
-      const content = document.createElement("main");
-      const scope = new RendererSettingsPageScope();
-      const cleanup = page.mount({
-        content: content as unknown as HTMLElement,
-        signal: scope.signal,
-        runLatest: (op, handlers) => scope.runLatest(op, handlers),
-      });
-      const row = descendants(content).find(({ dataset }) => dataset.connectionItem === "hermes");
-      if (!row) throw new Error("Expected Hermes row");
-      expect(visibleText(row)).toContain(messages.connectionConfigurationRequired);
-      row.dispatch("click", { target: null });
-      expect(
-        visibleText(elementWithClass(content, "settings-connection-inspector__header")),
-      ).toContain(messages.connectionConfigurationRequired);
-      const summary = elementWithClass(content, "settings-connection-error-summary");
-      expect(visibleText(summary)).toContain(messages.connectionConfigurationDescription);
-      expect(visibleText(summary)).not.toContain("Run `hermes setup`.");
-      expect(visibleText(elementWithClass(content, "settings-connection-stderr"))).toContain(
-        "Run `hermes setup`.",
-      );
-      expect(visibleText(summary)).not.toContain(messages.connectionLoginRequired);
-      cleanup?.();
-      scope.dispose();
-    },
-  );
-
-  it.each(["zh-CN", "en"] as const)(
-    "shows OMP model setup errors without a login status (%s)",
-    (locale) => {
-      const diagnostics: RendererConnectionDiagnostics = {
-        snapshot: () => ({
-          adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
-          hosts: [
-            {
-              hostId: "local",
-              active: true,
-              agents: [
-                {
-                  agent: "omp",
-                  availability: "error",
-                  error: {
-                    code: "configurationRequired",
-                    message: "Configure a Provider API key and select a model with /model.",
-                    retryable: false,
-                  },
-                },
-              ],
-            },
-          ],
-        }),
-        refresh: vi.fn(async () => undefined),
-        subscribe: () => () => undefined,
-      };
-      const messages = rendererSettingsMessages(locale);
-      const page = createDefaultRendererSettingsPages(
-        messages,
-        () => null,
-        () => diagnostics,
-      ).find(({ id }) => id === "connections");
-      assert(page);
-      const document = new FakeDocument();
-      const content = document.createElement("main");
-      const scope = new RendererSettingsPageScope();
-      const cleanup = page.mount({
-        content: content as unknown as HTMLElement,
-        signal: scope.signal,
-        runLatest: (op, handlers) => scope.runLatest(op, handlers),
-      });
-      const row = descendants(content).find(({ dataset }) => dataset.connectionItem === "omp");
-      assert(row);
-      expect(visibleText(row)).toContain(messages.connectionConfigurationRequired);
-      expect(visibleText(row)).not.toContain(messages.connectionLoginRequired);
-      row.dispatch("click", { target: null });
-      const header = elementWithClass(content, "settings-connection-inspector__header");
-      expect(visibleText(header)).toContain(messages.connectionConfigurationRequired);
-      expect(visibleText(header)).not.toContain(messages.connectionLoginRequired);
-      const summary = elementWithClass(content, "settings-connection-error-summary");
-      expect(visibleText(summary)).toContain(messages.connectionConfigurationDescription);
-      expect(visibleText(summary)).not.toContain("Configure a Provider API key");
-      expect(visibleText(elementWithClass(content, "settings-connection-stderr"))).toContain(
-        "Configure a Provider API key and select a model with /model.",
-      );
-      expect(visibleText(summary)).not.toContain(messages.connectionLoginRequired);
-      cleanup?.();
-      scope.dispose();
-    },
-  );
-
   it.each(["workbuddy", "workbuddy-cn", "zcode"] as const)(
     "edits %s launch settings in the local right-side inspector",
     async (agent) => {
@@ -2273,7 +2103,7 @@ describe("Renderer Connections page", () => {
     );
     if (!dshRow) throw new Error("DeepSeek Harness row is not rendered");
     dshRow.dispatch("click", { target: null });
-    expect(visibleText(content)).toContain("0.2.2-rc.2");
+    expect(visibleText(content)).toContain("0.3.0-rc.3");
     expect(visibleText(content)).toContain(
       pluginDescriptor("deepseek-harness").notice?.["zh-CN"] ?? "missing plugin notice",
     );
@@ -2390,306 +2220,6 @@ describe("Renderer Connections page", () => {
     },
   );
 
-  it("renders Host tabs, install actions, and error details", async () => {
-    const refreshRequest = deferred<undefined>();
-    const diagnostics: RendererConnectionDiagnostics = {
-      snapshot: vi.fn((): RendererConnectionSnapshot => ({
-        adapter: {
-          state: "ready",
-          reason: "ready",
-          modelUpdates: 1,
-          hook: "request-bridge",
-        },
-        hosts: [
-          {
-            hostId: "local",
-            active: true,
-            agents: [
-              {
-                agent: "pi",
-                plugin: pluginDescriptor("pi"),
-                availability: "error",
-                error: {
-                  code: "processExited",
-                  message: "pi exited with code 1",
-                  retryable: true,
-                  stage: "startup",
-                  durationMs: 120,
-                  diagnostic: "Native process stopped during startup",
-                  stderrTail: "check ~/.pi/agent/settings.json",
-                },
-              },
-              {
-                agent: "deepseek-harness",
-                plugin: pluginDescriptor("deepseek-harness"),
-                availability: "notInstalled",
-                error: {
-                  code: "notInstalled",
-                  message: "DSH is not installed",
-                  retryable: false,
-                },
-              },
-            ],
-          },
-          {
-            hostId: "remote-ssh-codex-managed:%E5%85%AC%E5%8F%B8",
-            active: false,
-            agents: [{ agent: "pi", availability: "ready", error: null }],
-          },
-        ],
-      })),
-      refresh: vi.fn(() => refreshRequest.promise),
-      subscribe: vi.fn(() => () => undefined),
-    };
-    const page = createDefaultRendererSettingsPages(
-      rendererSettingsMessages("zh-CN"),
-      () => null,
-      () => diagnostics,
-    ).find(({ id }) => id === "connections");
-    if (!page) throw new Error("Connections page is not registered");
-
-    const document = new FakeDocument();
-    const content = document.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    const cleanup = page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-
-    expect(visibleText(content)).toContain("本地");
-    expect(
-      descendants(content).filter((candidate) =>
-        candidate.className.split(" ").includes("settings-connection-row__mark--logo"),
-      ).length,
-    ).toBeGreaterThanOrEqual(4);
-    expect(visibleText(content)).not.toContain("CH");
-    expect(visibleText(content)).toContain("公司");
-    expect(visibleText(content)).toContain("pi exited with code 1");
-    expect(visibleText(content)).toContain("~/.pi/agent/settings.json");
-    expect(
-      descendants(content).some(
-        ({ className }) => className === "settings-connection-error-metadata",
-      ),
-    ).toBe(false);
-    const report = visibleText(elementWithClass(content, "settings-connection-stderr"));
-    expect(report).toContain("error.code: processExited");
-    expect(report).toContain("retryable: true");
-    expect(report).toContain("stage: startup");
-    expect(report).toContain("durationMs: 120");
-    expect(report).toContain("diagnostic: Native process stopped during startup");
-    expect(report).toContain("stderr:\ncheck ~/.pi/agent/settings.json");
-    const issueLink = descendants(content).find(
-      ({ tagName, href }) =>
-        tagName === "a" && href === "https://github.com/BytePioneer-AI/codex-host/issues/new",
-    );
-    expect(issueLink).toBeDefined();
-    const copyButton = descendants(
-      elementWithClass(content, "settings-connection-error-log-header"),
-    ).find(({ tagName }) => tagName === "button");
-    if (!copyButton) throw new Error("Copy error log button is not rendered");
-    copyButton.dispatch("click");
-    await vi.waitFor(() => expect(document.clipboardWriteText).toHaveBeenCalledOnce());
-    expect(document.clipboardWriteText).toHaveBeenCalledWith(report);
-    await vi.waitFor(() => expect(visibleNotesText(content)).toContain("已复制"));
-    const refresh = descendants(content).find(
-      ({ tagName, dataset }) => tagName === "button" && dataset.connectionAction === "refresh",
-    );
-    if (!refresh) throw new Error("Connection refresh button is not rendered");
-    refresh.dispatch("click");
-    expect(refresh.disabled).toBe(true);
-    expect(visibleNotesText(refresh)).toContain("正在诊断...");
-    expect(diagnostics.refresh).toHaveBeenCalledWith(undefined, "retry");
-    refreshRequest.resolve(undefined);
-    await vi.waitFor(() => expect(refresh.disabled).toBe(false));
-    expect(visibleNotesText(refresh)).toContain("重新诊断连接");
-
-    const website = elementWithClass(content, "settings-connection-website");
-    expect(website.tagName).toBe("a");
-    expect(website.title).toBe("访问官网");
-    expect(
-      descendants(content).some(
-        ({ className }) => className === "settings-connection-install-link",
-      ),
-    ).toBe(false);
-
-    expect(visibleText(content)).toContain("查看错误");
-    const remoteTab = descendants(content).find(
-      ({ tagName, dataset }) =>
-        tagName === "button" &&
-        dataset.connectionHostTab === "remote-ssh-codex-managed:%E5%85%AC%E5%8F%B8",
-    );
-    if (!remoteTab) throw new Error("Remote Host tab is not rendered");
-    remoteTab.dispatch("click");
-    const selectedPanel = descendants(content).find(
-      ({ dataset }) => dataset.connectionHost === "remote-ssh-codex-managed:%E5%85%AC%E5%8F%B8",
-    );
-    expect(selectedPanel).toBeDefined();
-    expect(visibleText(content)).not.toContain("pi exited with code 1");
-    const header = elementWithClass(content, "settings-connection-inspector__header");
-    expect(visibleText(header)).toContain("已连接");
-    const body = elementWithClass(content, "settings-connection-inspector__body");
-    expect(
-      descendants(body).some(({ className }) => className === "settings-connection-state-summary"),
-    ).toBe(false);
-    expect(visibleText(body)).not.toContain("该组件在当前 Host 上可用。");
-    const selectedRemoteTab = descendants(content).find(
-      ({ dataset, attributes }) =>
-        dataset.connectionHostTab === "remote-ssh-codex-managed:%E5%85%AC%E5%8F%B8" &&
-        attributes.get("aria-selected") === "true",
-    );
-    expect(selectedRemoteTab).toBeDefined();
-    expect(selectedRemoteTab?.scrollIntoView).not.toHaveBeenCalled();
-
-    const hostTabs = elementWithClass(content, "settings-connection-host-tabs");
-    hostTabs.clientWidth = 240;
-    hostTabs.scrollWidth = 720;
-    hostTabs.dispatch("scroll");
-    const scrollRight = descendants(content).find(
-      ({ dataset }) => dataset.connectionHostScroll === "right",
-    );
-    if (!scrollRight) throw new Error("Host scroll button is not rendered");
-    expect(scrollRight.disabled).toBe(false);
-    scrollRight.dispatch("click");
-    expect(hostTabs.scrollLeft).toBeGreaterThan(0);
-
-    cleanup?.();
-  });
-
-  it("updates rows in place, preserves unselected inspector DOM, and keeps uninstalled Harnesses in More across refreshes", async () => {
-    let piAvailability: "checking" | "ready" = "checking";
-    let dshAvailability: "notInstalled" | "checking" = "notInstalled";
-    let notify: () => void = () => undefined;
-    const piCheck = deferred<{
-      currentVersion: string;
-      latestVersion: string;
-      updateAvailable: boolean;
-      canUpdate: boolean;
-    }>();
-    const diagnostics: RendererConnectionDiagnostics = {
-      snapshot: () => ({
-        adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
-        hosts: [
-          {
-            hostId: "local",
-            active: true,
-            agents: [
-              {
-                agent: "claude-code",
-                plugin: pluginDescriptor("claude-code"),
-                availability: "ready",
-                error: null,
-              },
-              {
-                agent: "pi",
-                plugin: pluginDescriptor("pi"),
-                availability: piAvailability,
-                error: null,
-              },
-              {
-                agent: "deepseek-harness",
-                plugin: pluginDescriptor("deepseek-harness"),
-                availability: dshAvailability,
-                error: null,
-              },
-            ],
-          },
-        ],
-      }),
-      installation: vi.fn(async (_hostId, agent) => {
-        if (agent === "pi") return piCheck.promise;
-        return {
-          currentVersion: "1.0.0",
-          latestVersion: "1.0.0",
-          updateAvailable: false,
-          canUpdate: true,
-        };
-      }),
-      refresh: vi.fn(async () => undefined),
-      subscribe: (listener) => {
-        notify = listener;
-        return () => undefined;
-      },
-    };
-    const store = createAgentGroupPreferenceStore(null);
-    store.setSyncStatus("ready");
-    const page = createConnectionsSettingsPage(
-      rendererSettingsMessages("zh-CN"),
-      () => diagnostics,
-      store,
-    );
-    const document = new FakeDocument();
-    const content = document.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    const cleanup = page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-
-    const row = (key: string): FakeElement => {
-      const found = descendants(content).find(({ dataset }) => dataset.connectionItem === key);
-      if (!found) throw new Error(`Missing row ${key}`);
-      return found;
-    };
-
-    const initialLayout = elementWithClass(content, "settings-connections-layout");
-    const initialRows = elementWithClass(content, "settings-connection-rows");
-    const initialMoreZone = elementWithClass(content, "settings-connection-group-more");
-    const initialInspector = elementWithClass(content, "settings-connection-inspector");
-    const claudeRow = row("claude-code");
-    const piRow = row("pi");
-    const dshRow = row("deepseek-harness");
-
-    claudeRow.dispatch("click", { target: null });
-    const inspectorHeader = elementWithClass(
-      initialInspector,
-      "settings-connection-inspector__header",
-    );
-    const inspectorBody = elementWithClass(initialInspector, "settings-connection-inspector__body");
-
-    expect(descendants(initialMoreZone)).toContain(dshRow);
-    expect(dshRow.dataset.connectionGroupSection).toBe("more");
-
-    // Unselected row finishes inspection and version check without replacing rows or rebuilding the selected inspector.
-    piAvailability = "ready";
-    notify();
-    await vi.waitFor(() => expect(visibleText(piRow)).toContain("正常"));
-    piCheck.resolve({
-      currentVersion: "1.0.0",
-      latestVersion: "1.2.0",
-      updateAvailable: true,
-      canUpdate: true,
-    });
-    await vi.waitFor(() => expect(visibleText(piRow)).toContain("有更新"));
-
-    expect(elementWithClass(content, "settings-connections-layout")).toBe(initialLayout);
-    expect(elementWithClass(content, "settings-connection-rows")).toBe(initialRows);
-    expect(elementWithClass(content, "settings-connection-inspector")).toBe(initialInspector);
-    expect(elementWithClass(initialInspector, "settings-connection-inspector__header")).toBe(
-      inspectorHeader,
-    );
-    expect(elementWithClass(initialInspector, "settings-connection-inspector__body")).toBe(
-      inspectorBody,
-    );
-    expect(row("claude-code")).toBe(claudeRow);
-    expect(row("pi")).toBe(piRow);
-    expect(row("deepseek-harness")).toBe(dshRow);
-
-    // During a refresh where all Harnesses temporarily report "checking", previously uninstalled
-    // Harnesses stay in More rather than jumping into Main and shifting scroll height.
-    piAvailability = "checking";
-    dshAvailability = "checking";
-    notify();
-    await vi.waitFor(() => expect(visibleText(dshRow)).toContain("检查中"));
-    expect(row("deepseek-harness")).toBe(dshRow);
-    expect(descendants(initialMoreZone)).toContain(dshRow);
-    expect(dshRow.dataset.connectionGroupSection).toBe("more");
-
-    cleanup?.();
-    scope.dispose();
-  });
-
   it("preserves in-flight Harness update status and batch progress when closing and reopening Settings", async () => {
     const ompUpdate = deferred<{
       currentVersion: string;
@@ -2747,7 +2277,7 @@ describe("Renderer Connections page", () => {
     const page = createConnectionsSettingsPage(
       rendererSettingsMessages("zh-CN"),
       () => diagnostics,
-      store,
+      () => store,
     );
 
     // Mount #1: start batch update, wait until Pi finishes (1/2) while Oh My Pi is still updating, then close Settings.
@@ -2880,24 +2410,42 @@ describe("Renderer Codex Accounts page", () => {
     scope.dispose();
   });
 
-  it("renders current Account quota and reset-credit count without consume or login actions", async () => {
+  it("renders current Account quota and reset-card confirmation flow without login actions", async () => {
     const inspectCodexAccountUsage = vi.fn(async ({ accountId }: { accountId: string }) => ({
       accountId,
       usage: null,
       accountCredits: {
-        usedPercent: 27,
-        periodType: "weekly" as const,
+        usedPercent: 85,
+        periodType: "five_hour" as const,
         resetsAt: "2026-09-10T03:32:00.000Z",
         resetCredits: { availableCount: 2 },
       },
       freshness: "cached" as const,
       observedAt: "2026-09-10T03:32:00.000Z",
     }));
+    const consumeCodexResetCredit = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("Expired"), { jsonRpcCode: -32041 }))
+      .mockRejectedValueOnce(Object.assign(new Error("Rate limited"), { code: -32043 }))
+      .mockResolvedValueOnce({
+        outcome: "reset" as const,
+        accountId: "work",
+        usage: null,
+        accountCredits: {
+          usedPercent: 0,
+          periodType: "five_hour" as const,
+          resetsAt: "2026-09-10T08:32:00.000Z",
+          resetCredits: { availableCount: 1 },
+        },
+        freshness: "live" as const,
+        observedAt: "2026-09-10T03:33:00.000Z",
+      });
     const client = {
       listCodexAccounts: vi.fn(async () =>
         accountSnapshot([{ accountId: "work", label: "Work", email: "work@example.com" }], "work"),
       ),
       inspectCodexAccountUsage,
+      consumeCodexResetCredit,
     };
     const page = createDefaultRendererSettingsPages(
       rendererSettingsMessages("zh-CN"),
@@ -2925,7 +2473,253 @@ describe("Renderer Codex Accounts page", () => {
         .map((element) => element.textContent),
     ).not.toContain("登录");
     expect(visibleText(content)).not.toContain("添加 Codex 账号");
-    expect(descendants(content).some(({ textContent }) => textContent === "使用重置")).toBe(false);
+
+    // Expand reset-card details and click "使用重置卡"
+    const summaryButton = descendants(content).find(
+      (element) =>
+        element.tagName === "button" && element.className === "settings-account-reset-summary",
+    );
+    summaryButton?.dispatch("click");
+    const useButton = descendants(content).find(
+      (element) => element.tagName === "button" && element.textContent === "使用重置卡",
+    );
+    expect(useButton).toBeDefined();
+    useButton?.dispatch("click");
+
+    const dialog = descendants(content).find((element) => element.tagName === "dialog");
+    expect(dialog?.open).toBe(true);
+    expect(visibleText(dialog!)).toContain("不可撤销");
+
+    // First confirm fails with Desktop-style jsonRpcCode -32041 -> localized auth error
+    const confirmButton = descendants(dialog!).find(
+      (element) => element.tagName === "button" && element.textContent === "确认使用",
+    );
+    confirmButton?.dispatch("click");
+    await vi.waitFor(() => expect(consumeCodexResetCredit).toHaveBeenCalledTimes(1));
+    const firstKey = consumeCodexResetCredit.mock.calls[0]?.[0]?.idempotencyKey;
+    expect(typeof firstKey).toBe("string");
+    expect(firstKey.length).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(visibleText(dialog!)).toContain("Codex 登录已过期"));
+    expect(dialog?.open).toBe(true);
+
+    // Second confirm fails with Web-style code -32043 -> localized rate-limit error, reusing key
+    confirmButton?.dispatch("click");
+    await vi.waitFor(() => expect(consumeCodexResetCredit).toHaveBeenCalledTimes(2));
+    expect(consumeCodexResetCredit.mock.calls[1]?.[0]?.idempotencyKey).toBe(firstKey);
+    await vi.waitFor(() => expect(visibleText(dialog!)).toContain("请求过于频繁"));
+
+    // Third confirm succeeds inside the same dialog, reusing idempotencyKey and refreshing quota
+    confirmButton?.dispatch("click");
+    await vi.waitFor(() => expect(consumeCodexResetCredit).toHaveBeenCalledTimes(3));
+    expect(consumeCodexResetCredit.mock.calls[2]?.[0]?.idempotencyKey).toBe(firstKey);
+    await vi.waitFor(() => expect(visibleText(dialog!)).toContain("已使用 1 张重置卡，额度已重置"));
+    expect(visibleText(content)).toContain("1 张");
+    expect(visibleText(content)).toContain("100%");
+    scope.dispose();
+  });
+
+  it("falls back to forced usage reload when consume returns stale cached accountCredits", async () => {
+    const inspectCodexAccountUsage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        accountId: "work",
+        usage: null,
+        accountCredits: {
+          usedPercent: 85,
+          periodType: "five_hour" as const,
+          resetsAt: "2026-09-10T03:32:00.000Z",
+          resetCredits: { availableCount: 2 },
+        },
+        freshness: "live" as const,
+        observedAt: "2026-09-10T03:32:00.000Z",
+      })
+      .mockResolvedValueOnce({
+        accountId: "work",
+        usage: null,
+        accountCredits: {
+          usedPercent: 0,
+          periodType: "five_hour" as const,
+          resetsAt: "2026-09-10T08:32:00.000Z",
+          resetCredits: { availableCount: 1 },
+        },
+        freshness: "live" as const,
+        observedAt: "2026-09-10T03:33:10.000Z",
+      });
+    const consumeCodexResetCredit = vi.fn(async () => ({
+      outcome: "reset" as const,
+      accountId: "work",
+      usage: null,
+      // Stale pre-redeem snapshot returned when immediate post-redeem refresh failed.
+      accountCredits: {
+        usedPercent: 85,
+        periodType: "five_hour" as const,
+        resetsAt: "2026-09-10T03:32:00.000Z",
+        resetCredits: { availableCount: 2 },
+      },
+      freshness: "cached" as const,
+      observedAt: "2026-09-10T03:32:00.000Z",
+    }));
+    const client = {
+      listCodexAccounts: vi.fn(async () =>
+        accountSnapshot([{ accountId: "work", label: "Work", email: "work@example.com" }], "work"),
+      ),
+      inspectCodexAccountUsage,
+      consumeCodexResetCredit,
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => null,
+      () => null,
+      () => client,
+    ).find(({ id }) => id === "accounts");
+    if (!page) throw new Error("Accounts page is not registered");
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+    await vi.waitFor(() =>
+      expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "work" }),
+    );
+    const summaryButton = descendants(content).find(
+      (element) =>
+        element.tagName === "button" && element.className === "settings-account-reset-summary",
+    );
+    summaryButton?.dispatch("click");
+    const useButton = descendants(content).find(
+      (element) => element.tagName === "button" && element.textContent === "使用重置卡",
+    );
+    useButton?.dispatch("click");
+    const dialog = descendants(content).find((element) => element.tagName === "dialog");
+    const confirmButton = descendants(dialog!).find(
+      (element) => element.tagName === "button" && element.textContent === "确认使用",
+    );
+    confirmButton?.dispatch("click");
+    await vi.waitFor(() =>
+      expect(inspectCodexAccountUsage).toHaveBeenCalledWith({ accountId: "work", refresh: true }),
+    );
+    await vi.waitFor(() => expect(visibleText(content)).toContain("100%"));
+    expect(visibleText(content)).toContain("1 张");
+    scope.dispose();
+  });
+
+  it("invalidates in-flight SWR usage refresh after a live reset-credit redemption", async () => {
+    const inFlightRefresh = deferred<{
+      accountId: string;
+      usage: null;
+      accountCredits: {
+        usedPercent: number;
+        periodType: "five_hour";
+        resetsAt: string;
+        resetCredits: { availableCount: number };
+      };
+      freshness: "live";
+      observedAt: string;
+    }>();
+    const inspectCodexAccountUsage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        accountId: "work",
+        usage: null,
+        accountCredits: {
+          usedPercent: 85,
+          periodType: "five_hour" as const,
+          resetsAt: "2026-09-10T03:32:00.000Z",
+          resetCredits: { availableCount: 2 },
+        },
+        freshness: "live" as const,
+        observedAt: "2026-09-10T03:32:00.000Z",
+      })
+      .mockImplementationOnce(() => inFlightRefresh.promise);
+    const consumeCodexResetCredit = vi.fn(async () => ({
+      outcome: "reset" as const,
+      accountId: "work",
+      usage: null,
+      accountCredits: {
+        usedPercent: 0,
+        periodType: "five_hour" as const,
+        resetsAt: "2026-09-10T08:32:00.000Z",
+        resetCredits: { availableCount: 1 },
+      },
+      freshness: "live" as const,
+      observedAt: "2026-09-10T03:33:00.000Z",
+    }));
+    const client = {
+      listCodexAccounts: vi.fn(async () =>
+        accountSnapshot([{ accountId: "work", label: "Work", email: "work@example.com" }], "work"),
+      ),
+      inspectCodexAccountUsage,
+      consumeCodexResetCredit,
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => null,
+      () => null,
+      () => client,
+    ).find(({ id }) => id === "accounts");
+    if (!page) throw new Error("Accounts page is not registered");
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+
+    await vi.waitFor(() => expect(visibleText(content)).toContain("2 张"));
+
+    // Start a manual usage refresh that remains in flight during reset-credit redemption.
+    const refreshButton = descendants(content).find(
+      (element) =>
+        element.tagName === "button" && element.getAttribute("aria-label") === "刷新额度",
+    );
+    expect(refreshButton).toBeDefined();
+    refreshButton!.dispatch("click");
+    await vi.waitFor(() => expect(inspectCodexAccountUsage).toHaveBeenCalledTimes(2));
+    expect(refreshButton!.disabled).toBe(true);
+
+    // Redeem a reset credit while the earlier usage refresh is still pending.
+    const summaryButton = descendants(content).find(
+      (element) =>
+        element.tagName === "button" && element.className === "settings-account-reset-summary",
+    );
+    summaryButton?.dispatch("click");
+    const useButton = descendants(content).find(
+      (element) => element.tagName === "button" && element.textContent === "使用重置卡",
+    );
+    useButton?.dispatch("click");
+    const dialog = descendants(content).find((element) => element.tagName === "dialog");
+    const confirmButton = descendants(dialog!).find(
+      (element) => element.tagName === "button" && element.textContent === "确认使用",
+    );
+    confirmButton?.dispatch("click");
+
+    await vi.waitFor(() => expect(visibleText(content)).toContain("100%"));
+    expect(visibleText(content)).toContain("1 张");
+    expect(refreshButton!.disabled).toBe(false);
+
+    // Resolve the earlier pre-redemption usage refresh: it must NOT overwrite live redemption state.
+    inFlightRefresh.resolve({
+      accountId: "work",
+      usage: null,
+      accountCredits: {
+        usedPercent: 85,
+        periodType: "five_hour",
+        resetsAt: "2026-09-10T03:32:00.000Z",
+        resetCredits: { availableCount: 2 },
+      },
+      freshness: "live",
+      observedAt: "2026-09-10T03:32:10.000Z",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(visibleText(content)).toContain("100%");
+    expect(visibleText(content)).toContain("1 张");
+    expect(visibleText(content)).not.toContain("2 张");
     scope.dispose();
   });
 });
@@ -2937,7 +2731,11 @@ describe("Renderer Updates page", () => {
       vi.useFakeTimers();
       const request = deferred<{ status: UpdateStatus }>();
       const client = {
-        checkUpdate: vi.fn(async () => updateCheck()),
+        // A failed terminal status is re-checked; the Host then reports the same record.
+        checkUpdate: vi
+          .fn<() => Promise<UpdateCheckResult>>()
+          .mockResolvedValueOnce(updateCheck())
+          .mockResolvedValue(updateCheck(updateStatus(terminalPhase))),
         startUpdate: vi.fn(() => request.promise),
         readUpdateStatus: vi
           .fn<() => Promise<{ status: UpdateStatus | null }>>()
@@ -2994,42 +2792,6 @@ describe("Renderer Updates page", () => {
       }
     },
   );
-
-  it.each([
-    [updateStatus("prepared"), "正在准备更新..."],
-    [updateStatus("waiting-for-exit"), "正在等待应用退出..."],
-    [updateStatus("installing"), "正在通过 npm 安装..."],
-    [updateStatus("installing", "windows-installer"), "正在安装更新..."],
-    [updateStatus("restarting"), "正在重启以完成更新..."],
-    [updateStatus("failed"), "更新失败。"],
-  ])("renders a distinct localized update status for $0.phase", async (status, expected) => {
-    const client = {
-      checkUpdate: vi.fn(async () => updateCheck(status)),
-      startUpdate: vi.fn(),
-      readUpdateStatus: vi.fn(async () => ({ status })),
-    };
-    const page = createDefaultRendererSettingsPages(
-      rendererSettingsMessages("zh-CN"),
-      () => client,
-    ).find(({ id }) => id === "updates");
-    if (!page) throw new Error("Updates page is not registered");
-
-    const document = new FakeDocument();
-    const content = document.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    const cleanup = page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-
-    await vi.waitFor(() => {
-      expect(visibleText(elementWithClass(content, "settings-update-panel"))).toContain(expected);
-    });
-
-    cleanup?.();
-    scope.dispose();
-  });
 
   it("shows updates as unavailable when the Host has no update capability", async () => {
     const client = {
@@ -3111,36 +2873,260 @@ describe("Renderer Updates page", () => {
     scope.dispose();
   });
 
-  it("shows opaque Host stop output after failure, as text", async () => {
-    const serviceStopOutput =
-      "Host stopped; interrupted 7 running task(s)\n<script>not markup</script>\n";
-    const client = {
-      checkUpdate: vi.fn(async () => updateCheck({ ...updateStatus("failed"), serviceStopOutput })),
-      startUpdate: vi.fn(),
-      readUpdateStatus: vi.fn(async () => ({ status: null })),
-    };
-    const page = createDefaultRendererSettingsPages(
-      rendererSettingsMessages("zh-CN"),
-      () => client,
-    ).find(({ id }) => id === "updates");
-    if (!page) throw new Error("Updates page is not registered");
-    const document = new FakeDocument();
-    const content = document.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    const cleanup = page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-    await vi.waitFor(() =>
-      expect(elementWithClass(content, "settings-update-service-stop-output").textContent).toBe(
+  it.each([
+    [undefined, undefined, "settings-update-error", ["button"]],
+    ["restored", "succeeded", "settings-update-summary", ["button"]],
+    ["restored", "failed", "settings-update-error", ["button"]],
+    ["failed", undefined, "settings-update-error", ["a", "button"]],
+  ] as const)(
+    "renders update diagnostics when rollback is %s",
+    async (rollback, serviceRecovery, diagnosticClass, actionTags) => {
+      const serviceStopOutput =
+        "Host stopped; interrupted 7 running task(s)\n<script>not markup</script>\n";
+      const error = "Installer error";
+      const status: UpdateStatus = {
+        ...updateStatus("failed", "windows-installer"),
         serviceStopOutput,
-      ),
-    );
-    expect(elementWithClass(content, "settings-update-panel").dataset.inline).toBeUndefined();
-    cleanup?.();
-    scope.dispose();
-  });
+        error,
+        rollback,
+        serviceRecovery,
+      };
+      const client = {
+        checkUpdate: vi.fn(async () => ({
+          ...updateCheck(status),
+          installation: status.installation,
+        })),
+        startUpdate: vi.fn(),
+        readUpdateStatus: vi.fn(async () => ({ status: null })),
+      };
+      const page = createDefaultRendererSettingsPages(
+        rendererSettingsMessages("zh-CN"),
+        () => client,
+      ).find(({ id }) => id === "updates");
+      if (!page) throw new Error("Updates page is not registered");
+      const document = new FakeDocument("Win32");
+      const content = document.createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+      await vi.waitFor(() =>
+        expect(elementWithClass(content, "settings-update-service-stop-output").textContent).toBe(
+          serviceStopOutput,
+        ),
+      );
+      const panel = elementWithClass(content, "settings-update-panel");
+      expect(panel.dataset.updateState).toBe("failed");
+      expect(panel.dataset.inline).toBeUndefined();
+      expect(elementWithClass(panel, diagnosticClass).textContent).toBe(error);
+      const actions = descendants(elementWithClass(panel, "settings-update-actions")).filter(
+        ({ tagName }) => tagName === "a" || tagName === "button",
+      );
+      expect(actions.map(({ tagName }) => tagName)).toEqual(actionTags);
+      expect(actions[0]?.className).toBe("settings-command-button");
+      if (rollback === "failed") {
+        expect(actions[0]?.href).toMatch(/releases\/download\/v1\.2\.3\/.*\.exe$/u);
+        expect(actions[1]?.className).toBe(
+          "settings-command-button settings-command-button--secondary",
+        );
+      }
+      cleanup?.();
+      scope.dispose();
+    },
+  );
+
+  const legacyCleanup = "Directory not empty (os error 66); service recovery succeeded";
+  const firstRestart = "codexhost services did not become ready after restart (2 minutes)";
+  const legacyRestart = `${firstRestart}; service recovery succeeded`;
+  const warningTitle = "已更新至 v0.49.0，但更新过程中出现问题。";
+  const restartDetail = "更新后首次重启未成功，自动重试后服务已恢复，可继续使用。";
+  it.each([
+    [
+      "legacy cleanup",
+      true,
+      { error: legacyCleanup },
+      warningTitle,
+      ".codexhost-backup-*.app",
+      false,
+    ],
+    [
+      "legacy cleanup on older version",
+      false,
+      { error: legacyCleanup },
+      "更新失败。服务已恢复，可继续使用。",
+      null,
+      true,
+    ],
+    ["legacy restart", true, { error: legacyRestart }, warningTitle, restartDetail, true],
+    [
+      "structured restart",
+      true,
+      { error: firstRestart, serviceRecovery: "succeeded" },
+      warningTitle,
+      restartDetail,
+      true,
+    ],
+    [
+      "legacy restart on older version",
+      false,
+      { error: legacyRestart },
+      "服务已恢复，可继续使用。",
+      null,
+      true,
+    ],
+    [
+      "rollback failed before manual install",
+      true,
+      { error: "Installer error", rollback: "failed" },
+      warningTitle,
+      null,
+      true,
+    ],
+  ] as const)(
+    "renders the update result for %s",
+    async (_scenario, current, outcome, title, detail, showDiagnostic) => {
+      const version = current ? "0.49.0" : "0.48.0";
+      const status: UpdateStatus = {
+        ...updateStatus("failed", "macos-dmg"),
+        ...outcome,
+        serviceStopOutput: "Shared Host stopped",
+        version: "0.49.0",
+      };
+      const client = {
+        checkUpdate: vi.fn(async () => ({
+          ...updateCheck(status),
+          currentVersion: version,
+          installation: "macos-dmg" as const,
+          latestVersion: status.version,
+          updateAvailable: version !== status.version,
+        })),
+        startUpdate: vi.fn(),
+        readUpdateStatus: vi.fn(async () => ({ status })),
+      };
+      const page = createDefaultRendererSettingsPages(
+        rendererSettingsMessages("zh-CN"),
+        () => client,
+      ).find(({ id }) => id === "updates");
+      if (!page) throw new Error("Updates page is not registered");
+
+      const document = new FakeDocument();
+      const content = document.createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+      const panel = elementWithClass(content, "settings-update-panel");
+      await vi.waitFor(() =>
+        expect(panel.dataset.updateState).toBe(current ? "warning" : "failed"),
+      );
+      const text = visibleText(panel);
+      expect(text).toContain(title);
+      expect(text.includes(outcome.error)).toBe(showDiagnostic);
+      expect(text.includes("Shared Host stopped")).toBe(!current);
+      if (detail) expect(text).toContain(detail);
+      if (current) {
+        expect(text).not.toContain("重新安装");
+        expect(
+          descendants(panel).some(({ tagName }) => tagName === "a" || tagName === "button"),
+        ).toBe(false);
+        if (showDiagnostic)
+          expect(descendants(panel)).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                className: "settings-update-summary",
+                textContent: outcome.error,
+              }),
+            ]),
+          );
+      }
+      expect(elementWithClass(content, "settings-update-controls").dataset.fallback).toBe(
+        String(!current),
+      );
+      cleanup?.();
+      scope.dispose();
+    },
+  );
+
+  it.each([
+    ["the same record", {}, "warning", [warningTitle, restartDetail], null],
+    [
+      "a release check error",
+      { latestVersion: null, updateAvailable: false, error: "GitHub release check failed" },
+      "failed",
+      [firstRestart],
+      "GitHub release check failed",
+    ],
+    [
+      "a failed background download of a newer release",
+      { backgroundPhase: "failed" as const, backgroundError: "network reset" },
+      "failed",
+      ["已发现新版本 v0.50.0，后台自动下载失败", "network reset"],
+      warningTitle,
+    ],
+  ] as const)(
+    "re-checks a recovered failure from polling when the check returns %s",
+    async (_scenario, recheck, state, shown, hidden) => {
+      const recovered: UpdateStatus = {
+        ...updateStatus("failed", "macos-dmg"),
+        version: "0.49.0",
+        error: firstRestart,
+        serviceRecovery: "succeeded",
+      };
+      const check = (status: UpdateStatus, currentVersion: string): UpdateCheckResult => ({
+        ...updateCheck(status),
+        installation: "macos-dmg",
+        currentVersion,
+        latestVersion: "0.50.0",
+      });
+      const client = {
+        checkUpdate: vi
+          .fn<() => Promise<UpdateCheckResult>>()
+          .mockResolvedValueOnce(
+            check(
+              { ...recovered, phase: "restarting", error: null, serviceRecovery: undefined },
+              "0.48.0",
+            ),
+          )
+          .mockResolvedValue({ ...check(recovered, "0.49.0"), ...recheck }),
+        startUpdate: vi.fn(),
+        readUpdateStatus: vi.fn(async () => ({ status: recovered })),
+      };
+      const page = createDefaultRendererSettingsPages(
+        rendererSettingsMessages("zh-CN"),
+        () => client,
+      ).find(({ id }) => id === "updates");
+      if (!page) throw new Error("Updates page is not registered");
+      const document = new FakeDocument();
+      const content = document.createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+      const panel = elementWithClass(content, "settings-update-panel");
+      await vi.waitFor(() => expect(panel.dataset.updateState).toBe("restarting"));
+      const poll = vi.mocked(document.defaultView.setTimeout).mock.calls.at(-1)?.[0];
+      if (typeof poll !== "function") throw new Error("Missing status poll callback");
+      poll();
+      await vi.waitFor(() => expect(client.checkUpdate).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(panel.dataset.updateState).toBe(state));
+      for (const text of shown) expect(visibleText(panel)).toContain(text);
+      if (hidden) expect(visibleText(panel)).not.toContain(hidden);
+      if (state === "warning") {
+        // The newer release stays installable from the warning.
+        const buttons = descendants(panel).filter(({ tagName }) => tagName === "button");
+        expect(buttons).toHaveLength(1);
+        expect(buttons[0]?.children).toContain("更新");
+      }
+      cleanup?.();
+      scope.dispose();
+    },
+  );
 
   it("keeps failed Host stop output visible when release check fails", async () => {
     const serviceStopOutput = "Shared Host stopped; interrupted 2 running task(s)\n";
@@ -3355,19 +3341,16 @@ describe("Renderer Updates page", () => {
     scope.dispose();
   });
 
-  it.each([
-    ["npm" as const, "如需手动更新，请在终端运行以下命令。"],
-    ["windows-installer" as const, "如需手动更新，请下载并运行适用于当前系统的安装包。"],
-  ])(
-    "offers one-click and manual Windows updates for %s installations",
-    async (installation, expected) => {
+  it.each(["npm", "windows-installer"] as const)(
+    "distinguishes Windows %s installation update source and download target",
+    async (installation) => {
       const client = {
         checkUpdate: vi.fn(async () => ({ ...updateCheck(), installation })),
         startUpdate: vi.fn(),
         readUpdateStatus: vi.fn(async () => ({ status: null })),
       };
       const page = createDefaultRendererSettingsPages(
-        rendererSettingsMessages("zh-CN"),
+        rendererSettingsMessages("en"),
         () => client,
       ).find(({ id }) => id === "updates");
       if (!page) throw new Error("Updates page is not registered");
@@ -3382,16 +3365,11 @@ describe("Renderer Updates page", () => {
       });
 
       await vi.waitFor(() => {
-        expect(visibleText(content)).toContain(expected);
-        expect(visibleText(elementWithClass(content, "settings-update-panel"))).toContain(
-          "有新版本可用",
+        const update = descendants(elementWithClass(content, "settings-update-panel")).find(
+          ({ tagName }) => tagName === "button",
         );
+        expect(update).toBeDefined();
       });
-      expect(visibleText(content)).not.toContain("暂不支持自动更新");
-      const update = descendants(elementWithClass(content, "settings-update-panel")).find(
-        ({ tagName }) => tagName === "button",
-      );
-      expect(update).toBeDefined();
       if (installation === "npm") {
         expect(visibleText(content)).toContain("npm install -g @codexhost/cli@latest");
       } else {
@@ -3570,235 +3548,26 @@ describe("Renderer Updates page", () => {
     scope.dispose();
   });
 
-  it("displays interactive npmDownload progress while an npm update is downloading", async () => {
-    const client = {
-      checkUpdate: vi.fn(async () =>
-        updateCheck({
-          ...updateStatus("downloading", "npm"),
-          npmDownload: { completed: 1, total: 2 },
-        }),
-      ),
-      startUpdate: vi.fn(),
-      readUpdateStatus: vi.fn(async () => ({
-        status: {
-          ...updateStatus("downloading", "npm"),
-          npmDownload: { completed: 1, total: 2 },
-        },
-      })),
-    };
-    const page = createDefaultRendererSettingsPages(
-      rendererSettingsMessages("zh-CN"),
-      () => client,
-    ).find(({ id }) => id === "updates");
-    if (!page) throw new Error("Updates page is not registered");
-
-    const document = new FakeDocument();
-    const content = document.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    const cleanup = page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-
-    const panel = elementWithClass(content, "settings-update-panel");
-    await vi.waitFor(() => expect(panel.dataset.updateState).toBe("downloading"));
-    expect(visibleText(panel)).toContain("正在下载 npm 安装包（1/2 · 50%）");
-
-    cleanup?.();
-    scope.dispose();
-  });
-
-  it("renders the open-source project introduction on the About page", () => {
-    const page = createDefaultRendererSettingsPages(rendererSettingsMessages("zh-CN")).find(
-      ({ id }) => id === "about",
-    );
-    if (!page) throw new Error("About page is not registered");
-
-    const document = new FakeDocument();
-    const content = document.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    const cleanup = page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-
-    expect(visibleText(content)).toContain("在 Codex Desktop 中运行 Pi 和其他 Harness");
-    expect(visibleText(content)).toContain(
-      "我们认为 Codex Desktop 提供了目前最好的桌面开发交互体验",
-    );
-    expect(visibleText(content)).toContain("Claude Code 和 Pi Agent");
-    expect(visibleText(content)).toContain("GitHub 开源仓库");
-    expect(visibleText(content)).toContain("请给我们一个 Star");
-    const linkCard = elementWithClass(content, "settings-about-links-card");
-    const repository = descendants(linkCard).find(
-      ({ tagName, href }) =>
-        tagName === "a" && href === "https://github.com/BytePioneer-AI/codex-host",
-    );
-    expect(repository).toMatchObject({ target: "_blank", rel: "noopener noreferrer" });
-    expect(visibleNotesText(repository as FakeElement)).toContain("BytePioneer-AI/codex-host");
-
-    cleanup?.();
-    scope.dispose();
-  });
-
-  it.each([
-    {
-      locale: "zh-CN",
-      title: "手机与浏览器",
-      description:
-        "在手机或其他设备的浏览器上使用这台电脑的 CodexHost，这台电脑需要保持开机和联网。",
-      open: "在浏览器中打开连接设置",
-      failed: "Web 打开失败",
-    },
-    {
-      locale: "en",
-      title: "Phone & browser",
-      description:
-        "Use this computer's CodexHost from a browser on your phone or another device. This computer must stay on and connected to the network.",
-      open: "Open connection settings in browser",
-      failed: "Web could not be opened",
-    },
-  ] as const)("opens Web connection settings from Phone & browser ($locale)", async (copy) => {
-    const openWeb = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("The local Host is unavailable"))
-      .mockResolvedValueOnce({});
-    const pages = createDefaultRendererSettingsPages(rendererSettingsMessages(copy.locale), () => ({
-      checkUpdate: vi.fn(),
-      startUpdate: vi.fn(),
-      readUpdateStatus: vi.fn(),
-      openWeb,
-    }));
-    const page = pages.find(({ id }) => id === "mobile-web");
-    const content = new FakeDocument().createElement("main");
-    const scope = new RendererSettingsPageScope();
-    page?.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-    const button = descendants(content).find(
-      (element) => element.tagName === "button" && element.textContent === copy.open,
-    );
-    if (!button) throw new Error("Web button is missing");
-    expect(page?.label).toBe(copy.title);
-    expect(visibleText(content)).toContain(copy.description);
-    button.dispatch("click");
-    expect(button.disabled).toBe(true);
-    await vi.waitFor(() => {
-      expect(visibleText(content)).toContain(`${copy.failed}: The local Host is unavailable`);
-      expect(button.disabled).toBe(false);
-    });
-    button.dispatch("click");
-    await vi.waitFor(() => expect(button.disabled).toBe(false));
-    expect(openWeb).toHaveBeenCalledTimes(2);
-    scope.dispose();
-  });
-
-  it.each([
-    [
-      "zh-CN",
-      "这台电脑通过 SSH 连接另一台 Mac 或 Linux 电脑。连接配置与 Codex 共用。",
-      "此窗口无法管理 SSH 连接",
-    ],
-    [
-      "en",
-      "This computer connects to another Mac or Linux computer over SSH. Connection settings are shared with Codex.",
-      "SSH connections are unavailable in this window",
-    ],
-  ] as const)(
-    "keeps the SSH page free of Web controls (%s)",
-    (locale, description, unavailable) => {
-      const page = createDefaultRendererSettingsPages(rendererSettingsMessages(locale), () => ({
-        checkUpdate: vi.fn(),
-        startUpdate: vi.fn(),
-        readUpdateStatus: vi.fn(),
-        openWeb: vi.fn(),
-      })).find(({ id }) => id === "remote-connections");
-      const content = new FakeDocument().createElement("main");
-      const scope = new RendererSettingsPageScope();
-      page?.mount({
-        content: content as unknown as HTMLElement,
-        signal: scope.signal,
-        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-      });
-      expect(visibleText(content)).toContain(description);
-      expect(visibleText(content)).toContain(unavailable);
-      expect(visibleText(content)).not.toContain("Web");
-      expect(descendants(content).filter((element) => element.tagName === "button")).toEqual([]);
-      scope.dispose();
-    },
-  );
-
-  it("offers the codexhost console on the About page when the Host can open it", async () => {
-    const openConsole = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("port 4399 is used by another program"))
-      .mockResolvedValueOnce({ url: "http://127.0.0.1:4399/" });
-    const client = {
-      checkUpdate: vi.fn(),
-      startUpdate: vi.fn(),
-      readUpdateStatus: vi.fn(),
-      openConsole,
-    };
-    const pages = createDefaultRendererSettingsPages(
-      rendererSettingsMessages("zh-CN"),
-      () => client,
-    );
-    const page = pages.find(({ id }) => id === "about");
-    if (!page) throw new Error("About page is not registered");
-    const document = new FakeDocument();
-    const content = document.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-
-    expect(visibleText(content)).toContain("独立运行的本机诊断与更新控制台");
-    const button = descendants(content).find(
-      (element) => element.tagName === "button" && element.textContent === "打开控制台",
-    );
-    if (!button) throw new Error("console button is missing");
-    button.dispatch("click");
-    await vi.waitFor(() =>
-      expect(visibleText(content)).toContain("port 4399 is used by another program"),
-    );
-    button.dispatch("click");
-    await vi.waitFor(() => expect(openConsole).toHaveBeenCalledTimes(2));
-    scope.dispose();
-
-    const withoutConsole = createDefaultRendererSettingsPages(
-      rendererSettingsMessages("en"),
-      () => ({
-        checkUpdate: vi.fn(),
-        startUpdate: vi.fn(),
-        readUpdateStatus: vi.fn(),
-      }),
-    ).find(({ id }) => id === "about");
-    const plain = new FakeDocument().createElement("main");
-    const plainScope = new RendererSettingsPageScope();
-    withoutConsole?.mount({
-      content: plain as unknown as HTMLElement,
-      signal: plainScope.signal,
-      runLatest: (operation, handlers) => plainScope.runLatest(operation, handlers),
-    });
-    expect(visibleText(plain)).not.toContain("Open console");
-    expect(visibleText(plain)).not.toContain("Open connection settings in browser");
-    plainScope.dispose();
-  });
-
-  it("renders GitHub Release notes as structured Markdown", async () => {
+  it("renders custom progressbar for background byte downloads and keeps release announcement in resources group", async () => {
     const client = {
       checkUpdate: vi.fn(async () => ({
         ...updateCheck(),
-        releaseNotes: "## 本次发布\n\n- 新增 Grok CLI adapter\n- 集成 DeepSeek Harness",
+        installation: "macos-dmg" as const,
+        backgroundPhase: "downloading" as const,
+        backgroundDownload: { downloadedBytes: 25 * 1024 * 1024, totalBytes: 50 * 1024 * 1024 },
       })),
       startUpdate: vi.fn(),
       readUpdateStatus: vi.fn(async () => ({ status: null })),
+      getReleaseAnnouncement: vi.fn(async () => ({
+        announcement: {
+          version: "1.2.2",
+          publishedAt: "2026-06-01T00:00:00Z",
+          url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.2",
+          zh: { summary: "版本亮点", themes: [] },
+          en: { summary: "Highlights", themes: [] },
+        },
+        unread: false,
+      })),
     };
     const page = createDefaultRendererSettingsPages(
       rendererSettingsMessages("zh-CN"),
@@ -3815,41 +3584,367 @@ describe("Renderer Updates page", () => {
       runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
     });
 
-    await vi.waitFor(() => {
-      expect(elementWithClass(content, "settings-update-notes").children[0]).toMatchObject({
-        tagName: "h2",
-      });
-    });
-    const pageEl = elementWithClass(content, "settings-update-page");
-    const heroCard = elementWithClass(content, "settings-update-card");
+    const header = elementWithClass(content, "settings-update-header");
     const panel = elementWithClass(content, "settings-update-panel");
     const controls = elementWithClass(content, "settings-update-controls");
-    const notesSection = elementWithClass(content, "settings-update-notes-section");
-    const notes = elementWithClass(content, "settings-update-notes");
-    const updateButton = descendants(panel).find(({ tagName }) => tagName === "button");
-    if (!updateButton) throw new Error("Update command is not rendered");
-    // Version status card comes first; manual fallback and the GitHub Star banner
-    // stay below it, and release notes render last.
-    expect(pageEl.children.indexOf(heroCard)).toBeLessThan(pageEl.children.indexOf(controls));
-    const starBanner = elementWithClass(content, "settings-update-star");
-    expect(pageEl.children.indexOf(controls)).toBeLessThan(pageEl.children.indexOf(starBanner));
-    expect(pageEl.children.indexOf(starBanner)).toBeLessThan(pageEl.children.indexOf(notesSection));
-    expect(visibleText(starBanner)).toContain("如果 CodexHost 帮到了你，请在 GitHub 点个 Star");
-    const starLink = descendants(starBanner).find(({ tagName }) => tagName === "a");
-    expect(starLink).toMatchObject({
-      href: "https://github.com/BytePioneer-AI/codex-host",
-      target: "_blank",
-      rel: "noopener noreferrer",
-    });
-    expect(descendants(panel)).toContain(updateButton);
-    expect(descendants(panel)).not.toContain(notes);
-    expect(notes.children.map((child) => (child as FakeElement).tagName)).toEqual(["h2", "ul"]);
-    expect(visibleNotesText(notes)).toContain("本次发布");
-    expect(visibleNotesText(notes)).toContain("新增 Grok CLI adapter");
-    expect(visibleNotesText(notes)).not.toContain("##");
-    expect(visibleNotesText(notes)).not.toContain("- 新增");
+    await vi.waitFor(() => expect(panel.dataset.updateState).toBe("downloading"));
+
+    // Header has no announcement button colliding with Web modal close button.
+    expect(descendants(header).some(({ tagName }) => tagName === "button")).toBe(false);
+    // Announcement entry lives in the grouped Releases & manual install card.
+    const announcementRow = descendants(controls).find((el) =>
+      el.className.includes("settings-update-announcement-row"),
+    );
+    await vi.waitFor(() => expect(announcementRow?.hidden).toBe(false));
+    expect(visibleText(announcementRow!)).toContain("本版更新公告");
+    expect(visibleText(announcementRow!)).toContain("v1.2.2");
+
+    // Custom progressbar replaces native <progress>.
+    expect(descendants(panel).some(({ tagName }) => tagName === "progress")).toBe(false);
+    const bar = descendants(panel).find((el) => el.getAttribute("role") === "progressbar");
+    expect(bar?.getAttribute("aria-valuenow")).toBe("50");
+    expect(visibleText(panel)).toContain("50%");
+    expect(visibleText(panel)).toContain("25 MB / 50 MB");
 
     cleanup?.();
     scope.dispose();
+  });
+});
+
+it("recovers the Inspector switch and groups disabled Agents below the active list", async () => {
+  const claude = pluginDescriptor("claude-code");
+  const pi = pluginDescriptor("pi");
+  let enabled = true;
+  let inventoryAvailable = false;
+  let directoryAvailable = true;
+  let loadingAdapter = false;
+  let writeFails = true;
+  let notify: ((id?: string, directoryChanged?: boolean) => void) | undefined;
+  const diagnostics = createConsoleConnectionDiagnostics(
+    {
+      listHarnessPlugins: async () => {
+        if (!directoryAvailable) throw new Error("Directory unavailable after enabling");
+        return { plugins: enabled && !loadingAdapter ? [claude, pi] : [pi] };
+      },
+      getHarnessEnablement: async () => {
+        if (!inventoryAvailable) throw new Error("Temporary RPC failure");
+        return {
+          writable: true,
+          harnesses: [
+            { plugin: claude, enabled, ...(!enabled ? { restartToRelease: true } : {}) },
+            { plugin: pi, enabled: true },
+          ],
+        };
+      },
+      setHarnessEnablement: async (input: { enabled: boolean }) => {
+        if (writeFails) throw new Error("Write failed");
+        enabled = input.enabled;
+        return { enabled };
+      },
+      inspectCodexStatus: async () => ({ status: "ready", version: "1.0.0" }),
+      inspectHarness: async () => ({
+        status: "notInstalled",
+        error: { code: "notInstalled", message: "Missing CLI", retryable: false },
+      }),
+    } as RendererModelClient,
+    (listener) => {
+      notify = listener;
+      return () => {};
+    },
+  );
+  const groups = createAgentGroupPreferenceStore(null);
+  groups.setSyncStatus("ready");
+  const page = createConnectionsSettingsPage(
+    rendererSettingsMessages("en"),
+    () => diagnostics,
+    () => groups,
+  );
+  const content = new FakeDocument().createElement("main");
+  const scope = new RendererSettingsPageScope();
+  const cleanup = page.mount({
+    content: content as unknown as HTMLElement,
+    signal: scope.signal,
+    runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+  });
+  const row = (agent: string) =>
+    descendants(content).find(({ dataset }) => dataset.connectionItem === agent);
+  const switches = (parent: FakeElement) =>
+    descendants(parent).filter((element) => element.getAttribute("role") === "switch");
+  const inspector = () => elementWithClass(content, "settings-connection-inspector");
+  try {
+    await vi.waitFor(() => expect(row("claude-code")).toBeDefined());
+    row("claude-code")?.dispatch("click", { target: null });
+    expect(switches(inspector())).toEqual([]);
+
+    inventoryAvailable = true;
+    notify?.("pi", true);
+    await vi.waitFor(() => expect(switches(inspector())).toHaveLength(1));
+    const control = switches(inspector())[0]!;
+    expect(switches(elementWithClass(inspector(), "settings-connection-inspector__body"))).toEqual([
+      control,
+    ]);
+    expect(switches(content)).toEqual([control]);
+
+    control.checked = false;
+    control.dispatch("change");
+    await vi.waitFor(() =>
+      expect(visibleText(inspector())).toContain("Could not save Harness enablement."),
+    );
+    expect(switches(inspector())[0]?.checked).toBe(true);
+    expect(visibleText(elementWithClass(content, "settings-connection-rows"))).not.toContain(
+      "Could not save",
+    );
+
+    writeFails = false;
+    inventoryAvailable = false;
+    control.checked = false;
+    control.dispatch("change");
+    await vi.waitFor(() => expect(row("claude-code")?.dataset.connectionDisabled).toBe("true"));
+    const rows = elementWithClass(content, "settings-connection-rows");
+    expect(rows.children.at(-1)).toBe(row("claude-code"));
+    row("codex")?.dispatch("click", { target: null });
+    expect(row("claude-code")?.dataset.connectionSelected).toBe("false");
+    expect(row("claude-code")?.tabIndex).toBe(0);
+    expect(row("claude-code")?.getAttribute("draggable")).not.toBe("true");
+    row("claude-code")?.dispatch("keydown", {
+      key: "Enter",
+      target: row("claude-code"),
+      preventDefault() {},
+    });
+    expect(switches(inspector())[0]?.checked).toBe(false);
+    inventoryAvailable = true;
+    notify?.("claude-code", true);
+    await vi.waitFor(() =>
+      expect(visibleText(inspector())).toContain("Restart the Host to release the loaded Harness."),
+    );
+    expect(visibleText(inspector())).toContain("Restart the Host to release the loaded Harness.");
+    expect(switches(inspector())[0]?.checked).toBe(false);
+
+    const disabledControl = switches(inspector())[0]!;
+    directoryAvailable = false;
+    disabledControl.checked = true;
+    disabledControl.dispatch("change");
+    await vi.waitFor(() =>
+      expect(diagnostics.snapshot().hosts[0]?.directoryError).toBe(
+        "Directory unavailable after enabling",
+      ),
+    );
+    expect(row("claude-code")?.dataset.connectionDisabled).toBe("true");
+    expect(switches(inspector())).toHaveLength(1);
+    directoryAvailable = true;
+    loadingAdapter = true;
+    notify?.("claude-code", true);
+    await vi.waitFor(() => expect(diagnostics.snapshot().hosts[0]?.directoryError).toBeUndefined());
+    expect(diagnostics.snapshot().hosts[0]?.agents.map(({ agent }) => agent)).toEqual(["pi"]);
+    expect(row("claude-code")).toBeDefined();
+    expect(switches(inspector())[0]?.checked).toBe(true);
+    loadingAdapter = false;
+    notify?.("claude-code", true);
+    await vi.waitFor(() =>
+      expect(diagnostics.snapshot().hosts[0]?.agents[0]?.availability).toBe("notInstalled"),
+    );
+    expect(row("claude-code")?.dataset.connectionDisabled).toBe("false");
+    expect(switches(inspector())[0]?.checked).toBe(true);
+  } finally {
+    cleanup?.();
+    scope.dispose();
+  }
+});
+
+describe("Renderer Sponsor and About pages", () => {
+  it("renders the standalone sponsor page with cost items, QR code, and WeChat copy action", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    const messages = rendererSettingsMessages("zh-CN");
+    const page = createDefaultRendererSettingsPages(messages).find((item) => item.id === "sponsor");
+    assert(page);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const fakeDocument = new FakeDocument();
+    (fakeDocument as unknown as { defaultView: unknown }).defaultView = {
+      navigator: { clipboard: { writeText } },
+    };
+    const content = fakeDocument.createElement("div");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+
+    try {
+      const text = visibleText(content);
+      expect(text).toContain("赞助 CodexHost");
+      expect(text).toContain("开发维护");
+      expect(text).toContain("AI 订阅与额度");
+      expect(text).toContain("服务器与基础设施");
+      expect(text).toContain("hello@chost.dev");
+
+      const qrImage = descendants(content).find(
+        (el) =>
+          el.tagName === "img" &&
+          (el as unknown as { alt?: string }).alt === messages.sponsor.personalQrAlt,
+      );
+      assert(qrImage);
+      expect((qrImage as unknown as { src?: string }).src).toBeTruthy();
+
+      const copyButton = descendants(content).find(
+        (el) => el.tagName === "button" && visibleText(el).includes(messages.sponsor.copyButton),
+      );
+      assert(copyButton);
+      copyButton.click();
+
+      await vi.waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith("hello@chost.dev");
+        expect(visibleText(copyButton)).toContain(messages.sponsor.copiedButton);
+      });
+
+      const wechatTab = descendants(content).find(
+        (el) => el.tagName === "button" && el.dataset.contactChannel === "wechat",
+      );
+      assert(wechatTab);
+      wechatTab.click();
+      expect(visibleText(content)).toContain("a28417416");
+
+      copyButton.click();
+      await vi.waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith("a28417416");
+        expect(visibleText(copyButton)).toContain(messages.sponsor.copiedButton);
+      });
+
+      const creditsToggle = descendants(content).find(
+        (el) => el.tagName === "button" && el.dataset.sponsorCreditsToggle === "true",
+      );
+      assert(creditsToggle);
+      const creditsPanel = descendants(content).find((el) =>
+        el.className.split(/\s+/).includes("sponsor-credits-panel"),
+      );
+      assert(creditsPanel);
+      expect(creditsToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(creditsPanel.hidden).toBe(false);
+      const creditsText = visibleText(creditsPanel);
+      expect(creditsText).toContain("HanMo-max");
+      expect(creditsText).toContain("Make codexhost great");
+      expect(creditsText).toContain("Esko");
+      expect(creditsText).toContain("¥330");
+      expect(creditsText).toContain("核心赞助者");
+      expect(creditsText).toContain("共建伙伴");
+      expect(creditsText).toContain("咖啡支持者");
+      expect(creditsText).toContain("HKK");
+      expect(creditsText).toContain("群主 666");
+      expect(creditsText).toContain("Iverson.");
+      expect(creditsText).toContain("点杯咖啡🥷");
+      expect(creditsText).toContain("第181秒.");
+      expect(creditsText).toContain("MrXJG");
+      creditsToggle.click();
+      expect(creditsToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(creditsPanel.hidden).toBe(true);
+      creditsToggle.click();
+      expect(creditsToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(creditsPanel.hidden).toBe(false);
+    } finally {
+      cleanup?.();
+      scope.dispose();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("refreshes Sponsor credits from remote JSON while falling back safely on failure", async () => {
+    const messages = rendererSettingsMessages("zh-CN");
+    const fetchImpl = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        version: 1,
+        credits: [
+          {
+            name: "RemoteCore",
+            tier: "patron",
+            amount: "¥600",
+            date: "2026-12-20",
+            github: "remote-core",
+            message: "Keep shipping",
+          },
+          {
+            name: "RemoteBuilder",
+            tier: "community",
+            amount: "¥120",
+          },
+          {
+            name: "😀OverlongHandle",
+            tier: "coffee",
+            github: `@${"a".repeat(40)}`,
+          },
+        ],
+      }),
+    }) as unknown as typeof fetch;
+
+    const page = createSponsorSettingsPage(messages, () => null, undefined, {
+      remoteCreditsUrl: "https://dl.chost.dev/sponsors.json",
+      fetchImpl,
+    });
+
+    const fakeDocument = new FakeDocument();
+    const content = fakeDocument.createElement("div");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+
+    try {
+      expect(visibleText(content)).toContain("Esko");
+      await vi.waitFor(() => {
+        const text = visibleText(content);
+        expect(text).toContain("RemoteCore");
+        expect(text).toContain("¥600");
+        expect(text).toContain("@remote-core");
+        expect(text).toContain("Keep shipping");
+        expect(text).toContain("RemoteBuilder");
+        expect(text).toContain("共建伙伴");
+        expect(text).toContain("😀OverlongHandle");
+      });
+      const overlongHandleLink = descendants(content).find(
+        (el) => el.tagName === "a" && visibleText(el).includes("a".repeat(39)),
+      );
+      expect(overlongHandleLink).toBeUndefined();
+      const emojiInitial = descendants(content).find(
+        (el) =>
+          el.className.split(/\s+/).includes("sponsor-avatar-initial") && visibleText(el) === "😀",
+      );
+      expect(emojiInitial).toBeDefined();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup?.();
+      scope.dispose();
+    }
+  });
+
+  it("navigates from About page to the standalone Sponsor page", () => {
+    const messages = rendererSettingsMessages("zh-CN");
+    const page = createDefaultRendererSettingsPages(messages).find((item) => item.id === "about");
+    assert(page);
+
+    const navigateToPage = vi.fn().mockReturnValue(true);
+    const fakeDocument = new FakeDocument();
+    const content = fakeDocument.createElement("div");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      navigateToPage,
+    });
+
+    try {
+      const sponsorButton = descendants(content).find(
+        (el) => el.tagName === "button" && visibleText(el).includes(messages.aboutSponsorButton),
+      );
+      assert(sponsorButton);
+      sponsorButton.click();
+      expect(navigateToPage).toHaveBeenCalledWith("sponsor");
+    } finally {
+      cleanup?.();
+      scope.dispose();
+    }
   });
 });

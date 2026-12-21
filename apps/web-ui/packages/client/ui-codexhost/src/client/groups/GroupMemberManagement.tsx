@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
+import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import {
   catalogModelForRef,
   harnessModelRefFromKey,
@@ -17,6 +18,7 @@ import {
   type HarnessThinkingOption,
 } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -33,7 +35,12 @@ import {
 import { SelectField, type SelectFieldOption } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { groupsApi } from "./api.ts";
-import { deriveMemberRuntimeStatus, isGroupMemberVisibleInSidebar } from "./derive.ts";
+import {
+  deriveMemberRuntimeStatus,
+  isGroupMemberVisibleInSidebar,
+  resolveMemberHost,
+  type RemotePeerSummaryLike,
+} from "./derive.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
@@ -46,6 +53,10 @@ export interface GroupMemberManagementProps {
   readonly effectiveLeaderMemberId?: string | undefined;
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
+  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
+  readonly reconnectingPeerIds?: ReadonlySet<string> | undefined;
+  readonly onReconnectPeer?: ((peerId: string) => Promise<void>) | undefined;
   readonly groupStore: GroupStore;
   readonly harnessLabelOf: (harnessId: string) => string;
   readonly active: boolean;
@@ -54,6 +65,7 @@ export interface GroupMemberManagementProps {
   readonly canAddMembers: boolean;
   readonly addMemberDisabled?: boolean | undefined;
   readonly addMemberDisabledReason?: string | undefined;
+  readonly actionsDisabled?: boolean | undefined;
   readonly onOpenAddMember: () => void;
   readonly onJumpMemberThread: (member: GroupMember) => void;
   readonly onRequestRemoveMember: (member: GroupMember) => void;
@@ -211,6 +223,10 @@ export function GroupMemberManagement({
   effectiveLeaderMemberId,
   sessionList,
   sessionStatuses,
+  workspacesSnapshot,
+  peersByHostId,
+  reconnectingPeerIds,
+  onReconnectPeer,
   groupStore,
   harnessLabelOf,
   active,
@@ -219,6 +235,7 @@ export function GroupMemberManagement({
   canAddMembers,
   addMemberDisabled = false,
   addMemberDisabledReason,
+  actionsDisabled = false,
   onOpenAddMember,
   onJumpMemberThread,
   onRequestRemoveMember,
@@ -228,9 +245,6 @@ export function GroupMemberManagement({
   const [editingNameId, setEditingNameId] = useState<string | null>(null);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [savingNameId, setSavingNameId] = useState<string | null>(null);
-  const [togglingVisibilityIds, setTogglingVisibilityIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   const [configsByMemberId, setConfigsByMemberId] = useState<
     Readonly<Record<string, GroupMemberConfigSnapshot>>
   >(() => memberConfigCache.getSnapshot(room.roomId).snapshots);
@@ -245,6 +259,7 @@ export function GroupMemberManagement({
   const [memberErrors, setMemberErrors] = useState<Record<string, string>>({});
 
   const inspectSeqRef = useRef(0);
+  const visibilityToggleSeqRef = useRef<Map<string, number>>(new Map());
   const savedTimersRef = useRef<Map<string, number>>(new Map());
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
@@ -366,7 +381,7 @@ export function GroupMemberManagement({
       cancelInlineEdit(member.memberId);
       return;
     }
-    if (savingNameId !== null || togglingVisibilityIds.has(member.memberId)) {
+    if (savingNameId !== null) {
       return;
     }
     setSavingNameId(member.memberId);
@@ -391,34 +406,42 @@ export function GroupMemberManagement({
   };
 
   const toggleMemberSidebarVisibility = async (member: GroupMember): Promise<void> => {
-    if (
-      !memberSidebarVisibilitySupported ||
-      savingNameId === member.memberId ||
-      togglingVisibilityIds.has(member.memberId)
-    ) {
+    if (!memberSidebarVisibilitySupported || savingNameId === member.memberId) {
       return;
     }
-    setTogglingVisibilityIds((prev) => new Set(prev).add(member.memberId));
+    const targetRoomId = room.roomId;
+    const seq = (visibilityToggleSeqRef.current.get(member.memberId) ?? 0) + 1;
+    visibilityToggleSeqRef.current.set(member.memberId, seq);
     setMemberErrors((prev) => {
       const { [member.memberId]: _cleared, ...rest } = prev;
       return rest;
     });
     try {
       await groupStore.updateMember({
-        roomId: room.roomId,
+        roomId: targetRoomId,
         memberId: member.memberId,
         showInSidebar: !isGroupMemberVisibleInSidebar(member),
       });
+      if (
+        activeRoomIdRef.current !== targetRoomId ||
+        visibilityToggleSeqRef.current.get(member.memberId) !== seq
+      ) {
+        return;
+      }
+      setMemberErrors((prev) => {
+        if (!(member.memberId in prev)) return prev;
+        const { [member.memberId]: _cleared, ...rest } = prev;
+        return rest;
+      });
     } catch (err: unknown) {
+      if (
+        activeRoomIdRef.current !== targetRoomId ||
+        visibilityToggleSeqRef.current.get(member.memberId) !== seq
+      ) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setMemberErrors((prev) => ({ ...prev, [member.memberId]: message }));
-    } finally {
-      setTogglingVisibilityIds((prev) => {
-        if (!prev.has(member.memberId)) return prev;
-        const next = new Set(prev);
-        next.delete(member.memberId);
-        return next;
-      });
     }
   };
 
@@ -540,14 +563,17 @@ export function GroupMemberManagement({
             const trimmed = draft.trim();
             const dirty = trimmed.length > 0 && trimmed !== member.displayName;
             const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
+            const memberHost = resolveMemberHost(member, room, workspacesSnapshot, peersByHostId);
+            const showHostBadge = room.remote === undefined && memberHost.isRemote;
+            const isMemberOffline = memberHost.isRemote && !memberHost.online;
             const snapshot = configsByMemberId[member.memberId];
             const isBusy =
               runtime.status === "running" ||
               runtime.status === "needs-you" ||
               snapshot?.running === true;
-            const nameBusy =
-              savingNameId === member.memberId || togglingVisibilityIds.has(member.memberId);
+            const nameBusy = savingNameId === member.memberId;
             const configBusy = savingConfigByMember.has(member.memberId);
+            const configDisabled = isBusy || configBusy || isMemberOffline;
             const justSaved = savedMemberIds.has(member.memberId);
             const visibleInSidebar = isGroupMemberVisibleInSidebar(member);
             const visibilityLabel = t(
@@ -555,8 +581,12 @@ export function GroupMemberManagement({
             );
             const isLeader = effectiveLeaderMemberId === member.memberId;
             const memberCwd =
-              snapshot?.cwd ?? sessionList.byId[member.threadId as SessionId]?.cwd ?? undefined;
+              snapshot?.cwd ??
+              member.cwd ??
+              sessionList.byId[member.threadId as SessionId]?.cwd ??
+              undefined;
             const hasDistinctWorktree =
+              !memberHost.isRemote &&
               memberCwd !== undefined &&
               normalizePathCompare(memberCwd) !== "" &&
               normalizePathCompare(room.defaultCwd) !== "" &&
@@ -606,13 +636,14 @@ export function GroupMemberManagement({
             const showPermissionField = hasPermissionConcept;
 
             const showControlsSection =
-              configState === "loading" && snapshot === undefined
+              isMemberOffline ||
+              (configState === "loading" && snapshot === undefined
                 ? true
                 : configState !== "unsupported" &&
                   (showModelField ||
                     showThinkingField ||
                     showPermissionField ||
-                    snapshot?.error !== undefined);
+                    snapshot?.error !== undefined));
 
             const memberError = memberErrors[member.memberId];
 
@@ -713,9 +744,39 @@ export function GroupMemberManagement({
 
                     <div className={css.metaRow}>
                       <span className={css.harnessChip}>
-                        <RoleHarnessIcon harnessId={member.harnessId} size={11} />
+                        <RoleHarnessIcon
+                          harnessId={member.harnessId}
+                          hostId={memberHost.hostId}
+                          size={11}
+                        />
                         <span className={css.harnessName}>{harnessLabelOf(member.harnessId)}</span>
                       </span>
+
+                      {showHostBadge && memberHost.hostId !== undefined && (
+                        <span
+                          className={clsx(css.hostPill, isMemberOffline && css.hostPillOffline)}
+                          data-color={resolveRemotePeerColor(memberHost.hostId, memberHost.color)}
+                          data-member-host-badge={memberHost.hostId}
+                          title={memberHost.displayName}
+                        >
+                          <span className={css.hostPillDot} aria-hidden="true" />
+                          <span className={css.hostPillName}>{memberHost.displayName}</span>
+                        </span>
+                      )}
+
+                      {isMemberOffline && (
+                        <span className={clsx(css.metaPill, css.statusPillOffline)}>
+                          {t(
+                            memberHost.state === "connecting"
+                              ? "host.state.connecting"
+                              : memberHost.state === "auth-error"
+                                ? "host.state.auth-error"
+                                : memberHost.state === "disabled"
+                                  ? "host.state.disabled"
+                                  : "host.state.offline",
+                          )}
+                        </span>
+                      )}
 
                       {isLeader && (
                         <span className={clsx(css.metaPill, css.leaderPill)}>
@@ -782,7 +843,11 @@ export function GroupMemberManagement({
                         className={css.actionIconBtn}
                         aria-label={t("member.openThread")}
                         data-member-open-thread={member.memberId}
-                        onClick={() => onJumpMemberThread(member)}
+                        disabled={actionsDisabled}
+                        onClick={() => {
+                          if (actionsDisabled) return;
+                          onJumpMemberThread(member);
+                        }}
                       >
                         <OpenThreadIcon />
                       </button>
@@ -856,7 +921,7 @@ export function GroupMemberManagement({
                                           placeholder={t("settings.members.modelPlaceholder")}
                                           value={activeModelKey}
                                           options={modelOptions}
-                                          disabled={isBusy || configBusy}
+                                          disabled={configDisabled}
                                           onChange={(nextKey) => {
                                             const modelRef = harnessModelRefFromKey(nextKey);
                                             void applyMemberConfigPatch(member, {
@@ -908,7 +973,7 @@ export function GroupMemberManagement({
                                             value: option.id,
                                             label: option.label,
                                           }))}
-                                          disabled={isBusy || configBusy}
+                                          disabled={configDisabled}
                                           onChange={(nextThinking) => {
                                             void applyMemberConfigPatch(member, {
                                               thinkingOptionId: nextThinking,
@@ -994,7 +1059,7 @@ export function GroupMemberManagement({
                                             label: mode.label,
                                             icon: permissionModeIcon(mode.id, mode.dangerous, 13),
                                           }))}
-                                          disabled={isBusy || configBusy}
+                                          disabled={configDisabled}
                                           onChange={(nextModeId) => {
                                             void applyMemberConfigPatch(member, {
                                               permissionModeId: nextModeId,
@@ -1021,10 +1086,10 @@ export function GroupMemberManagement({
                             </div>
                           )}
 
-                        {snapshot?.error !== undefined && memberError === undefined && (
+                        {isMemberOffline && (
                           <div
                             className={clsx(css.inlineNotice, css.inlineNoticeError)}
-                            role="alert"
+                            role="status"
                           >
                             <span className={css.inlineNoticeBody}>
                               <IconWarningOutlineRegular
@@ -1032,18 +1097,69 @@ export function GroupMemberManagement({
                                 className={css.inlineNoticeIcon}
                               />
                               <span>
-                                {t("settings.members.inspectError", { message: snapshot.error })}
+                                {t("host.memberOfflineConfigHint", {
+                                  host: memberHost.displayName,
+                                })}
                               </span>
                             </span>
-                            <button
-                              type="button"
-                              className={css.retryLink}
-                              onClick={() => void loadMemberConfigs(member.memberId)}
-                            >
-                              {t("retry")}
-                            </button>
+                            {memberHost.peerId !== undefined &&
+                              memberHost.state !== "disabled" &&
+                              onReconnectPeer !== undefined && (
+                                <button
+                                  type="button"
+                                  className={css.retryLink}
+                                  disabled={reconnectingPeerIds?.has(memberHost.peerId) === true}
+                                  onClick={() => {
+                                    const peerId = memberHost.peerId;
+                                    if (!peerId) return;
+                                    void onReconnectPeer(peerId)
+                                      .then(() => loadMemberConfigs(member.memberId))
+                                      .catch((err: unknown) => {
+                                        const msg =
+                                          err instanceof Error ? err.message : String(err);
+                                        setMemberErrors((prev) => ({
+                                          ...prev,
+                                          [member.memberId]: t("host.reconnectFailed", {
+                                            host: memberHost.displayName,
+                                            message: msg,
+                                          }),
+                                        }));
+                                      });
+                                  }}
+                                >
+                                  {reconnectingPeerIds?.has(memberHost.peerId)
+                                    ? t("host.reconnecting")
+                                    : t("host.reconnect")}
+                                </button>
+                              )}
                           </div>
                         )}
+
+                        {!isMemberOffline &&
+                          snapshot?.error !== undefined &&
+                          memberError === undefined && (
+                            <div
+                              className={clsx(css.inlineNotice, css.inlineNoticeError)}
+                              role="alert"
+                            >
+                              <span className={css.inlineNoticeBody}>
+                                <IconWarningOutlineRegular
+                                  size={12}
+                                  className={css.inlineNoticeIcon}
+                                />
+                                <span>
+                                  {t("settings.members.inspectError", { message: snapshot.error })}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                className={css.retryLink}
+                                onClick={() => void loadMemberConfigs(member.memberId)}
+                              >
+                                {t("retry")}
+                              </button>
+                            </div>
+                          )}
                       </>
                     )}
                   </>

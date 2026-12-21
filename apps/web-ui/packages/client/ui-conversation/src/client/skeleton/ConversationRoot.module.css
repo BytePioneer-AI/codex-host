@@ -32,8 +32,8 @@
 }
 
 .header:where(:not(:has(.tabs))) {
-  min-height: 0;
-  padding: 10px 24px 6px 20px;
+  min-height: 46px;
+  padding: 8px 20px 6px 18px;
 }
 
 :global([data-windows-titlebar]) .header:where(:not(:has(.tabs))) {
@@ -154,10 +154,11 @@
   overflow: hidden;
   padding: 4px 8px;
   border: none;
-  border-radius: var(--dsw-radius-md);
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
   line-height: 20px;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   color: var(--dsw-alias-label-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -171,9 +172,11 @@
 
 button.crumb:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .crumbCurrent {
+  max-width: none;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
   cursor: default;
@@ -270,10 +273,13 @@ button.crumb:hover {
 }
 
 :global([data-split-pane="true"]) .body {
-  --dsh-chat-content-width: min(calc(100% - 32px), 920px);
-  --dsh-composer-card-max-width: min(calc(100% - 20px), 952px);
+  --dsh-chat-content-width: min(calc(100% - 32px), 768px);
   --dsh-composer-side-clearance: 10px;
   --dsh-composer-dock-inset: 8px;
+}
+
+:global([data-split-pane="true"]) .body .composerSeat {
+  --dsh-composer-card-max-width: min(calc(100% - 20px), 788px);
 }
 
 :global([data-split-pane="true"]) .widthHandle {
@@ -319,9 +325,15 @@ button.crumb:hover {
   pointer-events: auto;
 }
 
+/* Pad `.viewArea` rather than `.scrollBody`: WebKit offsets `position: sticky`
+   descendants by the scroll container's `padding-top`, which pins headers below
+   the floating glass chrome while scrolled lines bleed out above them.
+   Virtualized ChatView runs full-bleed underneath the floating header and
+   applies the measured header inset inside its own virtualizer paddingStart. */
 :global([data-phone])
   .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-  .scrollBody {
+  .scrollBody:not(:has([data-chat-virtualized]))
+  .viewArea {
   padding-top: var(--dsh-phone-header-height);
 }
 
@@ -608,7 +620,7 @@ button.crumb:hover {
 
   :global([data-phone])
     .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-    .scrollBody {
+    .viewArea {
     padding-top: 0;
   }
 
@@ -651,7 +663,7 @@ button.crumb:hover {
 
   :global([data-phone])
     .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-    .scrollBody {
+    .viewArea {
     padding-top: 0;
   }
 
@@ -720,6 +732,7 @@ button.crumb:hover {
 }
 
 .viewArea {
+  box-sizing: border-box;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -843,6 +856,7 @@ button.crumb:hover {
      the seat because it is the chain's only shared ancestor — fallback and
      elected overlay are siblings — and custom properties inherit down to
      whichever entry is mounted. */
+  --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) + 20px), 940px);
   --dsh-composer-text-max-height: 336px;
 }
 
@@ -895,25 +909,26 @@ button.crumb:hover {
   flex-direction: column;
   min-height: 0;
 
-  /* Shared width axis for the transcript, dock cards, composer, and takeover
-     cards. Main width controls publish the live body width and optional user
-     preference; embedded occurrences override this adaptive axis below. */
+  /* Shared width axis aligned with Codex Desktop's 48rem (768px) reading column,
+     while keeping user drag-resize support via --dsh-chat-user-width. */
   --dsh-chat-content-width-resolved: var(
     --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
+    clamp(640px, calc(var(--dsh-conversation-column-width) * 0.72), 768px)
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-side-clearance: 16px;
   --dsh-composer-dock-inset: 8px;
 }
 
 .embeddedBody {
   overflow: hidden;
-  --dsh-chat-content-width: min(calc(100% - 32px), 920px);
-  --dsh-composer-card-max-width: min(calc(100% - 16px), 952px);
+  --dsh-chat-content-width: min(calc(100% - 32px), 768px);
   --dsh-composer-side-clearance: 8px;
   --dsh-composer-dock-inset: 8px;
+}
+
+.embeddedBody .composerSeat {
+  --dsh-composer-card-max-width: min(calc(100% - 16px), 788px);
 }
 
 .scrollBody {
@@ -1020,7 +1035,17 @@ button.crumb:hover {
       180deg,
       transparent 0px,
       color-mix(in srgb, var(--dsw-alias-bg-base) 60%, transparent) 36px,
-      color-mix(in srgb, var(--dsw-alias-bg-base) 60%, transparent) calc(100% - 28px),
+      var(--dsw-alias-bg-base)
+        calc(
+          100% -
+            max(
+              calc(36px + var(--dsh-content-font-delta-secondary, 0px)),
+              calc(
+                env(safe-area-inset-bottom, 0px) + 12px +
+                  var(--dsh-content-font-delta-secondary, 0px)
+              )
+            )
+        ),
       var(--dsw-alias-bg-base) 100%
     );
   }
@@ -1097,11 +1122,36 @@ button.crumb:hover {
   transition: right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* Virtualized primary Chat owns its own dedicated inner scrollport:
+   `.scrollBody` becomes a non-scrolling layout host (`overflow: hidden`) while
+   `.composerSeat` overlays its bottom edge and `.widthHandle` stays active. */
+.scrollBody:has([data-chat-virtualized]) {
+  position: relative;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+.scrollBody:has([data-chat-virtualized]) > :global([data-slot="conversation.session"]) > .viewArea {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  will-change: auto;
+}
+
+.scrollBody:has([data-chat-virtualized]) > .composerSeat {
+  position: absolute;
+  right: calc(var(--dsh-scrollbar-width) + var(--dsh-summary-island-reserve, 0px));
+  bottom: 0;
+  left: 0;
+  transition: right var(--dsw-duration-slow) var(--dsw-ease-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .widthHandle[data-side="left"],
   .widthHandle[data-side="right"],
   .scrollBody,
-  .scrollBody:has([data-conversation-composer-overlay]) > .composerSeat {
+  .scrollBody:has([data-conversation-composer-overlay]) > .composerSeat,
+  .scrollBody:has([data-chat-virtualized]) > .composerSeat {
     transition: none;
   }
 }
@@ -1112,12 +1162,9 @@ button.crumb:hover {
    block for position:fixed descendants (pickers/modals), shrinking them. */
 .composerHero {
   align-self: center;
-  /* Breathing room between the centered hero headline and the unified composer card. */
-  gap: 16px;
-  /* Foot inside the centered box floats the stack a bit above true center. */
-  padding-bottom: 32px;
-  /* Card cap + both clearances: the hero input card lands at exactly the same
-     width as the docked composer at every viewport. */
+  /* Generous Codex Desktop breathing room between centered headline and two-tier composer. */
+  gap: 28px;
+  padding-bottom: 44px;
   width: min(
     calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)),
     100%

@@ -282,6 +282,99 @@ describe("AppServerHost availability SWR & cold history capabilities", () => {
     }
   });
 
+  it("waits for an Adapter's declared long probe and persists its answer", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "codexhost-availability-budget-"));
+    const cachePath = path.join(dir, "cache.json");
+    const cache = new HarnessAvailabilityCache(cachePath);
+    const answer = Promise.withResolvers<HarnessInspection>();
+    const entered = Promise.withResolvers<void>();
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("codebuddy")), {
+      availabilityTimeoutMs: 75_000,
+      inspect: async () => {
+        entered.resolve();
+        return answer.promise;
+      },
+    });
+    const setup = createCachedHost({ adapter, availabilityCache: cache, directory: dir });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const settled = vi.fn();
+      const response = setup.host
+        .handleClientRequest("codexhost/harness/inspect", {
+          harnessId: "codebuddy",
+          purpose: "availability",
+        })
+        .then(settled);
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(74_999);
+      expect(settled).not.toHaveBeenCalled();
+      answer.resolve(readyInspection());
+      await response;
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ result: readyInspection() }));
+      await cache.flush();
+      const reader = new HarnessAvailabilityCache(cachePath);
+      await expect(reader.get("codebuddy")).resolves.toMatchObject({
+        inspection: readyInspection(),
+      });
+    } finally {
+      answer.resolve(readyInspection());
+      vi.useRealTimers();
+      await setup.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { timeoutMs: 75_000, limitMs: 15_000 },
+    { timeoutMs: 75_000, limitMs: undefined },
+    { timeoutMs: Number.NaN, limitMs: undefined },
+    { timeoutMs: Infinity, limitMs: undefined },
+    { timeoutMs: 0, limitMs: undefined },
+    { timeoutMs: -1, limitMs: undefined },
+  ])(
+    "shares the actual probe deadline for request $timeoutMs and instance limit $limitMs",
+    async ({ timeoutMs, limitMs }) => {
+      const cache = new HarnessAvailabilityCache(
+        "unused.json",
+        limitMs === undefined ? {} : { timeoutMs: limitMs },
+      );
+      const request = { harnessId: "codebuddy", cwd: process.cwd(), timeoutMs };
+      const gate = Promise.withResolvers<HarnessInspection>();
+      const probe = vi.fn(() => gate.promise);
+      const laterProbe = vi.fn(async () => readyInspection());
+      const budget = timeoutMs === 75_000 && limitMs === undefined ? 75_000 : 15_000;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const first = cache.inspect(request, probe);
+        const firstSettled = vi.fn();
+        void first.then(firstSettled);
+        await vi.advanceTimersByTimeAsync(10);
+        const joined = cache.inspect({ ...request, timeoutMs: 1 }, laterProbe);
+        const joinedSettled = vi.fn();
+        void joined.then(joinedSettled);
+        await vi.advanceTimersByTimeAsync(budget - 11);
+        expect(firstSettled).not.toHaveBeenCalled();
+        expect(joinedSettled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        const timeout = {
+          status: "unavailable",
+          error: {
+            code: "timeout",
+            message: `Harness 'codebuddy' availability check timed out after ${budget}ms`,
+            retryable: true,
+          },
+        };
+        expect(firstSettled).toHaveBeenCalledExactlyOnceWith(timeout);
+        expect(joinedSettled).toHaveBeenCalledExactlyOnceWith(timeout);
+        expect(probe).toHaveBeenCalledOnce();
+        expect(laterProbe).not.toHaveBeenCalled();
+      } finally {
+        gate.resolve(readyInspection());
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("frees the slot of an overdue probe and lets repeat requests join it", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "codexhost-availability-timeout-"));
     const stalled = Promise.withResolvers<HarnessInspection>();
@@ -712,4 +805,43 @@ describe("Cold Thread history capabilities", () => {
       await stopFixture(restarted);
     }
   });
+});
+
+it("fences queued and in-flight probes when a Harness leaves the execution directory", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "codexhost-retire-probes-"));
+  const file = path.join(directory, "availability.json");
+  const cache = new HarnessAvailabilityCache(file);
+  const events: string[] = [];
+  const stop = cache.subscribe((id) => events.push(id));
+  const blocking = Promise.withResolvers<HarnessInspection>();
+  try {
+    const current = cache.inspect({ harnessId: "retired", refresh: true }, () => blocking.promise);
+    const others = [1, 2, 3].map((i) =>
+      cache.inspect({ harnessId: `other-${i}`, cwd: "/elsewhere" }, () => blocking.promise),
+    );
+    const queued = cache.inspect({ harnessId: "retired", cwd: "/queued" }, async () => {
+      throw new Error("queued probe ran");
+    });
+    const retired = Promise.allSettled([current, queued]);
+    await setImmediate();
+    await cache.invalidate("retired");
+    blocking.resolve(readyInspection());
+    expect(
+      (await retired).map((value) =>
+        value.status === "rejected" ? String(value.reason) : value.value,
+      ),
+    ).toEqual([
+      "Error: Harness availability check was invalidated",
+      "Error: Harness availability check was invalidated",
+    ]);
+    await Promise.all(others);
+    expect(await cache.get("retired")).toBeUndefined();
+    expect(events).toEqual([]);
+  } finally {
+    stop();
+    await cache.flush();
+    await rm(file, { force: true });
+    const { rmdir } = await import("node:fs/promises");
+    await rmdir(directory);
+  }
 });

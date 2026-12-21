@@ -94,7 +94,7 @@ const SEMVER_PATTERN = new RegExp(
   "u",
 );
 
-export const DEEPSEEK_NEWEST_VERIFIED_VERSION = "0.2.2-rc.2";
+export const DEEPSEEK_NEWEST_VERIFIED_VERSION = "0.3.0-rc.4";
 /** Releases that passed the fixed-tag audit and the real CLI Gate, oldest first. */
 export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
   "0.1.7-rc.1",
@@ -107,6 +107,13 @@ export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
   "0.2.1-rc.4",
   "0.2.1-rc.5",
   "0.2.2-rc.1",
+  "0.2.2-rc.2",
+  "0.2.2-rc.3",
+  "0.2.2-rc.4",
+  "0.2.2-rc.5",
+  "0.3.0-rc.1",
+  "0.3.0-rc.2",
+  "0.3.0-rc.3",
   DEEPSEEK_NEWEST_VERIFIED_VERSION,
 ] as const;
 
@@ -263,6 +270,7 @@ export function isDeepSeekSemVer(value: string): boolean {
 
 export function classifyDeepSeekVersionOutput(
   output: string,
+  options?: { readonly desktopBundle?: boolean },
 ): Pick<DeepSeekExecutableGeneration, "generation" | "version"> {
   const version = singleOutputLine(output);
   if (version === null || !isDeepSeekSemVer(version)) {
@@ -272,24 +280,32 @@ export function classifyDeepSeekVersionOutput(
     );
   }
   if (!isSupportedDeepSeekVersion(version)) {
-    throw probeError("unsupported", olderThanMinimumMessage(version), { retryable: false });
+    throw probeError("unsupported", olderThanMinimumMessage(version, options?.desktopBundle), {
+      retryable: false,
+    });
   }
   return { generation: "modern", version };
 }
 
 // Older CLIs are refused; newer unverified releases are still attempted, so the
 // message names both the verified list and the caveat for newer versions.
-function olderThanMinimumMessage(version: string): string {
+function olderThanMinimumMessage(version: string, desktopBundle = false): string {
   const newest = DEEPSEEK_NEWEST_VERIFIED_VERSION;
+  const zhUpgrade = desktopBundle
+    ? "请在 DeepSeek Harness 桌面应用内更新或安装新版桌面端，然后重新运行连接诊断。"
+    : `请运行 \`${DEEPSEEK_UPGRADE_COMMAND}\` 升级，然后重新运行连接诊断。`;
+  const enUpgrade = desktopBundle
+    ? "Update the DeepSeek Harness desktop app, then run connection diagnostics again."
+    : `Run \`${DEEPSEEK_UPGRADE_COMMAND}\` to upgrade, then run connection diagnostics again.`;
   return (
     `当前 DeepSeek Harness 版本 ${version} 低于最低版本 ${DEEPSEEK_MINIMUM_VERSION}，不受支持。` +
     `codexhost 支持的 DSH 版本为 ${verifiedVersionList("、", " 和 ")}；` +
     `高于 ${newest} 的版本可以尝试连接，但适配度可能有限。` +
-    `请运行 \`${DEEPSEEK_UPGRADE_COMMAND}\` 升级，然后重新运行连接诊断。\n` +
+    `${zhUpgrade}\n` +
     `DeepSeek Harness ${version} is older than the minimum version ${DEEPSEEK_MINIMUM_VERSION} and is not supported. ` +
     `Supported DSH versions are ${verifiedVersionList(", ", " and ")}; ` +
     `versions newer than ${newest} can be tried, but compatibility may be limited. ` +
-    `Run \`${DEEPSEEK_UPGRADE_COMMAND}\` to upgrade, then run connection diagnostics again.`
+    enUpgrade
   );
 }
 
@@ -510,6 +526,19 @@ async function captureVersionOutput(
   }
 }
 
+const MACOS_ELECTRON_CODESIGN_STDERR_PATTERN =
+  /^\[\d{4}\/\d{6}\.\d+:ERROR:(?:[A-Za-z0-9_./-]*\/)?codesign_util\.cc:\d+\]\s+SecCodeCopyGuestWithAttributes:/u;
+
+function filterVersionProbeStderr(stderr: string): string {
+  const withoutNodeWarnings = filterAmbientNodeWarnings(stderr);
+  if (withoutNodeWarnings.length === 0) return "";
+  const lines = withoutNodeWarnings.split(/\r?\n/u);
+  const kept = lines.filter((line) => !MACOS_ELECTRON_CODESIGN_STDERR_PATTERN.test(line));
+  if (kept.length === lines.length) return withoutNodeWarnings;
+  const substantive = kept.filter((line) => line.trim().length > 0);
+  return substantive.length === 0 ? "" : `${substantive.join("\n")}\n`;
+}
+
 export async function probeDeepSeekExecutableGeneration(
   options: ProbeDeepSeekGenerationOptions = {},
   dependencies: DeepSeekGenerationProbeDependencies = {
@@ -572,14 +601,20 @@ export async function probeDeepSeekExecutableGeneration(
   );
   // Node >= 22 emits `(node:PID) [UNDICI-EHPA] Warning: ...` (plus a
   // `--trace-warnings` hint line) on stderr whenever the runtime injects
-  // NODE_USE_ENV_PROXY — e.g. the macOS broker enables it while a system
-  // proxy is active. Those lines carry no harness signal, so only stderr
-  // that survives filtering counts as unexpected.
-  const substantiveStderr = filterAmbientNodeWarnings(output.stderr);
+  // NODE_USE_ENV_PROXY, and Electron builds on macOS can emit a non-fatal
+  // `codesign_util.cc` `SecCodeCopyGuestWithAttributes:` diagnostic. Those
+  // lines carry no harness signal, so only stderr that survives filtering
+  // counts as unexpected.
+  const substantiveStderr = filterVersionProbeStderr(output.stderr);
   if (substantiveStderr.length > 0) {
     throw probeError("protocolError", "DeepSeek Harness --version wrote unexpected stderr", {
       stderrTail: sanitizeDiagnosticTail(substantiveStderr),
     });
   }
-  return { ...classifyDeepSeekVersionOutput(output.stdout), command };
+  return {
+    ...classifyDeepSeekVersionOutput(output.stdout, {
+      ...(command.desktopBundle ? { desktopBundle: true } : {}),
+    }),
+    command,
+  };
 }

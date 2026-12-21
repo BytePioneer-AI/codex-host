@@ -78,6 +78,7 @@ export type DroppedDirectories = ReadonlyMap<File, FileSystemDirectoryEntry | un
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
+    interruptedTurnResume?: { resume(sessionId: string, turnId: string): Promise<void> };
     /** Host lookup of a dropped folder the browser reports without a path. */
     droppedFolderResolution?: {
       resolve(
@@ -110,6 +111,8 @@ export type DraftFileUpload =
       readonly file: FileAttachmentRef;
       /** Stored path from the upload response. Not part of the receipt identity. */
       readonly nativePath?: string;
+      /** Client wall-clock timestamp (ms) when this staged receipt became ready. */
+      readonly stagedAt?: number;
     }
   | { readonly status: "error"; readonly message: string; readonly transport: boolean };
 
@@ -126,8 +129,18 @@ export interface ComposerAttachmentsOwnerProps {
    * Add one dropped batch through the composer's validation path.
    * @param files - dropped, pasted, or picked browser files in source order.
    * @param directories - members of `files` the drop source identified as directories.
+   * @returns whether the composer accepted the batch (or a promise settling to that result).
    */
-  onAddFiles: (files: readonly File[], directories?: DroppedDirectories) => void;
+  onAddFiles: (
+    files: readonly File[],
+    directories?: DroppedDirectories,
+  ) => boolean | Promise<boolean> | void;
+  /**
+   * Atomically validate and replace one staged draft attachment with a new file.
+   * Preserves the existing attachment whenever validation or admission rejects the replacement.
+   */
+  onReplaceAttachment?:
+    ((id: DraftAttachmentId, file: File) => boolean | Promise<boolean>) | undefined;
   /** Remove one draft attachment through the Conversation service. */
   onRemoveAttachment: (id: DraftAttachmentId) => void;
   /** Current per-draft upload states for all attachments. */
@@ -169,6 +182,8 @@ export interface OriginalImageLease {
 /** Durable image loader with an optional synchronous cache read and on-demand original lease. */
 export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  /** Revalidate the image reference after the user explicitly retries a failed thumbnail. */
+  reload?: (attachment: ImageAttachmentRef) => Promise<string>;
   dimensions?: (
     attachment: ImageAttachmentRef,
   ) => { readonly width: number; readonly height: number } | undefined;
@@ -572,7 +587,7 @@ export interface ComposerFileIntakeTarget {
   /** Whether this composer currently accepts pasted files. */
   accepts(): boolean;
   /** Deliver pasted files through the composer's normal intake and validation path. */
-  add(files: readonly File[], directories?: DroppedDirectories): void;
+  add(files: readonly File[], directories?: DroppedDirectories): boolean | Promise<boolean> | void;
 }
 
 /** Register one mounted composer with the plugin's document-level file-paste router. */
@@ -602,6 +617,21 @@ export interface ComposerBarInjected {
       ) => string | null | Promise<string | null | undefined>)
     | undefined;
   removeAttachment: ((id: DraftAttachmentId) => void) | undefined;
+  /**
+   * Stage and upload a replacement image outside the sendable draft, then atomically swap it
+   * in place of `id` once ready. Resolves to `null` on success or an error string on failure.
+   */
+  replaceAttachment?:
+    | ((
+        id: DraftAttachmentId,
+        file: File,
+        limits?: {
+          readonly maxImagesPerMessage: number;
+          readonly maxImageBytes: number;
+          readonly maxMessageImageBytes: number;
+        },
+      ) => Promise<string | null>)
+    | undefined;
   resolveDraftAttachments:
     ((ids: readonly DraftAttachmentId[]) => readonly ComposerAttachment[]) | undefined;
   /** Restart one failed file upload; absent without a session. */
@@ -610,10 +640,12 @@ export interface ComposerBarInjected {
   revealResponseAnnotation: ((id: DraftAttachmentId) => void) | undefined;
   /** Toggle the existing command menu at the editor selection. */
   toggleCommandMenu: ((selection: EditSelection) => void) | undefined;
+  resumeInterruptedTurn?: (turnId: string) => Promise<void>;
   stop: (() => void) | undefined;
   hooks: {
     /** Live plain-text content of the pending New Session draft. */
     pendingDraftText: ObservableSnapshot<string>;
+    pendingResumes: ObservableSnapshot<readonly { sessionId: string; turnId: string }[]>;
     /** Readable sequence while the fixed Stop command is registered. */
     stopShortcut: ObservableSnapshot<readonly string[]>;
     /**
@@ -755,7 +787,7 @@ export type ComposerAttachmentsProps = PropsRuntime<"conversation.input.attachme
 /** Owner share common to blank-session Workspace pickers. */
 export interface EmptyWorkspaceOwnerProps {
   open: boolean;
-  anchorRef?: RefObject<HTMLElement>;
+  anchorRef?: RefObject<HTMLElement | null>;
   /** Currently selected Workspace, when available. */
   selectedId?: WorkspaceId | undefined;
   /** Optional fallback display title while the workspace list is still hydrating. */

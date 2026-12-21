@@ -72,10 +72,14 @@ export function getKimiCodeHome(
   homeDirectory?: string,
   environment: NodeJS.ProcessEnv = process.env,
 ): string {
-  return (
-    environment.KIMI_CODE_HOME ||
-    (homeDirectory ? path.join(homeDirectory, ".kimi-code") : path.join(os.homedir(), ".kimi-code"))
-  );
+  const explicit = environment.KIMI_CODE_HOME?.trim();
+  if (explicit) return explicit;
+  const home =
+    homeDirectory?.trim() ||
+    environment.HOME?.trim() ||
+    environment.USERPROFILE?.trim() ||
+    os.homedir();
+  return path.join(home, ".kimi-code");
 }
 
 export interface KimiSessionIndexEntry {
@@ -166,6 +170,28 @@ export async function locateKimiSession(
   return { sessionDir, mainHomeDir, state };
 }
 
+export type KimiWireStreamEvent =
+  | { type: "text"; text: string }
+  | { type: "thought"; text: string }
+  | {
+      type: "tool.call";
+      toolCallId: string;
+      name: string;
+      args: unknown;
+      display?: unknown;
+    }
+  | { type: "tool.result"; toolCallId: string; result: unknown };
+
+/** Ordered, branch-filtered records of one native turn for live projection. */
+export interface KimiWireTurnStream {
+  turnId: number;
+  autonomous: boolean;
+  terminal: boolean;
+  input: HostTextInput[];
+  startedAtMs?: number;
+  events: readonly KimiWireStreamEvent[];
+}
+
 export interface KimiNativeTurnBuilder {
   turnId: number;
   autonomous?: boolean;
@@ -189,16 +215,12 @@ export interface KimiNativeTurnBuilder {
       order: number;
     }
   >;
+  streamEvents: KimiWireStreamEvent[];
   fileHistoryTracked: Map<string, { key: string | null; version: number }>;
   fileHistoryCheckpoint: Map<string, { key: string; version: number; size?: number }>;
 }
 
-export async function parseKimiWireLog(
-  wireContent: string,
-  sessionId: string,
-  mainHomeDir?: string,
-  options: { autonomousOnly?: boolean; includePendingNotifications?: boolean } = {},
-): Promise<HostTurnSnapshot[]> {
+function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBuilder> {
   const turns = new Map<number, KimiNativeTurnBuilder>();
   let eventOrder = 0;
 
@@ -210,6 +232,7 @@ export async function parseKimiWireLog(
         input: [],
         contentParts: [],
         toolCalls: new Map(),
+        streamEvents: [],
         fileHistoryTracked: new Map(),
         fileHistoryCheckpoint: new Map(),
       };
@@ -323,6 +346,14 @@ export async function parseKimiWireLog(
         typeof record.turnId === "number" ? record.turnId : (Array.from(turns.keys()).pop() ?? 0);
       const turn = getOrCreateTurn(turnId);
       turn.reason = "cancelled";
+      // "aborted" confirms the native loop stopped without always writing turn.ended;
+      // a bare cancel request without that reason is not terminal evidence.
+      if (record.reason === "aborted") {
+        turn.terminal = true;
+        if (turn.completedAtMs === undefined && typeof record.time === "number") {
+          turn.completedAtMs = record.time;
+        }
+      }
     } else if (type === "turn.step.interrupted") {
       const turnId =
         typeof record.turnId === "number" ? record.turnId : (Array.from(turns.keys()).pop() ?? 0);
@@ -399,6 +430,11 @@ export async function parseKimiWireLog(
               order: eventOrder++,
             });
           }
+          if (isThought) {
+            if (text) turn.streamEvents.push({ type: "thought", text });
+          } else if (text) {
+            turn.streamEvents.push({ type: "text", text });
+          }
         }
       } else if (eventType === "tool.call") {
         const toolCallId =
@@ -415,26 +451,60 @@ export async function parseKimiWireLog(
           display,
           order: eventOrder++,
         });
+        turn.streamEvents.push({
+          type: "tool.call",
+          toolCallId,
+          name,
+          args,
+          ...(display !== undefined ? { display } : {}),
+        });
       } else if (eventType === "tool.result") {
         const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
-        const call = toolCallId ? turn.toolCalls.get(toolCallId) : undefined;
-        if (call) {
-          call.result = event.result;
-        } else {
+        let call = toolCallId ? turn.toolCalls.get(toolCallId) : undefined;
+        if (!call) {
           // Check by parentUuid
           const parentUuid = typeof event.parentUuid === "string" ? event.parentUuid : undefined;
           if (parentUuid) {
-            for (const call of turn.toolCalls.values()) {
-              if (call.toolCallId === parentUuid) {
-                call.result = event.result;
+            for (const candidate of turn.toolCalls.values()) {
+              if (candidate.toolCallId === parentUuid) {
+                call = candidate;
                 break;
               }
             }
           }
         }
+        if (call) {
+          call.result = event.result;
+          turn.streamEvents.push({
+            type: "tool.result",
+            toolCallId: call.toolCallId,
+            result: event.result,
+          });
+        }
       }
     }
   }
+  return turns;
+}
+
+export function collectKimiWireTurnStreams(wireContent: string): KimiWireTurnStream[] {
+  return Array.from(collectKimiWireTurns(wireContent).values(), (turn) => ({
+    turnId: turn.turnId,
+    autonomous: turn.autonomous === true,
+    terminal: turn.terminal === true,
+    input: turn.input.map((item) => ({ ...item })),
+    ...(turn.startedAtMs !== undefined ? { startedAtMs: turn.startedAtMs } : {}),
+    events: turn.streamEvents,
+  }));
+}
+
+export async function parseKimiWireLog(
+  wireContent: string,
+  sessionId: string,
+  mainHomeDir?: string,
+  options: { autonomousOnly?: boolean; includePendingNotifications?: boolean } = {},
+): Promise<HostTurnSnapshot[]> {
+  const turns = collectKimiWireTurns(wireContent);
 
   const snapshots: HostTurnSnapshot[] = [];
 
@@ -709,6 +779,7 @@ export function extractKimiUsageFromWireLog(
   let outputTokens = 0;
   let cachedInputTokens = 0;
   let cacheWriteInputTokens = 0;
+  let lastPromptTokens: number | undefined = undefined;
   let contextUsedTokens: number | undefined = undefined;
   let hasUsage = false;
 
@@ -716,10 +787,16 @@ export function extractKimiUsageFromWireLog(
     const type = record.type;
     if (type === "usage.record" && typeof record.usage === "object" && record.usage !== null) {
       const u = record.usage as Record<string, unknown>;
-      if (typeof u.inputOther === "number") inputTokens += u.inputOther;
-      if (typeof u.output === "number") outputTokens += u.output;
-      if (typeof u.inputCacheRead === "number") cachedInputTokens += u.inputCacheRead;
-      if (typeof u.inputCacheCreation === "number") cacheWriteInputTokens += u.inputCacheCreation;
+      const recordInput = typeof u.inputOther === "number" ? u.inputOther : 0;
+      const recordOutput = typeof u.output === "number" ? u.output : 0;
+      const recordCacheRead = typeof u.inputCacheRead === "number" ? u.inputCacheRead : 0;
+      const recordCacheWrite = typeof u.inputCacheCreation === "number" ? u.inputCacheCreation : 0;
+      inputTokens += recordInput;
+      outputTokens += recordOutput;
+      cachedInputTokens += recordCacheRead;
+      cacheWriteInputTokens += recordCacheWrite;
+      const recordPromptTokens = recordInput + recordCacheRead + recordCacheWrite;
+      if (recordPromptTokens > 0) lastPromptTokens = recordPromptTokens;
       hasUsage = true;
     }
     if (
@@ -740,7 +817,7 @@ export function extractKimiUsageFromWireLog(
   const windowTokens =
     contextWindowTokens && contextWindowTokens > 0 ? contextWindowTokens : 200_000;
 
-  const effectiveUsedTokens = contextUsedTokens ?? (promptTokens > 0 ? promptTokens : undefined);
+  const effectiveUsedTokens = contextUsedTokens ?? lastPromptTokens;
   const contextUsagePercent =
     windowTokens && effectiveUsedTokens !== undefined && windowTokens > 0
       ? (effectiveUsedTokens / windowTokens) * 100

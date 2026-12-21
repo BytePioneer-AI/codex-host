@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
 import { CopilotAdapter } from "../src/adapter.js";
 import { modelRef } from "../src/configuration.js";
@@ -13,8 +13,8 @@ vi.mock("../src/client.js", async (importOriginal) => {
   const original = await importOriginal<{ createCopilotClient: typeof NativeClientFactory }>();
   return {
     ...original,
-    createCopilotClient: (input: Parameters<typeof original.createCopilotClient>[0]) => {
-      const client = original.createCopilotClient(input);
+    createCopilotClient: async (input: Parameters<typeof original.createCopilotClient>[0]) => {
+      const client = await original.createCopilotClient(input);
       const create = client.createSession.bind(client);
       client.createSession = async (config) => {
         native = await create(config);

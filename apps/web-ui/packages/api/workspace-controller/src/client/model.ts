@@ -24,6 +24,7 @@ import type {
   WorkspaceInsertSessionBeforeRequest,
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
+  WorkspaceReorderPinnedSessionRequest,
   WorkspacePinValue,
   WorkspacePinnedWorkspacesValue,
   WorkspaceSetPinnedRequest,
@@ -55,12 +56,13 @@ export interface WorkspaceSnapshot {
   readonly items: readonly WorkspaceView[];
   /** Host archive set with pending local archives projected immediately. */
   readonly archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"];
-  /** Complete registry-global pin set, most recently pinned first. */
+  /** Complete Host-ordered pin set. */
   readonly pinnedSessionIds: WorkspacePinValue["pinnedSessionIds"];
   /** Complete registry-global pinned Workspaces, recent Web pins first then Desktop order. */
   readonly pinnedWorkspaceIds?: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"];
   readonly threadSections?: readonly WorkspaceThreadSection[];
   readonly threadSectionsV1?: true;
+  readonly threadSectionsComplete?: true;
   readonly state: "idle" | "loading" | "error";
   readonly phase: WorkspaceListPhase;
   readonly error: RemoteFailure | null;
@@ -84,7 +86,11 @@ export interface WorkspaceFollowSink {
   replacePinnedWorkspaces(
     pinnedWorkspaceIds: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"],
   ): void;
-  replaceThreadSections(sections: readonly WorkspaceThreadSection[], capability?: true): void;
+  replaceThreadSections(
+    sections: readonly WorkspaceThreadSection[],
+    capability?: true,
+    complete?: true,
+  ): void;
 }
 
 /**
@@ -98,6 +104,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   private pinnedWorkspaceIds: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"] = [];
   private threadSections: readonly WorkspaceThreadSection[] = [];
   private threadSectionsV1: true | undefined;
+  private threadSectionsComplete: true | undefined;
   private state: WorkspaceSnapshot["state"] = "loading";
   private phase: WorkspaceListPhase = "pending";
   private error: RemoteFailure | null = null;
@@ -322,6 +329,17 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     return result;
   }
 
+  /** A newer push or pin command takes precedence over this reply. */
+  async reorderPinnedSession(
+    request: WorkspaceReorderPinnedSessionRequest,
+  ): Promise<RemoteResult<WorkspacePinValue>> {
+    const requestSeq = ++this.pinRequestSeq;
+    const result = await this.remote.reorderPinnedSession(request);
+    if (result.ok && requestSeq === this.pinRequestSeq)
+      this.installPinned(result.value.pinnedSessionIds);
+    return result;
+  }
+
   /**
    * Unpin one Session and install the returned complete pin set.
    * A reply superseded by a later pin request or a pushed set installs nothing.
@@ -355,6 +373,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.installPinnedWorkspaces(baseline.pinnedWorkspaceIds ?? []);
     this.threadSections = baseline.threadSections ?? [];
     this.threadSectionsV1 = baseline.threadSectionsV1;
+    this.threadSectionsComplete = baseline.threadSectionsComplete;
     this.state = "idle";
     this.phase = "ready";
     this.error = null;
@@ -453,9 +472,14 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.installPinnedWorkspaces(pinnedWorkspaceIds);
   }
 
-  replaceThreadSections(sections: readonly WorkspaceThreadSection[], capability?: true): void {
+  replaceThreadSections(
+    sections: readonly WorkspaceThreadSection[],
+    capability?: true,
+    complete?: true,
+  ): void {
     this.threadSections = sections;
     this.threadSectionsV1 = capability;
+    this.threadSectionsComplete = complete;
     this.invalidate();
   }
 
@@ -516,6 +540,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       pinnedWorkspaceIds: this.pinnedWorkspaceIds,
       threadSections: this.threadSections,
       ...(this.threadSectionsV1 ? { threadSectionsV1: true } : {}),
+      ...(this.threadSectionsComplete ? { threadSectionsComplete: true } : {}),
       state: this.state,
       phase: this.phase,
       error: this.error,

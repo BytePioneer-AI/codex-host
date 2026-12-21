@@ -9,6 +9,13 @@ import {
   OfficialRuntimeOwner,
   type OwnedOfficialBackend,
 } from "../src/codex-runtime/official-runtime-owner.js";
+import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
+import {
+  closeFixture,
+  createFixture,
+  stopFixture,
+  writeRequest,
+} from "./app-server-host-fixture.js";
 import { OfficialWorkGate } from "../src/codex-runtime/official-work-gate.js";
 import { createOwnedLoopbackBackend } from "../src/codex-runtime/owned-official-backends.js";
 import type { OfficialAppServerExit } from "../src/official-app-server-connection.js";
@@ -38,6 +45,8 @@ function fixture() {
         if (request.method === "initialize")
           return { id: request.id ?? null, result: { userAgent: "synthetic" } };
         if (request.method === "initialized") return null;
+        if (request.method === "thread/delete" || request.method === "thread/settings/update")
+          return { id: request.id ?? null, result: {} };
         if (["thread/start", "thread/resume", "thread/fork"].includes(String(request.method)))
           return {
             id: request.id ?? null,
@@ -404,6 +413,69 @@ it("does not replace source Model settings with an invalid Fork identity", async
     client.close();
   }
 });
+
+it.each(["restore", "delete"])(
+  "keeps shared Role storage available for relay %s after a second Remote Control client disconnects",
+  async (action) => {
+    const f = fixture();
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic",
+      createBackend: f.create,
+      diagnosticOutput: new PassThrough(),
+    });
+    const locks = new Map<string, Promise<unknown>>();
+    const primary = createFixture({
+      officialRuntimeScope: scope,
+      remoteControlGroupRooms: { locks, primary: true },
+    });
+    const { mappingStore, mappingStoreDirectory } = primary;
+    const initialize = async (host: typeof primary) => {
+      writeRequest(host.desktopInput, { id: 1, method: "initialize", params: initialization });
+      await host.collector.waitFor((message) => message.id === 1);
+    };
+    const relay = scope.attach(async () => {});
+    const threadId = "synthetic-member";
+    const instructions =
+      '<codexhost_role slug="sample" name="Sample">\nSynthetic text\n</codexhost_role>';
+    try {
+      await initialize(primary);
+      await mappingStore.savePendingRoleInstructions!(threadId, instructions);
+      const secondary = createFixture({
+        officialRuntimeScope: scope,
+        mappingStore,
+        mappingStoreDirectory,
+        closeMappingStoreOnExit: false,
+        remoteControlGroupRooms: { locks, primary: false },
+      });
+      try {
+        await initialize(secondary);
+      } finally {
+        await closeFixture(secondary);
+      }
+      await relay.initialize(initialization);
+      if (action === "delete") {
+        await relay.send({ id: 2, method: "thread/delete", params: { threadId } });
+        await vi.waitFor(() =>
+          expect(mappingStore.getPendingRoleInstructions!(threadId)).toBeUndefined(),
+        );
+      } else {
+        await relay.request("thread/resume", { threadId });
+        await scope.stop();
+        await scope.start();
+        await relay.request("thread/settings/update", { threadId, effort: "low" });
+        const requests = f.native(1).connections.flatMap((connection) => connection.requests);
+        expect(requests.find((req) => req.method === "thread/resume")?.params).toMatchObject({
+          threadId,
+          developerInstructions: instructions,
+        });
+      }
+    } finally {
+      relay.close();
+      await stopFixture(primary);
+      await scope.close();
+    }
+  },
+);
 
 it("requires current native confirmation after restart before inheriting a Fork's Model", async () => {
   const f = fixture();
@@ -1270,6 +1342,68 @@ describe("single official runtime owner", () => {
     }
   });
 
+  it("strips stale start config.model_reasoning_effort before backend-restart restore after thread/settings/updated", async () => {
+    const f = fixture();
+    const a = f.attach();
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      f.gate.initialized();
+      f.connection(0).setResponse((request) => ({
+        id: request.id ?? null,
+        result:
+          request.method === "thread/start"
+            ? {
+                thread: { id: "effort-thread" },
+                model: "gpt-5.4",
+                reasoningEffort: "low",
+              }
+            : {},
+      }));
+      await a.client.request("thread/start", {
+        cwd: "/repo",
+        model: "gpt-5.4",
+        config: { model_reasoning_effort: "low", futureSetting: true },
+      });
+      f.connection(0).emit({
+        method: "thread/settings/updated",
+        params: {
+          threadId: "effort-thread",
+          threadSettings: {
+            model: "gpt-5.4",
+            effort: "high",
+          },
+        },
+      });
+      await vi.waitFor(() =>
+        expect(a.output.some((msg) => msg.method === "thread/settings/updated")).toBe(true),
+      );
+      await f.owner.stop();
+      await f.owner.start();
+      f.gate.initialized();
+      f.connection(1).setResponse((request) => ({
+        id: request.id ?? null,
+        result:
+          request.method === "thread/resume"
+            ? { thread: { id: "effort-thread" }, model: "gpt-5.4", reasoningEffort: "high" }
+            : { turn: { id: "turn-2" } },
+      }));
+      await a.client.request("turn/start", { threadId: "effort-thread", input: [] });
+      const restoreResume = f
+        .connection(1)
+        .requests.find((request) => request.method === "thread/resume");
+      expect(restoreResume?.params).toEqual({
+        threadId: "effort-thread",
+        excludeTurns: true,
+        cwd: "/repo",
+        model: "gpt-5.4",
+        config: { futureSetting: true },
+      });
+    } finally {
+      await f.owner.stop();
+    }
+  });
+
   it("isolates one Thread restoration failure and does not resume for metadata writes", async () => {
     const f = fixture();
     const a = f.attach();
@@ -1607,6 +1741,56 @@ describe("single official runtime owner", () => {
         await f.owner.stop();
         a.client.close();
         b.client.close();
+      }
+    },
+  );
+
+  it.each(["turn/start", "thread/queue/start"])(
+    "keeps %s live across an early idle read and a history page overtaken by turn/started",
+    async (method) => {
+      const f = fixture();
+      const { client } = f.attach();
+      const threadId = "thread-one";
+      const turn = { id: "turn-one", status: "inProgress", items: [] };
+      try {
+        await f.owner.start();
+        await client.initialize(initialization);
+        f.gate.initialized();
+        await client.request("thread/start", {});
+        const connection = f.connection();
+        connection.setResponse(({ id, method }) => {
+          if (method === "thread/read")
+            return {
+              id: id ?? null,
+              result: { thread: { id: threadId, status: { type: "idle" } } },
+            };
+          if (method === "thread/turns/list") {
+            connection.emit({ method: "turn/started", params: { threadId, turn } });
+            return {
+              id: id ?? null,
+              result: { data: [{ ...turn, status: "interrupted", completedAt: null }] },
+            };
+          }
+          return { id: id ?? null, result: { turn } };
+        });
+        await client.request(
+          method,
+          method === "turn/start"
+            ? { threadId, input: [] }
+            : { threadId, queuedSubmissionId: "submission" },
+        );
+        const read = () => client.request("thread/read", { threadId, includeTurns: false });
+        await read();
+        expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
+        await client.request("thread/turns/list", { threadId, sortDirection: "desc" });
+        expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
+        // A fresh idle read can still reconcile a missed completion.
+        await read();
+        expect(f.owner.hasActiveWork).toBe(false);
+        expect(f.owner.isTurnCompleted(threadId, turn.id)).toBe(true);
+      } finally {
+        client.close();
+        await f.owner.stop();
       }
     },
   );

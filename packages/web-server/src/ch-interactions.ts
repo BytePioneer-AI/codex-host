@@ -1,6 +1,10 @@
-import type { ClientInteraction, ClientThreadSnapshot } from "@codexhost/shared-contracts";
+import type {
+  ClientInteraction,
+  ClientThreadSnapshot,
+  GroupInteractionQuestionAnswer,
+} from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
-import type { EventHub } from "./transport.ts";
+import { type EventHub, RpcError } from "./transport.ts";
 
 type Answer = { answers?: Array<{ id: string; selected?: string[]; custom?: string }> };
 type ApprovalEffect = "allowOnce" | "allowForSession" | "allowAlways" | "deny";
@@ -202,6 +206,11 @@ function presentation(
         : {}),
     })),
     result(value) {
+      // Native async messages are dismissed with a per-question Skip, not a tool cancellation.
+      if (value === null && pending.request.method === "request_user_input_async")
+        return { answers: { [interaction.questions[0]!.id]: { answers: [] } } };
+      if (value === null && pending.request.method === "mcpServer/elicitation/request")
+        return { action: "cancel" };
       const answers: Record<string, { answers: string[] }> = {};
       for (const answer of (value as Answer | undefined)?.answers ?? []) {
         const question = interaction.questions.find((question) => question.id === answer.id);
@@ -217,27 +226,94 @@ function presentation(
   };
 }
 
+export interface ChInteractionsQuestionAnsweredEvent {
+  readonly sessionId: string;
+  readonly threadId: string;
+  readonly requestId: string | number;
+  readonly turnId?: string | undefined;
+  readonly items: readonly GroupInteractionQuestionAnswer[];
+}
+
+export interface ChInteractionsOptions {
+  readonly onQuestionAnswered?:
+    ((event: ChInteractionsQuestionAnsweredEvent) => void | Promise<void>) | undefined;
+}
+
+const MAX_RECORDED_QUESTION_ITEMS = 32;
+const MAX_RECORDED_QUESTION_PROMPT_CHARS = 1_000;
+const MAX_RECORDED_QUESTION_ANSWERS = 32;
+const MAX_RECORDED_QUESTION_ANSWER_CHARS = 2_000;
+
+function boundText(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${Array.from(trimmed)
+    .slice(0, maxChars - 1)
+    .join("")}…`;
+}
+
+function extractAnsweredQuestionItems(
+  pending: ClientInteraction,
+  answer: unknown,
+): GroupInteractionQuestionAnswer[] {
+  if (pending.kind !== "question" || pending.interaction.type !== "question" || answer == null) {
+    return [];
+  }
+  const byId = new Map(
+    ((answer as Answer | undefined)?.answers ?? []).map((entry) => [entry.id, entry] as const),
+  );
+  const items: GroupInteractionQuestionAnswer[] = [];
+  for (const question of pending.interaction.questions.slice(0, MAX_RECORDED_QUESTION_ITEMS)) {
+    const prompt = boundText(question.prompt, MAX_RECORDED_QUESTION_PROMPT_CHARS);
+    if (!prompt) continue;
+    const entry = byId.get(question.id);
+    const selected = (entry?.selected ?? [])
+      .map((value) => boundText(value, MAX_RECORDED_QUESTION_ANSWER_CHARS))
+      .filter((value) => value.length > 0);
+    const custom = entry?.custom ? boundText(entry.custom, MAX_RECORDED_QUESTION_ANSWER_CHARS) : "";
+    const answers = (custom ? [...selected, custom] : selected).slice(
+      0,
+      MAX_RECORDED_QUESTION_ANSWERS,
+    );
+    items.push({
+      prompt,
+      answers,
+      ...(answers.length === 0 ? { skipped: true } : {}),
+    });
+  }
+  return items;
+}
+
+const MAX_SESSION_VERSIONS = 512;
+
 export class ChInteractions {
   private pending = new Map<string, { sessionId: string; threadId: string; cancel: () => void }>();
   private sessionVersions = new Map<string, number>();
-  private sessionEpochs = new Map<string, string>();
+  private sessionSnapshots = new Map<string, { epoch: string; showsWriterConflict: boolean }>();
   private clearVersion = 0;
   constructor(
     private readonly host: NonNullable<ChHostClient["realtime"]>,
     private readonly events: EventHub,
     private readonly error: (sessionId: string, message: string | null) => void,
+    private readonly options?: ChInteractionsOptions,
   ) {}
   update(snapshot: ClientThreadSnapshot, sessionId = String(snapshot.thread.id)): void {
     const threadId = String(snapshot.thread.id);
     const epoch = snapshot.cursor.epoch;
-    const previousEpoch = this.sessionEpochs.get(sessionId);
-    if (previousEpoch !== undefined && previousEpoch !== epoch) {
+    const previous = this.sessionSnapshots.get(sessionId);
+    if (previous && previous.epoch !== epoch) {
       this.bumpSessionVersion(sessionId);
     }
-    this.sessionEpochs.set(sessionId, epoch);
     const message = snapshot.thread.nativeInteractionError ?? snapshot.thread.nativeSendError;
+    this.sessionSnapshots.delete(sessionId);
+    this.sessionSnapshots.set(sessionId, {
+      epoch,
+      showsWriterConflict:
+        typeof message === "string" && message === snapshot.thread.nativeSendError,
+    });
     if (typeof message === "string") this.error(sessionId, message);
-    else if (!snapshot.interactions.length) this.error(sessionId, null);
+    else if (previous?.showsWriterConflict || !snapshot.interactions.length)
+      this.error(sessionId, null);
     const keyOf = (requestId: string | number) => JSON.stringify([sessionId, epoch, requestId]);
     const keys = new Set(snapshot.interactions.map((value) => keyOf(value.requestId)));
     for (const [key, pending] of this.pending)
@@ -258,36 +334,56 @@ export class ChInteractions {
       const isCurrent = () =>
         this.clearVersion === clearVersion &&
         (this.sessionVersions.get(sessionId) ?? 0) === sessionVersion &&
-        this.sessionEpochs.get(sessionId) === epoch;
+        this.sessionSnapshots.get(sessionId)?.epoch === epoch;
       this.pending.set(key, pending);
-      void invocation.result.then(
-        async (answer) => {
-          if (this.pending.get(key) !== pending || !isCurrent()) return;
-          try {
-            await this.host.respond({
-              epoch,
-              requestId: request.requestId,
-              threadId,
-              result: view.result(answer),
-            });
-            if (isCurrent()) this.error(sessionId, null);
-          } catch (error) {
-            if (this.pending.get(key) === pending) this.pending.delete(key);
-            if (!isCurrent()) return;
-            this.error(
-              sessionId,
-              error instanceof Error ? error.message : "Interaction response failed",
-            );
-            // Read-only reconciliation, never resend an answer after an unknown outcome.
-            const current = await this.host.snapshot(threadId).catch(() => undefined);
-            if (current && isCurrent() && current.cursor.epoch === epoch) {
-              this.update(current, sessionId);
+      const respond = async (answer: unknown) => {
+        if (this.pending.get(key) !== pending || !isCurrent()) return;
+        try {
+          await this.host.respond({
+            epoch,
+            requestId: request.requestId,
+            threadId,
+            result: view.result(answer),
+          });
+          if (this.options?.onQuestionAnswered) {
+            const items = extractAnsweredQuestionItems(request, answer);
+            if (items.some((item) => item.answers.length > 0)) {
+              const turnId = nonEmptyText(record(request.request.params).turnId);
+              void Promise.resolve(
+                this.options.onQuestionAnswered({
+                  sessionId,
+                  threadId,
+                  requestId: request.requestId,
+                  ...(turnId !== undefined ? { turnId } : {}),
+                  items,
+                }),
+              ).catch(() => undefined);
             }
           }
-        },
-        () => {},
-      );
+          if (isCurrent() && !this.sessionSnapshots.get(sessionId)?.showsWriterConflict)
+            this.error(sessionId, null);
+        } catch (error) {
+          if (this.pending.get(key) === pending) this.pending.delete(key);
+          if (!isCurrent()) return;
+          const currentSnapshot = this.sessionSnapshots.get(sessionId);
+          if (currentSnapshot) currentSnapshot.showsWriterConflict = false;
+          this.error(
+            sessionId,
+            error instanceof Error ? error.message : "Interaction response failed",
+          );
+          // Read-only reconciliation, never resend an answer after an unknown outcome.
+          const current = await this.host.snapshot(threadId).catch(() => undefined);
+          if (current && isCurrent() && current.cursor.epoch === epoch) {
+            this.update(current, sessionId);
+          }
+        }
+      };
+      void invocation.result.then(respond, (error: unknown) => {
+        // Only an explicit dismissal answers the Host; withdrawing a card is not a reply.
+        if (error instanceof RpcError && error.code === "ASK_CANCELLED") return respond(null);
+      });
     }
+    this.pruneSessionTracking();
   }
   hasPending(sessionId: string): boolean {
     for (const value of this.pending.values()) {
@@ -296,24 +392,50 @@ export class ChInteractions {
     return false;
   }
   clearSession(sessionId: string): void {
-    this.bumpSessionVersion(sessionId);
-    this.sessionEpochs.delete(sessionId);
+    const hadSnapshot = this.sessionSnapshots.delete(sessionId);
+    let hadPending = false;
     for (const [key, value] of this.pending) {
       if (value.sessionId === sessionId) {
+        hadPending = true;
         this.pending.delete(key);
         value.cancel();
       }
+    }
+    if (hadPending || hadSnapshot || this.sessionVersions.has(sessionId)) {
+      this.bumpSessionVersion(sessionId);
+      this.pruneSessionTracking();
     }
   }
   clear(): void {
     this.clearVersion++;
     this.sessionVersions.clear();
-    this.sessionEpochs.clear();
+    for (const [sessionId, snapshot] of this.sessionSnapshots)
+      if (snapshot.showsWriterConflict) this.error(sessionId, null);
+    this.sessionSnapshots.clear();
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const value of pending) value.cancel();
   }
   private bumpSessionVersion(sessionId: string): void {
-    this.sessionVersions.set(sessionId, (this.sessionVersions.get(sessionId) ?? 0) + 1);
+    const next = (this.sessionVersions.get(sessionId) ?? 0) + 1;
+    this.sessionVersions.delete(sessionId);
+    this.sessionVersions.set(sessionId, next);
+  }
+  private pruneSessionTracking(): void {
+    if (
+      this.sessionVersions.size <= MAX_SESSION_VERSIONS &&
+      this.sessionSnapshots.size <= MAX_SESSION_VERSIONS
+    )
+      return;
+    const activeSessions = new Set<string>();
+    for (const value of this.pending.values()) activeSessions.add(value.sessionId);
+    for (const key of this.sessionVersions.keys()) {
+      if (this.sessionVersions.size <= MAX_SESSION_VERSIONS) break;
+      if (!activeSessions.has(key)) this.sessionVersions.delete(key);
+    }
+    for (const key of this.sessionSnapshots.keys()) {
+      if (this.sessionSnapshots.size <= MAX_SESSION_VERSIONS) break;
+      if (!activeSessions.has(key)) this.sessionSnapshots.delete(key);
+    }
   }
 }

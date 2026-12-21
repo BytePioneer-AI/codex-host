@@ -1,6 +1,5 @@
 import type { ComponentProps, DragEvent, ReactNode } from "react";
 import clsx from "clsx";
-import { IconPinOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionNode } from "../tree.ts";
@@ -9,7 +8,7 @@ import { SectionHeading } from "./SectionHeading.tsx";
 import { isManageableCustomSection, type SectionDropTarget } from "./section-dnd.ts";
 import { PINNED_SECTION_KEY } from "../stores.ts";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
-import { RELATIVE_TIME_TICK_MS, useRelativeTimeNow } from "./relative-time-clock.ts";
+import { usePinnedDrag } from "./use-pinned-drag.ts";
 import css from "./PinnedSection.module.css";
 
 type RowProps = ComponentProps<typeof SessionNodeItem>;
@@ -20,6 +19,7 @@ export interface SectionDragInteraction {
   readonly draggedSessionId: SessionId | null;
   readonly over: SectionDropTarget | null;
   readonly canDragRow: (node: SessionNode) => boolean;
+  readonly canDropIntoSection: (sectionId: string) => boolean;
   readonly startFromSection: (sessionId: SessionId, sectionId: string) => void;
   readonly hoverSectionEnd: (sectionId: string) => void;
   readonly hoverSectionRow: (
@@ -45,6 +45,7 @@ export interface SectionDragInteraction {
  */
 export function PinnedSection({
   rows,
+  reorderPinnedSession,
   customSection,
   headingActions,
   sectionDrag,
@@ -69,6 +70,7 @@ export function PinnedSection({
   "currentId" | "onOpen" | "onRenameRequest" | "renderSlot" | "useMovingSectionSessions" | "t"
 > & {
   rows: readonly SessionNode[];
+  reorderPinnedSession?: Parameters<typeof usePinnedDrag>[1];
   customSection?: {
     key: string;
     section: WorkspaceThreadSection;
@@ -94,15 +96,18 @@ export function PinnedSection({
   /** Extra non-session items (e.g. pinned Group Chats) can keep the section visible. */
   hasExtraItems?: boolean;
 }) {
-  const localNow = useRelativeTimeNow(RELATIVE_TIME_TICK_MS, suppliedNow === undefined);
-  const now = suppliedNow ?? localNow;
+  const now = suppliedNow;
+  const pins = usePinnedDrag(rows, expanded && !customSection ? reorderPinnedSession : undefined);
   if (rows.length === 0 && !hasWorkspaces && !hasExtraItems && !customSection) return null;
   const section = customSection?.section;
   const label = section?.name ?? t("section.pinned");
   const isCustomManageable = section !== undefined && isManageableCustomSection(section);
   const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children);
   const acceptsSectionDrop =
-    isCustomManageable && section !== undefined && sectionDrag?.active === true;
+    isCustomManageable &&
+    section !== undefined &&
+    sectionDrag?.active === true &&
+    sectionDrag.canDropIntoSection(section.id);
   const isSectionEndTarget =
     acceptsSectionDrop &&
     sectionDrag.over?.kind === "section-end" &&
@@ -131,6 +136,7 @@ export function PinnedSection({
       aria-label={label}
       className={css.section}
       data-sidebar-pinned={customSection ? undefined : true}
+      {...pins.handlers}
       data-sidebar-custom-section={section?.id}
       onDragOver={
         !customSection && sectionDrag?.active
@@ -142,11 +148,11 @@ export function PinnedSection({
     >
       <SectionHeading
         label={label}
-        icon={customSection ? undefined : <IconPinOutlineRegular size={14} />}
         trailing={headingActions}
         expanded={expanded}
         onToggle={onToggle}
         rowKey={`section:${customSection?.key ?? PINNED_SECTION_KEY}`}
+        orderHandle={customSection !== undefined}
         projectDrop={customSection?.projectDrop}
         dropTarget={isSectionEndTarget}
         onDragOver={handleSectionEndDragOver}
@@ -164,7 +170,7 @@ export function PinnedSection({
                       sectionDrag.startFromSection(node.id, section.id);
                     },
                     active:
-                      sectionDrag.active &&
+                      acceptsSectionDrop &&
                       !node.blank &&
                       !node.archived &&
                       node.id !== sectionDrag.draggedSessionId,
@@ -184,7 +190,7 @@ export function PinnedSection({
                       sectionDrag.end();
                     },
                   }
-                : undefined;
+                : pins.rowDrag(node);
             return (
               <SessionNodeItem
                 key={node.id}

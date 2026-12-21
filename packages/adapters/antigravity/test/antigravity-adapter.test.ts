@@ -184,6 +184,16 @@ class FakeTransport implements AntigravityAcpTransportLike {
     this.result.resolve({ stopReason: "cancelled" });
   });
 }
+const ISOLATED_TEST_AUTH_SLOTS_DIR = path.join(os.tmpdir(), "codexhost-antigravity-test-no-slots");
+const ISOLATED_TEST_AUTH_DEPENDENCIES: NonNullable<
+  ConstructorParameters<typeof AntigravityAdapter>[0]
+>["authDependencies"] = {
+  storage: {
+    platform: "linux",
+    homeDirectory: path.join(os.tmpdir(), "codexhost-antigravity-test-no-auth"),
+    isWsl: async () => true,
+  },
+};
 const adapters: AntigravityAdapter[] = [];
 const directories: string[] = [];
 function fixture(
@@ -192,6 +202,8 @@ function fixture(
 ) {
   const transports: FakeTransport[] = [];
   const adapter = new AntigravityAdapter({
+    authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+    authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
     ...options,
     createTransport: (input) => {
       const transport = new FakeTransport(input);
@@ -472,6 +484,140 @@ describe("Antigravity ACP Session", () => {
       session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini")
         ?.supportedThinkingOptionIds,
     ).toEqual(["low", "high"]);
+  });
+  it("preserves per-model thinking efforts from availableModels, normalizes Extra to XHigh, and clamps on switch", async () => {
+    const { adapter, transports } = fixture();
+    const availableModels: AntigravityAcpAvailableModel[] = [
+      { modelId: "gemini-4-neon-low", name: "Gemini Neon (Low)" },
+      { modelId: "gemini-4-neon-medium", name: "Gemini Neon (Medium)" },
+      { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+      { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+      { modelId: "gemini-4-carbon-low", name: "Gemini Carbon (Low)" },
+      { modelId: "gemini-4-carbon-medium", name: "Gemini Carbon (Medium)" },
+      { modelId: "gemini-4-carbon-high", name: "Gemini Carbon (High)" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    const modelChoices = [
+      { value: "gemini-4-neon", name: "Gemini Neon" },
+      { value: "gemini-4-carbon", name: "Gemini Carbon" },
+      { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    adapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.availableModels = availableModels;
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "gemini-4-neon",
+          options: modelChoices,
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "xhigh",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "Extra" },
+          ],
+        },
+      ];
+      transports.push(transport);
+      return transport;
+    };
+
+    const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));
+    const transport = await start(session, transports);
+
+    expect(session.initialState.availableThinkingOptions).toEqual([
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "XHigh" },
+    ]);
+    expect(session.modelCatalog()).toMatchObject({
+      defaultModel: model("gemini-4-neon"),
+      defaultThinkingOptionId: "xhigh",
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "XHigh" },
+      ],
+    });
+    expect(session.modelCatalog()?.thinkingOptionsScope).toBeUndefined();
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-4-carbon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high"]);
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-pro-orchestrator-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual([]);
+
+    // Switching from an xhigh model to a high-capped model clamps effectiveThinkingOptionId to high
+    // while keeping xhigh available on gemini-4-neon in the session catalog.
+    transport.setConfigOption.mockImplementation(async (id, value) => {
+      if (id === "model" && value === "gemini-4-carbon") {
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-4-carbon",
+            options: modelChoices,
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            currentValue: "xhigh",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ];
+      } else if (id === "thought_level") {
+        transport.config = transport.config.map((entry) =>
+          entry.id === "thought_level" ? { ...entry, currentValue: value } : entry,
+        );
+      } else if (id === "model" && value === "gemini-pro-orchestrator-neon") {
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-pro-orchestrator-neon",
+            options: modelChoices,
+          },
+        ];
+      }
+      return transport.config;
+    });
+
+    expect(
+      await session.execute({ type: "model.select", model: model("gemini-4-carbon") }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(session.initialState.effectiveModel).toEqual(model("gemini-4-carbon"));
+    expect(session.initialState.effectiveThinkingOptionId).toBe("high");
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-4-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high", "xhigh"]);
+
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("gemini-pro-orchestrator-neon"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(session.initialState.effectiveModel).toEqual(model("gemini-pro-orchestrator-neon"));
+    expect(session.initialState.effectiveThinkingOptionId).toBeUndefined();
+    expect(session.initialState.availableThinkingOptions).toEqual([]);
   });
   it("reconciles colon-delimited and grouped ACP model options via availableModels", async () => {
     const groupedConfig = (): AntigravityAcpConfigOption[] => [
@@ -1170,6 +1316,8 @@ describe("Antigravity ACP Session", () => {
     const gate = deferred<InitializeResponse>();
     let transport: FakeTransport | undefined;
     const adapter = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (options) => {
         transport = new FakeTransport(options);
         transport.initialize.mockReturnValue(gate.promise);
@@ -1597,6 +1745,45 @@ describe("Antigravity ACP Session", () => {
         .filter((event) => event.type === "item.completed")
         .map((event) => event.snapshot.item),
     ).toMatchObject([{ text: "new" }]);
+  });
+  it("respawns agy acp before the next Turn when the Keyring account changed outside CodexHost", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-account-switch-"));
+    directories.push(home);
+    const tokenFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    await mkdir(path.dirname(tokenFile), { recursive: true });
+    const login = (email: string) =>
+      writeFile(tokenFile, JSON.stringify({ id_token_email: email, refresh_token: email }));
+    await login("old@example.com");
+    const { adapter, transports } = fixture({
+      environment: { HOME: home, USERPROFILE: home },
+      authDependencies: {
+        storage: { platform: "linux", homeDirectory: home, isWsl: async () => true },
+      },
+    });
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    const first = await start(session, transports);
+    first.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs);
+    first.result = deferred();
+    await start(session, transports, "t2");
+    first.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t2");
+    expect(transports).toHaveLength(1);
+    const nativeSessionId = first.sessionId;
+
+    await login("new@example.com");
+    await start(session, transports, "t3");
+    await vi.waitFor(() => expect(transports[1]?.handler).toBeDefined());
+    const second = required(transports[1]);
+    expect(transports).toHaveLength(2);
+    expect(first.isClosed).toBe(true);
+    expect(second.openSession).toHaveBeenCalledWith({
+      kind: "resume",
+      sessionId: nativeSessionId,
+      cwd: home,
+    });
+    second.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t3");
   });
   it("routes a detached tool update after cancelling its successor Turn", async () => {
     const { adapter, transports } = fixture();
@@ -2556,6 +2743,8 @@ describe("Antigravity ACP Session", () => {
   it("restores the original connection after a failed Skip permissions restart", async () => {
     const transports: FakeTransport[] = [];
     const adapter = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (options) => {
         const transport = new FakeTransport(options);
         transports.push(transport);
@@ -2743,6 +2932,8 @@ describe("Antigravity ACP Session", () => {
       ["thought_level", "high"],
     ]);
     const broken = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (input) => {
         const transport = new FakeTransport(input);
         transport.openSession.mockImplementation(async () => ({
@@ -3148,23 +3339,30 @@ describe("ACP interaction round trips", () => {
     await completed(outputs);
     expect(session.hasBackgroundWork?.()).toBe(true);
 
-    // 40 minutes of silence (< 60 min TTL) still blocks idle release.
-    now += 40 * 60_000;
+    // 6 minutes of silence (< 10 min TTL) still blocks idle release.
+    now += 6 * 60_000;
     expect(session.hasBackgroundWork?.()).toBe(true);
 
-    // Incremental tool update refreshes lastUpdatedAtMs so another 40 minutes (80 min total) stays active.
+    // Incremental tool update refreshes lastUpdatedAtMs so another 6 minutes (12 min total) stays active.
     transport.eventHandler?.({
       type: "tool.update",
       toolCallId: "stalled-command",
       status: "in_progress",
       rawOutput: "still streaming\n",
     });
-    now += 40 * 60_000;
+    now += 6 * 60_000;
     expect(session.hasBackgroundWork?.()).toBe(true);
 
-    // 60 full minutes without any update expires background-work protection so idle close can settle it.
-    now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 40 * 60_000;
+    // Full idle TTL without any update expires background-work protection so idle close can
+    // reclaim the Session, without fabricating a fake cancellation while the Session stays alive.
+    now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 6 * 60_000;
     expect(session.hasBackgroundWork?.()).toBe(false);
+    expect(
+      events(outputs).some(
+        (event) =>
+          event.type === "item.completed" && event.snapshot.item.type === "commandExecution",
+      ),
+    ).toBe(false);
 
     await session.close();
     expect(events(outputs)).toContainEqual(
@@ -3177,6 +3375,101 @@ describe("ACP interaction round trips", () => {
         }),
       }),
     );
+  });
+
+  it("keeps expired detached tools owned by Turn 1 across real timers and routes late updates away from Turn 2", async () => {
+    const { adapter, transports } = fixture({ detachedToolCallIdleTtlMs: 400 });
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const transport = await start(session, transports, "t1");
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "detached-1",
+      name: "run_command",
+      kind: "execute",
+      args: { command: "sleep 1" },
+      status: "in_progress",
+    });
+    transport.result.resolve({ stopReason: "end_turn" });
+    await vi.waitFor(
+      () =>
+        expect(
+          events(outputs).filter(
+            (event) => event.type === "turn.completed" && event.turnId === "t1",
+          ),
+        ).toHaveLength(1),
+      { interval: 5 },
+    );
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // Wait past the real-timer TTL: idle-release guard drops, but NO fake cancellation is emitted.
+    await vi.waitFor(() => expect(session.hasBackgroundWork?.()).toBe(false), {
+      timeout: 3_000,
+      interval: 10,
+    });
+    expect(
+      events(outputs).filter(
+        (event) =>
+          event.type === "item.completed" && event.snapshot.item.type === "commandExecution",
+      ),
+    ).toHaveLength(0);
+
+    // Start foreground Turn 2 while Turn 1's detached tool is still alive past TTL.
+    transport.result = deferred<AntigravityPromptResult>();
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: turnId("t2"),
+        input: [{ type: "text", text: "second turn" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId: "t2" } });
+    await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+
+    // Late updates for detached-1 arriving on BOTH foreground onEvent and background eventHandler
+    // must route back to Turn 1 and never bleed into Turn 2.
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "detached-1",
+      status: "in_progress",
+      rawOutput: "from-foreground-cb\n",
+    });
+    transport.eventHandler?.({
+      type: "tool.update",
+      toolCallId: "detached-1",
+      status: "completed",
+      rawOutput: "from-background-cb\n",
+    });
+    // A further stale update after completion must also be ignored instead of bleeding into Turn 2.
+    transport.handler?.onEvent({
+      type: "tool.update",
+      toolCallId: "detached-1",
+      status: "in_progress",
+      rawOutput: "stale-after-settle\n",
+    });
+    transport.handler?.onEvent({ type: "agent.text", text: "turn 2 answer" });
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t2");
+
+    const commandCompletions = events(outputs).filter(
+      (event) => event.type === "item.completed" && event.snapshot.item.type === "commandExecution",
+    );
+    expect(commandCompletions).toHaveLength(1);
+    expect(commandCompletions[0]).toMatchObject({
+      turnId: "t1",
+      snapshot: {
+        outcome: { status: "succeeded" },
+      },
+    });
+    expect(
+      events(outputs).some(
+        (event) =>
+          event.type === "item.started" &&
+          event.turnId === "t2" &&
+          event.item.type === "commandExecution",
+      ),
+    ).toBe(false);
+    await session.close();
   });
 
   it("refreshes detached tool TTL when the user responds to an interaction past the idle TTL", async () => {
@@ -3236,10 +3529,10 @@ describe("ACP interaction round trips", () => {
     expect(session.isActive).toBe(true);
     expect(session.hasBackgroundWork?.()).toBe(true);
 
-    // Still protected for < 60 min after responding, then expires after a full 60 min of silence.
-    now += 40 * 60_000;
+    // Still protected for < 10 min after responding, then expires after a full 10 min of silence.
+    now += 6 * 60_000;
     expect(session.hasBackgroundWork?.()).toBe(true);
-    now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 40 * 60_000;
+    now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 6 * 60_000;
     expect(session.hasBackgroundWork?.()).toBe(false);
 
     await session.close();
@@ -3679,6 +3972,99 @@ describe("inspection and errors", () => {
     },
   );
   it.skipIf(process.platform === "win32")(
+    "validates cold selections against the cached catalog without spawning ACP and strictly verifies them on first initialize()",
+    async () => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "agy-cold-catalog-"));
+      directories.push(home);
+      const command = path.join(home, "agy");
+      await writeFile(
+        command,
+        `#!/bin/sh\nif [ "$1" = '--version' ]; then echo 'agy 1.5.8'; else printf 'claude-low\\tClaude Low\\nclaude-high\\tClaude High\\ngemini-low\\tGemini Low\\n'; fi\n`,
+      );
+      await chmod(command, 0o755);
+      const { adapter, transports } = fixture({ command }, (transport) => {
+        // Live ACP drifts from cached CLI catalog and only supports `low` thinking.
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini",
+            options: [
+              { value: "gemini", name: "Gemini" },
+              { value: "claude", name: "Claude" },
+            ],
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            currentValue: "low",
+            options: [{ value: "low", name: "Low" }],
+          },
+        ];
+      });
+      expect((await adapter.inspect({ cwd: home })).status).toBe("ready");
+      expect(transports).toHaveLength(0);
+
+      const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+      // Unsupported model/thinking are rejected immediately without spawning ACP or mutating state.
+      expect(
+        await session.execute({ type: "model.select", model: model("nonexistent-model") }),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "unsupported",
+          message: "Antigravity does not offer model=nonexistent-model",
+        },
+      });
+      expect(session.initialState.effectiveModel).toBeUndefined();
+      expect(transports).toHaveLength(0);
+
+      // Valid cached-catalog selections stay lazy (0 transports) until initialize() / Turn 1.
+      expect(await session.execute({ type: "model.select", model: model("claude") })).toEqual({
+        ok: true,
+        value: { completed: true },
+      });
+      expect(
+        await session.execute({ type: "thinking.select", thinkingOptionId: thinking("xhigh") }),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "unsupported", message: "Antigravity does not offer thinking=xhigh" },
+      });
+      expect(
+        await session.execute({ type: "thinking.select", thinkingOptionId: thinking("high") }),
+      ).toEqual({ ok: true, value: { completed: true } });
+      expect(
+        await session.execute({
+          type: "permissionMode.select",
+          permissionModeId: mode("plan"),
+        }),
+      ).toEqual({ ok: true, value: { completed: true } });
+      expect(transports).toHaveLength(0);
+
+      // First initialize() strictly enforces the explicitly chosen Thinking option instead of
+      // silently skipping it when the live ACP catalog no longer offers `high`.
+      if (!(session instanceof AntigravitySession)) throw new Error("Expected AntigravitySession");
+      await expect(session.initialize()).rejects.toMatchObject({
+        kind: "unsupported",
+        message: "Antigravity does not offer thinking=high",
+      });
+      expect(transports).toHaveLength(1);
+      expect(transports[0]?.close).toHaveBeenCalledTimes(1);
+
+      // Switching to a live-supported Thinking option succeeds on initialize().
+      expect(
+        await session.execute({ type: "thinking.select", thinkingOptionId: thinking("low") }),
+      ).toEqual({ ok: true, value: { completed: true } });
+      await session.initialize();
+      expect(transports).toHaveLength(2);
+      expect(transports[1]?.setConfigOption).toHaveBeenCalledWith("model", "claude");
+      expect(transports[1]?.setConfigOption).toHaveBeenCalledWith("thought_level", "low");
+      expect(transports[1]?.setMode).toHaveBeenCalledWith("plan");
+      await session.close();
+    },
+  );
+  it.skipIf(process.platform === "win32")(
     "refreshing project availability invalidates the default model catalog without mixing directories",
     async () => {
       const project = await mkdtemp(path.join(os.tmpdir(), "agy-catalog-"));
@@ -3809,7 +4195,7 @@ describe("Antigravity foreground native commits", () => {
   });
 
   it.each(["no write", "unreadable"])(
-    "does not fabricate an identity for success with %s",
+    "does not fabricate an identity or drop substantive output as ephemeral for success with %s",
     async (mode) => {
       const { outputs, transport, db } = await setup();
       try {
@@ -3823,6 +4209,50 @@ describe("Antigravity foreground native commits", () => {
         expect(terminal(outputs)).toEqual({
           type: "turn.completed",
           turnId: "t1",
+          identityPending: true,
+          outcome: { status: "succeeded" },
+        });
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  it.each([
+    ["help", "catalog"],
+    ["compact", "catalog"],
+    ["help", "turn.start"],
+    ["compact", "turn.start"],
+  ] as const)(
+    "keeps /%s from %s ephemeral when it does not write a native user Turn",
+    async (commandName, entry) => {
+      const { session, outputs, transport, db } = await setup();
+      try {
+        userStep(db, 0, "hello", "prompt");
+        stampStep(db, 0, Date.now());
+        transport.result.resolve({ stopReason: "end_turn" });
+        await completed(outputs, "t1");
+
+        transport.result = deferred();
+        const executed =
+          entry === "catalog"
+            ? await session.commands.execute({
+                turnId: turnId("t-local"),
+                commandId: `antigravity.${commandName}`,
+              })
+            : await session.execute({
+                type: "turn.start",
+                turnId: turnId("t-local"),
+                input: [{ type: "text", text: `/${commandName}` }],
+              });
+        expect(executed).toEqual({ ok: true, value: { turnId: "t-local" } });
+        await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+        required(transport.handler).onEvent({ type: "agent.text", text: "Local command output" });
+        transport.result.resolve({ stopReason: "end_turn" });
+        await completed(outputs, "t-local");
+        expect(terminal(outputs, "t-local")).toEqual({
+          type: "turn.completed",
+          turnId: "t-local",
           ephemeral: true,
           outcome: { status: "succeeded" },
         });
@@ -3831,6 +4261,36 @@ describe("Antigravity foreground native commits", () => {
       }
     },
   );
+
+  it("preserves identityPending for conversational catalog commands when native commit lags", async () => {
+    const { session, outputs, transport, db } = await setup();
+    try {
+      userStep(db, 0, "hello", "prompt");
+      stampStep(db, 0, Date.now());
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t1");
+
+      transport.result = deferred();
+      const executed = await session.commands.execute({
+        turnId: turnId("t-plan"),
+        commandId: "antigravity.plan",
+        arguments: { text: "outline" },
+      });
+      expect(executed).toEqual({ ok: true, value: { turnId: "t-plan" } });
+      await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+      required(transport.handler).onEvent({ type: "agent.text", text: "Planned outline" });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-plan");
+      expect(terminal(outputs, "t-plan")).toEqual({
+        type: "turn.completed",
+        turnId: "t-plan",
+        identityPending: true,
+        outcome: { status: "succeeded" },
+      });
+    } finally {
+      db.close();
+    }
+  });
 
   it.each(["cancel", "close", "fault"])(
     "settles only once on %s during the commit wait",
@@ -6206,5 +6666,356 @@ describe("native session titles", () => {
     expect(
       events(outputs).filter((event) => event.type === "session.title.changed").length,
     ).toBeLessThanOrEqual(1);
+  });
+  it.each(["immediate", "delayed"] as const)(
+    "discovers live invoke_subagent native identity from SQLite (%s commit) when ACP omits rawOutput",
+    async (timing) => {
+      const home = await homeFixture();
+      const parentId = randomUUID();
+      const childId = randomUUID();
+      const toolCallId = "call_17202114470638498018";
+      const nativeOutput = `Created the following subagent:\n{\n  "conversationId": "${childId}"\n}\nThe subagent will send you a message when it has completed its task.`;
+      const genericStepPayload = Buffer.concat([
+        bytes(5, bytes(4, textField(1, toolCallId))),
+        bytes(140, bytes(2, textField(1, nativeOutput))),
+      ]);
+
+      const parentDb = await createNativeHistoryDatabase(home, parentId);
+      try {
+        userStep(parentDb, 0, "Inspect repo with subagent");
+      } finally {
+        parentDb.close();
+      }
+
+      const summariesPath = path.join(
+        home,
+        ".gemini",
+        "antigravity-cli",
+        "conversation_summaries.db",
+      );
+      const summaryDb = new DatabaseSync(summariesPath);
+      try {
+        summaryDb.exec(
+          "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, status TEXT)",
+        );
+        summaryDb
+          .prepare("INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?)")
+          .run(childId, parentId, "CASCADE_RUN_STATUS_RUNNING");
+      } finally {
+        summaryDb.close();
+      }
+      const childTranscriptPath = path.join(
+        home,
+        ".gemini",
+        "antigravity-cli",
+        "brain",
+        childId,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      );
+      await mkdir(path.dirname(childTranscriptPath), { recursive: true });
+      await writeFile(
+        childTranscriptPath,
+        `${JSON.stringify({ step_index: 0, source: "USER", type: "USER_INPUT", status: "DONE", content: "Audit" })}\n`,
+      );
+
+      const { adapter, transports } = fixture({
+        environment: { HOME: home, USERPROFILE: home },
+        subagentObservationTimeoutMs: 5_000,
+      });
+      const { session, outputs } = await sessionOf(
+        await adapter.open({ kind: "resume", cwd: home, nativeRef: ref(parentId) }),
+      );
+      try {
+        const transport = await start(session, transports);
+        const writeGenericStep = () => {
+          const liveDb = new DatabaseSync(
+            nativeBoundaries.nativeConversationDbPath(parentId, home),
+          );
+          try {
+            liveDb
+              .prepare("INSERT INTO steps VALUES (?, ?, ?, ?)")
+              .run(1, 132, 3, genericStepPayload);
+          } finally {
+            liveDb.close();
+          }
+        };
+        transport.handler?.onEvent({
+          type: "tool.call",
+          toolCallId,
+          name: "invoke_subagent",
+          args: {
+            Model: "flash",
+            Role: "C1 Diff Auditor",
+            TypeName: "research",
+            Prompt: "Audit uncommitted changes.",
+          },
+        });
+        if (timing === "immediate") writeGenericStep();
+        transport.handler?.onEvent({
+          type: "tool.update",
+          toolCallId,
+          status: "completed",
+        });
+        if (timing === "delayed") writeGenericStep();
+
+        await vi.waitFor(() => {
+          expect(events(outputs)).toContainEqual(
+            expect.objectContaining({
+              type: "item.completed",
+              snapshot: expect.objectContaining({
+                item: expect.objectContaining({
+                  type: "subagentDelegation",
+                  subagents: [
+                    expect.objectContaining({
+                      subagentId: childId,
+                      nativeSubagentId: childId,
+                      description: "C1 Diff Auditor",
+                      role: "research",
+                      model: "flash",
+                      background: true,
+                      status: "running",
+                    }),
+                  ],
+                }),
+              }),
+            }),
+          );
+        });
+
+        // Finish the child while the parent turn is still open and verify live completion tracking.
+        const doneDb = new DatabaseSync(summariesPath);
+        try {
+          doneDb
+            .prepare(
+              "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?",
+            )
+            .run(childId);
+        } finally {
+          doneDb.close();
+        }
+        await writeFile(
+          childTranscriptPath,
+          `${JSON.stringify({ step_index: 0, source: "USER", type: "USER_INPUT", status: "DONE", content: "Audit" })}\n${JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Audit finished" })}\n`,
+        );
+
+        await vi.waitFor(() => {
+          expect(events(outputs)).toContainEqual({
+            type: "subagent.state.changed",
+            nativeSubagentId: childId,
+            status: "completed",
+            resultSummary: "Audit finished",
+          });
+        });
+
+        transport.result.resolve({ stopReason: "end_turn" });
+        await completed(outputs);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+  it("discovers live batch swarm(action=add) workers from SQLite when ACP omits rawOutput and publishes post_message summaries", async () => {
+    const home = await homeFixture();
+    const parentId = randomUUID();
+    const worker1 = randomUUID();
+    const worker2 = randomUUID();
+    const toolCallId = "call_18078305155195351805";
+    const nativeOutput = JSON.stringify({
+      status: "added",
+      names: ["pn-1", "pn-2"],
+      model: "claude-opus-5-5-high",
+      model_display_name: "Claude Opus 5.5 (High)",
+      conversation_ids: [worker1, worker2],
+      open_board: "Run /swarm board (default shortcut alt+s) to open the live board.",
+    });
+    const genericStepPayload = Buffer.concat([
+      bytes(5, bytes(4, textField(1, toolCallId))),
+      bytes(140, bytes(2, textField(1, nativeOutput))),
+    ]);
+
+    const parentDb = await createNativeHistoryDatabase(home, parentId);
+    try {
+      userStep(parentDb, 0, "/swarm Audit both slices");
+    } finally {
+      parentDb.close();
+    }
+
+    const summariesPath = path.join(
+      home,
+      ".gemini",
+      "antigravity-cli",
+      "conversation_summaries.db",
+    );
+    const summaryDb = new DatabaseSync(summariesPath);
+    try {
+      summaryDb.exec(
+        "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT, status TEXT)",
+      );
+      const insert = summaryDb.prepare(
+        "INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?)",
+      );
+      insert.run(worker1, parentId, "CASCADE_RUN_STATUS_RUNNING");
+      insert.run(worker2, parentId, "CASCADE_RUN_STATUS_RUNNING");
+    } finally {
+      summaryDb.close();
+    }
+
+    const workerTranscriptPath = (id: string) =>
+      path.join(
+        home,
+        ".gemini",
+        "antigravity-cli",
+        "brain",
+        id,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      );
+    for (const id of [worker1, worker2]) {
+      const file = workerTranscriptPath(id);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(
+        file,
+        `${JSON.stringify({ step_index: 0, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", content: "[swarm] assigned" })}\n`,
+      );
+    }
+
+    const { adapter, transports } = fixture({
+      environment: { HOME: home, USERPROFILE: home },
+      subagentObservationTimeoutMs: 5_000,
+    });
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "resume", cwd: home, nativeRef: ref(parentId) }),
+    );
+    try {
+      const transport = await start(session, transports);
+      transport.handler?.onEvent({
+        type: "tool.call",
+        toolCallId,
+        name: "swarm",
+        title: "Run swarm",
+        args: {
+          action: "add",
+          name: "pn",
+          n: 2,
+          model: "claude-opus-5-5-high",
+          brief: "Inspect the assigned slice.",
+        },
+      });
+      const liveDb = new DatabaseSync(nativeBoundaries.nativeConversationDbPath(parentId, home));
+      try {
+        liveDb.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)").run(1, 132, 3, genericStepPayload);
+      } finally {
+        liveDb.close();
+      }
+      transport.handler?.onEvent({
+        type: "tool.update",
+        toolCallId,
+        status: "completed",
+      });
+
+      await vi.waitFor(() => {
+        expect(events(outputs)).toContainEqual(
+          expect.objectContaining({
+            type: "item.completed",
+            snapshot: expect.objectContaining({
+              item: expect.objectContaining({
+                type: "subagentDelegation",
+                operation: "spawn",
+                prompt: "Inspect the assigned slice.",
+                subagents: [
+                  expect.objectContaining({
+                    subagentId: worker1,
+                    nativeSubagentId: worker1,
+                    description: "pn-1",
+                    role: "worker",
+                    model: "claude-opus-5-5",
+                    reasoningEffort: "high",
+                    background: true,
+                    status: "running",
+                  }),
+                  expect.objectContaining({
+                    subagentId: worker2,
+                    nativeSubagentId: worker2,
+                    description: "pn-2",
+                    role: "worker",
+                    model: "claude-opus-5-5",
+                    reasoningEffort: "high",
+                    background: true,
+                    status: "running",
+                  }),
+                ],
+              }),
+            }),
+          }),
+        );
+      });
+
+      const doneDb = new DatabaseSync(summariesPath);
+      try {
+        const update = doneDb.prepare(
+          "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?",
+        );
+        update.run(worker1);
+        update.run(worker2);
+      } finally {
+        doneDb.close();
+      }
+      for (const [id, reply] of [
+        [worker1, "@coordinator [done] slice 1 ok"],
+        [worker2, "@coordinator [done] slice 2 ok"],
+      ] as const) {
+        await writeFile(
+          workerTranscriptPath(id),
+          [
+            {
+              step_index: 0,
+              source: "SYSTEM",
+              type: "SYSTEM_MESSAGE",
+              status: "DONE",
+              content: "[swarm]",
+            },
+            {
+              step_index: 1,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              tool_calls: [{ name: "post_message", args: { text: JSON.stringify(reply) } }],
+            },
+            {
+              step_index: 2,
+              source: "MODEL",
+              type: "GENERIC",
+              status: "DONE",
+              content: '{"status":"posted","seq":2}',
+            },
+          ]
+            .map((step) => JSON.stringify(step))
+            .join("\n") + "\n",
+        );
+      }
+
+      await vi.waitFor(() => {
+        expect(events(outputs)).toContainEqual({
+          type: "subagent.state.changed",
+          nativeSubagentId: worker1,
+          status: "completed",
+          resultSummary: "@coordinator [done] slice 1 ok",
+        });
+        expect(events(outputs)).toContainEqual({
+          type: "subagent.state.changed",
+          nativeSubagentId: worker2,
+          status: "completed",
+          resultSummary: "@coordinator [done] slice 2 ok",
+        });
+      });
+
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+    } finally {
+      await session.close();
+    }
   });
 });

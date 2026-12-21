@@ -1,6 +1,9 @@
+import { PassThrough } from "node:stream";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
+import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
+import { OfficialStartupError } from "../src/official-process-lifecycle.js";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import { SharedThreadOwner } from "../src/shared-thread-owner.js";
 import {
@@ -1698,5 +1701,458 @@ describe("External Thread sections through AppServerHost", () => {
       },
     });
     await stopFixture(fixture);
+  });
+
+  it("supports full local section CRUD and External Thread moves without official Codex", async () => {
+    const unavailableScope = () =>
+      new OfficialRuntimeScope({
+        permanentHome: "/synthetic/missing-codex-home",
+        diagnosticOutput: new PassThrough(),
+        createBackend: () => {
+          throw new OfficialStartupError("no compatible Codex executable found");
+        },
+      });
+    let scope = unavailableScope();
+    let fixture = createFixture({ externalOnly: true, officialRuntimeScope: scope });
+    try {
+      await vi.waitFor(() => fixture.mappingStore.listSectionDefinitions());
+      const t1 = await startPiThread(fixture);
+      const t2 = await startExternalThread(fixture, "codexhost/pi-native", 2);
+
+      // Listing succeeds without official Codex and still advertises threadSectionsV1.
+      await expect(
+        sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+      ).resolves.toEqual({
+        result: { threadSectionsV1: true, officialUnavailable: true, sections: [] },
+      });
+
+      // Native Desktop threadSection/create must not silently fall back to Host-local definitions.
+      await expect(
+        call(fixture, 301, "threadSection/create", { name: "Desktop Only" }),
+      ).resolves.toMatchObject({
+        id: 301,
+        error: { code: -32093 },
+      });
+      expect(await fixture.mappingStore.listSectionDefinitions()).toEqual([]);
+
+      // Creating a section persists locally and returns confirmed.
+      const created = (await sectionRpc(fixture, "create", { name: " Local Work " })) as {
+        result: {
+          status: string;
+          sectionId: string;
+          syncPending: boolean;
+          section: { id: string; name: string; appearance: null };
+        };
+      };
+      expect(created.result).toMatchObject({
+        status: "confirmed",
+        syncPending: false,
+        section: { name: "Local Work", appearance: null },
+      });
+      const localId = created.result.sectionId;
+      expect(await fixture.mappingStore.listSectionDefinitions()).toEqual([created.result.section]);
+
+      // Move external threads into the local section and reorder them without official Codex.
+      await expect(
+        sectionRpc(fixture, "move", { threadId: t1, sectionId: localId, beforeThreadId: null }),
+      ).resolves.toEqual({ result: {} });
+      await expect(
+        sectionRpc(fixture, "move", { threadId: t2, sectionId: localId, beforeThreadId: t1 }),
+      ).resolves.toEqual({ result: {} });
+      await expect(
+        sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+      ).resolves.toMatchObject({
+        result: {
+          threadSectionsV1: true,
+          sections: [
+            {
+              id: localId,
+              name: "Local Work",
+              appearance: null,
+              threads: [expect.objectContaining({ id: t2 }), expect.objectContaining({ id: t1 })],
+            },
+          ],
+        },
+      });
+
+      // Moving an official thread while official Codex is unavailable fails explicitly.
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: "official-thread-1",
+          sectionId: localId,
+          beforeThreadId: null,
+        }),
+      ).resolves.toMatchObject({ error: { code: -32081 } });
+
+      // Rename + appearance update persists locally and updates placements.
+      const appearance = { icon: "star", color: "amber" };
+      await expect(
+        sectionRpc(fixture, "update", { sectionId: localId, name: "Renamed", appearance }),
+      ).resolves.toEqual({
+        result: {
+          status: "confirmed",
+          sectionId: localId,
+          syncPending: false,
+          section: { id: localId, name: "Renamed", appearance },
+        },
+      });
+
+      // Restart preserves local sections and placements; diagnostics carry sanitized cause.
+      const diagnostics = fixture.diagnosticOutput.read()?.toString() ?? "";
+      expect(diagnostics).toContain("no compatible Codex executable found");
+      const mappingStoreDirectory = fixture.mappingStoreDirectory;
+      await closeFixture(fixture);
+      await scope.close();
+
+      scope = unavailableScope();
+      fixture = createFixture({
+        externalOnly: true,
+        mappingStoreDirectory,
+        officialRuntimeScope: scope,
+      });
+      await vi.waitFor(() => fixture.mappingStore.listSectionDefinitions());
+      await expect(
+        sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+      ).resolves.toMatchObject({
+        result: {
+          threadSectionsV1: true,
+          sections: [
+            {
+              id: localId,
+              name: "Renamed",
+              appearance,
+              threads: [expect.objectContaining({ id: t2 }), expect.objectContaining({ id: t1 })],
+            },
+          ],
+        },
+      });
+
+      // Deleting the local section removes it and cleans up placements.
+      await expect(sectionRpc(fixture, "delete", { sectionId: localId })).resolves.toEqual({
+        result: { status: "confirmed", sectionId: localId, section: null, syncPending: false },
+      });
+      expect(await fixture.mappingStore.listSectionDefinitions()).toEqual([]);
+      expect(await fixture.mappingStore.listSectionPlacements()).toEqual([]);
+
+      // Non-official errors must not leak arbitrary error.cause payloads into diagnosticOutput.
+      const listSpy = vi
+        .spyOn(fixture.mappingStore, "listSectionDefinitions")
+        .mockRejectedValueOnce(
+          new Error("Synthetic store failure", {
+            cause: new Error('{"access_token":"ghp_secret_leak_check_12345"}'),
+          }),
+        );
+      await expect(sectionRpc(fixture, "list", { threadSectionsV1: true })).resolves.toMatchObject({
+        error: { code: -32081 },
+      });
+      listSpy.mockRestore();
+      const leakCheckDiagnostics = fixture.diagnosticOutput.read()?.toString() ?? "";
+      expect(leakCheckDiagnostics).toContain("Synthetic store failure");
+      expect(leakCheckDiagnostics).not.toContain("ghp_secret_leak_check_12345");
+      expect(leakCheckDiagnostics).not.toContain("access_token");
+    } finally {
+      await stopFixture(fixture);
+      await scope.close();
+    }
+  });
+
+  it("preserves unrelated sibling external anchors when moving out of an official section during an outage", async () => {
+    let fixture = createFixture();
+    serveOfficialSections(fixture, [], { Official: ["official-X", "official-Y"] });
+    try {
+      await fixture.ready;
+      const extA = await startPiThread(fixture);
+      const extB = await startExternalThread(fixture, "codexhost/pi-native", 2);
+      const extC = await startExternalThread(fixture, "codexhost/pi-native", 3);
+
+      // Build mixed official section order: [extC, extA, official-X, extB, official-Y].
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: extA,
+          sectionId: "Official",
+          beforeThreadId: "official-X",
+        }),
+      ).resolves.toEqual({ result: {} });
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: extC,
+          sectionId: "Official",
+          beforeThreadId: extA,
+        }),
+      ).resolves.toEqual({ result: {} });
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: extB,
+          sectionId: "Official",
+          beforeThreadId: "official-Y",
+        }),
+      ).resolves.toEqual({ result: {} });
+
+      await fixture.mappingStore.createSectionDefinition({
+        id: "local-dest",
+        name: "Local Dest",
+        appearance: null,
+      });
+
+      // Official Codex goes unavailable; move extA from Official into local-dest.
+      const mappingStoreDirectory = fixture.mappingStoreDirectory;
+      await closeFixture(fixture);
+
+      const outageScope = new OfficialRuntimeScope({
+        permanentHome: "/synthetic/missing-codex-home",
+        diagnosticOutput: new PassThrough(),
+        createBackend: () => {
+          throw new OfficialStartupError("no compatible Codex executable found");
+        },
+      });
+      fixture = createFixture({
+        externalOnly: true,
+        mappingStoreDirectory,
+        officialRuntimeScope: outageScope,
+      });
+      try {
+        await vi.waitFor(() => fixture.mappingStore.listSectionDefinitions());
+        await expect(
+          sectionRpc(fixture, "move", {
+            threadId: extA,
+            sectionId: "local-dest",
+            beforeThreadId: null,
+          }),
+        ).resolves.toEqual({ result: {} });
+
+        // Sibling extB must retain its official anchor (official-Y); extC inherits extA's anchor (official-X).
+        const placements = await fixture.mappingStore.listSectionPlacements();
+        expect(placements.find((p) => p.hostThreadId === extB)?.beforeThreadId).toBe("official-Y");
+        expect(placements.find((p) => p.hostThreadId === extC)?.beforeThreadId).toBe("official-X");
+        expect(placements.find((p) => p.hostThreadId === extA)?.section.id).toBe("local-dest");
+      } finally {
+        await closeFixture(fixture);
+        await outageScope.close();
+      }
+
+      // When official recovers, Official preserves exact order [extC, official-X, extB, official-Y].
+      fixture = createFixture({ mappingStoreDirectory });
+      serveOfficialSections(fixture, [], { Official: ["official-X", "official-Y"] });
+      await fixture.ready;
+      await expect(
+        sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+      ).resolves.toMatchObject({
+        result: {
+          threadSectionsV1: true,
+          sections: [
+            {
+              id: "Official",
+              threads: [
+                expect.objectContaining({ id: extC }),
+                { id: "official-X" },
+                expect.objectContaining({ id: extB }),
+                { id: "official-Y" },
+              ],
+            },
+            {
+              id: "local-dest",
+              threads: [expect.objectContaining({ id: extA })],
+            },
+          ],
+        },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("reads official section order after native thread/section/move starts official Codex on demand", async () => {
+    const fixture = createFixture({ externalOnly: true });
+    serveOfficialSections(fixture, [], { Official: ["official-1", "official-2"] });
+    try {
+      await vi.waitFor(() => fixture.mappingStore.listSectionDefinitions());
+      // Official backend has not started yet on a cold externalOnly Host.
+      expect(fixture.spawnOfficial).not.toHaveBeenCalled();
+
+      writeRequest(fixture.desktopInput, {
+        id: 401,
+        method: "thread/start",
+        params: { model: "codexhost/pi-native", cwd: "/synthetic" },
+      });
+      const started = await fixture.collector.waitFor((message) => requestId(message, 401));
+      const externalId = String(((started.result as JsonObject).thread as JsonObject).id);
+      expect(fixture.spawnOfficial).not.toHaveBeenCalled();
+
+      // Native thread/section/move starts official Codex on demand via findOfficialSection
+      // and must read the live official member order so anchoring before official-2 succeeds.
+      await expect(
+        call(fixture, 402, "thread/section/move", {
+          threadId: externalId,
+          sectionId: "Official",
+          beforeThreadId: "official-2",
+        }),
+      ).resolves.toEqual({ id: 402, result: {} });
+      expect(fixture.spawnOfficial).toHaveBeenCalledOnce();
+
+      await expect(
+        sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+      ).resolves.toMatchObject({
+        result: {
+          threadSectionsV1: true,
+          sections: [
+            {
+              id: "Official",
+              threads: [
+                { id: "official-1" },
+                expect.objectContaining({ id: externalId }),
+                { id: "official-2" },
+              ],
+            },
+          ],
+        },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("merges official and local sections when official Codex is available and keeps official placements intact during outages", async () => {
+    let fixture = createFixture();
+    let native = serveOfficialSections(fixture, [], { Official: ["official-1"] });
+    try {
+      await fixture.ready;
+      const inOfficial = await startPiThread(fixture);
+      const inLocal = await startExternalThread(fixture, "codexhost/pi-native", 2);
+
+      // Seed a local section definition (as if created while official was unavailable).
+      await fixture.mappingStore.createSectionDefinition({
+        id: "local-section-1",
+        name: "Local Only",
+        appearance: null,
+      });
+
+      // Place one external thread in the official section and one in the local section.
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: inOfficial,
+          sectionId: "Official",
+          beforeThreadId: "official-1",
+        }),
+      ).resolves.toEqual({ result: {} });
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: inLocal,
+          sectionId: "local-section-1",
+          beforeThreadId: null,
+        }),
+      ).resolves.toEqual({ result: {} });
+
+      // Moving an official thread into a local-only section is rejected.
+      await expect(
+        sectionRpc(fixture, "move", {
+          threadId: "official-1",
+          sectionId: "local-section-1",
+          beforeThreadId: null,
+        }),
+      ).resolves.toMatchObject({ error: { code: -32602 } });
+
+      // Listing merges official + local sections without querying official rows for local-only sections.
+      await expect(
+        sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+      ).resolves.toMatchObject({
+        result: {
+          threadSectionsV1: true,
+          sections: [
+            {
+              id: "Official",
+              name: "Official",
+              threads: [expect.objectContaining({ id: inOfficial }), { id: "official-1" }],
+            },
+            {
+              id: "local-section-1",
+              name: "Local Only",
+              threads: [expect.objectContaining({ id: inLocal })],
+            },
+          ],
+        },
+      });
+      expect(native.sectionReads.some((params) => params.sectionId === "local-section-1")).toBe(
+        false,
+      );
+
+      // Updating a local section updates locally without calling official threadSection/update.
+      await expect(
+        sectionRpc(fixture, "update", { sectionId: "local-section-1", name: "Local Updated" }),
+      ).resolves.toMatchObject({
+        result: { status: "confirmed", section: { id: "local-section-1", name: "Local Updated" } },
+      });
+      expect(native.mutations).toEqual([]);
+
+      // Simulate official Codex going unavailable: list returns local sections without pruning official placements.
+      const mappingStoreDirectory = fixture.mappingStoreDirectory;
+      await closeFixture(fixture);
+
+      const outageScope = new OfficialRuntimeScope({
+        permanentHome: "/synthetic/missing-codex-home",
+        diagnosticOutput: new PassThrough(),
+        createBackend: () => {
+          throw new OfficialStartupError("no compatible Codex executable found");
+        },
+      });
+      fixture = createFixture({
+        externalOnly: true,
+        mappingStoreDirectory,
+        officialRuntimeScope: outageScope,
+      });
+      try {
+        await vi.waitFor(() => fixture.mappingStore.listSectionDefinitions());
+        await expect(
+          sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+        ).resolves.toMatchObject({
+          result: {
+            threadSectionsV1: true,
+            sections: [
+              {
+                id: "local-section-1",
+                name: "Local Updated",
+                threads: [expect.objectContaining({ id: inLocal })],
+              },
+            ],
+          },
+        });
+        // Official section placement is still preserved in placements.json!
+        expect(await fixture.mappingStore.listSectionPlacements()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              hostThreadId: inOfficial,
+              section: expect.objectContaining({ id: "Official" }),
+            }),
+          ]),
+        );
+      } finally {
+        await closeFixture(fixture);
+        await outageScope.close();
+      }
+
+      // When official recovers, both Official (with inOfficial) and local-section-1 reappear intact.
+      fixture = createFixture({ mappingStoreDirectory });
+      native = serveOfficialSections(fixture, [], { Official: ["official-1"] });
+      await fixture.ready;
+      await expect(
+        sectionRpc(fixture, "list", { threadSectionsV1: true, requireComplete: true }),
+      ).resolves.toMatchObject({
+        result: {
+          threadSectionsV1: true,
+          sections: [
+            {
+              id: "Official",
+              threads: [expect.objectContaining({ id: inOfficial }), { id: "official-1" }],
+            },
+            {
+              id: "local-section-1",
+              name: "Local Updated",
+              threads: [expect.objectContaining({ id: inLocal })],
+            },
+          ],
+        },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
   });
 });

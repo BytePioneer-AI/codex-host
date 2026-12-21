@@ -11,9 +11,12 @@ export interface EditReceipt {
   message?: string;
 }
 
-/** Prevent overlapping edits of one Thread; other operations keep their existing Host checks. */
+/** Prevent overlapping edits/rewinds of one Thread; other operations keep their existing Host checks. */
 export class ChThreadEditing {
-  private readonly busy = new Set<string>();
+  private readonly busy: Set<string>;
+  constructor(busy: Set<string> = new Set<string>()) {
+    this.busy = busy;
+  }
   async edit(input: {
     host: ChHostClient;
     threadId: string;
@@ -55,7 +58,7 @@ export class ChThreadEditing {
       // Resolve again after asynchronous checks; a retired or advanced view must fail closed.
       if (view.editableMessage()?.turnId !== target.turnId)
         throw new Error("The edit boundary changed. Reopen the conversation.");
-      const nativeInput = editedNativeInput(target.input, input.text);
+      const nativeInput = editedNativeInput(target.input, input.text, target.turnId);
       if (!nativeInput) throw new Error("This message's input structure cannot be edited safely.");
       dispatched = true;
       const response = await host.request<{ thread: { id: string } }>("thread/revert", {

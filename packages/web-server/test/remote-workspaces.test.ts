@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { remoteWorkspaceGroups } from "../src/remote-workspaces.ts";
 import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
 import { RemoteProjectDraft } from "../src/remote-project-draft.ts";
-import { type RemoteSessionOperation } from "@codexhost/shared-contracts";
+import { decodeHarnessPluginRoute, type RemoteSessionOperation } from "@codexhost/shared-contracts";
 import { Workspaces } from "../src/workspaces.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry, type StreamHandler } from "../src/transport.ts";
@@ -67,6 +67,116 @@ it("preserves default and explicitly selected native service tiers on the first 
     serviceTier: "ultrafast",
     reasoningEffort: "high",
   });
+});
+
+it("tracks, clears, validates, and forwards roleSlug on remote project drafts", async () => {
+  const target = { hostId: "remote-peer:peer-role", cwd: "/project", epoch: "one" };
+  const draft = new RemoteProjectDraft("workspace", "project", target, "Peer");
+  const catalogLoader = async () => ({
+    default: { provider: "codex", model: "gpt-5.4", reasoningEffort: "medium" },
+    groups: [
+      {
+        id: "codex",
+        name: "Codex",
+        models: [
+          {
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            reasoning: {
+              efforts: [
+                { id: "medium", name: "Medium" },
+                { id: "high", name: "High" },
+              ],
+              defaultEffort: "medium",
+            },
+          },
+        ],
+      },
+      {
+        id: "pi",
+        name: "Pi",
+        models: [
+          {
+            id: "claude-sonnet",
+            name: "Claude Sonnet",
+            reasoning: {
+              efforts: [{ id: "high", name: "High" }],
+              defaultEffort: "high",
+            },
+          },
+        ],
+      },
+    ],
+    routableProviders: ["codex", "pi"],
+    failures: [],
+  });
+
+  assert.equal(draft.summary().projections.values.draftRoleSlug, null);
+
+  await draft.select(
+    { provider: "pi", model: "custom-role-model", roleSlug: "reviewer" },
+    catalogLoader,
+  );
+  assert.equal(draft.summary().projections.values.draftRoleSlug, "reviewer");
+  const customStart = await draft.startOperation(catalogLoader);
+  assert.equal(customStart.kind, "startSelected");
+  assert.equal(customStart.harnessId, "pi");
+  assert.equal(customStart.roleSlug, "reviewer");
+  assert.equal(customStart.thinkingOptionId, null);
+  assert.deepEqual(decodeHarnessPluginRoute(customStart.model), {
+    harnessId: "pi",
+    model: { id: "custom-role-model" },
+  });
+
+  // Changing model on the same Harness keeps the bound Role.
+  await draft.select(
+    { provider: "pi", model: "claude-sonnet", reasoningEffort: "high" },
+    catalogLoader,
+  );
+  assert.equal(draft.summary().projections.values.draftRoleSlug, "reviewer");
+  const updatedStart = await draft.startOperation(catalogLoader);
+  assert.equal(updatedStart.kind, "startSelected");
+  assert.equal(updatedStart.roleSlug, "reviewer");
+  assert.equal("thinkingOptionId" in updatedStart, false);
+  assert.deepEqual(decodeHarnessPluginRoute(updatedStart.model), {
+    harnessId: "pi",
+    model: { id: "claude-sonnet" },
+    thinkingOptionId: "high",
+  });
+
+  // Switching to a plain Harness without roleSlug clears the Role.
+  await draft.select(
+    { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+    catalogLoader,
+  );
+  assert.equal(draft.summary().projections.values.draftRoleSlug, null);
+  assert.deepEqual(await draft.startOperation(catalogLoader), {
+    kind: "startSelected",
+    ...target,
+    harnessId: "codex",
+    model: "gpt-5.4",
+    reasoningEffort: "high",
+  });
+
+  // Binding a Codex Role and explicitly clearing it with roleSlug: null.
+  await draft.select({ provider: "codex", model: "gpt-5.4", roleSlug: "lead" }, catalogLoader);
+  assert.equal(draft.summary().projections.values.draftRoleSlug, "lead");
+  assert.deepEqual(await draft.startOperation(catalogLoader), {
+    kind: "startSelected",
+    ...target,
+    harnessId: "codex",
+    model: "gpt-5.4",
+    roleSlug: "lead",
+    thinkingOptionId: null,
+  });
+  await draft.select({ provider: "codex", model: "gpt-5.4", roleSlug: null }, catalogLoader);
+  assert.equal(draft.summary().projections.values.draftRoleSlug, null);
+
+  // Invalid slugs are rejected without mutating the draft.
+  await assert.rejects(
+    draft.select({ provider: "codex", model: "gpt-5.4", roleSlug: "Bad Slug" }, catalogLoader),
+    (error: { code?: string }) => error.code === "session/role-invalid",
+  );
 });
 
 it("qualifies identical peer projects and falls back to the peer ID for unnamed hosts", () => {

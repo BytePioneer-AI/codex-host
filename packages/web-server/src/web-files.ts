@@ -4,6 +4,7 @@ import { constants, createReadStream } from "node:fs";
 import { mkdir, open, realpath, lstat, link, rm, type FileHandle } from "node:fs/promises";
 import { mkdirSync, realpathSync, lstatSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { sanitizeGroupAttachmentFilename as safeName } from "@codexhost/shared-contracts";
 import type { DataDir } from "./store.ts";
 import { RpcError } from "./transport.ts";
 import { WebImages, inspectImage, WEB_IMAGE_LIMITS, type WebImageRef } from "./web-images.ts";
@@ -41,52 +42,31 @@ interface Receipt extends SavedFile {
 function invalid(reason: string, message: string): never {
   throw new RpcError("session/attachment-invalid", message, { reason });
 }
-const MAX_NAME_BYTES = 160;
-const MAX_EXTENSION_BYTES = 32;
-/** Longest prefix of `value` within `bytes` UTF-8 bytes, never splitting a code point. */
-function truncateBytes(value: string, bytes: number): string {
-  let result = "";
-  for (const char of value) {
-    if (Buffer.byteLength(result + char) > bytes) break;
-    result += char;
-  }
-  return result;
-}
-// Windows drops trailing dots and spaces. Strip dots and every `trim()` whitespace in one
-// pass, so a cut ending in "\u00a0." cannot leave a no-break space that a second pass removes.
-const trimName = (value: string): string => value.trim().replace(/[.\s]+$/u, "");
-const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
-/** Fits an already trimmed name within `limit` bytes, keeping a short extension. */
-function fitName(clean: string, limit: number): string {
-  if (Buffer.byteLength(clean) <= limit) return clean;
-  // Keep a short extension so a long file name still opens as its type.
-  const extension = /\.[^. ]+$/u.exec(clean)?.[0] ?? "";
-  const kept = Buffer.byteLength(extension) <= MAX_EXTENSION_BYTES ? extension : "";
-  const stem = trimName(
-    truncateBytes(clean.slice(0, clean.length - kept.length), limit - Buffer.byteLength(kept)),
-  );
-  // A cut may end on a dot or space, which Windows drops and `trimName` removes.
-  if (stem) return `${stem}${kept}`;
-  // A stem of only dots or spaces trims away; name it so the extension survives.
-  return kept ? `attachment${kept}` : trimName(truncateBytes(clean, limit));
-}
-/** Idempotent: `reference()` accepts a stored object only when its name is already safe. */
-function safeName(name = "attachment"): string {
-  const clean = trimName(name.normalize("NFC").replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/gu, "_"));
-  let result = fitName(clean, MAX_NAME_BYTES);
-  // Check device names on the final name: trimming a cut can expose one ("CON   .txt").
-  // The prefix gets its byte from the name so the result stays within the limit.
-  if (RESERVED_NAME.test(result)) result = `_${fitName(result, MAX_NAME_BYTES - 1)}`;
-  return result || "attachment";
+
+export const WEB_FILE_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_WEB_FILE_RECEIPTS = 4_096;
+
+export interface WebFilesOptions {
+  readonly now?: () => number;
+  readonly maxReceipts?: number;
 }
 
 export class WebFiles {
   readonly directory: string;
   private readonly receipts = new Map<string, Receipt>();
+  private readonly now: () => number;
+  private readonly maxReceipts: number;
   constructor(
     data: DataDir,
     private readonly images = new WebImages(data),
+    options?: WebFilesOptions,
   ) {
+    this.now = options?.now ?? Date.now;
+    const maxReceipts = options?.maxReceipts ?? DEFAULT_MAX_WEB_FILE_RECEIPTS;
+    if (!Number.isSafeInteger(maxReceipts) || maxReceipts < 1) {
+      throw new RangeError("maxReceipts must be a positive safe integer");
+    }
+    this.maxReceipts = maxReceipts;
     const path = data.path("attachments", "files");
     mkdirSync(path, { recursive: true, mode: 0o700 });
     if (lstatSync(path).isSymbolicLink())
@@ -98,8 +78,23 @@ export class WebFiles {
       throw new Error("Invalid Web file directory");
   }
   private prune(): void {
+    const current = this.now();
     for (const [id, receipt] of this.receipts)
-      if (receipt.expiresAt <= Date.now()) this.receipts.delete(id);
+      if (receipt.expiresAt <= current) this.receipts.delete(id);
+  }
+  private issueReceipt(receipt: Omit<Receipt, "expiresAt">): string {
+    this.prune();
+    while (this.receipts.size >= this.maxReceipts) {
+      const oldest = this.receipts.keys().next().value;
+      if (oldest === undefined) break;
+      this.receipts.delete(oldest);
+    }
+    const receiptId = randomUUID();
+    this.receipts.set(receiptId, {
+      ...receipt,
+      expiresAt: this.now() + WEB_FILE_RECEIPT_TTL_MS,
+    });
+    return receiptId;
   }
   async upload(
     sessionId: string,
@@ -124,14 +119,12 @@ export class WebFiles {
         name: name || `image.${image.leaf.split(".").at(-1)}`,
         bytes: length,
       };
-      const receiptId = randomUUID();
-      this.receipts.set(receiptId, {
+      const receiptId = this.issueReceipt({
         sessionId,
         path,
         file,
         image: image.ref,
         hash: image.leaf.slice(0, 64),
-        expiresAt: Date.now() + 60 * 60 * 1000,
       });
       return { receiptId, file };
     }
@@ -170,13 +163,11 @@ export class WebFiles {
       }
       const file = this.reference(path);
       if (!file) throw new Error("Stored file unavailable");
-      const receiptId = randomUUID();
-      this.receipts.set(receiptId, {
+      const receiptId = this.issueReceipt({
         sessionId,
         hash,
         path,
         file,
-        expiresAt: Date.now() + 60 * 60 * 1000,
       });
       // `file` stays the receipt `reference()` returns. The path is only named
       // on this response so the uploader can open the existing preview.
@@ -223,14 +214,12 @@ export class WebFiles {
         name: name || `image.${image.leaf.split(".").at(-1)}`,
         bytes: image.ref.bytes,
       };
-      const receiptId = randomUUID();
-      this.receipts.set(receiptId, {
+      const receiptId = this.issueReceipt({
         sessionId,
         path: canonical,
         file,
         image: image.ref,
         hash: image.leaf.slice(0, 64),
-        expiresAt: Date.now() + 60 * 60 * 1000,
       });
       return { kind: "image", receiptId, file, image: image.ref };
     }
@@ -239,13 +228,11 @@ export class WebFiles {
     const hash = basename(dirname(resolve(path)));
     const canonical = join(this.directory, hash, file.name);
     await this.verify(canonical, hash, file.bytes);
-    const receiptId = randomUUID();
-    this.receipts.set(receiptId, {
+    const receiptId = this.issueReceipt({
       sessionId,
       hash,
       path: canonical,
       file,
-      expiresAt: Date.now() + 60 * 60 * 1000,
     });
     return { kind: "file", receiptId, file };
   }

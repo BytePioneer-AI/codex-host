@@ -39,24 +39,22 @@
 }
 
 .header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "title actions close"
+    "subtitle actions close";
+  align-items: end;
   padding-top: calc(36px + var(--dsh-frame-top-clearance, 0px));
   padding-bottom: 4px;
 }
 
-.heading {
-  flex: 1 1 320px;
-  min-width: 0;
-}
-
 .titleRow {
+  grid-area: title;
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .title {
@@ -88,6 +86,7 @@
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  -webkit-app-region: no-drag;
 }
 
 :global(body[data-ds-dark-theme]) .count {
@@ -100,6 +99,7 @@
 }
 
 .subtitle {
+  grid-area: subtitle;
   margin: 6px 0 0;
   font-size: 14px;
   line-height: 1.6;
@@ -107,11 +107,25 @@
 }
 
 .headerActions {
+  grid-area: actions;
+  align-self: end;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   flex: none;
+  margin-left: 16px;
+  -webkit-app-region: no-drag;
+}
+
+.closeSlot {
+  grid-area: close;
+  align-self: end;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  margin-left: 8px;
+  -webkit-app-region: no-drag;
 }
 
 .promptCopyButton {
@@ -242,12 +256,27 @@
 
 @media (max-width: 720px) {
   .header {
-    align-items: flex-start;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title close"
+      "subtitle subtitle"
+      "actions actions";
+    align-items: center;
+    column-gap: 12px;
     padding-top: calc(58px + var(--dsh-frame-top-clearance, 0px));
   }
 
   .headerActions {
+    margin-top: 14px;
+    margin-left: 0;
     max-width: 100%;
+  }
+
+  .closeSlot {
+    align-self: center;
+    height: auto;
+    margin-left: 0;
+    margin-right: -6px;
   }
 }
 
@@ -374,76 +403,28 @@
 }
 
 .tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 999px;
+  --dsh-st-h: 36px;
+  --dsh-st-px: 13px;
+  --dsh-st-pad: 3px;
+  --dsh-st-track: transparent;
+  --dsh-st-card: var(--dsw-alias-bg-layer-1);
+  border-radius: var(--dsw-radius-pill);
   corner-shape: round;
-  border: 0.5px solid rgb(15 23 42 / 10%);
-  background: rgb(255 255 255 / 66%);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 66%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 88%);
+  box-shadow: var(--dsw-control-shadow);
+}
+
+.tabs [role="tab"],
+.tabs [role="tablist"] > [aria-hidden="true"] {
+  border-radius: var(--dsw-radius-pill);
 }
 
 :global(body[data-ds-dark-theme]) .tabs {
-  border-color: rgb(255 255 255 / 12%);
-  background: rgb(22 25 35 / 68%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
-}
-
-.tabButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 13px;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 560;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    color 150ms ease,
-    box-shadow 150ms ease;
-}
-
-.tabButton:hover {
-  color: var(--dsw-alias-label-primary);
-}
-
-.tabButtonActive {
-  background: #ffffff;
-  color: var(--dsw-alias-label-primary);
-  box-shadow:
-    0 1px 3px rgb(15 23 42 / 9%),
-    0 0 0 0.5px rgb(15 23 42 / 6%);
-}
-
-:global(body[data-ds-dark-theme]) .tabButtonActive {
-  background: rgb(255 255 255 / 14%);
-  color: #ffffff;
-  box-shadow:
-    0 1px 4px rgb(0 0 0 / 32%),
-    inset 0 1px 0 rgb(255 255 255 / 14%);
-}
-
-.tabButton:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
-}
-
-.tabCount {
-  font-size: 11.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.72;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 68%, transparent);
+  --dsh-st-card: var(--dsw-alias-interactive-bg-active);
 }
 
 .toolbarActions {

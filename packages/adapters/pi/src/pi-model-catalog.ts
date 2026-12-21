@@ -20,6 +20,7 @@ export interface PiNativeModelRef {
 export interface PiNativeModel extends PiNativeModelRef {
   reasoning: boolean;
   api?: string;
+  supportedThinkingOptionIds?: readonly HarnessThinkingOptionId[];
 }
 
 const PI_MODEL_REF_PREFIX = "pi-model-v1.";
@@ -155,6 +156,32 @@ function fallbackThinkingLabel(id: string): string {
   return label || id;
 }
 
+export function resolvePiThinkingOptionIdsFromMap(
+  thinkingLevelMap: unknown,
+): HarnessThinkingOptionId[] | undefined {
+  if (
+    typeof thinkingLevelMap !== "object" ||
+    thinkingLevelMap === null ||
+    Array.isArray(thinkingLevelMap)
+  ) {
+    return undefined;
+  }
+  const map = thinkingLevelMap as Record<string, unknown>;
+  return PI_DRAFT_THINKING_OPTION_IDS.filter((level) => {
+    const mapped = map[level];
+    if (mapped === null) return false;
+    if (level === "xhigh" || level === "max") return mapped !== undefined;
+    return true;
+  });
+}
+
+function sameThinkingOptionIds(
+  left: readonly HarnessThinkingOptionId[],
+  right: readonly HarnessThinkingOptionId[],
+): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
 export function normalizePiThinkingOptions(
   levels: readonly HarnessThinkingOptionId[],
 ): HarnessThinkingOption[] {
@@ -179,7 +206,11 @@ export function normalizePiModelCatalog(
   );
   const byRef = new Map<
     string,
-    { model: HarnessModelCatalog["models"][number]; reasoning: boolean; synthesized: boolean }
+    {
+      model: HarnessModelCatalog["models"][number];
+      reasoning: boolean;
+      supportedThinkingOptionIds?: readonly HarnessThinkingOptionId[];
+    }
   >();
   for (const native of nativeModels) {
     const ref = index.ref(native);
@@ -192,6 +223,18 @@ export function normalizePiModelCatalog(
       if (existing.reasoning !== native.reasoning) {
         throw new Error("Pi duplicate Model entries disagree on reasoning capability");
       }
+      if (native.supportedThinkingOptionIds !== undefined) {
+        if (existing.supportedThinkingOptionIds === undefined) {
+          existing.supportedThinkingOptionIds = native.supportedThinkingOptionIds;
+        } else if (
+          !sameThinkingOptionIds(
+            existing.supportedThinkingOptionIds,
+            native.supportedThinkingOptionIds,
+          )
+        ) {
+          throw new Error("Pi duplicate Model entries disagree on thinking capability");
+        }
+      }
       if (fastModel) existing.model.fastModel = fastModel;
       continue;
     }
@@ -202,7 +245,9 @@ export function normalizePiModelCatalog(
         ...(fastModel ? { fastModel } : {}),
       },
       reasoning: native.reasoning,
-      synthesized: false,
+      ...(native.supportedThinkingOptionIds !== undefined
+        ? { supportedThinkingOptionIds: native.supportedThinkingOptionIds }
+        : {}),
     });
   }
   const defaultModel = effectiveModel ? index.ref(effectiveModel) : undefined;
@@ -221,7 +266,6 @@ export function normalizePiModelCatalog(
         label: modelLabel(effectiveModel),
       },
       reasoning,
-      synthesized: true,
     });
   }
   if (
@@ -240,20 +284,21 @@ export function normalizePiModelCatalog(
     : [];
   const allThinkingOptionIds = thinkingOptions.map(({ id }) => id);
   const offThinkingOptionId = thinkingOptions.find(({ id }) => id === "off")?.id;
-  // `thinkingLevels` are the levels Pi supports for its current Model, which is exactly the
-  // synthesized effective Model. Other Models have no per-Model evidence, so they keep the draft set.
-  // Without reported levels the Catalog offers no Thinking options at all, so the synthesized Model
-  // falls back to the same empty set as every other Model.
+  // `thinkingLevels` are the exact levels Pi reports for its current effective Model. Other
+  // reasoning Models use their normalized per-Model `thinkingLevelMap` evidence when present, and
+  // fall back to the draft set only when Pi provided no per-Model evidence.
   const effectiveThinkingOptionIds = thinkingLevels
     ? allThinkingOptionIds.filter((id) => thinkingLevels.includes(id))
     : allThinkingOptionIds;
   const models = [...byRef.values()]
-    .map(({ model, reasoning, synthesized }) => ({
+    .map(({ model, reasoning, supportedThinkingOptionIds }) => ({
       ...model,
       supportedThinkingOptionIds: reasoning
-        ? synthesized
+        ? model.ref.id === defaultModel?.id
           ? effectiveThinkingOptionIds
-          : allThinkingOptionIds
+          : supportedThinkingOptionIds !== undefined
+            ? allThinkingOptionIds.filter((id) => supportedThinkingOptionIds.includes(id))
+            : allThinkingOptionIds
         : offThinkingOptionId
           ? [offThinkingOptionId]
           : [],

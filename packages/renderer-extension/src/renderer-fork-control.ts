@@ -15,6 +15,7 @@ import {
 
 const RESPONSE_CONVERSATION_ATTRIBUTE = "data-response-annotation-conversation";
 const TURN_KEY_ATTRIBUTE = "data-content-search-turn-key";
+const FORK_CONTROL_SELECTOR = 'button, [role="menuitem"]';
 const OPEN_THREAD_TIMEOUT_MS = 5_000;
 const FAST_FORK_OWNER_DEPTH = 64;
 
@@ -150,52 +151,122 @@ function ownsOtherCallback(
   );
 }
 
-function forkTargetFromAncestors(
-  button: HTMLButtonElement,
-  threadId: HostThreadId,
-  turnId: HostTurnId,
+interface ForkOwnerEvidence {
+  readonly onForkCallbacks: ReadonlySet<unknown>;
+  readonly onSelectBeforeFork: ReadonlySet<unknown>;
+  readonly conversationIds: ReadonlySet<string>;
+  readonly turnIds: ReadonlySet<string>;
+  readonly hostIds: ReadonlySet<string>;
+  readonly projectlessStates: ReadonlySet<boolean>;
+  readonly blockedByOtherCallbackBeforeFork: boolean;
+}
+
+function collectForkOwnerEvidence(
   ancestors: readonly Record<string, unknown>[],
-): RendererForkTarget | null {
+): ForkOwnerEvidence {
+  const onForkCallbacks = new Set<unknown>();
+  const onSelectBeforeFork = new Set<unknown>();
   const conversationIds = new Set<string>();
   const turnIds = new Set<string>();
   const hostIds = new Set<string>();
   const projectlessStates = new Set<boolean>();
-  let hasForkCallback = false;
+  let blockedByOtherCallbackBeforeFork = false;
+
   for (const fiber of ancestors) {
     const props = fiber.memoizedProps;
     if (!isRecord(props)) continue;
-    // Copy and Fork share the same action-bar owner and button primitive. The
-    // Fork button reaches that owner directly; Copy passes through its own
-    // callback owner (onCopy) first, so it must not be treated as Fork.
-    if (!hasForkCallback && typeof props.onFork !== "function" && ownsOtherCallback(fiber, props)) {
-      return null;
+    const hasOwnFork = typeof props.onFork === "function";
+    if (onForkCallbacks.size === 0) {
+      if (typeof props.onSelect === "function") {
+        onSelectBeforeFork.add(props.onSelect);
+      }
+      // Copy and Fork share the same action-bar owner and button primitive. The
+      // Fork button reaches that owner directly; Copy passes through its own
+      // callback owner (onCopy) first, so it must not be treated as Fork.
+      if (!hasOwnFork && ownsOtherCallback(fiber, props)) {
+        blockedByOtherCallbackBeforeFork = true;
+      }
     }
+    if (hasOwnFork) onForkCallbacks.add(props.onFork);
     if (typeof props.conversationId === "string") conversationIds.add(props.conversationId);
     if (typeof props.turnId === "string") turnIds.add(props.turnId);
     if (typeof props.hostId === "string") hostIds.add(props.hostId);
     if (typeof props.isProjectlessConversation === "boolean") {
       projectlessStates.add(props.isProjectlessConversation);
     }
-    if (typeof props.onFork === "function") hasForkCallback = true;
   }
+
+  return {
+    onForkCallbacks,
+    onSelectBeforeFork,
+    conversationIds,
+    turnIds,
+    hostIds,
+    projectlessStates,
+    blockedByOtherCallbackBeforeFork,
+  };
+}
+
+function onlyString(values: ReadonlySet<string>): string | null {
+  if (values.size !== 1) return null;
+  for (const value of values) return value;
+  return null;
+}
+
+function resolveForkIdentity(
+  evidence: ForkOwnerEvidence,
+  expected?: { threadId?: HostThreadId; turnId?: HostTurnId },
+): { threadId: HostThreadId; turnId: HostTurnId; isProjectlessConversation: boolean } | null {
+  if (evidence.onForkCallbacks.size !== 1) return null;
+  const rawThreadId = onlyString(evidence.conversationIds);
+  const rawTurnId = onlyString(evidence.turnIds);
   if (
-    !hasForkCallback ||
-    conversationIds.size !== 1 ||
-    !conversationIds.has(threadId) ||
-    turnIds.size !== 1 ||
-    !turnIds.has(turnId) ||
-    hostIds.size !== 1 ||
-    !hostIds.has("local") ||
-    projectlessStates.size !== 1
+    rawThreadId === null ||
+    rawTurnId === null ||
+    evidence.hostIds.size !== 1 ||
+    !evidence.hostIds.has("local") ||
+    evidence.projectlessStates.size !== 1
   ) {
     return null;
   }
+  const threadId = hostThreadIdSchema.safeParse(rawThreadId);
+  const turnId = hostTurnIdSchema.safeParse(rawTurnId);
+  if (!threadId.success || !turnId.success) return null;
+  if (expected?.threadId !== undefined && threadId.data !== expected.threadId) return null;
+  if (expected?.turnId !== undefined && turnId.data !== expected.turnId) return null;
   return {
-    control: button,
-    isProjectlessConversation: projectlessStates.has(true),
-    threadId,
-    turnId,
+    threadId: threadId.data,
+    turnId: turnId.data,
+    isProjectlessConversation: evidence.projectlessStates.has(true),
   };
+}
+
+function forkTargetFromButtonAncestors(
+  button: HTMLButtonElement,
+  threadId: HostThreadId,
+  turnId: HostTurnId,
+  ancestors: readonly Record<string, unknown>[],
+): RendererForkTarget | null {
+  const evidence = collectForkOwnerEvidence(ancestors);
+  if (evidence.blockedByOtherCallbackBeforeFork) return null;
+  const identity = resolveForkIdentity(evidence, { threadId, turnId });
+  if (!identity) return null;
+  return { control: button, ...identity };
+}
+
+function forkTargetFromMenuItemAncestors(
+  item: HTMLElement,
+  expected: { threadId?: HostThreadId; turnId?: HostTurnId },
+  ancestors: readonly Record<string, unknown>[],
+): RendererForkTarget | null {
+  const evidence = collectForkOwnerEvidence(ancestors);
+  const identity = resolveForkIdentity(evidence, expected);
+  if (!identity) return null;
+  const [onFork] = evidence.onForkCallbacks;
+  // Require the menuitem's own onSelect handler to be the exact onFork callback
+  // so sibling items in the same More actions menu are never mistaken for Fork.
+  if (onFork === undefined || !evidence.onSelectBeforeFork.has(onFork)) return null;
+  return { control: item, ...identity };
 }
 
 export function rendererForkTargetFromButton(button: HTMLButtonElement): RendererForkTarget | null {
@@ -211,9 +282,83 @@ export function rendererForkTargetFromButton(button: HTMLButtonElement): Rendere
   const buttonProps = fiber?.memoizedProps;
   if (!fiber || !isRecord(buttonProps) || !Object.hasOwn(buttonProps, "aria-busy")) return null;
   return (
-    forkTargetFromAncestors(button, threadId.data, turnId.data, directForkAncestors(fiber)) ??
-    forkTargetFromAncestors(button, threadId.data, turnId.data, committedReactAncestors(fiber))
+    forkTargetFromButtonAncestors(button, threadId.data, turnId.data, directForkAncestors(fiber)) ??
+    forkTargetFromButtonAncestors(
+      button,
+      threadId.data,
+      turnId.data,
+      committedReactAncestors(fiber),
+    )
   );
+}
+
+export function rendererForkTargetFromControl(control: HTMLElement): RendererForkTarget | null {
+  if (control.getAttribute?.("role") !== "menuitem") {
+    return rendererForkTargetFromButton(control as HTMLButtonElement);
+  }
+  const annotation = control.closest<HTMLElement>(`[${RESPONSE_CONVERSATION_ATTRIBUTE}]`);
+  const turnElement = control.closest<HTMLElement>(`[${TURN_KEY_ATTRIBUTE}]`);
+  const expected: { threadId?: HostThreadId; turnId?: HostTurnId } = {};
+  if (annotation) {
+    const parsed = hostThreadIdSchema.safeParse(
+      annotation.getAttribute(RESPONSE_CONVERSATION_ATTRIBUTE),
+    );
+    if (!parsed.success) return null;
+    expected.threadId = parsed.data;
+  }
+  if (turnElement) {
+    const parsed = hostTurnIdSchema.safeParse(turnElement.getAttribute(TURN_KEY_ATTRIBUTE));
+    if (!parsed.success) return null;
+    expected.turnId = parsed.data;
+  }
+  const fiber = firstFiber(control);
+  if (!fiber) return null;
+  return (
+    forkTargetFromMenuItemAncestors(control, expected, directForkAncestors(fiber)) ??
+    forkTargetFromMenuItemAncestors(control, expected, committedReactAncestors(fiber))
+  );
+}
+
+function hasDedicatedForkMenuOwner(ancestors: readonly Record<string, unknown>[]): boolean {
+  for (const fiber of ancestors) {
+    const props = fiber.memoizedProps;
+    if (
+      isRecord(props) &&
+      typeof props.onFork === "function" &&
+      "forkDisabled" in props &&
+      "forkLabel" in props &&
+      "isForking" in props &&
+      !("copyText" in props) &&
+      !("reportEntityType" in props)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isForkMenuTriggerButton(button: HTMLButtonElement): boolean {
+  const annotation = button.closest<HTMLElement>(`[${RESPONSE_CONVERSATION_ATTRIBUTE}]`);
+  const turnElement = button.closest<HTMLElement>(`[${TURN_KEY_ATTRIBUTE}]`);
+  const threadId = hostThreadIdSchema.safeParse(
+    annotation?.getAttribute(RESPONSE_CONVERSATION_ATTRIBUTE),
+  );
+  const turnId = hostTurnIdSchema.safeParse(turnElement?.getAttribute(TURN_KEY_ATTRIBUTE));
+  if (!threadId.success || !turnId.success) return false;
+
+  const fiber = firstFiber(button);
+  if (!fiber) return false;
+  const buttonProps = fiber.memoizedProps;
+  const hasMenuPopup =
+    button.getAttribute?.("aria-haspopup") === "menu" ||
+    (isRecord(buttonProps) && buttonProps["aria-haspopup"] === "menu");
+  if (!hasMenuPopup) return false;
+
+  const expected = { threadId: threadId.data, turnId: turnId.data };
+  const matches = (ancestors: readonly Record<string, unknown>[]): boolean =>
+    hasDedicatedForkMenuOwner(ancestors) &&
+    resolveForkIdentity(collectForkOwnerEvidence(ancestors), expected) !== null;
+  return matches(directForkAncestors(fiber)) || matches(committedReactAncestors(fiber));
 }
 
 export function inspectRendererForkContract(
@@ -229,13 +374,13 @@ export function inspectRendererForkContract(
     annotatedResponseCount: annotatedResponses.length,
     candidateButtonCount: candidateButtons.length,
     verifiedButtonCount: candidateButtons.filter(
-      (button) => rendererForkTargetFromButton(button) !== null,
+      (button) => rendererForkTargetFromButton(button) !== null || isForkMenuTriggerButton(button),
     ).length,
   };
 }
 
 class BrowserRendererForkDom implements RendererForkDom {
-  readonly #replayed = new WeakSet<HTMLButtonElement>();
+  readonly #replayed = new WeakSet<HTMLElement>();
 
   listen(onFork: (target: RendererForkTarget) => boolean): () => void {
     const listener = (event: MouseEvent): void => {
@@ -245,10 +390,10 @@ class BrowserRendererForkDom implements RendererForkDom {
           : event.target instanceof Node
             ? event.target.parentElement
             : null;
-      const button = origin?.closest<HTMLButtonElement>("button");
-      if (!button) return;
-      if (this.#replayed.delete(button)) return;
-      const target = rendererForkTargetFromButton(button);
+      const control = origin?.closest<HTMLElement>(FORK_CONTROL_SELECTOR);
+      if (!control) return;
+      if (this.#replayed.delete(control)) return;
+      const target = rendererForkTargetFromControl(control);
       if (!target || !onFork(target)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -258,7 +403,7 @@ class BrowserRendererForkDom implements RendererForkDom {
   }
 
   replay(target: RendererForkTarget): void {
-    if (!(target.control instanceof HTMLButtonElement) || !target.control.isConnected) return;
+    if (!(target.control instanceof HTMLElement) || !target.control.isConnected) return;
     this.#replayed.add(target.control);
     target.control.click();
   }

@@ -1,6 +1,10 @@
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const MEDIA_EXISTS_POSITIVE_TTL_MS = 2_000;
+const MEDIA_EXISTS_CACHE_MAX = 1_024;
+const mediaExistsCache = new Map<string, number>();
 
 const MEDIA_EXTENSIONS = new Set([
   ".aac",
@@ -64,10 +68,22 @@ export class LocalMediaMarkdownStream {
   readonly #roots: readonly string[];
   readonly #exists: LocalMediaExists;
   readonly #relativeImagesOnly: boolean;
-  #native = "";
-  #text = "";
-  /** Native text length represented by `#text`; the rest is held. */
-  #consumed = 0;
+  #textChunks: string[] = [];
+  #materializedText = "";
+  #pending = "";
+  /** Verbatim prefix of `#pending` already published (only non-zero for open `![...` images). */
+  #pendingEmitted = 0;
+  /** Verbatim prefix of the current line before `#pending`, or `null` if non-fence text appeared. */
+  #linePrefix: string | null = "";
+  #fence: {
+    readonly marker: string;
+    readonly length: number;
+    readonly closing: RegExp;
+    onOpeningLine: boolean;
+    line: string;
+    lineInvalid: boolean;
+  } | null = null;
+  #openCode: { readonly length: number; scanIndex: number } | null = null;
   #verbatim = false;
 
   constructor(
@@ -90,42 +106,284 @@ export class LocalMediaMarkdownStream {
 
   /** Projected text published so far: every returned delta, concatenated. */
   get text(): string {
-    return this.#text;
+    if (this.#textChunks.length > 0) {
+      this.#materializedText +=
+        this.#textChunks.length === 1 ? this.#textChunks[0]! : this.#textChunks.join("");
+      this.#textChunks = [];
+    }
+    return this.#materializedText;
   }
 
   /** Add native text and return the projected text it makes publishable, possibly empty. */
   append(text: string): string {
-    this.#native += text;
+    if (text.length === 0) return "";
+    if (this.#verbatim) {
+      this.#textChunks.push(text);
+      return text;
+    }
+    this.#pending = this.#pending.length === 0 ? text : this.#pending + text;
     return this.#advance(true);
   }
 
   /** Return the projected text still held at the end of the stream. */
   flush(): string {
+    if (this.#pending.length === 0) return "";
     return this.#advance(false);
   }
 
-  #advance(holdIncomplete: boolean): string {
-    const next = this.#verbatim
-      ? undefined
-      : projectLocalMedia(
-          this.#native,
-          this.#roots,
-          this.#exists,
-          holdIncomplete,
-          this.#relativeImagesOnly,
-        );
-    let delta: string;
-    if (next?.text.startsWith(this.#text)) {
-      delta = next.text.slice(this.#text.length);
-      this.#consumed = next.consumed;
-    } else {
-      // Published text cannot be retracted, so continue with the native text verbatim.
-      this.#verbatim = true;
-      delta = this.#native.slice(this.#consumed);
-      this.#consumed = this.#native.length;
+  #advanceLinePrefix(slice: string): void {
+    const lastNl = slice.lastIndexOf("\n");
+    if (lastNl !== -1) {
+      const after = slice.slice(lastNl + 1);
+      this.#linePrefix = isPossibleFencePrefix(after) ? after : null;
+    } else if (this.#linePrefix !== null) {
+      this.#linePrefix = isPossibleFencePrefix(slice) ? this.#linePrefix + slice : null;
     }
-    this.#text += delta;
-    return delta;
+  }
+
+  #indexOfLineStartTilde(text: string, start: number): number {
+    let tilde = text.indexOf("~", start);
+    while (tilde !== -1) {
+      const lastNl = text.lastIndexOf("\n", tilde - 1);
+      let kind: "flat" | "opaque" | null;
+      if (lastNl >= start) {
+        kind = fenceLineKindPrefix(text.slice(lastNl + 1, tilde));
+      } else if (this.#linePrefix === null) {
+        kind = null;
+      } else {
+        const prefix = this.#linePrefix + text.slice(start, tilde);
+        kind = fenceLineKindPrefix(prefix);
+      }
+      if (kind !== null) return tilde;
+      tilde = text.indexOf("~", tilde + 1);
+    }
+    return -1;
+  }
+
+  #advance(holdIncomplete: boolean): string {
+    const text = this.#pending;
+    let index = 0;
+    let emitted = this.#pendingEmitted;
+    const parts: string[] = [];
+    const emit = (chunk: string): void => {
+      if (chunk.length > 0) parts.push(chunk);
+    };
+    const emitVerbatimTo = (end: number): void => {
+      if (end > emitted) {
+        emit(text.slice(emitted, end));
+        emitted = end;
+      }
+    };
+    const commitParts = (): string => {
+      const delta = parts.length === 0 ? "" : parts.length === 1 ? parts[0]! : parts.join("");
+      if (delta.length > 0) this.#textChunks.push(delta);
+      return delta;
+    };
+
+    if (this.#verbatim) {
+      emitVerbatimTo(text.length);
+      this.#pending = "";
+      this.#pendingEmitted = 0;
+      this.#openCode = null;
+      return commitParts();
+    }
+
+    while (index < text.length) {
+      if (this.#fence) {
+        const fence = this.#fence;
+        const nl = text.indexOf("\n", index);
+        if (fence.onOpeningLine) {
+          if (nl === -1) {
+            emitVerbatimTo(text.length);
+            index = text.length;
+            break;
+          }
+          emitVerbatimTo(nl + 1);
+          index = nl + 1;
+          fence.onOpeningLine = false;
+          fence.line = "";
+          fence.lineInvalid = false;
+          continue;
+        }
+        if (nl === -1) {
+          if (!fence.lineInvalid) {
+            const seg = text.slice(index);
+            if (
+              fence.line.length + seg.length > fence.length + 1_024 ||
+              hasNonClosingFenceChar(seg, fence.marker)
+            ) {
+              fence.lineInvalid = true;
+              fence.line = "";
+            } else {
+              fence.line += seg;
+            }
+          }
+          emitVerbatimTo(text.length);
+          index = text.length;
+          break;
+        }
+        const closed = !fence.lineInvalid && fence.closing.test(fence.line + text.slice(index, nl));
+        emitVerbatimTo(nl + 1);
+        index = nl + 1;
+        if (closed) {
+          this.#fence = null;
+          this.#linePrefix = "";
+        } else {
+          fence.line = "";
+          fence.lineInvalid = false;
+        }
+        continue;
+      }
+
+      const next = earliestIndex([
+        text.indexOf("![", index),
+        text.indexOf("`", index),
+        this.#indexOfLineStartTilde(text, index),
+      ]);
+      if (next === -1) {
+        this.#advanceLinePrefix(text.slice(index));
+        emitVerbatimTo(text.length);
+        if (holdIncomplete && text.length > index && text[text.length - 1] === "!") {
+          this.#pending = "!";
+          this.#pendingEmitted = 1;
+          this.#openCode = null;
+          return commitParts();
+        }
+        index = text.length;
+        break;
+      }
+      if (next > index) {
+        this.#advanceLinePrefix(text.slice(index, next));
+        emitVerbatimTo(next);
+        index = next;
+      }
+      const marker = text[next];
+      let markerLength = 1;
+      if (marker === "`" || marker === "~") {
+        let runEnd = next;
+        while (text[runEnd] === marker) runEnd += 1;
+        markerLength = runEnd - next;
+        if (runEnd === text.length && holdIncomplete) {
+          this.#pending = next === 0 ? text : text.slice(next);
+          this.#pendingEmitted = Math.max(0, emitted - next);
+          this.#openCode = null;
+          return commitParts();
+        }
+        if (markerLength >= 3) {
+          const kind = this.#linePrefix === null ? null : fenceLineKindPrefix(this.#linePrefix);
+          if (kind === "opaque") {
+            this.#verbatim = true;
+            emitVerbatimTo(text.length);
+            this.#pending = "";
+            this.#pendingEmitted = 0;
+            this.#openCode = null;
+            return commitParts();
+          }
+          if (kind === "flat") {
+            this.#fence = {
+              marker,
+              length: markerLength,
+              closing: new RegExp(
+                `^ {0,3}${marker === "`" ? "`" : "~"}{${markerLength},}[ \\t]*\\r?$`,
+                "u",
+              ),
+              onOpeningLine: true,
+              line: "",
+              lineInvalid: false,
+            };
+            this.#openCode = null;
+            emitVerbatimTo(runEnd);
+            index = runEnd;
+            continue;
+          }
+        }
+        if (marker === "~") {
+          this.#advanceLinePrefix(text.slice(next, runEnd));
+          emitVerbatimTo(runEnd);
+          index = runEnd;
+          this.#openCode = null;
+          continue;
+        }
+      }
+      if (text.startsWith("![", next)) {
+        this.#openCode = null;
+        const image = parseMarkdownImage(text, next);
+        if (image.kind === "text") {
+          this.#advanceLinePrefix(text.slice(next, image.end));
+          emitVerbatimTo(image.end);
+          index = image.end;
+          continue;
+        }
+        if (image.kind === "open") {
+          if (!holdIncomplete) {
+            this.#advanceLinePrefix(text.slice(index));
+            emitVerbatimTo(text.length);
+            index = text.length;
+            break;
+          }
+          emitVerbatimTo(image.holdFrom);
+          this.#pending = next === 0 ? text : text.slice(next);
+          this.#pendingEmitted = Math.max(0, emitted - next);
+          return commitParts();
+        }
+        const resolved =
+          this.#relativeImagesOnly && /^(?:[\\/]|[a-z][a-z\d+.-]*:)/i.test(image.destination.trim())
+            ? null
+            : resolveLocalMediaPath(image.destination, this.#roots, this.#exists);
+        const replacement =
+          resolved === null
+            ? text.slice(next, image.end)
+            : text.slice(next, image.destinationStart) +
+              markdownDestination(resolved, image.bracketed) +
+              text.slice(image.destinationEnd, image.end);
+        const skip = Math.max(0, emitted - next);
+        emit(skip > 0 ? replacement.slice(skip) : replacement);
+        emitted = Math.max(emitted, image.end);
+        this.#advanceLinePrefix(text.slice(next, image.end));
+        index = image.end;
+        continue;
+      }
+
+      const scanFrom =
+        next === 0 && this.#openCode?.length === markerLength
+          ? this.#openCode.scanIndex
+          : next + markerLength;
+      const code = parseInlineCodeIncremental(text, next, markerLength, scanFrom);
+      if (code.kind !== "code" || (holdIncomplete && code.end === text.length)) {
+        if (holdIncomplete && code.kind !== "text") {
+          const resume = code.kind === "code" ? code.tick : code.resume;
+          this.#pending = next === 0 ? text : text.slice(next);
+          this.#pendingEmitted = Math.max(0, emitted - next);
+          this.#openCode = {
+            length: markerLength,
+            scanIndex: Math.max(markerLength, resume - next),
+          };
+          return commitParts();
+        }
+        this.#openCode = null;
+        this.#advanceLinePrefix(text.slice(next, next + markerLength));
+        emitVerbatimTo(next + markerLength);
+        index = next + markerLength;
+        continue;
+      }
+      this.#openCode = null;
+      const resolved =
+        this.#relativeImagesOnly || markerLength !== 1 || /[\r\n]/u.test(code.content)
+          ? null
+          : resolveLocalMediaPath(code.content, this.#roots, this.#exists);
+      const replacement =
+        resolved === null ? text.slice(next, code.end) : mediaMarkdownImage(resolved);
+      const skip = Math.max(0, emitted - next);
+      emit(skip > 0 ? replacement.slice(skip) : replacement);
+      emitted = Math.max(emitted, code.end);
+      this.#advanceLinePrefix(text.slice(next, code.end));
+      index = code.end;
+    }
+
+    this.#pending = "";
+    this.#pendingEmitted = 0;
+    this.#openCode = null;
+    return commitParts();
   }
 }
 
@@ -234,9 +492,20 @@ function projectLocalMedia(
   return { text: output + text.slice(index), consumed: text.length };
 }
 
+function isPossibleFencePrefix(slice: string): boolean {
+  return !/[^ \t>\-+*0-9.)]/.test(slice);
+}
+
+function hasNonClosingFenceChar(slice: string, marker: string): boolean {
+  for (let i = 0; i < slice.length; i += 1) {
+    const ch = slice[i];
+    if (ch !== marker && ch !== " " && ch !== "\t" && ch !== "\r") return true;
+  }
+  return false;
+}
+
 /** Only unprefixed openers are unambiguously flat without reconstructing list nesting. */
-function fenceLineKind(text: string, index: number): "flat" | "opaque" | null {
-  const prefix = text.slice(text.lastIndexOf("\n", index - 1) + 1, index);
+function fenceLineKindPrefix(prefix: string): "flat" | "opaque" | null {
   if (prefix === "") return "flat";
   let remaining = prefix.replace(/^[ \t]+/u, "");
   while (remaining) {
@@ -245,6 +514,10 @@ function fenceLineKind(text: string, index: number): "flat" | "opaque" | null {
     remaining = remaining.slice(marker[0].length);
   }
   return "opaque";
+}
+
+function fenceLineKind(text: string, index: number): "flat" | "opaque" | null {
+  return fenceLineKindPrefix(text.slice(text.lastIndexOf("\n", index - 1) + 1, index));
 }
 
 /** A `~` that could open a fence; elsewhere tildes are ordinary text. */
@@ -284,25 +557,48 @@ function earliestIndex(candidates: readonly number[]): number {
 }
 
 type ParsedInlineCode =
-  { kind: "code"; content: string; end: number } | { kind: "open" } | { kind: "text" };
+  | { kind: "code"; content: string; end: number; tick: number }
+  | { kind: "open"; resume: number }
+  | { kind: "text" };
+
+function hasBlankLineInRange(text: string, from: number, to: number): boolean {
+  const nl = text.indexOf("\n", from);
+  if (nl === -1 || nl >= to) return false;
+  return /\n[^\S\n]*\n/u.test(text.slice(nl, to));
+}
 
 /** Code spans can cross lines, not blank lines; only an equally long backtick run closes them. */
-function parseInlineCode(text: string, start: number, length: number): ParsedInlineCode {
-  let index = start + length;
+function parseInlineCodeIncremental(
+  text: string,
+  start: number,
+  length: number,
+  scanFrom: number,
+): ParsedInlineCode {
+  let index = scanFrom;
   while (index < text.length) {
     const tick = text.indexOf("`", index);
-    if (/\n[^\S\n]*\n/u.test(text.slice(index, tick < 0 ? text.length : tick))) {
+    const segEnd = tick < 0 ? text.length : tick;
+    if (hasBlankLineInRange(text, index, segEnd)) {
       return { kind: "text" };
     }
     if (tick === -1) break;
     let end = tick + 1;
     while (text[end] === "`") end += 1;
     if (end - tick === length) {
-      return { kind: "code", content: text.slice(start + length, tick), end };
+      return { kind: "code", content: text.slice(start + length, tick), end, tick };
+    }
+    if (end === text.length) {
+      return { kind: "open", resume: tick };
     }
     index = end;
   }
-  return { kind: "open" };
+  const lastNl = text.lastIndexOf("\n");
+  const resume = lastNl >= index ? lastNl : text.length;
+  return { kind: "open", resume };
+}
+
+function parseInlineCode(text: string, start: number, length: number): ParsedInlineCode {
+  return parseInlineCodeIncremental(text, start, length, start + length);
 }
 
 type ParsedMarkdownImage =
@@ -458,9 +754,23 @@ function hasMediaExtension(value: string): boolean {
 }
 
 function mediaFileExists(absolutePath: string): boolean {
-  try {
-    return existsSync(absolutePath) && statSync(absolutePath).isFile();
-  } catch {
-    return false;
+  const now = Date.now();
+  const cachedExpiresAt = mediaExistsCache.get(absolutePath);
+  if (cachedExpiresAt !== undefined) {
+    if (now < cachedExpiresAt) return true;
+    mediaExistsCache.delete(absolutePath);
   }
+  let exists = false;
+  try {
+    exists = statSync(absolutePath, { throwIfNoEntry: false })?.isFile() === true;
+  } catch {
+    exists = false;
+  }
+  if (!exists) return false;
+  if (mediaExistsCache.size >= MEDIA_EXISTS_CACHE_MAX) {
+    const oldest = mediaExistsCache.keys().next().value;
+    if (oldest !== undefined) mediaExistsCache.delete(oldest);
+  }
+  mediaExistsCache.set(absolutePath, now + MEDIA_EXISTS_POSITIVE_TTL_MS);
+  return true;
 }

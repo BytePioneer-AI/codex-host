@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { SessionNode } from "../tree.ts";
+import type { SessionNode, SessionOrderBy } from "../tree.ts";
 import type { SectionDragInteraction } from "./PinnedSection.tsx";
 import {
   canCommitSectionDrop,
   FINE_POINTER_MEDIA_QUERY,
   isFinePointerDevice,
   isSectionMovableSession,
+  normalizeSectionDropTarget,
   resolveSectionDropMove,
   type SectionDragState,
   type SectionDropTarget,
@@ -36,6 +37,7 @@ export function useFinePointer(): boolean {
 
 export function useSectionDrag({
   enabled,
+  orderBy = "manual",
   nativeSections,
   visibleSectionRows,
   nativeThreadIds,
@@ -45,6 +47,7 @@ export function useSectionDrag({
   onCancelLocalDrag,
 }: {
   enabled: boolean;
+  orderBy?: SessionOrderBy;
   nativeSections: readonly WorkspaceThreadSection[];
   visibleSectionRows: ReadonlyMap<string, readonly SessionId[]>;
   nativeThreadIds: ReadonlySet<SessionId>;
@@ -114,10 +117,15 @@ export function useSectionDrag({
     setState({ source: { sessionId, sourceSectionId }, over: null });
   };
 
-  const hover = (target: SectionDropTarget): void => {
+  const hover = (rawTarget: SectionDropTarget): void => {
     const current = stateRef.current;
     if (current === null || cancelledRef.current) return;
-    if (target.kind === "unsectioned" && current.source.sourceSectionId === null) return;
+    if (rawTarget.kind === "unsectioned" && current.source.sourceSectionId === null) return;
+    const target = normalizeSectionDropTarget(current.source, rawTarget, orderBy);
+    if (target === null) {
+      clearHover();
+      return;
+    }
     const prev = current.over;
     if (
       prev !== null &&
@@ -164,6 +172,7 @@ export function useSectionDrag({
       target,
       nativeSections,
       visibleSectionRows,
+      orderBy,
     );
     if (payload !== null && moveSessionToSection !== undefined) {
       void moveSessionToSection(payload);
@@ -182,6 +191,9 @@ export function useSectionDrag({
         draggedSessionId: sectionDrag?.source.sessionId ?? null,
         over: sectionDrag?.over ?? null,
         canDragRow: (node) => canDragRow(node),
+        canDropIntoSection: (sectionId) =>
+          sectionDrag !== null &&
+          (orderBy !== "updated" || sectionDrag.source.sourceSectionId !== sectionId),
         startFromSection: (sessionId, sectionId) => {
           start(sessionId, sectionId);
         },

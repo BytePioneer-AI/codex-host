@@ -1,7 +1,7 @@
 /** Fallback docked side panel & expandable wide sheet wrapping `GroupSharedMemoryView` for hosts without `ui-sidebar-right` (such as Codex Desktop). */
 import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import { GROUP_MEMORY_MAX_BYTES } from "@codexhost/shared-contracts";
+import { GROUP_MEMORY_MAX_BYTES } from "@codexhost/shared-contracts/group-chat";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { Modal } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GroupSharedMemoryView } from "./GroupSharedMemoryView.tsx";

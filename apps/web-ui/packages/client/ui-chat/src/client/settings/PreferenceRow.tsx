@@ -45,7 +45,7 @@ export function PreferenceRow({
       }}
     >
       {selectedLabel}
-      <IconChevronDownOutlineRegular className={css.chevron} />
+      <IconChevronDownOutlineRegular className={open ? css.chevronOpen : css.chevron} />
     </button>
   );
 

@@ -16,6 +16,7 @@ import {
   type GroupRoomDelegatedThreadsSummary,
 } from "./derive.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import { SubsessionIdentityIcon } from "../summary-island/SubsessionIdentityIcon.tsx";
 import css from "./GroupSubsessionsMenu.module.css";
 
 /** Maximum inactive (`failed` / `completed`) history items shown before expanding. */
@@ -223,7 +224,22 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
                   onOpenSubsession(item.threadId);
                 }}
               >
-                <MemberAvatar member={item.member} size={22} />
+                <SubsessionIdentityIcon
+                  threadId={item.threadId}
+                  identity={{
+                    delegated: true,
+                    harnessId: item.threadHarnessId,
+                    harnessName: item.threadHarnessName,
+                    roleSnapshot: item.threadRoleSnapshot,
+                    draftRoleSlug: item.threadDraftRoleSlug,
+                    hostId: item.hostId,
+                    hostOnline: item.hostOnline,
+                  }}
+                  roleSize={20}
+                  harnessSize={14}
+                  singleHarnessSize={18}
+                  fallback={<MemberAvatar member={item.member} size={22} />}
+                />
                 <span className={css.itemBody}>
                   <span className={css.itemTitle} title={item.title}>
                     {item.title}

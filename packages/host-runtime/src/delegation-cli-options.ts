@@ -8,6 +8,7 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--message",
   "--content",
   "--note",
+  "--title",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
 const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
@@ -17,7 +18,7 @@ const BOOLEAN_VALUE_OR_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
   "--refresh-account",
 ]);
 /** Options that may be given more than once; every value is kept in order. */
-const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref"]);
+const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref", "--skip-question"]);
 
 export interface DelegationCliArguments {
   positionals: string[];
@@ -107,4 +108,15 @@ export function parseDelegationArguments(
     if (repeatable.has(name)) repeated.set(name, [...(repeated.get(name) ?? []), optionValue]);
   }
   return { positionals, options: parsed, repeated };
+}
+
+export function watchSetTurns(
+  parsed: DelegationCliArguments,
+): { thread: string; turnId: string }[] {
+  return (parsed.repeated.get("--turn") ?? []).map((value) => {
+    const index = value.lastIndexOf("=");
+    if (index <= 0 || index === value.length - 1)
+      throw new DelegationControlError("INVALID_ARGUMENT", "--turn requires <thread>=<turnId>");
+    return { thread: value.slice(0, index), turnId: value.slice(index + 1) };
+  });
 }

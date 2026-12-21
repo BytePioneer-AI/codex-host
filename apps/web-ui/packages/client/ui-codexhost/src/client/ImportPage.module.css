@@ -27,14 +27,15 @@
   max-width: 100%;
 }
 
-/* Header: title block on the left, refresh on the right; stacks on narrow widths.
+/* Header: title block on the left, refresh + close on the right; stacks on narrow widths.
    It starts at the window's top edge and owns the window drag over its own box. */
 .header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "title actions close"
+    "subcopy actions close";
+  align-items: start;
   margin-bottom: 4px;
   padding-top: calc(36px + var(--dsh-frame-top-clearance, 0px));
 }
@@ -44,12 +45,13 @@
   margin-bottom: 0;
 }
 
-.heading {
-  flex: 1 1 240px;
+.subcopy {
+  grid-area: subcopy;
   min-width: 0;
 }
 
 .title {
+  grid-area: title;
   margin: 0;
   font-size: 24px;
   line-height: 32px;
@@ -82,9 +84,52 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.headerActions {
+  grid-area: actions;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 16px;
+  padding-top: 2px;
+}
+
+.closeSlot {
+  grid-area: close;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+}
+
 .refresh {
   flex: none;
-  margin-top: 2px;
+}
+
+@media (max-width: 720px) {
+  .page:not(.embedded) .header {
+    padding-top: calc(58px + var(--dsh-frame-top-clearance, 0px));
+  }
+}
+
+@media (max-width: 640px) {
+  .header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title close"
+      "subcopy subcopy"
+      "actions actions";
+    align-items: center;
+    column-gap: 12px;
+  }
+
+  .headerActions {
+    margin-top: 12px;
+    margin-left: 0;
+    padding-top: 0;
+  }
+
+  .closeSlot {
+    margin-left: 0;
+    margin-right: -6px;
+  }
 }
 
 /* Optional multi-Host selector row (Desktop). */
@@ -101,6 +146,17 @@
   font-weight: 500;
   color: var(--dsw-alias-label-tertiary);
   flex: none;
+}
+
+.harnessTabs {
+  align-self: flex-start;
+  max-width: 100%;
+  --dsh-st-icon: 14px;
+}
+
+.harnessTabs [role="tab"],
+.harnessTabs [role="tablist"] > [aria-hidden="true"] {
+  border-radius: var(--dsw-radius-pill);
 }
 
 /* Harness & Host chips. */

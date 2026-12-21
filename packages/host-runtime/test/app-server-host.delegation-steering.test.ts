@@ -3,7 +3,11 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import type { HarnessSession, HostCommand } from "@codexhost/harness-adapter";
-import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  hostThreadIdSchema,
+  THREAD_TREE_DETACH_METHOD,
+} from "@codexhost/shared-contracts";
 import type { DelegationControlApi } from "../src/delegation-types.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
@@ -402,12 +406,19 @@ describe("Delegation steering through CLI and Host", () => {
       const childSession = fixture.adapter.sessions[1];
       if (!childSession) throw new Error("Missing child Pi Session");
 
+      const capabilityReadStarted = Promise.withResolvers<void>();
       const readCapabilities = Promise.withResolvers<typeof childSession.capabilities>();
       resolveCapabilities = () =>
         readCapabilities.resolve({ ...childSession.capabilities, steer: true });
-      (childSession as HarnessSession).readCapabilities = () => readCapabilities.promise;
+      (childSession as HarnessSession).readCapabilities = () => {
+        capabilityReadStarted.resolve();
+        return readCapabilities.promise;
+      };
 
-      const steering = api.send({ threadId: started.threadId, message: "redirect", steer: true });
+      const steering = expect(
+        api.send({ threadId: started.threadId, message: "redirect", steer: true }),
+      ).rejects.toThrow("no longer active");
+      await capabilityReadStarted.promise;
       childSession.appendText("finished first");
       childSession.succeedTurn();
       await fixture.collector.waitFor((msg) => turnEvent(msg, "turn/completed", started.turnId));
@@ -425,7 +436,7 @@ describe("Delegation steering through CLI and Host", () => {
       });
 
       resolveCapabilities();
-      await expect(steering).rejects.toThrow("no longer active");
+      await steering;
     } finally {
       resolveCapabilities?.();
       await stopFixture(fixture);
@@ -614,6 +625,14 @@ describe("Delegation steering through CLI and Host", () => {
         turnId: "peer-turn",
         status: "completed",
       });
+      await expect(
+        fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, {
+          threadId: "native-child",
+        }),
+      ).resolves.toMatchObject({ result: { detached: true } });
+      const replay = await api.start(startInput);
+      expect(replay).toMatchObject({ threadId: "native-child", status: "completed" });
+      expect(replay.parentThreadId).toBeUndefined();
     } finally {
       peer.close();
       await stopFixture(fixture);

@@ -3,7 +3,7 @@ import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { createCopilotClient } from "../src/client.js";
 import { nativeError } from "../src/errors.js";
 
@@ -12,7 +12,7 @@ const root = () =>
 const resumeConfig = {
   workingDirectory: process.cwd(),
   allowTranscriptRecovery: false,
-  onPermissionRequest: () => ({ kind: "denied-interactively-by-user" as const }),
+  permissions: { onRequest: () => ({ kind: "denied-interactively-by-user" as const }) },
 };
 
 describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
@@ -23,7 +23,7 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
         corrupt = randomUUID();
       const directory = path.join(root(), corrupt),
         journal = path.join(directory, "events.jsonl");
-      const client = createCopilotClient({ cwd: process.cwd(), environment: process.env });
+      const client = await createCopilotClient({ cwd: process.cwd(), environment: process.env });
       await mkdir(directory);
       const invalid = "{invalid test journal\n";
       await writeFile(journal, invalid);
@@ -82,7 +82,10 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
       );
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
-          const client = createCopilotClient({ cwd: process.cwd(), environment: process.env });
+          const client = await createCopilotClient({
+            cwd: process.cwd(),
+            environment: process.env,
+          });
           try {
             await client.start();
             const session = await client.resumeSession(id, resumeConfig);

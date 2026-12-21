@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupRoom, ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import type {
   SessionListState,
   SessionSummary,
@@ -34,6 +34,7 @@ function makeRoom(
   members: ReadonlyArray<{
     readonly memberId: string;
     readonly threadId: string;
+    readonly formerThreadIds?: string[];
     readonly displayName?: string;
     readonly status?: "active" | "muted" | "removed";
     readonly showInSidebar?: boolean;
@@ -58,6 +59,7 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.displayName ?? member.memberId,
       harnessId: "claude-code",
@@ -84,6 +86,9 @@ function makeSummary(
     readonly origin?: "subagent";
     readonly blank?: boolean;
     readonly hostId?: string;
+    readonly harnessIdentity?: { readonly id: string; readonly name: string } | null;
+    readonly roleSnapshot?: ThreadRoleSnapshot | null;
+    readonly draftRoleSlug?: string | null;
   } = {},
 ): SessionSummary {
   return {
@@ -100,6 +105,11 @@ function makeSummary(
       threadTreeParent: options.parent ?? null,
       threadReference: { hostId: options.hostId ?? "local" },
       ...(options.failed ? { threadFailed: true } : {}),
+      ...(options.harnessIdentity !== undefined
+        ? { harnessIdentity: options.harnessIdentity }
+        : {}),
+      ...(options.roleSnapshot !== undefined ? { roleSnapshot: options.roleSnapshot } : {}),
+      ...(options.draftRoleSlug !== undefined ? { draftRoleSlug: options.draftRoleSlug } : {}),
     },
   } as unknown as SessionSummary;
 }
@@ -362,6 +372,179 @@ describe("group delegated subsession derivation", () => {
     expect(quietSummary.subsessionTotalCount).toBe(2);
   });
 
+  it("counts a seat's earlier bound threads' descendants as delegated and keeps earlier roots in room activity", () => {
+    const room = makeRoom("room-former", "Former Seats", [
+      {
+        memberId: "m-1",
+        threadId: "t-current",
+        formerThreadIds: ["t-old"],
+        showInSidebar: false,
+      },
+    ]);
+    const list = makeList([
+      makeSummary("t-current", { updatedAt: 100 }),
+      makeSummary("t-old", { running: true, updatedAt: 120 }),
+      makeSummary("old-child", { parent: "t-old", running: true, updatedAt: 300 }),
+      makeSummary("old-grandchild", { parent: "old-child", updatedAt: 400 }),
+    ]);
+    const statuses = makeStatuses([
+      ["t-old", { running: true }],
+      ["old-child", { running: true }],
+      [
+        "old-grandchild",
+        {
+          pendingInteraction: {
+            key: "req-former",
+            kind: "question",
+            sessionId: SessionId("old-grandchild"),
+          },
+        },
+      ],
+    ]);
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses);
+    expect(delegated.items.map((item) => [item.threadId, item.memberId, item.status])).toEqual([
+      [SessionId("old-grandchild"), "m-1", "needsYou"],
+      [SessionId("old-child"), "m-1", "running"],
+    ]);
+    expect(delegated.items.some((item) => item.threadId === SessionId("t-old"))).toBe(false);
+    expect(delegated.runningCount).toBe(1);
+    expect(delegated.needsYouCount).toBe(1);
+    expect(delegated.totalCount).toBe(2);
+    expect(delegated.activeSubsessionsByMember["m-1"]).toEqual({
+      totalCount: 2,
+      runningCount: 1,
+      needsYouCount: 1,
+      activeCount: 2,
+    });
+
+    const activity = deriveRoomActivity(room, list, statuses);
+    expect(activity.activeCount).toBe(1);
+    expect(activity.memberRunningCount).toBe(0);
+    expect(activity.runningCount).toBe(2);
+    expect(activity.needsYouCount).toBe(1);
+    expect(activity.subsessionRunningCount).toBe(1);
+    expect(activity.subsessionNeedsYouCount).toBe(1);
+    expect(activity.subsessionTotalCount).toBe(2);
+  });
+
+  it("keeps an earlier seat thread with a former parent out of delegated lists and counts its activity once", () => {
+    const room = makeRoom("room-former-chain", "Former Chain", [
+      {
+        memberId: "m-1",
+        threadId: "t-current",
+        formerThreadIds: ["t-old-a", "t-old-b"],
+        showInSidebar: false,
+      },
+    ]);
+    const list = makeList([
+      makeSummary("t-current", { updatedAt: 100 }),
+      makeSummary("t-old-a", { updatedAt: 110 }),
+      makeSummary("t-old-b", { parent: "t-old-a", running: true, updatedAt: 120 }),
+      makeSummary("old-b-child", { parent: "t-old-b", running: true, updatedAt: 300 }),
+    ]);
+    const statuses = makeStatuses([
+      ["t-old-b", { running: true }],
+      ["old-b-child", { running: true }],
+    ]);
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses);
+    expect(delegated.items.map((item) => item.threadId)).toEqual([SessionId("old-b-child")]);
+    expect(delegated.items[0]).toMatchObject({ memberId: "m-1", depth: 1 });
+    expect(delegated.runningCount).toBe(1);
+    expect(delegated.needsYouCount).toBe(0);
+    expect(delegated.totalCount).toBe(1);
+    expect(delegated.activeSubsessionsByMember["m-1"]).toEqual({
+      totalCount: 1,
+      runningCount: 1,
+      needsYouCount: 0,
+      activeCount: 1,
+    });
+
+    const activity = deriveRoomActivity(room, list, statuses);
+    expect(activity.runningCount).toBe(2);
+    expect(activity.needsYouCount).toBe(0);
+    expect(activity.subsessionRunningCount).toBe(1);
+    expect(activity.subsessionTotalCount).toBe(1);
+  });
+
+  it("counts a former seat thread waiting for input once without treating it as a delegated subsession", () => {
+    const room = makeRoom("room-former-question", "Former Question", [
+      {
+        memberId: "m-1",
+        threadId: "t-current",
+        formerThreadIds: ["t-old-a", "t-old-b"],
+        showInSidebar: false,
+      },
+    ]);
+    const list = makeList([
+      makeSummary("t-current", { updatedAt: 100 }),
+      makeSummary("t-old-a", { updatedAt: 110 }),
+      makeSummary("t-old-b", { parent: "t-old-a", updatedAt: 120 }),
+    ]);
+    const statuses = makeStatuses([
+      [
+        "t-old-b",
+        {
+          running: false,
+          pendingInteraction: {
+            key: "req-former-chain",
+            kind: "question",
+            sessionId: SessionId("t-old-b"),
+          },
+        },
+      ],
+    ]);
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses);
+    expect(delegated.items).toEqual([]);
+    expect(delegated.needsYouCount).toBe(0);
+    expect(delegated.totalCount).toBe(0);
+    expect(delegated.activeSubsessionsByMember).toEqual({});
+
+    const activity = deriveRoomActivity(room, list, statuses);
+    expect(activity.needsYouCount).toBe(1);
+    expect(activity.runningCount).toBe(0);
+    expect(activity.subsessionNeedsYouCount).toBe(0);
+    expect(activity.subsessionTotalCount).toBe(0);
+  });
+
+  it("keeps an earlier seat thread beneath a current member thread out of delegated lists", () => {
+    const room = makeRoom("room-former-below-current", "Former Below Current", [
+      {
+        memberId: "m-1",
+        threadId: "t-current",
+        formerThreadIds: ["t-old-b"],
+        showInSidebar: false,
+      },
+    ]);
+    const list = makeList([
+      makeSummary("t-current", { updatedAt: 100 }),
+      makeSummary("t-old-b", { parent: "t-current", running: true, updatedAt: 120 }),
+      makeSummary("old-b-child", { parent: "t-old-b", running: true, updatedAt: 300 }),
+    ]);
+    const statuses = makeStatuses([
+      ["t-old-b", { running: true }],
+      ["old-b-child", { running: true }],
+    ]);
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses);
+    expect(delegated.items.map((item) => item.threadId)).toEqual([SessionId("old-b-child")]);
+    expect(delegated.runningCount).toBe(1);
+    expect(delegated.totalCount).toBe(1);
+    expect(delegated.activeSubsessionsByMember["m-1"]).toEqual({
+      totalCount: 1,
+      runningCount: 1,
+      needsYouCount: 0,
+      activeCount: 1,
+    });
+
+    const activity = deriveRoomActivity(room, list, statuses);
+    expect(activity.runningCount).toBe(2);
+    expect(activity.subsessionRunningCount).toBe(1);
+    expect(activity.subsessionTotalCount).toBe(1);
+  });
+
   it("finds owning room for direct members and multi-level descendants", () => {
     const room = makeRoom("room-ret", "Release", [
       { memberId: "m-1", threadId: "t-1", showInSidebar: false },
@@ -379,9 +562,9 @@ describe("group delegated subsession derivation", () => {
     expect(findRoomForThreadOrDescendant([room], SessionId("other"), list)).toBeUndefined();
   });
 
-  it("syncs hidden recursive descendants into GroupStore.sidebarRooms via reconcileSessionList", () => {
+  it("hides current member trees and keeps former member trees visible when reconciling the session list", () => {
     const room = makeRoom("room-sync", "Sync", [
-      { memberId: "m-1", threadId: "t-1", showInSidebar: false },
+      { memberId: "m-1", threadId: "t-1", formerThreadIds: ["former-1"], showInSidebar: false },
     ]);
     const groupStore = new GroupStore({
       selectGroupPanel: () => {},
@@ -405,6 +588,8 @@ describe("group delegated subsession derivation", () => {
       makeSummary("t-1"),
       makeSummary("child-1", { parent: "t-1" }),
       makeSummary("grand-1", { parent: "child-1" }),
+      makeSummary("former-1"),
+      makeSummary("former-child", { parent: "former-1" }),
     ]);
     groupStore.reconcileSessionList(list2);
     expect(groupStore.sidebarRooms.getSnapshot()[0]?.hiddenMemberThreadIds).toEqual([
@@ -554,5 +739,60 @@ describe("group delegated subsession derivation", () => {
     ]);
 
     expect(selectVisibleSubsessions(summary.items, true)).toHaveLength(16);
+  });
+
+  it("carries each delegated thread's own Harness and Role metadata separately from the delegating member", () => {
+    const memberRole: ThreadRoleSnapshot = {
+      slug: "lead",
+      name: "Tech Lead",
+      avatar: "builtin:pm-otter",
+      accentColor: "stone",
+    };
+    const childRole: ThreadRoleSnapshot = {
+      slug: "frontend",
+      name: "Frontend Designer",
+      avatar: "builtin:frontend-otter",
+      accentColor: "rose",
+    };
+    const room = makeRoom("room-ident", "Design Squad", [
+      { memberId: "m-lead", threadId: "t-lead", displayName: "Lead", showInSidebar: false },
+    ]);
+    room.members[0]!.roleSnapshot = memberRole;
+
+    const list = makeList([
+      makeSummary("t-lead", { title: "Lead root", updatedAt: 100 }),
+      makeSummary("sub-role", {
+        title: "UI polish",
+        parent: "t-lead",
+        running: true,
+        updatedAt: 300,
+        harnessIdentity: { id: "antigravity", name: "Antigravity" },
+        roleSnapshot: childRole,
+      }),
+      makeSummary("sub-plain", {
+        title: "Verify build",
+        parent: "t-lead",
+        running: true,
+        updatedAt: 200,
+        harnessIdentity: { id: "codex", name: "Codex" },
+      }),
+    ]);
+
+    const derived = deriveRoomDelegatedThreads(room, list, new Map());
+    expect(derived.items).toHaveLength(2);
+    expect(derived.items[0]).toMatchObject({
+      threadId: SessionId("sub-role"),
+      roleSnapshot: memberRole,
+      threadHarnessId: "antigravity",
+      threadHarnessName: "Antigravity",
+      threadRoleSnapshot: childRole,
+    });
+    expect(derived.items[1]).toMatchObject({
+      threadId: SessionId("sub-plain"),
+      roleSnapshot: memberRole,
+      threadHarnessId: "codex",
+      threadHarnessName: "Codex",
+    });
+    expect(derived.items[1]?.threadRoleSnapshot).toBeUndefined();
   });
 });

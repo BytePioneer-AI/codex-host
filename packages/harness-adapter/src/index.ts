@@ -1,5 +1,20 @@
 import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 
+export {
+  DEFAULT_QR_PNG_MAX_BYTES,
+  createAuthSlotStore,
+  readValidatedQrPngDataUrl,
+  validateLoopbackCallbackUrl,
+  type AuthSlotFileBundle,
+  type AuthSlotIndex,
+  type AuthSlotMetadata,
+  type AuthSlotStore,
+  type CreateAuthSlotStoreOptions,
+  type HarnessAuthCapability,
+  type HarnessAuthPreflightResult,
+  type SaveBeforeSwitchOptions,
+  type SaveBeforeSwitchResult,
+} from "./auth.js";
 export type {
   HarnessCredentialTransfer,
   HarnessCredentialExport,
@@ -12,9 +27,15 @@ export { normalizeLegacyBase64ModelRef } from "./legacy-model-ref.js";
 export { compositeModelRefIds, type CompositeModelIdentity } from "./composite-model-ref.js";
 export { HarnessOutputChannel } from "./output-channel.js";
 export { sanitizeDiagnosticTail, filterAmbientNodeWarnings } from "./diagnostics.js";
+export { redactDiagnosticSecrets } from "./diagnostic-redaction.js";
 export { validateHostQuestionResponse } from "./question.js";
 export { unsupportedSteer } from "./steer.js";
-export { hostDerivedUsageFields, parseHostUsage, parseHostUsageRequest } from "./usage.js";
+export {
+  hostDerivedUsageFields,
+  nativeUsageForPublication,
+  parseHostUsage,
+  parseHostUsageRequest,
+} from "./usage.js";
 export type {
   HostUsage,
   HostUsageCostSource,
@@ -32,6 +53,8 @@ export type {
   CreateSessionInput,
   ForkSessionInput,
   HarnessAdapter,
+  HarnessAuthParams,
+  HarnessAuthStatus,
   HarnessCommandAccepted,
   HarnessCommandCapability,
   HarnessCommandInvocation,

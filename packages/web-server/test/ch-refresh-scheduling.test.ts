@@ -14,7 +14,11 @@ async function settle() {
   for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-async function setup(t: TestContext, host: FakeChHost = new FakeChChannel()) {
+async function setup(
+  t: TestContext,
+  host: FakeChHost = new FakeChChannel(),
+  options: { attachClient?: boolean } = {},
+) {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   let now = 0;
   t.mock.method(Date, "now", () => now);
@@ -28,27 +32,78 @@ async function setup(t: TestContext, host: FakeChHost = new FakeChChannel()) {
   const workspaces = new Workspaces(new DataDir(root), root);
   const events = new EventHub(root);
   const sessions = new ChSessions(host, workspaces, events);
+  const connectClient = () => {
+    let closeSink = () => {};
+    let closed = false;
+    events.handler(
+      {},
+      {
+        id: "test-client",
+        get closed() {
+          return closed;
+        },
+        push: () => {},
+        end: () => {
+          closed = true;
+        },
+        fail: () => {
+          closed = true;
+        },
+        onClose: (cb) => {
+          closeSink = cb;
+        },
+      },
+    );
+    return () => {
+      if (closed) return;
+      closed = true;
+      closeSink();
+    };
+  };
+  const disconnect = options.attachClient === false ? () => {} : connectClient();
   t.after(async () => {
+    disconnect();
     await sessions.close();
     rmSync(root, { recursive: true, force: true });
   });
   const rpc = new RpcRegistry();
   sessions.register(rpc, new StreamRegistry());
-  const list = () => rpc.dispatch("session/list", { args: {} });
+  const list = (request?: Record<string, unknown>) =>
+    rpc.dispatch("session/list", { args: request ? { request } : {} });
   assert.ok((await list()).ok);
   await tick(100);
   host.requests.length = 0;
   const directoryReads = () =>
     host.requests.filter((r) => r.method === "codexhost/thread/catalog/read");
-  return { host, row, workspaces, sessions, rpc, events, tick, list, directoryReads, root };
+  return {
+    host,
+    row,
+    workspaces,
+    sessions,
+    rpc,
+    events,
+    tick,
+    list,
+    directoryReads,
+    root,
+    connectClient,
+    disconnect,
+  };
 }
 
-it("keeps project and pin synchronization without rescanning the event catalog every ten seconds", async (t) => {
+it("skips idle workspace polls and reconciles native projects and pins after a minute", async (t) => {
   const b = await setup(t);
+  const projects = t.mock.method(b.host, "projects");
+  const pins = t.mock.method(b.host, "pins");
   b.host.projectSnapshot.projects.push({ id: "b", name: "B", rootPaths: [join(b.root, "b")] });
   b.host.projectSnapshot.assignments.thread = "b";
   b.host.pinnedIds = ["thread"];
+  for (let i = 0; i < 5; i++) await b.tick(10_000);
+  assert.equal(projects.mock.callCount(), 0);
+  assert.equal(pins.mock.callCount(), 0);
   await b.tick(10_000);
+  assert.equal(projects.mock.callCount(), 1);
+  assert.equal(pins.mock.callCount(), 1);
   assert.equal(b.directoryReads().length, 0);
   assert.equal(
     b.host.requests.some((r) => r.method === "codexhost/thread/ownership/list"),
@@ -59,10 +114,15 @@ it("keeps project and pin synchronization without rescanning the event catalog e
   assert.deepEqual(b.workspaces.pinnedSessionIds(), ["thread"]);
 
   b.host.add("missed-notification", join(b.root, "c"));
-  for (let i = 0; i < 4; i++) await b.tick(10_000);
-  assert.equal(b.directoryReads().length, 0);
-  await b.tick(10_000);
-  assert.equal(b.directoryReads().length, 1, "an unarchived catalog check remains every minute");
+  for (let i = 0; i < 6; i++) await b.tick(10_000);
+  assert.equal(
+    b.directoryReads().length,
+    0,
+    "realtime catalog relies on ChRealtime invalidations instead of unconditional 60s full listAll() polling",
+  );
+  // Explicit refresh still reconciles against the Host on demand.
+  assert.ok((await b.list({ refresh: true })).ok);
+  assert.equal(b.directoryReads().length, 1);
   assert.ok(b.workspaces.ownerOf("missed-notification"));
 });
 
@@ -107,14 +167,30 @@ it("refreshes on lifecycle notifications and reconnect instead of waiting for th
   }
   await b.tick(100);
   assert.equal(b.workspaces.ownerOf("thread")?.path, projectPath);
+  host.pinnedIds = ["thread"];
+  host.changed("thread", "codexhost/thread/pins/changed");
+  await b.tick(100);
+  assert.deepEqual(b.workspaces.pinnedSessionIds(), ["thread"]);
   host.connection(false);
-  await b.tick(60_000);
+  await b.tick(10_000);
   host.requests.length = 0;
   host.add("while-offline", b.root);
+  host.pinnedIds = [];
   host.connection(true);
   await b.tick(100);
   assert.equal(b.directoryReads().length, 1);
   assert.ok(b.workspaces.ownerOf("while-offline"));
+  assert.deepEqual(b.workspaces.pinnedSessionIds(), []);
+});
+
+it("syncs rows discovered by direct reads before the native fallback", async (t) => {
+  const b = await setup(t);
+  b.host.add("direct", join(b.root, "direct"));
+  assert.ok((await b.list({ sessionId: "direct" })).ok);
+  assert.equal(b.workspaces.ownerOf("direct"), undefined);
+  await b.tick(10_000);
+  assert.ok(b.workspaces.ownerOf("direct"));
+  assert.equal(b.directoryReads().length, 0);
 });
 
 it("waits for an organization read before satisfying a concurrent full refresh", async (t) => {
@@ -130,7 +206,7 @@ it("waits for an organization read before satisfying a concurrent full refresh",
       });
     return projects();
   };
-  await b.tick(10_000);
+  await b.tick(60_000);
   const full = b.list();
   await settle();
   assert.equal(b.directoryReads().length, 0);
@@ -149,7 +225,7 @@ it("retains confirmed organization on failure and ignores a read after close", a
     throw new Error("project metadata unavailable");
   };
   const owner = b.workspaces.ownerOf("thread");
-  await b.tick(10_000);
+  await b.tick(60_000);
   assert.deepEqual(b.workspaces.ownerOf("thread"), owner);
   assert.equal(b.directoryReads().length, 0);
   b.host.projects = original;
@@ -164,7 +240,7 @@ it("retains confirmed organization on failure and ignores a read after close", a
     });
     return { projects: [], assignments: {}, projectless: ["thread"] };
   };
-  await b.tick(10_000);
+  await b.tick(60_000);
   await b.sessions.close();
   release();
   await settle();
@@ -195,10 +271,54 @@ it("waits for native pins before publishing a complete first-page result", async
     return [];
   };
   b.row.name = "Updated";
-  const full = b.list();
+  const full = b.list({ refresh: true });
   await settle();
   assert.equal(emitted.length, 0);
   release();
   assert.ok((await full).ok);
   assert.equal(emitted.length, 1);
+});
+
+it("pauses periodic polling when zero Web clients are connected and syncs on first connect", async (t) => {
+  const b = await setup(t, new FakeChChannel(), { attachClient: false });
+  const projectCalls: number[] = [];
+  const originalProjects = b.host.projects.bind(b.host);
+  b.host.projects = async (ids) => {
+    projectCalls.push(ids.length);
+    return originalProjects(ids);
+  };
+  b.host.projectSnapshot.projects.push({ id: "b", name: "B", rootPaths: [join(b.root, "b")] });
+  b.host.projectSnapshot.assignments.thread = "b";
+
+  for (let i = 0; i < 7; i++) await b.tick(10_000);
+  assert.equal(projectCalls.length, 0, "no periodic project sync runs with 0 clients");
+  assert.equal(b.directoryReads().length, 0, "no catalog refresh runs with 0 clients");
+
+  const disconnect = b.connectClient();
+  t.after(disconnect);
+  await settle();
+  assert.equal(projectCalls.length, 1, "first client connect triggers stale workspace/pin sync");
+  assert.equal(
+    b.directoryReads().length,
+    0,
+    "realtime catalog keeps avoiding unconditional full listAll() polling on reconnect",
+  );
+  assert.equal(b.workspaces.ownerOf("thread")?.title, "B");
+});
+
+it("pauses legacy periodic catalog polling with zero Web clients and refreshes on first connect", async (t) => {
+  const legacy = await setup(t, new FakeChHost(), { attachClient: false });
+  legacy.host.add("added-while-idle", join(legacy.root, "idle"));
+  for (let i = 0; i < 2; i++) await legacy.tick(10_000);
+  assert.equal(legacy.directoryReads().length, 0, "no legacy catalog poll runs with 0 clients");
+
+  const disconnectLegacy = legacy.connectClient();
+  t.after(disconnectLegacy);
+  await settle();
+  assert.equal(
+    legacy.directoryReads().length,
+    1,
+    "first client connect triggers stale legacy catalog refresh",
+  );
+  assert.ok(legacy.workspaces.ownerOf("added-while-idle"));
 });

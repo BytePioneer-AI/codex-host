@@ -8,6 +8,7 @@ const createdAt = "2026-01-01T00:00:00.000Z";
 const member = {
   memberId,
   threadId: "thread-1",
+  formerThreadIds: [],
   harnessId: "pi",
   handle: "reviewer",
   displayName: "Reviewer",
@@ -93,7 +94,7 @@ describe("Group Chat contracts", () => {
       memoryVersion,
       ...withoutDefaults
     } = room;
-    const { lastMemoryVersion, ...memberWithoutDefault } = member;
+    const { lastMemoryVersion, formerThreadIds, ...memberWithoutDefault } = member;
     expect(
       contracts.groupRoomSummarySchema.parse({
         ...withoutDefaults,
@@ -102,6 +103,7 @@ describe("Group Chat contracts", () => {
     ).toEqual(room);
     expect(memoryVersion).toBe(0);
     expect(lastMemoryVersion).toBe(0);
+    expect(formerThreadIds).toEqual([]);
     const duplicate = { ...member, memberId: "e6b27a12-47ef-49cc-8781-dd2d6164b877" };
     expect(
       contracts.groupRoomSchema.safeParse({ ...room, members: [member, duplicate] }).success,
@@ -112,6 +114,15 @@ describe("Group Chat contracts", () => {
         members: [member, { ...duplicate, status: "removed" }],
       }).success,
     ).toBe(true);
+  });
+
+  it("keeps the last 32 distinct former threads per seat in order", () => {
+    const threads = Array.from({ length: 33 }, (_, i) => `former-${i}`);
+    const parsed = contracts.groupMemberSchema.parse({
+      ...member,
+      formerThreadIds: [...threads, threads[0]],
+    });
+    expect(parsed.formerThreadIds).toEqual([...threads.slice(2), threads[0]]);
   });
 
   it("keeps pinned default member forward-compatible with v0.34.0 rooms and normalizes legacy reads", () => {
@@ -222,6 +233,14 @@ describe("Group Chat contracts", () => {
       { roomId },
       contracts.groupsStopResultSchema,
       { room: { ...room, relayPaused: true }, clearedPendingMemberIds: [memberId] },
+    ],
+    [
+      "wake/steer",
+      contracts.GROUPS_STEER_WAKE_METHOD,
+      contracts.groupsSteerWakeParamsSchema,
+      { roomId, memberId, expectedTurnId: "turn-1", triggerSeq: 2 },
+      contracts.groupsSteerWakeResultSchema,
+      { room, steered: true },
     ],
     [
       "wake/cancel",
@@ -393,6 +412,101 @@ describe("Group Chat contracts", () => {
         },
       },
     ],
+    [
+      "usage/inspect",
+      contracts.GROUPS_INSPECT_USAGE_METHOD,
+      contracts.groupsInspectUsageParamsSchema,
+      { roomId, memberId },
+      contracts.groupsInspectUsageResultSchema,
+      {
+        roomId,
+        members: [
+          {
+            memberId,
+            threadId: "thread-1",
+            harnessId: "codex",
+            usage: {
+              contextUsedTokens: 120_000,
+              contextWindowTokens: 200_000,
+              totalCostUsd: 1.5,
+            },
+            compactSupported: true,
+            running: false,
+          },
+        ],
+      },
+    ],
+    [
+      "member/compact",
+      contracts.GROUPS_COMPACT_MEMBER_METHOD,
+      contracts.groupsCompactMemberParamsSchema,
+      { roomId, memberId },
+      contracts.groupsCompactMemberResultSchema,
+      {
+        roomId,
+        memberId,
+        threadId: "thread-1",
+        accepted: true,
+        turnId: "compact-1",
+      },
+    ],
+    [
+      "attachment/upload",
+      contracts.GROUPS_UPLOAD_ATTACHMENT_METHOD,
+      contracts.groupsUploadAttachmentParamsSchema,
+      {
+        roomId,
+        name: "diagram.png",
+        mediaType: "image/png",
+        dataBase64: "AQID",
+      },
+      contracts.groupsUploadAttachmentResultSchema,
+      {
+        attachment: {
+          kind: "image",
+          attachmentId: `web-image:${"a".repeat(64)}.png`,
+          name: "diagram.png",
+          path: "/data/web/attachments/images/diagram.png",
+          bytes: 3,
+          mediaType: "image/png",
+          width: 1,
+          height: 1,
+        },
+      },
+    ],
+    [
+      "attachment/readImage",
+      contracts.GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+      contracts.groupsReadAttachmentImageParamsSchema,
+      {
+        roomId,
+        attachmentId: `web-image:${"a".repeat(64)}.png`,
+      },
+      contracts.groupsReadAttachmentImageResultSchema,
+      {
+        mediaType: "image/png",
+        dataBase64: "AQID",
+        bytes: 3,
+        width: 1,
+        height: 1,
+      },
+    ],
+    [
+      "file/open",
+      contracts.GROUPS_OPEN_LOCAL_FILE_METHOD,
+      contracts.groupsOpenLocalFileParamsSchema,
+      {
+        roomId,
+        path: "/workspace/README.md",
+        mode: "reveal",
+        line: 12,
+        column: 4,
+      },
+      contracts.groupsOpenLocalFileResultSchema,
+      {
+        opened: true,
+      },
+    ],
   ] as const)(
     "round-trips %s and registers it in the client channel",
     (suffix, method, paramsSchema, params, resultSchema, result) => {
@@ -404,6 +518,90 @@ describe("Group Chat contracts", () => {
       expect(resultSchema.safeParse({}).success).toBe(false);
     },
   );
+
+  it("enforces attachment upload base64 and readImage exclusive target contracts", () => {
+    expect(contracts.groupsReadAttachmentImageParamsSchema.safeParse({ roomId }).success).toBe(
+      false,
+    );
+    expect(
+      contracts.groupsReadAttachmentImageParamsSchema.safeParse({
+        roomId,
+        attachmentId: `web-image:${"a".repeat(64)}.png`,
+        path: "/workspace/a.png",
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsUploadAttachmentParamsSchema.safeParse({
+        roomId,
+        dataBase64: "not-valid-base64!",
+      }).success,
+    ).toBe(false);
+    expect(contracts.GROUP_ATTACHMENT_RPC_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect(contracts.GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH).toBe(
+      Math.ceil((10 * 1024 * 1024) / 3) * 4,
+    );
+    expect(
+      contracts.groupsUploadAttachmentParamsSchema.safeParse({
+        roomId,
+        dataBase64: "A".repeat(contracts.GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH + 4),
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsOpenLocalFileParamsSchema.safeParse({
+        roomId,
+        path: "/workspace/file.ts",
+        mode: "invalid",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("caps sanitized file names so web-file attachmentIds stay within 256 characters and handles lone surrogates and superscript device names", () => {
+    const cjk21 = `${"中".repeat(21)}.txt`;
+    const sanitized = contracts.sanitizeGroupAttachmentFilename(cjk21, {
+      maxEncodedLength: contracts.GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+    });
+    expect(sanitized).toBe(`${"中".repeat(19)}.txt`);
+    expect(
+      contracts.sanitizeGroupAttachmentFilename(sanitized, {
+        maxEncodedLength: contracts.GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+      }),
+    ).toBe(sanitized);
+
+    const attachmentId = contracts.buildGroupFileAttachmentId("a".repeat(64), sanitized);
+    expect(attachmentId.length).toBeLessThanOrEqual(contracts.GROUP_ATTACHMENT_ID_MAX_LENGTH);
+    expect(
+      contracts.groupsPostMessageParamsSchema.parse({
+        roomId,
+        content: "",
+        attachments: [
+          {
+            kind: "file",
+            attachmentId,
+            name: sanitized,
+            path: `/data/web/attachments/files/${"a".repeat(64)}/${sanitized}`,
+            bytes: 12,
+          },
+        ],
+      }),
+    ).toBeTruthy();
+
+    const withLoneSurrogate = contracts.sanitizeGroupAttachmentFilename("bad\ud800name.txt", {
+      maxEncodedLength: contracts.GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+    });
+    expect(withLoneSurrogate).toBe("bad\ufffdname.txt");
+    expect(() =>
+      contracts.buildGroupFileAttachmentId("a".repeat(64), withLoneSurrogate),
+    ).not.toThrow();
+
+    for (const [raw, expected] of [
+      ["com¹.txt", "_com¹.txt"],
+      ["LPT².log", "_LPT².log"],
+      ["com³", "_com³"],
+    ] as const) {
+      expect(contracts.sanitizeGroupAttachmentFilename(raw)).toBe(expected);
+      expect(contracts.sanitizeGroupAttachmentFilename(expected)).toBe(expected);
+    }
+  });
 
   it("allows omitting defaultCwd on create while still rejecting blank defaultCwd", () => {
     expect(contracts.groupsCreateParamsSchema.parse({ members: [] })).toEqual({ members: [] });
@@ -585,9 +783,16 @@ describe("Group Chat contracts", () => {
       roomId,
       memberId,
     });
+    expect(
+      contracts.groupCliResetMemberParamsSchema.parse({ roomId, memberName: "Field Engineer" }),
+    ).toEqual({
+      roomId,
+      memberName: "Field Engineer",
+    });
     for (const bad of [
       { roomId },
       { roomId, memberId, memberHandle: "reviewer" },
+      { roomId, memberHandle: "reviewer", memberName: "Reviewer" },
       { roomId, memberId, threadId: "thread-2" },
     ]) {
       expect(contracts.groupCliResetMemberParamsSchema.safeParse(bad).success).toBe(false);
@@ -794,5 +999,162 @@ describe("Group Chat contracts", () => {
         unexpectedFlag: true,
       }).success,
     ).toBe(false);
+  });
+
+  it("validates private whisper post params, visibleToMemberIds on messages, and visibility helper", () => {
+    const otherMemberId = "e6b27a12-47ef-49cc-8781-dd2d6164b877";
+    expect(
+      contracts.groupsPostMessageParamsSchema.parse({
+        roomId,
+        content: "@reviewer secret check",
+        targetMemberIds: [memberId],
+        private: true,
+      }),
+    ).toEqual({
+      roomId,
+      content: "@reviewer secret check",
+      targetMemberIds: [memberId],
+      private: true,
+    });
+    for (const invalidPrivate of [
+      { roomId, content: "secret", private: true, mentionAll: true },
+      { roomId, content: "notice", notice: true, private: true },
+      { roomId, content: "secret", private: "yes" },
+    ]) {
+      expect(contracts.groupsPostMessageParamsSchema.safeParse(invalidPrivate).success).toBe(false);
+    }
+
+    const privateMessage = contracts.groupMessageSchema.parse({
+      ...message,
+      visibleToMemberIds: [memberId, otherMemberId],
+    });
+    expect(privateMessage.visibleToMemberIds).toEqual([memberId, otherMemberId]);
+    expect(
+      contracts.groupMessageSchema.safeParse({
+        ...message,
+        visibleToMemberIds: ["not-a-uuid"],
+      }).success,
+    ).toBe(false);
+
+    expect(contracts.isGroupMessageVisibleToMember(message, undefined)).toBe(true);
+    expect(contracts.isGroupMessageVisibleToMember(message, memberId)).toBe(true);
+    expect(contracts.isGroupMessageVisibleToMember(privateMessage, memberId)).toBe(true);
+    expect(contracts.isGroupMessageVisibleToMember(privateMessage, otherMemberId)).toBe(true);
+    expect(
+      contracts.isGroupMessageVisibleToMember(
+        privateMessage,
+        "11111111-1111-4111-8111-111111111111",
+      ),
+    ).toBe(false);
+    expect(contracts.isGroupMessageVisibleToMember(privateMessage, undefined)).toBe(false);
+
+    expect(contracts.groupMemberSchema.parse(member).lastDeliveredPrivate).toBeUndefined();
+    expect(
+      contracts.groupMemberSchema.parse({ ...member, lastDeliveredPrivate: true })
+        .lastDeliveredPrivate,
+    ).toBe(true);
+    expect(
+      contracts.groupMemberSchema.parse({ ...member, lastDeliveredPrivate: false })
+        .lastDeliveredPrivate,
+    ).toBe(false);
+  });
+
+  it("validates curated group room avatars, null reset, fallback resolution, and remote capability", () => {
+    expect(contracts.BUILTIN_GROUP_AVATAR_OTTER_IDS).toHaveLength(9);
+    expect(contracts.BUILTIN_GROUP_AVATAR_STUDIO_IDS).toHaveLength(9);
+    expect(contracts.BUILTIN_GROUP_AVATAR_IDS).toHaveLength(18);
+
+    expect(contracts.groupRoomAvatarSchema.parse("mosaic")).toBe("mosaic");
+    expect(contracts.groupRoomAvatarSchema.parse("stack")).toBe("stack");
+    expect(contracts.groupRoomAvatarSchema.parse("builtin:otter-core-dev")).toBe(
+      "builtin:otter-core-dev",
+    );
+    expect(contracts.groupRoomAvatarSchema.parse("builtin:studio-team-lounge")).toBe(
+      "builtin:studio-team-lounge",
+    );
+    expect(contracts.groupRoomAvatarSchema.safeParse("builtin:unknown-preset").success).toBe(false);
+    expect(contracts.groupRoomAvatarSchema.safeParse("custom:upload.png").success).toBe(false);
+
+    expect(contracts.resolveGroupRoomAvatar(undefined)).toBe("mosaic");
+    expect(contracts.resolveGroupRoomAvatar(null)).toBe("mosaic");
+    expect(contracts.resolveGroupRoomAvatar("stack")).toBe("stack");
+    expect(contracts.resolveGroupRoomAvatar("builtin:otter-research")).toBe(
+      "builtin:otter-research",
+    );
+    expect(contracts.resolveGroupRoomAvatar("builtin:unknown-future")).toBe("mosaic");
+
+    expect(
+      contracts.groupsCreateParamsSchema.parse({
+        title: "Design",
+        avatar: "builtin:studio-design-studio",
+        members: [],
+      }),
+    ).toMatchObject({ avatar: "builtin:studio-design-studio" });
+    expect(
+      contracts.groupsUpdateParamsSchema.parse({
+        roomId,
+        avatar: "stack",
+      }),
+    ).toEqual({ roomId, avatar: "stack" });
+    expect(
+      contracts.groupsUpdateParamsSchema.parse({
+        roomId,
+        avatar: null,
+      }),
+    ).toEqual({ roomId, avatar: null });
+    expect(
+      contracts.groupsUpdateParamsSchema.safeParse({
+        roomId,
+        avatar: "builtin:not-real",
+      }).success,
+    ).toBe(false);
+
+    // Read schemas stay forward-compatible: unknown preset IDs degrade to "mosaic".
+    const baseRoom = {
+      roomId,
+      title: "Future Peer Room",
+      defaultCwd: "/workspace/demo",
+      unmentionedPolicy: "none" as const,
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 0,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-12-19T00:00:00.000Z",
+      updatedAt: "2026-12-19T00:00:00.000Z",
+      members: [],
+    };
+    expect(
+      contracts.groupsListResultSchema.parse({
+        rooms: [{ ...baseRoom, avatar: "builtin:otter-future" }],
+      }).rooms[0]?.avatar,
+    ).toBe("mosaic");
+    expect(
+      contracts.groupsGetResultSchema.parse({
+        room: { ...baseRoom, avatar: "builtin:studio-future" },
+        messages: [],
+        hasMore: false,
+      }).room?.avatar,
+    ).toBe("mosaic");
+    expect(contracts.groupRoomSchema.parse(baseRoom).avatar).toBeUndefined();
+
+    expect(
+      contracts.remotePeerCapabilitiesSchema.parse({ groupRoomAvatar: 1, futureCap: 1 }),
+    ).toEqual({ groupRoomAvatar: 1 });
+    expect(
+      contracts.groupRoomRemoteHostSchema.parse({
+        hostId: "remote-peer:peer-1",
+        displayName: "Mac Mini",
+        roomAvatar: true,
+        futureField: "ignored",
+      }),
+    ).toEqual({
+      hostId: "remote-peer:peer-1",
+      displayName: "Mac Mini",
+      roomAvatar: true,
+    });
   });
 });

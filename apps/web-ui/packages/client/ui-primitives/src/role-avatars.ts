@@ -1,9 +1,6 @@
 /** Browser-side Role avatar addressing and the muted accent palette shared by every Role surface. */
-import {
-  peerIdFromRemoteHostId,
-  type RoleAccentColor,
-  type RoleAvatar,
-} from "@codexhost/shared-contracts";
+import { peerIdFromRemoteHostId } from "@codexhost/shared-contracts/remote-peers";
+import type { RoleAccentColor, RoleAvatar } from "@codexhost/shared-contracts/roles";
 
 /** Low-saturation swatch per Role accent; used only for hairline rings and ribbon tints. */
 export const ROLE_ACCENT_SWATCHES: Readonly<Record<RoleAccentColor, string>> = {

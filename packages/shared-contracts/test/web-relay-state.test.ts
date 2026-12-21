@@ -1,9 +1,12 @@
 import { expect, it } from "vitest";
 import {
   webAccessStateSchema,
+  webRelayConnectionErrorCodeSchema,
   webRelayHostSchema,
   webRelayNameSchema,
+  webRelayPinSchema,
   webRelayStateSchema,
+  webRelayUrlSchema,
 } from "../src/web-access-tokens.js";
 
 it("retains refusal reasons, capacity retry, remembered hostname and quota recovery", () => {
@@ -86,4 +89,80 @@ it("requires certificate state on registered relays and retains issuance/failure
       certificate: { issuing: true },
     });
   }
+});
+
+it("accepts Relay v2 connected state without certificate and validates Relay v2 URLs and pins", () => {
+  const v2State = {
+    status: "connected",
+    protocol: "v2",
+    url: "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    relayUrl: "https://ws.chost.dev",
+  };
+  expect(webRelayStateSchema.parse(v2State)).toEqual(v2State);
+  expect(
+    webRelayStateSchema.parse({ status: "connecting", protocol: "v2", reason: "draining" }),
+  ).toEqual({
+    status: "connecting",
+    protocol: "v2",
+    reason: "draining",
+  });
+  for (const errorCode of [
+    "timeout",
+    "refused",
+    "dns",
+    "tls-cert",
+    "tls-pin",
+    "http-status",
+    "network",
+  ] as const) {
+    expect(webRelayConnectionErrorCodeSchema.parse(errorCode)).toBe(errorCode);
+    const connectingState = {
+      status: "connecting" as const,
+      protocol: "v2" as const,
+      reason: "unreachable" as const,
+      errorCode,
+      ...(errorCode === "http-status" ? { httpStatus: 502 } : {}),
+    };
+    expect(webRelayStateSchema.parse(connectingState)).toEqual(connectingState);
+  }
+  expect(
+    webRelayStateSchema.safeParse({
+      status: "connecting",
+      protocol: "v2",
+      reason: "unreachable",
+      errorCode: "unknown-code",
+    }).success,
+  ).toBe(false);
+  for (const badStatus of [99, 600, 502.5]) {
+    expect(
+      webRelayStateSchema.safeParse({
+        status: "connecting",
+        protocol: "v2",
+        reason: "unreachable",
+        errorCode: "http-status",
+        httpStatus: badStatus,
+      }).success,
+      String(badStatus),
+    ).toBe(false);
+  }
+  for (const url of [
+    "https://ws.chost.dev",
+    "https://192.0.2.10:18443",
+    "https://example.com:8443/relay",
+    "http://127.0.0.1:8080",
+    "wss://relay.example.com/v2",
+  ]) {
+    expect(webRelayUrlSchema.safeParse(url).success, url).toBe(true);
+  }
+  for (const bad of [
+    "",
+    "relay.example.com",
+    "ftp://example.com",
+    "https://user:pass@example.com",
+  ]) {
+    expect(webRelayUrlSchema.safeParse(bad).success, bad).toBe(false);
+  }
+  expect(webRelayPinSchema.safeParse("A".repeat(43)).success).toBe(true);
+  expect(webRelayPinSchema.safeParse("short").success).toBe(false);
 });

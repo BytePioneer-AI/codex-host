@@ -211,22 +211,42 @@
 
 @media (max-width: 600px) {
   .row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 12px;
+    padding: 12px 0;
   }
 
   .text {
-    flex: auto;
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+
+  .desc {
+    display: none;
   }
 
   .controls {
-    justify-content: flex-start;
-    flex-wrap: wrap;
+    flex: none;
+    justify-content: flex-end;
+    flex-wrap: nowrap;
   }
 
   .button {
-    min-height: 44px;
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: var(--dsw-font-xs-13-font-size);
+  }
+
+  .opacityRow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .opacityRow .text {
+    flex: auto;
   }
 
   .sliderWrap {

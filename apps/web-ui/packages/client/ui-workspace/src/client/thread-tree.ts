@@ -132,8 +132,7 @@ export interface ThreadChildrenMoreInfo {
   readonly retry: boolean;
 }
 
-/** Number of server-reported unarchived descendants not yet loaded in the browser's session list. */
-export function unloadedThreadDescendantCount(node: {
+interface ThreadDescendantCounts {
   readonly serverDescendantCount?: number | undefined;
   readonly tree?:
     | {
@@ -141,7 +140,14 @@ export function unloadedThreadDescendantCount(node: {
         readonly unarchivedDescendantCount?: number | undefined;
       }
     | undefined;
-}): number {
+}
+
+/** Number of unarchived descendants still expected by this browser's session list. */
+export function unloadedThreadDescendantCount(
+  node: ThreadDescendantCounts,
+  loadState: ThreadChildrenLoadState = "idle",
+): number {
+  if (loadState === "done") return 0;
   const loadedUnarchived = node.tree?.unarchivedDescendantCount ?? node.tree?.descendantCount ?? 0;
   const server =
     typeof node.serverDescendantCount === "number" &&
@@ -152,35 +158,21 @@ export function unloadedThreadDescendantCount(node: {
   return Math.max(0, server - loadedUnarchived);
 }
 
-/** Authoritative descendant count: loaded descendants plus any remaining unloaded unarchived descendants. */
-export function effectiveThreadDescendantCount(node: {
-  readonly serverDescendantCount?: number | undefined;
-  readonly tree?:
-    | {
-        readonly descendantCount: number;
-        readonly unarchivedDescendantCount?: number | undefined;
-      }
-    | undefined;
-}): number {
-  const loaded = node.tree?.descendantCount ?? 0;
-  return loaded + unloadedThreadDescendantCount(node);
+/** Use the live display tree after the last page. Until then, include the server's estimate. */
+export function effectiveThreadDescendantCount(
+  node: ThreadDescendantCounts,
+  loadState: ThreadChildrenLoadState = "idle",
+): number {
+  return (node.tree?.descendantCount ?? 0) + unloadedThreadDescendantCount(node, loadState);
 }
 
 /** Derive overflow-button visibility, remaining count, and local-vs-server pagination state. */
 export function threadChildrenMoreInfo(
-  node: {
-    readonly serverDescendantCount?: number | undefined;
-    readonly tree?:
-      | {
-          readonly descendantCount: number;
-          readonly unarchivedDescendantCount?: number | undefined;
-        }
-      | undefined;
-  },
+  node: ThreadDescendantCounts,
   localHiddenCount: number,
   loadState: ThreadChildrenLoadState = "idle",
 ): ThreadChildrenMoreInfo {
-  const unloadedCount = loadState === "done" ? 0 : unloadedThreadDescendantCount(node);
+  const unloadedCount = unloadedThreadDescendantCount(node, loadState);
   const loading = localHiddenCount === 0 && loadState === "loading";
   const retry = localHiddenCount === 0 && loadState === "retry" && unloadedCount > 0;
   const needsServerFetch = localHiddenCount === 0 && unloadedCount > 0;
@@ -265,14 +257,32 @@ export function threadChildrenWindow<T extends ThreadWindowChild>(
   return { rows, hiddenCount: children.length - rows.length };
 }
 
+/**
+ * Row-key projection prefix (e.g. `session:`, `recent:`, `linked:<group>:`,
+ * `group:<roomId>:`, `pinned-group:<roomId>:`, `recent-group:<roomId>:`,
+ * `activity-group:<roomId>:`).
+ */
+export function threadTreeRowKeyPrefix(rowKey: string): string {
+  if (rowKey.startsWith("linked:")) {
+    const secondColon = rowKey.indexOf(":", "linked:".length);
+    if (secondColon !== -1) return rowKey.slice(0, secondColon + 1);
+  }
+  if (
+    rowKey.startsWith("activity-group:") ||
+    rowKey.startsWith("recent-group:") ||
+    rowKey.startsWith("pinned-group:") ||
+    rowKey.startsWith("group:")
+  ) {
+    const firstColon = rowKey.indexOf(":");
+    const secondColon = rowKey.indexOf(":", firstColon + 1);
+    if (secondColon !== -1) return rowKey.slice(0, secondColon + 1);
+  }
+  return rowKey.startsWith("recent:") ? "recent:" : "session:";
+}
+
 /** Row key for an expanded parent's "Show more children" control, matching its tree prefix for keyboard navigation. */
 export function threadChildrenOverflowKey(parentId: string, parentRowKey: string): string {
-  const prefix = parentRowKey.startsWith("linked:")
-    ? parentRowKey.slice(0, parentRowKey.indexOf(":", "linked:".length) + 1)
-    : parentRowKey.startsWith("recent:")
-      ? "recent:"
-      : "session:";
-  return `${prefix}overflow-children:${parentId}`;
+  return `${threadTreeRowKeyPrefix(parentRowKey)}overflow-children:${parentId}`;
 }
 
 /** Preorder rows for one browser's explicit expansion state and optional per-parent child window. */
@@ -468,4 +478,68 @@ export function pruneThreadTree<
     result.push(...visit(root, 0, null).nodes);
   }
   return result;
+}
+
+/** Index every node in a display forest by id (roots and nested descendants alike). */
+export function indexThreadForest<
+  T extends { readonly id: string; readonly tree?: { readonly children?: readonly T[] } },
+>(roots: readonly T[]): Map<string, T> {
+  const byId = new Map<string, T>();
+  const stack: T[] = [...roots];
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    byId.set(node.id, node);
+    for (const child of node.tree?.children ?? []) stack.push(child);
+  }
+  return byId;
+}
+
+/**
+ * Project an existing thread subtree under an outer parent (such as a Group Chat row),
+ * shifting every descendant's visual depth while preserving recursive delegation structure.
+ */
+export function shiftThreadTreeDepth<
+  T extends {
+    readonly id: string;
+    readonly tree?: {
+      readonly depth?: number;
+      readonly parentId?: string | null;
+      readonly children?: readonly T[];
+      readonly descendantIds: readonly string[];
+      readonly descendantCount?: number;
+      readonly unarchivedDescendantCount?: number;
+      readonly activity: {
+        readonly running: number;
+        readonly pendingInteraction: number;
+        readonly completed?: number;
+      };
+      readonly updatedAt?: number;
+    };
+  },
+>(node: T, depthOffset: number, parentId: string | null): T {
+  const visit = (item: T, depth: number, nextParentId: string | null): T => {
+    const info = item.tree;
+    const children = info?.children ?? [];
+    const shiftedChildren =
+      children.length === 0 ? children : children.map((child) => visit(child, depth + 1, item.id));
+    return {
+      ...item,
+      tree: info
+        ? {
+            ...info,
+            depth,
+            parentId: nextParentId,
+            children: shiftedChildren,
+          }
+        : {
+            depth,
+            parentId: nextParentId,
+            children: [],
+            descendantIds: [],
+            descendantCount: 0,
+            unarchivedDescendantCount: 0,
+            activity: { running: 0, pendingInteraction: 0, completed: 0 },
+          },
+    };
+  };
+  return visit(node, depthOffset, parentId);
 }

@@ -1,9 +1,16 @@
 const HOVER_DELAY_MS = 450;
 let nextTooltipId = 0;
 
-export function mountRendererRailTooltip(button: HTMLButtonElement, label: string) {
+export type RendererRailTooltipPlacement = "right" | "top" | "bottom";
+
+export function mountRendererRailTooltip(
+  button: HTMLButtonElement,
+  label: string,
+  initialPlacement: RendererRailTooltipPlacement = "right",
+) {
   const doc = button.ownerDocument;
   const view = doc.defaultView ?? window;
+  let placement: RendererRailTooltipPlacement = initialPlacement;
   const tooltip = doc.createElement("div");
   tooltip.id = `codexhost-rail-tooltip-${++nextTooltipId}`;
   tooltip.setAttribute("role", "tooltip");
@@ -26,6 +33,22 @@ export function mountRendererRailTooltip(button: HTMLButtonElement, label: strin
   };
   const position = (): void => {
     const anchor = button.getBoundingClientRect();
+    if (placement === "top" || placement === "bottom") {
+      tooltip.style.maxWidth = `${Math.max(0, Math.min(280, view.innerWidth - 8))}px`;
+      const width = tooltip.offsetWidth;
+      const height = tooltip.offsetHeight;
+      const centeredLeft = anchor.left + (anchor.width - width) / 2;
+      const left = Math.max(4, Math.min(centeredLeft, view.innerWidth - width - 4));
+      let top = placement === "top" ? anchor.top - height - 6 : anchor.bottom + 6;
+      if (placement === "top" && top < 4) {
+        top = anchor.bottom + 6;
+      } else if (placement === "bottom" && top + height > view.innerHeight - 4) {
+        top = anchor.top - height - 6;
+      }
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${Math.max(4, Math.min(top, view.innerHeight - height - 4))}px`;
+      return;
+    }
     const left = anchor.right + 2;
     tooltip.style.left = `${left}px`;
     tooltip.style.maxWidth = `${Math.max(0, Math.min(280, view.innerWidth - left - 4))}px`;
@@ -86,6 +109,11 @@ export function mountRendererRailTooltip(button: HTMLButtonElement, label: strin
   return {
     setLabel(nextLabel: string): void {
       tooltip.textContent = nextLabel;
+      if (!tooltip.hidden) position();
+    },
+    setPlacement(nextPlacement: RendererRailTooltipPlacement): void {
+      if (placement === nextPlacement) return;
+      placement = nextPlacement;
       if (!tooltip.hidden) position();
     },
     dispose(): void {

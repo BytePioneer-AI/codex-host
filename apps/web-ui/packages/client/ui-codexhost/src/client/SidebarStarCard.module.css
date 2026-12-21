@@ -311,7 +311,7 @@
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.56;
   transition:
     opacity 140ms ease,
     color 140ms ease,

@@ -24,10 +24,9 @@
 .settings-delegation__head .settings-section-label {
   margin: 0;
   padding: 0;
-  font-size: 24px;
+  font-size: 18px;
   font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.25;
+  line-height: 26px;
 }
 
 .settings-delegation__head .settings-page-description {
@@ -996,7 +995,7 @@
   }
 
   .settings-delegation__head .settings-section-label {
-    font-size: 21px;
+    font-size: 20px;
   }
 
   .settings-delegation__diagram {
@@ -1141,6 +1140,12 @@
 
   .settings-delegation__effective-cell {
     grid-area: eff;
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .settings-delegation__select {
+    font-size: 16px;
   }
 }
 

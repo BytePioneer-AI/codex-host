@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { CopilotClient, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, SessionEvent } from "@microsoft/copilot-sdk";
 import { CopilotAdapter } from "../src/adapter.js";
 import { createCopilotClient } from "../src/client.js";
 import { checkpoint, sessionRef } from "../src/refs.js";
@@ -60,8 +60,8 @@ describe("Copilot derived resource failures", () => {
       forceStop: vi.fn(async () => {}),
     };
     vi.mocked(createCopilotClient)
-      .mockReturnValueOnce(inspect as unknown as CopilotClient)
-      .mockReturnValueOnce(child as unknown as CopilotClient);
+      .mockResolvedValueOnce(inspect as unknown as CopilotClient)
+      .mockResolvedValueOnce(child as unknown as CopilotClient);
     const adapter = new CopilotAdapter({ CODEXHOST_COPILOT_COMMAND: process.execPath });
     try {
       const result = await adapter.open({

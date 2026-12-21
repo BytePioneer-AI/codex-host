@@ -58,7 +58,7 @@ describe("Host-confirmed Agent grouping", () => {
     expect(store.sectionOf("pi")).toBe("main");
   });
 
-  it("orders only discovered plugins, with new plugins appended by name", () => {
+  it("orders only discovered plugins including Codex, with new plugins appended by name", () => {
     const store = createAgentGroupPreferenceStore(null);
     const catalog = [
       { id: "z-new", name: "Alpha" },
@@ -69,15 +69,68 @@ describe("Host-confirmed Agent grouping", () => {
       { id: "codex", name: "Codex" },
     ];
     expect(store.list(new Set(["pi"]), catalog)).toEqual([
+      { agent: "codex", section: "main" },
       { agent: "pi", section: "more" },
       { agent: "claude-code", section: "main" },
       { agent: "grok", section: "main" },
       { agent: "z-new", section: "main" },
       { agent: "a-new", section: "main" },
     ]);
+    expect(store.list(new Set(["codex", "pi"]), catalog)[0]).toEqual({
+      agent: "codex",
+      section: "more",
+    });
     expect(store.list()).toEqual([]);
     store.replace([{ agent: "removed-plugin", section: "main" }]);
     expect(store.list(undefined, [])).toEqual([]);
+  });
+
+  it("supports reordering Codex, moving Codex to More, legacy configs without Codex, and reset", () => {
+    const store = createAgentGroupPreferenceStore(null);
+    const catalog = [
+      { id: "codex", name: "Codex" },
+      { id: "pi", name: "Pi" },
+      { id: "claude-code", name: "Claude Code" },
+    ];
+    const writer = vi.fn((entries) => store.replace(entries));
+    store.setWriter(writer);
+    store.setSyncStatus("ready");
+
+    // Legacy saved preferences omitting Codex keep Codex leading in Main.
+    store.replace([
+      { agent: "claude-code", section: "main" },
+      { agent: "pi", section: "more" },
+    ]);
+    expect(store.list(undefined, catalog)).toEqual([
+      { agent: "codex", section: "main" },
+      { agent: "claude-code", section: "main" },
+      { agent: "pi", section: "more" },
+    ]);
+
+    // Dragging Codex below Claude Code persists Codex in its new position.
+    store.moveAgent("codex", "main", "pi", catalog);
+    expect(store.list(undefined, catalog)).toEqual([
+      { agent: "claude-code", section: "main" },
+      { agent: "codex", section: "main" },
+      { agent: "pi", section: "more" },
+    ]);
+
+    // Moving Codex to More folds it like any other Harness.
+    store.moveAgent("codex", "more", null, catalog);
+    expect(store.sectionOf("codex")).toBe("more");
+    expect(store.list(undefined, catalog)).toEqual([
+      { agent: "claude-code", section: "main" },
+      { agent: "pi", section: "more" },
+      { agent: "codex", section: "more" },
+    ]);
+
+    // Resetting restores default order with Codex back at the top of Main.
+    store.resetToDefault();
+    expect(store.list(undefined, catalog)).toEqual([
+      { agent: "codex", section: "main" },
+      { agent: "pi", section: "main" },
+      { agent: "claude-code", section: "main" },
+    ]);
   });
 
   it("preserves custom order and groups, appending unrecorded plugins in default order", () => {

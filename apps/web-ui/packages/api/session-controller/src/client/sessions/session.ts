@@ -5,7 +5,7 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   type WebToolOutputReference,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
 import { ToolOutputCache } from "../tool-output.ts";
 import { estimateJournalBytes, estimateUnknownBytes } from "../memory-budget.ts";
 import type { InboxState, InboxTarget } from "@deepseek-ai/dsh-agent/types";
@@ -33,6 +33,7 @@ import type {
 import type {
   BeginSubmissionInput,
   PendingSubmissionRetirement,
+  PromptOptions,
   SessionFace,
   SubmissionHandle,
 } from "../contract/session.ts";
@@ -69,6 +70,15 @@ function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFai
         ? error
         : fallbackMessage;
   return new RemoteError("gateway/internal", message, {}, { cause: error });
+}
+
+/** The gateway also forwards Host error codes outside the local Remote vocabulary. */
+function isUnconfirmedSend(error: RemoteFailure): boolean {
+  if (error.code === "gateway/internal") return error.details.carrierFailure === true;
+  const code: string = error.code;
+  if (code === "remote/outcome-unknown") return true;
+  if (code !== "host/rejected" || !("hostCode" in error.details)) return false;
+  return error.details.hostCode === -32090 || error.details.hostCode === -32093;
 }
 
 function projectionsBaseline(value: SessionProjectionBaseline): ProjectionsBaseline {
@@ -152,6 +162,15 @@ export class Session implements SessionFace {
   private readonly onEngaged: SessionOptions["onEngaged"];
   private readonly assistantStream = new ClientAssistantStream();
   private running = false;
+  /** Browser-local start anchor owned by the idle submission that starts the next running Turn. */
+  private localRunAnchor:
+    | {
+        readonly requestId: SessionRequestId;
+        readonly time: number;
+        admitted: boolean;
+        unconfirmed: boolean;
+      }
+    | undefined;
   private address: SubagentAddress | undefined;
   private parentAvailable: boolean | undefined;
   /**
@@ -191,6 +210,7 @@ export class Session implements SessionFace {
       readonly onObserved?:
         ((attachments: readonly (ImageAttachmentRef | FileAttachmentRef)[]) => void) | undefined;
       readonly onRetire?: ((retirement: PendingSubmissionRetirement) => void) | undefined;
+      accepted: boolean;
       observed: boolean;
       retiring: boolean;
     }
@@ -300,12 +320,14 @@ export class Session implements SessionFace {
         ? "steering"
         : "queued"
       : "transcript";
+    const submissionTime = Date.now();
+    if (placement === "transcript") this.recordLocalRunAnchor(requestId, submissionTime);
     this.pendingSubmissions = [
       ...this.pendingSubmissions,
       {
         requestId,
         placement,
-        time: Date.now(),
+        time: submissionTime,
         text: input.text,
         attachments: input.attachments,
       },
@@ -315,6 +337,7 @@ export class Session implements SessionFace {
       expectedTurnId: input.mode === "steer" ? this.activeTurnForSteering() : null,
       onObserved: input.onObserved,
       onRetire: input.onRetire,
+      accepted: false,
       observed: false,
       retiring: false,
     });
@@ -335,20 +358,45 @@ export class Session implements SessionFace {
     target = target.submissionOwner();
     if (target === this || this.submissionTarget !== undefined) return [];
     const ids = this.pendingSubmissions.map((submission) => submission.requestId);
-    if (ids.length === 0) return ids;
-    target.pendingSubmissions = [...target.pendingSubmissions, ...this.pendingSubmissions];
+    const anchor = this.localRunAnchor;
+    if (ids.length === 0 && anchor === undefined) return ids;
+    if (ids.length > 0) {
+      target.pendingSubmissions = [...target.pendingSubmissions, ...this.pendingSubmissions];
+    }
+    if (
+      anchor !== undefined &&
+      (target.localRunAnchor === undefined || target.localRunAnchor.unconfirmed)
+    ) {
+      target.localRunAnchor = { ...anchor };
+    }
     for (const id of ids) {
       const settlement = this.submissionSettlements.get(id);
       if (settlement !== undefined) target.submissionSettlements.set(id, settlement);
       const inFlight = this.inFlightPrompts.get(id);
       if (inFlight !== undefined) target.inFlightPrompts.set(id, inFlight);
     }
+    if (anchor !== undefined && !ids.includes(anchor.requestId)) {
+      const inFlight = this.inFlightPrompts.get(anchor.requestId);
+      if (inFlight !== undefined) target.inFlightPrompts.set(anchor.requestId, inFlight);
+    }
     this.submissionSettlements.clear();
     this.submissionTarget = target;
     target.promptAttempted ||= this.promptAttempted;
     // The target can already have a follow baseline when binding arrives again.
-    for (const { event } of target.eventSource.getSnapshot().entries)
-      target.observeSubmissionEvent(event);
+    const previouslyAdmittedAnchor = target.localRunAnchor?.admitted === true;
+    const entries = target.eventSource.getSnapshot().entries;
+    for (const { event } of entries) target.observeSubmissionEvent(event);
+    if (
+      target.localRunAnchor?.admitted &&
+      isAnchorTurnClosedInWindow(
+        entries,
+        target.hasMore,
+        target.localRunAnchor.requestId,
+        previouslyAdmittedAnchor,
+      )
+    ) {
+      target.localRunAnchor = undefined;
+    }
     target.observeSubmissionInbox();
     target.notifier.markDirty();
     return ids;
@@ -369,22 +417,28 @@ export class Session implements SessionFace {
   }
 
   /**
-   * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError.
+   * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError
+   * unless suppressed by `options.suppressError`.
    * @param content - text, browser-owned temporary image uploads, and staged-file receipts.
    * @param mode - queue appends after the current turn; steer interrupts it.
    * @param signal - optional caller cancellation for the complete admission round-trip.
    * @param requestId - identity from {@link beginSubmission}; a failed identified prompt retires its echo.
-   * @returns the prompt result (also mirrored into promptError on failure).
+   * @param options - optional delivery controls.
+   * @returns the prompt result (also mirrored into promptError on unsuppressed failure).
    */
   async prompt(
     content: PromptContentPart[],
     mode: "queue" | "steer",
     signal?: AbortSignal,
     requestId?: SessionRequestId,
+    options?: PromptOptions,
   ): Promise<RemoteResult<SessionPromptValue>> {
     if (this.submissionTarget !== undefined)
-      return this.submissionTarget.prompt(content, mode, signal, requestId);
+      return this.submissionTarget.prompt(content, mode, signal, requestId, options);
     const submittedRequestId = requestId ?? (randomUUID() as SessionRequestId);
+    if (requestId === undefined && !this.running) {
+      this.recordLocalRunAnchor(submittedRequestId, Date.now());
+    }
     this.promptError = null;
     this.lastAgentError = null;
     // Synchronous, before the first await: the blank → engaging edge must be
@@ -459,17 +513,29 @@ export class Session implements SessionFace {
       const owner = this.submissionOwner();
       if (
         !result.ok &&
-        result.error.code === "remote/outcome-unknown" &&
+        isUnconfirmedSend(result.error) &&
         owner.hasObservedPrompt(submittedRequestId)
       )
         result = { ok: true, value: { accepted: true } };
       if (!result.ok) {
-        if (requestId !== undefined) owner.retireFailedSubmission(requestId);
-        owner.promptError = { op: "send", error: result.error, requestId: submittedRequestId };
+        const preserveRunAnchor = isUnconfirmedSend(result.error);
+        if (requestId !== undefined) {
+          owner.retireFailedSubmission(requestId, { preserveRunAnchor });
+        } else {
+          owner.settleFailedLocalRunAnchor(submittedRequestId, preserveRunAnchor);
+        }
+        if (!options?.suppressError?.(result.error)) {
+          owner.promptError = { op: "send", error: result.error, requestId: submittedRequestId };
+        }
         owner.notifier.markDirty();
         return result;
       }
+      if (requestId !== undefined) {
+        const settled = owner.submissionSettlements.get(requestId);
+        if (settled !== undefined) settled.accepted = true;
+      }
       owner.acceptPrompt();
+      if (requestId !== undefined) owner.reconcileAcceptedSteer(requestId);
       return result;
     } finally {
       if (this.inFlightPrompts.get(submittedRequestId) === inFlight)
@@ -511,9 +577,12 @@ export class Session implements SessionFace {
   private confirmPrompt(requestId: SessionRequestId): void {
     const inFlight = this.inFlightPrompts.get(requestId);
     if (inFlight) inFlight.observed = true;
+    if (this.localRunAnchor?.requestId === requestId) {
+      this.localRunAnchor.unconfirmed = false;
+    }
     if (
       this.promptError?.op !== "send" ||
-      this.promptError.error.code !== "remote/outcome-unknown" ||
+      !isUnconfirmedSend(this.promptError.error) ||
       this.promptError.requestId !== requestId
     )
       return;
@@ -801,7 +870,10 @@ export class Session implements SessionFace {
       this.notifier.markDirty();
     }
     if (running) this.firstPromptPendingTurn = false;
+    // Only a real running → idle edge ends the local clock. A repeated idle
+    // relay during pending upload or submission must not erase a fresh anchor.
     if (this.running === running) return;
+    if (!running) this.localRunAnchor = undefined;
     this.running = running;
     this.notifier.markDirty();
   }
@@ -965,6 +1037,9 @@ export class Session implements SessionFace {
         break;
       case "projection":
         this.projections.applyLive(change.key, change.value, SessionSeq(change.seq));
+        if (change.key === WEB_ACTIVE_TURN_PROJECTION) {
+          this.retireOrphanedSteeringSubmissions({ activeTurnChanged: true });
+        }
         if (change.key === "subagent" && this.address?.mode === "unknown") {
           this.notifier.markDirty();
         }
@@ -1027,13 +1102,30 @@ export class Session implements SessionFace {
         }
       }
     }
+    const previouslyAdmittedAnchor = this.localRunAnchor?.admitted === true;
     for (const entry of visible) this.observeSubmissionEvent(entry.event);
+    if (
+      this.localRunAnchor?.admitted &&
+      isAnchorTurnClosedInWindow(
+        visible,
+        hasMore,
+        this.localRunAnchor.requestId,
+        previouslyAdmittedAnchor,
+      )
+    ) {
+      this.localRunAnchor = undefined;
+    }
     if (projections !== undefined) {
       const inbox = projections.values.inbox as InboxState | undefined;
       for (const target of ["next-turn", "next-step"] as const) {
         this.observeSubmissionInsertions(target, inbox?.[target] ?? [], 0, projections.asOfSeq);
       }
     }
+    this.retireOrphanedSteeringSubmissions({
+      activeTurnChanged:
+        projections !== undefined && Object.hasOwn(projections.values, WEB_ACTIVE_TURN_PROJECTION),
+      windowClosed: isWindowTailTurnClosed(visible, hasMore),
+    });
     this.notifier.markDirty();
   }
 
@@ -1100,7 +1192,15 @@ export class Session implements SessionFace {
     // registered by the feed subscribers above, so the echo-retirement frame
     // scheduled here always runs after the durable node became renderable.
     this.observeSubmissionEvent(event);
-    return awaitingFirstTurn !== this.firstPromptPendingTurn;
+    let anchorCleared = false;
+    if (event.type === "turn/end") {
+      if (this.localRunAnchor?.admitted) {
+        this.localRunAnchor = undefined;
+        anchorCleared = true;
+      }
+      this.retireOrphanedSteeringSubmissions({ liveTurnEnded: true });
+    }
+    return awaitingFirstTurn !== this.firstPromptPendingTurn || anchorCleared;
   }
 
   /** Observe durable acceptance even when insertion and claim share one projection notification. */
@@ -1186,6 +1286,10 @@ export class Session implements SessionFace {
     const source = message.source;
     if (source.kind !== "user" || !("rpcId" in source)) return;
     this.confirmPrompt(source.rpcId);
+    if (admitted && this.localRunAnchor?.requestId === source.rpcId) {
+      this.localRunAnchor.admitted = true;
+      this.localRunAnchor.unconfirmed = false;
+    }
     const settlement = this.submissionSettlements.get(source.rpcId);
     if (settlement === undefined || settlement.retiring) return;
     if (!admitted) {
@@ -1259,26 +1363,109 @@ export class Session implements SessionFace {
     });
   }
 
+  /** Retire an accepted steer if its target turn already ended before prompt() resolved. */
+  private reconcileAcceptedSteer(requestId: SessionRequestId): void {
+    const settlement = this.submissionSettlements.get(requestId);
+    if (
+      settlement === undefined ||
+      settlement.placement !== "steering" ||
+      !settlement.accepted ||
+      settlement.admitted !== undefined ||
+      settlement.retiring ||
+      settlement.receipt !== undefined ||
+      settlement.expectedTurnId === null
+    ) {
+      return;
+    }
+    const activeTurnId = this.activeTurnForSteering();
+    if (activeTurnId !== null && activeTurnId !== settlement.expectedTurnId) {
+      this.retireFailedSubmission(requestId);
+    }
+  }
+
+  /** Retire accepted, unadmitted steering echoes whose targeted turn has ended without inbox receipts. */
+  private retireOrphanedSteeringSubmissions(options: {
+    readonly activeTurnChanged?: boolean;
+    readonly liveTurnEnded?: boolean;
+    readonly windowClosed?: boolean;
+  }): void {
+    if (this.submissionSettlements.size === 0) return;
+    const activeTurnId = this.activeTurnForSteering();
+    for (const [requestId, settlement] of [...this.submissionSettlements]) {
+      if (
+        settlement.placement !== "steering" ||
+        !settlement.accepted ||
+        settlement.admitted !== undefined ||
+        settlement.retiring ||
+        settlement.receipt !== undefined
+      ) {
+        continue;
+      }
+      if (settlement.expectedTurnId !== null) {
+        if (options.activeTurnChanged && activeTurnId !== settlement.expectedTurnId) {
+          this.retireFailedSubmission(requestId);
+        }
+        continue;
+      }
+      if (options.liveTurnEnded || options.windowClosed) {
+        this.retireFailedSubmission(requestId);
+      }
+    }
+  }
+
+  private recordLocalRunAnchor(requestId: SessionRequestId, time: number): void {
+    if (this.localRunAnchor === undefined || this.localRunAnchor.unconfirmed) {
+      this.localRunAnchor = { requestId, time, admitted: false, unconfirmed: false };
+    }
+  }
+
+  private settleFailedLocalRunAnchor(
+    requestId: SessionRequestId,
+    preserveUnconfirmed: boolean,
+  ): void {
+    if (this.localRunAnchor?.requestId !== requestId) return;
+    if (preserveUnconfirmed) {
+      this.localRunAnchor = { ...this.localRunAnchor, unconfirmed: true };
+      return;
+    }
+    const nextTranscript = this.pendingSubmissions.find(
+      (echo) => echo.placement === "transcript" && echo.requestId !== requestId,
+    );
+    this.localRunAnchor =
+      nextTranscript === undefined
+        ? undefined
+        : {
+            requestId: nextTranscript.requestId,
+            time: nextTranscript.time,
+            admitted: false,
+            unconfirmed: false,
+          };
+  }
+
   /** Remove one unsettled echo immediately (prompt rejection, abort, or disposal). */
-  private retireFailedSubmission(requestId: SessionRequestId): void {
+  private retireFailedSubmission(
+    requestId: SessionRequestId,
+    options?: { readonly preserveRunAnchor?: boolean },
+  ): void {
     if (this.submissionTarget !== undefined) {
-      this.submissionTarget.retireFailedSubmission(requestId);
+      this.submissionTarget.retireFailedSubmission(requestId, options);
       return;
     }
     const settlement = this.submissionSettlements.get(requestId);
     if (settlement === undefined || settlement.retiring || settlement.admitted !== undefined)
       return;
     settlement.retiring = true;
-    this.finishSubmission(requestId, { reason: "failed" });
+    this.finishSubmission(requestId, { reason: "failed" }, options);
   }
 
   /** Single removal point: drop the echo, publish, then notify the owner. */
   private finishSubmission(
     requestId: SessionRequestId,
     retirement: PendingSubmissionRetirement,
+    options?: { readonly preserveRunAnchor?: boolean },
   ): void {
     if (this.submissionTarget !== undefined) {
-      this.submissionTarget.finishSubmission(requestId, retirement);
+      this.submissionTarget.finishSubmission(requestId, retirement, options);
       return;
     }
     const settlement = this.submissionSettlements.get(requestId);
@@ -1288,6 +1475,9 @@ export class Session implements SessionFace {
     this.pendingSubmissions = this.pendingSubmissions.filter(
       (echo) => echo.requestId !== requestId,
     );
+    if (retirement.reason === "failed") {
+      this.settleFailedLocalRunAnchor(requestId, options?.preserveRunAnchor === true);
+    }
     this.notifier.markDirty();
     settlement.onRetire?.(retirement);
   }
@@ -1315,6 +1505,7 @@ export class Session implements SessionFace {
       sessionId: this.sessionId,
       pendingSubmissions: this.pendingSubmissions,
       running: this.running,
+      ...(this.localRunAnchor === undefined ? {} : { localRunStartTime: this.localRunAnchor.time }),
       subagent:
         this.address === undefined
           ? null
@@ -1356,6 +1547,48 @@ function scheduleFrame(fn: () => void): void {
       fn();
     });
   else setTimeout(fn, 0);
+}
+
+/** True when the window's latest turn boundary is `turn/end`, or the complete log is empty. */
+function isWindowTailTurnClosed(
+  entries: readonly SessionEventLikeEntry[],
+  hasMore: boolean,
+): boolean {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry?.type !== "event") continue;
+    if (entry.event.type === "turn/start") return false;
+    if (entry.event.type === "turn/end") return true;
+  }
+  return !hasMore && entries.length === 0;
+}
+
+/** True when `turn/end` appears after the anchored user message, or its paged-out turn is closed. */
+function isAnchorTurnClosedInWindow(
+  entries: readonly SessionEventLikeEntry[],
+  hasMore: boolean,
+  requestId: SessionRequestId,
+  previouslyAdmitted: boolean,
+): boolean {
+  let sawTurnEnd = false;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry?.type !== "event") continue;
+    const event = entry.event;
+    if (event.type === "turn/end") {
+      sawTurnEnd = true;
+      continue;
+    }
+    if (
+      event.type === "user/message" &&
+      event.data.source.kind === "user" &&
+      "rpcId" in event.data.source &&
+      event.data.source.rpcId === requestId
+    ) {
+      return sawTurnEnd;
+    }
+  }
+  return previouslyAdmitted && isWindowTailTurnClosed(entries, hasMore);
 }
 
 /** Attachment references in one structurally-read content block list, in block order. */

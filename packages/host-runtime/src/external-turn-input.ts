@@ -28,7 +28,7 @@ export function restoreExternalSkillInput(input: JsonObject[]): JsonObject[] {
 }
 
 /** Desktop's resume control after an interrupted Turn: no input, only this trigger. */
-const RESUME_INTERRUPTED_TASK_TRIGGER = "resume_interrupted_task";
+export const RESUME_INTERRUPTED_TASK_TRIGGER = "resume_interrupted_task";
 
 export const EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED =
   "External Harness does not support resuming an interrupted Turn; send a message to continue";
@@ -44,6 +44,41 @@ export function isInputlessInterruptedTaskResume(params: Record<string, unknown>
     Array.isArray(params.input) &&
     params.input.length === 0
   );
+}
+
+function externalTurnToolOutputText(toolOutput: unknown): string | undefined {
+  if (!record(toolOutput)) return undefined;
+  if (typeof toolOutput.name !== "string" || !toolOutput.name.trim()) return undefined;
+  if (
+    toolOutput.namespace !== undefined &&
+    toolOutput.namespace !== null &&
+    typeof toolOutput.namespace !== "string"
+  ) {
+    return undefined;
+  }
+  if (
+    toolOutput.retain !== undefined &&
+    toolOutput.retain !== null &&
+    typeof toolOutput.retain !== "boolean"
+  ) {
+    return undefined;
+  }
+  if (typeof toolOutput.output !== "string" || !toolOutput.output.trim()) return undefined;
+  return toolOutput.output;
+}
+
+/**
+ * Resolve turn input items, accepting a valid `toolOutput` payload as a text item when
+ * `params.input` is empty (as emitted by built-in `codex_app` tools such as
+ * `send_message_to_thread`).
+ */
+export function resolveExternalTurnInput(params: Record<string, unknown>): JsonObject[] {
+  if (!Array.isArray(params.input) || params.input.some((item) => !record(item))) {
+    throw new Error("turn/start input must be an array of input objects");
+  }
+  if (params.input.length > 0) return params.input as JsonObject[];
+  const output = externalTurnToolOutputText(params.toolOutput);
+  return output !== undefined ? [{ type: "text", text: output }] : [];
 }
 
 /** Desktop's serialized attachment context, before the user's request. */

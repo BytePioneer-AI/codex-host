@@ -18,6 +18,7 @@
 import { createElement } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import katex from "katex";
+import "katex/dist/katex.min.css";
 
 /**
  * Convert one inline `style` attribute string into React's style object.

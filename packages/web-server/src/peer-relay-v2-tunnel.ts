@@ -1,0 +1,1372 @@
+/**
+ * Managed Relay v2 Peer transport: establishes a 1-RTT E2EE client session to a remote Peer via
+ * `<relayUrl>/v2/connect/<hostId>` and exposes a local `127.0.0.1:0` HTTP/WebSocket loopback
+ * bridge for `PeerHostClient` (`managedLoopbackPort`) and `PeerPortForwardClient`.
+ */
+import { randomBytes } from "node:crypto";
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocket, WebSocketServer, type RawData } from "ws";
+import {
+  completeClientHandshake,
+  createClientHello,
+  createResumeHello,
+  decodePingAckPayload,
+  decodePongAckPayload,
+  encodePingAckPayload,
+  encodePongAckPayload,
+  MUX_ACK,
+  MUX_HTTP_REQ_BODY,
+  MUX_HTTP_REQ_END,
+  MUX_HTTP_REQ_HEAD,
+  MUX_HTTP_RES_BODY,
+  MUX_HTTP_RES_END,
+  MUX_HTTP_RES_HEAD,
+  MUX_MAX_CHUNK_BYTES,
+  MUX_PING,
+  MUX_PONG,
+  MUX_STREAM_RST,
+  MUX_WS_BINARY,
+  MUX_WS_BINARY_PART,
+  MUX_WS_CLOSE,
+  MUX_WS_MAX_MESSAGE_BYTES,
+  MUX_WS_OPEN,
+  MUX_WS_OPEN_OK,
+  MUX_WS_TEXT,
+  MUX_WS_TEXT_GZIP,
+  MUX_WS_TEXT_GZIP_PART,
+  MUX_WS_TEXT_PART,
+  PACKET_RESUME_OK,
+  PACKET_RESUME_REJECT,
+  parseAndVerifyResumeOk,
+  parseResumeReject,
+  RELAY_V2_MAX_FRAME_BYTES,
+  RELAY_V2_REPLAY_RING_BYTES,
+  type RelayV2Cipher,
+  RelayV2CryptoError,
+  RelayV2ReplayRing,
+  type MuxFrame,
+  type MuxHeaders,
+} from "./remote-relay-v2/crypto.ts";
+import {
+  encodeWsMuxFrames,
+  splitMuxChunks,
+  WsFragmentAssembler,
+} from "./remote-relay-v2/ws-fragments.ts";
+import { buildRelayV2WsUrl, createRelayV2WsOptions } from "./remote-relay-v2/links.ts";
+import {
+  parsePeerUrl,
+  PeerHostPolicyError,
+  resolveAndValidatePeerHost,
+  type PeerDnsLookup,
+} from "./peer-host-store.ts";
+import { RpcError } from "./transport.ts";
+
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
+const DEFAULT_RESUME_GRACE_MS = 25_000;
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 20_000;
+const DEFAULT_KEEPALIVE_TIMEOUT_MS = 8_000;
+const INITIAL_RECONNECT_DELAY_MS = 1_000;
+const RESUME_FIRST_RECONNECT_DELAY_MS = 50;
+const RESUME_MAX_RECONNECT_DELAY_MS = 2_000;
+const MAX_RECONNECT_DELAY_MS = 10_000;
+const MAX_PENDING_WS_FRAMES = 64;
+const MUX_ACK_BATCH_FRAMES = 16;
+const MUX_ACK_BATCH_BYTES = 64 * 1024;
+const MUX_ACK_COALESCE_MS = 250;
+
+const CLOSE_UNAUTHORIZED = 4401;
+const CLOSE_OFFLINE = 4404;
+const CLOSE_TOO_MANY = 4429;
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+function rawDataToBuffer(data: RawData): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (Array.isArray(data)) return Buffer.concat(data);
+  return Buffer.from(data);
+}
+
+function isSendableWsCloseCode(code: number): boolean {
+  if (!Number.isInteger(code)) return false;
+  if (code === 1000 || code === 1001 || code === 1002 || code === 1003) return true;
+  if (code >= 1007 && code <= 1011) return true;
+  return code >= 3000 && code <= 4999;
+}
+
+function sanitizeLocalHeaders(
+  incoming: Record<string, string | string[] | undefined>,
+  stripHost: boolean,
+): MuxHeaders {
+  const out: MuxHeaders = {};
+  for (const [rawKey, value] of Object.entries(incoming)) {
+    if (value === undefined) continue;
+    const key = rawKey.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(key)) continue;
+    if (stripHost && key === "host") continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+function toHttpPolicyUrl(relayUrl: string): URL {
+  const parsed = new URL(relayUrl);
+  if (parsed.protocol === "wss:") parsed.protocol = "https:";
+  else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+  return parsed;
+}
+
+interface PendingHttpStream {
+  res: ServerResponse;
+  headersSent: boolean;
+  finished: boolean;
+}
+
+interface PendingWsStream {
+  ws: WebSocket;
+  opened: boolean;
+  closed: boolean;
+  pending: Array<{ kind: "text"; text: string } | { kind: "binary"; data: Buffer }>;
+  rxAssembler: WsFragmentAssembler;
+}
+
+export interface PeerRelayV2TunnelOptions {
+  readonly relayUrl: string;
+  readonly hostId: string;
+  readonly token: string;
+  readonly pin?: string | undefined;
+  readonly allowLoopback?: boolean | undefined;
+  readonly dnsLookup?: PeerDnsLookup | undefined;
+  readonly handshakeTimeoutMs?: number | undefined;
+  readonly resumeGraceMs?: number | undefined;
+  readonly replayRingMaxBytes?: number | undefined;
+  readonly keepaliveIntervalMs?: number | undefined;
+  readonly keepaliveTimeoutMs?: number | undefined;
+}
+
+export class PeerRelayV2Tunnel {
+  private localServer: HttpServer | undefined;
+  private localWss: WebSocketServer | undefined;
+  private listeningPromise: Promise<number> | undefined;
+  private boundPort: number | undefined;
+  private ws: WebSocket | undefined;
+  private pendingWs: WebSocket | undefined;
+  private cipher: RelayV2Cipher | undefined;
+  private resumeKey: Buffer | undefined;
+  private tunnelSessionId: string | undefined;
+  private readonly outboundRing: RelayV2ReplayRing;
+  private transportReady = false;
+  private disconnectedAt = 0;
+  private connectInFlight: Promise<void> | undefined;
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private graceTimer: NodeJS.Timeout | undefined;
+  private ackTimer: NodeJS.Timeout | undefined;
+  private keepaliveTimer: NodeJS.Timeout | undefined;
+  private pongTimer: NodeJS.Timeout | undefined;
+  private pendingPingTokenHex: string | undefined;
+  private lastSentAckSeq = 0n;
+  private unackedRecvFrames = 0;
+  private unackedRecvBytes = 0;
+  private backoffMs = INITIAL_RECONNECT_DELAY_MS;
+  private nextStreamId = 1;
+  private readonly httpStreams = new Map<number, PendingHttpStream>();
+  private readonly wsStreams = new Map<number, PendingWsStream>();
+  private closed = false;
+  private authRejected = false;
+  private readonly handshakeTimeoutMs: number;
+  private readonly resumeGraceMs: number;
+  private readonly keepaliveIntervalMs: number;
+  private readonly keepaliveTimeoutMs: number;
+
+  constructor(private readonly options: PeerRelayV2TunnelOptions) {
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    this.resumeGraceMs = Math.max(0, options.resumeGraceMs ?? DEFAULT_RESUME_GRACE_MS);
+    this.keepaliveIntervalMs = Math.max(
+      0,
+      options.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS,
+    );
+    this.keepaliveTimeoutMs = Math.max(
+      1,
+      options.keepaliveTimeoutMs ?? DEFAULT_KEEPALIVE_TIMEOUT_MS,
+    );
+    this.outboundRing = new RelayV2ReplayRing(
+      options.replayRingMaxBytes ?? RELAY_V2_REPLAY_RING_BYTES,
+    );
+  }
+
+  livePort(): number | undefined {
+    return this.closed ? undefined : this.boundPort;
+  }
+
+  get connected(): boolean {
+    return (
+      !this.closed &&
+      this.transportReady &&
+      this.ws?.readyState === WebSocket.OPEN &&
+      this.cipher !== undefined
+    );
+  }
+
+  private currentLastRecvSeq(): bigint {
+    return this.cipher ? this.cipher.expectedRecvSequence - 1n : 0n;
+  }
+
+  private hasResumableSession(): boolean {
+    if (!this.tunnelSessionId || !this.resumeKey || !this.cipher || this.resumeGraceMs <= 0) {
+      return false;
+    }
+    if (this.disconnectedAt > 0 && Date.now() - this.disconnectedAt >= this.resumeGraceMs) {
+      return false;
+    }
+    return true;
+  }
+
+  private clearGraceTimer(): void {
+    if (this.graceTimer !== undefined) {
+      clearTimeout(this.graceTimer);
+      this.graceTimer = undefined;
+    }
+  }
+
+  private clearAckTimer(): void {
+    if (this.ackTimer !== undefined) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = undefined;
+    }
+  }
+
+  private clearKeepaliveTimers(): void {
+    if (this.keepaliveTimer !== undefined) {
+      clearTimeout(this.keepaliveTimer);
+      this.keepaliveTimer = undefined;
+    }
+    if (this.pongTimer !== undefined) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = undefined;
+    }
+    this.pendingPingTokenHex = undefined;
+  }
+
+  private armGraceTimer(): void {
+    if (!this.disconnectedAt) {
+      this.disconnectedAt = Date.now();
+    }
+    if (this.graceTimer !== undefined) return;
+    const remaining = Math.max(0, this.resumeGraceMs - (Date.now() - this.disconnectedAt));
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = undefined;
+      if (!this.transportReady && !this.closed) {
+        this.clearResumeState();
+        this.failActiveStreams("Relay v2 session resume timed out");
+      }
+    }, remaining);
+    this.graceTimer.unref();
+  }
+
+  private clearResumeState(): void {
+    this.clearGraceTimer();
+    this.clearAckTimer();
+    this.clearKeepaliveTimers();
+    this.tunnelSessionId = undefined;
+    this.resumeKey = undefined;
+    this.cipher = undefined;
+    this.transportReady = false;
+    this.disconnectedAt = 0;
+    this.lastSentAckSeq = 0n;
+    this.unackedRecvFrames = 0;
+    this.unackedRecvBytes = 0;
+    this.outboundRing.clear();
+  }
+
+  private flushAck(): void {
+    this.clearAckTimer();
+    if (!this.tunnelSessionId || !this.cipher || !this.transportReady) return;
+    const seq = this.currentLastRecvSeq();
+    if (seq <= this.lastSentAckSeq) {
+      this.unackedRecvFrames = 0;
+      this.unackedRecvBytes = 0;
+      return;
+    }
+    this.lastSentAckSeq = seq;
+    this.unackedRecvFrames = 0;
+    this.unackedRecvBytes = 0;
+    this.sendMux({ type: MUX_ACK, streamId: 0, lastRecvSeq: seq });
+  }
+
+  private scheduleAck(frameBytes: number): void {
+    if (!this.tunnelSessionId || !this.transportReady) return;
+    this.unackedRecvFrames += 1;
+    this.unackedRecvBytes += frameBytes;
+    if (
+      this.unackedRecvFrames >= MUX_ACK_BATCH_FRAMES ||
+      this.unackedRecvBytes >= MUX_ACK_BATCH_BYTES
+    ) {
+      this.flushAck();
+      return;
+    }
+    if (this.ackTimer === undefined) {
+      this.ackTimer = setTimeout(() => {
+        this.ackTimer = undefined;
+        this.flushAck();
+      }, MUX_ACK_COALESCE_MS);
+      this.ackTimer.unref();
+    }
+  }
+
+  private scheduleKeepalive(ws: WebSocket): void {
+    if (this.keepaliveIntervalMs <= 0 || this.closed || this.ws !== ws || !this.transportReady) {
+      return;
+    }
+    if (this.keepaliveTimer !== undefined) {
+      clearTimeout(this.keepaliveTimer);
+      this.keepaliveTimer = undefined;
+    }
+    if (this.pendingPingTokenHex !== undefined) return;
+    this.keepaliveTimer = setTimeout(() => {
+      this.keepaliveTimer = undefined;
+      this.sendKeepalivePing(ws);
+    }, this.keepaliveIntervalMs);
+    this.keepaliveTimer.unref();
+  }
+
+  private sendKeepalivePing(ws: WebSocket): void {
+    if (
+      this.closed ||
+      this.ws !== ws ||
+      !this.transportReady ||
+      ws.readyState !== WebSocket.OPEN ||
+      !this.cipher
+    ) {
+      return;
+    }
+    if (this.pendingPingTokenHex !== undefined) return;
+    const token = randomBytes(8);
+    const tokenHex = token.toString("hex");
+    this.pendingPingTokenHex = tokenHex;
+    const recvSeq = this.currentLastRecvSeq();
+    this.lastSentAckSeq = recvSeq;
+    this.unackedRecvFrames = 0;
+    this.unackedRecvBytes = 0;
+    this.clearAckTimer();
+
+    if (this.pongTimer !== undefined) {
+      clearTimeout(this.pongTimer);
+    }
+    this.pongTimer = setTimeout(() => {
+      this.pongTimer = undefined;
+      if (this.pendingPingTokenHex !== tokenHex) return;
+      this.pendingPingTokenHex = undefined;
+      if (!this.closed && this.ws === ws) {
+        ws.terminate();
+      }
+    }, this.keepaliveTimeoutMs);
+    this.pongTimer.unref();
+
+    const sent = this.sendMux({
+      type: MUX_PING,
+      streamId: 0,
+      payload: encodePingAckPayload(recvSeq, token),
+    });
+    if (!sent && this.pendingPingTokenHex === tokenHex) {
+      this.clearKeepaliveTimers();
+    }
+  }
+
+  private allocateStreamId(): number {
+    for (let i = 0; i < 1024; i++) {
+      const id = this.nextStreamId;
+      this.nextStreamId = id >= 0x7fff_fffe ? 1 : id + 1;
+      if (!this.httpStreams.has(id) && !this.wsStreams.has(id)) return id;
+    }
+    throw new Error("Exhausted Relay v2 mux stream identifiers");
+  }
+
+  private async ensureListening(): Promise<number> {
+    if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
+    if (this.boundPort !== undefined) return this.boundPort;
+    if (!this.listeningPromise) {
+      this.listeningPromise = new Promise<number>((resolve, reject) => {
+        const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+        const server = createHttpServer((req, res) => {
+          void this.handleLocalHttp(req, res);
+        });
+        server.on("upgrade", (req, socket, head) => {
+          void this.handleLocalUpgrade(req, socket, head);
+        });
+        const onError = (err: Error) => {
+          server.close();
+          wss.close();
+          this.listeningPromise = undefined;
+          reject(err);
+        };
+        server.once("error", onError);
+        server.listen({ host: "127.0.0.1", port: 0, exclusive: true }, () => {
+          server.off("error", onError);
+          if (this.closed) {
+            server.close();
+            wss.close();
+            reject(new RpcError("remote/offline", "Relay v2 tunnel is closed"));
+            return;
+          }
+          const addr = server.address();
+          if (!addr || typeof addr !== "object") {
+            server.close();
+            wss.close();
+            reject(new Error("Failed to bind Relay v2 loopback proxy"));
+            return;
+          }
+          this.localServer = server;
+          this.localWss = wss;
+          this.boundPort = addr.port;
+          resolve(addr.port);
+        });
+      });
+    }
+    return this.listeningPromise;
+  }
+
+  async ensureConnected(signal?: AbortSignal): Promise<number> {
+    signal?.throwIfAborted();
+    const port = await this.ensureListening();
+    if (this.connected) return port;
+    await this.connectSession(signal);
+    return port;
+  }
+
+  private async validateRelayHostPolicy(): Promise<void> {
+    const httpUrl = parsePeerUrl(toHttpPolicyUrl(this.options.relayUrl).href, {
+      allowLoopback: this.options.allowLoopback === true,
+    });
+    await resolveAndValidatePeerHost(httpUrl, {
+      allowLoopback: this.options.allowLoopback === true,
+      dnsLookup: this.options.dnsLookup,
+    });
+  }
+
+  private async connectSession(signal?: AbortSignal): Promise<void> {
+    if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
+    if (this.connected) return;
+    const hadPendingReconnect = this.reconnectTimer !== undefined;
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+
+    if (!this.connectInFlight) {
+      const attempt = this.dialAndHandshake()
+        .catch((err) => {
+          if (
+            !this.closed &&
+            !this.authRejected &&
+            !this.connected &&
+            !(err instanceof PeerHostPolicyError) &&
+            (hadPendingReconnect || this.hasResumableSession())
+          ) {
+            this.scheduleReconnect();
+          }
+          throw err;
+        })
+        .finally(() => {
+          if (this.connectInFlight === attempt) {
+            this.connectInFlight = undefined;
+          }
+        });
+      this.connectInFlight = attempt;
+    }
+
+    if (!signal) {
+      await this.connectInFlight;
+      return;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new RpcError("remote/offline", "Relay v2 connection aborted"),
+        );
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.connectInFlight!.then(
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        (err) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  private async dialAndHandshake(): Promise<void> {
+    await this.validateRelayHostPolicy();
+    if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
+
+    const connectUrl = buildRelayV2WsUrl(
+      this.options.relayUrl,
+      `/v2/connect/${encodeURIComponent(this.options.hostId)}`,
+    );
+    const ws = new WebSocket(
+      connectUrl,
+      createRelayV2WsOptions(connectUrl, {
+        pin: this.options.pin,
+        maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+      }),
+    );
+    this.pendingWs = ws;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let stage: "pairing" | "resuming" | "handshaking" = "pairing";
+      let clientHello: ReturnType<typeof createClientHello> | undefined;
+      let pendingResume:
+        | {
+            tunnelSessionId: string;
+            resumeKey: Buffer;
+            clientLastRecvSeq: bigint;
+            clientNonce: Buffer;
+          }
+        | undefined;
+
+      const timer = setTimeout(() => {
+        fail(new RpcError("remote/offline", "Relay v2 handshake timed out"));
+      }, this.handshakeTimeoutMs);
+      timer.unref();
+
+      const cleanupListeners = () => {
+        clearTimeout(timer);
+        if (this.pendingWs === ws) {
+          this.pendingWs = undefined;
+        }
+        ws.off("message", onMessage);
+        ws.off("close", onClose);
+        // onError stays attached: ws.terminate() reports a CONNECTING socket's
+        // failure as an "error" event on the next tick, and an unhandled one
+        // crashes the process. It is a no-op once settled.
+      };
+
+      const fail = (err: Error, dropResumable = false) => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        if (dropResumable || !this.hasResumableSession()) {
+          this.clearResumeState();
+          this.failActiveStreams(err.message);
+        }
+        ws.terminate();
+        reject(err);
+      };
+
+      const startFreshHandshake = () => {
+        stage = "handshaking";
+        pendingResume = undefined;
+        clientHello = createClientHello({
+          hostId: this.options.hostId,
+          psk: this.options.token,
+        });
+        ws.send(clientHello.frame, { binary: true }, (err) => {
+          if (err) fail(new RpcError("remote/offline", err.message));
+        });
+      };
+
+      const onClose = (code: number) => {
+        if (code === CLOSE_UNAUTHORIZED) {
+          this.authRejected = true;
+          fail(new RpcError("remote/auth-error", "Remote peer rejected the access token"), true);
+          return;
+        }
+        if (code === CLOSE_OFFLINE) {
+          fail(new RpcError("remote/offline", "Remote peer is offline on Relay v2"), true);
+          return;
+        }
+        if (code === CLOSE_TOO_MANY) {
+          fail(new RpcError("remote/offline", "Remote peer reached Relay v2 client limit"));
+          return;
+        }
+        fail(new RpcError("remote/offline", `Relay v2 tunnel closed (${String(code)})`));
+      };
+
+      const onError = (err: Error) => {
+        fail(new RpcError("remote/offline", err.message || "Relay v2 connection failed"));
+      };
+
+      const onMessage = (data: RawData, isBinary: boolean) => {
+        if (settled || this.closed) return;
+        if (stage === "pairing") {
+          if (isBinary) {
+            fail(new RpcError("remote/offline", "Unexpected binary frame before Relay v2 pairing"));
+            return;
+          }
+          try {
+            const msg = JSON.parse(rawDataToBuffer(data).toString("utf8")) as { type?: unknown };
+            if (msg?.type !== "paired") return;
+          } catch {
+            fail(new RpcError("remote/offline", "Malformed Relay v2 pairing message"));
+            return;
+          }
+
+          if (this.hasResumableSession() && this.disconnectedAt > 0) {
+            stage = "resuming";
+            const tunnelSessionId = this.tunnelSessionId!;
+            const resumeKey = this.resumeKey!;
+            const clientLastRecvSeq = this.currentLastRecvSeq();
+            const resumeHello = createResumeHello({
+              resumeKey,
+              tunnelSessionId,
+              lastRecvSeq: clientLastRecvSeq,
+            });
+            pendingResume = {
+              tunnelSessionId,
+              resumeKey,
+              clientLastRecvSeq,
+              clientNonce: resumeHello.clientNonce,
+            };
+            ws.send(resumeHello.frame, { binary: true }, (err) => {
+              if (err) fail(new RpcError("remote/offline", err.message));
+            });
+            return;
+          }
+
+          if (this.disconnectedAt > 0 || this.tunnelSessionId !== undefined) {
+            this.clearResumeState();
+            this.failActiveStreams("Relay v2 session resume timed out");
+          }
+          startFreshHandshake();
+          return;
+        }
+
+        if (!isBinary) {
+          try {
+            const msg = JSON.parse(rawDataToBuffer(data).toString("utf8")) as { type?: unknown };
+            if (msg?.type === "drain") {
+              fail(new RpcError("remote/offline", "Relay v2 is draining"));
+              return;
+            }
+          } catch {
+            // Fall through to protocol error.
+          }
+          fail(new RpcError("remote/offline", "Unexpected text frame during Relay v2 handshake"));
+          return;
+        }
+
+        const buf = rawDataToBuffer(data);
+
+        if (stage === "resuming") {
+          if (!pendingResume) {
+            fail(new RpcError("remote/offline", "Missing pending Relay v2 resume state"), true);
+            return;
+          }
+          if (buf.length > 0 && buf[0] === PACKET_RESUME_OK) {
+            let hostLastRecvSeq: bigint;
+            try {
+              hostLastRecvSeq = parseAndVerifyResumeOk({
+                frame: buf,
+                resumeKey: pendingResume.resumeKey,
+                tunnelSessionId: pendingResume.tunnelSessionId,
+                clientLastRecvSeq: pendingResume.clientLastRecvSeq,
+                clientNonce: pendingResume.clientNonce,
+              }).hostLastRecvSeq;
+            } catch (err) {
+              if (err instanceof RelayV2CryptoError && err.code === "auth") {
+                this.authRejected = true;
+                fail(
+                  new RpcError("remote/auth-error", "Remote peer rejected Relay v2 session resume"),
+                  true,
+                );
+                return;
+              }
+              fail(
+                new RpcError(
+                  "remote/offline",
+                  err instanceof Error ? err.message : "Relay v2 ResumeOk verification failed",
+                ),
+                true,
+              );
+              return;
+            }
+
+            if (
+              this.closed ||
+              !this.cipher ||
+              this.tunnelSessionId !== pendingResume.tunnelSessionId
+            ) {
+              fail(new RpcError("remote/offline", "Relay v2 session expired during resume"), true);
+              return;
+            }
+
+            const replay = this.outboundRing.getReplayFrames(hostLastRecvSeq);
+            if (!replay.ok) {
+              fail(
+                new RpcError("remote/offline", "Relay v2 outbound replay buffer overflowed"),
+                true,
+              );
+              return;
+            }
+
+            settled = true;
+            cleanupListeners();
+            this.clearGraceTimer();
+            this.disconnectedAt = 0;
+            this.authRejected = false;
+            this.backoffMs = INITIAL_RECONNECT_DELAY_MS;
+            this.lastSentAckSeq = pendingResume.clientLastRecvSeq;
+            this.unackedRecvFrames = 0;
+            this.unackedRecvBytes = 0;
+            this.ws = ws;
+            this.transportReady = true;
+
+            for (const packet of replay.frames) {
+              ws.send(packet, { binary: true }, (err) => {
+                if (err && this.ws === ws) ws.terminate();
+              });
+            }
+
+            // Attach synchronously so server-replayed encrypted frames arriving in the same TCP
+            // chunk right after ResumeOk are never dropped before Promise microtasks flush.
+            this.attachActiveSession(ws, this.cipher);
+            resolve();
+            return;
+          }
+
+          if (buf.length > 0 && buf[0] === PACKET_RESUME_REJECT) {
+            let reason = "unknown";
+            try {
+              reason = parseResumeReject(buf).reason;
+            } catch {
+              // Treat malformed reject as unknown and fall back cleanly.
+            }
+            this.clearResumeState();
+            this.failActiveStreams(`Relay v2 session resume rejected (${reason})`);
+            startFreshHandshake();
+            return;
+          }
+
+          fail(
+            new RpcError(
+              "remote/offline",
+              `Unexpected packet 0x${(buf[0] ?? 0).toString(16)} during Relay v2 resume`,
+            ),
+            true,
+          );
+          return;
+        }
+
+        if (!clientHello) {
+          fail(new RpcError("remote/offline", "Missing Relay v2 ClientHello state"), true);
+          return;
+        }
+
+        try {
+          const result = completeClientHandshake({
+            serverHelloFrame: buf,
+            hostId: this.options.hostId,
+            psk: this.options.token,
+            ecdh: clientHello.ecdh,
+            clientPub: clientHello.clientPub,
+            clientNonce: clientHello.clientNonce,
+          });
+          settled = true;
+          cleanupListeners();
+          this.clearResumeState();
+          this.failActiveStreams("Relay v2 session replaced");
+          this.authRejected = false;
+          this.backoffMs = INITIAL_RECONNECT_DELAY_MS;
+          this.ws = ws;
+          this.cipher = result.cipher;
+          this.resumeKey = result.resumeKey;
+          this.tunnelSessionId = result.meta.tunnelSessionId;
+          this.transportReady = true;
+          this.attachActiveSession(ws, result.cipher);
+          resolve();
+        } catch (err) {
+          if (err instanceof RelayV2CryptoError && err.code === "auth") {
+            this.authRejected = true;
+            fail(new RpcError("remote/auth-error", "Remote peer rejected the access token"), true);
+            return;
+          }
+          fail(
+            new RpcError(
+              "remote/offline",
+              err instanceof Error ? err.message : "Relay v2 handshake failed",
+            ),
+            true,
+          );
+        }
+      };
+
+      ws.on("message", onMessage);
+      ws.once("close", onClose);
+      ws.on("error", onError);
+    });
+
+    if (this.closed) {
+      if (this.ws === ws) {
+        this.ws = undefined;
+      }
+      ws.terminate();
+      throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
+    }
+  }
+
+  private attachActiveSession(ws: WebSocket, cipher: RelayV2Cipher): void {
+    let draining = false;
+    let drainDelayMs = INITIAL_RECONNECT_DELAY_MS;
+
+    this.scheduleKeepalive(ws);
+
+    const onDisconnect = (code?: number): void => {
+      if (this.ws !== ws) return;
+      this.ws = undefined;
+      this.transportReady = false;
+      this.clearAckTimer();
+      this.clearKeepaliveTimers();
+
+      if (code === CLOSE_UNAUTHORIZED) {
+        this.authRejected = true;
+      }
+
+      const preserve =
+        !this.closed &&
+        !this.authRejected &&
+        code !== CLOSE_UNAUTHORIZED &&
+        code !== CLOSE_OFFLINE &&
+        this.hasResumableSession();
+
+      if (preserve) {
+        this.armGraceTimer();
+      } else {
+        this.clearResumeState();
+        this.failActiveStreams(
+          draining
+            ? "Relay v2 is draining"
+            : code === CLOSE_OFFLINE
+              ? "Remote peer is offline on Relay v2"
+              : "Relay v2 session disconnected",
+        );
+      }
+
+      if (!this.closed && !this.authRejected) {
+        this.scheduleReconnect(
+          draining ? drainDelayMs : preserve ? RESUME_FIRST_RECONNECT_DELAY_MS : undefined,
+        );
+      }
+    };
+
+    ws.on("message", (data: RawData, isBinary: boolean) => {
+      if (this.closed || this.ws !== ws) return;
+      if (!isBinary) {
+        try {
+          const msg = JSON.parse(rawDataToBuffer(data).toString("utf8")) as {
+            type?: unknown;
+            retryAfterMs?: unknown;
+          };
+          if (msg?.type === "drain") {
+            draining = true;
+            drainDelayMs =
+              typeof msg.retryAfterMs === "number" && Number.isFinite(msg.retryAfterMs)
+                ? msg.retryAfterMs
+                : INITIAL_RECONNECT_DELAY_MS;
+            this.backoffMs = INITIAL_RECONNECT_DELAY_MS;
+            ws.close(1000, "draining");
+            return;
+          }
+        } catch {
+          // Ignore invalid JSON and tear down.
+        }
+        this.clearResumeState();
+        this.failActiveStreams("Relay v2 unexpected text frame");
+        ws.close(4400, "unexpected text frame");
+        return;
+      }
+
+      const rawBuf = rawDataToBuffer(data);
+      let frame: MuxFrame;
+      try {
+        frame = cipher.decryptMuxFrame(rawBuf);
+      } catch {
+        this.clearResumeState();
+        this.failActiveStreams("Relay v2 decrypt error");
+        ws.close(4400, "decrypt error");
+        return;
+      }
+      this.handleInboundMuxFrame(ws, frame);
+      if (
+        this.tunnelSessionId &&
+        frame.type !== MUX_ACK &&
+        frame.type !== MUX_PING &&
+        frame.type !== MUX_PONG
+      ) {
+        this.scheduleAck(rawBuf.length);
+      }
+    });
+
+    ws.once("close", (code) => onDisconnect(code));
+    ws.on("error", () => {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.terminate();
+      }
+    });
+  }
+
+  private scheduleReconnect(explicitDelayMs?: number): void {
+    if (this.closed || this.authRejected || this.reconnectTimer !== undefined) return;
+    const resuming = this.hasResumableSession();
+    const maxDelay = resuming ? RESUME_MAX_RECONNECT_DELAY_MS : MAX_RECONNECT_DELAY_MS;
+    const delayMs =
+      explicitDelayMs !== undefined
+        ? Math.max(20, Math.min(explicitDelayMs, maxDelay))
+        : Math.round(Math.min(this.backoffMs, maxDelay) * (0.5 + Math.random() * 0.5));
+    if (explicitDelayMs === undefined) {
+      this.backoffMs = Math.min(this.backoffMs * 2, maxDelay);
+    }
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      if (this.closed || this.authRejected || this.connected) return;
+      void this.connectSession().catch(() => {
+        if (!this.closed && !this.authRejected) {
+          this.scheduleReconnect();
+        }
+      });
+    }, delayMs);
+    this.reconnectTimer.unref();
+  }
+
+  private sendMux(frame: MuxFrame): boolean {
+    if (this.closed || !this.cipher) {
+      return false;
+    }
+    const targetWs = this.ws;
+    const isWsOpen =
+      this.transportReady && targetWs !== undefined && targetWs.readyState === WebSocket.OPEN;
+    if (!isWsOpen && !this.hasResumableSession()) {
+      return false;
+    }
+    let seq: bigint;
+    let encrypted: Buffer;
+    try {
+      const res = this.cipher.encryptMuxFrameWithSeq(frame);
+      seq = res.seq;
+      encrypted = res.packet;
+    } catch {
+      targetWs?.terminate();
+      return false;
+    }
+    if (this.tunnelSessionId) {
+      this.outboundRing.push(seq, encrypted);
+    }
+    if (!isWsOpen || !targetWs) {
+      return true;
+    }
+    targetWs.send(encrypted, { binary: true }, (err) => {
+      if (err && this.ws === targetWs) targetWs.terminate();
+    });
+    return true;
+  }
+
+  private sendWsPayload(streamId: number, payload: Buffer, isBinary: boolean): void {
+    for (const frame of encodeWsMuxFrames(streamId, payload, isBinary)) {
+      if (!this.sendMux(frame)) break;
+    }
+  }
+
+  private handleInboundMuxFrame(ws: WebSocket, frame: MuxFrame): void {
+    switch (frame.type) {
+      case MUX_HTTP_RES_HEAD: {
+        const entry = this.httpStreams.get(frame.streamId);
+        if (!entry || entry.finished || entry.headersSent) return;
+        entry.headersSent = true;
+        entry.res.writeHead(frame.head.status, sanitizeLocalHeaders(frame.head.headers, false));
+        entry.res.flushHeaders();
+        return;
+      }
+      case MUX_HTTP_RES_BODY: {
+        const entry = this.httpStreams.get(frame.streamId);
+        if (!entry || entry.finished || !entry.headersSent) return;
+        if (!entry.res.destroyed && !entry.res.writableEnded) {
+          entry.res.write(frame.chunk);
+        }
+        return;
+      }
+      case MUX_HTTP_RES_END: {
+        const entry = this.httpStreams.get(frame.streamId);
+        if (!entry || entry.finished) return;
+        entry.finished = true;
+        this.httpStreams.delete(frame.streamId);
+        if (!entry.res.destroyed && !entry.res.writableEnded) {
+          entry.res.end();
+        }
+        return;
+      }
+      case MUX_STREAM_RST: {
+        const httpEntry = this.httpStreams.get(frame.streamId);
+        if (httpEntry) {
+          httpEntry.finished = true;
+          this.httpStreams.delete(frame.streamId);
+          if (!httpEntry.headersSent && !httpEntry.res.destroyed) {
+            httpEntry.res
+              .writeHead(502, { "content-type": "text/plain" })
+              .end(frame.message || "stream reset");
+          } else if (!httpEntry.res.destroyed) {
+            httpEntry.res.destroy();
+          }
+          return;
+        }
+        const wsEntry = this.wsStreams.get(frame.streamId);
+        if (wsEntry) {
+          wsEntry.closed = true;
+          this.wsStreams.delete(frame.streamId);
+          wsEntry.ws.terminate();
+        }
+        return;
+      }
+      case MUX_WS_OPEN_OK: {
+        const entry = this.wsStreams.get(frame.streamId);
+        if (!entry || entry.closed) return;
+        entry.opened = true;
+        for (const item of entry.pending) {
+          if (item.kind === "text") {
+            this.sendWsPayload(frame.streamId, Buffer.from(item.text, "utf8"), false);
+          } else {
+            this.sendWsPayload(frame.streamId, item.data, true);
+          }
+        }
+        entry.pending = [];
+        return;
+      }
+      case MUX_WS_TEXT:
+      case MUX_WS_TEXT_PART:
+      case MUX_WS_BINARY:
+      case MUX_WS_BINARY_PART:
+      case MUX_WS_TEXT_GZIP:
+      case MUX_WS_TEXT_GZIP_PART: {
+        const entry = this.wsStreams.get(frame.streamId);
+        if (!entry || entry.closed) return;
+        const assembled = entry.rxAssembler.push(frame);
+        if (assembled.status === "incomplete") return;
+        if (assembled.status === "error") {
+          if (entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.close(assembled.closeCode, assembled.reason.slice(0, 123));
+          } else {
+            entry.closed = true;
+            this.wsStreams.delete(frame.streamId);
+            entry.ws.terminate();
+            this.sendMux({
+              type: MUX_WS_CLOSE,
+              streamId: frame.streamId,
+              code: isSendableWsCloseCode(assembled.closeCode) ? assembled.closeCode : 1002,
+              reason: assembled.reason.slice(0, 123),
+            });
+          }
+          return;
+        }
+        if (entry.ws.readyState !== WebSocket.OPEN) return;
+        if (assembled.kind === "text") {
+          entry.ws.send(assembled.text, { binary: false });
+        } else {
+          entry.ws.send(assembled.data, { binary: true });
+        }
+        return;
+      }
+      case MUX_WS_CLOSE: {
+        const entry = this.wsStreams.get(frame.streamId);
+        if (!entry || entry.closed) return;
+        entry.closed = true;
+        this.wsStreams.delete(frame.streamId);
+        if (entry.ws.readyState === WebSocket.OPEN) {
+          if (isSendableWsCloseCode(frame.code)) {
+            entry.ws.close(frame.code, frame.reason.slice(0, 123));
+          } else {
+            entry.ws.close();
+          }
+        } else {
+          entry.ws.terminate();
+        }
+        return;
+      }
+      case MUX_PING: {
+        const pingAck = decodePingAckPayload(frame.payload);
+        if (pingAck) {
+          this.outboundRing.ack(pingAck.lastRecvSeq);
+          const recvSeq = this.currentLastRecvSeq();
+          this.lastSentAckSeq = recvSeq;
+          this.unackedRecvFrames = 0;
+          this.unackedRecvBytes = 0;
+          this.clearAckTimer();
+          this.sendMux({
+            type: MUX_PONG,
+            streamId: frame.streamId,
+            payload: encodePongAckPayload(recvSeq, pingAck.token),
+          });
+          return;
+        }
+        this.sendMux({ type: MUX_PONG, streamId: frame.streamId, payload: frame.payload });
+        return;
+      }
+      case MUX_PONG: {
+        let tokenHex: string | undefined;
+        const pongAck = decodePongAckPayload(frame.payload);
+        if (pongAck) {
+          this.outboundRing.ack(pongAck.lastRecvSeq);
+          tokenHex = pongAck.token.toString("hex");
+        } else {
+          // Older hosts echo PGAK payloads verbatim in MUX_PONG.
+          const echoedPing = decodePingAckPayload(frame.payload);
+          if (echoedPing) {
+            tokenHex = echoedPing.token.toString("hex");
+          }
+        }
+        if (tokenHex && this.pendingPingTokenHex === tokenHex) {
+          this.pendingPingTokenHex = undefined;
+          if (this.pongTimer !== undefined) {
+            clearTimeout(this.pongTimer);
+            this.pongTimer = undefined;
+          }
+          if (this.ws === ws && this.transportReady) {
+            this.scheduleKeepalive(ws);
+          }
+        }
+        return;
+      }
+      case MUX_ACK:
+        this.outboundRing.ack(frame.lastRecvSeq);
+        return;
+      case MUX_HTTP_REQ_HEAD:
+      case MUX_HTTP_REQ_BODY:
+      case MUX_HTTP_REQ_END:
+      case MUX_WS_OPEN:
+        return;
+    }
+  }
+
+  private async handleLocalHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      await this.connectSession();
+    } catch (err) {
+      if (res.destroyed || res.writableEnded) return;
+      const status = err instanceof RpcError && err.code === "remote/auth-error" ? 401 : 502;
+      res
+        .writeHead(status, { "content-type": "text/plain" })
+        .end(err instanceof Error ? err.message : "Relay v2 tunnel unavailable");
+      req.resume();
+      return;
+    }
+
+    const streamId = this.allocateStreamId();
+    const method = (req.method ?? "GET").toUpperCase();
+    const path = req.url && req.url.startsWith("/") ? req.url : "/";
+    const hasBody = method !== "GET" && method !== "HEAD";
+    const entry: PendingHttpStream = { res, headersSent: false, finished: false };
+    this.httpStreams.set(streamId, entry);
+
+    res.once("close", () => {
+      if (!entry.finished && !res.writableEnded) {
+        entry.finished = true;
+        this.httpStreams.delete(streamId);
+        this.sendMux({ type: MUX_STREAM_RST, streamId, message: "local client disconnected" });
+      }
+    });
+
+    const sentHead = this.sendMux({
+      type: MUX_HTTP_REQ_HEAD,
+      streamId,
+      head: {
+        method,
+        path,
+        headers: sanitizeLocalHeaders(req.headers, true),
+        hasBody,
+      },
+    });
+    if (!sentHead) {
+      entry.finished = true;
+      this.httpStreams.delete(streamId);
+      if (!res.destroyed && !res.writableEnded) {
+        res.writeHead(502, { "content-type": "text/plain" }).end("Relay v2 session unavailable");
+      }
+      req.resume();
+      return;
+    }
+
+    if (!hasBody) {
+      req.resume();
+      return;
+    }
+
+    req.on("data", (rawChunk: Buffer | string) => {
+      if (entry.finished) return;
+      const buf = typeof rawChunk === "string" ? Buffer.from(rawChunk) : rawChunk;
+      for (const piece of splitMuxChunks(buf, MUX_MAX_CHUNK_BYTES)) {
+        if (!this.sendMux({ type: MUX_HTTP_REQ_BODY, streamId, chunk: piece })) {
+          break;
+        }
+      }
+    });
+
+    req.once("end", () => {
+      if (entry.finished) return;
+      this.sendMux({ type: MUX_HTTP_REQ_END, streamId });
+    });
+
+    req.on("error", () => {
+      if (entry.finished) return;
+      entry.finished = true;
+      this.httpStreams.delete(streamId);
+      this.sendMux({ type: MUX_STREAM_RST, streamId, message: "local request error" });
+    });
+  }
+
+  private async handleLocalUpgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): Promise<void> {
+    if (!this.localWss || this.closed) {
+      socket.destroy();
+      return;
+    }
+    try {
+      await this.connectSession();
+    } catch {
+      socket.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    this.localWss.handleUpgrade(req, socket, head, (localWs) => {
+      const streamId = this.allocateStreamId();
+      const entry: PendingWsStream = {
+        ws: localWs,
+        opened: false,
+        closed: false,
+        pending: [],
+        rxAssembler: new WsFragmentAssembler(MUX_WS_MAX_MESSAGE_BYTES),
+      };
+      this.wsStreams.set(streamId, entry);
+
+      const rawProtocols = req.headers["sec-websocket-protocol"];
+      const protocols =
+        typeof rawProtocols === "string"
+          ? rawProtocols
+              .split(",")
+              .map((v) => v.trim())
+              .filter((v) => v.length > 0)
+          : [];
+
+      const opened = this.sendMux({
+        type: MUX_WS_OPEN,
+        streamId,
+        open: {
+          path: req.url && req.url.startsWith("/") ? req.url : "/",
+          protocols,
+          acceptEncoding: "gzip",
+        },
+      });
+      if (!opened) {
+        entry.closed = true;
+        this.wsStreams.delete(streamId);
+        localWs.close(1011, "Relay v2 session unavailable");
+        return;
+      }
+
+      localWs.on("message", (data: RawData, isBinary: boolean) => {
+        if (entry.closed) return;
+        const buf = rawDataToBuffer(data);
+        if (buf.length > MUX_WS_MAX_MESSAGE_BYTES) {
+          localWs.close(1009, "message too large");
+          return;
+        }
+        if (!entry.opened) {
+          if (entry.pending.length < MAX_PENDING_WS_FRAMES) {
+            entry.pending.push(
+              isBinary
+                ? { kind: "binary", data: buf }
+                : { kind: "text", text: buf.toString("utf8") },
+            );
+          }
+          return;
+        }
+        this.sendWsPayload(streamId, buf, isBinary);
+      });
+
+      localWs.once("close", (code, reason) => {
+        if (entry.closed) return;
+        entry.closed = true;
+        this.wsStreams.delete(streamId);
+        this.sendMux({
+          type: MUX_WS_CLOSE,
+          streamId,
+          code: isSendableWsCloseCode(code) ? code : 1000,
+          reason: reason.toString("utf8").slice(0, 123),
+        });
+      });
+
+      localWs.on("error", () => {
+        if (entry.closed) return;
+        entry.closed = true;
+        this.wsStreams.delete(streamId);
+        this.sendMux({ type: MUX_WS_CLOSE, streamId, code: 1011, reason: "local websocket error" });
+      });
+    });
+  }
+
+  private failActiveStreams(message: string): void {
+    for (const [streamId, entry] of [...this.httpStreams]) {
+      entry.finished = true;
+      this.httpStreams.delete(streamId);
+      if (!entry.headersSent && !entry.res.destroyed && !entry.res.writableEnded) {
+        entry.res.writeHead(502, { "content-type": "text/plain" }).end(message);
+      } else if (!entry.res.destroyed) {
+        entry.res.destroy();
+      }
+    }
+    for (const [streamId, entry] of [...this.wsStreams]) {
+      entry.closed = true;
+      this.wsStreams.delete(streamId);
+      entry.ws.terminate();
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    this.clearResumeState();
+    this.failActiveStreams("Relay v2 tunnel closed");
+    if (this.pendingWs) {
+      this.pendingWs.terminate();
+      this.pendingWs = undefined;
+    }
+    if (this.ws) {
+      this.ws.terminate();
+      this.ws = undefined;
+    }
+    this.localWss?.close();
+    this.localWss = undefined;
+    this.localServer?.close();
+    this.localServer = undefined;
+    this.boundPort = undefined;
+  }
+}

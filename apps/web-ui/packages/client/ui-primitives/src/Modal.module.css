@@ -1,4 +1,7 @@
 /* Full-viewport layer (figma Mask + Dialog 451:18655): mask + centered card.
+   Enter/exit cadence adapted from AffectUI Dialog (Clean):
+   Copyright (c) 2026 Florian Höller (adfects), MIT License
+   Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/dialog-clean.tsx
    24px of air on every side; the top/bottom widen to the frame's published
    overlay inset so a tall card stays clear of it.
    Cards size against this padding box: consumers cap growth with
@@ -17,6 +20,10 @@
   padding: max(24px, var(--dsh-frame-overlay-top, 24px)) 24px;
 }
 
+.root[data-leaving="true"] {
+  pointer-events: none;
+}
+
 /* Only paint excludes the native caption; the root still blocks background clicks. */
 .mask {
   position: absolute;
@@ -29,7 +36,11 @@
   position: absolute;
   inset: 0;
   background: var(--dsw-alias-bg-mask-1);
-  animation: modalEnter var(--ds-transition-duration) var(--ds-ease-in-out);
+  animation: modalMaskEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.root[data-leaving="true"] .mask::after {
+  animation: modalMaskExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
 /* Dialogs use the prominent elevation on the secondary layer. */
@@ -47,26 +58,61 @@
   border-radius: var(--dsw-radius-panel);
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-prominent);
-  animation: modalEnter var(--ds-transition-duration) var(--ds-ease-in-out);
+  animation: modalEnter var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
 }
 
-@keyframes modalEnter {
+.root[data-leaving="true"] .dialog {
+  animation: modalExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+@keyframes modalMaskEnter {
   from {
     opacity: 0;
   }
   to {
     opacity: 1;
+  }
+}
+
+@keyframes modalMaskExit {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modalExit {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
   }
 }
 
 @keyframes modalCardEnter {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(18px) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modalCardExit {
+  to {
+    opacity: 0;
+    transform: translateY(16px) scale(0.985);
   }
 }
 
@@ -119,13 +165,15 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .close:active {
   background: var(--dsw-alias-interactive-bg-active);
   color: var(--dsw-alias-label-primary);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 /* Description and body share the 332px content column (24px side pads). */
@@ -187,7 +235,11 @@
     );
     padding: 0;
     border-radius: 24px;
-    animation: modalCardEnter var(--ds-transition-duration) var(--ds-ease-in-out);
+    animation: modalCardEnter var(--dsw-duration-slow) var(--dsw-ease-out) backwards;
+  }
+
+  .root[data-leaving="true"] .dialog {
+    animation: modalCardExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
   }
 
   .header {
@@ -242,6 +294,8 @@
 @media (prefers-reduced-motion: reduce) {
   .mask::after,
   .dialog,
+  .root[data-leaving="true"] .mask::after,
+  .root[data-leaving="true"] .dialog,
   .close {
     animation: none;
     transition: none;

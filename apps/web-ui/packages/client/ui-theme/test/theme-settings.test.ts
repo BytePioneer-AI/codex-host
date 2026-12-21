@@ -3,25 +3,32 @@ import Schema from "@deepseek-ai/schemastery";
 
 import { bootThemeInjections } from "../src/boot-theme.ts";
 import {
+  ACCENT_COLOR_PRESETS,
   buildCodeFontFamilyStack,
   buildUiFontFamilyStack,
+  DEFAULT_ACCENT_COLOR,
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_UI_FONT_STACK,
   FONT_NAME_MAX_LENGTH,
+  getAccentSwatchColor,
+  normalizeAccentColor,
   normalizeFontName,
+  parseAccentColorInput,
   parseFontNameInput,
+  resolveAccentColorTokens,
   serializeCssFontName,
   ThemeSettingsSchema,
 } from "../src/theme-settings.ts";
 
 describe("ui-theme font settings", () => {
-  it("preserves legacy theme documents without font fields", () => {
+  it("preserves legacy theme documents without font or accent fields", () => {
     const legacy = ThemeSettingsSchema({ preference: "dark", fontSize: 16 });
     expect(legacy).toEqual({
       preference: "dark",
       fontSize: 16,
       uiFont: "",
       codeFont: "",
+      accentColor: DEFAULT_ACCENT_COLOR,
     });
   });
 
@@ -72,34 +79,89 @@ describe("ui-theme font settings", () => {
   it("round-trips ThemeSettingsSchema through JSON serialization", () => {
     const rehydrated = new Schema(ThemeSettingsSchema.toJSON() as Schema);
     expect(
-      rehydrated({ preference: "light", fontSize: 15, uiFont: "Inter", codeFont: "Fira Code" }),
+      rehydrated({
+        preference: "light",
+        fontSize: 15,
+        uiFont: "Inter",
+        codeFont: "Fira Code",
+        accentColor: "purple",
+      }),
     ).toEqual({
       preference: "light",
       fontSize: 15,
       uiFont: "Inter",
       codeFont: "Fira Code",
+      accentColor: "purple",
     });
     expect(rehydrated({ preference: "dark" })).toEqual({
       preference: "dark",
       fontSize: 14,
       uiFont: "",
       codeFont: "",
+      accentColor: "default",
     });
   });
 
-  it("injects custom font CSS variables only when configured", () => {
+  it("validates accent color presets and custom hex values", () => {
+    for (const preset of ACCENT_COLOR_PRESETS) {
+      expect(parseAccentColorInput(preset)).toEqual({ ok: true, value: preset });
+      expect(normalizeAccentColor(preset)).toBe(preset);
+      expect(getAccentSwatchColor(preset)).toMatch(/^#[0-9a-f]{6}$/u);
+    }
+    expect(parseAccentColorInput(" #3A83F7 ")).toEqual({ ok: true, value: "#3a83f7" });
+    expect(parseAccentColorInput("")).toEqual({ ok: true, value: "default" });
+    expect(parseAccentColorInput("#fff")).toEqual({ ok: false });
+    expect(parseAccentColorInput("red")).toEqual({ ok: false });
+    expect(parseAccentColorInput("#123456; color: red")).toEqual({ ok: false });
+    expect(normalizeAccentColor("bad-value")).toBe("default");
+    expect(() => ThemeSettingsSchema({ accentColor: "not-a-color" as never })).toThrow();
+
+    const defaultLight = resolveAccentColorTokens("default", "light");
+    expect(defaultLight["--dsw-specific-bubble"]).toBe("#e8f3fe");
+    expect(defaultLight["--dsw-specific-bubble-text"]).toBe("#0c274a");
+    expect(defaultLight["--dsw-alias-button-primary-fill"]).toBe("#2c67c5");
+    expect(defaultLight["--dsw-alias-label-primary-foreground"]).toBe("#ffffff");
+
+    const defaultDark = resolveAccentColorTokens("default", "dark");
+    expect(defaultDark["--dsw-specific-bubble"]).toBe("#173e76");
+    expect(defaultDark["--dsw-specific-bubble-text"]).toBe("#f6fafe");
+    expect(defaultDark["--dsw-alias-button-primary-fill"]).toBe("#3a83f7");
+    expect(defaultDark["--dsw-alias-label-primary-foreground"]).toBe("#ffffff");
+
+    const greenLight = resolveAccentColorTokens("green", "light");
+    expect(greenLight["--dsw-alias-button-primary-fill"]).toBe("#53b559");
+    expect(greenLight["--dsw-alias-label-primary-foreground"]).toBe("#ffffff");
+
+    const yellowLight = resolveAccentColorTokens("yellow", "light");
+    expect(yellowLight["--dsw-alias-button-primary-fill"]).toBe("#f6c543");
+    expect(yellowLight["--dsw-alias-label-primary-foreground"]).toBe("#1a1c1f");
+
+    const customLight = resolveAccentColorTokens("#10b981", "light");
+    expect(customLight["--dsw-alias-state-business-primary"]).toBe("#10b981");
+    expect(customLight["--dsw-alias-button-primary-fill"]).toBe("#10b981");
+    expect(customLight["--dsw-specific-bubble"]).toContain("#10b981");
+    expect(
+      resolveAccentColorTokens("#f8fafc", "light")["--dsw-alias-label-primary-foreground"],
+    ).toBe("#1a1c1f");
+  });
+
+  it("injects custom font and accent CSS variables only when configured", () => {
     const defaultScript = bootThemeInjections("dark", 15)[1]?.text ?? "";
     expect(defaultScript).not.toContain("--dsw-font-family");
     expect(defaultScript).not.toContain("--dsh-ui-font-family");
     expect(defaultScript).not.toContain("--ds-font-family-code");
+    expect(defaultScript).not.toContain("dshAccentColor");
 
     const customScript =
-      bootThemeInjections("dark", 15, "Maple Mono", "JetBrains Mono")[1]?.text ?? "";
+      bootThemeInjections("dark", 15, "Maple Mono", "JetBrains Mono", "green")[1]?.text ?? "";
     expect(customScript).toContain("--dsw-font-family");
     expect(customScript).toContain("--dsh-ui-font-family");
     expect(customScript).toContain('\\"Maple Mono\\"');
     expect(customScript).toContain("--ds-font-family-code");
     expect(customScript).toContain('\\"JetBrains Mono\\"');
+    expect(customScript).toContain("dshAccentColor");
+    expect(customScript).toContain("#def3e5");
+    expect(customScript).toContain("#2c6732");
 
     const unsafeScript =
       bootThemeInjections("light", 14, "</script><img src=x onerror=alert(1)>", "Bad{Font}")[1]

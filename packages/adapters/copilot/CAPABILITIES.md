@@ -5,8 +5,8 @@
 | 项 | 内容 |
 |---|---|
 | Harness ID | `copilot`（独立预装插件） |
-| 原生接口与传输方式 | 首选官方 `@github/copilot-sdk`，显式连接用户安装的 Copilot CLI，通过 headless stdio JSON-RPC 通信；不使用 ACP |
-| 已验证的原生版本 | SDK `1.0.25` + CLI `1.0.102`，macOS arm64 / Node 24.18.0 / local / gh-cli；其他平台与认证来源未实测 |
+| 原生接口与传输方式 | 首选官方 `@microsoft/copilot-sdk`，显式连接用户安装的 Copilot CLI，通过 headless stdio JSON-RPC 通信；不使用 ACP |
+| 已验证的原生版本 | `@microsoft/copilot-sdk` `2.0.11`（protocol v4，适配 CLI `1.0.113+`，实测至 CLI `1.0.125-1`），macOS arm64 / Node 24.15.0 / local / gh-cli；其他平台与认证来源未实测 |
 | 交付范围 | 仓库内预装、原生会话后端及接收委派已有实现；Desktop 验收和剩余 P0/P1 矩阵仍在进行。向下委派属于 P2 |
 | 参考插件 | Claude Code：SDK 生命周期和双向交互；Qoder：SDK 插件工厂、Catalog 和安装管理；Pi：稳定历史、Rollback 与用量；OMP：恢复配置和自主 Turn。只参考对应职责 |
 | 最后验证 | 2026-10-22；执行真实 SDK/CLI 请求、隔离 Loader/Bundle、聚焦测试；只读取脱敏认证状态，不读取凭据 |
@@ -46,14 +46,14 @@
 | B15 | 接收委派 | 必做（验证项） | P1 | 受限 | 公共 Host Coordinator；src/adapter.ts | app-server-host.copilot.real.test.ts（真实 CLI） | 首轮/续轮/busy/read/wait/cancel、提问协议、活期权限切换和 Host 重建续跑通过；真实 Desktop 与远程尚未验收 |
 | B16 | 向下委派 | 原生有则必做 | P2 | 待验证 | 未实现 | S5：追加 systemMessage、skillDirectories；委派规范 | 优先验证已安装 Host Skill 可见性；否则评估会话级追加说明，只含环境变量名；必须真实执行链路验收 |
 | C1 | 展示元数据 | 必做 | P1 | 受限 | manifest.json、assets/icon.png | 真实 Loader 解析图标 | SDK v1.0.25 MIT 图标；浅色/深色真实 UI 尚未验收 |
-| C2 | 手动安装指引 | 必做 | P1 | 支持 | manifest.json | 官方 CLI 文档；Manifest schema 检查 | 展示 npm 安装、原生登录、显式路径指引；不自动安装 |
+| C2 | 手动安装指引 | 必做 | P1 | 支持 | manifest.json | 官方 CLI 文档；Manifest schema 检查 | 展示 npm 安装、原生登录、显式路径指引 |
 | C3 | 版本检查与更新 | 必做 | P1 | 支持 | src/installation.ts | 真实安装 check：1.0.102；test/installation.test.ts | 只更新所选 npm prefix、合并并发更新；实际 CLI 无可用更新，未升级它 |
-| C4 | 首次安装 | 可选 | P2 | 待验证 | 未实现 | S8、当前 createHarnessInstaller | 官方安装来源与非交互行为尚未验证；不能因未登录而重装 |
+| C4 | 首次安装 | 可选 | P2 | 支持 | src/plugin.ts | test/installation.test.ts；createHarnessInstaller（npm `@github/copilot`） | 通过官方 npm 包 `@github/copilot` 全局安装；未在本机执行真实安装 |
 | C5 | 自定义启动路径 | 条件必做 | P1 | 不适用 | — | S8：目标为独立 Copilot CLI；当前连接页规范 | 本方案不依赖桌面应用内置 CLI；显式命令覆盖走公共 discovery 的 CODEXHOST_COPILOT_COMMAND，不套用应用目录设置 |
 | C6 | 会话导入 | 可选 | P2 | 待验证 | 未实现 | S1：listSessions；S4：持久事件只读读取 | 只读 resolve 后返回完整 nativeRef；列表可见不代表一定可恢复，运行状态未知用 null |
 | C7 | 全局用量统计 | 可选 | P2 | 待验证 | 未实现 | S3：用量事件；原生存储格式尚未验证 | 必须直接只读本地存储，不为全局统计启动 SDK/CLI；验证跨 Fork 的去重身份 |
 | C8 | 账号额度 | 可选 | P2 | 支持 | src/account.ts、src/account-usage.ts | 原生 quota.refresh/providerQuotas；account.test.ts、account.native.test.ts；公共 Host 账号接口 | 新鲜查询与 15 秒浮窗缓存；明确 AI Credits/requests 单位，不把会话花费当余额；查询草稿清理，无模型 Turn |
-| D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | package.json、tsconfig.json；根 tsconfig.json、package-lock.json | npm run build:typescript；npm run typecheck | 固定 SDK 1.0.25；原生 CLI 独立安装 |
+| D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | package.json、tsconfig.json；根 tsconfig.json、package-lock.json | npm run build:typescript；npm run typecheck | 固定 `@microsoft/copilot-sdk` 2.0.11；原生 CLI 独立安装 |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | scripts/release/harness-plugins.json、prepare-payload.mjs | 实际 macOS arm64 payload + Node 24.13.1 仓库外加载；发行测试 | 依赖和许可证随 payload；未制作/发布其他平台安装包 |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | packages/host-runtime/test/installed-harness-plugins.test.ts | 真实 Loader、仓库外搬移 Bundle 测试 | 无 workspace 依赖；显式缺失 CLI 返回 notInstalled |
 | D4 | 文档 | 预装时必做 | P1 | 支持 | docs/harnesses/copilot/copilot-harness-integration.md；docs/index.md；README | 能力清单、原生记录、设计和任务同步 | 区分后端/协议验证与真实 UI；未完成项保持未勾选 |
@@ -86,7 +86,7 @@
 2. 当前 CLI 的 /model 明示 Copilot Free 仅支持 Auto。原生 RPC 的具体模型数组为空且省略虚拟 Auto；Adapter 按已认证 Copilot/会话 Copilot provider 提供原生 Auto 路由，不补造具体模型或 effort。此前 gpt-6-luna/high 在执行时被原生纠正为 auto，不能当成受支持的配置。模型和 Thinking 选择现先校验资格；Auto 的 Thinking 被明确拒绝。付费账号多模型/Thinking 矩阵及真实 Desktop UI 未实测。
 3. primitive elicitation、压缩历史、连接断开/关闭重试和稳定根消息的自主输入已有证据。浏览器 URL elicitation 尚未验证完整往返并明确拒绝；Autopilot/Plan 模式未接入。复杂后台 Subagent Transcript 属于 P2。
 4. Adapter 提供明确初始 Model：Auto 优先，否则目录首个可用项；用户已有选择仍优先。公共 Renderer 保持原实现，不展示额外 Default 状态。完整 Desktop 工具/交互/恢复 UI 矩阵尚未验收。
-5. 跨目录 Fork、完整原生 Subagent Transcript、请求级计量、向下委派、一键安装、历史导入、全局统计按提案属于 P2；账号额度与会话 Credits 已按用户追加要求接入；不提供空实现。
+5. 跨目录 Fork、完整原生 Subagent Transcript、请求级计量、向下委派、历史导入、全局统计按提案属于 P2；账号额度与会话 Credits 已按用户追加要求接入；不提供空实现。
 6. SDK 的 URL elicitation 携带 url 和浏览器往返语义；当前 HostQuestion 只表达文字/选项响应，没有打开浏览器与原生完成回调的关联。若扩大这部分范围，应设计 Harness 无关的可选 external-action Interaction，并同时更新公共 schema、Host 和 Renderer；本次不把它伪装成普通文字回答，也不增加 Copilot 专用分支。目标 CLI 的 URL 往返仍需实测，不能仅凭类型宣布支持。
 
 ## 插件外改动

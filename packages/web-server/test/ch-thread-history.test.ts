@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { webToolOutputPreviews } from "@codexhost/shared-contracts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
+import { EXTERNAL_RESUME_TEXT } from "../src/ch-resume.ts";
 import { RpcError } from "../src/transport.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
@@ -100,6 +101,45 @@ it("keeps unknown historical outcomes distinct from success without hiding the a
         event.type === "assistant/message" && JSON.stringify(event.data).includes("Answer 0"),
     ),
   );
+});
+
+it("shows the output of an external resume without publishing its generated input", async () => {
+  const { host, row, view } = fixture(7);
+  for (const index of [0, 6]) {
+    defined(row.turns[index]).items.shift();
+  }
+  const actualMessage = defined(row.turns[5]?.items[0]);
+  actualMessage.content = [{ type: "text", text: EXTERNAL_RESUME_TEXT }];
+  actualMessage.clientId = null;
+  const resumed = defined(row.turns[6]);
+  resumed.status = "inProgress";
+  row.status = { type: "active" };
+
+  const userMessages = (history: ChThreadHistory) =>
+    history.log.events.filter((event) => event.type === "user/message");
+  await view.refresh();
+  assert.equal(userMessages(view).length, 4);
+  assert.ok(
+    userMessages(view).some((event) => JSON.stringify(event.data).includes(EXTERNAL_RESUME_TEXT)),
+  );
+
+  resumed.status = "completed";
+  row.status = { type: "idle" };
+  await view.refresh(true);
+  await view.loadOlder();
+  assert.equal(userMessages(view).length, 5);
+  for (const answer of ["Answer 0", "Answer 6"])
+    assert.ok(
+      view.log.events.some(
+        (event) =>
+          event.type === "assistant/message" && JSON.stringify(event.data).includes(answer),
+      ),
+    );
+  const reopened = new ChThreadHistory(host, row, "fake", () => {});
+  await reopened.refresh();
+  const displayedInputs = (history: ChThreadHistory) =>
+    userMessages(history).map((event) => (event.data as { content: unknown }).content);
+  assert.deepEqual(displayedInputs(reopened), displayedInputs(view).slice(-4));
 });
 
 it("preserves native message times across paging, refreshes and reopening", async (t) => {
@@ -617,9 +657,11 @@ it("passes truncateToolOutput: true on realtime snapshots and reloads full tool 
 
   const view = new ChThreadHistory(host, row, "fake", () => {});
   await view.refresh();
-  assert.deepEqual(host.snapshotOptions, [{ knownTurns: [], truncateToolOutput: true }]);
+  assert.deepEqual(host.snapshotOptions, [
+    { knownTurns: [], truncateToolOutput: true, acknowledgeHistory: true },
+  ]);
 
-  // Placeholder mismatch fallback also preserves truncateToolOutput: true.
+  // Placeholder mismatch fallback also preserves truncateToolOutput and acknowledgeHistory.
   host.forgeUnchanged = true;
   row.turns.push({
     id: "turn-1",
@@ -631,7 +673,11 @@ it("passes truncateToolOutput: true on realtime snapshots and reloads full tool 
   });
   await view.refresh(true);
   assert.equal(host.snapshotOptions.length, 3);
-  assert.ok(host.snapshotOptions.every((options) => options.truncateToolOutput === true));
+  assert.ok(
+    host.snapshotOptions.every(
+      (options) => options.truncateToolOutput === true && options.acknowledgeHistory === true,
+    ),
+  );
   host.forgeUnchanged = false;
 
   // Both settled oversized tool results in turn-0 expose 8 KiB previews with expandable references.
@@ -702,4 +748,114 @@ it("passes truncateToolOutput: true on realtime snapshots and reloads full tool 
   defined(defined(row.turns[0]).items.find((item) => item.id === "cmd-0")).aggregatedOutput =
     "MUTATED-" + "A".repeat(75_000);
   await assert.rejects(view.readToolOutput(cmdRef), { code: "session/tool-output-stale" });
+});
+
+it("rejects history as rewritten when native split inserts a Turn before the newest known Turn", async () => {
+  // Multi-turn thread: [turn-0, turn-2] -> [turn-0, turn-1, turn-2]
+  const multi = fixture(2);
+  await multi.view.refresh();
+  const [first, last] = multi.row.turns;
+  assert.ok(first && last);
+  multi.row.turns = [
+    first,
+    {
+      id: "turn-split-mid",
+      status: "completed",
+      items: [{ id: "u-mid", type: "userMessage", content: [{ type: "text", text: "opening" }] }],
+    },
+    last,
+  ];
+  multi.row.updatedAt++;
+  await assert.rejects(multi.view.refresh(), { code: "host/history-changed" });
+
+  // Single-turn thread: [turn-0] -> [turn-split-first, turn-0]
+  const single = fixture(1);
+  await single.view.refresh();
+  const only = defined(single.row.turns[0]);
+  single.row.turns = [
+    {
+      id: "turn-split-first",
+      status: "completed",
+      items: [{ id: "u-first", type: "userMessage", content: [{ type: "text", text: "opening" }] }],
+    },
+    only,
+  ];
+  single.row.updatedAt++;
+  await assert.rejects(single.view.refresh(), { code: "host/history-changed" });
+});
+
+function firstHistoryFixture(start: "new" | "turnSeen") {
+  const host = new FakeChChannel();
+  const row = host.add("first-history", "/project");
+  row.turns = [];
+  const hint = { value: start as "new" | "turnSeen" | undefined };
+  const view = new ChThreadHistory(host, row, "codex", () => {}, undefined, undefined, undefined, {
+    firstHistory: () => hint.value,
+  });
+  return { host, row, view, hint };
+}
+
+it("sends the first-history hint and treats an empty page before any send as a loaded, empty Thread", async () => {
+  const { host, view } = firstHistoryFixture("new");
+  await view.refresh();
+  assert.equal(view.isLoaded, true);
+  assert.deepEqual(view.thread.turns, []);
+  assert.equal(host.snapshotOptions[0]?.nativeFirstHistory, "new");
+});
+
+it("does not publish an empty or shell-only first page once a Turn is known", async () => {
+  for (const turnSeen of [true, false]) {
+    const { row, view, hint } = firstHistoryFixture(turnSeen ? "turnSeen" : "new");
+    if (!turnSeen) row.turns = [{ id: "shell", status: "inProgress", items: [] }];
+    await assert.rejects(view.refresh(), { code: "host/initial-history-unavailable" });
+    assert.equal(view.isLoaded, false);
+    assert.equal(view.ownerSnapshot, undefined);
+    assert.equal(view.log.events.length, 0);
+    assert.equal(hint.value, turnSeen ? "turnSeen" : "new");
+  }
+});
+
+it("rereads once as turnSeen when a Turn appears during an empty first read", async () => {
+  const { host, row, view, hint } = firstHistoryFixture("new");
+  host.delaySnapshot = async () => {
+    host.delaySnapshot = undefined;
+    hint.value = "turnSeen";
+    row.turns = turns(1);
+  };
+  await view.refresh();
+  assert.deepEqual(
+    host.snapshotOptions.map((options) => options.nativeFirstHistory),
+    ["new", "turnSeen"],
+  );
+  assert.deepEqual(
+    view.thread.turns.map((turn) => turn.id),
+    ["turn-0"],
+  );
+});
+
+it("maps a Host rejection of the hinted read to a final error but keeps connectivity errors retryable", async () => {
+  const { host, view } = firstHistoryFixture("turnSeen");
+  const reject = (hostCode: number) =>
+    Object.assign(host.realtime, {
+      snapshot: async () => {
+        throw new RpcError("host/rejected", "failed to read C:\secret\rollout.jsonl", { hostCode });
+      },
+    });
+  reject(-32603);
+  await assert.rejects(view.refresh(), (error: RpcError) => {
+    assert.equal(error.code, "host/initial-history-unavailable");
+    assert.deepEqual(error.details, { hostCode: -32603 });
+    assert.doesNotMatch(error.message, /secret/);
+    return true;
+  });
+  reject(-32093);
+  await assert.rejects(view.refresh(), { code: "host/rejected" });
+});
+
+it("sends no hint after the first-turn scope ended", async () => {
+  const { host, view, hint } = firstHistoryFixture("new");
+  hint.value = undefined;
+  host.add("other", "/project");
+  await view.refresh();
+  assert.equal("nativeFirstHistory" in (host.snapshotOptions[0] ?? {}), false);
 });

@@ -21,8 +21,11 @@ import EyeOff from "lucide/dist/esm/icons/eye-off.mjs";
 import Ellipsis from "lucide/dist/esm/icons/ellipsis.mjs";
 import FileArchive from "lucide/dist/esm/icons/file-archive.mjs";
 import FolderInput from "lucide/dist/esm/icons/folder-input.mjs";
+import GitPullRequest from "lucide/dist/esm/icons/git-pull-request.mjs";
 import Globe from "lucide/dist/esm/icons/globe.mjs";
 import GripVertical from "lucide/dist/esm/icons/grip-vertical.mjs";
+import Handshake from "lucide/dist/esm/icons/handshake.mjs";
+import Heart from "lucide/dist/esm/icons/heart.mjs";
 import Info from "lucide/dist/esm/icons/info.mjs";
 import Languages from "lucide/dist/esm/icons/languages.mjs";
 import LayoutDashboard from "lucide/dist/esm/icons/layout-dashboard.mjs";
@@ -30,6 +33,8 @@ import LayoutGrid from "lucide/dist/esm/icons/layout-grid.mjs";
 import Link from "lucide/dist/esm/icons/link.mjs";
 import Network from "lucide/dist/esm/icons/network.mjs";
 import Palette from "lucide/dist/esm/icons/palette.mjs";
+import Pause from "lucide/dist/esm/icons/pause.mjs";
+import Pin from "lucide/dist/esm/icons/pin.mjs";
 import Play from "lucide/dist/esm/icons/play.mjs";
 import Plug from "lucide/dist/esm/icons/plug.mjs";
 import PlugZap from "lucide/dist/esm/icons/plug-zap.mjs";
@@ -37,6 +42,7 @@ import Puzzle from "lucide/dist/esm/icons/puzzle.mjs";
 import RefreshCw from "lucide/dist/esm/icons/refresh-cw.mjs";
 import RotateCcw from "lucide/dist/esm/icons/rotate-ccw.mjs";
 import Route from "lucide/dist/esm/icons/route.mjs";
+import Server from "lucide/dist/esm/icons/server.mjs";
 import Settings from "lucide/dist/esm/icons/settings.mjs";
 import ShieldCheck from "lucide/dist/esm/icons/shield-check.mjs";
 import SlidersHorizontal from "lucide/dist/esm/icons/sliders-horizontal.mjs";
@@ -95,6 +101,8 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "chevron-down",
   "chevron-up",
   "grip-vertical",
+  "pin",
+  "pin-filled",
   "undo",
   "ticket",
   "trash",
@@ -104,6 +112,7 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "ellipsis",
   "dashboard",
   "logs",
+  "pause",
   "play",
   "shield-check",
   "upload",
@@ -118,6 +127,11 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "puzzle",
   "sliders",
   "sparkles",
+  "heart",
+  "git-pull-request",
+  "server",
+  "handshake",
+  "star-filled",
   "category-appearance",
   "category-interface",
   "category-workflow",
@@ -178,6 +192,17 @@ const iconNodes = {
   "chevron-down": ChevronDown,
   "chevron-up": ChevronUp,
   "grip-vertical": GripVertical,
+  pin: Pin,
+  "pin-filled": [
+    ["path", { d: "M12 17v5" }],
+    [
+      "path",
+      {
+        fill: "currentColor",
+        d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z",
+      },
+    ],
+  ],
   undo: RotateCcw,
   ticket: Ticket,
   trash: Trash,
@@ -187,6 +212,7 @@ const iconNodes = {
   ellipsis: Ellipsis,
   dashboard: LayoutDashboard,
   logs: ScrollText,
+  pause: Pause,
   play: Play,
   "shield-check": ShieldCheck,
   sliders: SlidersHorizontal,
@@ -201,6 +227,22 @@ const iconNodes = {
   plug: Plug,
   puzzle: Puzzle,
   sparkles: Sparkles,
+  heart: Heart,
+  "git-pull-request": GitPullRequest,
+  server: Server,
+  handshake: Handshake,
+  "star-filled": [
+    [
+      "path",
+      {
+        fill: "currentColor",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+        "stroke-linejoin": "round",
+        d: "M12 2.6l2.9 5.88 6.49.94-4.7 4.58 1.11 6.46L12 17.4l-5.8 3.06 1.11-6.46-4.7-4.58 6.49-.94L12 2.6z",
+      },
+    ],
+  ],
   "category-appearance": [
     ["path", { d: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" }],
     ["path", { d: "M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" }],
@@ -245,6 +287,7 @@ export function createRendererSettingsIcon(name: RendererSettingsIconName, size 
     "aria-hidden": "true",
     focusable: "false",
   });
+  icon.setAttribute("data-settings-icon", name);
   icon.classList.add("codexhost-settings-icon");
   return icon;
 }
@@ -255,21 +298,24 @@ const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
  * Historical rail-v1 geometry in currentColor, with a lighter C ring.
  * The 40-unit viewBox gives a 1.6px ring at 20px and a 1.76px ring at the rail's 22px.
  */
-export function createRendererSettingsBrandGlyph(size = 20): SVGElement {
-  const svg = document.createElementNS(SVG_NAMESPACE, "svg");
+export function createRendererSettingsBrandGlyph(
+  size = 20,
+  ownerDocument: Document = document,
+): SVGElement {
+  const svg = ownerDocument.createElementNS(SVG_NAMESPACE, "svg");
   svg.setAttribute("viewBox", "12.8 12.2 40 40");
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
   svg.setAttribute("data-codexhost-mark", "ch-navigation");
-  const ring = document.createElementNS(SVG_NAMESPACE, "path");
+  const ring = ownerDocument.createElementNS(SVG_NAMESPACE, "path");
   ring.setAttribute("d", "M 44.55 23.97 A 14.35 14.35 0 1 0 44.55 40.43");
   ring.setAttribute("fill", "none");
   ring.setAttribute("stroke", "currentColor");
   ring.setAttribute("stroke-width", "3.2");
   ring.setAttribute("stroke-linecap", "round");
-  const module = document.createElementNS(SVG_NAMESPACE, "rect");
+  const module = ownerDocument.createElementNS(SVG_NAMESPACE, "rect");
   module.setAttribute("x", "27.6");
   module.setAttribute("y", "27");
   module.setAttribute("width", "10.4");

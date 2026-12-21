@@ -15,10 +15,13 @@
  * shares — zero cordis or framework imports, zero self-made hooks.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import {
+  dismissBackLayer,
   focusWithoutRing,
+  observeComposition,
   PhoneSidebarProvider,
+  Toast,
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -37,14 +40,19 @@ import {
   RIGHTBAR_MIN,
   SIDEBAR_AUTO_COLLAPSE,
   SIDEBAR_COLLAPSED,
-  SIDEBAR_DEFAULT,
 } from "./columns.ts";
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
+import {
+  createPhoneStageCoordinator,
+  type PhoneStageCoordinator,
+} from "./phone-stage-coordinator.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
+import { useMobileWebBack } from "./use-mobile-web-back.ts";
+import { isMainPanelDismissibleByEscape, shouldDismissMainPanelOnEscape } from "./panel-escape.ts";
 import type { MainPanelId } from "./service.ts";
-import type { createLayoutStore } from "./stores.ts";
+import { saveSidebarWidth, type createLayoutStore } from "./stores.ts";
 import css from "./AppFrame.module.css";
 
 /** Full composed props: runtime share + child-slot render share + store share. */
@@ -53,11 +61,18 @@ export type AppFrameProps = PropsRuntime<"root"> &
     "sidebar" | "main" | "rightbar" | "shell.bottom" | "shell.overlay" | "shell.leading"
   > &
   PropsStore<ReturnType<typeof createLayoutStore>> &
-  PropsLocale<"common">;
+  PropsLocale<"common"> & {
+    mobileWebBack: boolean;
+    dismissMainPanel: () => boolean;
+  };
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode }) {
-  return <div className={css.centerCol}>{props.children}</div>;
+  return (
+    <div className={css.centerCol} data-layout-center-col>
+      {props.children}
+    </div>
+  );
 }
 
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
@@ -74,9 +89,9 @@ function MainPanel({
  * occupant's panel is positioned against the column's right edge, which never
  * moves, so it can hang over the centre when there is no track.
  */
-function RightbarColumn(props: { children?: ReactNode }) {
+function RightbarColumn(props: { children?: ReactNode; style?: CSSProperties | undefined }) {
   return (
-    <div className={css.rightbarCol} data-rightbar-col>
+    <div className={css.rightbarCol} data-rightbar-col style={props.style}>
       {props.children}
     </div>
   );
@@ -90,7 +105,7 @@ function DragHandle(props: {
   side: "sidebar" | "rightbar";
   left: number;
   onStart: () => void;
-  onDrag: (dx: number) => void;
+  onDrag: (dx: number, commit: boolean) => void;
   onEnd: () => void;
 }) {
   const [dragging, setDragging] = useState(false);
@@ -131,13 +146,13 @@ function DragHandle(props: {
     latest.current = e.clientX;
     frame.current ??= requestAnimationFrame(() => {
       frame.current = null;
-      callbacks.current.onDrag(latest.current - origin.current);
+      callbacks.current.onDrag(latest.current - origin.current, false);
     });
   }, []);
   const onPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (capture.current?.id !== e.pointerId) return;
-      callbacks.current.onDrag(e.clientX - origin.current);
+      callbacks.current.onDrag(e.clientX - origin.current, true);
       endDrag();
     },
     [endDrag],
@@ -172,6 +187,8 @@ export function AppFrame({
   actions,
   renderSlot,
   t,
+  mobileWebBack,
+  dismissMainPanel,
 }: AppFrameProps) {
   const layoutInfo = useStore((state) => state.layoutInfo);
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -207,18 +224,27 @@ export function AppFrame({
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE;
   // Phone frames keep no icon rail: the sidebar opens as a drawer over the conversation.
   const phone = viewport < PHONE_BREAKPOINT;
+  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebarCollapsed;
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const drawerBodyRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLButtonElement>(null);
+  const stageCoordinatorRef = useRef<PhoneStageCoordinator | null>(null);
+  stageCoordinatorRef.current ??= createPhoneStageCoordinator();
   const bindSwipeNavigation = useCallback<RightbarOwnerProps["bindSwipeNavigation"]>(
     (surface) => {
       const frame = frameRef.current;
       if (!phone || frame === null) return { setExpanded: () => {}, dispose: () => {} };
-      return bindPhoneRightbarMotion(frame, surface);
+      return bindPhoneRightbarMotion(
+        frame,
+        surface,
+        stageRef.current,
+        backdropRef.current,
+        stageCoordinatorRef.current ?? undefined,
+      );
     },
     [phone],
   );
-  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0;
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const drawerBodyRef = useRef<HTMLDivElement>(null);
-  const backdropRef = useRef<HTMLButtonElement>(null);
   const [phoneViewTarget, setPhoneViewTarget] = useState<HTMLDivElement | null>(null);
   const [phoneViewCount, setPhoneViewCount] = useState(0);
   const enterPhoneView = useCallback(() => {
@@ -227,24 +253,67 @@ export function AppFrame({
   }, []);
   const setPhoneOpen = useCallback(
     (open: boolean) => {
-      if (open === sidebarCollapsed) actions.toggleSidebar();
+      if (narrow) {
+        actions.setNarrowExpanded(open);
+      } else if (open === sidebarCollapsed) {
+        actions.toggleSidebar();
+      }
     },
-    [actions, sidebarCollapsed],
+    [actions, narrow, sidebarCollapsed],
   );
   const closePhoneSidebar = useCallback(() => setPhoneOpen(false), [setPhoneOpen]);
   const drawerPresent = usePhoneDrawerMotion(
     frameRef,
     drawerRef,
+    stageRef,
     backdropRef,
     phone,
     !sidebarCollapsed,
     setPhoneOpen,
+    stageCoordinatorRef.current,
   );
+  const leftDrawerOpen = phone && !sidebarCollapsed;
   useLayoutEffect(() => {
-    if (drawerBodyRef.current) drawerBodyRef.current.inert = !drawerPresent;
-  }, [drawerPresent, phone]);
-  useModalLayer(drawerRef, phone && drawerPresent && phoneViewCount === 0, () =>
-    setPhoneOpen(false),
+    if (drawerBodyRef.current) drawerBodyRef.current.inert = !leftDrawerOpen;
+  }, [leftDrawerOpen, phone]);
+  useModalLayer(drawerRef, leftDrawerOpen && phoneViewCount === 0, closePhoneSidebar, false);
+  const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
+  useEffect(() => {
+    if (!isMainPanelDismissibleByEscape(activeMainPanelId)) return;
+    const composition = observeComposition(document);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const composing = composition.guards(event);
+      if (
+        !shouldDismissMainPanelOnEscape(event, {
+          activePanelId: activeMainPanelId,
+          doc: document,
+          leftDrawerOpen,
+          composing,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      dismissMainPanel();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      composition.dispose();
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeMainPanelId, dismissMainPanel, leftDrawerOpen]);
+  const exitPrompt = useMobileWebBack(
+    mobileWebBack,
+    () => {
+      if (dismissBackLayer(document, "overlay")) return true;
+      if (leftDrawerOpen) {
+        closePhoneSidebar();
+        return true;
+      }
+      return dismissBackLayer(document, "drawer") || dismissMainPanel();
+    },
+    leftDrawerOpen,
+    activeMainPanelId,
   );
   const wasDrawerPresent = useRef(drawerPresent);
   useEffect(() => {
@@ -259,11 +328,7 @@ export function AppFrame({
       if (control) focusWithoutRing(control, { preventScroll: true });
     }
   }, [phone, drawerPresent]);
-  const sidebarPreference = sidebarCollapsed
-    ? 0
-    : layoutInfo.sidebar === 0
-      ? SIDEBAR_DEFAULT
-      : layoutInfo.sidebar;
+  const sidebarPreference = sidebarCollapsed ? 0 : layoutInfo.sidebar;
   const rightbarPreference =
     layoutInfo.rightbar ??
     (layoutInfo.rightbarDefault === "min" ? RIGHTBAR_MIN : viewport * RIGHTBAR_DEFAULT_RATIO);
@@ -350,8 +415,10 @@ export function AppFrame({
     setDragging(true);
   }, []);
   const onSidebarDrag = useCallback(
-    (dx: number) => {
-      actions.setSidebar(sidebarBase.current + dx);
+    (dx: number, commit: boolean) => {
+      const width = sidebarBase.current + dx;
+      actions.setSidebar(width);
+      if (commit && dx !== 0) saveSidebarWidth(width);
     },
     [actions],
   );
@@ -378,9 +445,9 @@ export function AppFrame({
     cols.rightbar === 0
       ? 0
       : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO);
-  const drawerWidth = Math.min(320, Math.round(viewport * 0.86));
+  const drawerWidth = Math.min(316, Math.round(viewport * 0.81));
   const effectiveSidebarCollapsed = phone ? false : sidebarCollapsed;
-  const effectiveSidebarWidth = phone ? drawerWidth - 12 : cols.sidebar;
+  const effectiveSidebarWidth = phone ? drawerWidth - 8 : cols.sidebar;
   const sidebar = useMemo(
     () =>
       renderSlot("sidebar", {
@@ -389,17 +456,19 @@ export function AppFrame({
       }),
     [renderSlot, effectiveSidebarCollapsed, effectiveSidebarWidth],
   );
-  // Close the phone drawer once the user opens a session from it.
+  // Close the phone drawer idempotently before first paint so the compositor
+  // slide-out starts on Frame 0 and never double-toggles if a child effect
+  // (e.g. openRightbar) already collapsed narrowExpanded in the same commit.
   const currentSessionId = useSessions(
     (state) =>
       Object.values(state.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id,
   );
   const lastSessionId = useRef(currentSessionId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (lastSessionId.current === currentSessionId) return;
     lastSessionId.current = currentSessionId;
-    if (phone && !sidebarCollapsed) actions.toggleSidebar();
-  }, [actions, currentSessionId, phone, sidebarCollapsed]);
+    if (phone) actions.setNarrowExpanded(false);
+  }, [actions, currentSessionId, phone]);
   const main = useMemo(
     () => <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />,
     [usePanelInfo, renderSlot],
@@ -418,19 +487,22 @@ export function AppFrame({
   const leadingMounted = phone || (darwin && sidebarHidden);
   const gridSidebar = phone ? 0 : cols.sidebar;
 
+  const windowsTitlebar = document.documentElement.hasAttribute("data-windows-titlebar");
+  const rightbarColumnStyle = windowsTitlebar
+    ? ({ "--dsh-windows-sidebar-width": `${cols.sidebar}px` } as CSSProperties)
+    : undefined;
+
   const frame = (
     <div
       ref={frameRef}
       className={css.frame}
       style={{
-        ...(document.documentElement.hasAttribute("data-windows-titlebar")
-          ? { "--dsh-windows-sidebar-width": `${cols.sidebar}px` }
-          : {}),
         gridTemplateColumns: `${gridSidebar}px minmax(${cols.rightbar === 0 || phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${phone ? 0 : rightbarMax}px)`,
       }}
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
-      data-sidebar-hidden={sidebarHidden || undefined}
+      data-sidebar-hidden={(!phone && sidebarHidden) || undefined}
+      data-sidebar-zero={(!phone && cols.sidebar === 0) || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
       data-rightbar-instant={layoutInfo.rightbarInstant || undefined}
@@ -442,14 +514,6 @@ export function AppFrame({
       {phone ? (
         <>
           <div className={css.phoneSidebarTrack} />
-          <button
-            ref={backdropRef}
-            type="button"
-            className={css.phoneBackdrop}
-            aria-label={t("close")}
-            tabIndex={-1}
-            onClick={() => setPhoneOpen(false)}
-          />
           <div
             ref={drawerRef}
             className={css.phoneDrawer}
@@ -482,31 +546,45 @@ export function AppFrame({
       ) : (
         <div className={css.sidebarCol}>{sidebar}</div>
       )}
-      <>
+      <div ref={stageRef} className={css.phoneStage} data-phone-stage>
         <CenterColumn>{main}</CenterColumn>
-        <RightbarColumn>
-          {renderSlot("rightbar", {
-            width: normal.rightbar,
-            viewportWidth: viewport,
-            bindSwipeNavigation,
-            canShow: normal.rightbar > 0,
-            trackedCenterWidth: normal.center,
-          })}
-        </RightbarColumn>
-      </>
+        {leadingMounted && (
+          <div className={css.leadingSeat} data-shell-leading>
+            {leading}
+          </div>
+        )}
+        {phone && (
+          <button
+            ref={backdropRef}
+            type="button"
+            className={css.phoneBackdrop}
+            aria-label={t("close")}
+            tabIndex={-1}
+            onClick={() => {
+              if (stageRef.current?.getAttribute("data-phone-stage-active") !== "right") {
+                setPhoneOpen(false);
+              }
+            }}
+          />
+        )}
+      </div>
+      <RightbarColumn style={rightbarColumnStyle}>
+        {renderSlot("rightbar", {
+          width: normal.rightbar,
+          viewportWidth: viewport,
+          bindSwipeNavigation,
+          canShow: normal.rightbar > 0,
+          trackedCenterWidth: normal.center,
+        })}
+      </RightbarColumn>
       <div className={css.bottomRow} data-shell-bottom>
         {renderSlot("shell.bottom", {})}
       </div>
       <div className={css.overlayLayer} data-shell-overlay>
         {overlays}
       </div>
-      {leadingMounted && (
-        <div className={css.leadingSeat} data-shell-leading>
-          {leading}
-        </div>
-      )}
-      {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!sidebarCollapsed && (
+      {/* Neither the collapsed rail nor the phone drawer is resizable. */}
+      {!phone && !sidebarCollapsed && (
         <DragHandle
           side="sidebar"
           left={cols.sidebar}
@@ -536,6 +614,14 @@ export function AppFrame({
       enterView={enterPhoneView}
     >
       {frame}
+      {exitPrompt.deadline !== null && (
+        <Toast
+          key={exitPrompt.deadline}
+          text={t("backAgainToExit")}
+          holdMs={1000}
+          onDone={exitPrompt.dismiss}
+        />
+      )}
     </PhoneSidebarProvider>
   );
 }

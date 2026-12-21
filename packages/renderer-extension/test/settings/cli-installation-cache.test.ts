@@ -43,7 +43,7 @@ function mountConnectionsPage(diagnostics: RendererConnectionDiagnostics) {
   const page = createConnectionsSettingsPage(
     rendererSettingsMessages("zh-CN"),
     () => diagnostics,
-    groupStore,
+    () => groupStore,
   );
   const cleanup = page.mount({
     content: root,

@@ -53,6 +53,11 @@ function pick(args: Arguments, names: readonly string[]): Arguments {
 }
 
 /** Each tool is one delegation route; parameters and results match the CLI's JSON. */
+const setLookup: Tool["inputSchema"] = {
+  type: "object",
+  properties: { watchSetId: string("Watch set identifier") },
+  required: ["watchSetId"],
+};
 const TOOLS: Tool[] = [
   {
     name: "host_list",
@@ -382,12 +387,88 @@ const TOOLS: Tool[] = [
     call: (args) => ({ route: "/v1/thread/cancel", body: threadTarget(args) }),
   },
   {
-    name: "thread_watch",
+    name: "thread_rename",
     description:
-      "Record one event for this client when the Thread (local or paired remote-peer:<id>) stops or the watch expires.",
+      "Rename a writable local Thread (official Codex or external Harness) and notify connected Desktop/Web clients.",
     inputSchema: {
       type: "object",
-      properties: { thread, hostId: hostIdProp, timeoutMs: integer("Default 29 minutes") },
+      properties: {
+        thread,
+        title: string("New non-empty Thread title"),
+      },
+      required: ["thread", "title"],
+    },
+    call: (args) => ({
+      route: "/v1/thread/rename",
+      body: { ...threadTarget(args), title: text(args, "title", true)! },
+    }),
+  },
+  {
+    name: "thread_watch_all",
+    description:
+      "Watch a fixed list of Threads. Return a settled summary immediately if ready, otherwise append one summary event when all complete or a member needs attention.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        members: {
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "object",
+            properties: {
+              threadId: thread,
+              hostId: hostIdProp,
+              turnId: string("Optional exact Turn"),
+            },
+            required: ["threadId"],
+          },
+        },
+        requestId: string("Idempotency key for this receiver"),
+        timeoutMs: { ...integer("Positive timeout in milliseconds"), minimum: 1 },
+      },
+      required: ["members"],
+    },
+    call: (args) => ({
+      route: "/v1/thread/watch-all",
+      body: pick(args, ["members", "requestId", "timeoutMs"]),
+    }),
+  },
+  {
+    name: "thread_unwatch_all",
+    description: "Revoke an owned watch set. An in-flight summary may still arrive.",
+    inputSchema: setLookup,
+    call: (args) => ({
+      route: "/v1/thread/unwatch-all",
+      body: { watchSetId: text(args, "watchSetId", true) },
+    }),
+  },
+  {
+    name: "thread_watch_set",
+    description: "Read this client's current or recently settled watch set snapshot.",
+    inputSchema: setLookup,
+    call: (args) => ({
+      route: "/v1/thread/watch-set",
+      body: { watchSetId: text(args, "watchSetId", true) },
+    }),
+  },
+  {
+    name: "thread_watch",
+    description:
+      "Record one event for this client when the Thread (local or paired remote-peer:<id>) stops, has an unskipped pending Question, or the watch expires.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        thread,
+        hostId: hostIdProp,
+        timeoutMs: integer("Default 29 minutes"),
+        skipQuestions: {
+          type: "array",
+          items: { type: "string", minLength: 1 },
+          description:
+            "Question interaction IDs to skip. A pending Question outside this list returns alreadyNeedsInput without registering a watch.",
+        },
+      },
       required: ["thread"],
     },
     call: (args) => ({
@@ -396,6 +477,7 @@ const TOOLS: Tool[] = [
         ...threadTarget(args),
         timeoutMs:
           bounded(args, "timeoutMs", DEFAULT_WATCH_TIMEOUT_MS, Number.MAX_SAFE_INTEGER) || 1,
+        ...pick(args, ["skipQuestions"]),
       },
     }),
   },

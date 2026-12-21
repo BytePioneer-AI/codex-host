@@ -63,6 +63,7 @@ import {
 import {
   capabilitiesForProfile,
   configuration,
+  openedConfiguration,
   restoreConfiguration,
   selectConfiguration,
 } from "./configuration.js";
@@ -106,6 +107,11 @@ interface ActiveTurn {
   settle?: () => void;
 }
 
+type ModelContext = Pick<
+  HostUsage,
+  "contextWindowTokens" | "contextUsedTokens" | "contextUsagePercent"
+>;
+
 export class CodeBuddySession implements HarnessSession {
   readonly harnessId;
   #commands: HarnessCommandCatalog = { commands: [] };
@@ -134,9 +140,10 @@ export class CodeBuddySession implements HarnessSession {
   #fault: ReturnType<typeof nativeError> | undefined;
   #hasTurn = false;
   #usage: HostUsage | null = null;
+  #publishedTitle: string | undefined;
   #refreshingUsage = false;
-  #context: Pick<HostUsage, "contextWindowTokens" | "contextUsedTokens" | "contextUsagePercent"> =
-    {};
+  #context: ModelContext = {};
+  #pendingModel: { id: string; context?: ModelContext } | undefined;
 
   constructor(
     readonly input: SessionInput,
@@ -147,7 +154,7 @@ export class CodeBuddySession implements HarnessSession {
     readonly profile: CodeBuddyRuntimeProfile = CODEBUDDY_RUNTIME_PROFILE,
   ) {
     this.harnessId = profile.harnessId;
-    this.capabilities = capabilitiesForProfile(profile);
+    this.capabilities = { ...capabilitiesForProfile(profile), nativeAutoTitle: true };
     this.#commands = structuredClone(profile.staticCommandCatalog ?? { commands: [] });
     if (nativeCommandsEnabled(profile))
       this.commands = {
@@ -318,7 +325,12 @@ export class CodeBuddySession implements HarnessSession {
           : {}),
       });
       this.#apply(
-        configuration(opened.configOptions, this.profile, record(opened.models).availableModels),
+        await openedConfiguration(
+          opened.configOptions,
+          this.profile,
+          this.environment,
+          record(opened.models).availableModels,
+        ),
         false,
       );
       if (this.input.kind === "create" && this.input.executionPolicy === "unattended-full-access") {
@@ -434,8 +446,35 @@ export class CodeBuddySession implements HarnessSession {
       this.subagents.update(update)
     )
       return;
+    // CodeBuddy publishes its generated title as an ACP session_info_update; the Host
+    // only accepts native titles while the Thread still carries its prompt fallback.
+    if (
+      update.sessionUpdate === "session_info_update" &&
+      typeof update.title === "string" &&
+      update.title.trim() &&
+      update.title !== this.#publishedTitle
+    ) {
+      this.#publishedTitle = update.title;
+      this.#emit({ type: "session.title.changed", title: update.title });
+    }
     if (update.sessionUpdate === "config_option_update" && this.#config) {
-      this.#apply(configuration(update.configOptions, this.profile, this.#config.nativeModels));
+      const pending = this.#pendingModel;
+      const current = this.#state.effectiveModel?.id;
+      const config = configuration(
+        update.configOptions,
+        this.profile,
+        this.#config.nativeModels,
+        current,
+        pending?.id,
+      );
+      // ACP can replace the catalog before replying. Keep the new context private
+      // until the response confirms this selection; unrelated updates remain live.
+      if (pending && pending.id !== current && pending.id === config.state.effectiveModel?.id) {
+        pending.context ??= {};
+      } else {
+        if (pending) delete pending.context;
+        this.#apply(config);
+      }
     }
     if (
       update.sessionUpdate === "usage_update" &&
@@ -443,12 +482,16 @@ export class CodeBuddySession implements HarnessSession {
       typeof update.size === "number" &&
       update.size > 0
     ) {
-      this.#context = {
+      const context = {
         contextUsedTokens: update.used,
         contextWindowTokens: update.size,
         contextUsagePercent: (update.used / update.size) * 100,
       };
-      this.#emitUsage();
+      if (this.#pendingModel?.context) this.#pendingModel.context = context;
+      else {
+        this.#context = context;
+        this.#emitUsage();
+      }
       void this.refreshUsage();
     }
     if (!this.#active?.cancelled) this.#active?.output.update(update);
@@ -525,7 +568,7 @@ export class CodeBuddySession implements HarnessSession {
       this.#state.effectiveModel &&
       this.#state.effectiveModel.id !== config.state.effectiveModel?.id
     ) {
-      this.#context = {};
+      this.#context = this.#pendingModel?.context ?? {};
       this.#emitUsage();
     }
     this.#config = config;
@@ -552,6 +595,9 @@ export class CodeBuddySession implements HarnessSession {
     if (!sessionId) throw new CodeBuddyError("invalidState", "Session is not open");
     return async (id: string, value: string) => {
       this.#assertClient(generation);
+      // selectConfiguration has validated the ID. Replay already suppresses live updates.
+      if (id === "model" && this.profile.supplementalModels && !this.#replay)
+        this.#pendingModel = { id: value };
       const result = await client.configure(sessionId, id, value);
       this.#assertClient(generation);
       return result;
@@ -566,6 +612,7 @@ export class CodeBuddySession implements HarnessSession {
       value,
       this.profile,
       this.#configurationRequest(),
+      this.environment,
     );
     this.#assertClient(generation);
     this.#apply(confirmed);
@@ -866,6 +913,7 @@ export class CodeBuddySession implements HarnessSession {
     } catch (error) {
       return { ok: false, error: nativeError(error, this.profile) };
     } finally {
+      this.#pendingModel = undefined;
       this.#busy = false;
     }
   }
@@ -1013,10 +1061,16 @@ export class CodeBuddySession implements HarnessSession {
       const generation = this.#generation;
       const loaded = await this.#openClient();
       const restored = await restoreConfiguration(
-        configuration(loaded.configOptions, this.profile, record(loaded.models).availableModels),
+        await openedConfiguration(
+          loaded.configOptions,
+          this.profile,
+          this.environment,
+          record(loaded.models).availableModels,
+        ),
         this.#state,
         this.profile,
         this.#configurationRequest(),
+        this.environment,
       );
       this.#assertClient(generation);
       this.#apply(restored);

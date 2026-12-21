@@ -7,6 +7,7 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type {
   WorkspaceCreateThreadSectionValue,
   WorkspaceDeleteThreadSectionValue,
+  WorkspaceReorderPinnedSessionRequest,
   WorkspaceThreadSectionMutationValue,
   WorkspaceUpdateThreadSectionValue,
   WorkspaceView,
@@ -106,6 +107,8 @@ export interface IWorkspaces {
    * @param sessionId - Session to pin.
    */
   pinSession(sessionId: SessionId): Promise<void>;
+  /** Move a pinned Session relative to another pin without changing membership. */
+  reorderPinnedSession?(request: WorkspaceReorderPinnedSessionRequest): Promise<void>;
   /**
    * Remove a Session's pin without changing its saved Session order.
    * @param sessionId - Session to unpin.
@@ -114,7 +117,11 @@ export interface IWorkspaces {
   /** Pin or unpin a Workspace in the shared sidebar projection. */
   setWorkspacePinned?(workspaceId: WorkspaceId, pinned: boolean): Promise<void>;
   /** Place a local project in a sidebar section, or return it to Workspaces. */
-  moveWorkspaceToSection?(workspaceId: WorkspaceId, sectionId: string | null): Promise<void>;
+  moveWorkspaceToSection?(
+    workspaceId: WorkspaceId,
+    sectionId: string | null,
+    beforeWorkspaceId?: WorkspaceId | null,
+  ): Promise<void>;
   moveSessionToSection?(
     sessionId: SessionId,
     sectionId: string | null,
@@ -210,6 +217,11 @@ export class WorkspaceController extends Service implements IWorkspaces {
     if (!result.ok) throw commandError("session pin", result.error);
   }
 
+  async reorderPinnedSession(request: WorkspaceReorderPinnedSessionRequest): Promise<void> {
+    const result = await this.model.reorderPinnedSession(request);
+    if (!result.ok) throw commandError("pinned session reorder", result.error);
+  }
+
   async moveSessionToSection(
     sessionId: SessionId,
     sectionId: string | null,
@@ -242,8 +254,16 @@ export class WorkspaceController extends Service implements IWorkspaces {
       throw new Error("The requested section change was not confirmed.");
   }
 
-  async moveWorkspaceToSection(workspaceId: WorkspaceId, sectionId: string | null): Promise<void> {
-    const result = await this.model.moveWorkspaceToSection({ workspaceId, sectionId });
+  async moveWorkspaceToSection(
+    workspaceId: WorkspaceId,
+    sectionId: string | null,
+    beforeWorkspaceId?: WorkspaceId | null,
+  ): Promise<void> {
+    const result = await this.model.moveWorkspaceToSection({
+      workspaceId,
+      sectionId,
+      ...(beforeWorkspaceId !== undefined && { beforeWorkspaceId }),
+    });
     if (!result.ok) throw commandError("move project to section", result.error);
     if (result.value.sectionId !== sectionId)
       throw new Error("The requested section change was not confirmed.");

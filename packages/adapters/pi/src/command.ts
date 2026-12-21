@@ -31,8 +31,16 @@ export const piDiscoverySpec: HarnessDiscoverySpec = {
       VERSION_MANAGER_ROOTS,
       "/opt/homebrew/bin",
       "/usr/local/bin",
+      "${PI_CODING_AGENT_DIR}/bin",
+      "~/.pi/agent/bin",
     ],
-    windows: ["${APPDATA}/npm", "~/.local/bin", VERSION_MANAGER_ROOTS],
+    windows: [
+      "${APPDATA}/npm",
+      "~/.local/bin",
+      VERSION_MANAGER_ROOTS,
+      "${PI_CODING_AGENT_DIR}/bin",
+      "~/.pi/agent/bin",
+    ],
   },
 };
 

@@ -1,6 +1,7 @@
 /** Unfinished close requests survive reload independently of the removed sidebar tabs. */
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WebTerminalId } from "../types.ts";
+import { scopeTerminalStoragePrefix } from "./relay-v2-scope.ts";
 
 /** An explicit cleanup request; no process or open-tab metadata is mirrored here. */
 export interface TerminalCloseRequest {
@@ -18,9 +19,10 @@ export class TerminalCloseRequests {
   constructor() {
     try {
       if (typeof localStorage === "undefined") return;
+      const prefix = scopeTerminalStoragePrefix(PREFIX);
       for (let index = 0; index < localStorage.length; index++) {
         const key = localStorage.key(index);
-        if (key?.startsWith(PREFIX)) this.load(key);
+        if (key?.startsWith(prefix)) this.load(key, prefix);
       }
     } catch (error) {
       console.error("Terminal cleanup recovery failed:", error);
@@ -43,7 +45,10 @@ export class TerminalCloseRequests {
     this.requests.set(request.id, request);
     try {
       if (typeof localStorage !== "undefined")
-        localStorage.setItem(PREFIX + request.id, JSON.stringify(request));
+        localStorage.setItem(
+          scopeTerminalStoragePrefix(PREFIX) + request.id,
+          JSON.stringify(request),
+        );
     } catch (error) {
       console.error("Terminal cleanup persistence failed:", error);
     }
@@ -56,18 +61,19 @@ export class TerminalCloseRequests {
   remove(id: WebTerminalId): void {
     this.requests.delete(id);
     try {
-      if (typeof localStorage !== "undefined") localStorage.removeItem(PREFIX + id);
+      if (typeof localStorage !== "undefined")
+        localStorage.removeItem(scopeTerminalStoragePrefix(PREFIX) + id);
     } catch (error) {
       console.error("Terminal cleanup persistence failed:", error);
     }
   }
 
-  private load(key: string): void {
+  private load(key: string, prefix: string): void {
     try {
       const raw = localStorage.getItem(key);
       if (raw === null) return;
       const parsed: unknown = JSON.parse(raw);
-      if (!isRequest(parsed) || key !== PREFIX + parsed.id)
+      if (!isRequest(parsed) || key !== prefix + parsed.id)
         throw new Error("Invalid terminal cleanup request");
       this.requests.set(parsed.id, parsed);
     } catch (error) {

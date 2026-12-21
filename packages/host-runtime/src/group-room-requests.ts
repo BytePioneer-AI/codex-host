@@ -2,11 +2,15 @@ import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -20,13 +24,23 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   groupsAddMemberParamsSchema,
   groupsCancelWakeParamsSchema,
+  groupsSteerWakeParamsSchema,
   groupsCreateParamsSchema,
   groupsDeleteParamsSchema,
   groupsGetParamsSchema,
   groupsInspectCwdParamsSchema,
   groupsInspectMemberConfigParamsSchema,
+  groupsInspectUsageParamsSchema,
+  groupsCompactMemberParamsSchema,
+  groupsCreateMemberThreadParamsSchema,
   groupsListParamsSchema,
   groupsPostMessageParamsSchema,
   groupsReadMemoryParamsSchema,
@@ -40,6 +54,12 @@ import {
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateParamsSchema,
+  groupsUploadAttachmentParamsSchema,
+  groupsReadAttachmentImageParamsSchema,
+  groupsOpenLocalFileParamsSchema,
+  groupsListInteractionsParamsSchema,
+  groupsRespondInteractionParamsSchema,
+  groupsRecordInteractionAnswerParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
@@ -54,6 +74,7 @@ export type GroupRoomRpc = Pick<
   | "update"
   | "stop"
   | "cancelWake"
+  | "steerWake"
   | "delete"
   | "addMember"
   | "removeMember"
@@ -66,8 +87,17 @@ export type GroupRoomRpc = Pick<
   | "readMemory"
   | "updateMemory"
   | "inspectCwd"
+  | "createMemberThread"
   | "inspectMemberConfig"
   | "updateMemberConfig"
+  | "inspectUsage"
+  | "compactMember"
+  | "uploadAttachment"
+  | "readAttachmentImage"
+  | "openLocalFile"
+  | "listInteractions"
+  | "respondInteraction"
+  | "recordInteractionAnswer"
 >;
 
 function endpoint<T>(
@@ -92,6 +122,9 @@ const handlers = {
     groups.update(params),
   ),
   [GROUPS_STOP_METHOD]: endpoint(groupsStopParamsSchema, (groups, params) => groups.stop(params)),
+  [GROUPS_STEER_WAKE_METHOD]: endpoint(groupsSteerWakeParamsSchema, (groups, params) =>
+    groups.steerWake(params),
+  ),
   [GROUPS_CANCEL_WAKE_METHOD]: endpoint(groupsCancelWakeParamsSchema, (groups, params) =>
     groups.cancelWake(params),
   ),
@@ -131,6 +164,10 @@ const handlers = {
   [GROUPS_INSPECT_CWD_METHOD]: endpoint(groupsInspectCwdParamsSchema, (groups, params) =>
     groups.inspectCwd(params),
   ),
+  [GROUPS_CREATE_MEMBER_THREAD_METHOD]: endpoint(
+    groupsCreateMemberThreadParamsSchema,
+    (groups, params) => groups.createMemberThread(params),
+  ),
   [GROUPS_INSPECT_MEMBER_CONFIG_METHOD]: endpoint(
     groupsInspectMemberConfigParamsSchema,
     (groups, params) => groups.inspectMemberConfig(params),
@@ -138,6 +175,35 @@ const handlers = {
   [GROUPS_UPDATE_MEMBER_CONFIG_METHOD]: endpoint(
     groupsUpdateMemberConfigParamsSchema,
     (groups, params) => groups.updateMemberConfig(params),
+  ),
+  [GROUPS_INSPECT_USAGE_METHOD]: endpoint(groupsInspectUsageParamsSchema, (groups, params) =>
+    groups.inspectUsage(params),
+  ),
+  [GROUPS_COMPACT_MEMBER_METHOD]: endpoint(groupsCompactMemberParamsSchema, (groups, params) =>
+    groups.compactMember(params),
+  ),
+  [GROUPS_UPLOAD_ATTACHMENT_METHOD]: endpoint(
+    groupsUploadAttachmentParamsSchema,
+    (groups, params) => groups.uploadAttachment(params),
+  ),
+  [GROUPS_READ_ATTACHMENT_IMAGE_METHOD]: endpoint(
+    groupsReadAttachmentImageParamsSchema,
+    (groups, params) => groups.readAttachmentImage(params),
+  ),
+  [GROUPS_OPEN_LOCAL_FILE_METHOD]: endpoint(groupsOpenLocalFileParamsSchema, (groups, params) =>
+    groups.openLocalFile(params),
+  ),
+  [GROUPS_LIST_INTERACTIONS_METHOD]: endpoint(
+    groupsListInteractionsParamsSchema,
+    (groups, params) => groups.listInteractions(params),
+  ),
+  [GROUPS_RESPOND_INTERACTION_METHOD]: endpoint(
+    groupsRespondInteractionParamsSchema,
+    (groups, params) => groups.respondInteraction(params),
+  ),
+  [GROUP_RECORD_INTERACTION_ANSWER_METHOD]: endpoint(
+    groupsRecordInteractionAnswerParamsSchema,
+    (groups, params) => groups.recordInteractionAnswer(params),
   ),
 };
 

@@ -110,6 +110,7 @@
   background: var(--dsw-alias-bg-base);
   box-shadow: var(--dsw-shadow-lv3);
   font-size: 13px;
+  animation: annotation-popover-in var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .card {
@@ -134,6 +135,7 @@
 }
 
 .cardHeading {
+  flex: none;
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
   font-weight: 500;
@@ -169,7 +171,9 @@
   background: var(--dsw-alias-bg-secondary);
   font-family: var(--dsw-font-markdown-code-block);
   font-size: 11px;
-  white-space: pre;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .cardEditField {
@@ -229,8 +233,14 @@
   line-height: 16px;
   cursor: pointer;
   transition:
-    background-color 110ms ease,
-    color 110ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.cardRemoveBtn:active:not(:disabled),
+.cardCancelBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .cardRemoveBtn:hover:not(:disabled) {
@@ -261,8 +271,13 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 110ms ease,
-    opacity 110ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.cardSaveBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .cardSaveBtn:hover:not(:disabled) {
@@ -288,7 +303,157 @@
   line-height: 1;
 }
 
-/* Embedded composer annotation tray (Kettu .ks-comments structure on --dsw-* tokens) */
+/* Compact Antigravity-style context quote chips sitting above the composer editor. */
+.quoteStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 10px;
+  margin-bottom: 2px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.quoteStripWithTray {
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 0;
+}
+
+.quoteChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: min(100%, 420px);
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-module-platform);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 16px;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.quoteChip:hover,
+.quoteChip:has(:focus-visible) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3);
+}
+
+.quoteChipWithNote {
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, var(--dsw-alias-border-l2));
+}
+
+.quoteChipTrigger {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.quoteChipTrigger .trigger {
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.quoteChipIcon {
+  flex: none;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.quoteChipSource {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.quoteChipSep {
+  flex: none;
+  width: 1px;
+  height: 11px;
+  background: var(--dsw-alias-border-l2);
+}
+
+.quoteChipText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+}
+
+.quoteChipNoteDot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-state-business-primary);
+}
+
+.quoteChipRemove {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quoteChipRemove:hover {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+@media (pointer: coarse) {
+  .quoteChip {
+    height: auto;
+    min-height: 44px;
+    padding: 0 2px 0 0;
+  }
+
+  .quoteChipTrigger {
+    align-self: stretch;
+  }
+
+  .quoteChipTrigger .trigger {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 6px 6px 6px 10px;
+  }
+
+  .quoteChipRemove {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* Embedded composer annotation tray styled with --dsw-* tokens */
 .tray {
   display: flex;
   flex-direction: column;
@@ -328,8 +493,14 @@
   line-height: 16px;
   cursor: pointer;
   transition:
-    background-color 110ms ease,
-    color 110ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.cardRemoveBtn:active:not(:disabled),
+.cardCancelBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -563,14 +734,34 @@
   }
 }
 
+@keyframes annotation-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset)) scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .popover {
+    animation: none;
+  }
+
+  .quoteChip,
+  .quoteChipRemove,
   .trayRow,
   .trayNumber,
   .trayQuote,
   .trayComment,
   .trayClear,
   .trayEditBtn,
-  .trayRemove {
+  .trayRemove,
+  .cardRemoveBtn,
+  .cardCancelBtn,
+  .cardSaveBtn {
     transition: none;
   }
 }

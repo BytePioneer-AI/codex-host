@@ -41,6 +41,9 @@ export function dockLabels(
     closeTabShortcut: close?.aria,
     closeTabKeys: close?.keys,
     addTab: t("dock.addTab"),
+    allTabs: t("dock.allTabs"),
+    floatTab: t("dock.floatTab"),
+    floatDropHint: t("dock.floatDropHint"),
     dockFloat: t("dock.dockFloat"),
     closeFloat: t("dock.closeFloat"),
     dropZone: {

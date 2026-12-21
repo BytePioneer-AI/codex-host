@@ -1,7 +1,7 @@
-/** Build-owned parser Worker source embedded in the lazy Excel chunk. */
-declare module "*.ts?raw" {
-  const source: string;
-  export default source;
+/** Standalone Excel parser Worker asset URL (externalized from the main Excel chunk). */
+declare module "*.ts?worker&url" {
+  const workerAsset: string | (() => string);
+  export default workerAsset;
 }
 
 /** FortuneSheet's stylesheet is scoped by the preview component. */

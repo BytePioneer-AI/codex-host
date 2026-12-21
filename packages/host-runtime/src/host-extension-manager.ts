@@ -30,12 +30,16 @@ import {
   type HostExtensionDiskInstallation,
 } from "@codexhost/harness-plugin-files";
 import {
+  HOST_EXTENSION_NOTIFICATION_PERMISSION,
   HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH,
+  hostExtensionHasPermission,
   jsonObjectSchema,
   resolveDesktopExtensionSlots,
   tryCompareExtensionVersions,
   type ExtensionActivitySnapshot,
   type ExtensionHarnessPresentation,
+  type ExtensionNotificationEvent,
+  type ExtensionThreadUnreadSnapshot,
   type HostExtensionInstallSource,
   type HostExtensionListItem,
   type HostExtensionOperationStatus,
@@ -194,6 +198,11 @@ export class HostExtensionManager {
     private readonly diagnose: (message: string) => void = () => undefined,
     private readonly services: {
       readActivity?(): Promise<ExtensionActivitySnapshot>;
+      watchUnread?(
+        threadIds: readonly string[],
+        receive: (snapshot: ExtensionThreadUnreadSnapshot) => void,
+      ): () => void;
+      watchNotifications?(receive: (event: ExtensionNotificationEvent) => void): () => void;
       releaseActivity?(): void;
       describeHarness?(id: string): Promise<ExtensionHarnessPresentation | null>;
       readThreadTree?(): Promise<ThreadTreeSnapshot>;
@@ -981,14 +990,40 @@ export class HostExtensionManager {
       const info = await stat(entry.directory, { bigint: true });
       if (this.#closing) return true;
       const readActivity = this.services.readActivity;
+      const watchUnread = this.services.watchUnread;
+      const watchNotifications = this.services.watchNotifications;
+      // Only a manifest that grants the permission reaches the Host subscription at all.
+      const notificationsAllowed = hostExtensionHasPermission(
+        manifest,
+        HOST_EXTENSION_NOTIFICATION_PERMISSION,
+      );
       const process = new ExtensionBackendProcess({
         diagnose: fail,
+        diagnoseRecoverable: (message) => this.diagnose(message),
         ...(readActivity
           ? {
               readActivity: async () => {
                 assertCurrent();
                 this.#activityConsumers.add(instance);
                 return readActivity();
+              },
+            }
+          : {}),
+        ...(watchUnread
+          ? {
+              watchUnread: (threadIds, receive) => {
+                assertCurrent();
+                this.#activityConsumers.add(instance);
+                return watchUnread(threadIds, receive);
+              },
+            }
+          : {}),
+        ...(watchNotifications && notificationsAllowed
+          ? {
+              watchNotifications: (receive) => {
+                assertCurrent();
+                this.#activityConsumers.add(instance);
+                return watchNotifications(receive);
               },
             }
           : {}),
@@ -1014,6 +1049,12 @@ export class HostExtensionManager {
         installation: `${info.dev}:${info.ino}`,
         desktopShell: this.services.desktopShell,
         hostDataDir: this.dataDir,
+        watchUnread: watchUnread !== undefined,
+        ...(watchNotifications
+          ? {
+              notifications: notificationsAllowed ? ("allowed" as const) : ("denied" as const),
+            }
+          : {}),
       });
       assertCurrent();
       instance.state = "running";

@@ -501,6 +501,62 @@ describe("tool lifecycle and file changes", () => {
     ]);
     expect(tools.completedSnapshots()).toEqual([]);
   });
+  it("projects schedule as toolExecution and settles schedule and daemon run_command without detaching", () => {
+    const { tools, events } = tracker();
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "sched-1",
+      name: "schedule",
+      kind: "execute",
+      args: { DurationSeconds: 60, Prompt: "check status" },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "daemon-1",
+      name: "run_command",
+      kind: "execute",
+      args: { CommandLine: "npm run dev", IsDaemon: true },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "daemon-2",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { command: "vite", isDaemon: true },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "oneshot-1",
+      name: "run_command",
+      kind: "execute",
+      args: { CommandLine: "sleep 30", IsDaemon: false },
+      status: "in_progress",
+    });
+
+    const started = events.flatMap((event) => (event.type === "item.started" ? [event.item] : []));
+    expect(started[0]).toMatchObject({ type: "toolExecution", toolName: "schedule" });
+    expect(started[1]).toMatchObject({ type: "commandExecution", command: "npm run dev" });
+    expect(started[2]).toMatchObject({ type: "commandExecution", command: "vite" });
+    expect(started[3]).toMatchObject({ type: "commandExecution", command: "sleep 30" });
+
+    expect(tools.detachPending(new Set(["sched-1", "daemon-1", "daemon-2", "oneshot-1"]))).toEqual(
+      new Set(["oneshot-1"]),
+    );
+    expect(events.filter((event) => event.type === "item.detached")).toHaveLength(1);
+
+    tools.finishPending({ status: "succeeded" });
+    const completed = tools.completedSnapshots();
+    expect(completed).toHaveLength(3);
+    expect(completed.map(({ item, outcome }) => [item.type, outcome.status])).toEqual([
+      ["toolExecution", "succeeded"],
+      ["commandExecution", "succeeded"],
+      ["commandExecution", "succeeded"],
+    ]);
+  });
+
   it("emits generic tool output and closes pending items on cancellation", () => {
     const { tools, events } = tracker();
     tools.handleToolEvent({
@@ -565,6 +621,358 @@ describe("tool lifecycle and file changes", () => {
       });
     },
   );
+  it("extracts PascalCase Antigravity Role, TypeName, and Prompt instead of falling back to invoke_subagent", () => {
+    const { tools } = tracker();
+    const id = "22345678-1234-1234-1234-123456789abc";
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "agy-sub",
+      name: "invoke_subagent",
+      title: "invoke_subagent",
+      args: {
+        Role: "AI News Researcher",
+        TypeName: "self",
+        Prompt: "Research recent AI developments\nand summarize findings.",
+        Model: "inherit",
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "agy-sub",
+      rawOutput: { conversation_id: id },
+      status: "completed",
+    });
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        operation: "spawn",
+        prompt: "Research recent AI developments\nand summarize findings.",
+        subagents: [
+          {
+            nativeSubagentId: id,
+            description: "AI News Researcher",
+            role: "self",
+            status: "completed",
+          },
+        ],
+      },
+    });
+  });
+  it("cuts a long prompt headline on a whole character", () => {
+    const { tools } = tracker();
+    const prompt = `${"a".repeat(78)}\u{1F600}${"b".repeat(10)}`;
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "agy-sub-emoji",
+      name: "invoke_subagent",
+      title: "invoke_subagent",
+      args: { Prompt: prompt },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "agy-sub-emoji",
+      rawOutput: { conversation_id: "32345678-1234-1234-1234-123456789abc" },
+      status: "completed",
+    });
+    const item = tools.completedSnapshots()[0]?.item as { subagents: { description: string }[] };
+    // 79 characters and the ellipsis: the emoji is the 79th, so it is kept whole.
+    expect(item.subagents[0]?.description).toBe(`${"a".repeat(78)}\u{1F600}…`);
+  });
+  it("recovers missing ACP invoke_subagent output via native fallback and keeps live background spawns running", () => {
+    const id = "42345678-1234-1234-1234-123456789abc";
+    const nativeOutput = `Created the following subagent:\n{\n  "conversationId": "${id}"\n}\nThe subagent will send you a message when it has completed its task.`;
+    const events: HostEvent[] = [];
+    const spawned = vi.fn();
+    const tools = new AntigravityToolTracker({
+      turnId,
+      cwd,
+      emit: (event) => events.push(event),
+      onSubagentSpawned: spawned,
+      parentConfiguration: { model: "parent", reasoningEffort: "xhigh" },
+      readNativeToolOutput: (toolCallId) =>
+        toolCallId === "call_missing_out" ? nativeOutput : undefined,
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "call_missing_out",
+      name: "invoke_subagent",
+      args: {
+        Model: "flash",
+        Role: "C1 Diff Auditor",
+        TypeName: "research",
+        Prompt: "Audit uncommitted changes.",
+      },
+    });
+    expect(
+      tools.needsNativeSubagentLookup({
+        type: "tool.update",
+        toolCallId: "call_missing_out",
+        status: "completed",
+      }),
+    ).toBe(true);
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "call_missing_out",
+      status: "completed",
+    });
+    expect(spawned).toHaveBeenCalledTimes(1);
+    expect(spawned.mock.calls[0]?.[0]).toBe(id);
+    expect(tools.completedSnapshots()[0]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        operation: "spawn",
+        subagents: [
+          {
+            subagentId: id,
+            nativeSubagentId: id,
+            description: "C1 Diff Auditor",
+            role: "research",
+            model: "flash",
+            reasoningEffort: "xhigh",
+            background: true,
+            status: "running",
+          },
+        ],
+      },
+    });
+
+    const replayed = projectReplayedEventsToTurns({
+      nativeSessionId: "parent",
+      cwd,
+      events: [
+        { type: "user.text", text: "Go", nativeTurnIndex: 0 },
+        {
+          type: "tool.call",
+          toolCallId: "call_missing_out",
+          name: "invoke_subagent",
+          args: { Model: "flash", Role: "C1 Diff Auditor", TypeName: "research" },
+        },
+        {
+          type: "tool.update",
+          toolCallId: "call_missing_out",
+          status: "completed",
+          rawOutput: nativeOutput,
+        },
+      ],
+    });
+    expect(replayed[0]?.items[0]?.item).toMatchObject({
+      type: "subagentDelegation",
+      subagents: [{ nativeSubagentId: id, background: true, status: "completed" }],
+    });
+  });
+  it("projects single and batch swarm(action=add) workers with split model/effort and keeps non-add actions as tools", () => {
+    const singleId = "52345678-1234-1234-1234-123456789abc";
+    const batchId1 = "62345678-1234-1234-1234-123456789abc";
+    const batchId2 = "72345678-1234-1234-1234-123456789abc";
+    const singleOutput = JSON.stringify({
+      status: "added",
+      name: "opus-reviewer",
+      model: "claude-opus-5-5-high",
+      model_display_name: "Claude Opus 5.5 (High)",
+      conversation_id: singleId,
+      open_board: "Run /swarm board (default shortcut alt+s) to open the live board.",
+      note: "The brief is on the board as #1.",
+    });
+    const batchOutput = JSON.stringify({
+      status: "added",
+      names: ["pt-1", "pt-2"],
+      model: "gemini-pro-orchestrator-neon",
+      conversation_ids: [batchId1, batchId2],
+    });
+    const events: HostEvent[] = [];
+    const spawned = vi.fn();
+    const tools = new AntigravityToolTracker({
+      turnId,
+      cwd,
+      emit: (event) => events.push(event),
+      onSubagentSpawned: spawned,
+      parentConfiguration: { model: "gemini-4-neon", reasoningEffort: "xhigh" },
+      readNativeToolOutput: (toolCallId) =>
+        toolCallId === "swarm-single"
+          ? singleOutput
+          : toolCallId === "swarm-batch"
+            ? batchOutput
+            : undefined,
+    });
+
+    // Non-add swarm actions stay ordinary tools and do not trigger subagent SQLite lookup.
+    for (const action of ["models", "status", "model", "kill", "title"]) {
+      const id = `swarm-${action}`;
+      tools.handleToolEvent({
+        type: "tool.call",
+        toolCallId: id,
+        name: "swarm",
+        title: "Run swarm",
+        args: { action, name: "opus-reviewer" },
+      });
+      expect(
+        tools.needsNativeSubagentLookup({
+          type: "tool.update",
+          toolCallId: id,
+          status: "completed",
+        }),
+      ).toBe(false);
+      tools.handleToolEvent({
+        type: "tool.update",
+        toolCallId: id,
+        status: "completed",
+      });
+    }
+    expect(tools.completedSnapshots().every(({ item }) => item.type === "toolExecution")).toBe(
+      true,
+    );
+
+    // Single swarm worker: splits model+effort, uses roster name, recovers omitted ACP rawOutput.
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "swarm-single",
+      name: "swarm",
+      title: "Run swarm",
+      args: {
+        action: "add",
+        name: "opus-reviewer",
+        model: "claude-opus-5-5-high",
+        brief: "Audit the release plan.",
+      },
+    });
+    expect(
+      tools.needsNativeSubagentLookup({
+        type: "tool.update",
+        toolCallId: "swarm-single",
+        status: "completed",
+      }),
+    ).toBe(true);
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "swarm-single",
+      status: "completed",
+    });
+
+    // Batch swarm workers (tasks/n): emits every worker and does not leak parent effort onto effort-less models.
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "swarm-batch",
+      name: "swarm",
+      title: "Run swarm",
+      args: {
+        action: "add",
+        name: "pt",
+        tasks: ["alpha", "beta"],
+        model: "gemini-pro-orchestrator-neon",
+        brief: "Check assigned slice.",
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "swarm-batch",
+      status: "completed",
+    });
+
+    // Failed add preserves error output as resultSummary without spawning children.
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "swarm-failed",
+      name: "swarm",
+      title: "Run swarm",
+      args: { action: "add", name: "bad-worker", brief: "Do work" },
+      status: "failed",
+      rawOutput: "model unavailable",
+    });
+
+    expect(spawned.mock.calls.map(([id]) => id)).toEqual([singleId, batchId1, batchId2]);
+    const delegations = tools
+      .completedSnapshots()
+      .filter(({ item }) => item.type === "subagentDelegation");
+    expect(delegations).toHaveLength(3);
+    expect(delegations[0]?.item).toEqual({
+      type: "subagentDelegation",
+      itemId: delegations[0]?.item.itemId,
+      operation: "spawn",
+      prompt: "Audit the release plan.",
+      subagents: [
+        {
+          subagentId: singleId,
+          nativeSubagentId: singleId,
+          description: "opus-reviewer",
+          role: "worker",
+          model: "claude-opus-5-5",
+          reasoningEffort: "high",
+          background: true,
+          status: "running",
+        },
+      ],
+    });
+    expect(delegations[1]?.item).toEqual({
+      type: "subagentDelegation",
+      itemId: delegations[1]?.item.itemId,
+      operation: "spawn",
+      prompt: "Check assigned slice.",
+      subagents: [
+        {
+          subagentId: batchId1,
+          nativeSubagentId: batchId1,
+          description: "pt-1",
+          role: "worker",
+          model: "gemini-pro-orchestrator-neon",
+          background: true,
+          status: "running",
+        },
+        {
+          subagentId: batchId2,
+          nativeSubagentId: batchId2,
+          description: "pt-2",
+          role: "worker",
+          model: "gemini-pro-orchestrator-neon",
+          background: true,
+          status: "running",
+        },
+      ],
+    });
+    expect(delegations[2]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        subagents: [
+          {
+            subagentId: "swarm-failed",
+            description: "bad-worker",
+            status: "failed",
+            resultSummary: "model unavailable",
+          },
+        ],
+      },
+      outcome: { status: "failed" },
+    });
+
+    // Cold history replay settles swarm workers as completed with deterministic IDs.
+    const replayed = projectReplayedEventsToTurns({
+      nativeSessionId: "parent",
+      cwd,
+      events: [
+        { type: "user.text", text: "/swarm go", nativeTurnIndex: 0 },
+        {
+          type: "tool.call",
+          toolCallId: "swarm-batch",
+          name: "swarm",
+          args: { action: "add", name: "pt", tasks: ["alpha", "beta"], brief: "Check slice." },
+        },
+        {
+          type: "tool.update",
+          toolCallId: "swarm-batch",
+          status: "completed",
+          rawOutput: batchOutput,
+        },
+      ],
+    });
+    expect(replayed[0]?.items[0]?.item).toMatchObject({
+      type: "subagentDelegation",
+      operation: "spawn",
+      prompt: "Check slice.",
+      subagents: [
+        { nativeSubagentId: batchId1, description: "pt-1", status: "completed" },
+        { nativeSubagentId: batchId2, description: "pt-2", status: "completed" },
+      ],
+    });
+  });
 });
 
 describe("history replay", () => {

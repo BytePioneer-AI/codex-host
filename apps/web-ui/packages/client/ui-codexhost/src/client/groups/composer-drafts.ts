@@ -8,6 +8,7 @@
  * - Empty room entries are pruned from both memory and `localStorage`.
  */
 import type { GroupAttachment, GroupMessage } from "@codexhost/shared-contracts";
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { ResponseAnnotationAnchor } from "@deepseek-ai/dsh-client-ui-primitives";
 import { uploadGroupAttachment } from "./api.ts";
 import type { ComposerMentionSpan, MentionDraft } from "./reply-target.ts";
@@ -40,6 +41,10 @@ export interface GroupPendingAttachment {
   readonly isImage: boolean;
   readonly previewUrl?: string;
   readonly status: "uploading" | "ready" | "error";
+  /** True while an annotated replacement is uploading in place; blocks sending the unredacted original. */
+  readonly replacing?: boolean;
+  /** Visible failure message when a replacement upload failed; keeps sending blocked until retried or removed. */
+  readonly replaceError?: string;
   readonly uploaded?: GroupAttachment;
   readonly error?: string;
 }
@@ -80,14 +85,18 @@ function isImageFile(file: File): boolean {
   return file.type.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|heic|heif)$/iu.test(file.name);
 }
 
+function hasMemoryDraft(snapshot: GroupComposerDraftSnapshot): boolean {
+  return (
+    snapshot.attachments.length > 0 ||
+    snapshot.annotations.length > 0 ||
+    snapshot.replyTarget !== null ||
+    snapshot.sending
+  );
+}
+
 function isSnapshotEmpty(snapshot: GroupComposerDraftSnapshot): boolean {
   return (
-    snapshot.draft.text === "" &&
-    snapshot.draft.spans.length === 0 &&
-    snapshot.attachments.length === 0 &&
-    snapshot.annotations.length === 0 &&
-    snapshot.replyTarget === null &&
-    !snapshot.sending
+    snapshot.draft.text === "" && snapshot.draft.spans.length === 0 && !hasMemoryDraft(snapshot)
   );
 }
 
@@ -160,7 +169,7 @@ export function parseStoredMentionDraft(value: unknown): MentionDraft | undefine
 function readPersistedGroupDrafts(): Record<string, MentionDraft> {
   try {
     if (typeof localStorage === "undefined") return {};
-    const raw = localStorage.getItem(GROUP_COMPOSER_DRAFTS_STORAGE_KEY);
+    const raw = localStorage.getItem(scopeRelayV2StorageKey(GROUP_COMPOSER_DRAFTS_STORAGE_KEY));
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
@@ -179,20 +188,25 @@ function readPersistedGroupDrafts(): Record<string, MentionDraft> {
 function writePersistedGroupDrafts(map: Readonly<Record<string, MentionDraft>>): void {
   try {
     if (typeof localStorage === "undefined") return;
+    const key = scopeRelayV2StorageKey(GROUP_COMPOSER_DRAFTS_STORAGE_KEY);
     if (Object.keys(map).length === 0) {
-      localStorage.removeItem(GROUP_COMPOSER_DRAFTS_STORAGE_KEY);
+      localStorage.removeItem(key);
       return;
     }
-    localStorage.setItem(GROUP_COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(key, JSON.stringify(map));
   } catch {
     /* ignore storage quota or private mode errors */
   }
 }
 
 export class GroupComposerDraftStore {
+  private static nextSource = 0;
+  private readonly draftSource = `group:${++GroupComposerDraftStore.nextSource}`;
+  private readonly memoryRooms = new Set<string>();
   private readonly entries = new Map<string, GroupComposerDraftSnapshot>();
   private readonly listenersByRoom = new Map<string, Set<() => void>>();
   private readonly ownedPreviewUrls = new Set<string>();
+  private readonly sendErrorSourceAttachmentId = new Map<string, string>();
   private readonly persistEnabled: boolean;
   private readonly uploadAttachment: (roomId: string, file: File) => Promise<GroupAttachment>;
   private attachmentSeq = 0;
@@ -393,6 +407,7 @@ export class GroupComposerDraftStore {
     if (this.disposed) return;
     const current = this.entries.get(roomId);
     if (current === undefined || current.sendError === null) return;
+    this.sendErrorSourceAttachmentId.delete(roomId);
     this.commitRoom(roomId, { ...current, sendError: null });
   }
 
@@ -493,19 +508,162 @@ export class GroupComposerDraftStore {
     if (target === undefined) return;
     if (target.previewUrl !== undefined) this.revokePreviewUrl(target.previewUrl);
     const nextAttachments = current.attachments.filter((item) => item.id !== attachmentId);
-    this.commitRoom(roomId, { ...current, attachments: nextAttachments });
+    const nextSendError = this.reconcileReplaceSendError(
+      roomId,
+      current.sendError,
+      nextAttachments,
+      attachmentId,
+    );
+    this.commitRoom(roomId, {
+      ...current,
+      attachments: nextAttachments,
+      sendError: nextSendError,
+    });
+  }
+
+  private reconcileReplaceSendError(
+    roomId: string,
+    currentSendError: string | null,
+    nextAttachments: readonly GroupPendingAttachment[],
+    clearedAttachmentId: string,
+  ): string | null {
+    const sourceId = this.sendErrorSourceAttachmentId.get(roomId);
+    if (sourceId !== clearedAttachmentId) return currentSendError;
+    const remainingFailed = [...nextAttachments]
+      .reverse()
+      .find((item) => item.replaceError !== undefined);
+    if (remainingFailed !== undefined && remainingFailed.replaceError !== undefined) {
+      this.sendErrorSourceAttachmentId.set(roomId, remainingFailed.id);
+      return remainingFailed.replaceError;
+    }
+    this.sendErrorSourceAttachmentId.delete(roomId);
+    return null;
+  }
+
+  /**
+   * Atomically upload and replace one staged attachment in place without revoking or
+   * removing the original attachment until the replacement upload is ready.
+   * Marks the original attachment `replacing: true` while uploading so sending cannot
+   * capture the unredacted original prematurely, rejects duplicate concurrent replacements
+   * for the same attachment, and records a visible `replaceError` + `sendError` if upload
+   * fails so the unredacted original can never be sent silently after the lightbox closes.
+   */
+  async replaceAttachment(
+    roomId: string,
+    attachmentId: string,
+    file: File,
+    failureFallbackMessage = "Image replacement failed. Retry annotation or remove the original image.",
+  ): Promise<boolean> {
+    if (this.disposed) return false;
+    const current = this.entries.get(roomId);
+    if (current === undefined || current.sending) return false;
+    const initialTarget = current.attachments.find((item) => item.id === attachmentId);
+    if (initialTarget === undefined || initialTarget.replacing === true) return false;
+
+    const startingAttachments = current.attachments.map((item) => {
+      if (item.id !== attachmentId) return item;
+      const { replaceError: _clearedError, ...rest } = item;
+      return { ...rest, replacing: true };
+    });
+    const startingSendError = this.reconcileReplaceSendError(
+      roomId,
+      current.sendError,
+      startingAttachments,
+      attachmentId,
+    );
+    this.commitRoom(roomId, {
+      ...current,
+      sendError: startingSendError,
+      attachments: startingAttachments,
+    });
+
+    const failReplacing = (reason: string): void => {
+      if (this.disposed) return;
+      const latest = this.entries.get(roomId);
+      if (latest === undefined) return;
+      if (!latest.attachments.some((item) => item.id === attachmentId && item.replacing === true)) {
+        return;
+      }
+      this.sendErrorSourceAttachmentId.set(roomId, attachmentId);
+      this.commitRoom(roomId, {
+        ...latest,
+        sendError: reason,
+        attachments: latest.attachments.map((item) => {
+          if (item.id !== attachmentId) return item;
+          const { replacing: _cleared, ...rest } = item;
+          return { ...rest, replaceError: reason };
+        }),
+      });
+    };
+
+    let uploaded: GroupAttachment;
+    try {
+      uploaded = await this.uploadAttachment(roomId, file);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message.trim() : "";
+      failReplacing(detail ? `${failureFallbackMessage} (${detail})` : failureFallbackMessage);
+      return false;
+    }
+
+    if (this.disposed) return false;
+    const latest = this.entries.get(roomId);
+    if (latest === undefined || latest.sending) {
+      failReplacing(failureFallbackMessage);
+      return false;
+    }
+    const targetIndex = latest.attachments.findIndex((item) => item.id === attachmentId);
+    if (targetIndex === -1) return false;
+    const existingTarget = latest.attachments[targetIndex]!;
+    if (existingTarget.replacing !== true) return false;
+
+    this.attachmentSeq += 1;
+    const id = `att-${String(this.attachmentSeq)}`;
+    const isImage = uploaded.kind === "image";
+    const previewUrl =
+      isImage && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
+    if (previewUrl !== undefined) this.ownedPreviewUrls.add(previewUrl);
+
+    const replacement: GroupPendingAttachment = {
+      id,
+      name: uploaded.name,
+      bytes: uploaded.bytes,
+      isImage,
+      ...(previewUrl !== undefined ? { previewUrl } : {}),
+      status: "ready",
+      uploaded,
+    };
+
+    if (existingTarget.previewUrl !== undefined) {
+      this.revokePreviewUrl(existingTarget.previewUrl);
+    }
+
+    const updated = latest.attachments.map((item, idx) =>
+      idx === targetIndex ? replacement : item,
+    );
+    this.commitRoom(roomId, {
+      ...latest,
+      attachments: updated,
+    });
+    return true;
   }
 
   beginSend(roomId: string): boolean {
     if (this.disposed) return false;
     const current = this.getSnapshot(roomId);
-    if (current.sending) return false;
+    if (
+      current.sending ||
+      current.attachments.some((item) => item.replacing === true || item.replaceError !== undefined)
+    ) {
+      return false;
+    }
+    this.sendErrorSourceAttachmentId.delete(roomId);
     this.commitRoom(roomId, { ...current, sending: true, sendError: null });
     return true;
   }
 
   finishSendSuccess(roomId: string): void {
     if (this.disposed) return;
+    this.sendErrorSourceAttachmentId.delete(roomId);
     const current = this.entries.get(roomId);
     if (current !== undefined) {
       this.revokeRoomPreviews(current.attachments);
@@ -519,6 +677,7 @@ export class GroupComposerDraftStore {
     if (this.disposed) return;
     const current = this.entries.get(roomId);
     if (current === undefined) return;
+    this.sendErrorSourceAttachmentId.delete(roomId);
     this.commitRoom(roomId, {
       ...current,
       sending: false,
@@ -529,6 +688,7 @@ export class GroupComposerDraftStore {
   /** Clear all draft state for one room (e.g. room deleted) and revoke its preview URLs. */
   clearRoom(roomId: string): void {
     if (this.disposed) return;
+    this.sendErrorSourceAttachmentId.delete(roomId);
     const current = this.entries.get(roomId);
     if (current !== undefined) {
       this.revokeRoomPreviews(current.attachments);
@@ -555,8 +715,11 @@ export class GroupComposerDraftStore {
       if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
     }
     this.ownedPreviewUrls.clear();
+    this.sendErrorSourceAttachmentId.clear();
     this.entries.clear();
     this.listenersByRoom.clear();
+    this.memoryRooms.clear();
+    this.reportMemoryDraft();
   }
 
   private commitRoom(roomId: string, next: GroupComposerDraftSnapshot): void {
@@ -568,7 +731,18 @@ export class GroupComposerDraftStore {
     this.notify(roomId);
   }
 
+  private reportMemoryDraft(): void {
+    const bridge = globalThis as typeof globalThis & {
+      __codexhostSetDraftInMemory?: (source: string, active: boolean) => void;
+    };
+    bridge.__codexhostSetDraftInMemory?.(this.draftSource, this.memoryRooms.size > 0);
+  }
+
   private notify(roomId: string): void {
+    const wasActive = this.memoryRooms.size > 0;
+    if (hasMemoryDraft(this.getSnapshot(roomId))) this.memoryRooms.add(roomId);
+    else this.memoryRooms.delete(roomId);
+    if (wasActive !== this.memoryRooms.size > 0) this.reportMemoryDraft();
     const listeners = this.listenersByRoom.get(roomId);
     if (listeners === undefined) return;
     for (const listener of [...listeners]) listener();

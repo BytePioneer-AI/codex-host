@@ -1,123 +1,201 @@
-/** Capped process-group scrolling and fades over the shared follow controller. */
+/** Capped process-group scrolling over native CSS `column-reverse` bottom pinning. */
 import {
   useCallback,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type DOMAttributes,
-  type KeyboardEvent,
   type RefObject,
 } from "react";
-import { scrollMetrics, useScrollFollow } from "./use-scroll-follow.ts";
+import {
+  normalizedScrollMetrics,
+  writeLogicalScrollTop,
+  type NormalizedScrollMetrics,
+} from "./scroll-metrics.ts";
 
-interface ScrollEdges {
+export interface ScrollEdges {
   readonly canScrollUp: boolean;
   readonly canScrollDown: boolean;
 }
+
 const AT_REST: ScrollEdges = { canScrollUp: false, canScrollDown: false };
-const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const EDGE_THRESHOLD_PX = 1;
+const PIN_BOTTOM_THRESHOLD_PX = 1;
 
 /**
- * Observe one group's body and content without coupling its follow intent to the outer transcript.
- * Wheel, touchstart, any pointerdown, and unprevented scroll keys interrupt active animations,
- * including events from editable controls; subsequent position sampling determines follow intent.
- * @param bodyRef - capped scrolling body.
- * @param contentRef - uncapped content whose size reports growth.
+ * Pure controller for a single capped process-group body (`column-reverse` native tail pin).
+ *
+ * - Keeps bottom-pinning 100% native CSS (zero JS smooth-scroll chasing on live growth).
+ * - Preserves one-shot manual-open positioning: running groups open at logical bottom
+ *   (`scrollTop = 0`), closed history groups open at logical top (`scrollTop = -floor`).
+ * - When the user has scrolled away from the bottom to read older steps inside a
+ *   `column-reverse` container and new steps append at the bottom, compensates the
+ *   negative `scrollTop` so the older steps stay anchored in place.
+ * - Computes edge fade flags (`canScrollUp` / `canScrollDown`) from normalized logical metrics.
+ */
+export class ProcessScrollController {
+  private initialPosition: "top" | "bottom" | null = null;
+  private pinnedToBottom = true;
+  private lastLogicalTop: number | null = null;
+  private lastRawTop: number | null = null;
+  private lastFloor: number | null = null;
+
+  initialize(position: "top" | "bottom"): void {
+    this.initialPosition = position;
+    this.pinnedToBottom = position === "bottom";
+    this.lastLogicalTop = null;
+    this.lastRawTop = null;
+    this.lastFloor = null;
+  }
+
+  reset(): void {
+    this.initialPosition = null;
+    this.pinnedToBottom = true;
+    this.lastLogicalTop = null;
+    this.lastRawTop = null;
+    this.lastFloor = null;
+  }
+
+  sync(body: HTMLElement | null, cause: "resize" | "scroll"): ScrollEdges {
+    if (body === null || body.closest?.("[hidden], [data-group-expanded-mode]") != null) {
+      this.reset();
+      return AT_REST;
+    }
+
+    let metrics: NormalizedScrollMetrics = normalizedScrollMetrics(body);
+
+    if (cause === "scroll") {
+      this.initialPosition = null;
+      this.pinnedToBottom = metrics.distanceFromBottom <= PIN_BOTTOM_THRESHOLD_PX;
+      this.recordMetrics(metrics);
+      return this.edgesFrom(metrics);
+    }
+
+    // cause === "resize"
+    const initial = this.initialPosition;
+    if (initial !== null) {
+      if (initial === "bottom") {
+        metrics = writeLogicalScrollTop(body, metrics.floor, metrics);
+        this.pinnedToBottom = true;
+        this.initialPosition = null;
+      } else if (metrics.floor > 0) {
+        metrics = writeLogicalScrollTop(body, 0, metrics);
+        this.pinnedToBottom = false;
+        this.initialPosition = null;
+      } else {
+        this.pinnedToBottom = false;
+      }
+      this.recordMetrics(metrics);
+      return this.edgesFrom(metrics);
+    }
+
+    // Off-bottom reading anti-drift for `column-reverse`:
+    // In `column-reverse`, `rawTop` stays anchored relative to the bottom edge. When new
+    // steps append at the bottom while the reader is viewing older steps above (`!pinnedToBottom`),
+    // `floor` grows while `rawTop` stays unchanged, which shifts `logicalTop = floor + rawTop`
+    // downward and pushes the read text upward out of view. Compensate only when `rawTop` did
+    // not move by itself (so native overflow-anchor or user scrolls are never overwritten).
+    if (
+      metrics.reversed &&
+      !this.pinnedToBottom &&
+      this.lastLogicalTop !== null &&
+      this.lastRawTop !== null &&
+      this.lastFloor !== null &&
+      metrics.floor > this.lastFloor + 0.5 &&
+      Math.abs(metrics.rawTop - this.lastRawTop) <= 1 &&
+      Math.abs(metrics.top - this.lastLogicalTop) > 0.5
+    ) {
+      metrics = writeLogicalScrollTop(body, this.lastLogicalTop, metrics);
+    }
+
+    this.recordMetrics(metrics);
+    return this.edgesFrom(metrics);
+  }
+
+  private recordMetrics(metrics: NormalizedScrollMetrics): void {
+    this.lastLogicalTop = metrics.top;
+    this.lastRawTop = metrics.rawTop;
+    this.lastFloor = metrics.floor;
+  }
+
+  private edgesFrom(metrics: NormalizedScrollMetrics): ScrollEdges {
+    return {
+      canScrollUp: metrics.distanceFromTop > EDGE_THRESHOLD_PX,
+      canScrollDown: metrics.distanceFromBottom > EDGE_THRESHOLD_PX,
+    };
+  }
+}
+
+/**
+ * Observe one group's body and content without JS follow-chasing against native CSS pinning.
+ * @param bodyRef - capped scrolling body (`column-reverse` when grouped and open).
+ * @param contentRef - uncapped inner content whose size reports growth.
  * @param open - local disclosure state.
  * @param grouped - whether the display mode retains the group's height cap.
- * @returns edge fades, DOM event bindings, and one-shot positioning for manual opening.
+ * @returns edge fades, minimal DOM event bindings, and one-shot positioning for manual opening.
  */
 export function useProcessScroll(
-  bodyRef: RefObject<HTMLDivElement>,
-  contentRef: RefObject<HTMLDivElement>,
+  bodyRef: RefObject<HTMLDivElement | null>,
+  contentRef: RefObject<HTMLDivElement | null>,
   open: boolean,
   grouped: boolean,
 ): {
   edges: ScrollEdges;
-  events: Pick<
-    DOMAttributes<HTMLDivElement>,
-    "onScroll" | "onWheel" | "onTouchStart" | "onPointerDown" | "onKeyDown"
-  >;
+  events: Pick<DOMAttributes<HTMLDivElement>, "onScroll">;
   initialize: (position: "top" | "bottom") => void;
 } {
-  const follow = useScrollFollow(false, 1);
-  const initialPosition = useRef<"top" | "bottom" | null>(null);
+  const [controller] = useState(() => new ProcessScrollController());
   const [edges, setEdges] = useState<ScrollEdges>(AT_REST);
-  const initialize = useCallback((position: "top" | "bottom") => {
-    initialPosition.current = position;
-  }, []);
+
+  const initialize = useCallback(
+    (position: "top" | "bottom") => {
+      controller.initialize(position);
+    },
+    [controller],
+  );
+
   const sync = useCallback(
-    (cause: "resize" | "scroll" | "scrollend") => {
-      const body = bodyRef.current;
-      let next = AT_REST;
-      if (body !== null && body.closest("[hidden], [data-group-expanded-mode]") === null) {
-        let metrics = scrollMetrics(body);
-        const initial = cause === "resize" ? initialPosition.current : null;
-        if (initial !== null) {
-          metrics = follow.jump(body, metrics, initial === "bottom" ? metrics.floor : 0);
-          if (initial === "top") follow.setFollowing(false);
-          initialPosition.current = null;
-        } else {
-          const wasAnimating = follow.animating;
-          if (cause === "scrollend") follow.settle(metrics);
-          else follow.sample(metrics);
-          if (follow.active && (cause === "resize" || (cause === "scrollend" && wasAnimating))) {
-            metrics = follow.toBottom(body, metrics, "smooth");
-          }
-        }
-        next = { canScrollUp: metrics.top > 1, canScrollDown: metrics.top < metrics.floor - 1 };
-      } else follow.reset();
+    (cause: "resize" | "scroll") => {
+      const next = controller.sync(bodyRef.current, cause);
       setEdges((previous) =>
         previous.canScrollUp === next.canScrollUp && previous.canScrollDown === next.canScrollDown
           ? previous
           : next,
       );
     },
-    [bodyRef, follow],
+    [bodyRef, controller],
   );
-  const interrupt = useCallback(() => {
-    const body = bodyRef.current;
-    if (body !== null && follow.animating) follow.interrupt(body, scrollMetrics(body));
-  }, [bodyRef, follow]);
+
   const events = useMemo(
     () => ({
       onScroll: () => {
         sync("scroll");
       },
-      onWheel: interrupt,
-      onTouchStart: interrupt,
-      onPointerDown: interrupt,
-      onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
-        if (!event.defaultPrevented && SCROLL_KEYS.has(event.key)) interrupt();
-      },
     }),
-    [interrupt, sync],
+    [sync],
   );
 
   useLayoutEffect(() => {
-    interrupt();
-    follow.reset();
-    if (!grouped || !open) initialPosition.current = null;
-  }, [follow, grouped, interrupt, open]);
+    if (!grouped || !open) {
+      controller.reset();
+      setEdges(AT_REST);
+      return;
+    }
+    sync("resize");
+  }, [controller, grouped, open, sync]);
+
   useLayoutEffect(() => {
     const body = bodyRef.current;
-    if (body === null || !open || typeof ResizeObserver === "undefined") return;
-    const unbind = follow.bind(body);
+    if (body === null || !open || !grouped || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       sync("resize");
     });
-    const onScrollEnd = (event: Event): void => {
-      if (event.target === body) sync("scrollend");
-    };
-    body.addEventListener("scrollend", onScrollEnd);
     observer.observe(body);
     if (contentRef.current !== null) observer.observe(contentRef.current);
     return () => {
-      unbind();
       observer.disconnect();
-      body.removeEventListener("scrollend", onScrollEnd);
     };
-  }, [bodyRef, contentRef, follow, open, sync]);
+  }, [bodyRef, contentRef, grouped, open, sync]);
+
   return { edges, events, initialize };
 }

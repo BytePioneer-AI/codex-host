@@ -10,28 +10,35 @@
 .trigger {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
-  /* Legacy fallback, then a row-relative cap that grants long names more
-     room without letting this trailing control consume the composer. */
   max-width: 220px;
   max-width: min(360px, 45cqw);
   height: 28px;
-  padding: 0 4px 0 8px;
+  padding: 0 6px 0 8px;
   border: none;
-  /* Rounded chip chrome, matching the sibling permission trigger. */
   border-radius: var(--dsw-radius-sm);
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   font-size: 13px;
-  line-height: 20px;
-  font-weight: 400;
+  line-height: 18px;
+  font-weight: 450;
+  letter-spacing: var(--dsw-tracking-control, -0.006em);
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .trigger:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.trigger:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .trigger:focus-visible:not([data-selection-focus]) {
@@ -79,30 +86,35 @@
 .chevron {
   flex: 0 0 auto;
   color: var(--dsw-alias-label-caption);
-  transition: transform 120ms ease;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .chevronOpen {
   transform: rotate(180deg);
 }
 
-/* Phone capacity includes this bounded name, independent of the composer's
-   compact variables, while allowing the label to shrink when narrow rows need
-   room for sibling controls. Effort stays in the existing menu and accessible label. */
-:global([data-phone]) .trigger {
-  max-width: 100%;
+/* Keep the current effort and a bounded model label together while scrolling. */
+:global([data-phone-toolbar]) .root {
+  flex: none;
+}
+
+:global([data-phone-toolbar]) .trigger {
+  max-width: none;
 }
 
 :global([data-phone]) .triggerLabel {
   display: block;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 100px;
 }
 
-:global([data-phone]) .triggerIcon,
-:global([data-phone]) .triggerEffort {
+:global([data-phone]) .triggerIcon {
   display: none;
+}
+
+:global([data-phone-toolbar]) .triggerLabel {
+  max-width: 100px;
+  max-width: min(100px, 24cqw);
 }
 
 /* Placement measures only the Thinking card, so it stays 8px above the
@@ -114,6 +126,10 @@
   width: 256px;
   max-width: calc(100vw - 24px);
   color: var(--dsw-alias-label-primary);
+}
+
+.menu[data-leaving="true"] {
+  pointer-events: none;
 }
 
 .panel {
@@ -356,17 +372,23 @@
   overflow-y: auto;
 }
 
+.listHighlight {
+  border-radius: var(--dsw-radius-md);
+}
+
 .modelRow {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   min-width: 0;
   border-radius: var(--dsw-radius-md);
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
-.modelRow:hover,
-.modelRow:has(.modelOption:focus-visible),
-.modelRow:has(.favorite:focus-visible),
-.modelRow:has(.optionActive) {
+.groups:not([data-highlight-active]) .modelRow:has(.optionActive),
+.groups:not([data-highlight-active]) .modelRow:has(.modelOption:focus-visible),
+.groups:not([data-highlight-active]) .modelRow:has(.favorite:focus-visible) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -389,6 +411,9 @@
   background: transparent;
   color: var(--dsw-alias-label-dimmed);
   cursor: pointer;
+  transition:
+    color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .favorite svg {
@@ -401,6 +426,10 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.favorite:active:not(:disabled) {
+  transform: scale(0.88);
+}
+
 .favoriteActive {
   color: var(--dsw-alias-state-warn-primary, #f5a524);
 }
@@ -410,6 +439,8 @@
 }
 
 .option {
+  position: relative;
+  z-index: 1;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -425,11 +456,11 @@
   color: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
-.option:not(.modelOption):hover:not(:disabled),
-.option:not(.modelOption):focus-visible,
-.optionActive:not(.modelOption):not(:disabled) {
+.thinkingOptions:not([data-highlight-active]) .option:not(.modelOption):focus-visible,
+.thinkingOptions:not([data-highlight-active]) .optionActive:not(.modelOption):not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -504,6 +535,7 @@
   cursor: pointer;
   text-align: left;
   outline: none;
+  transition: background-color 110ms ease;
 }
 
 .cell:hover,
@@ -555,5 +587,16 @@
 
   .backButton {
     display: inline-flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .chevron,
+  .modelRow,
+  .favorite,
+  .option,
+  .cell {
+    transition: none;
   }
 }

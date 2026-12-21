@@ -55,6 +55,9 @@ export function SidebarStarCard({
 }: PropsRuntime<"sidebar.footer.action"> & PropsLocale<"codexhostImport"> & SidebarStarCardFace) {
   const compact = useIsCompactViewport();
   const [visible, setVisible] = useState(false);
+  const [documentVisible, setDocumentVisible] = useState<boolean>(() =>
+    typeof document === "undefined" ? true : document.visibilityState === "visible",
+  );
   const [leaving, setLeaving] = useState(false);
   const [ghAvailable, setGhAvailable] = useState(false);
   const [phase, setPhase] = useState<CardPhase>("idle");
@@ -117,9 +120,15 @@ export function SidebarStarCard({
         });
     };
 
-    const onConnectionChange = () => checkPrompt(0);
-    const onVisibilityChange = () => {
+    const onConnectionChange = () => {
       if (document.visibilityState === "visible") {
+        checkPrompt(0);
+      }
+    };
+    const onVisibilityChange = () => {
+      const isForeground = document.visibilityState === "visible";
+      setDocumentVisible(isForeground);
+      if (isForeground) {
         checkPrompt(VISIBILITY_RECHECK_MIN_GAP_MS);
       }
     };
@@ -131,7 +140,9 @@ export function SidebarStarCard({
         checkPrompt(RECHECK_INTERVAL_MS);
       }
     }, RECHECK_INTERVAL_MS);
-    checkPrompt(0);
+    if (document.visibilityState === "visible") {
+      checkPrompt(0);
+    }
 
     return () => {
       active = false;
@@ -146,12 +157,12 @@ export function SidebarStarCard({
     wide && !compact && visible && window.__codexhostAndroidHostSwitcher === undefined;
 
   useEffect(() => {
-    if (!rendered || shownReportedRef.current) return;
+    if (!rendered || !documentVisible || shownReportedRef.current) return;
     shownReportedRef.current = true;
     void githubStarApi
       .sendPromptAction("shown", AbortSignal.timeout(REQUEST_TIMEOUT_MS))
       .catch(() => undefined);
-  }, [rendered]);
+  }, [rendered, documentVisible]);
 
   if (!rendered) {
     return null;

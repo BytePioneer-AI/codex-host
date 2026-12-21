@@ -12,6 +12,7 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { groupsApi } from "../src/client/groups/api.ts";
 import { zh } from "../src/client/groups/locales.ts";
 import {
+  canSaveQueuedItemEdit,
   formatWaitingMembersSummary,
   resolveQueuedItemBadgeState,
 } from "../src/client/groups/GroupQueueDock.tsx";
@@ -190,6 +191,14 @@ describe("evaluateGroupMessageWaitState (unified dynamic-decrement model)", () =
       recentlyAwakenedMemberIds: new Set(["a"]),
     });
     expect(allBusy.shouldQueue).toBe(true);
+    expect(
+      evaluateGroupMessageWaitState({
+        room,
+        content: formatGroupMemberMentionLink("!架构师", "b"),
+        sessionList: emptySessionList,
+        sessionStatuses: statuses,
+      }).shouldQueue,
+    ).toBe(false);
     expect(allBusy.readyMembers).toHaveLength(0);
     expect(allBusy.waitingMembers).toHaveLength(4);
     expect(formatWaitingMembersSummary(allBusy.waitingMembers, zhT)).toBe(
@@ -205,6 +214,30 @@ describe("evaluateGroupMessageWaitState (unified dynamic-decrement model)", () =
     });
     expect(aIdle.shouldQueue).toBe(false);
     expect(aIdle.readyMembers.map((m) => m.memberId)).toEqual(["a"]);
+  });
+
+  it("evaluates queue wait state using replyToMemberId when unmentionedPolicy is none", () => {
+    const room = makeRoom([memberA, memberB], { unmentionedPolicy: "none" });
+    const busyB = evaluateGroupMessageWaitState({
+      room,
+      content: "补充一下刚才的问题",
+      replyToMemberId: "b",
+      sessionList: emptySessionList,
+      sessionStatuses: makeStatuses({ "thread-b": { running: true } }),
+    });
+    expect(busyB.shouldQueue).toBe(true);
+    expect(busyB.target.source).toBe("reply");
+    expect(busyB.waitingMembers.map((w) => w.member.memberId)).toEqual(["b"]);
+
+    const idleB = evaluateGroupMessageWaitState({
+      room,
+      content: "补充一下刚才的问题",
+      replyToMemberId: "b",
+      sessionList: emptySessionList,
+      sessionStatuses: makeStatuses({ "thread-a": { running: true } }),
+    });
+    expect(idleB.shouldQueue).toBe(false);
+    expect(idleB.readyMembers.map((m) => m.memberId)).toEqual(["b"]);
   });
 });
 
@@ -580,5 +613,184 @@ describe("resolveQueuedItemBadgeState", () => {
         t: zhT,
       }),
     ).toEqual({ tone: "waiting", label: "等待 @前端工程师" });
+  });
+});
+
+describe("private whisper queue and postMessage passthrough", () => {
+  const memberA = makeMember("a", "前端工程师");
+  const memberB = makeMember("b", "架构师");
+  const room = makeRoom([memberA, memberB]);
+
+  it("preserves private flag on queued items across edits and dispatch, while omitting it on public items", async () => {
+    const queue = new GroupMessageQueueStore();
+    try {
+      const whisper = queue.enqueue(room.roomId, {
+        draft: { text: "@前端工程师 私下确认一下", spans: [] },
+        content: `${formatGroupMemberMentionLink("前端工程师", "a")} 私下确认一下`,
+        bodyContent: `${formatGroupMemberMentionLink("前端工程师", "a")} 私下确认一下`,
+        private: true,
+      });
+      const publicItem = queue.enqueue(room.roomId, {
+        draft: { text: "@架构师 公开讨论", spans: [] },
+        content: `${formatGroupMemberMentionLink("架构师", "b")} 公开讨论`,
+        bodyContent: `${formatGroupMemberMentionLink("架构师", "b")} 公开讨论`,
+      });
+
+      expect(whisper.private).toBe(true);
+      expect(publicItem.private).toBeUndefined();
+
+      const edited = buildEditedQueuedMessage(whisper, "@前端工程师 更新私聊内容", room.members);
+      expect(queue.updateItem(room.roomId, whisper.id, edited)).toBe(true);
+      expect(queue.getSnapshot(room.roomId).items[0]?.private).toBe(true);
+
+      const dispatched: Array<{ readonly content: string; readonly private?: boolean }> = [];
+      await queue.dispatchItem(room.roomId, whisper.id, async (item) => {
+        dispatched.push({
+          content: item.content,
+          ...(item.private === true ? { private: true } : {}),
+        });
+      });
+      await queue.dispatchItem(room.roomId, publicItem.id, async (item) => {
+        dispatched.push({
+          content: item.content,
+          ...(item.private === true ? { private: true } : {}),
+        });
+      });
+
+      expect(dispatched).toEqual([
+        {
+          content: `${formatGroupMemberMentionLink("前端工程师", "a")} 更新私聊内容`,
+          private: true,
+        },
+        {
+          content: `${formatGroupMemberMentionLink("架构师", "b")} 公开讨论`,
+        },
+      ]);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it("forwards private: true through GroupStore.postMessage and retains visibleToMemberIds", async () => {
+    const privateReply = makeMessage(2, {
+      content: `${formatGroupMemberMentionLink("前端工程师", "a")} 悄悄说`,
+      mentionedMemberIds: ["a"],
+      visibleToMemberIds: ["a"],
+    });
+    const postSpy = vi.spyOn(groupsApi, "postMessage").mockResolvedValue({
+      room: { ...room, lastSeq: 2 },
+      message: privateReply,
+      awakenedMemberIds: ["a"],
+    });
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => true,
+      markMemberSessionsRead: () => {},
+    });
+    try {
+      const posted = await store.postMessage({
+        roomId: room.roomId,
+        content: privateReply.content,
+        private: true,
+      });
+      expect(postSpy).toHaveBeenCalledWith({
+        roomId: room.roomId,
+        content: privateReply.content,
+        private: true,
+      });
+      expect(posted.message.visibleToMemberIds).toEqual(["a"]);
+      expect(
+        store.store.getSnapshot().messagesByRoom[room.roomId]?.[0]?.visibleToMemberIds,
+      ).toEqual(["a"]);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it("blocks saving inline edits on private queued items when @mention is removed or @all is added", () => {
+    const queue = new GroupMessageQueueStore();
+    try {
+      const whisper = queue.enqueue(room.roomId, {
+        draft: { text: "@前端工程师 初始私聊", spans: [] },
+        content: `${formatGroupMemberMentionLink("前端工程师", "a")} 初始私聊`,
+        bodyContent: `${formatGroupMemberMentionLink("前端工程师", "a")} 初始私聊`,
+        private: true,
+      });
+      const publicItem = queue.enqueue(room.roomId, {
+        draft: { text: "@前端工程师 初始公开", spans: [] },
+        content: `${formatGroupMemberMentionLink("前端工程师", "a")} 初始公开`,
+        bodyContent: `${formatGroupMemberMentionLink("前端工程师", "a")} 初始公开`,
+      });
+      const replyWhisper = queue.enqueue(room.roomId, {
+        draft: { text: "私聊回复", spans: [] },
+        content: "私聊回复",
+        bodyContent: "私聊回复",
+        replyToSeq: 7,
+        replyToMemberId: "b",
+        private: true,
+      });
+      const quoteOnlyItem = queue.enqueue(room.roomId, {
+        draft: { text: "仅引用背景", spans: [] },
+        content: "仅引用背景",
+        bodyContent: "仅引用背景",
+        replyToSeq: 7,
+        replyWake: false,
+      });
+      expect(replyWhisper.replyToMemberId).toBe("b");
+      expect(quoteOnlyItem.replyWake).toBe(false);
+      expect(quoteOnlyItem.replyToMemberId).toBeUndefined();
+
+      const roomWithDefault = makeRoom([memberA, memberB], { unmentionedMemberId: "a" });
+      const evalEdit = (item: typeof whisper, nextText: string) => {
+        const rebuilt = buildEditedQueuedMessage(item, nextText, roomWithDefault.members);
+        return evaluateGroupMessageWaitState({
+          room: roomWithDefault,
+          content: rebuilt.content,
+          replyToMemberId: item.replyToMemberId,
+          sessionList: emptySessionList,
+          sessionStatuses: makeStatuses({}),
+        }).target;
+      };
+
+      expect(
+        canSaveQueuedItemEdit({
+          item: whisper,
+          editText: "@前端工程师 更新私聊",
+          target: evalEdit(whisper, "@前端工程师 更新私聊"),
+        }),
+      ).toBe(true);
+      expect(
+        canSaveQueuedItemEdit({
+          item: replyWhisper,
+          editText: "仅靠引用回复保持私聊有效",
+          target: evalEdit(replyWhisper, "仅靠引用回复保持私聊有效"),
+        }),
+      ).toBe(true);
+      expect(
+        canSaveQueuedItemEdit({
+          item: whisper,
+          editText: "删掉了所有提及",
+          target: evalEdit(whisper, "删掉了所有提及"),
+        }),
+      ).toBe(false);
+      expect(
+        canSaveQueuedItemEdit({
+          item: whisper,
+          editText: "@前端工程师 @all 混入全员",
+          target: evalEdit(whisper, "@前端工程师 @all 混入全员"),
+        }),
+      ).toBe(false);
+      expect(
+        canSaveQueuedItemEdit({
+          item: publicItem,
+          editText: "公开消息去掉提及也允许保存",
+          target: evalEdit(publicItem, "公开消息去掉提及也允许保存"),
+        }),
+      ).toBe(true);
+    } finally {
+      queue.dispose();
+    }
   });
 });

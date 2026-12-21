@@ -18,7 +18,7 @@ import {
 } from "@codexhost/harness-adapter";
 import { CodexTurnProjector } from "@codexhost/protocol-core";
 import { hostTurnIdSchema, nativeCheckpointRefSchema } from "@codexhost/shared-contracts";
-import { encodeOpenCodeVariant } from "../src/model-catalog.js";
+import { encodeOpenCodeModelRef, encodeOpenCodeVariant } from "../src/model-catalog.js";
 import { openCodeMajor, openCodeVersion } from "../src/version.js";
 import { assistantItems, projectHistory, readHistory, readMessages } from "../src/v2/history.js";
 import { v2Catalog, v2Locator, v2Permissions, v2Ref, v2State } from "../src/v2/state.js";
@@ -409,6 +409,7 @@ describe("OpenCode v2 Session lifecycle", () => {
     const title = "Explain the host protocol";
     f.client.session.get.mockResolvedValue({ ...info, title: placeholder });
     await f.start();
+    expect(f.session.capabilities.nativeAutoTitle).toBe(true);
     expect((await f.turn()).ok).toBe(true);
     if (when === "at completion") f.client.session.get.mockResolvedValue({ ...info, title });
     f.messages.push(assistant("Done."), idle());
@@ -1060,6 +1061,110 @@ describe("OpenCode v2 Session lifecycle", () => {
       "succeeded",
     ]);
   });
+
+  it("completes contextCompaction live once completed or failed while keeping running compactions open", async () => {
+    const f = fixture();
+    await f.start();
+    expect((await f.turn()).ok).toBe(true);
+
+    const runningCompaction: SessionMessageInfo = {
+      id: "compact-auto",
+      type: "compaction",
+      reason: "auto",
+      status: "running",
+      summary: "",
+      recent: "",
+      time: { created: 2 },
+    };
+    f.messages.push(runningCompaction);
+    f.emit("session.compaction.started");
+
+    const compactionEvents = (itemId: string) =>
+      f.events.filter(
+        (output) =>
+          output.kind === "event" &&
+          ((output.event.type === "item.started" && output.event.item.itemId === itemId) ||
+            (output.event.type === "item.completed" &&
+              output.event.snapshot.item.itemId === itemId)),
+      );
+
+    await vi.waitFor(() => expect(compactionEvents("compact-auto")).toHaveLength(1));
+    expect(compactionEvents("compact-auto")[0]).toMatchObject({
+      event: {
+        type: "item.started",
+        item: { type: "contextCompaction", itemId: "compact-auto" },
+      },
+    });
+    // Cold history projection still classifies an unfinished running compaction as cancelled.
+    expect(projectHistory(info, [user(), runningCompaction], 100).turns[0]?.items[0]).toMatchObject(
+      {
+        item: { type: "contextCompaction", itemId: "compact-auto" },
+        outcome: { status: "cancelled", reason: "Compaction is incomplete" },
+      },
+    );
+
+    // Compaction finishes and the turn proceeds to editing a file before idle.
+    f.messages[f.messages.length - 1] = {
+      ...runningCompaction,
+      status: "completed",
+    };
+    f.messages.push({
+      ...assistant("Editing now"),
+      id: "assistant-after-compact",
+      content: [
+        {
+          type: "tool",
+          id: "call-edit",
+          name: "edit",
+          time: { created: 3 },
+          state: { status: "running", input: { path: "a.ts" } },
+        },
+        { type: "text", text: "Editing now" },
+      ],
+    });
+    f.emit("session.compaction.ended");
+
+    await vi.waitFor(() => expect(compactionEvents("compact-auto")).toHaveLength(2));
+    expect(f.completed()).toHaveLength(0);
+    expect(compactionEvents("compact-auto")[1]).toMatchObject({
+      event: {
+        type: "item.completed",
+        snapshot: {
+          item: { type: "contextCompaction", itemId: "compact-auto" },
+          outcome: { status: "succeeded" },
+        },
+      },
+    });
+
+    // A compaction that is already failed when observed completes immediately with its error.
+    f.messages.push({
+      id: "compact-fail",
+      type: "compaction",
+      reason: "auto",
+      status: "failed",
+      error: { type: "provider", message: "compaction failed" },
+      time: { created: 4 },
+    });
+    f.emit("session.compaction.failed");
+    await vi.waitFor(() => expect(compactionEvents("compact-fail")).toHaveLength(2));
+    expect(f.completed()).toHaveLength(0);
+    expect(compactionEvents("compact-fail")[1]).toMatchObject({
+      event: {
+        type: "item.completed",
+        snapshot: {
+          item: { type: "contextCompaction", itemId: "compact-fail" },
+          outcome: { status: "failed", error: { message: "compaction failed" } },
+        },
+      },
+    });
+
+    // Turn completion must not duplicate item.completed for already-settled compactions.
+    f.messages.push(idle());
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(compactionEvents("compact-auto")).toHaveLength(2);
+    expect(compactionEvents("compact-fail")).toHaveLength(2);
+  });
 });
 
 describe("OpenCode v2 Adapter open", () => {
@@ -1204,6 +1309,84 @@ describe("OpenCode v2 Adapter open", () => {
         error: { message: expect.stringContaining("incomplete execution") },
       });
       expect(client.session.fork).not.toHaveBeenCalled();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("refreshes the v2 model catalog once when selecting a model added after open", async () => {
+    const cwd = fs.realpathSync(os.tmpdir());
+    const initialModel = {
+      id: "model-1",
+      providerID: "provider-1",
+      name: "Model 1",
+      enabled: true,
+      variants: [],
+    };
+    const addedModel = {
+      id: "model-added",
+      providerID: "provider-1",
+      name: "Added Model",
+      enabled: true,
+      variants: [{ id: "high" }],
+    };
+    const currentModels = [initialModel];
+    const sessionInfo: SessionInfo = {
+      ...info,
+      location: { directory: cwd },
+      model: { providerID: "provider-1", id: "model-1" },
+    };
+    const client = adapterClient(sessionInfo, []);
+    client.model.list = vi.fn(async () => ({ data: structuredClone(currentModels) }));
+    client.session.switchModel = vi.fn(
+      async ({ model }: { sessionID: string; model: { providerID: string; id: string } }) => {
+        sessionInfo.model = model;
+        return structuredClone(sessionInfo);
+      },
+    );
+    const adapter = new V2Adapter({});
+    try {
+      const resumed = await adapter.open({
+        kind: "resume",
+        cwd,
+        nativeRef: v2Ref(sessionInfo, "default"),
+      });
+      expect(resumed.ok).toBe(true);
+      if (!resumed.ok) throw new Error("Expected resume to succeed");
+
+      // Add a new model after the v2 session is already open.
+      currentModels.push(addedModel);
+      const addedRef = encodeOpenCodeModelRef({
+        providerID: "provider-1",
+        modelID: "model-added",
+      });
+      await expect(
+        resumed.value.execute({ type: "model.select", model: addedRef }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+      expect(client.model.list).toHaveBeenCalledTimes(2);
+      expect(client.session.switchModel).toHaveBeenCalledWith({
+        sessionID: sessionInfo.id,
+        model: { providerID: "provider-1", id: "model-added" },
+      });
+      // Selecting Thinking on the newly added variant-capable model works even though open saw no variants.
+      expect(resumed.value.capabilities.configuration.selectThinkingOption).toBe(true);
+      await expect(
+        resumed.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: encodeOpenCodeVariant("high"),
+        }),
+      ).resolves.toEqual({ ok: true, value: { completed: true } });
+
+      // Unknown model refreshes at most once and returns invalidRequest.
+      const missingRef = encodeOpenCodeModelRef({
+        providerID: "provider-1",
+        modelID: "missing-model",
+      });
+      await expect(
+        resumed.value.execute({ type: "model.select", model: missingRef }),
+      ).resolves.toMatchObject({ ok: false });
+      expect(client.model.list).toHaveBeenCalledTimes(3);
+      await resumed.value.close();
     } finally {
       await adapter.close();
     }

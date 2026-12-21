@@ -6,6 +6,7 @@ import type { ComposerPrimaryAction } from "../../contract/input.ts";
 import type { ComposerBarProps, DroppedDirectories } from "../../contract/slots.ts";
 import type { BusyEnterBehavior } from "../../contract/composer-submission.ts";
 import { shouldAutoFocusTextInput } from "@deepseek-ai/dsh-client-ui-primitives";
+import { forwardConversationWheel } from "../../skeleton/conversation-scrollport.ts";
 import { resolveSubmitMode } from "../submission-policy.ts";
 import { registerComposerKeymap } from "./keymap.ts";
 
@@ -20,6 +21,8 @@ interface DraftViewGate {
   busyEnter: BusyEnterBehavior;
   intakeFiles: (files: readonly File[], directories?: DroppedDirectories) => void;
   uploadsFailed: boolean;
+  attachmentReplaceBlocked: boolean;
+  attachmentReplaceError: string | undefined;
   showToast: (text: string) => void;
   t: ComposerBarProps["t"];
   canAcceptDrop: boolean;
@@ -29,7 +32,7 @@ interface DraftViewGate {
  * Reveal the DOM selection within the draft's own scrollport.
  * @param scrollRef - the InputBar-owned scrollport reference.
  */
-export function revealDraftSelection(scrollRef: RefObject<HTMLDivElement>): void {
+export function revealDraftSelection(scrollRef: RefObject<HTMLDivElement | null>): void {
   const scrollEl = scrollRef.current;
   if (scrollEl === null || scrollEl.scrollHeight <= scrollEl.clientHeight) return;
   const selection = window.getSelection();
@@ -98,17 +101,19 @@ export function refreshDraftCaret(editor: LexicalEditor): void {
  * @param scrollRef - the InputBar-owned scrollport reference.
  * @returns the listener cleanup, or undefined when the element is absent.
  */
-export function installDraftWheel(scrollRef: RefObject<HTMLDivElement>): (() => void) | undefined {
+export function installDraftWheel(
+  scrollRef: RefObject<HTMLDivElement | null>,
+): (() => void) | undefined {
   const el = scrollRef.current;
   if (el === null) return;
   const onWheel = (e: WheelEvent): void => {
-    const host = el.closest("[data-conversation-scroll]");
-    if (!(host instanceof HTMLElement) || e.deltaY === 0) return;
+    if (e.ctrlKey || e.deltaY === 0) return;
     const atTop = el.scrollTop <= 0;
     const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
     if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atEnd)) return;
-    e.preventDefault();
-    host.scrollTop += e.deltaY;
+    if (forwardConversationWheel(el, e)) {
+      e.preventDefault();
+    }
   };
   el.addEventListener("wheel", onWheel, { passive: false });
   return () => {
@@ -126,7 +131,7 @@ export function installDraftWheel(scrollRef: RefObject<HTMLDivElement>): (() => 
 export function installDraftFilePicker(
   keyboard: ComposerKeyboard,
   gate: MutableRefObject<Pick<DraftViewGate, "canAcceptDrop">>,
-  fileInputRef: RefObject<HTMLInputElement>,
+  fileInputRef: RefObject<HTMLInputElement | null>,
 ): () => void {
   return keyboard.bindFilePicker({
     available: () => gate.current.canAcceptDrop && fileInputRef.current !== null,
@@ -165,11 +170,16 @@ export function installDraftKeymap(
     canSubmit: () =>
       !gate.current.locked &&
       !gate.current.machineBusy &&
+      !gate.current.attachmentReplaceBlocked &&
       gate.current.primaryAction?.disabled !== true,
     submit: (accelerated) => {
       const g = gate.current;
       if (g.uploadsFailed) {
         g.showToast(g.t("file.retryOrRemove"));
+        return;
+      }
+      if (g.attachmentReplaceBlocked) {
+        if (g.attachmentReplaceError !== undefined) g.showToast(g.attachmentReplaceError);
         return;
       }
       if (g.primaryAction !== undefined) {

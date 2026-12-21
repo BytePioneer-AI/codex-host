@@ -24,6 +24,7 @@ import {
   createFixture,
   method,
   requestId,
+  startExternalThread,
   startPiThread,
   startPiTurn,
   turnEvent,
@@ -77,7 +78,145 @@ async function listIds(fixture: Fixture, id: number, params: JsonObject): Promis
   return ((response.result as JsonObject).data as JsonObject[]).map((row) => row.id as string);
 }
 
+it.each(["claude-code", "antigravity"] as const)(
+  "replays a live %s success when native history omits the outcome",
+  async (harnessId) => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse(harnessId));
+    const fixture = createFixture({ externalAdapters: new Map([[harnessId, adapter]]) });
+    try {
+      const threadId = await startExternalThread(fixture, `codexhost/${harnessId}-native`);
+      const turnId = await startPiTurn(fixture, threadId);
+      const session = adapter.sessions[0]!;
+      session.appendText("answer");
+      session.succeedTurn();
+      const snapshot = session.persistedSnapshot();
+      snapshot.turns[0]!.outcome = { status: "unknown", reason: "No native terminal outcome" };
+      vi.spyOn(session, "readSnapshot").mockResolvedValue({ ok: true, value: snapshot });
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      writeRequest(fixture.desktopInput, {
+        id: 3,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      const read = await fixture.collector.waitFor((message) => requestId(message, 3));
+      expect(read).toMatchObject({
+        result: { thread: { turns: [{ id: turnId, status: "completed" }] } },
+      });
+      expect(read).not.toHaveProperty("result.thread.turns.0.codexhostTurnOutcome");
+    } finally {
+      await stopFixture(fixture);
+    }
+  },
+);
+
 describe("External Thread failed history", () => {
+  it.each(["refresh", "cold read"])("reconciles a late failed submission on %s", async (mode) => {
+    let fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const session = fixture.adapter.sessions[0]!;
+      const turnSession: {
+        execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>;
+      } = session;
+      vi.spyOn(turnSession, "execute").mockImplementationOnce(async ({ turnId }) => ({
+        ok: true,
+        value: { turnId },
+      }));
+      const snapshot = vi.spyOn(session, "readSnapshot").mockResolvedValue({
+        ok: true,
+        value: { turns: [] },
+      });
+      const turnId = hostTurnIdSchema.parse(await startPiTurn(fixture, threadId));
+      const read = async (id: number) => {
+        writeRequest(fixture.desktopInput, {
+          id,
+          method: "thread/read",
+          params: { threadId, includeTurns: true },
+        });
+        return fixture.collector.waitFor((message) => requestId(message, id));
+      };
+      session.emitEvent({ type: "turn.started", turnId });
+      session.emitEvent({
+        type: "turn.completed",
+        turnId,
+        identityPending: { submissionId: "owned-submission" },
+        outcome: {
+          status: "failed",
+          error: { code: "nativeFailure", message: "Hermes execution failed", retryable: false },
+        },
+      });
+      const liveError = { message: "Hermes execution failed" };
+      await expect(
+        fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId)),
+      ).resolves.toMatchObject({
+        params: { turn: { id: turnId, status: "failed", error: liveError } },
+      });
+      const storedId = hostThreadIdSchema.parse(threadId);
+      const record = await fixture.mappingStore.getThread(storedId);
+      if (!record?.nativeSessionRef) throw new Error("Missing native Session ref");
+      const { harnessId, nativeSessionId, formatVersion } = record.nativeSessionRef;
+      const row = (nativeTurnKey: string, submissionId?: string) => ({
+        nativeTurnRef: { harnessId, nativeSessionId, nativeTurnKey, formatVersion },
+        ...(submissionId ? { submissionId } : {}),
+        input: [{ type: "text" as const, text: "synthetic" }],
+        items: [],
+        outcome: { status: "succeeded" as const },
+      });
+      const foreign = row("10", "other-client");
+      const unidentified = row("11");
+      snapshot.mockResolvedValue({ ok: true, value: { turns: [foreign, unidentified] } });
+      await expect(read(30)).resolves.toMatchObject({
+        result: {
+          thread: {
+            turns: [
+              { id: turnId, status: "failed", error: liveError },
+              { status: "completed" },
+              { status: "completed" },
+            ],
+          },
+        },
+      });
+      const before = await fixture.mappingStore.getThread(storedId);
+      expect(before?.turnMappings.map(({ hostTurnId }) => hostTurnId)).not.toContain(turnId);
+      const owned = {
+        ...row("12", "owned-submission"),
+        outcome: { status: "unknown" as const, reason: "no terminal result in history" },
+      };
+      const late = { ok: true as const, value: { turns: [foreign, unidentified, owned] } };
+      if (mode === "cold read") {
+        await closeFixture(fixture);
+        const coldAdapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+          readSnapshot: async () => late,
+        });
+        fixture = createFixture({
+          mappingStoreDirectory: fixture.mappingStoreDirectory,
+          externalAdapters: new Map([["pi", coldAdapter]]),
+        });
+      } else {
+        snapshot.mockResolvedValue(late);
+      }
+      await expect(read(31)).resolves.toMatchObject({
+        result: {
+          thread: {
+            turns: [
+              { status: "completed" },
+              { status: "completed" },
+              { id: turnId, status: "failed", ...(mode === "refresh" ? { error: liveError } : {}) },
+            ],
+          },
+        },
+      });
+      const aligned = await fixture.mappingStore.getThread(storedId);
+      expect(aligned?.turnMappings).toEqual([
+        ...before!.turnMappings,
+        { hostTurnId: turnId, nativeTurnRef: owned.nativeTurnRef },
+      ]);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it.each(["refresh", "write failure", "reopen", "unavailable"])(
     "reads the accepted failed fifth Turn after %s",
     async (mode) => {

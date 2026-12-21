@@ -8,14 +8,39 @@ export function nativeQueuePauseReason(status: unknown): "interrupted" | "failed
   return status === "interrupted" || status === "failed" ? status : null;
 }
 
+export interface SubmitNativeQueuedInputOptions {
+  /**
+   * True only when the caller has confirmed the Thread is already subscribed,
+   * its runtime status is `idle`, its queue is empty, and no concurrent send is
+   * in flight. Allows collapsing the 4-RPC queue dance into one direct `turn/start`.
+   */
+  readonly knownIdleEmpty?: boolean;
+  /** Called if direct `turn/start` is rejected because the Thread just became busy. */
+  readonly onBusyFallback?: () => void;
+}
+
+const BUSY_TURN_ERROR = "thread already has an active or pending turn";
+
 /** Submit through the native queue; only its idle-only start may begin execution. */
 export async function submitNativeQueuedInput(
   request: (method: string, params: JsonObject) => Promise<NativeClientReply>,
   params: JsonObject,
+  options?: SubmitNativeQueuedInputOptions,
 ): Promise<NativeClientReply> {
   const threadId = params.threadId;
   if (typeof threadId !== "string")
     return { error: { code: -32602, message: "threadId is required" } };
+  if (options?.knownIdleEmpty === true) {
+    const directParams: JsonObject = { ...params };
+    delete directParams.delivery;
+    const direct = await request("turn/start", directParams);
+    if (!("error" in direct)) return direct;
+    // Only fall back to the queue path when Codex explicitly confirmed it rejected
+    // the request because a Turn is already active/pending. Never retry transport
+    // or unknown-outcome errors (-32090/-32093/-32094).
+    if (direct.error.message !== BUSY_TURN_ERROR) return direct;
+    options.onBusyFallback?.();
+  }
   const read = await request("thread/read", { threadId, includeTurns: false });
   if ("error" in read) return read;
   const thread = object(read.result) ? read.result.thread : undefined;

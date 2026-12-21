@@ -5,6 +5,7 @@ import {
   discoverHarnessPlugins,
   readPluginIcon,
 } from "@codexhost/harness-plugin-files";
+import type { HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 
 import { dataDirectory } from "./paths.js";
 
@@ -19,6 +20,7 @@ export interface ConsoleHarness {
   launchCommand: boolean;
   links: { documentation?: string | undefined; installation?: string | undefined } | null;
   icon: string | null;
+  iconStyle: HarnessPluginDescriptor["iconStyle"] | null;
   launchPath: string | null;
   /** Why the saved launch settings cannot be read; saving or resetting replaces them. */
   launchPathError: string | null;
@@ -66,10 +68,16 @@ export interface ConsoleHarnesses {
 export function createConsoleHarnesses(
   roots: readonly string[],
   environment: NodeJS.ProcessEnv = process.env,
+  sharedChunkRoots?: readonly string[],
 ): ConsoleHarnesses {
   const store = new HarnessLaunchSettingsStore(environment);
   const list = async (): Promise<ConsoleHarness[]> => {
-    const { plugins } = await discoverHarnessPlugins(roots);
+    const { plugins } = await discoverHarnessPlugins(
+      roots,
+      undefined,
+      undefined,
+      sharedChunkRoots !== undefined ? { sharedChunkRoots } : undefined,
+    );
     const seen = new Set<string>();
     const harnesses: ConsoleHarness[] = [];
     for (const plugin of plugins) {
@@ -97,6 +105,7 @@ export function createConsoleHarnesses(
         launchCommand: manifest.launchCommand === true,
         links: manifest.links ?? null,
         icon,
+        iconStyle: manifest.iconStyle ?? null,
         launchPath,
         launchPathError,
       });

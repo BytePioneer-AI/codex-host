@@ -65,7 +65,9 @@ import {
 } from "./contract/slots.ts";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
+import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
 import { registerRecentNavigation } from "./recent-navigation.ts";
+import { registerNavigationHistoryInput } from "./navigation-history-input.ts";
 import { registerWorkspacePreferences } from "./workspace-preferences.ts";
 import { createWorkspaceViewStore } from "./stores.ts";
 import { WorkspaceBrowser } from "./rows/WorkspaceBrowser.tsx";
@@ -157,6 +159,8 @@ export type {
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
   SidebarGroupListStatus,
+  SidebarGroupMemberExpand,
+  SidebarGroupMemberItem,
   SidebarGroupRoomItem,
   SidebarGroupRowOwnerProps,
   SidebarGroupSectionOwnerProps,
@@ -165,6 +169,8 @@ export type {
   WorkspacePickerProps,
 } from "./contract/slots.ts";
 export type { WorkspaceKey } from "./locales.ts";
+export type { PanelSubView } from "./navigation-history-controller.ts";
+export type { NavigationHistoryState } from "./navigation-history.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface GlobalStandardProps {
@@ -251,6 +257,28 @@ export function apply(ctx: Context): void {
     ctx.remote.session,
   );
   const workspacePreferences = registerWorkspacePreferences(ctx);
+  ctx.effect(() => {
+    const uiSession = ctx.get("uiSession");
+    if (!uiSession?.onMainSessionVisible || !uiSession?.markAutomaticCompletionsRead) {
+      return () => {};
+    }
+    return registerDelegatedCompletionAutoAck(
+      {
+        sessions,
+        archivedSessionIds: () => workspaces.list.getSnapshot().archivedSessionIds,
+        unreadSessionIds: () => {
+          const unread = new Set<SessionId>();
+          for (const [id, status] of uiSession.sessionStatus.getSnapshot()) {
+            if (status.completionUnread) unread.add(id);
+          }
+          return unread;
+        },
+        markAutomaticCompletionsRead: (sessionIds) =>
+          uiSession.markAutomaticCompletionsRead(sessionIds),
+      },
+      (listener) => uiSession.onMainSessionVisible(listener),
+    );
+  }, "ui-workspace: acknowledge completed delegated children");
   registerRecentNavigation(ctx, uiWorkspace, workspacePreferences);
   ctx.slots.provideRoot({ hooks: { workspaces: workspaces.list } });
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-workspace: dictionaries");
@@ -293,12 +321,13 @@ export function apply(ctx: Context): void {
         !session.blank &&
         !alreadyVisible
       ) {
-        ctx.layout.selectPanel(null);
         conversation.openSessionInSplit(sessionId, "split-right");
         return;
       }
     }
     uiWorkspace.openSession(sessionId);
+    const opening = uiWorkspace.opening.getSnapshot();
+    if (opening.state === "loading" && opening.sessionId === sessionId) return "pending";
   };
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
   const pinnedSet = derive(
@@ -359,6 +388,9 @@ export function apply(ctx: Context): void {
     viewInstance,
     (snapshot) => snapshot.archivedFilter ?? "default",
   );
+  const orderBySource = derive(viewInstance, (snapshot) =>
+    snapshot.orderBy === "manual" ? "manual" : "updated",
+  );
   const sectionMoveCoordinator = createSectionMoveCoordinator({
     execute: (sessionId, sectionId, beforeSessionId, expectedSourceSectionId) => {
       if (!workspaces.moveSessionToSection)
@@ -386,6 +418,7 @@ export function apply(ctx: Context): void {
       sectionSessions: sessions.list,
       scopedSessionIds: scopedSessionIdsStore,
       archivedFilter: archivedFilterSource,
+      orderBy: orderBySource,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
     },
     requestMove: (request) => threadSectionMove.set(request),
@@ -568,6 +601,14 @@ export function apply(ctx: Context): void {
     unarchiveSession,
   });
   installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession);
+  registerNavigationHistoryInput(
+    ctx,
+    uiWorkspace,
+    (direction) =>
+      ctx.locale.bind(NS)(direction === "back" ? "navigation.back" : "navigation.forward"),
+    // Mobile Web leaves Back to the system gesture (ui-layout use-mobile-web-back).
+    () => ctx.get("mobileWebBack") !== true,
+  );
   const chooseArchiveScope = (): ArchiveChildrenInjected => ({
     hooks: { archiveChildrenRequest },
     dismiss: () => archiveChildrenRequest.set(null),
@@ -695,6 +736,9 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId, options);
     },
     open: openSession,
+    openGroupMemberThread: (roomId, threadId) => {
+      uiWorkspace.openGroupMemberThread(roomId, threadId);
+    },
     prewarmSession: (sessionId) => {
       uiWorkspace.prewarmSession(sessionId);
     },
@@ -704,6 +748,9 @@ export function apply(ctx: Context): void {
     copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
+    },
+    markGroupRoomsRead: (roomIds) => {
+      uiWorkspace.markGroupRoomsRead(roomIds);
     },
     searchSessions,
     refreshSessions: () => {
@@ -721,6 +768,16 @@ export function apply(ctx: Context): void {
       notify({ kind: "archivedNotOpenable" });
     },
     setWorkspacePinned: workspaces.setWorkspacePinned?.bind(workspaces),
+    reorderPinnedSession: workspaces.reorderPinnedSession
+      ? async (request) => {
+          try {
+            await workspaces.reorderPinnedSession?.(request);
+          } catch {
+            notify({ kind: "pinReorderFailed" });
+            void sessions.refresh();
+          }
+        }
+      : undefined,
     moveWorkspaceToSection: workspaces.moveWorkspaceToSection?.bind(workspaces),
     renameWorkspace: async (workspaceId, title) => {
       await workspaces.rename(workspaceId, title);
@@ -749,7 +806,9 @@ export function apply(ctx: Context): void {
       scopedSessionIdsStore.set(ids);
     },
     setHostScopeFilter,
-    requestSearch: shortcutControls.search,
+    requestSearch: () => {
+      if (!uiWorkspace.openGlobalSearch()) shortcutControls.search();
+    },
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,

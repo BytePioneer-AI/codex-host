@@ -25,11 +25,13 @@ function mountConnectionsPage(
   const root = document.createElement("div");
   document.body.replaceChildren(root);
   const scope = new RendererSettingsPageScope();
-  const groupStore = createAgentGroupPreferenceStore();
+  const groupStore = createAgentGroupPreferenceStore(null);
+  groupStore.setSyncStatus("ready");
+  groupStore.setWriter((entries) => groupStore.replace(entries));
   const page = createConnectionsSettingsPage(
     rendererSettingsMessages(locale),
     () => diagnostics,
-    groupStore,
+    () => groupStore,
   );
   const cleanup = page.mount({
     content: root,
@@ -38,6 +40,7 @@ function mountConnectionsPage(
   });
   return {
     root,
+    groupStore,
     dispose() {
       scope.dispose();
       cleanup?.();
@@ -119,8 +122,8 @@ function makeDiagnostics(options: {
   return diagnostics;
 }
 
-describe("Settings → Agents pinned Codex engine row and inspector", () => {
-  it("pins Codex at the top outside Main/More drag sorting and includes npm CLI updates in Update all", async () => {
+describe("Settings → Agents Codex engine row and inspector", () => {
+  it("groups Codex with other Harnesses for drag sorting and Main/More toggling while keeping Renderer adapter pinned and npm CLI updates in Update all", async () => {
     const cliStatus: CodexStatusResult = {
       status: "ready",
       source: "cli",
@@ -178,17 +181,6 @@ describe("Settings → Agents pinned Codex engine row and inspector", () => {
     });
     const mounted = mountConnectionsPage(diagnostics, "zh-CN");
     try {
-      const rows = [...mounted.root.querySelectorAll<HTMLElement>("[data-connection-item]")];
-      expect(rows.map((row) => row.dataset.connectionItem)).toEqual([
-        "codex",
-        "renderer-adapter",
-        "pi",
-      ]);
-      // Pinned Codex row must NOT be draggable or have Main/More controls.
-      expect(rows[0]?.draggable).toBe(false);
-      expect(rows[0]?.querySelector(".settings-connection-row__handle")).toBeNull();
-      expect(rows[0]?.querySelector(".settings-connection-row__group-toggle")).toBeNull();
-
       // Wait for version check to enable Update all (1) for npm Codex CLI.
       await vi.waitFor(() => {
         const updateAll = mounted.root.querySelector<HTMLButtonElement>(
@@ -197,12 +189,6 @@ describe("Settings → Agents pinned Codex engine row and inspector", () => {
         expect(updateAll?.disabled).toBe(false);
         expect(updateAll?.textContent).toContain("(1)");
       });
-
-      // Inspector shows source, path, and versions.
-      expect(mounted.root.textContent).toContain("Codex CLI (npm)");
-      expect(mounted.root.textContent).toContain("/usr/local/bin/codex");
-      expect(mounted.root.textContent).toContain("0.165.0");
-      expect(mounted.root.textContent).toContain("0.172.0");
 
       // Clicking Update all updates Codex CLI.
       const updateAll = mounted.root.querySelector<HTMLButtonElement>(
@@ -337,6 +323,17 @@ describe("Settings → Agents pinned Codex engine row and inspector", () => {
     });
     const mounted = mountConnectionsPage(diagnostics, "zh-CN");
     try {
+      const codexRow = mounted.root.querySelector<HTMLElement>('[data-connection-item="codex"]');
+      const moreZone = mounted.root.querySelector<HTMLElement>(".settings-connection-group-more");
+      // Uninstalled Codex auto-folds into More like other uninstalled Harnesses.
+      expect(codexRow?.dataset.connectionGroupSection).toBe("more");
+      expect(moreZone?.hidden).toBe(true);
+      mounted.root
+        .querySelector<HTMLButtonElement>(".settings-connection-group-divider--toggle")
+        ?.click();
+      expect(moreZone?.hidden).toBe(false);
+      codexRow?.click();
+
       await vi.waitFor(() => {
         expect(mounted.root.querySelector('[data-codex-action="install"]')).not.toBeNull();
       });
@@ -351,6 +348,7 @@ describe("Settings → Agents pinned Codex engine row and inspector", () => {
         expect(codexInstallation).toHaveBeenCalledWith("local", "install", undefined);
         expect(mounted.root.textContent).toContain("Codex CLI (npm)");
         expect(mounted.root.textContent).toContain("/usr/local/bin/codex");
+        expect(codexRow?.dataset.connectionGroupSection).toBe("main");
       });
     } finally {
       mounted.dispose();

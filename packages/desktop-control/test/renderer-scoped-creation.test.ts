@@ -3,6 +3,7 @@ import { isolateRendererPrewarmConsumption } from "../src/renderer-prewarm-consu
 import {
   createScopedDraftModelWriter,
   findScopedDraftModelBinding,
+  seedScopedDraftRoleSettings,
 } from "../src/renderer-scoped-draft-model.js";
 
 const mode = (model: string) => ({ collaborationMode: { settings: { model } } });
@@ -423,9 +424,14 @@ it.each(["52-slot", "26.1103 (53-slot)", "55-slot", "reshuffled"] as const)(
   },
 );
 
-it.each([false, true])(
-  "binds the Desktop 26.1204 inlined model hook and rejects unverified or conflicting writers (usesAccountPreferences=%s)",
-  (usesAccountPreferences) => {
+it.each([
+  ["26.1204", false],
+  ["26.1204", true],
+  ["26.1209", false],
+  ["26.1209", true],
+] as const)(
+  "binds the Desktop %s inlined model hook and rejects unverified or conflicting writers (usesAccountPreferences=%s)",
+  (version, usesAccountPreferences) => {
     const draftId = "client-new-thread:261204";
     const store = { get() {}, set() {} };
     const original = { modelSettings: { model: "native", reasoningEffort: "high" } };
@@ -461,6 +467,7 @@ it.each([false, true])(
         callbackMode?: unknown;
         extraDefaultBool?: boolean;
         extraCallbackBool?: boolean;
+        storeInCallback?: unknown;
         storeInResult?: unknown;
         setterOutsideDeps?: boolean;
       } = {},
@@ -481,7 +488,7 @@ it.each([false, true])(
         setModelAndReasoningEffortForNextTurn: vi.fn(),
         setModelAndReasoningEffort: setModel,
       };
-      return tuple(125, {
+      const row = tuple(125, {
         50: options.setterOutsideDeps ? setter : null,
         64: projected,
         90: true,
@@ -496,7 +503,7 @@ it.each([false, true])(
         101: unmapModel,
         102: null,
         105: true,
-        108: store,
+        108: options.storeInCallback ?? store,
         109: setDefaultModel,
         110: ["default", "local", "/repo"],
         111: options.extraCallbackBool ? false : undefined,
@@ -514,6 +521,12 @@ it.each([false, true])(
         123: nextTurn,
         124: result,
       });
+      if (version === "26.1209") {
+        // Saving the catalog default also captures the store and default setter.
+        const save = vi.fn();
+        row.splice(101, 0, null, null, store, setDefaultModel, save, null, null, true, save, {});
+      }
+      return row;
     };
 
     const creation = (mode = activeMode) =>
@@ -539,9 +552,10 @@ it.each([false, true])(
     expect(binding).toEqual({
       update,
       usesAccountPreferences,
+      modelSettings: projected,
       creationModes: [activeMode],
     });
-    if (!binding) throw new Error("Missing Desktop 26.1204 draft binding");
+    if (!binding) throw new Error(`Missing Desktop ${version} draft binding`);
 
     const writer = createScopedDraftModelWriter();
     writer.apply(draftId, binding, "codexhost/claude-code-native");
@@ -574,6 +588,10 @@ it.each([false, true])(
     data[2] = inlinedModel(update, { extraDefaultBool: true });
     expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
     data[2] = inlinedModel(update, { extraCallbackBool: true });
+    expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
+
+    // An unrelated save callback cannot supply the draft setter's store.
+    data[2] = inlinedModel(update, { storeInCallback: { get() {}, set() {} } });
     expect(findScopedDraftModelBinding(element, draftId)).toBeNull();
 
     // Unverified store reference is rejected.
@@ -616,6 +634,102 @@ it("keeps drafts independent and restores native settings without default persis
   expect((b.modelSettings as { model: string }).model).toBe("codexhost/claude-code-native");
   writer.dispose();
   expect(b.modelSettings).toBe(original.modelSettings);
+});
+
+it("seeds Standard and the Role settings in the native draft while retaining later explicit changes", () => {
+  let draft: Record<string, unknown> = {
+    modelSettings: { model: "original", reasoningEffort: "high" },
+    serviceTier: { value: "priority" },
+  };
+  const restore = seedScopedDraftRoleSettings(
+    {
+      usesAccountPreferences: false,
+      update: (change) => {
+        draft = change(draft);
+      },
+    },
+    { id: "role-model" },
+    "medium",
+  );
+  expect(draft).toMatchObject({
+    modelSettings: { model: "role-model", reasoningEffort: "medium" },
+    modelSettingsPersistAsDefault: false,
+    serviceTier: { value: "default" },
+  });
+  const manualSettings = { model: "user-selected", reasoningEffort: "low" };
+  draft = { ...draft, modelSettings: manualSettings };
+  restore?.restore();
+  expect(draft).toMatchObject({
+    modelSettings: manualSettings,
+    serviceTier: { value: "priority" },
+  });
+});
+
+it.each([
+  { model: undefined, effort: "medium", expectedModel: "account-model", expectedEffort: "medium" },
+  { model: { id: "role-a" }, effort: undefined, expectedModel: "role-a", expectedEffort: null },
+])(
+  "replaces Role defaults using the account settings before React commits",
+  ({ model, effort, expectedModel, expectedEffort }) => {
+    let draft: Record<string, unknown> = {
+      modelSettings: null,
+      serviceTier: { value: "priority" },
+    };
+    const update = (apply: (draft: Record<string, unknown>) => Record<string, unknown>) => {
+      draft = apply(draft);
+    };
+    const roleA = seedScopedDraftRoleSettings(
+      {
+        update,
+        usesAccountPreferences: false,
+        modelSettings: { model: "account-model", reasoningEffort: "low" },
+      },
+      { id: "role-a" },
+      "high",
+    );
+    const roleB = seedScopedDraftRoleSettings(
+      {
+        update,
+        usesAccountPreferences: false,
+        modelSettings: { model: "role-a", reasoningEffort: "high" },
+      },
+      model,
+      effort,
+      roleA,
+    );
+    expect(draft.modelSettings).toMatchObject({
+      model: expectedModel,
+      reasoningEffort: expectedEffort,
+    });
+    roleB?.restore();
+    expect(draft).toMatchObject({ modelSettings: null, serviceTier: { value: "priority" } });
+  },
+);
+
+it("keeps the native model when restoring an external carrier before a Thinking-only Role", () => {
+  const draftId = "client-new-thread:role";
+  const writer = createScopedDraftModelWriter();
+  let draft: Record<string, unknown> = { modelSettings: null };
+  const binding = {
+    usesAccountPreferences: false,
+    modelSettings: { model: "account-model", reasoningEffort: "low" },
+    update: (apply: (draft: Record<string, unknown>) => Record<string, unknown>) => {
+      draft = apply(draft);
+    },
+  };
+  writer.apply(draftId, binding, "codexhost/pi-native");
+  const staleBinding = {
+    ...binding,
+    modelSettings: { model: "codexhost/pi-native", reasoningEffort: "low" },
+  };
+  const restoredDefaults = writer.apply(draftId, staleBinding, null);
+  expect(draft.modelSettings).toBeNull();
+  seedScopedDraftRoleSettings(
+    { ...staleBinding, modelSettings: restoredDefaults ?? staleBinding.modelSettings },
+    undefined,
+    "high",
+  );
+  expect(draft.modelSettings).toMatchObject({ model: "account-model", reasoningEffort: "high" });
 });
 
 it.each(["restore", "dispose"])(

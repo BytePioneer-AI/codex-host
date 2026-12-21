@@ -122,7 +122,7 @@ const ZH: PairMessages = {
   previewSelfHostedNote: "使用自己部署的 Relay 服务与域名，支持直接回车复用已保存主机名。",
   previewLanEnabled: "当前监听: 全网卡 (0.0.0.0)，可直接生成局域网链接。",
   previewLanLoopbackOnly:
-    "当前仅监听本机 (127.0.0.1)，开启将原位重启 Web（约 1-2 秒，不影响 Host 正在运行的任务）。",
+    "当前仅监听本机 (127.0.0.1)，开启将切换为全网卡监听并保留既有连接（仅回退路径会短暂重启，不影响 Host 正在运行的任务）。",
   previewLanCandidates: (urls) => `检测到地址: ${urls.join(", ")}`,
   previewLanNoCandidates: "暂未检测到可用的非回环网卡地址。",
   previewLanHttpWarning: "提示: 局域网直连使用 HTTP 明文传输，请仅在可信内网使用。",
@@ -138,7 +138,7 @@ const ZH: PairMessages = {
   confirmSwitchRelay: (currentDesc, targetHost) =>
     `当前已开启中转 (${currentDesc})，是否先关闭并切换到 ${targetHost}？`,
   confirmEnableLan:
-    "开启局域网直连需要切换为全网卡监听 (0.0.0.0) 并原位重启 Web（约 1-2 秒，不影响 Host 正在运行的任务）。是否继续？",
+    "开启局域网直连需要切换为全网卡监听 (0.0.0.0)；正常情况下将在进程内切换并保留既有连接，仅必要时短暂重启 Web（不影响 Host 正在运行的任务）。是否继续？",
   confirmSavePublicUrl:
     "保存自定义公网地址配置将原位重启 Web（约 1-2 秒，不影响 Host 正在运行的任务）。是否继续？",
   relayConflictPrompt: (currentDesc, targetHost) =>
@@ -167,7 +167,7 @@ const ZH: PairMessages = {
   selectLanIpPrompt: "检测到多个内网地址，选择要生成配对链接的地址",
   waitingOfficialRelay: "正在等待官方加密中转连接与证书就绪…",
   waitingSelfHostedRelay: (host) => `正在等待自建中转 (${host}) 连接与证书就绪…`,
-  waitingWebRestartLan: "正在开启全网卡监听并等待 Web 原位重启完成…",
+  waitingWebRestartLan: "正在开启全网卡监听并等待 Web 就绪…",
   waitingWebRestartPublicUrl: "正在保存公网地址并等待 Web 原位重启完成…",
   lanNoAddressError: "未检测到可供其他设备访问的局域网或 Tailscale IP 地址。",
   lanForegroundUnavailable:
@@ -213,7 +213,7 @@ const EN: PairMessages = {
     "Connect through your own relay server and domain; press Enter to reuse a saved host.",
   previewLanEnabled: "Listener: All interfaces (0.0.0.0) — ready to generate LAN pairing link.",
   previewLanLoopbackOnly:
-    "Listener: Loopback only (127.0.0.1). Enabling LAN restarts Web in place (~1-2s; Host tasks stay unaffected).",
+    "Listener: Loopback only (127.0.0.1). Enabling LAN switches in place and keeps existing connections (only fallback paths restart Web; Host tasks stay unaffected).",
   previewLanCandidates: (urls) => `Detected addresses: ${urls.join(", ")}`,
   previewLanNoCandidates: "No non-loopback network interface addresses detected yet.",
   previewLanHttpWarning: "Note: LAN access uses unencrypted HTTP; use only on trusted networks.",
@@ -229,7 +229,7 @@ const EN: PairMessages = {
   confirmSwitchRelay: (currentDesc, targetHost) =>
     `A relay (${currentDesc}) is currently active. Disable it and switch to ${targetHost}?`,
   confirmEnableLan:
-    "Enabling LAN access switches Web to 0.0.0.0 and restarts Web in place (~1-2s; running Host tasks are NOT interrupted). Continue?",
+    "Enabling LAN access switches Web to 0.0.0.0 in place and keeps existing connections (Web only restarts briefly if fallback is needed; running Host tasks are NOT interrupted). Continue?",
   confirmSavePublicUrl:
     "Saving Public URL settings restarts Web in place (~1-2s; running Host tasks are NOT interrupted). Continue?",
   relayConflictPrompt: (currentDesc, targetHost) =>
@@ -261,7 +261,7 @@ const EN: PairMessages = {
   selectLanIpPrompt: "Multiple local network addresses found. Choose one to pair",
   waitingOfficialRelay: "Waiting for official encrypted relay and TLS certificate…",
   waitingSelfHostedRelay: (host) => `Waiting for self-hosted relay (${host}) and TLS certificate…`,
-  waitingWebRestartLan: "Enabling LAN listener and waiting for Web to restart…",
+  waitingWebRestartLan: "Enabling LAN listener and waiting for Web to be ready…",
   waitingWebRestartPublicUrl: "Saving Public URL and waiting for Web to restart…",
   lanNoAddressError: "No reachable LAN or Tailscale IP address was found on this machine.",
   lanForegroundUnavailable:

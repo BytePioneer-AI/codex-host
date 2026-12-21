@@ -3,11 +3,11 @@ import type { HarnessSession } from "@codexhost/harness-adapter";
 const RELEASE_TIMEOUT_MS = 60_000;
 
 export class ExternalSessionReleaseError extends Error {
-  constructor(cause: unknown) {
-    super(
-      "External Session shutdown could not be confirmed. Retry to confirm release; recovery is blocked until the old Session closes and its output drains. If the Harness cannot retry shutdown, stop residual processes and restart Codex Desktop.",
-      { cause },
-    );
+  constructor(
+    cause: unknown,
+    message = "External Session shutdown could not be confirmed. Retry to confirm release; recovery is blocked until the old Session closes and its output drains. If the Harness cannot retry shutdown, stop residual processes and restart Codex Desktop.",
+  ) {
+    super(message, { cause });
     this.name = "ExternalSessionReleaseError";
   }
 }
@@ -25,17 +25,21 @@ export class ExternalThreadLifecycle {
     return this.#pending.has(id) || this.#releasing.has(id);
   }
 
+  isReleasing(id: string): boolean {
+    return this.#releasing.has(id);
+  }
+
   pending(): Array<[string, Promise<void>]> {
     return [...this.#pending];
   }
 
-  run<T>(id: string, operation: () => Promise<T>): Promise<T> {
+  run<T>(id: string, operation: () => Promise<T>, options?: { retryRelease: boolean }): Promise<T> {
     const previous = this.#pending.get(id) ?? Promise.resolve();
     // Admission is synchronous; even the first operation starts only after its barrier exists.
     const task = previous.then(async () => {
       // A failed release blocks the lane, including cleanup of an unsuccessful restore.
       const releasing = this.#releasing.get(id);
-      if (releasing) {
+      if (releasing && options?.retryRelease !== false) {
         await this.release(id, releasing.session, releasing.output, releasing.onReleased);
       }
       return operation();

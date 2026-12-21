@@ -1,13 +1,18 @@
 /** Host catalog, durable projection caches, and explicitly retained Client instances. */
 
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
-import { WEB_FOLLOW_PROJECTION_KEYS } from "@codexhost/shared-contracts";
+import {
+  WEB_FOLLOW_PROJECTION_KEYS,
+  type StateVector,
+  type StateVectorKey,
+} from "@codexhost/shared-contracts/constants";
 import { SessionSeq, type SessionId, type SessionSeqCursor } from "@deepseek-ai/dsh-session/types";
 import type { SessionProjectionMap } from "@deepseek-ai/dsh-session-projection/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type {
   SessionControlBaseline,
   SessionControlFrame,
+  SessionCreateRequest,
   SessionProjectionHints,
   SessionRenameValue,
   SessionSummary,
@@ -117,14 +122,23 @@ type SessionListMutation =
 
 /**
  * Read-only display projections that keep their last value while a reconnect
- * re-syncs, so the title and usage dock do not blank out. Behavioral keys
- * (permissions, queue, inbox, questions) are always cleared.
+ * re-syncs, so sidebar identities, avatars, tree metadata, titles, and the
+ * usage dock do not blank out. Behavioral keys (permissions, queue, inbox,
+ * questions) are always cleared.
  */
 const RECONNECT_DISPLAY_KEYS: ReadonlySet<string> = new Set([
   "title",
   "codexhostUsage",
   "contextPressure",
   "contextBreakdown",
+  "harnessIdentity",
+  "roleSnapshot",
+  "draftRoleSlug",
+  "remoteHost",
+  "threadTreeParent",
+  "threadTreeDescendantCount",
+  "threadReference",
+  "sessionListMetadata",
 ]);
 
 /**
@@ -154,6 +168,26 @@ const LIST_IGNORED_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   "imageLimits",
   "sentMessageEdit",
 ]);
+
+const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
+
+interface LatestConnectionGeneration {
+  readonly id: number;
+  readonly stateVector: StateVector | undefined;
+  readonly changedSubsystems: ReadonlySet<StateVectorKey> | undefined;
+}
+
+function readLatestConnectionGeneration(): LatestConnectionGeneration | undefined {
+  const bridge = (globalThis as Record<PropertyKey, unknown>)[SYNC_BRIDGE_KEY] as
+    { readonly latestGeneration?: LatestConnectionGeneration } | undefined;
+  return bridge?.latestGeneration;
+}
+
+/** Optional reconnect revision metadata passed directly in tests or callers. */
+export interface SessionManagerConnectedOptions {
+  readonly stateVector?: StateVector;
+  readonly changedSubsystems?: ReadonlySet<StateVectorKey>;
+}
 
 /** Instance cluster + frame entry + the session list. */
 export class SessionManager {
@@ -185,6 +219,8 @@ export class SessionManager {
   private listRequestIsMore = false;
   private headRefreshRevision = 0;
   private listInflight: Promise<void> | null = null;
+  /** Last catalog revision observed across a ready connection generation. */
+  private lastCatalogRev: number | undefined;
   /** Browser-local query scope, retained across reconnects and automatic refreshes. */
   private includeArchived = false;
   private nextCursor: string | null | undefined;
@@ -442,14 +478,15 @@ export class SessionManager {
   }
 
   /**
-   * Load a complete projection baseline once per connection; retry unsuccessful reads.
+   * Load a complete projection baseline once per connection unless a fresh read is requested.
    * @param sessionId - Session to inspect without opening its conversation.
+   * @param force - bypass a previously loaded baseline.
    * @returns completion of the current or newly started read.
    */
-  refreshProjections(sessionId: SessionId): Promise<void> {
+  refreshProjections(sessionId: SessionId, force = false): Promise<void> {
     const existing = this.projectionInflight.get(sessionId);
     if (existing !== undefined) return existing.promise;
-    if (this.projectionLoads.get(sessionId)?.state === "ready") return Promise.resolve();
+    if (!force && this.projectionLoads.get(sessionId)?.state === "ready") return Promise.resolve();
     const controller = new AbortController();
     const store = this.projectionStore(sessionId);
     const initialRevision = store.revision;
@@ -738,9 +775,8 @@ export class SessionManager {
           }
           if (cursor === undefined && this.listMutations === mutations) {
             this.headRefreshRevision += 1;
-            for (const [id, page] of this.parentChildrenHistory) {
-              if (!page.pending) this.parentChildrenHistory.delete(id);
-            }
+            // Replies from pages started before this refresh cannot complete the new catalog.
+            this.parentChildrenHistory = new Map();
           }
         } else reportError(result.error);
       } catch (error) {
@@ -795,16 +831,11 @@ export class SessionManager {
    * @returns the create result.
    */
   async create(
-    opts: {
-      workspaceId?: WorkspaceId;
-      cwd?: string;
-      sessionId?: SessionId;
-      matchProjectDefault?: boolean;
-      roleSlug?: string;
-    } = {},
+    opts: Omit<SessionCreateRequest, "agentPreset"> = {},
   ): Promise<RemoteResult<{ sessionId: SessionId }>> {
     const shared = {
       ...(opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }),
+      ...(opts.initialModel === undefined ? {} : { initialModel: opts.initialModel }),
       ...(opts.matchProjectDefault ? { matchProjectDefault: true } : {}),
       ...(opts.roleSlug === undefined ? {} : { roleSlug: opts.roleSlug }),
     };
@@ -1071,7 +1102,7 @@ export class SessionManager {
     }
     const catalog = this.projectionStores.get(sessionId)?.values().subagentCatalog;
     const deletedProjectionStore =
-      !durableSubagent && (catalog === undefined || catalog.length === 0)
+      !durableSubagent && (!Array.isArray(catalog) || catalog.length === 0)
         ? this.projectionStores.delete(sessionId)
         : false;
     this.pruneEngagement(sessionId, this.retainedIds(this.summaries));
@@ -1135,13 +1166,30 @@ export class SessionManager {
 
   /**
    * Repair one re-established Host-event generation with queryable baselines.
-   * Discard old projection cuts before new queries, including cold Sessions
-   * absent from the process-local control baseline.
+   * When the server advertises a monotonic `StateVector` whose `catalogRev` is unchanged
+   * and this browser already has a ready catalog, skip redundant `session/list` and
+   * `session/projections` HTTP reloads and preserve display projections without flicker.
    * Opened Session follow streams resume independently through API Gateway.
    */
-  handleConnected(): void {
+  handleConnected(options?: SessionManagerConnectedOptions): void {
     for (const session of this.sessions.values()) {
       if (session.getSnapshot().openState === "error") void session.resync();
+    }
+    const bridgeGeneration = readLatestConnectionGeneration();
+    const stateVector = options?.stateVector ?? bridgeGeneration?.stateVector;
+    const changedSubsystems =
+      options?.changedSubsystems ??
+      (options?.stateVector === undefined ? bridgeGeneration?.changedSubsystems : undefined);
+    if (stateVector !== undefined) {
+      const catalogUnchanged =
+        (changedSubsystems !== undefined && !changedSubsystems.has("catalogRev")) ||
+        (this.lastCatalogRev !== undefined && this.lastCatalogRev === stateVector.catalogRev);
+      this.lastCatalogRev = stateVector.catalogRev;
+      if (catalogUnchanged && this.listPhase === "ready" && this.listState !== "error") {
+        return;
+      }
+    } else {
+      this.lastCatalogRev = undefined;
     }
     for (const store of this.projectionStores.values()) store.clear(RECONNECT_DISPLAY_KEYS);
     this.resetListQueries();

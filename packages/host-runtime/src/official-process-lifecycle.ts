@@ -2,6 +2,82 @@ import type { ChildProcess } from "node:child_process";
 
 import type { OfficialAppServerExit } from "./official-app-server-connection.js";
 
+const STARTUP_ERROR_CODES = [
+  "ENOENT",
+  "EACCES",
+  "EPERM",
+  "ENOEXEC",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+] as const;
+
+export type OfficialStderrHint = "not logged in" | "invalid arguments";
+
+export type StartupReason =
+  | (typeof STARTUP_ERROR_CODES)[number]
+  | "no compatible Codex executable found"
+  | "shared Host uses a different Codex home"
+  | "shared Host did not report its Codex home; update and restart it"
+  | "app-server readiness timed out"
+  | "app-server exited before ready"
+  | `app-server exited before ready (${OfficialStderrHint})`
+  | `app-server exited before ready with code ${number}`
+  | `app-server exited before ready with code ${number} (${OfficialStderrHint})`
+  | "protocol initialization failed"
+  | "backend start failed";
+
+const NOT_LOGGED_IN_PATTERN =
+  /\b(?:not logged in|login required|authentication required|unauthorized|please log in|run [`'"]?codex login)\b/iu;
+const INVALID_ARGUMENTS_PATTERN =
+  /\b(?:unexpected argument|unknown (?:argument|option|flag)|unrecognized subcommand|invalid (?:argument|option|flag))\b/iu;
+
+/** Maps managed app-server stderr to fixed, non-sensitive categories; never returns raw text. */
+export function classifyOfficialStderrHint(stderr: string): OfficialStderrHint | undefined {
+  if (!stderr) return undefined;
+  if (NOT_LOGGED_IN_PATTERN.test(stderr)) return "not logged in";
+  if (INVALID_ARGUMENTS_PATTERN.test(stderr)) return "invalid arguments";
+  return undefined;
+}
+
+export function appendOfficialStderrHint(
+  reason: StartupReason,
+  hint: OfficialStderrHint | undefined,
+): StartupReason {
+  if (!hint) return reason;
+  if (reason === "app-server exited before ready") {
+    return `app-server exited before ready (${hint})`;
+  }
+  const match = /^app-server exited before ready with code (-?\d+)$/u.exec(reason);
+  if (match?.[1]) {
+    return `app-server exited before ready with code ${Number(match[1])} (${hint})`;
+  }
+  return reason;
+}
+
+export class OfficialStartupError extends Error {
+  constructor(
+    readonly reason: StartupReason,
+    message: string = reason,
+  ) {
+    super(message);
+  }
+}
+
+// Do not log native messages, arguments or stderr. They can include credentials and private paths.
+export function officialStartupReason(error: unknown): StartupReason {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== undefined; depth += 1) {
+    if (current instanceof OfficialStartupError) return current.reason;
+    if (current instanceof Error && "code" in current) {
+      const errorCode = current.code;
+      const known = STARTUP_ERROR_CODES.find((code) => code === errorCode);
+      if (known) return known;
+    }
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return "backend start failed";
+}
+
 export class OfficialProcessStopTimeoutError extends Error {
   constructor() {
     super("Official app-server process exit could not be confirmed");

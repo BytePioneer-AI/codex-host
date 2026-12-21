@@ -1,6 +1,12 @@
 import { deepSeekUsageHistory, deepSeekUsageRecord } from "./usage-metering.js";
+import {
+  MODERN_TOKEN_USAGE_KEY,
+  modernSettlementCacheHitRate,
+  parseModernTokenUsage,
+} from "./usage.js";
 import { randomUUID as nodeRandomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 
 import {
   unsupportedSteer,
@@ -62,7 +68,7 @@ import {
 
 import { deepSeekHarnessCommandCatalog, parseDeepSeekHarnessCommand } from "../harness-commands.js";
 import { isRecord, parseArguments, projectToolResult, structuredDiffs } from "../projection.js";
-import type { ModernModelCatalogSnapshot } from "./catalog.js";
+import { ModernModelCatalogError, type ModernModelCatalogSnapshot } from "./catalog.js";
 import {
   MODERN_CONTEXT_PRESSURE_KEY,
   modernCompactionOutcome,
@@ -314,6 +320,7 @@ export interface ModernHarnessSessionOptions {
   readonly journal: ModernJournal;
   readonly control: ModernSessionControl;
   readonly modelCatalog: ModernModelCatalogSnapshot;
+  readonly refreshModelCatalog?: () => Promise<ModernModelCatalogSnapshot>;
   readonly permissionModes: HarnessPermissionModeCatalog | null;
   readonly eventGateway: ModernEventGateway;
   readonly sessionId: string;
@@ -360,7 +367,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #journal: ModernJournal;
   readonly #profile: DeepSeekModernProfile;
   readonly #control: ModernSessionControl;
-  readonly #modelCatalog: ModernModelCatalogSnapshot;
+  #modelCatalog: ModernModelCatalogSnapshot;
+  readonly #refreshModelCatalog: (() => Promise<ModernModelCatalogSnapshot>) | undefined;
   readonly #permissionModes: HarnessPermissionModeCatalog | null;
   readonly #detachEvents: () => Promise<void>;
   readonly #sessionId: string;
@@ -384,6 +392,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #validator: ModernEventValidator;
   readonly #events: ModernJournalEvent[];
+  #publishedTitle: string | undefined;
   readonly #journalLifetime = new AbortController();
   readonly #pendingByRequestId = new Map<string, PendingPrompt>();
   readonly #boundRequestIds = new Set<string>();
@@ -406,6 +415,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #reading = false;
   #state: HarnessSessionState;
   #usage: HostUsage | null;
+  #tokenUsage: HostUsage | null = null;
+  #latestCacheHitRatePercent: number | undefined;
   #historyBytes: number;
   #closed = false;
   #closing = false;
@@ -434,6 +445,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#profile = options.journal.profile ?? DEEPSEEK_V4_PROFILE;
     this.#control = options.control;
     this.#modelCatalog = options.modelCatalog;
+    this.#refreshModelCatalog = options.refreshModelCatalog;
     this.#permissionModes = options.permissionModes;
     this.#sessionId = options.sessionId;
     this.#randomUUID = options.randomUUID ?? nodeRandomUUID;
@@ -477,6 +489,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     for (const event of this.#events) {
       this.#validator.accept(event);
       this.#workingDirectory = modernWorkingDirectory(this.#workingDirectory, event);
+      this.#latestCacheHitRatePercent =
+        modernSettlementCacheHitRate(event, this.#profile) ?? this.#latestCacheHitRatePercent;
     }
 
     const projection = projectModernHistory({
@@ -497,16 +511,22 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     });
     this.#nativeRef = projection.nativeRef;
     this.initialState = configuration.state;
-    this.initialUsage = withModernContextPressure(
-      projection.usage,
-      this.#control.snapshot(this.#sessionId)?.[MODERN_CONTEXT_PRESSURE_KEY],
-    );
+    this.initialUsage = this.#readUsage();
     this.#state = this.initialState;
     this.#usage = this.initialUsage;
     this.#fallbackModel = configuration.state.effectiveModel as HarnessModelRef;
     this.#fallbackThinkingOptionId = configuration.state.effectiveThinkingOptionId;
-    this.capabilities = modernSessionCapabilities(this.#permissionModes);
+    this.capabilities = {
+      ...modernSessionCapabilities(this.#permissionModes),
+      nativeAutoTitle: true,
+    };
     this.outputs = this.#channel.outputs;
+    // A fork's inherited journal can contain the parent Session's title.
+    const latestTitle = this.#events.findLast(
+      (event) =>
+        event.type === "session/title" && event.seq >= (this.#journal.inheritedEventCount ?? 0),
+    );
+    if (latestTitle) this.#publishTitle(latestTitle);
     // Every request already in the journal, replayed for Host usage metering.
     const usageHistory = deepSeekUsageHistory(this.#events);
     for (const request of usageHistory.requests) this.#emit({ type: "usage.request", request });
@@ -549,16 +569,15 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
           this.#onConfigurationProjection(),
         ),
       );
-      removeControlSubscriptions.push(
-        this.#control.subscribe(this.#sessionId, MODERN_CONTEXT_PRESSURE_KEY, () => {
-          if (!this.#closed && !this.#closing) {
-            this.#publishUsage(
-              this.#usage,
-              this.#active?.turnId ?? this.#activeCommand?.command.turnId,
-            );
-          }
-        }),
-      );
+      for (const key of [MODERN_TOKEN_USAGE_KEY, MODERN_CONTEXT_PRESSURE_KEY]) {
+        removeControlSubscriptions.push(
+          this.#control.subscribe(this.#sessionId, key, () => {
+            if (!this.#closed && !this.#closing) {
+              this.#publishUsageChanges();
+            }
+          }),
+        );
+      }
       this.#detachEvents = options.eventGateway.attach(this.#sessionId, this);
     } catch (error) {
       for (const unsubscribe of removeControlSubscriptions.reverse()) unsubscribe();
@@ -1208,21 +1227,36 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   async #selectModel(command: ModelSelectCommand): Promise<HarnessResult<ModelSelectCompleted>> {
     const busy = this.#configurationBusy("a Model", true);
     if (busy) return { ok: false, error: busy };
-    let requested;
+    let initial: ReturnType<typeof modernSelectionForModel> | undefined;
     try {
-      requested = modernSelectionForModel(this.#modelCatalog, command.model);
+      initial = modernSelectionForModel(this.#modelCatalog, command.model);
     } catch (error) {
-      return { ok: false, error: configurationOrProtocolError(error, "Model selection failed") };
+      if (!this.#refreshModelCatalog) {
+        return { ok: false, error: configurationOrProtocolError(error, "Model selection failed") };
+      }
     }
     return this.#runConfiguration(async (signal) => {
+      let catalog = this.#modelCatalog;
+      let requested = initial;
+      if (!requested) {
+        let refreshed: ModernModelCatalogSnapshot;
+        try {
+          refreshed = await this.#refreshModelCatalog!();
+        } catch (error) {
+          throw new ModernCatalogRefreshError(catalogRefreshError(error));
+        }
+        requested = modernSelectionForModel(refreshed, command.model);
+        catalog = refreshed;
+      }
       const selected = await selectModernModel(
         this.#remote,
         this.#control,
         this.#sessionId,
-        this.#modelCatalog,
+        catalog,
         requested,
         signal,
       );
+      this.#modelCatalog = catalog;
       return { value: { completed: true } as const, changed: selected.changed };
     });
   }
@@ -1817,6 +1851,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#observeAssistantSettlement(event);
     this.#events.push(event);
     this.#workingDirectory = modernWorkingDirectory(this.#workingDirectory, event);
+    this.#latestCacheHitRatePercent =
+      modernSettlementCacheHitRate(event, this.#profile) ?? this.#latestCacheHitRatePercent;
     this.#meterUsage(event);
     this.#historyBytes += bytes;
     this.#receive(event);
@@ -2130,7 +2166,17 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     }
   }
 
+  #publishTitle({ data }: ModernJournalEvent): void {
+    if (!isRecord(data) || !isRecord(data.source) || data.source.kind === "fallback") return;
+    const title = sessionImportTitle(data.title);
+    if (!title || title === this.#publishedTitle) return;
+    this.#publishedTitle = title;
+    this.#emit({ type: "session.title.changed", title });
+  }
+
   #receive(event: ModernJournalEvent): void {
+    // Native title generation can finish after turn/end.
+    if (event.type === "session/title") this.#publishTitle(event);
     this.#observePromptAdmission(event);
     if (event.type === "turn/start") {
       if (this.#buffer) throw new ModernHistoryError("protocolError", "Modern Turns overlap");
@@ -2446,7 +2492,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       case "assistant/message":
         this.#projectAssistantSettlement(active, event, initialReplay);
         if (event.surfaceOp === "append") this.#completeAssistant(active, data);
-        if (event.surfaceOp === "append" && data.usage !== undefined && !initialReplay) {
+        if (event.surfaceOp === "append" && !initialReplay) {
           this.#publishUsageChanges(active.turnId);
         }
         return;
@@ -2841,14 +2887,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   }
 
   #publishUsageChanges(observedForTurnId?: HostTurnId): void {
-    this.#publishUsage(this.#project().usage, observedForTurnId);
-  }
-
-  #publishUsage(nativeUsage: HostUsage | null, observedForTurnId?: HostTurnId): void {
-    const usage = withModernContextPressure(
-      nativeUsage,
-      this.#control.snapshot(this.#sessionId)?.[MODERN_CONTEXT_PRESSURE_KEY],
-    );
+    const usage = this.#readUsage();
     if (JSON.stringify(usage) !== JSON.stringify(this.#usage)) {
       this.#usage = usage;
       this.#emit({
@@ -2857,6 +2896,19 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
         ...(observedForTurnId ? { observedForTurnId } : {}),
       });
     }
+  }
+
+  #readUsage(): HostUsage | null {
+    const rows = this.#control.snapshot(this.#sessionId);
+    const tokenRow = rows?.[MODERN_TOKEN_USAGE_KEY];
+    // Absence clears native totals; malformed telemetry preserves the last valid observation.
+    this.#tokenUsage = tokenRow ? (parseModernTokenUsage(tokenRow) ?? this.#tokenUsage) : null;
+    const tokens: HostUsage = this.#tokenUsage ?? { tokenUsageUnknown: true };
+    const usage =
+      this.#latestCacheHitRatePercent === undefined
+        ? tokens
+        : { ...tokens, cacheHitRatePercent: this.#latestCacheHitRatePercent };
+    return withModernContextPressure(usage, rows?.[MODERN_CONTEXT_PRESSURE_KEY]);
   }
 
   /** `media` also resolves local media paths, which only displayed history needs. */
@@ -3355,7 +3407,48 @@ function busyError(operation: string): HarnessError {
   };
 }
 
+class ModernCatalogRefreshError extends Error {
+  constructor(readonly harnessError: HarnessError) {
+    super(harnessError.message);
+    this.name = "ModernCatalogRefreshError";
+  }
+}
+
+function catalogRefreshError(error: unknown): HarnessError {
+  if (error instanceof ModernModelCatalogError) {
+    const code: HarnessError["code"] =
+      error.code === "authenticationRequired" ||
+      error.code === "notInstalled" ||
+      error.code === "processExited" ||
+      error.code === "protocolError" ||
+      error.code === "unavailable"
+        ? error.code
+        : error.code === "remoteError"
+          ? "nativeFailure"
+          : error.code === "limitExceeded"
+            ? "protocolError"
+            : "unavailable";
+    return sanitizedHarnessError({
+      code,
+      message: error.message,
+      retryable: code === "unavailable" || code === "nativeFailure",
+      ...(error.nativeCode ? { diagnostic: error.nativeCode } : {}),
+    });
+  }
+  return sanitizedHarnessError({
+    code: "unavailable",
+    message:
+      error instanceof Error && error.message.length > 0
+        ? error.message
+        : "DeepSeek Harness model catalog refresh failed",
+    retryable: true,
+  });
+}
+
 function configurationOrProtocolError(error: unknown, message: string): HarnessError {
+  if (error instanceof ModernCatalogRefreshError) {
+    return sanitizedHarnessError(error.harnessError);
+  }
   if (error instanceof ModernConfigurationError) {
     return sanitizedHarnessError(modernConfigurationHarnessError(error));
   }
@@ -3377,6 +3470,7 @@ function configurationOrProtocolError(error: unknown, message: string): HarnessE
 }
 
 function configurationFailureRequiresSessionFault(error: unknown): boolean {
+  if (error instanceof ModernCatalogRefreshError) return false;
   if (error instanceof ModernConfigurationError) {
     return ![
       "invalidRequest",

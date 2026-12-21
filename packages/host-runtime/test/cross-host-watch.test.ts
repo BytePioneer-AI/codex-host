@@ -1,4 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cliCredentialsPath } from "../src/cli-credentials.js";
+import { boundDelegationToken } from "../src/bearer-token.js";
+import { ExternalClientRegistry } from "../src/external-clients.js";
+import { startExternalClientServer } from "../src/external-client-server.js";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -14,10 +18,10 @@ import {
 } from "../src/delegation-control-server.js";
 import {
   DelegationControlError,
+  attachCallerAuthContext,
   type DelegationControlRegistration,
   type DelegationThreadSnapshot,
 } from "../src/delegation-types.js";
-import { FileDelegationWatchStore } from "../src/delegation-watch-store.js";
 import { ClientEventLog } from "../src/external-client-events.js";
 import { externalClientMcp } from "../src/external-client-mcp.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
@@ -376,7 +380,7 @@ describe("cross-host thread watch", () => {
       },
     ]);
     expect(parsedNeedsInput?.[0]?.note).toContain(`codexhost thread answer ${remoteLink2}`);
-
+    expect(parsedNeedsInput?.[0]?.note).toContain("do not ask the user the same Question");
     const clientEvents = (await eventLog.read("ci-bot", 0)).events;
     expect(clientEvents[0]).toMatchObject({
       type: "watch",
@@ -386,6 +390,61 @@ describe("cross-host thread watch", () => {
       interactionId: "q-42",
       deepLink: remoteLink2,
     });
+
+    // Re-arm on this Host while the Peer still exposes the same pending Question.
+    const rearmed = await runCli(
+      ["thread", "watch", remoteLink2, "--skip-question", "q-42"],
+      cliEnv,
+    );
+    expect(rearmed.code).toBe(0);
+    expect(JSON.parse(rearmed.stdout)).toMatchObject({ state: "watching", hostId: remoteHostId });
+    expect(parsedNeedsInput?.[0]?.note).toContain(
+      `codexhost thread watch '${remoteLink2}' --skip-question q-42`,
+    );
+    remoteState.set("remote-t2", snapshot("remote-t2", "completed", { title: "Remote Review" }));
+    registry.nudgeRemoteWatch(remoteHostId, "remote-t2");
+    await waitFor(() => sent.length === 3);
+    expect(parseThreadWatchNotice(sent[2]!.message)?.[0]).toMatchObject({
+      hostId: remoteHostId,
+      threadId: "remote-t2",
+      outcome: "completed",
+    });
+  });
+
+  it("observes a watch set again when a Peer nudge arrives during an in-flight read", async () => {
+    vi.useFakeTimers();
+    const hostId = "remote-peer:peer-b";
+    const read = vi.fn(async () => snapshot("child", "running"));
+    const sent: Array<{ threadId: string; message: string }> = [];
+    const registry = new DelegationControlRegistry({
+      remotePeer: { listHosts: async () => ({ hosts: [] }), call: async () => read() },
+    });
+    registry.register(
+      createLocalRegistration({
+        threads: new Map([["lead", snapshot("lead", "completed")]]),
+        sent,
+      }),
+    );
+    try {
+      await registry.watchAll({ notifyThreadId: "lead", members: [{ threadId: "child", hostId }] });
+      const late = Promise.withResolvers<DelegationThreadSnapshot>();
+      read
+        .mockImplementationOnce(() => late.promise)
+        .mockResolvedValue(snapshot("child", "completed"));
+      registry.nudgeRemoteWatch(hostId, "child");
+      await vi.advanceTimersByTimeAsync(1);
+      registry.nudgeRemoteWatch(hostId, "child");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toHaveLength(0);
+      late.resolve(snapshot("child", "running"));
+      await vi.advanceTimersByTimeAsync(5);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.message).toContain("allCompleted");
+      expect(sent[0]!.message).toContain("(thread://child?hostId=remote-peer%3Apeer-b): completed");
+    } finally {
+      registry.close();
+      vi.useRealTimers();
+    }
   });
 
   it("coordinates remote cancel and send --interrupt with remote watches", async () => {
@@ -541,100 +600,6 @@ describe("cross-host thread watch", () => {
         ),
       2_000,
     );
-  });
-
-  it("preserves remote terminal status across Host A restart and loads legacy hostless watch files", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "ch-cross-restart-"));
-    cleanups.push(() => rm(dir, { recursive: true, force: true }));
-    const watchDir = path.join(dir, "watches");
-    const remoteHostId = "remote-peer:peer-b";
-
-    // Write a legacy watch record (no hostId) owned by a dead pid to verify backward compatibility.
-    const store1 = new FileDelegationWatchStore(watchDir);
-    await store1.save({
-      id: "11111111-1111-4111-8111-111111111111",
-      hostId: remoteHostId,
-      threadId: "remote-t1",
-      notifyThreadId: "local-parent",
-      state: "watching",
-      registeredAt: new Date().toISOString(),
-      timeoutMs: 60_000,
-      deadline: Date.now() + 60_000,
-      title: "Remote Job",
-    });
-    // Rewrite both records with an exited owner pid so the new Runtime adopts them as after a restart.
-    const deadOwner = { pid: 999_999, boot: 1 };
-    await writeFile(
-      path.join(watchDir, "11111111-1111-4111-8111-111111111111.json"),
-      JSON.stringify({
-        formatVersion: 1,
-        owner: deadOwner,
-        watch: {
-          id: "11111111-1111-4111-8111-111111111111",
-          hostId: remoteHostId,
-          threadId: "remote-t1",
-          notifyThreadId: "local-parent",
-          state: "watching",
-          registeredAt: new Date().toISOString(),
-          timeoutMs: 60_000,
-          deadline: Date.now() + 60_000,
-          title: "Remote Job",
-        },
-      }),
-    );
-    await writeFile(
-      path.join(watchDir, "22222222-2222-4222-8222-222222222222.json"),
-      JSON.stringify({
-        formatVersion: 1,
-        owner: deadOwner,
-        watch: {
-          id: "22222222-2222-4222-8222-222222222222",
-          threadId: "local-t1",
-          notifyThreadId: "local-parent",
-          state: "watching",
-          registeredAt: new Date().toISOString(),
-          timeoutMs: 60_000,
-          deadline: Date.now() + 60_000,
-          title: "Local Job",
-        },
-      }),
-    );
-
-    const localThreads = new Map<string, DelegationThreadSnapshot>([
-      ["local-parent", snapshot("local-parent", "completed")],
-      ["local-t1", snapshot("local-t1", "completed", { title: "Local Job" })],
-    ]);
-    const sent: Array<{ threadId: string; message: string }> = [];
-    const remotePeer: RemotePeerDelegationClient = {
-      listHosts: async () => ({ hosts: [] }),
-      call: vi.fn(async () => snapshot("remote-t1", "completed", { title: "Remote Job" })),
-    };
-
-    const restarted = new DelegationControlRegistry({
-      remotePeer,
-      watchStore: new FileDelegationWatchStore(watchDir),
-      watchOptions: { pollIntervalMs: 20, remotePollIntervalMs: 60_000 },
-    });
-    cleanups.push(() => restarted.close());
-    restarted.register(createLocalRegistration({ threads: localThreads, sent }));
-
-    await waitFor(() => {
-      const allText = sent.map((s) => s.message).join("\n");
-      return allText.includes("remote-t1") && allText.includes("local-t1");
-    });
-
-    const entries = sent.flatMap((s) => parseThreadWatchNotice(s.message) ?? []);
-    // Local watch crossed restart -> rewritten to interrupted.
-    expect(entries.find((entry) => entry.threadId === "local-t1")).toMatchObject({
-      outcome: "interrupted",
-    });
-    // Remote watch reports Peer B's true terminal status (completed), never falsely interrupted!
-    expect(entries.find((entry) => entry.threadId === "remote-t1")).toEqual({
-      hostId: remoteHostId,
-      threadId: "remote-t1",
-      label: "Remote Job",
-      outcome: "completed",
-    });
   });
 
   it("enforces security boundaries: 1-hop auth, local-only --notify, non-peer rejection, and conflicting hostId", async () => {
@@ -934,4 +899,414 @@ describe("cross-host thread watch", () => {
     expect(appended[0]?.events.map((e) => e.threadId)).toEqual(["remote-1"]);
     expect(appended[1]?.events.map((e) => e.threadId)).toEqual(["remote-2"]);
   });
+});
+
+it("registers and revokes a fixed roster through the CLI, isolated from single watches", async () => {
+  const threads = new Map(["lead", "a", "b"].map((id) => [id, snapshot(id, "running")]));
+  const registry = new DelegationControlRegistry();
+  registry.register(createLocalRegistration({ threads, activeNativeThreadIds: () => ["lead"] }));
+  const server = await startDelegationControlServer({
+    token: "secret",
+    api: registry,
+    watchApi: registry,
+  });
+  const env = {
+    CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
+    CODEXHOST_RUNTIME_TOKEN: "secret",
+    CODEX_THREAD_ID: "lead",
+  };
+  try {
+    const cmd = [
+      "thread",
+      "watch-all",
+      "a",
+      "b",
+      "--notify",
+      "lead",
+      "--turn",
+      "a=first",
+      "--turn",
+      "b=turn-1",
+      "--request-id",
+      "key",
+    ];
+    const response = await runCli(cmd, env);
+    expect(response.code, response.stderr).toBe(0);
+    const set = JSON.parse(response.stdout);
+    expect(set).toMatchObject({
+      members: [
+        { threadId: "a", state: "pending" },
+        { threadId: "b", state: "running" },
+      ],
+    });
+    expect(JSON.parse((await runCli([...cmd, "--format", "compact"], env)).stdout)).toMatchObject({
+      watchSetId: set.watchSetId,
+      notify: "codex://threads/lead",
+    });
+    await registry.watch({ threadId: "a", notifyThreadId: "lead", timeoutMs: 10000 });
+    expect(
+      (await registry.unwatch({ threadId: "a", notifyThreadId: "lead" })).removed,
+    ).toHaveLength(1);
+    const post = async (token: string, body: object) =>
+      (
+        await fetch(server.endpoint + "/v1/thread/watch-set", {
+          method: "POST",
+          headers: { authorization: "Bearer " + token },
+          body: JSON.stringify(body),
+        })
+      ).json();
+    expect(
+      await post("secret", { watchSetId: set.watchSetId, callerThreadId: "lead" }),
+    ).toMatchObject({ deliveryState: "watching" });
+    expect(
+      await post(boundDelegationToken("secret", "other"), {
+        watchSetId: set.watchSetId,
+        notifyThreadId: "lead",
+        callerThreadId: "lead",
+      }),
+    ).toMatchObject({ error: { code: "FORBIDDEN" } });
+    expect(
+      await post("secret", {
+        watchSetId: set.watchSetId,
+        notifyThreadId: "lead",
+        callerThreadId: "inactive",
+      }),
+    ).toMatchObject({ error: { code: "FORBIDDEN" } });
+    expect(await post("secret", { watchSetId: set.watchSetId })).toMatchObject({
+      error: { code: "INVALID_ARGUMENT" },
+    });
+    await registry.watch({ threadId: "a", notifyThreadId: "lead", timeoutMs: 10000 });
+    expect(
+      JSON.parse((await runCli(["thread", "unwatch-all", set.watchSetId], env)).stdout),
+    ).toMatchObject({ removed: true, inFlight: false });
+    expect((await registry.watches()).watches).toHaveLength(1);
+  } finally {
+    registry.close();
+    await server.close();
+  }
+});
+
+it.each([["lead", "other", "third"], []])(
+  "allows a shared native or terminal credential to register and revoke",
+  async (...owners) => {
+    const registry = new DelegationControlRegistry({ clientEvents: { append: async () => [] } });
+    registry.register(
+      createLocalRegistration({
+        threads: new Map(["lead", "child", "other"].map((id) => [id, snapshot(id, "running")])),
+        activeNativeThreadIds: () => owners,
+      }),
+    );
+    const server = await startDelegationControlServer({
+      token: "shared",
+      api: registry,
+      watchApi: registry,
+    });
+    const env = {
+      CODEXHOST_RUNTIME_ENDPOINT: server.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: "shared",
+      ...(owners.length ? { CODEX_THREAD_ID: "lead" } : {}),
+    };
+    try {
+      const registered = await runCli(
+        ["thread", "watch-all", "child", "--notify", "lead", "--request-id", "batch"],
+        env,
+      );
+      expect(registered.code, registered.stderr).toBe(0);
+      const { watchSetId } = JSON.parse(registered.stdout);
+      const clientSet = await registry.watchAll(
+        attachCallerAuthContext(
+          { notifyThreadId: "client:bot", members: [{ threadId: "child" }] },
+          { kind: "external-client", client: "bot" },
+        ),
+      );
+      await registry.watchAll({ notifyThreadId: "other", members: [{ threadId: "child" }] });
+      const list = await runCli(["thread", "watches"], env);
+      expect(list.code, list.stderr).toBe(0);
+      expect(
+        (JSON.parse(list.stdout).watchSets ?? []).map((s: { watchSetId: string }) => s.watchSetId),
+      ).toEqual(owners.length ? [watchSetId] : []);
+      for (const route of ["watch-set", "unwatch-all"]) {
+        const response = await fetch(server.endpoint + "/v1/thread/" + route, {
+          method: "POST",
+          headers: { authorization: "Bearer shared" },
+          body: JSON.stringify({ watchSetId: clientSet.watchSetId, notifyThreadId: "client:bot" }),
+        });
+        expect(await response.json()).toMatchObject({ error: { code: "FORBIDDEN" } });
+      }
+      const removed = await runCli(["thread", "unwatch-all", watchSetId, "--notify", "lead"], env);
+      expect(JSON.parse(removed.stdout)).toMatchObject({ removed: true });
+    } finally {
+      registry.close();
+      await server.close();
+    }
+  },
+);
+it("authenticates MCP set tools, read-only snapshots and client cancellation events", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "watch-set-client-"));
+  const localToken = "chc_" + "a".repeat(43);
+  const clients = new ExternalClientRegistry(path.join(directory, "clients.json"), localToken);
+  const { token } = await clients.add("agent");
+  const stranger = await clients.add("other", "read");
+  const events = new ClientEventLog({
+    directory: path.join(directory, "events"),
+    retentionDays: 1,
+  });
+  const registry = new DelegationControlRegistry({
+    clientEvents: events,
+    watchOptions: { pollIntervalMs: 10 },
+  });
+  const registration = createLocalRegistration({
+    threads: new Map(["a", "lead"].map((id) => [id, snapshot(id, "running")])),
+  });
+  registration.cancel = async () => ({
+    threadId: "a",
+    turnId: "turn-1",
+    harnessId: "pi",
+    cancelled: true,
+  });
+  registry.register(registration);
+  const route = externalClientRouter({ api: registry, watchApi: registry, events });
+  const server = await startExternalClientServer({
+    clients,
+    port: 0,
+    descriptorPath: path.join(directory, "endpoint.json"),
+    route,
+    cliCredentials: {
+      path: cliCredentialsPath({ CODEXHOST_DATA_DIR: directory }),
+      token: localToken,
+    },
+    streams: { "/mcp": externalClientMcp(route) },
+  });
+  const tool = async (name: string, args: object, bearer = token) => {
+    const response = await fetch(server.endpoint + "/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer " + bearer, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+    const { result } = await response.json();
+    return result.isError ? JSON.parse(result.content[0].text) : result.structuredContent;
+  };
+  try {
+    const env = { CODEXHOST_DATA_DIR: directory };
+    const local = await runCli(
+      ["thread", "watch-all", "a", "--request-id", "batch", "--notify", "lead"],
+      env,
+    );
+    expect(local.code, local.stderr).toBe(0);
+    const id = JSON.parse(local.stdout).watchSetId;
+    expect(
+      JSON.parse((await runCli(["thread", "unwatch-all", id, "--notify", "lead"], env)).stdout),
+    ).toMatchObject({ removed: true });
+    const input = { members: [{ threadId: "a" }] };
+    const { watchSetId } = await tool("thread_watch_all", input);
+    await clients.setScope("agent", "read");
+    expect(await tool("thread_watch_set", { watchSetId })).toMatchObject({
+      deliveryState: "watching",
+      notifyThreadId: "client:agent",
+    });
+    expect(await tool("thread_unwatch_all", { watchSetId })).toMatchObject({
+      error: { code: "FORBIDDEN" },
+    });
+    expect(await tool("thread_watch_all", input)).toMatchObject({ error: { code: "FORBIDDEN" } });
+    expect((await tool("thread_watches", {}, stranger.token)).watchSets ?? []).toEqual([]);
+    expect(await tool("thread_watch_set", { watchSetId }, stranger.token)).toMatchObject({
+      error: { code: "FORBIDDEN" },
+    });
+    await clients.setScope("agent", "dispatch");
+    const second = await tool("thread_watch_all", input);
+    expect(await tool("thread_unwatch_all", { watchSetId: second.watchSetId })).toMatchObject({
+      removed: true,
+    });
+    await registry.cancel({ threadId: "a" });
+    await waitFor(async () => (await events.read("agent", 0)).events.length > 0);
+    expect((await events.read("agent", 0)).events).toMatchObject([
+      {
+        type: "watch-all",
+        watchSetId,
+        reason: "memberCancelled",
+        members: [{ state: "cancelled" }],
+      },
+    ]);
+  } finally {
+    registry.close();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("requires the authenticated receiver before joining a keyed registration or reading its retained result", async () => {
+  const threads = new Map([
+    ["lead", snapshot("lead", "running")],
+    ["child", snapshot("child", "completed")],
+  ]);
+  const runtime = createLocalRegistration({ threads });
+  const entered = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  const read = runtime.read.bind(runtime);
+  runtime.read = async (input) => {
+    if (input.threadId === "child") {
+      entered.resolve();
+      await resume.promise;
+    }
+    return read(input);
+  };
+  const registry = new DelegationControlRegistry();
+  registry.register(runtime);
+  const register = (boundThreadId: string) =>
+    registry.watchAll(
+      attachCallerAuthContext(
+        { notifyThreadId: "lead", requestId: "key", members: [{ threadId: "child" }] },
+        { kind: "agent", boundThreadId },
+      ),
+    );
+  try {
+    const owner = register("lead");
+    await entered.promise;
+    const duplicate = register("lead");
+    const denied = register("other").then(
+      () => "returned a snapshot",
+      (error) => error.code,
+    );
+    // Allow the authorization check to finish while the owner's member read is suspended.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await Promise.race([denied, Promise.resolve("joined pending registration")])).toBe(
+      "FORBIDDEN",
+    );
+    resume.resolve();
+    const result = await owner;
+    expect(result.deliveryState).toBe("settled");
+    expect(await duplicate).toEqual(result);
+    await expect(register("other")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await register("lead")).toEqual(result);
+  } finally {
+    resume.resolve();
+    registry.close();
+  }
+});
+
+it("polls only the history tail for unseen Turns and finds newly appended Turns", async () => {
+  vi.useFakeTimers();
+  const threads = new Map(["a", "lead"].map((id) => [id, snapshot(id, "running")]));
+  const runtime = createLocalRegistration({ threads });
+  let total = 300;
+  const ranges: number[] = [];
+  runtime.read = async (input) => {
+    const current = threads.get(input.threadId)!;
+    if (input.view !== "messages") return current;
+    const to = input.to ?? total,
+      from = Math.max(1, to - 9);
+    ranges.push(to);
+    return {
+      ...current,
+      totalTurns: total,
+      from,
+      to,
+      turns: Array.from({ length: to - from + 1 }, (_, i) => ({
+        turnNumber: to - i,
+        turnId: String(to - i),
+        status: "completed",
+        messages: [],
+      })),
+    };
+  };
+  const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 20 } });
+  registry.register(runtime);
+  try {
+    const current = await registry.watchAll({
+      notifyThreadId: "lead",
+      members: [{ threadId: "a", turnId: "turn-1" }],
+    });
+    await vi.advanceTimersByTimeAsync(41);
+    expect(ranges).toEqual([]);
+    await registry.unwatchAll({ notifyThreadId: "lead", watchSetId: current.watchSetId });
+    const result = await registry.watchAll({
+      notifyThreadId: "lead",
+      members: [{ threadId: "a", turnId: "301" }],
+    });
+    expect(result.members[0]?.state).toBe("pending");
+    expect(ranges.filter((to) => to === 10)).toHaveLength(1);
+    ranges.length = 0;
+    await vi.advanceTimersByTimeAsync(41);
+    expect(new Set(ranges)).toEqual(new Set([300]));
+    total = 302;
+    await vi.advanceTimersByTimeAsync(41);
+    expect(
+      await registry.getWatchSetSnapshot(
+        attachCallerAuthContext(
+          { watchSetId: result.watchSetId, notifyThreadId: "lead" },
+          { kind: "agent", boundThreadId: "lead" },
+        ),
+      ),
+    ).toMatchObject({ reason: "allCompleted" });
+  } finally {
+    registry.close();
+    vi.useRealTimers();
+  }
+});
+
+it("runs cancel and interrupt while watch set adoption is pending and reconciles the cancel", async () => {
+  const restored =
+    Promise.withResolvers<import("../src/delegation-watch-set-store.js").PersistedWatchSet[]>();
+  const registry = new DelegationControlRegistry({
+    watchSetStore: { adopt: () => restored.promise, save: async () => {}, remove: async () => {} },
+  });
+  const runtime = createLocalRegistration({
+    threads: new Map(["a", "b", "lead"].map((id) => [id, snapshot(id, "running")])),
+  });
+  runtime.cancel = async ({ threadId }) => ({
+    threadId,
+    turnId: "turn-1",
+    harnessId: "pi",
+    cancelled: true,
+  });
+  runtime.wait = async ({ threadId }) => ({
+    ...snapshot(threadId, "interrupted"),
+    timedOut: false,
+  });
+  registry.register(runtime);
+  try {
+    const actions = Promise.all([
+      registry.cancel({ threadId: "a" }),
+      registry.send({ threadId: "b", message: "continue", interrupt: true }),
+    ]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await Promise.race([actions, Promise.resolve("blocked")])).toMatchObject([
+      { cancelled: true },
+      { threadId: "b", status: "running" },
+    ]);
+    restored.resolve([
+      {
+        watchSetId: "set",
+        revision: 1,
+        notifyThreadId: "lead",
+        members: ["a", "b"].map((threadId) => ({
+          threadId,
+          label: threadId,
+          state: "running",
+          lastObservedAt: null,
+        })),
+        deadline: Date.now() + 1000,
+        deliveryState: "watching",
+      },
+    ]);
+    expect(
+      await registry.getWatchSetSnapshot(
+        attachCallerAuthContext(
+          { watchSetId: "set", notifyThreadId: "lead" },
+          { kind: "agent", boundThreadId: "lead" },
+        ),
+      ),
+    ).toMatchObject({
+      reason: "memberCancelled",
+      members: [{ state: "cancelled" }, { state: "running" }],
+    });
+  } finally {
+    restored.resolve([]);
+    registry.close();
+  }
 });

@@ -13,7 +13,7 @@ import {
   type HarnessSessionCapabilities,
 } from "@codexhost/shared-contracts";
 import {
-  getSharedAgentGroupPreferenceStore,
+  getAgentGroupPreferenceStore,
   type AgentGroupPreferenceStore,
 } from "../agent-group-preference.js";
 import { createRendererAgentIcon, rendererAgentLabel } from "../renderer-agent-icon.js";
@@ -264,22 +264,45 @@ function setSelectOptions(
   options: readonly { value: string; label: string; disabled?: boolean }[],
   selectedValue: string,
 ): void {
-  const nodes = options.map((opt) => {
-    const option = doc.createElement("option");
-    option.value = opt.value;
-    option.textContent = opt.label;
-    if (opt.disabled) option.disabled = true;
-    return option;
-  });
-  select.replaceChildren(...nodes);
-  select.value = selectedValue;
+  if (doc.activeElement === select) return;
+  const current = select.children;
+  let matches = current.length === options.length;
+  if (matches) {
+    for (let i = 0; i < options.length; i += 1) {
+      const node = current[i] as HTMLOptionElement | undefined;
+      const opt = options[i];
+      if (
+        !node ||
+        !opt ||
+        node.value !== opt.value ||
+        node.textContent !== opt.label ||
+        Boolean(node.disabled) !== Boolean(opt.disabled)
+      ) {
+        matches = false;
+        break;
+      }
+    }
+  }
+  if (!matches) {
+    const nodes = options.map((opt) => {
+      const option = doc.createElement("option");
+      option.value = opt.value;
+      option.textContent = opt.label;
+      if (opt.disabled) option.disabled = true;
+      return option;
+    });
+    select.replaceChildren(...nodes);
+  }
+  if (select.value !== selectedValue) {
+    select.value = selectedValue;
+  }
 }
 
 export function createDelegationSettingsPage(
   messages: RendererSettingsMessages,
   getDiagnostics: () => RendererConnectionDiagnostics | null = () => null,
   getClient: () => RendererDelegationClient | null = () => null,
-  groupPreference: AgentGroupPreferenceStore = getSharedAgentGroupPreferenceStore(),
+  groupPreference: AgentGroupPreferenceStore = getAgentGroupPreferenceStore("local"),
   options: DelegationSettingsPageOptions = {},
 ): RendererSettingsPageDefinition {
   const copy = messages.delegation;

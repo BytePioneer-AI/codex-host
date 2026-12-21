@@ -2,23 +2,35 @@
 import type { ReactNode } from "react";
 import type { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import type {
+  AgentRole,
   ResponseAnnotation,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
+  ThreadHandoffHistoryPage,
+  ThreadHandoffInFlightWatch,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReboundWatch,
+  ThreadHandoffWatchRebindFailure,
 } from "@codexhost/shared-contracts";
-import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
-import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
+import type { ModelCatalog, RemoteResult } from "@deepseek-ai/dsh-api-remotes/client";
+import type {
+  WorkspaceFileRange,
+  WorkspaceFileText,
+} from "@deepseek-ai/dsh-api-workspace-files/types";
+import type { SessionEvent, SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import type {
   CommandNode,
   CompactionSummaryNode,
   ConversationLocationDataStore,
+  ConversationMessageRevealRequest,
   ConversationTurnDataMap,
   ConversationGroupData,
+  GroupKey,
   GroupSnapshot,
   MessageImageLoader,
   MessageImagesOwnerProps,
+  NodeReference,
   RenderMessageImages,
   TurnLocation,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -40,6 +52,7 @@ import type {
   MarkdownLinkResolver,
   DiffHunk,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { WorkspaceFileChangeEvidence } from "@deepseek-ai/dsh-api-workspace-files/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { createChatStore } from "../stores.ts";
 import type { ChatKey } from "../locale.ts";
@@ -74,6 +87,8 @@ export type UsePresentation = SnapshotSelectorHook<ChatPresentationPolicy>;
 export interface OpenFileOptions {
   /** 1-based line to reveal; absent = the file's beginning. */
   readonly line?: number;
+  /** Original Chat-card diff evidence to expose beside the file in Sidebar. */
+  readonly change?: WorkspaceFileChangeEvidence;
   /** Hand the original file to the Host operating system's default application. */
   readonly external?: boolean;
   /** Reveal the original file's containing folder on the Host desktop. */
@@ -84,7 +99,7 @@ export interface OpenFileOptions {
 export interface TurnTailOwnerProps {
   turn: TurnLocation;
   seq: number;
-  openFile: (path: string) => void;
+  openFile: (path: string, options?: OpenFileOptions) => void;
 }
 
 /** Owner currency of finalized-assistant actions. */
@@ -144,6 +159,7 @@ export type QuotaNoticeHostProps = PropsRuntime<"shell.overlay"> &
 /** Product-owned application links and their directory presentation. */
 export interface ChatLinks {
   resolve: MarkdownLinkResolver;
+  saveAs?: (sessionId: SessionId, path: string) => Promise<void>;
   describe?: (href: string) => { title: string; icon: ReactNode } | undefined;
   /** Resolve a Thread watch notice target on `hostId` (or `sessionId`'s host when omitted), loading its summary on demand when absent from the list. */
   watchTarget?: (
@@ -208,6 +224,31 @@ export interface SentMessageEditReceipt {
   status: "accepted" | "rejected" | "unconfirmed" | "reverted";
   message?: string;
 }
+export interface MessageRewindTarget {
+  readonly seq: number;
+  readonly turnsToDrop: number;
+  readonly active: boolean;
+}
+export interface MessageRewindReceipt {
+  readonly status: "rewound" | "rejected" | "unconfirmed";
+  readonly text?: string | undefined;
+  readonly rpcId?: string | undefined;
+  readonly interrupted?: boolean | undefined;
+  readonly turnsRemoved?: number | undefined;
+  readonly message?: string | undefined;
+}
+export interface MessageRewindController {
+  readonly targets: ReadonlyMap<number, MessageRewindTarget>;
+  readonly openSeq: number | null;
+  readonly pendingSeq: number | null;
+  readonly blockedReason: "queue" | "editing" | null;
+  readonly error: string | null;
+  readonly sessionError: string | null;
+  open(seq: number): void;
+  close(): void;
+  dismissError(): void;
+  confirm(seq: number, fallbackText: string): void;
+}
 export interface SentMessageEditing {
   targetSeq: number | null;
   draft: {
@@ -235,7 +276,10 @@ export interface ChatHandoffInput {
   readonly targetHarnessId: string;
   readonly targetModel?: string;
   readonly targetThinkingOptionId?: string;
+  /** Configured Role to hand off to; the Host applies its Harness, Model, and instructions. */
+  readonly targetRoleSlug?: string;
   readonly rebindGroupMembers?: boolean;
+  readonly rebindWatches?: boolean;
   readonly expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
 
@@ -248,6 +292,9 @@ export interface ChatHandoffResult {
   readonly handoff: ThreadHandoffMetadata;
   readonly reboundGroups?: readonly ThreadHandoffReboundGroup[];
   readonly groupRebindFailures?: readonly ThreadHandoffGroupRebindFailure[];
+  readonly reboundWatches?: readonly ThreadHandoffReboundWatch[];
+  readonly inFlightWatches?: readonly ThreadHandoffInFlightWatch[];
+  readonly watchRebindFailures?: readonly ThreadHandoffWatchRebindFailure[];
 }
 
 export interface ChatHandoffGroupBinding {
@@ -284,10 +331,16 @@ declare module "@deepseek-ai/cordis" {
     chatMessageEditing: {
       send(sessionId: string, atSeq: number, text: string): Promise<SentMessageEditReceipt>;
     };
+    chatMessageRewind: {
+      rewind(sessionId: string, atSeq: number): Promise<MessageRewindReceipt>;
+    };
     chatHandoff: {
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
+      history?(sessionId: string, beforeTurn?: number): Promise<ThreadHandoffHistoryPage>;
       groupMemberships?(sessionId: string): ChatHandoffGroupBindingsState;
       loadGroupMemberships?(sessionId: string): Promise<readonly ChatHandoffGroupBinding[]>;
+      /** Configured Roles that can be handoff targets. */
+      loadRoles?(): Promise<readonly AgentRole[]>;
       onHandoffCompleted?(sourceSessionId: string, result: ChatHandoffResult): void;
     };
     chatHandoffLauncher: ChatHandoffLauncher;
@@ -296,11 +349,46 @@ declare module "@deepseek-ai/cordis" {
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
     sentMessageEdit: { seq: number | null };
+    messageRewind: { readonly targets: readonly MessageRewindTarget[] };
   }
+}
+
+/** Owner props for the read-only transcript slot (`conversation.chat.readonly`). */
+export interface ReadOnlyChatOwnerProps {
+  /** Synthetic non-session identifier for React keying and isolated scope identity. */
+  readonly readOnlyId: string;
+  /** Opt into in-memory reading restoration for this transcript and history generation. */
+  readonly readingKey?: string;
+  /** Monotonic DSH SessionEvent[] transcript (projected via ChThreadView). */
+  readonly events: readonly SessionEvent[];
+  /** Source turn IDs in transcript order, including turns without a displayed reply. */
+  readonly turnIds?: readonly string[];
+  /** Whether the underlying related Thread is actively running. */
+  readonly running: boolean;
+  readonly cwd?: string | undefined;
+  readonly turnTimes?: Readonly<
+    Record<string, { readonly start: number | null; readonly end: number | null }>
+  >;
+  readonly turnChanges?: Readonly<Record<string, readonly unknown[]>>;
+  /** Load full diffs for one displayed Turn when its summary omits inline hunks. */
+  readonly loadTurnDiffs?:
+    ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
+  /** Append one completed assistant reply to the parent session's main draft without sending. */
+  readonly bringToMain?: ((text: string) => boolean) | undefined;
+  readonly loadImage: MessageImageLoader;
+  readonly topBanner?: ReactNode;
+  readonly hasOlder?: boolean;
+  readonly loadingOlder?: boolean;
+  readonly loadOlderLabel?: string;
+  readonly loadingOlderLabel?: string;
+  readonly onLoadOlder?: () => void | Promise<void>;
+  readonly empty?: ReactNode;
 }
 
 /** Stable owner currency delivered to a keyed Chat renderer. */
 export interface ChatNodeOwnerProps {
+  /** Read-only transcript mode: suppresses turn-tail extensions and assistant write actions. */
+  readOnly?: boolean;
   /** Renderer-owned Node portion selected by the grouping Definition. */
   groupPart?: string;
   cwd?: string | undefined;
@@ -310,8 +398,10 @@ export interface ChatNodeOwnerProps {
   inspectCall: ((callId: ToolCallId) => void) | undefined;
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   handoffAt?: ((seq: number) => void) | undefined;
+  bringToMain?: ((text: string) => boolean) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   messageEditing?: SentMessageEditing | undefined;
+  messageRewind?: MessageRewindController | undefined;
   /**
    * Session-authorized image loader, down-threaded from the Chat view so a
    * chat-node renderer can render the attachment presentation slot directly
@@ -368,11 +458,10 @@ export type CommandRowProps = PropsRuntime<"conversation.chat.commandview">;
 /** Shared Chat store handle. */
 export type ChatStore = ReturnType<typeof createChatStore>;
 
-/** In-memory reader position resilient to transcript reflow. */
+/** In-memory row-level reader position (`null` in the store means following tail). */
 export interface ChatScrollPosition {
   readonly anchorKey: string;
-  readonly anchorTop: number;
-  readonly scrollTop: number;
+  readonly offsetInRow: number;
 }
 
 /** Business callbacks injected into the Chat view. */
@@ -385,6 +474,8 @@ export interface ChatViewInjected {
     browserAvailable: ObservableSnapshot<boolean>;
     /** Pending cross-Harness handoff modal open request initiated outside ChatView. */
     handoffRequest: ObservableSnapshot<ChatHandoffModalRequest | null>;
+    /** Pending semantic message-reveal request (e.g. from Global Search). */
+    messageRevealRequest: ObservableSnapshot<ConversationMessageRevealRequest | null>;
   };
   keyedHooks: {
     /** Resolve the stable source for one Chat Node key. */
@@ -405,6 +496,15 @@ export interface ChatViewInjected {
   /** Resolve product-specific message links without exposing their protocols to Chat. */
   resolveLink?: MarkdownLinkResolver | undefined;
   openFile: (path: string, options?: OpenFileOptions) => Promise<void>;
+  /** Bounded workspace file line-window read for inline hover previews. */
+  readFilePreview?:
+    | ((
+        path: string,
+        range: WorkspaceFileRange,
+        signal?: AbortSignal,
+      ) => Promise<RemoteResult<WorkspaceFileText>>)
+    | undefined;
+  saveFileAs?: ((path: string) => Promise<void>) | undefined;
   retryOpen?: (() => void) | undefined;
   loadOlder: () => void;
   /** Jump loader: page history back through seq; resolves when the window covers it. */
@@ -417,18 +517,39 @@ export interface ChatViewInjected {
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   openSession: (sessionId: string) => void;
   handoff?: ((input: ChatHandoffInput) => Promise<void>) | undefined;
+  handoffHistory?:
+    ((sessionId: string, beforeTurn?: number) => Promise<ThreadHandoffHistoryPage>) | undefined;
   handoffGroupBindings?: (() => ChatHandoffGroupBindingsState) | undefined;
   loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;
+  clearMessageRevealRequest: (seq: number) => void;
   loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
+  loadHandoffRoles?: (() => Promise<readonly AgentRole[]>) | undefined;
   editMessage?: ((seq: number, text: string) => Promise<SentMessageEditReceipt>) | undefined;
+  rewindMessage?: ((seq: number) => Promise<MessageRewindReceipt>) | undefined;
+  restoreRewoundPrompt?:
+    ((input: { readonly text: string; readonly rpcId?: string }) => void) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined;
 }
 
+/** Props passed to the optional standalone `subagent_collab` per-Turn group renderer. */
+export interface SubagentGroupOwnerProps {
+  readonly groupKey: GroupKey;
+  readonly turn: number;
+  readonly closed: boolean;
+  readonly revision: number;
+  readonly members: readonly NodeReference[];
+  readonly nodeStore: ChatNodeStore;
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
+}
+
 /** Full Chat view props. */
 export type ChatViewSlotProps = PropsRuntime<"conversation.view"> &
-  PropsRenderSlots<"conversation.chat.node" | "conversation.message.images"> &
+  PropsRenderSlots<
+    "conversation.chat.node" | "conversation.message.images" | "conversation.chat.subagentGroup"
+  > &
   PropsStore<ChatStore> &
   InjectFace<ChatViewInjected> &
   PropsLocale<"chat">;
@@ -473,6 +594,15 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       owner: MessageImagesOwnerProps;
     };
     /**
+     * Standalone per-Turn `subagent_collab` group disclosure renderer.
+     * Falls back to rendering individual member seats when unoccupied.
+     */
+    "conversation.chat.subagentGroup": {
+      kind: "single";
+      scope: "session";
+      owner: SubagentGroupOwnerProps;
+    };
+    /**
      * Command row keyed by the command name. The component receives the folded
      * command lifecycle and linked compaction when present. Reusing a key
      * replaces that command renderer; an unoccupied key uses the generic card.
@@ -497,6 +627,32 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       kind: "list";
       scope: "session";
       owner: AssistantActionOwnerProps;
+    };
+    /**
+     * Read-only chat transcript renderer reusing the main conversation's
+     * ChatNodeList, ProcessGroup folding, Markdown, attachments, and tool views
+     * without registering a real Session or rendering any write controls.
+     */
+    "conversation.chat.readonly": {
+      kind: "single";
+      scope: "session";
+      owner: ReadOnlyChatOwnerProps;
+    };
+    /** A retained Session, read-only and independent of the selected conversation. */
+    "conversation.chat.preview": {
+      kind: "single";
+      scope: "session";
+      owner: {
+        readonly empty: ReactNode;
+        readonly unavailable: ReactNode;
+        readonly loading: ReactNode;
+      };
+    };
+    /** Dedicated read-only transcript slot for the standalone Side Chat right-sidebar tab. */
+    "conversation.chat.readonly.sidechat": {
+      kind: "single";
+      scope: "session";
+      owner: ReadOnlyChatOwnerProps;
     };
     /**
      * Frame-wide quota notice chain. The Chat-owned host in `shell.overlay`

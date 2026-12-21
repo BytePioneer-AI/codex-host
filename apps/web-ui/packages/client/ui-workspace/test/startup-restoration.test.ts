@@ -13,6 +13,19 @@ import type {
   WorkspaceView,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import {
+  LayoutController,
+  type PanelActions,
+  type PanelInfo,
+} from "@deepseek-ai/dsh-client-ui-layout/src/client/service.ts";
+import {
+  navigateRelatedLink,
+  waitForRelatedParent,
+} from "@deepseek-ai/dsh-client-ui-codexhost/src/client/related-threads/related-threads-deeplink.ts";
+import type {
+  SessionStatus,
+  SessionStatusSnapshot,
+} from "@deepseek-ai/dsh-client-ui-session/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { UiWorkspaceService } from "../src/client/navigation.ts";
@@ -91,6 +104,8 @@ function createHarness(options: {
   canStartProjectless?: boolean;
   workspaceItems?: WorkspaceSnapshot["items"];
   initialSessions?: SessionListState["byId"];
+  initialStatuses?: ReadonlyMap<SessionId, SessionStatus>;
+  initialWorkspacesPhase?: WorkspaceSnapshot["phase"];
   initializeDefault?: (
     workspacesStore: ReturnType<typeof createSnapshotStore<WorkspaceSnapshot>>,
   ) => Promise<WorkspaceView>;
@@ -119,13 +134,12 @@ function createHarness(options: {
         updatedAt: "2026-01-01",
       },
     ],
-    phase: "ready",
+    phase: options.initialWorkspacesPhase ?? "ready",
     canStartProjectless: options.canStartProjectless ?? true,
     pinnedSessionIds: [],
     archivedSessionIds: [],
   });
 
-  let navController = new AbortController();
   const retainedMain: SessionId[] = [];
   const createdIds = [...(options.createdIds ?? [])];
   const createdCalls: Array<unknown> = [];
@@ -187,19 +201,13 @@ function createHarness(options: {
 
   const ctx = new Context();
   ctx.provide("remote" as never, { $on: () => () => {} } as never);
-  ctx.provide(
-    "layout" as never,
-    {
-      beginNavigation: () => {
-        navController.abort();
-        navController = new AbortController();
-        return navController.signal;
-      },
-      selectPanel: () => {
-        navController.abort();
-      },
-    } as never,
+  const statusStore = createSnapshotStore<SessionStatusSnapshot>(
+    new Map(options.initialStatuses ?? []),
   );
+  ctx.provide("uiSession", { sessionStatus: statusStore } as never);
+  const panel = createSnapshotStore<PanelInfo>({ activePanelId: null });
+  const actions = { selectPanel: (activePanelId) => panel.set({ activePanelId }) } as PanelActions;
+  ctx.provide("layout", new LayoutController(actions, () => true, panel));
   ctx.provide("locale" as never, { bind: () => (key: string) => key } as never);
 
   let initializeDefaultCalls = 0;
@@ -228,6 +236,7 @@ function createHarness(options: {
     storage,
     listStore,
     workspacesStore,
+    statusStore,
     retainedMain,
     createdCalls,
     loadSummaryCalls,
@@ -237,12 +246,169 @@ function createHarness(options: {
   };
 }
 
+it("keeps a newer main session when a cached related child verifies late, and opens an uninterrupted child only in its parent sidebar", async (t) => {
+  const home = SessionId("home"),
+    child = SessionId("child"),
+    parent = SessionId("parent"),
+    other = SessionId("other");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+  const h = createHarness({
+    savedSessionId: home,
+    initialSessions: {
+      [home]: summary(home),
+      [other]: summary(other),
+      [parent]: summary(parent),
+      [child]: { ...summary(child), origin: "subagent", parentId: parent },
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+  const gate = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async () => {
+    await gate.promise;
+    const target = { hostId: "local", parentId: parent, childId: child, kind: "subagent" };
+    return Response.json({
+      result: {
+        ok: true,
+        value: {
+          ...target,
+          epoch: "1",
+          summary: {
+            ...target,
+            title: "Child",
+            harnessId: "codex",
+            harnessName: "Codex",
+            status: "idle",
+            updatedAt: 1,
+          },
+          turns: [],
+          nextCursor: null,
+          hasOlder: false,
+          liveSupported: false,
+        },
+      },
+    });
+  });
+  const ready = createSnapshotStore<SessionId | undefined>(undefined);
+  const aside: string[] = [];
+  let settled: Promise<void> | undefined;
+  h.service.setRelatedThreadRedirect((target, signal) => {
+    assert.notEqual(target.kind, "unavailable");
+    if (target.kind === "unavailable") return;
+    settled = navigateRelatedLink(target, signal, {
+      openSession: () => assert.fail("a related child was opened in main"),
+      showUnavailable: () => assert.fail("unexpected related navigation notice"),
+      openRelated: (verified, navigation) => {
+        h.service.openSession(SessionId(verified.parentId), navigation);
+        waitForRelatedParent(
+          verified.parentId,
+          ready,
+          navigation,
+          () => {
+            aside.push(verified.childId);
+          },
+          () => assert.fail("parent sidebar timed out"),
+        );
+      },
+    });
+  });
+  h.service.openSession(child);
+  h.service.openSession(other);
+  gate.resolve();
+  await settled;
+  ready.set(parent);
+  assert.deepEqual(h.retainedMain, [home, other]);
+  assert.deepEqual(aside, []);
+  assert.ok(
+    !h.service.recentVisits.entries
+      .getSnapshot()
+      .some((x) => x.sessionId === child || x.sessionId === parent),
+  );
+
+  ready.set(undefined);
+  h.service.openSession(child);
+  await settled;
+  assert.deepEqual(h.retainedMain, [home, other, parent]);
+  assert.deepEqual(aside, []);
+  ready.set(parent);
+  assert.deepEqual(aside, [child]);
+  assert.ok(!h.service.recentVisits.entries.getSnapshot().some((x) => x.sessionId === child));
+});
+
 const recoveryCases = [
   ["session/not-found", "draft-expired", "Draft Session is no longer available."],
+  ["session/related-thread-hidden", "hidden-subagent", "Related thread is hidden"],
   ["remote/not-found", "web-remote:missing", "Remote Thread not found"],
   ["remote/identity-invalid", "web-remote:invalid", "Invalid remote Thread identity"],
   ["remote/offline", "web-remote:offline", "Remote peer is not connected"],
 ] as const;
+
+it("clears stale saved selection and notifies when startup hits an unavailable hidden related thread", async () => {
+  const hidden = SessionId("hidden-unavailable-subagent");
+  const freshDraft = SessionId("draft-after-hidden");
+  const redirects: Array<unknown> = [];
+  const h = createHarness({
+    savedSessionId: hidden,
+    createdIds: [freshDraft],
+    loadSummary: async () => {
+      throw remoteError("session/related-thread-hidden", "Related thread is hidden");
+    },
+  });
+  h.service.setRelatedThreadRedirect((target) => {
+    redirects.push(target);
+  });
+
+  await flushMicrotasks();
+
+  assert.deepEqual(h.retainedMain, [freshDraft]);
+  assert.equal(h.storage.get("dsh.sessions.current"), JSON.stringify({ sessionId: freshDraft }));
+  assert.deepEqual(redirects, [{ kind: "unavailable", childId: hidden }]);
+});
+
+for (const unavailable of [undefined, { message: "Host reconnecting" }]) {
+  it(`restores the fallback view when hidden relation verification is ${unavailable ? "temporarily offline" : "definitively unavailable"}`, async () => {
+    const hidden = SessionId("hidden-archived-parent-child");
+    const parent = SessionId("archived-parent");
+    const freshDraft = SessionId("draft-after-archived-parent");
+    const h = createHarness({
+      savedSessionId: hidden,
+      createdIds: [freshDraft],
+      loadSummary: async () => {
+        throw Object.assign(
+          remoteError("session/related-thread-hidden", "Related thread is hidden"),
+          {
+            details: {
+              relatedThread: {
+                hostId: "local",
+                parentId: parent,
+                childId: hidden,
+                kind: "subagent",
+              },
+            },
+          },
+        );
+      },
+    });
+    h.service.setRelatedThreadRedirect((_target, _signal, onUnavailable) => {
+      onUnavailable?.(unavailable);
+    });
+
+    await flushMicrotasks();
+
+    assert.deepEqual(h.retainedMain, [freshDraft]);
+    assert.equal(
+      h.storage.get("dsh.sessions.current"),
+      JSON.stringify({ sessionId: unavailable ? hidden : freshDraft }),
+    );
+  });
+}
 
 for (const [code, sessionId, message] of recoveryCases) {
   it(`falls back to a local draft when startup receives ${code}`, async () => {
@@ -883,13 +1049,158 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, run1, extraStopped]);
 
     // Phase 2: viewing currentStopped(36) -> 18 + 27 + 9 + 36 = 90 > 54:
-    // extraStopped(9) is evicted first (total 81 > 54), then background running run1(27) is
-    // evicted (total 54 <= 54); both protected views (sidebarPinned and currentStopped) remain.
+    // extraStopped(9) is evicted first (total 81 > 54), then oldest background running run1(27)
+    // is evicted (total 54 <= 54); sidebarPinned and active mainView currentStopped remain.
     byteHarness.openInMain(currentStopped);
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, currentStopped]);
+
+    // Phase 3: sidebarView alone does NOT grant permanent immunity when budget tightens;
+    // increasing currentStopped to 25 (45 effective -> 18 + 45 = 63 > 54) evicts sidebarPinned
+    // while active mainView currentStopped stays protected.
+    byteHarness.setBytes(currentStopped, 25);
+    byteHarness.openInMain(currentStopped);
+    assert.deepEqual(byteHarness.warmIds(), [currentStopped]);
   } finally {
     sidebarRef?.release();
     byteHarness.releaseMain();
     byteHarness.stop();
   }
+});
+
+it("opens a handed-off source session itself and restores it on startup without redirecting", async () => {
+  const source = SessionId("agy-source");
+  const successor = SessionId("codex-successor");
+  const summary = (id: SessionId, handoffTarget?: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+    ...(handoffTarget !== undefined
+      ? { projectionValues: { codexhostHandoffTarget: handoffTarget } }
+      : {}),
+  });
+
+  // 1. Direct startup restoration of a saved handed-off source session restores source itself.
+  const h = createHarness({
+    savedSessionId: source,
+    initialSessions: {
+      [source]: summary(source, successor),
+      [successor]: summary(successor),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+
+  // 2. Switching to successor and clicking/opening source opens source itself without redirecting.
+  h.service.openSession(successor);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), successor);
+
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [source, successor],
+  );
+
+  // 3. restoreSelection startup path also restores a handed-off source session itself.
+  const deferredRestore = createHarness({
+    savedSessionId: source,
+    initialWorkspacesPhase: "pending",
+    initialSessions: {
+      [source]: { ...summary(source, successor), blank: true },
+      [successor]: summary(successor),
+    },
+    loadSummary: async () => {},
+  });
+  await flushMicrotasks(2);
+  deferredRestore.listStore.update((draft) => {
+    draft.byId[source] = summary(source, successor);
+  });
+  deferredRestore.workspacesStore.set({
+    ...deferredRestore.workspacesStore.getSnapshot(),
+    phase: "ready",
+  });
+  await flushMicrotasks();
+  assert.equal(deferredRestore.retainedMain.at(-1), source);
+});
+
+it("continues a confirmed handoff in-place in the current tab via continueSession", async () => {
+  const before = SessionId("tab-before");
+  const source = SessionId("handoff-src");
+  const after = SessionId("tab-after");
+  const warmTarget = SessionId("handoff-warm");
+  const coldTarget = SessionId("handoff-cold");
+  const ignoredTarget = SessionId("handoff-ignored");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+
+  const h = createHarness({
+    savedSessionId: before,
+    initialSessions: {
+      [before]: summary(before),
+      [source]: summary(source),
+      [after]: summary(after),
+      [warmTarget]: summary(warmTarget),
+      [ignoredTarget]: summary(ignoredTarget),
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === coldTarget) {
+        listStore.update((draft) => {
+          draft.byId[coldTarget] = summary(coldTarget);
+          if (!draft.ids.includes(coldTarget)) draft.ids.push(coldTarget);
+        });
+      }
+    },
+  });
+  await flushMicrotasks();
+
+  h.service.openSession(source);
+  h.service.openSession(after);
+  h.service.openSession(source);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), source);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, source, after],
+  );
+
+  // 1. Warm continuation replaces source in-place without disturbing adjacent tabs.
+  await h.service.continueSession(source, warmTarget);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), warmTarget);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, warmTarget, after],
+  );
+
+  // 2. Cold continuation loads target summary and replaces the active tab in-place.
+  await h.service.continueSession(warmTarget, coldTarget);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), coldTarget);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, coldTarget, after],
+  );
+
+  // 3. Continuation is a no-op if the user is no longer viewing sourceId.
+  h.service.openSession(before);
+  await flushMicrotasks();
+  await h.service.continueSession(coldTarget, ignoredTarget);
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), before);
+  assert.deepEqual(
+    h.service.recentVisits.entries.getSnapshot().map((entry) => entry.sessionId),
+    [before, coldTarget, after],
+  );
 });

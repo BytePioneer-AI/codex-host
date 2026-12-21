@@ -4,10 +4,30 @@ import type {
   ModelSelectionProjection,
 } from "@deepseek-ai/dsh-api-session-controller/types";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { Context } from "@deepseek-ai/cordis";
 import type { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { ModelDirectory } from "../src/client/directory.ts";
-import { roleModelSelection } from "../src/client/roles.ts";
+import { AgentRoleStore, roleModelSelection } from "../src/client/roles.ts";
+import { ModelDirectoryResolver } from "../src/client/service.ts";
+
+it("shares concurrent Role reads but refetches after an explicit invalidation", async () => {
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    requests.push(url);
+    return Response.json({ result: { ok: true, value: { roles: [] } } });
+  });
+  try {
+    const store = new AgentRoleStore();
+    await Promise.all([store.load(), store.load(true)]);
+    expect(requests).toEqual(["api/codexhost/roles/list"]);
+    await Promise.all([store.refresh(), store.refresh()]);
+    await store.load();
+    expect(requests).toEqual(Array(3).fill("api/codexhost/roles/list"));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 const catalogValue: ModelCatalog = {
   default: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
@@ -154,5 +174,443 @@ describe("ModelDirectory non-blank projection handling", () => {
       provider: "antigravity",
       model: "orchestrator-neon",
     });
+  });
+
+  it("matches Fast Role models against fastModel routes and resolves defaultModelId when Role model is unset", () => {
+    const codexGroup = {
+      id: "codex",
+      name: "Codex",
+      defaultModelId: "gpt-6.2-sol",
+      models: [
+        { id: "o3-mini", name: "o3-mini" },
+        {
+          id: "gpt-6.2-sol",
+          name: "GPT-6.2-Sol",
+          fastModel: "gpt-6.2-sol\u001fpriority",
+          reasoning: {
+            efforts: [
+              { id: "low", name: "Low" },
+              { id: "medium", name: "Medium" },
+              { id: "high", name: "High" },
+            ],
+            defaultEffort: "medium",
+          },
+        },
+      ],
+    };
+
+    // Fast role keeps Fast selection key AND its supported thinkingOptionId.
+    expect(
+      roleModelSelection(
+        { harnessId: "codex", model: "gpt-6.2-sol~fast", thinkingOptionId: "high" },
+        codexGroup,
+      ),
+    ).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol\u001fpriority",
+      reasoningEffort: "high",
+    });
+
+    // Fast role without explicit thinkingOptionId inherits base model's defaultEffort.
+    expect(
+      roleModelSelection({ harnessId: "codex", model: "gpt-6.2-sol~fast" }, codexGroup),
+    ).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol\u001fpriority",
+      reasoningEffort: "medium",
+    });
+
+    // Fast role with unsupported thinkingOptionId drops it and falls back to defaultEffort.
+    expect(
+      roleModelSelection(
+        { harnessId: "codex", model: "gpt-6.2-sol~fast", thinkingOptionId: "xhigh" },
+        codexGroup,
+      ),
+    ).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol\u001fpriority",
+      reasoningEffort: "medium",
+    });
+
+    // Role with default model (unset) resolves via group.defaultModelId instead of models[0].
+    expect(
+      roleModelSelection({ harnessId: "codex", thinkingOptionId: "high" }, codexGroup),
+    ).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "high",
+    });
+  });
+
+  it("drops retainedEffort when the selected model is routable without reasoning metadata, and keeps it only when unroutable", () => {
+    const withUnreasoned: ModelCatalog = {
+      ...catalogValue,
+      groups: [
+        ...catalogValue.groups,
+        {
+          id: "hermes",
+          name: "Hermes",
+          models: [{ id: "google-ai-ultra:gemini-4-neon", name: "Gemini 4 Neon" }],
+        },
+      ],
+      routableProviders: [...catalogValue.routableProviders, "hermes"],
+    };
+    const catalogStore = createSnapshotStore({
+      value: withUnreasoned,
+      status: "ready" as const,
+      error: null,
+    });
+    const catalog = {
+      store: catalogStore,
+      load: async () => withUnreasoned,
+      reasoningFor: (selection: { provider: string; model: string }) =>
+        withUnreasoned.groups
+          .find((g) => g.id === selection.provider)
+          ?.models.find((m) => m.id === selection.model)?.reasoning,
+    } as unknown as ModelCatalogDirectory;
+
+    const routableSelection = {
+      provider: "hermes",
+      model: "google-ai-ultra:gemini-4-neon",
+      reasoningEffort: "high",
+    };
+    const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: routableSelection,
+      next: routableSelection,
+    });
+    const directory = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: { selected: routableSelection } }) },
+      SessionId("thread-hermes-1"),
+      () => true,
+      catalog,
+      projected,
+      () => false,
+    );
+
+    expect(directory.store.getSnapshot()).toMatchObject({
+      current: routableSelection,
+      routable: true,
+    });
+    expect(directory.store.getSnapshot().retainedEffort).toBeUndefined();
+
+    const unroutableSelection = {
+      provider: "hermes",
+      model: "google-ai-ultra:retired-model",
+      reasoningEffort: "high",
+    };
+    projected.set({ lastUsed: unroutableSelection, next: unroutableSelection });
+
+    expect(directory.store.getSnapshot()).toMatchObject({
+      current: unroutableSelection,
+      routable: false,
+      retainedEffort: "high",
+    });
+
+    directory.dispose();
+  });
+
+  it("refreshes the session catalog after switching models on a non-blank session, but not on effort-only changes or blank drafts", async () => {
+    const refreshBound = vi.fn();
+    const boundCatalog = Object.assign(makeCatalog(), { refresh: refreshBound });
+    const boundProjection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+      next: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+    });
+    const boundDir = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: undefined }) },
+      SessionId("thread-bound-refresh"),
+      () => true,
+      boundCatalog,
+      boundProjection,
+      () => false,
+    );
+
+    // Effort-only update on the same model must not trigger a catalog refresh.
+    await boundDir.select({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "high",
+    });
+    expect(refreshBound).not.toHaveBeenCalled();
+
+    // Switching to another model on a non-blank session refreshes the session catalog.
+    await boundDir.select({
+      provider: "codex",
+      model: "gpt-6.3-pro",
+      reasoningEffort: "high",
+    });
+    expect(refreshBound).toHaveBeenCalledTimes(1);
+    boundDir.dispose();
+
+    // Switching models on a blank draft must not trigger a catalog refresh.
+    const refreshDraft = vi.fn();
+    const draftCatalog = Object.assign(makeCatalog(), { refresh: refreshDraft });
+    const draftProjection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: null,
+      next: null,
+    });
+    const draftDir = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: undefined }) },
+      SessionId("draft-refresh"),
+      () => true,
+      draftCatalog,
+      draftProjection,
+      () => true,
+    );
+    await draftDir.select({
+      provider: "antigravity-cli",
+      model: "gemini-4-neon",
+      reasoningEffort: "xhigh",
+    });
+    expect(refreshDraft).not.toHaveBeenCalled();
+    draftDir.dispose();
+  });
+});
+
+describe("ModelDirectoryResolver per-session catalog isolation", () => {
+  it("isolates non-blank local session catalogs from global failures and refreshes both on retry", async () => {
+    const existingId = SessionId("thread-ag-1");
+    const draftId = SessionId("draft-1");
+    const globalFailedCatalog: ModelCatalog = {
+      default: { provider: "codex", model: "gpt-6.2-sol" },
+      groups: [
+        {
+          id: "codex",
+          name: "Codex",
+          models: [{ id: "gpt-6.2-sol", name: "GPT-6.2-Sol" }],
+        },
+      ],
+      routableProviders: ["codex"],
+      failures: [
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          message: "Eligibility check failed",
+        },
+      ],
+      notInstalled: [],
+    };
+    const sessionRecoveredCatalog: ModelCatalog = {
+      ...globalFailedCatalog,
+      groups: [
+        ...globalFailedCatalog.groups,
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [
+            { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
+            { id: "claude-opus-4-6", name: "Claude Opus 4.6" },
+          ],
+        },
+      ],
+      routableProviders: ["codex", "antigravity"],
+      failures: [],
+    };
+
+    let sessionHasModels = false;
+    let globalThrowsNoHarness = false;
+    const modelCatalog = vi.fn(
+      async (request?: { sessionId?: SessionId; refresh?: true; harnessId?: string }) => {
+        if (request && "sessionId" in request && request.sessionId === existingId) {
+          return {
+            ok: true as const,
+            value: sessionHasModels ? sessionRecoveredCatalog : globalFailedCatalog,
+          };
+        }
+        if (globalThrowsNoHarness) {
+          return {
+            ok: false as const,
+            error: { code: "host/no-harness", message: "CH has no ready session Harness." },
+          };
+        }
+        return { ok: true as const, value: globalFailedCatalog };
+      },
+    );
+
+    const existingProjection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: { provider: "antigravity", model: "gemini-3.1-pro" },
+      next: { provider: "antigravity", model: "gemini-3.1-pro" },
+    });
+    const draftProjection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: null,
+      next: null,
+    });
+    const disposers: Array<() => void> = [];
+    const makeBinding = (blank: boolean, projection: typeof existingProjection) => ({
+      session: {
+        getSnapshot: () => ({ blank }),
+        projections: { faceOf: () => projection },
+      },
+    });
+    const bindings = new Map<SessionId, ReturnType<typeof makeBinding>>([
+      [existingId, makeBinding(false, existingProjection)],
+      [draftId, makeBinding(true, draftProjection)],
+    ]);
+    const ctx = new Context();
+    Object.assign(ctx, {
+      sessions: {
+        scope: (id: SessionId) =>
+          bindings.has(id)
+            ? {
+                effect: (fn: () => () => void) => {
+                  disposers.push(fn());
+                },
+              }
+            : undefined,
+        binding: (id: SessionId) => bindings.get(id),
+        subagentAddress: () => undefined,
+      },
+      remote: {
+        $on: () => () => {},
+        session: {
+          modelCatalog,
+          selectModel: vi.fn(async () => ({ ok: true as const, value: undefined })),
+        },
+      },
+      effect: () => () => {},
+    });
+
+    const resolver = new ModelDirectoryResolver(ctx);
+    const existingDir = resolver.directoryFor(existingId);
+    const draftDir = resolver.directoryFor(draftId);
+
+    // Initially, existing session also has no models and shows the failure.
+    await existingDir.load();
+    await draftDir.load();
+    expect(existingDir.store.getSnapshot().groups).toEqual([]);
+    expect(existingDir.store.getSnapshot().failures.map((f) => f.id)).toEqual(["antigravity"]);
+
+    // After session reconnects, refreshModels(harnessId, sessionId) recovers the existing session even if global fails with host/no-harness.
+    sessionHasModels = true;
+    globalThrowsNoHarness = true;
+    await resolver.refreshModels("antigravity", existingId);
+
+    expect(
+      existingDir.store
+        .getSnapshot()
+        .groups.find((g) => g.id === "antigravity")
+        ?.models.map((m) => m.id),
+    ).toEqual(["gemini-3.1-pro", "claude-opus-4-6"]);
+    expect(existingDir.store.getSnapshot().failures).toEqual([]);
+    expect(existingDir.store.getSnapshot().routable).toBe(true);
+
+    // Global harnessCatalog, blank draft, and Role resolution stay isolated from the session fallback.
+    expect(
+      resolver.harnessCatalog.getSnapshot().value?.groups.some((g) => g.id === "antigravity"),
+    ).toBe(false);
+    expect(draftDir.store.getSnapshot().groups.some((g) => g.id === "antigravity")).toBe(false);
+    await expect(
+      resolver.resolveRoleSelection({
+        slug: "ag-role",
+        name: "AG Role",
+        harnessId: "antigravity",
+        avatar: "builtin:coder",
+      }),
+    ).rejects.toThrow();
+
+    for (const dispose of disposers) dispose();
+  });
+
+  it("forwards refresh: true and harnessId when refreshing an existing non-blank session catalog", async () => {
+    const existingId = SessionId("thread-ag-refresh");
+    const initialCatalog: ModelCatalog = {
+      default: { provider: "antigravity", model: "gemini-3.1-pro" },
+      groups: [
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [{ id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" }],
+        },
+      ],
+      routableProviders: ["antigravity"],
+      failures: [],
+      notInstalled: [],
+    };
+    const refreshedCatalog: ModelCatalog = {
+      ...initialCatalog,
+      groups: [
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [
+            { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
+            { id: "gemini-4-neon", name: "Gemini 4 Neon" },
+          ],
+        },
+      ],
+    };
+
+    let refreshed = false;
+    const modelCatalog = vi.fn(
+      async (request?: { sessionId?: SessionId; refresh?: true; harnessId?: string }) => {
+        if (request?.refresh === true) refreshed = true;
+        return {
+          ok: true as const,
+          value: refreshed ? refreshedCatalog : initialCatalog,
+        };
+      },
+    );
+
+    const projection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: { provider: "antigravity", model: "gemini-3.1-pro" },
+      next: { provider: "antigravity", model: "gemini-3.1-pro" },
+    });
+    const disposers: Array<() => void> = [];
+    const binding = {
+      session: {
+        getSnapshot: () => ({ blank: false }),
+        projections: { faceOf: () => projection },
+      },
+    };
+    const ctx = new Context();
+    Object.assign(ctx, {
+      sessions: {
+        scope: (id: SessionId) =>
+          id === existingId
+            ? {
+                effect: (fn: () => () => void) => {
+                  disposers.push(fn());
+                },
+              }
+            : undefined,
+        binding: (id: SessionId) => (id === existingId ? binding : undefined),
+        subagentAddress: () => undefined,
+      },
+      remote: {
+        $on: () => () => {},
+        session: {
+          modelCatalog,
+          selectModel: vi.fn(async () => ({ ok: true as const, value: undefined })),
+        },
+      },
+      effect: () => () => {},
+    });
+
+    const resolver = new ModelDirectoryResolver(ctx);
+    const existingDir = resolver.directoryFor(existingId);
+    await existingDir.load();
+    expect(
+      existingDir.store
+        .getSnapshot()
+        .groups.find((g) => g.id === "antigravity")
+        ?.models.map((m) => m.id),
+    ).toEqual(["gemini-3.1-pro"]);
+
+    modelCatalog.mockClear();
+    await resolver.refreshModels("antigravity", existingId);
+
+    expect(modelCatalog).toHaveBeenCalledWith({
+      sessionId: existingId,
+      refresh: true,
+      harnessId: "antigravity",
+    });
+    expect(
+      existingDir.store
+        .getSnapshot()
+        .groups.find((g) => g.id === "antigravity")
+        ?.models.map((m) => m.id),
+    ).toEqual(["gemini-3.1-pro", "gemini-4-neon"]);
+
+    for (const dispose of disposers) dispose();
   });
 });

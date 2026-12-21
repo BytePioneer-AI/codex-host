@@ -15,8 +15,6 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import ai.bytepioneer.codexhost.android.core.AuthResult
@@ -51,6 +49,8 @@ internal class PairHostActivity : NativeActivity() {
     private lateinit var token: TextInputEditText
     private var scanMode = true
     private var busy = false
+    private val activeTypeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val regularTypeface by lazy { Typeface.create("sans-serif", Typeface.NORMAL) }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && scanMode) startCamera() else showTab(false)
@@ -134,7 +134,7 @@ internal class PairHostActivity : NativeActivity() {
         manualPanel.isVisible = !scan
         updateTabStyles(scan)
         if (scan) {
-            WindowCompat.getInsetsController(window, scanPanel).hide(WindowInsetsCompat.Type.ime())
+            hideImeIfVisible(scanPanel)
             startCamera()
         } else {
             scanner.stop()
@@ -144,18 +144,16 @@ internal class PairHostActivity : NativeActivity() {
     private fun updateTabStyles(scan: Boolean) {
         val activeText = ContextCompat.getColor(this, R.color.text_primary)
         val inactiveText = ContextCompat.getColor(this, R.color.text_secondary)
-        val activeWeight = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        val regularWeight = Typeface.create("sans-serif", Typeface.NORMAL)
 
         scanTab.setBackgroundResource(if (scan) R.drawable.bg_segment_active else 0)
         scanTabIcon.setColorFilter(if (scan) activeText else inactiveText)
         scanTabText.setTextColor(if (scan) activeText else inactiveText)
-        scanTabText.typeface = if (scan) activeWeight else regularWeight
+        scanTabText.typeface = if (scan) activeTypeface else regularTypeface
 
         manualTab.setBackgroundResource(if (!scan) R.drawable.bg_segment_active else 0)
         manualTabIcon.setColorFilter(if (!scan) activeText else inactiveText)
         manualTabText.setTextColor(if (!scan) activeText else inactiveText)
-        manualTabText.typeface = if (!scan) activeWeight else regularWeight
+        manualTabText.typeface = if (!scan) activeTypeface else regularTypeface
     }
 
     private fun startCamera() {
@@ -166,7 +164,7 @@ internal class PairHostActivity : NativeActivity() {
                 val link = PairingLinkParser.parse(text)
                 showTab(false)
                 if (link != null) {
-                    address.setText(link.origin.address)
+                    address.setText(link.manualAddress)
                     token.setText(link.token)
                 }
                 submit(link)
@@ -195,13 +193,22 @@ internal class PairHostActivity : NativeActivity() {
         busy = true
         verify.isEnabled = false
         scanTab.isEnabled = false
-        WindowCompat.getInsetsController(window, token).hide(WindowInsetsCompat.Type.ime())
+        hideImeIfVisible(token)
         message(R.string.pair_connecting, inProgress = true)
         lifecycleScope.launch {
             try {
+                if (link.isRelayV2) {
+                    val profile = store.profileFor(link)
+                    store.save(profile, link.token)
+                    token.text?.clear()
+                    address.text?.clear()
+                    startActivity(SessionWebActivity.intent(this@PairHostActivity, profile.id))
+                    finish()
+                    return@launch
+                }
                 when (val result = withContext(Dispatchers.IO) { AuthSessionClient().login(link.origin, link.token) }) {
                     is AuthResult.Authenticated -> {
-                        val profile = store.profileFor(link.origin)
+                        val profile = store.profileFor(link)
                         store.save(profile, link.token)
                         if (BrowserBoundary.supportsMultiProfile()) {
                             BrowserBoundary.initialize(uiExecutor)

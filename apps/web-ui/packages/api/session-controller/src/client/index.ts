@@ -47,6 +47,7 @@ export type {
   ISession,
   PendingSubmissionRetirement,
   ProjectionsFace,
+  PromptOptions,
   SessionFace,
   SubmissionHandle,
 } from "./contract/session.ts";

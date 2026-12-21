@@ -1,5 +1,21 @@
 import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
+import { clientInteractionSchema } from "./client-channel.js";
+import {
+  BUILTIN_GROUP_AVATAR_IDS,
+  DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_MEMORY_HARD_MAX_BYTES,
+  GROUP_MEMORY_MIN_BYTES,
+  GROUP_NOTICE_MAX_LENGTH,
+  LEGACY_MAX_GROUP_AGENT_HOPS,
+  MAX_GROUP_AGENT_HOPS,
+  groupUtf8ByteLength,
+  normalizeGroupFormerThreadIds,
+  resolveGroupMaxAgentHops,
+  resolveGroupRoomAvatar,
+} from "./group-chat-pure.js";
 import {
   harnessConfigurationStateSchema,
   harnessModelCatalogSchema,
@@ -12,97 +28,105 @@ import {
   harnessPermissionModeCatalogSchema,
   harnessPermissionModeIdSchema,
 } from "./harness-permission-modes.js";
-import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
+import {
+  harnessIdSchema,
+  harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
+  remotePeerHostIdSchema,
+} from "./ids.js";
+import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
-export const GROUP_CONTEXT_MAX_BYTES = 16_384;
-export const GROUP_SINGLE_MESSAGE_MAX_BYTES = 4_096;
-export const GROUP_MEMORY_BYTES_PER_KB = 1_024;
-export const GROUP_MEMORY_MIN_BYTES = GROUP_MEMORY_BYTES_PER_KB;
-export const GROUP_MEMORY_MAX_BYTES = 4 * GROUP_MEMORY_BYTES_PER_KB;
-export const GROUP_MEMORY_HARD_MAX_BYTES = 256 * GROUP_MEMORY_BYTES_PER_KB;
-export const GROUP_MEMORY_MIN_KB = 1;
-export const GROUP_MEMORY_DEFAULT_KB = 4;
-export const GROUP_MEMORY_MAX_KB = 256;
-export const GROUP_NO_REPLY_MARKER = "[[NO_REPLY]]";
-export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
-export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
-export const MAX_GROUP_AGENT_HOPS = 200;
-export const GROUP_NOTICE_MAX_LENGTH = 2_000;
-
-let cachedUtf8Encoder: TextEncoder | null | undefined;
-export function groupUtf8ByteLength(text: string): number {
-  if (cachedUtf8Encoder === undefined) {
-    cachedUtf8Encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
-  }
-  if (cachedUtf8Encoder !== null) {
-    return cachedUtf8Encoder.encode(text).length;
-  }
-  let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code <= 0x7f) {
-      bytes += 1;
-    } else if (code <= 0x7ff) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-/** True when an Agent explicitly emits the protocol silence marker and nothing else. */
-export function isGroupNoReply(text: string): boolean {
-  let candidate = text.trim();
-  if (!candidate) return false;
-  // Unwrap a single fenced code block (e.g. ```\n[[NO_REPLY]]\n``` or ```text\n[[NO_REPLY]]\n```).
-  const fenced = /^(`{3,}|~{3,})[^\n]*\r?\n([\s\S]*?)\r?\n\1$/u.exec(candidate);
-  if (fenced) {
-    candidate = (fenced[2] ?? "").trim();
-  }
-  // Unwrap matching lightweight formatting wrappers (backticks, quotes, bold/italic).
-  for (let pass = 0; pass < 3; pass++) {
-    const prev = candidate;
-    if (candidate.startsWith("**") && candidate.endsWith("**") && candidate.length > 4) {
-      candidate = candidate.slice(2, -2).trim();
-    } else if (candidate.startsWith("__") && candidate.endsWith("__") && candidate.length > 4) {
-      candidate = candidate.slice(2, -2).trim();
-    } else if (
-      candidate.length > 2 &&
-      ((candidate.startsWith("`") && candidate.endsWith("`")) ||
-        (candidate.startsWith('"') && candidate.endsWith('"')) ||
-        (candidate.startsWith("'") && candidate.endsWith("'")) ||
-        (candidate.startsWith("*") && candidate.endsWith("*")) ||
-        (candidate.startsWith("_") && candidate.endsWith("_")))
-    ) {
-      candidate = candidate.slice(1, -1).trim();
-    }
-    if (candidate === prev) break;
-  }
-  candidate = candidate.replace(/[.。!！]+$/u, "").trim();
-  return candidate === GROUP_NO_REPLY_MARKER;
-}
-
-const GROUP_NO_REPLY_DIRECTIVE_PATTERN =
-  /(?:^|[\s([{"'`*_:;,\-—（【「『“‘：；，、])\[\[NO_REPLY\]\](?:$|[\s)\]}"'`*_.,!?;:。！？；：，、）】」』”’])/u;
-
-/**
- * True when Agent prose (outside Markdown code) includes the standalone `[[NO_REPLY]]` marker,
- * signaling that the reply must not trigger downstream agent relays even if short prose accompanied it.
- */
-export function hasGroupNoReplyDirective(text: string): boolean {
-  if (isGroupNoReply(text)) return true;
-  const prose = maskGroupMentionCode(text);
-  return GROUP_NO_REPLY_DIRECTIVE_PATTERN.test(prose);
-}
+export {
+  BUILTIN_GROUP_AVATAR_IDS,
+  BUILTIN_GROUP_AVATAR_OTTER_IDS,
+  BUILTIN_GROUP_AVATAR_STUDIO_IDS,
+  DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_PREFIX,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
+  GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
+  GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  GROUP_CONTEXT_MAX_BYTES,
+  GROUP_MEMBER_MENTION_ALL_TARGET,
+  GROUP_MEMBER_MENTION_SCHEME,
+  GROUP_MEMORY_BYTES_PER_KB,
+  GROUP_MEMORY_DEFAULT_KB,
+  GROUP_MEMORY_HARD_MAX_BYTES,
+  GROUP_MEMORY_MAX_BYTES,
+  GROUP_MEMORY_MAX_KB,
+  GROUP_MEMORY_MIN_BYTES,
+  GROUP_MEMORY_MIN_KB,
+  GROUP_NO_REPLY_MARKER,
+  GROUP_NOTICE_MAX_LENGTH,
+  GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
+  GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_RPC_METHODS,
+  GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
+  GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
+  type GroupsRpcMethod,
+  groupMemberThreadKey,
+  hasPrivateGroupInput,
+  isGroupMessageVisibleToMember,
+  isRemoteGroupMember,
+  LEGACY_MAX_GROUP_AGENT_HOPS,
+  MAX_FORMER_THREAD_IDS_PER_SEAT,
+  MAX_GROUP_AGENT_HOPS,
+  buildGroupFileAttachmentId,
+  formatGroupMemberMentionLink,
+  formerThreadIdsAfterRebind,
+  groupUtf8ByteLength,
+  hasGroupNoReplyDirective,
+  isBuiltinGroupAvatarId,
+  isGroupNoReply,
+  isGroupRoomAvatar,
+  maskGroupMentionCode,
+  normalizeGroupFormerThreadIds,
+  parseGroupContextMessage,
+  resolveGroupMaxAgentHops,
+  resolveGroupMemoryMaxBytes,
+  resolveGroupRoomAvatar,
+  sanitizeGroupAttachmentFilename,
+  splitGroupMentionSegments,
+  stripGroupMentionLinks,
+  type BuiltinGroupAvatar,
+  type BuiltinGroupAvatarId,
+  type GroupMentionSegment,
+  type GroupRoomAvatar,
+  type ParsedGroupContextEntry,
+  type ParsedGroupContextMessage,
+  type SanitizeGroupAttachmentFilenameOptions,
+} from "./group-chat-pure.js";
 
 export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
 export const groupRoomIdSchema = z.union([z.uuidv4(), remoteGroupRoomIdSchema]);
@@ -110,6 +134,15 @@ export const groupMemberIdSchema = z.uuidv4();
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
 export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
 export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
+export const builtinGroupAvatarSchema = z.templateLiteral([
+  "builtin:",
+  z.enum(BUILTIN_GROUP_AVATAR_IDS),
+]);
+export const groupRoomAvatarSchema = z.union([
+  z.literal("mosaic"),
+  z.literal("stack"),
+  builtinGroupAvatarSchema,
+]);
 
 const nonnegativeInteger = z.int().nonnegative();
 const positiveInteger = z.int().positive();
@@ -123,9 +156,31 @@ const optionalMemberEdits = {
   note: z.string().optional(),
 };
 
+export const groupMemberRemoteHostSchema = z.object({
+  hostId: remotePeerHostIdSchema,
+  displayName: nonblankString,
+  state: nonblankString.optional(),
+  color: z.string().optional(),
+  online: z.boolean().optional(),
+  attachments: z.boolean().optional(),
+  filePreview: z.boolean().optional(),
+  lastError: z.string().optional(),
+});
+
 export const groupMemberSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
+  formerThreadIds: z
+    .array(hostThreadIdSchema)
+    .transform(normalizeGroupFormerThreadIds)
+    .default([])
+    .optional(),
+  hostId: remotePeerHostIdSchema.optional(),
+  cwd: nonblankString.optional(),
+  /** The seat was created with an explicit per-member cwd or worktree; reset and handoff keep it
+   * instead of switching to the room's current defaultCwd. */
+  cwdPinned: z.boolean().optional(),
+  remote: groupMemberRemoteHostSchema.optional(),
   handle: groupMemberHandleSchema,
   displayName: nonblankString,
   note: z.string().optional(),
@@ -135,8 +190,14 @@ export const groupMemberSchema = z.object({
   status: groupMemberStatusSchema,
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
+  /** The room's creation flow made this member's Thread; absent for members added from
+   * existing Threads and for rooms written by older releases (treated as not room-created). */
+  threadCreatedByRoom: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
+  /** Out-of-order group inputs reserved against replay until a known refusal or the next normal wake. */
+  steeredSeqs: z.array(positiveInteger).optional(),
+  lastDeliveredPrivate: z.boolean().optional(),
   lastRosterVersion: nonnegativeInteger,
   lastMemoryVersion: nonnegativeInteger.default(0),
   createdAt: timestamp,
@@ -145,6 +206,11 @@ export const groupMemberSchema = z.object({
 export const groupProjectlessWorkspaceSchema = z.object({
   workspaceRoot: nonblankString,
   outputDirectory: nonblankString,
+});
+
+const groupSteerTargetSchema = z.strictObject({
+  memberId: groupMemberIdSchema,
+  expectedTurnId: nonblankString,
 });
 
 export const groupPendingWakeSchema = z.object({
@@ -164,12 +230,17 @@ export const groupRoomRemoteHostSchema = z.object({
   sharedMemory: z.boolean().optional(),
   leaderMode: z.boolean().optional(),
   sharedMemoryMaxBytes: z.boolean().optional(),
+  roomAvatar: z.boolean().optional(),
 });
 
 const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
     title: nonblankString,
+    avatar: z
+      .string()
+      .transform((value) => resolveGroupRoomAvatar(value))
+      .optional(),
     defaultCwd: nonblankString,
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
@@ -183,6 +254,7 @@ const groupRoomObjectSchema = z
     lastSeq: nonnegativeInteger,
     lastSpeakerMemberId: groupMemberIdSchema.optional(),
     rosterVersion: nonnegativeInteger,
+    formerSeatHistoryVersion: nonnegativeInteger.optional(),
     memoryVersion: nonnegativeInteger.default(0),
     memorySha256: z
       .string()
@@ -196,6 +268,10 @@ const groupRoomObjectSchema = z
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
     pendingWakes: z.array(groupPendingWakeSchema).optional(),
+    /** Live group-owned Turns only. Never persisted. */
+    steerTargets: z
+      .array(groupSteerTargetSchema.extend({ private: z.boolean().optional() }))
+      .optional(),
     remote: groupRoomRemoteHostSchema.optional(),
   })
   .superRefine(({ members, unmentionedPolicy, unmentionedMemberId }, context) => {
@@ -234,13 +310,25 @@ export const groupRoomSummarySchema = groupRoomSchema;
 
 export const groupAttachmentSchema = z.object({
   kind: z.enum(["image", "file"]),
-  attachmentId: nonblankString.max(256),
+  attachmentId: nonblankString.max(GROUP_ATTACHMENT_ID_MAX_LENGTH),
   name: nonblankString.max(256),
   path: nonblankString.max(4096),
   bytes: nonnegativeInteger,
   mediaType: nonblankString.max(128).optional(),
   width: positiveInteger.optional(),
   height: positiveInteger.optional(),
+});
+
+export const groupInteractionAnswerItemSchema = z.object({
+  prompt: nonblankString.max(1000),
+  answers: z.array(nonblankString.max(2000)).max(64),
+  skipped: z.boolean().optional(),
+});
+
+export const groupInteractionAnswerSchema = z.object({
+  memberId: groupMemberIdSchema.optional(),
+  memberName: nonblankString.max(128),
+  items: z.array(groupInteractionAnswerItemSchema).min(1).max(32),
 });
 
 export const groupMessageSchema = z.object({
@@ -252,13 +340,16 @@ export const groupMessageSchema = z.object({
   senderHandle: groupMemberHandleSchema.optional(),
   senderName: z.string().optional(),
   senderThreadId: hostThreadIdSchema.optional(),
+  senderHostId: remotePeerHostIdSchema.optional(),
   sourceTurnId: nonblankString.optional(),
   replyToSeq: positiveInteger.optional(),
   triggerSeq: positiveInteger.optional(),
   content: z.string(),
+  interactionAnswer: groupInteractionAnswerSchema.optional(),
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
+  visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
   durationMs: nonnegativeInteger.optional(),
   createdAt: timestamp,
@@ -266,6 +357,8 @@ export const groupMessageSchema = z.object({
 
 const newThreadOptions = {
   ...optionalMemberEdits,
+  hostId: remotePeerHostIdSchema.optional(),
+  cwd: nonblankString.optional(),
   model: roleModelSchema.optional(),
   thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
   permissionModeId: harnessPermissionModeIdSchema.optional(),
@@ -278,32 +371,11 @@ export const groupCreateMemberInputSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("existing"),
     threadId: hostThreadIdSchema,
+    hostId: remotePeerHostIdSchema.optional(),
     ...optionalMemberEdits,
     includeRecentHistory: z.boolean().default(true).optional(),
   }),
 ]);
-
-export const GROUPS_LIST_METHOD = "codexhost/groups/list";
-export const GROUPS_GET_METHOD = "codexhost/groups/get";
-export const GROUPS_CREATE_METHOD = "codexhost/groups/create";
-export const GROUPS_UPDATE_METHOD = "codexhost/groups/update";
-export const GROUPS_STOP_METHOD = "codexhost/groups/stop";
-export const GROUPS_CANCEL_WAKE_METHOD = "codexhost/groups/wake/cancel";
-export const GROUPS_DELETE_METHOD = "codexhost/groups/delete";
-export const GROUPS_ADD_MEMBER_METHOD = "codexhost/groups/member/add";
-export const GROUPS_UPDATE_MEMBER_METHOD = "codexhost/groups/member/update";
-export const GROUPS_REMOVE_MEMBER_METHOD = "codexhost/groups/member/remove";
-export const GROUPS_REBIND_MEMBER_METHOD = "codexhost/groups/member/rebind";
-export const GROUPS_RESET_MEMBER_METHOD = "codexhost/groups/member/reset";
-export const GROUPS_RESET_MEMBERS_METHOD = "codexhost/groups/members/reset";
-export const GROUPS_POST_MESSAGE_METHOD = "codexhost/groups/message/post";
-export const GROUPS_READ_MESSAGES_METHOD = "codexhost/groups/messages/read";
-export const GROUPS_READ_MEMORY_METHOD = "codexhost/groups/memory/read";
-export const GROUPS_UPDATE_MEMORY_METHOD = "codexhost/groups/memory/update";
-export const GROUPS_INSPECT_CWD_METHOD = "codexhost/groups/cwd/inspect";
-export const GROUPS_INSPECT_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/inspect";
-export const GROUPS_UPDATE_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/update";
-export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
 
 const roomIdentity = { roomId: groupRoomIdSchema };
 const memberIdentity = { ...roomIdentity, memberId: groupMemberIdSchema };
@@ -333,6 +405,7 @@ export const groupsGetResultSchema = z.object({
 export const groupsCreateParamsSchema = z
   .strictObject({
     ...roomEdits,
+    avatar: groupRoomAvatarSchema.optional(),
     defaultCwd: nonblankString.optional(),
     leaderMemberIndex: nonnegativeInteger.optional(),
     members: z.array(groupCreateMemberInputSchema),
@@ -351,6 +424,7 @@ export const groupsUpdateParamsSchema = z
   .strictObject({
     ...roomIdentity,
     ...roomEdits,
+    avatar: groupRoomAvatarSchema.nullable().optional(),
     unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
     leaderMemberId: groupMemberIdSchema.nullable().optional(),
     pinned: z.boolean().optional(),
@@ -375,6 +449,16 @@ export const groupsStopParamsSchema = z.strictObject(roomIdentity);
 export const groupsStopResultSchema = z.object({
   room: groupRoomSchema,
   clearedPendingMemberIds: z.array(groupMemberIdSchema),
+});
+export const groupsSteerWakeParamsSchema = groupSteerTargetSchema.extend({
+  ...roomIdentity,
+  triggerSeq: positiveInteger,
+});
+const groupSteerStatusSchema = z.enum(["inserted", "queued", "unconfirmed"]);
+export const groupsSteerWakeResultSchema = z.object({
+  room: groupRoomSchema,
+  steered: z.boolean(),
+  status: groupSteerStatusSchema.optional(),
 });
 export const groupsCancelWakeParamsSchema = z.strictObject({
   ...roomIdentity,
@@ -407,6 +491,7 @@ export const groupsRemoveMemberResultSchema = groupsCreateResultSchema;
 export const groupsRebindMemberParamsSchema = z.strictObject({
   ...memberIdentity,
   threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
   redeliverFrom: positiveInteger.optional(),
   note: z.string().optional(),
 });
@@ -423,6 +508,7 @@ export const groupCliRebindMemberParamsSchema = z
     ...roomIdentity,
     ...memberTarget,
     threadId: hostThreadIdSchema,
+    hostId: remotePeerHostIdSchema.optional(),
     redeliverFrom: positiveInteger.optional(),
     note: z.string().optional(),
   })
@@ -431,12 +517,29 @@ export const groupsRebindMemberResultSchema = z.object({
   room: groupRoomSchema,
   member: groupMemberSchema,
   previousThreadId: hostThreadIdSchema,
+  previousHostId: remotePeerHostIdSchema.optional(),
   awakened: z.boolean(),
 });
 export const groupsResetMemberParamsSchema = z.strictObject(memberIdentity);
+// `group member reset --member @Name` may target a seat by the display name shown in <roster>,
+// because the handle is not part of the roster the Leader sees.
+const groupCliResetMemberTarget = {
+  ...memberTarget,
+  memberName: nonblankString.optional(),
+};
+const exactlyOneGroupCliResetMemberTarget = (value: {
+  memberId?: string | undefined;
+  memberHandle?: string | undefined;
+  memberName?: string | undefined;
+}) =>
+  [value.memberId, value.memberHandle, value.memberName].filter((target) => target !== undefined)
+    .length === 1;
 export const groupCliResetMemberParamsSchema = z
-  .strictObject({ ...roomIdentity, ...memberTarget })
-  .refine(exactlyOneMemberTarget, "Provide exactly one of memberId or memberHandle");
+  .strictObject({ ...roomIdentity, ...groupCliResetMemberTarget })
+  .refine(
+    exactlyOneGroupCliResetMemberTarget,
+    "Provide exactly one of memberId, memberHandle or memberName",
+  );
 export const groupsResetMemberResultSchema = z.object({
   room: groupRoomSchema,
   member: groupMemberSchema,
@@ -482,8 +585,11 @@ export const groupsPostMessageParamsSchema = z
     content: z.string().max(64_000),
     attachments: z.array(groupAttachmentSchema).max(12).optional(),
     replyToSeq: positiveInteger.optional(),
+    replyWake: z.boolean().optional(),
     targetMemberIds: z.array(groupMemberIdSchema).optional(),
+    steer: groupSteerTargetSchema.optional(),
     mentionAll: z.boolean().optional(),
+    private: z.boolean().optional(),
     notice: z.boolean().optional(),
   })
   .superRefine((value, context) => {
@@ -504,16 +610,25 @@ export const groupsPostMessageParamsSchema = z
       }
       if (
         (value.targetMemberIds?.length ?? 0) > 0 ||
+        value.steer !== undefined ||
         value.mentionAll === true ||
+        value.private === true ||
         (value.attachments?.length ?? 0) > 0
       ) {
         context.addIssue({
           code: "custom",
           path: ["notice"],
-          message: "System notices cannot target members or include attachments",
+          message: "System notices cannot be private, target members, or include attachments",
         });
       }
       return;
+    }
+    if (value.private === true && value.mentionAll === true) {
+      context.addIssue({
+        code: "custom",
+        path: ["private"],
+        message: "Private messages cannot mention @all",
+      });
     }
     if (value.content.trim().length === 0 && (value.attachments?.length ?? 0) === 0) {
       context.addIssue({
@@ -527,6 +642,9 @@ export const groupsPostMessageResultSchema = z.object({
   room: groupRoomSchema,
   message: groupMessageSchema,
   awakenedMemberIds: z.array(groupMemberIdSchema),
+  steerResults: z
+    .array(z.object({ memberId: groupMemberIdSchema, status: groupSteerStatusSchema }))
+    .optional(),
 });
 export const groupsReadMessagesParamsSchema = z.strictObject({
   ...roomIdentity,
@@ -565,12 +683,37 @@ export const groupsUpdateMemoryResultSchema = z.object({
 export const groupsInspectCwdParamsSchema = z.strictObject({
   cwd: nonblankString,
   roomId: groupRoomIdSchema.optional(),
+  hostId: z.union([z.literal("local"), remotePeerHostIdSchema]).optional(),
 });
 export const groupsInspectCwdResultSchema = z.object({
   isGitRepo: z.boolean(),
   hasCommits: z.boolean().optional(),
   hasHeadCommit: z.boolean().optional(),
   autoInitGitSupported: z.boolean().optional(),
+});
+export const groupsCreateMemberThreadParamsSchema = z
+  .strictObject({
+    harnessId: harnessIdSchema.optional(),
+    roleSlug: roleSlugSchema.optional(),
+    cwd: nonblankString.optional(),
+    title: nonblankString.optional(),
+    model: roleModelSchema.optional(),
+    thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+    permissionModeId: harnessPermissionModeIdSchema.optional(),
+    worktree: z.boolean().optional(),
+    branch: nonblankString.optional(),
+    projectlessPrompt: nonblankString.optional(),
+  })
+  .refine(
+    (value) => value.harnessId !== undefined || value.roleSlug !== undefined,
+    "Provide harnessId or roleSlug",
+  );
+export const groupsCreateMemberThreadResultSchema = z.object({
+  threadId: hostThreadIdSchema,
+  harnessId: harnessIdSchema,
+  cwd: nonblankString.optional(),
+  projectless: z.boolean().optional(),
+  roleSnapshot: threadRoleSnapshotSchema.optional(),
 });
 export const groupMemberConfigCapabilitiesSchema = z.object({
   selectModel: z.boolean(),
@@ -581,6 +724,8 @@ export const groupMemberConfigCapabilitiesSchema = z.object({
 export const groupMemberConfigSnapshotSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
+  remote: groupMemberRemoteHostSchema.optional(),
   harnessId: harnessIdSchema,
   cwd: z.string().optional(),
   effectiveModel: harnessModelRefSchema.optional(),
@@ -619,7 +764,126 @@ export const groupsUpdateMemberConfigParamsSchema = z
 export const groupsUpdateMemberConfigResultSchema = z.object({
   ...memberIdentity,
   threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
   configuration: harnessConfigurationStateSchema,
+});
+export const groupMemberUsageSnapshotSchema = z.object({
+  memberId: groupMemberIdSchema,
+  threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
+  remote: groupMemberRemoteHostSchema.optional(),
+  harnessId: harnessIdSchema,
+  usage: threadUsageSnapshotSchema.nullable(),
+  compactSupported: z.boolean().optional(),
+  running: z.boolean().optional(),
+  error: z.string().optional(),
+});
+export const groupsInspectUsageParamsSchema = z.strictObject({
+  ...roomIdentity,
+  memberId: groupMemberIdSchema.optional(),
+});
+export const groupsInspectUsageResultSchema = z.object({
+  ...roomIdentity,
+  members: z.array(groupMemberUsageSnapshotSchema),
+});
+export const groupsCompactMemberParamsSchema = z.strictObject({
+  ...memberIdentity,
+});
+export const groupsCompactMemberResultSchema = z.object({
+  ...memberIdentity,
+  threadId: hostThreadIdSchema,
+  hostId: remotePeerHostIdSchema.optional(),
+  accepted: z.boolean(),
+  turnId: z.string().min(1).optional(),
+});
+
+const groupAttachmentBase64Schema = z
+  .string()
+  .max(GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH)
+  .refine(
+    (value) => value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(value),
+    "Attachment data must be canonical base64",
+  );
+
+export const groupsUploadAttachmentParamsSchema = z.strictObject({
+  ...roomIdentity,
+  name: nonblankString.max(256).optional(),
+  mediaType: nonblankString.max(128).optional(),
+  dataBase64: groupAttachmentBase64Schema,
+});
+export const groupsUploadAttachmentResultSchema = z.object({
+  attachment: groupAttachmentSchema,
+});
+
+export const groupsReadAttachmentImageParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    attachmentId: nonblankString.max(GROUP_ATTACHMENT_ID_MAX_LENGTH).optional(),
+    path: nonblankString.max(4096).optional(),
+  })
+  .refine(
+    (value) => (value.attachmentId !== undefined) !== (value.path !== undefined),
+    "Provide exactly one of attachmentId or path",
+  );
+export const groupsReadAttachmentImageResultSchema = z.object({
+  mediaType: nonblankString.max(128),
+  dataBase64: z.string(),
+  bytes: nonnegativeInteger,
+  width: positiveInteger.optional(),
+  height: positiveInteger.optional(),
+});
+
+export const groupLocalFileOpenModeSchema = z.enum(["open", "reveal"]);
+export const groupsOpenLocalFileParamsSchema = z.strictObject({
+  ...roomIdentity,
+  path: nonblankString.max(4096),
+  mode: groupLocalFileOpenModeSchema,
+  line: positiveInteger.optional(),
+  column: positiveInteger.optional(),
+});
+export const groupsOpenLocalFileResultSchema = z.object({
+  opened: z.literal(true),
+});
+
+export const groupMemberInteractionEntrySchema = z.object({
+  memberId: groupMemberIdSchema,
+  threadId: hostThreadIdSchema,
+  epoch: nonblankString,
+  interaction: clientInteractionSchema,
+});
+export const groupsListInteractionsParamsSchema = z.strictObject({
+  ...roomIdentity,
+});
+export const groupsListInteractionsResultSchema = z.object({
+  roomId: groupRoomIdSchema,
+  interactions: z.array(groupMemberInteractionEntrySchema),
+});
+
+export const groupsRespondInteractionParamsSchema = z.strictObject({
+  ...roomIdentity,
+  memberId: groupMemberIdSchema,
+  requestId: z.union([nonblankString, z.number().int()]),
+  epoch: nonblankString,
+  result: z.unknown(),
+});
+export const groupsRespondInteractionResultSchema = z.object({
+  resolved: z.boolean(),
+});
+
+export const groupInteractionQuestionAnswerSchema = z.strictObject({
+  prompt: nonblankString.max(1000),
+  answers: z.array(nonblankString.max(2000)).max(64),
+  skipped: z.boolean().optional(),
+});
+export const groupsRecordInteractionAnswerParamsSchema = z.strictObject({
+  hostId: remotePeerHostIdSchema,
+  threadId: hostThreadIdSchema,
+  requestId: z.union([nonblankString, z.number().int()]),
+  turnId: nonblankString.optional(),
+  items: z.array(groupInteractionQuestionAnswerSchema).min(1).max(32),
+});
+export const groupsRecordInteractionAnswerResultSchema = z.object({
+  recorded: z.boolean(),
 });
 
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
@@ -627,26 +891,13 @@ export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
 export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
 export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
 export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
+export type GroupMemberRemoteHost = z.infer<typeof groupMemberRemoteHostSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
 export type GroupPendingWake = z.infer<typeof groupPendingWakeSchema>;
 export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspaceSchema>;
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
-
-/** Resolve a room's effective shared memory byte limit (defaults to `GROUP_MEMORY_MAX_BYTES`). */
-export function resolveGroupMemoryMaxBytes(
-  room?: Pick<GroupRoom, "memoryMaxBytes"> | null,
-): number {
-  return room?.memoryMaxBytes ?? GROUP_MEMORY_MAX_BYTES;
-}
-
-/** Resolve a room's effective relay hop limit (`0` = unlimited, `1..200` = finite cap). */
-export function resolveGroupMaxAgentHops(
-  room: Pick<GroupRoom, "maxAgentHops" | "relayHopLimit">,
-): number {
-  return room.relayHopLimit ?? room.maxAgentHops;
-}
 
 /**
  * Encode a relay hop limit into forward-compatible room fields: `maxAgentHops` stays in `1..20`
@@ -674,6 +925,7 @@ export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
   };
 }
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
+export type GroupInteractionAnswer = z.infer<typeof groupInteractionAnswerSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
 export type GroupsListParams = z.infer<typeof groupsListParamsSchema>;
@@ -686,6 +938,10 @@ export type GroupsUpdateParams = z.infer<typeof groupsUpdateParamsSchema>;
 export type GroupsUpdateResult = z.infer<typeof groupsUpdateResultSchema>;
 export type GroupsStopParams = z.infer<typeof groupsStopParamsSchema>;
 export type GroupsStopResult = z.infer<typeof groupsStopResultSchema>;
+export type GroupSteerStatus = z.infer<typeof groupSteerStatusSchema>;
+export type GroupSteerTarget = z.infer<typeof groupSteerTargetSchema>;
+export type GroupsSteerWakeParams = z.infer<typeof groupsSteerWakeParamsSchema>;
+export type GroupsSteerWakeResult = z.infer<typeof groupsSteerWakeResultSchema>;
 export type GroupsCancelWakeParams = z.infer<typeof groupsCancelWakeParamsSchema>;
 export type GroupsCancelWakeResult = z.infer<typeof groupsCancelWakeResultSchema>;
 export type GroupsDeleteParams = z.infer<typeof groupsDeleteParamsSchema>;
@@ -719,263 +975,35 @@ export type GroupsUpdateMemoryParams = z.infer<typeof groupsUpdateMemoryParamsSc
 export type GroupsUpdateMemoryResult = z.infer<typeof groupsUpdateMemoryResultSchema>;
 export type GroupsInspectCwdParams = z.infer<typeof groupsInspectCwdParamsSchema>;
 export type GroupsInspectCwdResult = z.infer<typeof groupsInspectCwdResultSchema>;
+export type GroupsCreateMemberThreadParams = z.infer<typeof groupsCreateMemberThreadParamsSchema>;
+export type GroupsCreateMemberThreadResult = z.infer<typeof groupsCreateMemberThreadResultSchema>;
 export type GroupMemberConfigCapabilities = z.infer<typeof groupMemberConfigCapabilitiesSchema>;
 export type GroupMemberConfigSnapshot = z.infer<typeof groupMemberConfigSnapshotSchema>;
 export type GroupsInspectMemberConfigParams = z.infer<typeof groupsInspectMemberConfigParamsSchema>;
 export type GroupsInspectMemberConfigResult = z.infer<typeof groupsInspectMemberConfigResultSchema>;
 export type GroupsUpdateMemberConfigParams = z.infer<typeof groupsUpdateMemberConfigParamsSchema>;
 export type GroupsUpdateMemberConfigResult = z.infer<typeof groupsUpdateMemberConfigResultSchema>;
-
-export const GROUP_MEMBER_MENTION_SCHEME = "group-member://";
-export const GROUP_MEMBER_MENTION_ALL_TARGET = "all";
-
-const GROUP_MEMBER_MENTION_LINK_PATTERN =
-  /\[@([^\]\n]+)\]\(group-member:\/\/([A-Za-z0-9._:%-]+)\)/gu;
-
-function sanitizeGroupMentionLabel(label: string): string {
-  const cleaned = label
-    .trim()
-    .replace(/^@+/u, "")
-    .replace(/[[\]()\n\r]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-  return cleaned.length > 0 ? cleaned : "member";
-}
-
-function encodeGroupMentionTarget(target: string): string {
-  const trimmed = target.trim();
-  if (!trimmed) throw new Error("Group mention target must not be empty");
-  return encodeURIComponent(trimmed).replace(/%3A/giu, ":");
-}
-
-function decodeGroupMentionTarget(raw: string): string | null {
-  try {
-    const decoded = decodeURIComponent(raw).trim();
-    return decoded.length > 0 ? decoded : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Format an internal group mention carrier `[@displayName](group-member://<target>)`
- * shared by the composer, Host mention parser, Agent roster, and message renderers.
- */
-export function formatGroupMemberMentionLink(label: string, target: string): string {
-  return `[@${sanitizeGroupMentionLabel(label)}](${GROUP_MEMBER_MENTION_SCHEME}${encodeGroupMentionTarget(target)})`;
-}
-
-export type GroupMentionSegment =
-  | { readonly kind: "text"; readonly text: string }
-  | {
-      readonly kind: "mention";
-      readonly label: string;
-      readonly target: string;
-      readonly raw: string;
-    };
-
-/** Split plain text into prose runs and structured `group-member://` mentions. */
-export function splitGroupMentionSegments(text: string): GroupMentionSegment[] {
-  const segments: GroupMentionSegment[] = [];
-  let cursor = 0;
-  for (const match of text.matchAll(GROUP_MEMBER_MENTION_LINK_PATTERN)) {
-    const start = match.index ?? 0;
-    const raw = match[0];
-    const label = match[1]?.trim() ?? "";
-    const decoded = match[2] ? decodeGroupMentionTarget(match[2]) : null;
-    if (!label || decoded === null) continue;
-    if (start > cursor) segments.push({ kind: "text", text: text.slice(cursor, start) });
-    segments.push({ kind: "mention", label, target: decoded, raw });
-    cursor = start + raw.length;
-  }
-  if (cursor < text.length) segments.push({ kind: "text", text: text.slice(cursor) });
-  return segments;
-}
-
-function isIndentedCodeLine(line: string): boolean {
-  return /^(?: {4}| {0,3}\t)/u.test(line);
-}
-
-/** Mask CommonMark fenced, indented, and inline code while preserving exact character offsets. */
-export function maskGroupMentionCode(content: string): string {
-  const lines = content.split("\n");
-  let fence: { run: string; quotes: number } | undefined;
-  let inParagraph = false;
-  let prevQuotes = 0;
-  const proseLines: string[] = [];
-
-  for (const line of lines) {
-    let body = line;
-    let quotes = 0;
-    while (/^ {0,3}>[ \t]?/u.test(body)) {
-      body = body.replace(/^ {0,3}>[ \t]?/u, "");
-      quotes++;
-    }
-    const blank = body.trim().length === 0;
-    if (fence && quotes < fence.quotes && !blank) fence = undefined;
-    if (quotes !== prevQuotes && isIndentedCodeLine(body)) inParagraph = false;
-    prevQuotes = quotes;
-
-    const marker = /^ *(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\r]*)\r?$/u.exec(body);
-    const run = marker?.[1];
-    const rest = marker?.[2] ?? "";
-    if (fence) {
-      if (run && run[0] === fence.run[0] && run.length >= fence.run.length && !rest.trim()) {
-        fence = undefined;
-        inParagraph = false;
-      }
-      proseLines.push(" ".repeat(line.length));
-      continue;
-    }
-    if (blank) {
-      inParagraph = false;
-      proseLines.push(" ".repeat(line.length));
-      continue;
-    }
-    if (!inParagraph && isIndentedCodeLine(body)) {
-      proseLines.push(" ".repeat(line.length));
-      continue;
-    }
-    if (run && (run[0] === "~" || !rest.includes("`"))) {
-      fence = { run, quotes };
-      inParagraph = false;
-      proseLines.push(" ".repeat(line.length));
-      continue;
-    }
-
-    inParagraph = true;
-    proseLines.push(body.padStart(line.length, " "));
-  }
-
-  return proseLines
-    .join("\n")
-    .split(/(\n\s*\n)/u)
-    .map((paragraph) => {
-      const runs = [...paragraph.matchAll(/`+/gu)];
-      const nextByLength = new Map<number, number>();
-      const closing: (number | undefined)[] = [];
-      for (let i = runs.length - 1; i >= 0; i--) {
-        const length = runs[i]![0].length;
-        closing[i] = nextByLength.get(length);
-        nextByLength.set(length, i);
-      }
-      let output = "";
-      let cursor = 0;
-      for (let i = 0; i < runs.length; i++) {
-        const start = runs[i]!.index;
-        const end = closing[i];
-        if (end === undefined) continue;
-        let escapes = 0;
-        while (paragraph[start - escapes - 1] === "\\") escapes++;
-        if (escapes % 2) continue;
-        const endOffset = runs[end]!.index + runs[end]![0].length;
-        // A non-whitespace gap prevents multi-word mentions from matching across inline code.
-        output += paragraph.slice(cursor, start) + "\0".repeat(endOffset - start);
-        cursor = endOffset;
-        i = end;
-      }
-      return output + paragraph.slice(cursor);
-    })
-    .join("");
-}
-
-/** Replace internal `group-member://` carriers with readable `@label` text for excerpts/previews. */
-export function stripGroupMentionLinks(text: string): string {
-  return text.replace(
-    GROUP_MEMBER_MENTION_LINK_PATTERN,
-    (full, label: string, rawTarget: string) =>
-      label.trim() && decodeGroupMentionTarget(rawTarget) !== null ? `@${label.trim()}` : full,
-  );
-}
-
-export interface ParsedGroupContextEntry {
-  readonly seq?: number;
-  readonly from: string;
-  readonly senderType?: "user" | "agent" | "system";
-  readonly content: string;
-}
-
-export interface ParsedGroupContextMessage {
-  readonly roomTitle: string;
-  readonly roomId?: string;
-  readonly you?: string;
-  readonly messages: readonly ParsedGroupContextEntry[];
-  readonly hasOmittedEarlier: boolean;
-}
-
-function unescapeGroupXml(text: string): string {
-  return text.replace(/&(amp|lt|gt|quot|#(\d+));/gu, (full, entity: string, digits?: string) => {
-    if (digits !== undefined) return String.fromCharCode(Number(digits));
-    switch (entity) {
-      case "amp":
-        return "&";
-      case "lt":
-        return "<";
-      case "gt":
-        return ">";
-      case "quot":
-        return '"';
-      default:
-        return full;
-    }
-  });
-}
-
-function readXmlAttribute(attrs: string, name: string): string | undefined {
-  const match = new RegExp(`(?:^|\\s)${name}="([^"]*)"`, "u").exec(attrs);
-  return match?.[1] === undefined ? undefined : unescapeGroupXml(match[1]);
-}
-
-/**
- * Parse a `<codexhost_group ...>...</codexhost_group>` wake envelope sent to a member Thread
- * into display-ready structured data, supporting both slim and legacy envelopes.
- */
-export function parseGroupContextMessage(text: string): ParsedGroupContextMessage | null {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("<codexhost_group ") || !trimmed.endsWith("</codexhost_group>")) {
-    return null;
-  }
-  const openMatch = /^<codexhost_group(\s[^>]*)>/u.exec(trimmed);
-  if (!openMatch?.[1]) return null;
-  const openAttrs = openMatch[1];
-  const roomTitle = readXmlAttribute(openAttrs, "room");
-  if (roomTitle === undefined) return null;
-  const roomId = readXmlAttribute(openAttrs, "room_id");
-  const you = readXmlAttribute(openAttrs, "you");
-
-  const messagesOpen = trimmed.indexOf("<messages>");
-  const messagesClose = trimmed.lastIndexOf("</messages>");
-  if (messagesOpen < 0 || messagesClose < messagesOpen) return null;
-
-  const inner = trimmed.slice(messagesOpen + "<messages>".length, messagesClose);
-  const messages: ParsedGroupContextEntry[] = [];
-  const msgPattern = /<msg(\s[^>]*)>([\s\S]*?)<\/msg>/gu;
-  for (const match of inner.matchAll(msgPattern)) {
-    const attrs = match[1] ?? "";
-    const rawContent = match[2] ?? "";
-    const from = readXmlAttribute(attrs, "from") ?? "user";
-    const seqRaw = readXmlAttribute(attrs, "seq");
-    const seq = seqRaw !== undefined && /^\d+$/u.test(seqRaw) ? Number(seqRaw) : undefined;
-    const senderTypeRaw = readXmlAttribute(attrs, "sender_type");
-    const senderType =
-      senderTypeRaw === "user" || senderTypeRaw === "agent" || senderTypeRaw === "system"
-        ? senderTypeRaw
-        : from === "user"
-          ? "user"
-          : "agent";
-    messages.push({
-      ...(seq === undefined ? {} : { seq }),
-      from,
-      senderType,
-      content: unescapeGroupXml(rawContent),
-    });
-  }
-
-  return {
-    roomTitle,
-    ...(roomId === undefined ? {} : { roomId }),
-    ...(you === undefined ? {} : { you }),
-    messages,
-    hasOmittedEarlier: trimmed.slice(0, messagesOpen).includes("Earlier messages ("),
-  };
-}
+export type GroupMemberUsageSnapshot = z.infer<typeof groupMemberUsageSnapshotSchema>;
+export type GroupsInspectUsageParams = z.infer<typeof groupsInspectUsageParamsSchema>;
+export type GroupsInspectUsageResult = z.infer<typeof groupsInspectUsageResultSchema>;
+export type GroupsCompactMemberParams = z.infer<typeof groupsCompactMemberParamsSchema>;
+export type GroupsCompactMemberResult = z.infer<typeof groupsCompactMemberResultSchema>;
+export type GroupLocalFileOpenMode = z.infer<typeof groupLocalFileOpenModeSchema>;
+export type GroupsUploadAttachmentParams = z.infer<typeof groupsUploadAttachmentParamsSchema>;
+export type GroupsUploadAttachmentResult = z.infer<typeof groupsUploadAttachmentResultSchema>;
+export type GroupsReadAttachmentImageParams = z.infer<typeof groupsReadAttachmentImageParamsSchema>;
+export type GroupsReadAttachmentImageResult = z.infer<typeof groupsReadAttachmentImageResultSchema>;
+export type GroupsOpenLocalFileParams = z.infer<typeof groupsOpenLocalFileParamsSchema>;
+export type GroupsOpenLocalFileResult = z.infer<typeof groupsOpenLocalFileResultSchema>;
+export type GroupMemberInteractionEntry = z.infer<typeof groupMemberInteractionEntrySchema>;
+export type GroupsListInteractionsParams = z.infer<typeof groupsListInteractionsParamsSchema>;
+export type GroupsListInteractionsResult = z.infer<typeof groupsListInteractionsResultSchema>;
+export type GroupsRespondInteractionParams = z.infer<typeof groupsRespondInteractionParamsSchema>;
+export type GroupsRespondInteractionResult = z.infer<typeof groupsRespondInteractionResultSchema>;
+export type GroupInteractionQuestionAnswer = z.infer<typeof groupInteractionQuestionAnswerSchema>;
+export type GroupsRecordInteractionAnswerParams = z.infer<
+  typeof groupsRecordInteractionAnswerParamsSchema
+>;
+export type GroupsRecordInteractionAnswerResult = z.infer<
+  typeof groupsRecordInteractionAnswerResultSchema
+>;

@@ -18,10 +18,12 @@ import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { GuideArtworkGit } from "./GitIcon.tsx";
 import { GitTitle, type GitTitleInjected } from "./GitTitle.tsx";
-import type { GitWorkbenchInjected } from "./GitWorkbench.tsx";
-import { LazyGitBody } from "./LazyGitBody.tsx";
-import { GIT_LOCALE_NS, en, zh } from "./git-locales.ts";
-import { GitWorkbenchStore } from "./git-store.ts";
+import { LazyGitBody, type LazyGitBodyInjected } from "./LazyGitBody.tsx";
+import { en, zh } from "./git-locales.ts";
+import type {} from "./git-locales.ts";
+import { LazyGitWorkbenchStore, type GitStoreHandle } from "./git-store-loader.ts";
+
+const GIT_LOCALE_NS = "codexhostGit";
 
 export const GIT_TAB_KIND = "git";
 export const GIT_TAB_ID = "@codexhost/ui-sidebar-git";
@@ -90,10 +92,10 @@ export function insertTextToSessionComposer(
   return true;
 }
 
-export function registerGitSidebar(ctx: ClientContext, sharedStore?: GitWorkbenchStore): void {
+export function registerGitSidebar(ctx: ClientContext, sharedStore?: GitStoreHandle): void {
   const t = ctx.locale.bind(GIT_LOCALE_NS);
   const ownsStore = sharedStore === undefined;
-  const store = sharedStore ?? new GitWorkbenchStore();
+  const store = sharedStore ?? new LazyGitWorkbenchStore();
 
   ctx.effect(
     () => ctx.locale.register(GIT_LOCALE_NS, { zh, en }),
@@ -158,7 +160,7 @@ export function registerGitSidebar(ctx: ClientContext, sharedStore?: GitWorkbenc
     "ui-codexhost: git sidebar tab type",
   );
 
-  const bodyInject: GitWorkbenchInjected = {
+  const bodyInject: LazyGitBodyInjected = {
     store,
     insertTextToChat: (sessionId, text) => insertTextToSessionComposer(ctx, sessionId, text),
     getLocale: () => ctx.locale.getLocale().active,
@@ -191,7 +193,7 @@ export function registerGitSidebar(ctx: ClientContext, sharedStore?: GitWorkbenc
             name: "sidebar.right.pane.tab",
             key: GIT_TAB_ID,
             locale: GIT_LOCALE_NS,
-            inject: (): GitWorkbenchInjected => bodyInject,
+            inject: (): LazyGitBodyInjected => bodyInject,
           },
           LazyGitBody,
         ),

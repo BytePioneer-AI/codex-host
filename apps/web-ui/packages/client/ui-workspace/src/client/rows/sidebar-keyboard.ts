@@ -1,21 +1,76 @@
 import type { KeyboardEvent } from "react";
+import { threadTreeRowKeyPrefix } from "../thread-tree.ts";
 
-/** Only real, visible navigation rows; exit-animation clones and collapsed subtrees are skipped without forcing layout. */
-function rowsIn(tree: HTMLElement): HTMLElement[] {
-  return [...tree.querySelectorAll<HTMLElement>("[data-row-key]")].filter(
-    (row) => !row.closest("[hidden], [inert]") && !row.matches(":disabled"),
-  );
+const rowSelector = "[data-row-key]";
+
+function isNavigableRow(row: HTMLElement): boolean {
+  if (row.closest("[hidden], [inert]") || row.matches(":disabled")) return false;
+  if (typeof row.checkVisibility === "function")
+    return row.checkVisibility({ checkVisibilityCSS: true });
+
+  // Older WebViews lack checkVisibility. Check styles without measuring row geometry.
+  const { display, visibility } = getComputedStyle(row);
+  if (display === "none" || display === "contents" || visibility !== "visible") return false;
+  for (let parent = row.parentElement; parent; parent = parent.parentElement) {
+    const style = getComputedStyle(parent);
+    if (style.display === "none" || style.contentVisibility === "hidden") return false;
+  }
+  return true;
+}
+
+const pendingTabStopTrees = new WeakSet<HTMLElement>();
+
+function hasValidSidebarTabStop(tree: HTMLElement): boolean {
+  const current = tree.querySelector<HTMLElement>(`${rowSelector}[tabindex="0"]`);
+  return current !== null && isNavigableRow(current);
+}
+
+/**
+ * Coalesce non-urgent tab-stop refreshes into a post-paint macrotask to avoid mid-frame style recalcs.
+ * When the tree currently has no valid navigable tab stop (initial mount, search results mount,
+ * or after the active entry row was removed), sync synchronously so Tab never skips the tree.
+ */
+export function scheduleSidebarTabStop(tree: HTMLElement | null): void {
+  if (!tree) return;
+  if (typeof requestAnimationFrame !== "function" || !hasValidSidebarTabStop(tree)) {
+    syncSidebarTabStop(tree);
+    return;
+  }
+  if (pendingTabStopTrees.has(tree)) return;
+  pendingTabStopTrees.add(tree);
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      pendingTabStopTrees.delete(tree);
+      if (tree.isConnected) syncSidebarTabStop(tree);
+    }, 120);
+  });
+}
+
+/** Move an initialized tree's Tab entry without checking visibility on unrelated rows. */
+export function focusSidebarTabStop(tree: HTMLElement | null, target: EventTarget | null): void {
+  if (!tree) return;
+  const row = target instanceof Element ? target.closest<HTMLElement>(rowSelector) : null;
+  if (row && tree.contains(row) && row.hasAttribute("tabindex") && isNavigableRow(row)) {
+    const entries = tree.querySelectorAll<HTMLElement>(`${rowSelector}[tabindex="0"]`);
+    if (entries.length === 1) {
+      const previous = entries[0]!;
+      if (previous !== row) previous.tabIndex = -1;
+      if (row.tabIndex !== 0) row.tabIndex = 0;
+      return;
+    }
+  }
+  syncSidebarTabStop(tree);
 }
 
 /** One Tab entry per tree. Tab within a focused row still reaches its actions. */
 export function syncSidebarTabStop(tree: HTMLElement | null): void {
   if (!tree) return;
-  const rows = rowsIn(tree);
-  const focused = document.activeElement?.closest<HTMLElement>("[data-row-key]");
+  const rows = [...tree.querySelectorAll<HTMLElement>(rowSelector)];
+  const focused = document.activeElement?.closest<HTMLElement>(rowSelector);
   const entry =
-    rows.find((row) => row === focused) ??
-    rows.find((row) => row.getAttribute("aria-selected") === "true") ??
-    rows[0];
+    rows.find((row) => row === focused && isNavigableRow(row)) ??
+    rows.find((row) => row.getAttribute("aria-selected") === "true" && isNavigableRow(row)) ??
+    rows.find(isNavigableRow);
   for (const row of rows) {
     const next = row === entry ? 0 : -1;
     if (!row.hasAttribute("tabindex") || row.tabIndex !== next) row.tabIndex = next;
@@ -36,9 +91,8 @@ export function navigateSidebar(event: KeyboardEvent<HTMLDivElement>): void {
   const tree = event.currentTarget;
   const row = event.target;
   // Menu buttons and portaled menu items own their keyboard behavior.
-  if (!(row instanceof HTMLElement) || !row.matches("[data-row-key]") || !tree.contains(row))
-    return;
-  const rows = rowsIn(tree);
+  if (!(row instanceof HTMLElement) || !row.matches(rowSelector) || !tree.contains(row)) return;
+  const rows = [...tree.querySelectorAll<HTMLElement>(rowSelector)].filter(isNavigableRow);
   const index = rows.indexOf(row);
   if (index < 0) return;
   const groupRow = row.matches('[role="treeitem"][aria-expanded]');
@@ -70,13 +124,15 @@ export function navigateSidebar(event: KeyboardEvent<HTMLDivElement>): void {
       else {
         const parent = row.dataset.threadParent;
         if (parent !== undefined) {
-          // A tree's rows share one key prefix: `recent:`, `session:` or `linked:<group>:`.
+          // A tree's rows share one key prefix: `recent:`, `session:`, `linked:<group>:`,
+          // or `<placement>-group:<roomId>:` / `group:<roomId>:`.
           const key = row.dataset.rowKey ?? "";
-          const prefix = key.startsWith("linked:")
-            ? key.slice(0, key.indexOf(":", "linked:".length) + 1)
-            : key.startsWith("recent:")
-              ? "recent:"
-              : "session:";
+          const direct = rows.find((candidate) => candidate.dataset.rowKey === parent);
+          if (direct) {
+            next = direct;
+            break;
+          }
+          const prefix = threadTreeRowKeyPrefix(key);
           next = rows.find((candidate) => candidate.dataset.rowKey === `${prefix}${parent}`);
           break;
         }

@@ -1,10 +1,78 @@
 export { readRuntimeMetadata } from "./runtime-metadata.js";
-export type {
-  ArtifactDownloadProgress,
-  ArtifactDownloader,
-  ArtifactDownloadResult,
-  ArtifactSource,
+export {
+  UPDATE_ERROR_MAX_LENGTH,
+  formatUpdateError,
+  sanitizeUpdateErrorText,
+  type FormatUpdateErrorOptions,
+} from "./error-format.js";
+export {
+  artifactCandidateUrls,
+  downloadArtifact,
+  type ArtifactDownloadProgress,
+  type ArtifactDownloader,
+  type ArtifactDownloadResult,
+  type ArtifactSource,
+  type DownloadArtifactOptions,
 } from "./artifact.js";
+export {
+  DOWNLOAD_PING_PLATFORMS,
+  buildReleaseDownloadPingPayload,
+  inferReleaseDownloadSource,
+  reportReleaseDownload,
+  resolveDownloadPingUrl,
+  type DownloadPingPlatform,
+  type ReleaseDownloadPingPayload,
+  type ReleaseDownloadReporter,
+  type ReleaseDownloadSource,
+  type ReportReleaseDownloadOptions,
+} from "./download-telemetry.js";
+export {
+  OFFICIAL_R2_HOST,
+  fetchWithAllowedRedirects,
+  inferRedirectPolicy,
+  isAllowedCnbHost,
+  isAllowedGitHubHost,
+  isAllowedGitHubStaticHost,
+  isAllowedR2Host,
+  validateAllowedHttpsUrl,
+  type RedirectHostPolicy,
+  type SafeRedirectFetchOptions,
+  type SafeRedirectFetchResult,
+} from "./safe-fetch.js";
+export {
+  CODEXHOST_GITHUB_LATEST_MANIFEST_URL,
+  cnbTagManifestUrl,
+  fetchLatestGitHubManifestRelease,
+  fetchReleaseAnnouncementFromManifests,
+  githubLatestManifestUrl,
+  githubTagManifestUrl,
+  parseReleaseManifest,
+  parseReleaseManifestAnnouncement,
+  r2TagManifestUrl,
+  readBoundedResponseText,
+  resolveLatestGitHubTagViaHead,
+  type GitHubStaticManifestFetchOptions,
+  type ReleaseAnnouncementFetchOptions,
+  type ReleaseManifestParseOptions,
+} from "./release-manifest.js";
+export {
+  attachMirrorDownloadCandidates,
+  fetchLatestCnbRelease,
+  fetchLatestR2Release,
+  fetchLatestRelease,
+  parseCnbReleaseManifest,
+  raceReleaseDiscovery,
+  raceReleaseDiscoveryDetailed,
+  type CnbMirrorOptions,
+  type CnbReleaseFetchOptions,
+  type CnbReleaseParseOptions,
+  type LatestReleaseFetchOptions,
+  type R2MirrorOptions,
+  type R2ReleaseFetchOptions,
+  type RaceReleaseDiscoveryOptions,
+  type RaceReleaseDiscoveryResult,
+  type ReleaseDiscoverySource,
+} from "./cnb-release.js";
 export {
   UPDATE_RUNTIME_ENV,
   defaultUpdateStateDirectory,
@@ -17,13 +85,24 @@ export {
   type ResolveNpmRuntimePathsOptions,
 } from "./distribution.js";
 export {
+  CODEXHOST_CNB_LATEST_MANIFEST_URL,
   CODEXHOST_LATEST_RELEASE_URL,
+  CODEXHOST_R2_LATEST_MANIFEST_URL,
+  OFFICIAL_CNB_REPO,
+  OFFICIAL_GITHUB_REPO,
+  OFFICIAL_R2_MIRROR_ORIGIN,
+  cnbAssetDownloadUrl,
+  cnbLatestManifestUrl,
   compareSemanticVersions,
   expectedInstallerAssetName,
   fetchGitHubReleaseAnnouncement,
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseConditional,
+  githubAssetDownloadUrl,
+  githubReleaseNotesUrl,
   parseLatestGitHubRelease,
+  r2AssetDownloadUrl,
+  r2LatestManifestUrl,
   selectInstallerReleaseArtifact,
   type CodexhostLatestRelease,
   type CodexhostReleaseAsset,
@@ -47,7 +126,10 @@ export {
   type VerifiedStagedArtifact,
   type VerifyStagedNpmOptions,
 } from "./staging.js";
-export { parseReleaseAnnouncementMarkdown } from "./release-announcement.js";
+export {
+  parseReleaseAnnouncementMarkdown,
+  stripGitHubReleaseSections,
+} from "./release-announcement.js";
 export {
   createNpmReleaseAvailability,
   fetchLatestNpmRelease,

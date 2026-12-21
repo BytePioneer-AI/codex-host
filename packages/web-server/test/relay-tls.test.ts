@@ -8,14 +8,14 @@ import { Duplex } from "node:stream";
 import { connect, createSecureContext, type ConnectionOptions } from "node:tls";
 import { it, type TestContext } from "node:test";
 import { headers } from "@codexhost/remote-relay/protocol";
-import { RelayTls } from "../src/remote-relay/tls.ts";
+import { RelayTls, RELAY_TLS_HANDSHAKE_TIMEOUT_MS } from "../src/remote-relay/tls.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import { credentials } from "./support/relay.ts";
 
-async function fixture(t: TestContext, halfCloseTimeoutMs?: number) {
+async function fixture(t: TestContext, halfCloseTimeoutMs?: number, handshakeTimeoutMs?: number) {
   const http = createServer();
   const trust = new RequestTrust(undefined);
-  const tls = new RelayTls(http, trust, halfCloseTimeoutMs);
+  const tls = new RelayTls(http, trust, halfCloseTimeoutMs, handshakeTimeoutMs);
   const server = createHttp2Server();
   const serverStreams: Array<import("node:http2").ServerHttp2Stream> = [];
   server.on("stream", (stream) => {
@@ -127,9 +127,11 @@ it("closes missing/mismatched challenges and ordinary connections without a cert
 
 it(
   "closes a half ClientHello after the shared ten-second deadline",
-  { timeout: 15_000 },
+  { timeout: 5_000 },
   async (t) => {
-    const f = await fixture(t);
+    assert.equal(RELAY_TLS_HANDSHAKE_TIMEOUT_MS, 10_000);
+    const handshakeTimeoutMs = 500;
+    const f = await fixture(t, undefined, handshakeTimeoutMs);
     let capture!: (bytes: Buffer) => void;
     const hello = new Promise<Buffer>((resolve) => {
       capture = resolve;
@@ -145,13 +147,20 @@ it(
     phone.on("error", () => {});
     t.after(() => phone.destroy());
     const bytes = await hello;
+    const start = performance.now();
     const stream = f.stream();
     stream.on("error", () => {});
-    const start = performance.now();
-    stream.write(bytes.subarray(0, bytes.length / 2));
-    await once(stream, "close");
-    assert.ok(performance.now() - start >= 9_500);
-    assert.ok(performance.now() - start < 12_000);
+    const closed = once(stream, "close");
+    await once(stream, "response");
+    const serverStream = f.serverStreams.at(-1)!;
+    const receivedHalfHello = new Promise<void>((resolve) => {
+      serverStream.once("data", () => resolve());
+    });
+    stream.write(bytes.subarray(0, Math.floor(bytes.length / 2)));
+    await receivedHalfHello;
+    assert.equal(serverStream.destroyed, false);
+    await closed;
+    assert.ok(performance.now() - start >= handshakeTimeoutMs - 5);
   },
 );
 

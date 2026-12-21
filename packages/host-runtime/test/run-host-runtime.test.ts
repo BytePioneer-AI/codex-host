@@ -1,9 +1,12 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
 
 import {
   createRemoteOfficialAppServerPlan,
@@ -14,6 +17,78 @@ import {
 } from "../src/run-host-runtime.js";
 
 describe("Host Runtime composition", () => {
+  it.skipIf(process.platform === "win32")(
+    "accepts SSH initialization before the shared native Host is ready",
+    async () => {
+      const root = mkdtempSync("/tmp/ch-relay-");
+      const runtime = path.resolve("packages/host-runtime/dist/main.js");
+      const launcher = path.join(root, "launcher");
+      const sockets = path.join(root, ".codex", "app-server-control");
+      // Hold host ensure at an external boundary until the actual transport has replied.
+      writeFileSync(
+        launcher,
+        `#!/bin/sh
+set -eu
+[ "$1 $2" = "host ensure" ]
+touch "$HOME/starting"
+while [ ! -f "$HOME/release" ] && [ -d "$HOME" ]; do sleep 0.05; done
+exit 1
+`,
+        { mode: 0o700 },
+      );
+      const child = spawn(process.execPath, [runtime, "app-server", "--listen", "unix://"], {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH,
+          HOME: root,
+          CODEX_HOME: path.join(root, ".codex"),
+          CODEXHOST_DATA_DIR: path.join(root, "ssh"),
+          CODEXHOST_SHARED_DATA_DIR: path.join(root, "shared"),
+          CODEXHOST_SSH_NATIVE_HOST: "shared",
+          CODEXHOST_HOST_RUNTIME_PATH: runtime,
+          CODEXHOST_LAUNCHER_EXECUTABLE: launcher,
+          CODEXHOST_STOCK_CODEX_PATH: process.execPath,
+          CODEXHOST_EXTERNAL_CLIENT_PORT: "off",
+          CODEXHOST_DISABLE_DEFAULT_EXTENSIONS: "1",
+        },
+        stdio: "ignore",
+      });
+      const exited = once(child, "exit");
+      let socket: WebSocket | undefined;
+      try {
+        await vi.waitFor(
+          () => {
+            expect(existsSync(path.join(root, "starting"))).toBe(true);
+            expect(statSync(path.join(sockets, "codexhost-threads.sock")).isSocket()).toBe(true);
+          },
+          { timeout: 5000 },
+        );
+        const signal = AbortSignal.timeout(3000);
+        socket = new WebSocket(`ws+unix://${path.join(sockets, "app-server-control.sock")}:/`);
+        await once(socket, "open", { signal });
+        const reply = once(socket, "message", { signal });
+        socket.send(
+          JSON.stringify({
+            id: 1,
+            method: "initialize",
+            params: { clientInfo: { name: "ssh-test", version: "1" } },
+          }),
+        );
+        expect(JSON.parse(String((await reply)[0]))).toMatchObject({
+          id: 1,
+          result: { userAgent: "codexhost", codexHome: path.join(root, ".codex") },
+        });
+      } finally {
+        socket?.terminate();
+        writeFileSync(path.join(root, "release"), "");
+        child.kill();
+        await exited;
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    10000,
+  );
+
   it("pins a directly launched remote Runtime to its own packaged CLI and Node", () => {
     const root = mkdtempSync(path.join(tmpdir(), "cx-runtime-cli-"));
     const runtime = path.join(root, "app", "host-runtime.mjs");

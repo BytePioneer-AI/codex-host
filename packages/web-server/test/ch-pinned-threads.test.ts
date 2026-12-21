@@ -301,6 +301,51 @@ it("projects official and External pins on Web refresh and confirms both pin dir
   );
 });
 
+it("confirms ordered snapshots and reconciles a lost pin move reply without replay", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-pin-reorder-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChHost();
+  for (const id of ["a", "b"]) host.add(id, root);
+  host.pinnedIds = ["a", "b"];
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const sessions = new ChSessions(host, workspaces, new EventHub(root));
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry(),
+    streams = new StreamRegistry();
+  workspaces.register(rpc, streams);
+  sessions.register(rpc, streams);
+  workspaces.setReferencePins(host.pinnedIds);
+  workspaces.setRemotePins(["other"]);
+  const original = host.request.bind(host);
+  const moves: unknown[] = [];
+  host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method !== "codexhost/thread/pins/reorder") return original<T>(method, params);
+    moves.push(params);
+    host.pinnedIds = ["b", "a"];
+    return { threadIds: ["b"] } as T; // Incomplete reply to an applied write.
+  };
+  const move = (targetSessionId: string) =>
+    rpc.dispatch("workspace/reorderPinnedSession", {
+      args: {
+        request: {
+          sessionId: "b",
+          targetSessionId,
+          position: "before",
+          expectedSessionIds: ["a", "b"],
+        },
+      },
+    });
+  assert.equal((await move("other")).ok, false);
+  const reply = await move("a");
+  assert.ok(!reply.ok);
+  assert.equal(reply.error.code, "host/pins-unconfirmed");
+  assert.deepEqual(moves, [
+    { threadId: "b", targetThreadId: "a", position: "before", expectedThreadIds: ["a", "b"] },
+  ]);
+  assert.deepEqual(workspaces.pinnedSessionIds(), ["b", "a", "other"]);
+  assert.deepEqual(host.pinWrites, []);
+});
+
 it("serializes polling with pin changes so a slow old snapshot cannot undo a confirmed command", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-pins-order-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -329,6 +374,38 @@ it("serializes polling with pin changes so a slow old snapshot cannot undo a con
   host.pinError = undefined;
   await pins.sync({ threadId: "new", pinned: false });
   assert.deepEqual(observed.at(-1), []);
+});
+
+it("rejects pin, unpin and reorder writes queued behind a read when sessions close", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-pins-close-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChHost();
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const pins = new ChPinnedThreads(host, workspaces);
+  const started = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<string[]>();
+  host.pins = () => {
+    started.resolve();
+    return read.promise;
+  };
+  const polling = pins.refresh();
+  await started.promise;
+  const writes = [
+    pins.sync({ threadId: "c", pinned: true }),
+    pins.sync({ threadId: "a", pinned: false }),
+    pins.sync({
+      threadId: "b",
+      targetThreadId: "a",
+      position: "before",
+      expectedThreadIds: ["a", "b"],
+    }),
+  ];
+  pins.close();
+  read.resolve(["a", "b"]);
+  await polling;
+  await Promise.all(writes.map((write) => assert.rejects(write, { code: "session/closed" })));
+  assert.deepEqual(await pins.refresh(), []);
+  assert.deepEqual(workspaces.pinnedSessionIds(), []);
 });
 
 it("pins and unpins through the realtime Host with no Desktop connection", async (t) => {

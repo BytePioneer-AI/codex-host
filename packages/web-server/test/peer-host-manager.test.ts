@@ -813,7 +813,9 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
       const isExt = String(params.threadId).startsWith("ext");
       res.end(
         JSON.stringify({
-          result: isExt ? { owner: "external", harnessId: "claude-code" } : { owner: "codex" },
+          result: isExt
+            ? { owner: "external", harnessId: "claude-code", nativeAutoTitle: true }
+            : { owner: "codex" },
         }),
       );
       return;
@@ -945,15 +947,23 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
   assert.equal(postList.rows[0]?.id, "codex-thread-1");
   assert.equal(postList.harnessIds.get("codex-thread-1"), "codex");
 
-  // 2. External Harness startSelected + prompt also succeeds cleanly.
-  await call({
+  // 2. External Harness startSelected + prompt also succeeds cleanly (and forwards roleSlug/thinkingOptionId).
+  const started = await call({
     kind: "startSelected",
     hostId,
     epoch,
     cwd: root,
     harnessId: "claude-code",
     model: "codexhost-harness:claude-code:haiku",
-  });
+    roleSlug: "remote-reviewer",
+    thinkingOptionId: null,
+  } as Parameters<typeof call>[0]);
+  assert.partialDeepStrictEqual(started, { nativeAutoTitle: true });
+  const extStartCall = rpcCalls.find(
+    (c) => c.method === "thread/start" && c.params.model === "codexhost-harness:claude-code:haiku",
+  );
+  assert.equal(extStartCall?.params.roleSlug, "remote-reviewer");
+  assert.equal(extStartCall?.params.thinkingOptionId, null);
   await call({
     kind: "prompt",
     hostId,
@@ -3602,6 +3612,7 @@ it("keeps peer in connecting/offline state until event stream hello arrives", as
   const store = new PeerHostStore(new DataDir(root));
   const manager = new PeerHostManager(store, async () => [], new EventHub(root), {
     allowLoopback: true,
+    reconnectGraceMs: 40,
   });
   t.after(() => {
     manager.close();

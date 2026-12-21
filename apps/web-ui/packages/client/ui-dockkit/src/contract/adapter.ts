@@ -41,6 +41,12 @@ export interface DockLabels {
   readonly closeTabKeys?: readonly string[] | undefined;
   /** The strip's add control, which seats the embedder's seeded tab. */
   readonly addTab: string;
+  /** The strip's overflow menu trigger, listing all tabs in the pane. */
+  readonly allTabs?: string | undefined;
+  /** Send a docked tab out into a floating panel from its context menu. */
+  readonly floatTab?: string | undefined;
+  /** Live hint shown on the drag preview once a tab is pulled clear of the docked surface. */
+  readonly floatDropHint?: string | undefined;
   /** Send a floating panel back into the docked tree. */
   readonly dockFloat: string;
   /** Close a floating panel. */

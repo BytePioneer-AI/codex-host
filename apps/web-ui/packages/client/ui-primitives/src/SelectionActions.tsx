@@ -40,6 +40,13 @@ export interface SelectionAnnotationDraft {
   readonly anchor?: ResponseAnnotationAnchor;
 }
 
+/** Optional extra action rendered beside the default selection actions. */
+export interface SelectionExtraAction {
+  readonly id: string;
+  readonly label: string;
+  readonly onSelect: (draft: SelectionAnnotationDraft, host: Element) => boolean;
+}
+
 /** Owner-provided copy for the action. */
 export interface SelectionActionsLabels extends SelectionCommentLabels {
   /** Button label: attach the selection to the chat. */
@@ -197,12 +204,14 @@ interface ComposingSelection extends AnswerSelection {
 export function SelectionActions({
   labels,
   onAdd,
+  extraActions,
   container,
   portalZIndex,
   onComposingAnswerChange,
 }: {
   labels: SelectionActionsLabels;
   onAdd: (annotation: SelectionAnnotationDraft, host: Element) => boolean;
+  extraActions?: readonly SelectionExtraAction[] | undefined;
   container: RefObject<Element | null>;
   /** The toolbar and note editor are both portaled outside the originating surface. */
   portalZIndex?: number | undefined;
@@ -494,6 +503,25 @@ export function SelectionActions({
       >
         <span>{labels.comment}</span>
       </button>
+      {extraActions?.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          className={css.action}
+          data-selection-extra-action={action.id}
+          onClick={() => {
+            if (!stillInTranscript()) return;
+            const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
+            const draft: SelectionAnnotationDraft =
+              anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
+            if (!action.onSelect(draft, selection.host)) return;
+            clearSelection(selection.host);
+            updateSelection(null);
+          }}
+        >
+          <span>{action.label}</span>
+        </button>
+      ))}
     </div>,
     document.body,
   );

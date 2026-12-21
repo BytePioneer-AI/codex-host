@@ -57,7 +57,20 @@ import type { NativeThreadProgress, ThreadHandoffMetadata } from "@codexhost/sha
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
-import { SelectionActions } from "./SelectionActions.tsx";
+import {
+  SelectionActions,
+  type SelectionAnnotationDraft,
+  type SelectionExtraAction,
+} from "./SelectionActions.tsx";
+
+/** Cancelable window event dispatched when the user asks about a main-chat selection in a Side Chat. */
+export const SIDE_CHAT_QUOTE_ASK_EVENT = "codexhost:side-chat-quote-ask" as const;
+
+export interface SideChatQuoteAskDetail {
+  readonly sessionId: string;
+  readonly text: string;
+  readonly action: "ask";
+}
 import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
@@ -341,6 +354,36 @@ export function ChatView({
     !removed &&
     (subagent === null ||
       (subagent.address.mode === "continuable" && subagent.parentAvailable === true));
+  const canAskInSideChat =
+    canAnnotate &&
+    subagent === null &&
+    !sessionId.startsWith("draft-") &&
+    !sessionId.startsWith("web-remote:");
+  const askInSideChat = useCallback(
+    (draft: SelectionAnnotationDraft): boolean => {
+      const trimmed = draft.text.trim();
+      if (!trimmed || typeof window === "undefined") return false;
+      const event = new CustomEvent<SideChatQuoteAskDetail>(SIDE_CHAT_QUOTE_ASK_EVENT, {
+        cancelable: true,
+        detail: { sessionId, text: trimmed, action: "ask" },
+      });
+      return !window.dispatchEvent(event) || event.defaultPrevented;
+    },
+    [sessionId],
+  );
+  const selectionExtraActions = useMemo<readonly SelectionExtraAction[] | undefined>(
+    () =>
+      canAskInSideChat
+        ? [
+            {
+              id: "ask-in-side-chat",
+              label: t("selection.askInSideChat"),
+              onSelect: askInSideChat,
+            },
+          ]
+        : undefined,
+    [askInSideChat, canAskInSideChat, t],
+  );
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
@@ -1046,6 +1089,7 @@ export function ChatView({
               unavailable: t("selection.commentUnavailable"),
             }}
             onAdd={attachSelection}
+            extraActions={selectionExtraActions}
             container={scroll.columnRef}
           />
         )}

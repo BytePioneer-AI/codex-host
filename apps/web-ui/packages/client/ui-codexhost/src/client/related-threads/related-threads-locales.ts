@@ -28,6 +28,7 @@ export const en = {
   "kind.sidechat": "Side chat",
   "sidechat.new": "New Side Chat",
   "sidechat.newTitle": "New Side Chat",
+  "sidechat.source.mainChat": "Main chat",
   "sidechat.boundaryHint": "Reads main thread context only; never writes back to the main thread.",
   "sidechat.empty.title": "Start a Side Chat",
   "sidechat.empty.description":
@@ -202,6 +203,7 @@ export const zh: Record<RelatedThreadsLocaleKey, string> = {
   "kind.sidechat": "侧边聊天",
   "sidechat.new": "新建侧边聊天",
   "sidechat.newTitle": "新建侧边聊天",
+  "sidechat.source.mainChat": "主会话",
   "sidechat.boundaryHint": "仅读取主会话上下文，不写入主线程",
   "sidechat.empty.title": "开启侧边聊天",
   "sidechat.empty.description": "基于主会话上下文自由提问或验证想法，不会污染主线程记录。",

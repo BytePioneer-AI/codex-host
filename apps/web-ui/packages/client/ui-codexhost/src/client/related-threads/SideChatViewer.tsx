@@ -399,6 +399,14 @@ function NewSideChatView({
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingCreated, setPendingCreated] = useState<PendingCreatedSideChat | null>(null);
+  const pendingQuote = useSyncExternalStore(
+    useCallback(
+      (listener) => store.subscribePendingSideChatQuote(sessionId, listener),
+      [sessionId, store],
+    ),
+    useCallback(() => store.getPendingSideChatQuote(sessionId), [sessionId, store]),
+    useCallback(() => store.getPendingSideChatQuote(sessionId), [sessionId, store]),
+  );
 
   const handleSubmit = useCallback(
     async (payload: SideChatComposerSubmitPayload): Promise<boolean> => {
@@ -519,6 +527,10 @@ function NewSideChatView({
         currentModelLabel={pendingCreated?.model ?? null}
         errorMessage={errorMessage}
         onDismissError={() => setErrorMessage(null)}
+        incomingQuote={pendingQuote}
+        onIncomingQuoteHandled={(id) => {
+          store.clearPendingSideChatQuote(sessionId, id);
+        }}
         onSubmit={handleSubmit}
         t={t}
       />

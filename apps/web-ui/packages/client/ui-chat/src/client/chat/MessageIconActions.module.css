@@ -58,6 +58,7 @@
 
   [data-actions-reveal="hover"]:hover .actions,
   [data-actions-reveal="hover"]:focus-within .actions,
+  [data-actions-reveal="hover"][data-actions-hovered] .actions,
   :not([data-chat-virtualized])
     > *
     :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(

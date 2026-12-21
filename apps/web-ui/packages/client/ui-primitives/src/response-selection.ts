@@ -16,6 +16,28 @@ export const EXCLUDED_SELECTION = [
 /** Editable inputs whose selections should never trigger response annotation actions. */
 const EDITABLE_SELECTION = "[contenteditable='true'], textarea, input";
 
+/**
+ * Non-prose UI chrome that routinely sits immediately adjacent to an answer body
+ * (turn-tail action rows/timestamps, buttons, aria-hidden labels). Overshooting a
+ * drag selection past the last line of an answer lands the DOM Range end inside or
+ * past these elements even though `user-select: none` prevents them from highlighting.
+ */
+const NON_SELECTABLE_CHROME = "[data-turn-tail], button, [aria-hidden='true']";
+
+function isNonSelectableChrome(el: Element): boolean {
+  if (el.closest(NON_SELECTABLE_CHROME) !== null) return true;
+  const view = el.ownerDocument.defaultView;
+  if (view === null) return false;
+  for (let cur: Element | null = el; cur !== null; cur = cur.parentElement) {
+    if (cur === el.ownerDocument.body || cur === el.ownerDocument.documentElement) break;
+    const style = view.getComputedStyle(cur);
+    const val = (style.userSelect || style.getPropertyValue("-webkit-user-select")).trim();
+    if (val === "none") return true;
+    if (val === "text" || val === "all" || val === "contain") return false;
+  }
+  return false;
+}
+
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 const SHOW_ELEMENT = 1;
@@ -74,7 +96,13 @@ export function resolveAnswerSelectionRange(root: Element, range: Range): Resolv
   if (range.collapsed) return { kind: "none" };
   const startEl = elementOfNode(range.startContainer);
   const endEl = elementOfNode(range.endContainer);
-  if (startEl?.closest(EDITABLE_SELECTION) != null || endEl?.closest(EDITABLE_SELECTION) != null) {
+  if (startEl?.closest(EDITABLE_SELECTION) != null) {
+    return { kind: "none" };
+  }
+  // If the drag ended inside an editable input/composer, allow clamping only when
+  // the selection started inside the transcript root (dragged downward past the
+  // last answer into the composer right below it).
+  if (endEl?.closest(EDITABLE_SELECTION) != null && (startEl === null || !root.contains(startEl))) {
     return { kind: "none" };
   }
 
@@ -132,7 +160,10 @@ export function resolveAnswerSelectionRange(root: Element, range: Range): Resolv
 
     const host = parent.closest("[data-selection-answer]");
     if (host === null || !root.contains(host)) {
-      // Genuine non-whitespace prose outside any answer means the selection crosses out of the answer.
+      // Non-selectable chrome (e.g. turn-tail timestamps, action buttons, status banners,
+      // or any `user-select: none` element) never counts as external selected prose.
+      if (isNonSelectableChrome(parent)) continue;
+      // Genuine non-whitespace selectable prose outside any answer means the selection crosses out of the answer.
       if (textNode.data.slice(sliceStart, sliceEnd).trim() !== "") {
         return { kind: "none" };
       }

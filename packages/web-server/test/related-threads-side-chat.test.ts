@@ -872,6 +872,50 @@ it("buildParentSideChatContext prefers final assistant messages, preserves answe
   assert.doesNotMatch(result.text, /Main thread status:/u);
 });
 
+it("buildParentSideChatContext distinguishes unread pages and keeps omission notices without excerpts", async () => {
+  const emptyLegacyHost = {
+    async request<T>() {
+      return {
+        thread: {
+          turns: [
+            { id: "t-1", status: "completed", items: [] },
+            { id: "t-2", status: "completed", items: [] },
+          ],
+        },
+      } as T;
+    },
+  };
+  const emptyLegacy = await buildParentSideChatContext(
+    emptyLegacyHost as ChHostClient,
+    { id: "parent-empty-legacy", historyMode: "legacy", cwd: tmpdir() } as ChThread,
+    { owner: "codex" },
+  );
+  assert.equal(emptyLegacy.turnCount, 0);
+  assert.match(emptyLegacy.text, /Main thread history: 2 completed turns omitted/u);
+
+  const pagedHost = {
+    async request<T>() {
+      return {
+        data: [
+          {
+            id: "t-1",
+            status: "completed",
+            items: [{ id: "u-1", type: "userMessage", content: [{ type: "text", text: "hi" }] }],
+          },
+        ],
+        nextCursor: "cursor-2",
+      } as T;
+    },
+  };
+  const paged = await buildParentSideChatContext(
+    pagedHost as ChHostClient,
+    { id: "parent-paged", cwd: tmpdir() } as ChThread,
+    { owner: "codex" },
+  );
+  assert.match(paged.text, /earlier turns not read/u);
+  assert.doesNotMatch(paged.text, /earlier completed turns omitted/u);
+});
+
 it("rejects interrupting an archived Side Chat and cleans up failed post-fork model selection without fallback", async () => {
   const mock = createInteractiveMockHost({ rejectModelSelect: true });
   mock.add("parent-ext", { owner: "external", harnessId: "pi" });

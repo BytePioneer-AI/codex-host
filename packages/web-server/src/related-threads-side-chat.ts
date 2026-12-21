@@ -81,13 +81,15 @@ function extractTextFromUserContent(content: unknown): string {
 function clipHead(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value;
   const budget = Math.max(0, maxChars - USER_TRUNCATED_MARKER.length);
-  return `${value.slice(0, budget).replace(/[\ud800-\udbff]$/u, "").trimEnd()}${USER_TRUNCATED_MARKER}`;
+  const head = value.slice(0, budget).replace(/[\ud800-\udbff]$/u, "").trimEnd();
+  return `${head}${USER_TRUNCATED_MARKER}`;
 }
 
 function clipTail(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value;
   const budget = Math.max(0, maxChars - ASSISTANT_TRUNCATED_MARKER.length);
-  return `${ASSISTANT_TRUNCATED_MARKER}${value.slice(value.length - budget).replace(/^[\udc00-\udfff]/u, "").trimStart()}`;
+  const tail = value.slice(value.length - budget).replace(/^[\udc00-\udfff]/u, "").trimStart();
+  return `${ASSISTANT_TRUNCATED_MARKER}${tail}`;
 }
 
 function extractTurnExcerpt(turn: ChTurn): { user?: string; assistant?: string } {
@@ -107,7 +109,8 @@ function extractTurnExcerpt(turn: ChTurn): { user?: string; assistant?: string }
       }
     }
   }
-  const user = userParts.length > 0 ? clipHead(userParts.join("\n"), MAX_TURN_SNIPPET_CHARS) : undefined;
+  const user =
+    userParts.length > 0 ? clipHead(userParts.join("\n"), MAX_TURN_SNIPPET_CHARS) : undefined;
   const assistantRaw =
     assistantFinalParts.length > 0
       ? assistantFinalParts.at(-1)
@@ -193,9 +196,8 @@ export async function buildParentSideChatContext(
     includedTurns += 1;
   }
   const sections = sectionsNewestFirst.reverse();
-  const hasEarlierOmitted =
+  const hasConfirmedOmittedCompleted =
     omittedByLimitOrBudget ||
-    hasMorePages ||
     (totalCompletedTurns !== undefined && totalCompletedTurns > includedTurns);
 
   const headerLines = [
@@ -214,12 +216,27 @@ export async function buildParentSideChatContext(
   ];
   if (sections.length > 0) {
     const turnsHeading =
-      totalCompletedTurns !== undefined && hasEarlierOmitted
+      totalCompletedTurns !== undefined && hasConfirmedOmittedCompleted
         ? `Recent main conversation turns (${String(includedTurns)} of ${String(totalCompletedTurns)} completed; earlier turns omitted):`
-        : hasEarlierOmitted
+        : hasConfirmedOmittedCompleted
           ? `Recent main conversation turns (${String(includedTurns)}; earlier completed turns omitted):`
-          : `Recent main conversation turns (${String(includedTurns)}):`;
+          : hasMorePages
+            ? `Recent main conversation turns (${String(includedTurns)}; earlier turns not read):`
+            : `Recent main conversation turns (${String(includedTurns)}):`;
     headerLines.push(turnsHeading, "", sections.join("\n\n---\n\n"));
+  } else if (totalCompletedTurns !== undefined && hasConfirmedOmittedCompleted) {
+    const label = totalCompletedTurns === 1 ? "turn" : "turns";
+    headerLines.push(
+      `Main thread history: ${String(totalCompletedTurns)} completed ${label} omitted (no extractable text excerpts).`,
+    );
+  } else if (hasConfirmedOmittedCompleted) {
+    headerLines.push(
+      "Main thread history: earlier completed turns omitted (no extractable text excerpts).",
+    );
+  } else if (hasMorePages) {
+    headerLines.push(
+      "Main thread history: earlier turns not read (no extractable text excerpts in recent page).",
+    );
   }
   headerLines.push("</side_chat_context>");
   return { text: headerLines.join("\n"), turnCount: includedTurns };

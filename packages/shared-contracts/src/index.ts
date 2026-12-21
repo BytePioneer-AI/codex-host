@@ -181,6 +181,7 @@ export {
   type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 export * from "./group-chat.js";
+export * from "./group-schedules.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";

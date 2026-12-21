@@ -20,6 +20,12 @@ import {
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUPS_SCHEDULES_CREATE_METHOD,
+  GROUPS_SCHEDULES_DELETE_METHOD,
+  GROUPS_SCHEDULES_LIST_METHOD,
+  GROUPS_SCHEDULES_LOGS_METHOD,
+  GROUPS_SCHEDULES_RUN_METHOD,
+  GROUPS_SCHEDULES_UPDATE_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -65,6 +71,18 @@ import {
   groupsResetMembersResultSchema,
   groupsRespondInteractionParamsSchema,
   groupsRespondInteractionResultSchema,
+  groupsSchedulesCreateParamsSchema,
+  groupsSchedulesCreateResultSchema,
+  groupsSchedulesDeleteParamsSchema,
+  groupsSchedulesDeleteResultSchema,
+  groupsSchedulesListParamsSchema,
+  groupsSchedulesListResultSchema,
+  groupsSchedulesLogsParamsSchema,
+  groupsSchedulesLogsResultSchema,
+  groupsSchedulesRunParamsSchema,
+  groupsSchedulesRunResultSchema,
+  groupsSchedulesUpdateParamsSchema,
+  groupsSchedulesUpdateResultSchema,
   groupsStopParamsSchema,
   groupsStopResultSchema,
   groupsUpdateMemberConfigParamsSchema,
@@ -1894,6 +1912,78 @@ export class WebGroups {
         throw error;
       }
       return groupsRespondInteractionResultSchema.parse(raw);
+    });
+
+    rpc.register(GROUPS_SCHEDULES_LIST_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsSchedulesListParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_LIST_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsSchedulesListResultSchema.parse(raw);
+      return {
+        schedules: result.schedules.map((item) => ({ ...item, roomId: parsed.roomId })),
+      };
+    });
+
+    rpc.register(GROUPS_SCHEDULES_CREATE_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsSchedulesCreateParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_CREATE_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsSchedulesCreateResultSchema.parse(raw);
+      return { schedule: { ...result.schedule, roomId: parsed.roomId } };
+    });
+
+    rpc.register(GROUPS_SCHEDULES_UPDATE_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsSchedulesUpdateParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_UPDATE_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsSchedulesUpdateResultSchema.parse(raw);
+      return { schedule: { ...result.schedule, roomId: parsed.roomId } };
+    });
+
+    rpc.register(GROUPS_SCHEDULES_DELETE_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsSchedulesDeleteParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_DELETE_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      return groupsSchedulesDeleteResultSchema.parse(raw);
+    });
+
+    rpc.register(GROUPS_SCHEDULES_RUN_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsSchedulesRunParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_RUN_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsSchedulesRunResultSchema.parse(raw);
+      return {
+        schedule: { ...result.schedule, roomId: parsed.roomId },
+        log: { ...result.log, roomId: parsed.roomId },
+      };
+    });
+
+    rpc.register(GROUPS_SCHEDULES_LOGS_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsSchedulesLogsParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_LOGS_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsSchedulesLogsResultSchema.parse(raw);
+      return {
+        logs: result.logs.map((entry) => ({ ...entry, roomId: parsed.roomId })),
+      };
     });
   }
 

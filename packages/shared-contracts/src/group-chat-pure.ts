@@ -140,7 +140,24 @@ export const GROUPS_OPEN_LOCAL_FILE_METHOD = "codexhost/groups/file/open";
 export const GROUPS_LIST_INTERACTIONS_METHOD = "codexhost/groups/interactions/list";
 export const GROUPS_RESPOND_INTERACTION_METHOD = "codexhost/groups/interactions/respond";
 export const GROUP_RECORD_INTERACTION_ANSWER_METHOD = "codexhost/groups/interactions/record-answer";
+export const GROUPS_SCHEDULES_LIST_METHOD = "codexhost/groups/schedules/list";
+export const GROUPS_SCHEDULES_CREATE_METHOD = "codexhost/groups/schedules/create";
+export const GROUPS_SCHEDULES_UPDATE_METHOD = "codexhost/groups/schedules/update";
+export const GROUPS_SCHEDULES_DELETE_METHOD = "codexhost/groups/schedules/delete";
+export const GROUPS_SCHEDULES_RUN_METHOD = "codexhost/groups/schedules/run";
+export const GROUPS_SCHEDULES_LOGS_METHOD = "codexhost/groups/schedules/logs";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
+
+export const GROUPS_SCHEDULES_RPC_METHODS = [
+  GROUPS_SCHEDULES_LIST_METHOD,
+  GROUPS_SCHEDULES_CREATE_METHOD,
+  GROUPS_SCHEDULES_UPDATE_METHOD,
+  GROUPS_SCHEDULES_DELETE_METHOD,
+  GROUPS_SCHEDULES_RUN_METHOD,
+  GROUPS_SCHEDULES_LOGS_METHOD,
+] as const;
+
+export type GroupsSchedulesRpcMethod = (typeof GROUPS_SCHEDULES_RPC_METHODS)[number];
 
 export const GROUPS_RPC_METHODS = [
   GROUPS_LIST_METHOD,
@@ -172,6 +189,7 @@ export const GROUPS_RPC_METHODS = [
   GROUPS_OPEN_LOCAL_FILE_METHOD,
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
+  ...GROUPS_SCHEDULES_RPC_METHODS,
 ] as const;
 
 export type GroupsRpcMethod = (typeof GROUPS_RPC_METHODS)[number];

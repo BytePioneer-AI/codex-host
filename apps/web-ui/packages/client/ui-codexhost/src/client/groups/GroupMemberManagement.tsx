@@ -42,6 +42,7 @@ import {
   type RemotePeerSummaryLike,
 } from "./derive.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import { GroupMemberSchedules } from "./GroupMemberSchedules.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import type { GroupStore } from "./store.ts";
@@ -1197,6 +1198,14 @@ export function GroupMemberManagement({
                     </span>
                   </div>
                 )}
+
+                <GroupMemberSchedules
+                  room={room}
+                  member={member}
+                  active={active}
+                  disabled={actionsDisabled}
+                  t={t}
+                />
               </div>
             );
           })}

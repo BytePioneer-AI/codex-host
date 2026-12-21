@@ -27,6 +27,12 @@ import {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_SCHEDULES_CREATE_METHOD,
+  GROUPS_SCHEDULES_DELETE_METHOD,
+  GROUPS_SCHEDULES_LIST_METHOD,
+  GROUPS_SCHEDULES_LOGS_METHOD,
+  GROUPS_SCHEDULES_RUN_METHOD,
+  GROUPS_SCHEDULES_UPDATE_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -80,6 +86,18 @@ import type {
   GroupsResetMemberParams,
   GroupsResetMemberResult,
   GroupsResetMembersResult,
+  GroupsSchedulesCreateParams,
+  GroupsSchedulesCreateResult,
+  GroupsSchedulesDeleteParams,
+  GroupsSchedulesDeleteResult,
+  GroupsSchedulesListParams,
+  GroupsSchedulesListResult,
+  GroupsSchedulesLogsParams,
+  GroupsSchedulesLogsResult,
+  GroupsSchedulesRunParams,
+  GroupsSchedulesRunResult,
+  GroupsSchedulesUpdateParams,
+  GroupsSchedulesUpdateResult,
   GroupsStopParams,
   GroupsStopResult,
   GroupsUpdateMemberConfigParams,
@@ -673,6 +691,36 @@ export const groupsApi = {
     options?: { readonly signal?: AbortSignal | undefined },
   ): Promise<GroupsReadAttachmentImageResult> {
     return groupCall<GroupsReadAttachmentImageResult>(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, params, {
+      ...READ_CALL_OPTIONS,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
+  },
+  listSchedules(
+    params: GroupsSchedulesListParams,
+    options?: { readonly signal?: AbortSignal | undefined },
+  ): Promise<GroupsSchedulesListResult> {
+    return groupCall<GroupsSchedulesListResult>(GROUPS_SCHEDULES_LIST_METHOD, params, {
+      ...READ_CALL_OPTIONS,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
+  },
+  createSchedule(params: GroupsSchedulesCreateParams): Promise<GroupsSchedulesCreateResult> {
+    return groupCall<GroupsSchedulesCreateResult>(GROUPS_SCHEDULES_CREATE_METHOD, params);
+  },
+  updateSchedule(params: GroupsSchedulesUpdateParams): Promise<GroupsSchedulesUpdateResult> {
+    return groupCall<GroupsSchedulesUpdateResult>(GROUPS_SCHEDULES_UPDATE_METHOD, params);
+  },
+  deleteSchedule(params: GroupsSchedulesDeleteParams): Promise<GroupsSchedulesDeleteResult> {
+    return groupCall<GroupsSchedulesDeleteResult>(GROUPS_SCHEDULES_DELETE_METHOD, params);
+  },
+  runScheduleNow(params: GroupsSchedulesRunParams): Promise<GroupsSchedulesRunResult> {
+    return groupCall<GroupsSchedulesRunResult>(GROUPS_SCHEDULES_RUN_METHOD, params);
+  },
+  listScheduleLogs(
+    params: GroupsSchedulesLogsParams,
+    options?: { readonly signal?: AbortSignal | undefined },
+  ): Promise<GroupsSchedulesLogsResult> {
+    return groupCall<GroupsSchedulesLogsResult>(GROUPS_SCHEDULES_LOGS_METHOD, params, {
       ...READ_CALL_OPTIONS,
       ...(options?.signal === undefined ? {} : { signal: options.signal }),
     });

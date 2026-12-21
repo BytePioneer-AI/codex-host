@@ -30,6 +30,12 @@ import {
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
+  GROUPS_SCHEDULES_LIST_METHOD,
+  GROUPS_SCHEDULES_CREATE_METHOD,
+  GROUPS_SCHEDULES_UPDATE_METHOD,
+  GROUPS_SCHEDULES_DELETE_METHOD,
+  GROUPS_SCHEDULES_RUN_METHOD,
+  GROUPS_SCHEDULES_LOGS_METHOD,
   groupsAddMemberParamsSchema,
   groupsCancelWakeParamsSchema,
   groupsSteerWakeParamsSchema,
@@ -60,6 +66,12 @@ import {
   groupsListInteractionsParamsSchema,
   groupsRespondInteractionParamsSchema,
   groupsRecordInteractionAnswerParamsSchema,
+  groupsSchedulesListParamsSchema,
+  groupsSchedulesCreateParamsSchema,
+  groupsSchedulesUpdateParamsSchema,
+  groupsSchedulesDeleteParamsSchema,
+  groupsSchedulesRunParamsSchema,
+  groupsSchedulesLogsParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
@@ -98,6 +110,12 @@ export type GroupRoomRpc = Pick<
   | "listInteractions"
   | "respondInteraction"
   | "recordInteractionAnswer"
+  | "listSchedules"
+  | "createSchedule"
+  | "updateSchedule"
+  | "deleteSchedule"
+  | "runSchedule"
+  | "listScheduleLogs"
 >;
 
 function endpoint<T>(
@@ -204,6 +222,24 @@ const handlers = {
   [GROUP_RECORD_INTERACTION_ANSWER_METHOD]: endpoint(
     groupsRecordInteractionAnswerParamsSchema,
     (groups, params) => groups.recordInteractionAnswer(params),
+  ),
+  [GROUPS_SCHEDULES_LIST_METHOD]: endpoint(groupsSchedulesListParamsSchema, (groups, params) =>
+    groups.listSchedules(params),
+  ),
+  [GROUPS_SCHEDULES_CREATE_METHOD]: endpoint(groupsSchedulesCreateParamsSchema, (groups, params) =>
+    groups.createSchedule(params),
+  ),
+  [GROUPS_SCHEDULES_UPDATE_METHOD]: endpoint(groupsSchedulesUpdateParamsSchema, (groups, params) =>
+    groups.updateSchedule(params),
+  ),
+  [GROUPS_SCHEDULES_DELETE_METHOD]: endpoint(groupsSchedulesDeleteParamsSchema, (groups, params) =>
+    groups.deleteSchedule(params),
+  ),
+  [GROUPS_SCHEDULES_RUN_METHOD]: endpoint(groupsSchedulesRunParamsSchema, (groups, params) =>
+    groups.runSchedule(params),
+  ),
+  [GROUPS_SCHEDULES_LOGS_METHOD]: endpoint(groupsSchedulesLogsParamsSchema, (groups, params) =>
+    groups.listScheduleLogs(params),
   ),
 };
 

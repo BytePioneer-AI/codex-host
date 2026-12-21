@@ -69,6 +69,18 @@ import {
   type GroupsResetMembersResult,
   type GroupsRespondInteractionParams,
   type GroupsRespondInteractionResult,
+  type GroupsSchedulesCreateParams,
+  type GroupsSchedulesCreateResult,
+  type GroupsSchedulesDeleteParams,
+  type GroupsSchedulesDeleteResult,
+  type GroupsSchedulesListParams,
+  type GroupsSchedulesListResult,
+  type GroupsSchedulesLogsParams,
+  type GroupsSchedulesLogsResult,
+  type GroupsSchedulesRunParams,
+  type GroupsSchedulesRunResult,
+  type GroupsSchedulesUpdateParams,
+  type GroupsSchedulesUpdateResult,
   type GroupsStopParams,
   type GroupsStopResult,
   type GroupsUpdateMemberConfigParams,
@@ -125,6 +137,7 @@ import {
   type Wake,
 } from "./group-wakes.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
+import { GroupScheduleManager } from "./group-schedules.js";
 import type { GroupTurnFinalResult } from "./group-turn-text.js";
 import {
   planGroupMember,
@@ -506,9 +519,28 @@ export class GroupRoomHost {
   #compactionIndexPromise: Promise<void> | null = null;
   #pendingCompactionSync: Promise<void> = Promise.resolve();
   #closed = false;
+  readonly #schedules: GroupScheduleManager;
 
   constructor(private readonly options: GroupRoomHostOptions) {
     this.#locks = options.roomLocks ?? new Map();
+    this.#schedules = new GroupScheduleManager({
+      dataDir: options.dataDir,
+      getRoom: (roomId) => this.options.store.getGroupRoom(roomId),
+      isMemberBusy: (_room, member) => this.#seatBusy(member),
+      dispatchScheduleWake: async (room, member, schedule) => {
+        const content = `[Scheduled · ${schedule.name}] @${member.handle}\n${schedule.prompt}`;
+        const posted = await this.post({
+          roomId: room.roomId,
+          content,
+          targetMemberIds: [member.memberId],
+          ...(schedule.visibility === "private" ? { private: true } : {}),
+        });
+        return { messageSeq: posted.message.seq };
+      },
+      onChanged: (roomId) => this.options.changed(roomId),
+      diagnose: (error) => this.options.diagnose?.(error),
+    });
+    this.#schedules.start();
   }
 
   backfillFormerSeatThreads(): Promise<void> {
@@ -523,6 +555,7 @@ export class GroupRoomHost {
 
   close(): void {
     this.#closed = true;
+    this.#schedules.close();
     this.#backfillAbort.abort();
     this.#clearAllRetries();
     this.#pending.clear();
@@ -2252,9 +2285,36 @@ export class GroupRoomHost {
       this.#purgeRoomBindingGenerations(roomId);
       this.#purgeRoomCompaction(roomId);
       this.#pendingNotifyRooms.delete(roomId);
-      if (deleted) this.options.changed(roomId);
+      if (deleted) {
+        this.#schedules.cleanupRoom(roomId);
+        this.options.changed(roomId);
+      }
       return { deleted };
     });
+  }
+
+  listSchedules(input: GroupsSchedulesListParams): Promise<GroupsSchedulesListResult> {
+    return this.#schedules.list(input);
+  }
+
+  createSchedule(input: GroupsSchedulesCreateParams): Promise<GroupsSchedulesCreateResult> {
+    return this.#schedules.create(input);
+  }
+
+  updateSchedule(input: GroupsSchedulesUpdateParams): Promise<GroupsSchedulesUpdateResult> {
+    return this.#schedules.update(input);
+  }
+
+  deleteSchedule(input: GroupsSchedulesDeleteParams): Promise<GroupsSchedulesDeleteResult> {
+    return this.#schedules.delete(input);
+  }
+
+  runSchedule(input: GroupsSchedulesRunParams): Promise<GroupsSchedulesRunResult> {
+    return this.#schedules.run(input);
+  }
+
+  listScheduleLogs(input: GroupsSchedulesLogsParams): Promise<GroupsSchedulesLogsResult> {
+    return this.#schedules.logs(input);
   }
 
   addMember({ roomId, member: input }: GroupsAddMemberParams) {
@@ -2342,6 +2402,7 @@ export class GroupRoomHost {
       if (!wasRemoved && member.status === "removed") {
         const key = memberThreadKey(member);
         this.#bumpMemberBindingGeneration(roomId, memberId);
+        this.#schedules.cleanupMember(roomId, memberId);
         this.#compactedRoomThreads.delete(roomThreadKey(roomId, key));
         this.#excludeUnresolvedCompaction(roomId, key);
         if (member.hostId !== undefined) {

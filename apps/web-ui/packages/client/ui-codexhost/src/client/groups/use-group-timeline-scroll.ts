@@ -1377,6 +1377,12 @@ export function useGroupTimelineScroll(
     scrollToEndFollow,
   ]);
 
+  // Clear the init-commit marker after every commit so it cannot stick across
+  // an empty-view swap whose reconcile deps stayed equal and skip the next follow.
+  useLayoutEffect(() => {
+    justInitializedInCommitRef.current = false;
+  });
+
   const revealMessageBySeq = useCallback(
     (seq: number, align: "start" | "center" = "center"): boolean => {
       const idx = messagesRef.current.findIndex((msg) => msg.seq === seq);

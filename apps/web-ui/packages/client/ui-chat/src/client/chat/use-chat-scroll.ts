@@ -1537,6 +1537,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         dispatchPolicy({ type: "layout-metrics", metrics });
         return;
       }
+      // Coalesce released-mode baseline metrics sync into the next frame to avoid
+      // per-commit forced reflows; idle own-input sends (!running) accept this
+      // single-frame baseline window rather than forcing synchronous layout reads.
       scheduleLayoutMetricsSync();
       return;
     }
@@ -1570,6 +1573,12 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     scrollToEndFollow,
     writeScrollTop,
   ]);
+
+  // Clear the init-commit marker after every commit so it cannot stick across
+  // an empty-session swap whose reconcile deps stayed equal and skip the next follow.
+  useLayoutEffect(() => {
+    justInitializedInCommitRef.current = false;
+  });
 
   // Reconcile pending unloaded turn jump as older history pages arrive.
   useLayoutEffect(() => {

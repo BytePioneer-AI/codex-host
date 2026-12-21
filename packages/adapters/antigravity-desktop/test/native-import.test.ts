@@ -338,7 +338,20 @@ it("resumes an imported conversation only in its native workspace even when ping
       expect(await client.history(id, cwd)).toEqual([]);
       expect.soft(await opened.value.readSnapshot()).toMatchObject(busy);
       expect(await adapter.readSnapshot({ ...resume, cwd })).toMatchObject(busy);
-      summary.exec("UPDATE conversation_summaries SET not_fully_idle=0");
+      for (const [status, flag] of [
+        ["FUTURE", 0],
+        ["IDLE", null],
+      ] as const) {
+        summary
+          .prepare("UPDATE conversation_summaries SET status=?,not_fully_idle=?")
+          .run("CASCADE_RUN_STATUS_" + status, flag);
+        expect.soft((await findSource(home, id))?.candidate.running).toBeNull();
+        expect.soft(await adapter.open({ ...resume, cwd })).toMatchObject(busy);
+        expect.soft(await adapter.readSnapshot({ ...resume, cwd })).toMatchObject(busy);
+      }
+      summary.exec(
+        "UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE',not_fully_idle=0",
+      );
       expect(await adapter.readSnapshot({ ...resume, cwd })).toEqual(snapshot);
     } finally {
       summary.close();
@@ -349,10 +362,12 @@ it("resumes an imported conversation only in its native workspace even when ping
     expect(await client.history(id, cwd)).toEqual([]);
     expect.soft(await opened.value.readSnapshot()).toMatchObject(busy);
     expect.soft(await adapter.readSnapshot({ ...resume, cwd })).toMatchObject(busy);
+    expect.soft(await adapter.open({ ...resume, cwd })).toMatchObject(busy);
     await appendFile(
       file,
       "\n" + JSON.stringify({ ...planner, status: "DONE", content: "answer" }),
     );
+    expect((await adapter.open({ ...resume, cwd })).ok).toBe(true);
     if (!snapshot.ok) throw new Error("Missing initial snapshot");
     expect(await opened.value.readSnapshot()).toMatchObject({
       ok: true,
@@ -416,7 +431,7 @@ it("matches idle summaries to logical steps across streamed updates and numberin
       );
       db.exec("UPDATE conversation_summaries SET step_count=2");
       expect(await client.history(id, home)).toMatchObject([{ reply: "answer" }]);
-      for (const status of ["IDLE", "RUNNING", "BUSY", "CANCELING"]) {
+      for (const status of ["IDLE", "RUNNING", "BUSY", "CANCELING", "FUTURE"]) {
         db.prepare("UPDATE conversation_summaries SET status=?,not_fully_idle=?").run(
           "CASCADE_RUN_STATUS_" + status,
           status === "IDLE" ? 1 : 0,

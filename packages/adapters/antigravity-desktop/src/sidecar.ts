@@ -21,7 +21,7 @@ import { hasSkillReference, type ConversationMetadata } from "./skills.js";
 import { executorBoundary, transcriptOnly } from "./cancel.js";
 import { canCancel, finishBinding, recheckStop } from "./stop.js";
 import { result } from "./receipt.js";
-import { findSource } from "./native-import.js";
+import { findSource, importedBoundary } from "./native-import.js";
 import { dataRoot, isEntry, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
 
 const execute = promisify(execFile);
@@ -210,7 +210,7 @@ export async function serve(
     const imported =
       input.imported && conversationId ? await findSource(home, conversationId) : null;
     if (input.imported && !imported) throw failure("sessionNotFound");
-    if (imported?.candidate.running) throw failure("sessionBusy");
+    if (imported && imported.candidate.running !== false) throw failure("sessionBusy");
     const targetCwd = imported?.candidate.cwd ?? input.cwd;
     if (!imported && !(await allowed(input.cwd))) throw failure("configurationRequired");
     if (input.model !== undefined && !isModelId(input.model)) throw failure("invalidRequest");
@@ -264,7 +264,9 @@ export async function serve(
         if (!metadata || metadata.projectId !== (imported?.projectId ?? projectId))
           throw failure("sessionNotFound");
         resumed = { id: conversationId, metadata };
-        boundary = await lastStep(transcriptPath(home, conversationId));
+        boundary = imported
+          ? await importedBoundary(home, conversationId)
+          : await lastStep(transcriptPath(home, conversationId));
       }
       let before: number | undefined;
       if (conversationId && !(await transcriptOnly(home, conversationId))) {

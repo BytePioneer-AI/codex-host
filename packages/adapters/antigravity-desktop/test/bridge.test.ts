@@ -727,6 +727,48 @@ async function nativeConversation() {
   return db;
 }
 
+it("requires an idle import and a settled transcript again at dispatch", async () => {
+  const client = await connect(home, home, app);
+  const signal = AbortSignal.timeout(5000);
+  const input = { cwd: home, text: "continue", conversationId: app };
+  const turnId = randomUUID();
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const user = { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "ask" };
+  const planner = { step_index: 1, type: "PLANNER_RESPONSE", source: "MODEL" };
+  const save = async (status: string) =>
+    writeFile(
+      file,
+      JSON.stringify(user) + "\n" + JSON.stringify({ ...planner, status, content: "reply" }),
+    );
+  (await nativeConversation()).close();
+  const db = new DatabaseSync(join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  try {
+    db.exec(
+      "CREATE TABLE conversation_summaries(conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,parent_conversation_id,killed,step_count)",
+    );
+    db.prepare(
+      "INSERT INTO conversation_summaries VALUES (?, 'sample', ?, ?, 'CASCADE_RUN_STATUS_UNKNOWN', 0, ?, NULL, 0, 2)",
+    ).run(app, Date.now(), JSON.stringify([pathToFileURL(home).href]), projectId);
+    const send = () => client.start(input, signal, turnId);
+    const blocked = async () => {
+      await expect(send()).rejects.toMatchObject({ code: "sessionBusy" });
+      expect(prompts).toEqual([]);
+      expect(await readdir(join(dataRoot(home), "starts"))).toEqual([]);
+    };
+    await save("DONE");
+    await blocked();
+    db.exec("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE'");
+    await save("RUNNING");
+    await blocked();
+    await save("DONE");
+    await expect(send()).resolves.toMatchObject({ conversationId: app });
+    expect(prompts).toHaveLength(1);
+  } finally {
+    db.close();
+  }
+});
+
 it("retries a follow-up only after its native executor boundary can be read", async () => {
   const client = await connect(home, home);
   const signal = AbortSignal.timeout(5000);

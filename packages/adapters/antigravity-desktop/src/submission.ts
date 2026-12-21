@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Conversation, Start } from "./bridge.js";
@@ -27,6 +27,8 @@ async function replace(tmp: string, file: string) {
         !["EPERM", "EACCES", "EBUSY"].includes(code ?? "")
       )
         throw error;
+      // Windows also reports EPERM when the destination is a directory.
+      if (attempt === 0 && (await lstat(file).catch(() => undefined))?.isDirectory()) throw error;
       await delay(wait);
     }
   }

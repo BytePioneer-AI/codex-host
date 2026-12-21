@@ -68,7 +68,7 @@ function running(row: Summary) {
     row.status === "CASCADE_RUN_STATUS_CANCELING"
   )
     return true;
-  return row.status === "CASCADE_RUN_STATUS_IDLE" ? false : null;
+  return row.status === "CASCADE_RUN_STATUS_IDLE" && row.not_fully_idle === 0 ? false : null;
 }
 
 async function source(home: string, row: Summary) {
@@ -152,19 +152,32 @@ async function importedReceipt(home: string, conversationId: string, requestId: 
 }
 
 // Live metering may need partial steps. Host snapshots can only represent settled turns.
-export function visibleHistory(home: string, id: string) {
-  return readHistory(home, id, "live");
+export async function visibleHistory(home: string, id: string) {
+  return (await readHistory(home, id, "live")).turns;
 }
 
-export function snapshotHistory(home: string, id: string, mode: "settled" | "align" = "settled") {
-  return readHistory(home, id, mode);
-}
-
-async function readHistory(
+export async function snapshotHistory(
   home: string,
   id: string,
-  mode: "live" | "settled" | "align",
-): Promise<DesktopTurn[]> {
+  mode: "settled" | "align" = "settled",
+) {
+  return (await readHistory(home, id, mode)).turns;
+}
+
+// A user may have started an App turn since import. Derive the dispatch boundary
+// from the same stable transcript that was checked for an active tail.
+export async function importedBoundary(home: string, id: string) {
+  const { turns, afterStep, afterLines } = await readHistory(home, id, "align");
+  const [row] = await summaries(home, id);
+  if (!turns.length || afterStep < 0 || !row || running(row) !== false) throw busy();
+  return { afterStep, afterLines };
+}
+
+function busy() {
+  return Object.assign(new Error("Cannot confirm an idle Desktop turn."), { code: "sessionBusy" });
+}
+
+async function readHistory(home: string, id: string, mode: "live" | "settled" | "align") {
   const snapshot = mode !== "live";
   const path = transcriptPath(home, id);
   if (relative(path, await realpath(path))) throw new Error("Unexpected transcript path");
@@ -175,6 +188,8 @@ async function readHistory(
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
     let pending: "input" | "active" | undefined;
+    let afterLines = 0;
+    let afterStep = -1;
     let earlierSteps = 0;
     const turnSteps = new Set<number>();
     const occurrences = new Map<string, number>();
@@ -204,6 +219,8 @@ async function readHistory(
         const system = s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM";
         const user = s.type === "USER_INPUT" && s.source === "USER_EXPLICIT";
         if (snapshot) {
+          afterLines++;
+          afterStep = s.step_index;
           // Stream updates share a logical index. Desktop may restart numbering on a new input.
           if (user || (system && s.step_index === 0)) {
             earlierSteps += turnSteps.size;
@@ -311,26 +328,21 @@ async function readHistory(
       // A planner can finish while background work continues. A transcript-only
       // profile has no summary, so the visible answer remains the best evidence.
       const [row] = await summaries(home, id).catch(() => []);
-      if (row && running(row)) pending = "active";
+      if (row && running(row) !== false) pending = "active";
     }
     if (snapshot && pending) {
       // An idle, up-to-date summary can confirm a historical input with no model output.
       // A stable file alone is also possible while Desktop waits on tools or approval.
       if (pending === "input") {
         const [row] = await summaries(home, id);
-        if (
-          row?.status === "CASCADE_RUN_STATUS_IDLE" &&
-          row.not_fully_idle === 0 &&
-          row.step_count === earlierSteps + turnSteps.size
-        )
-          return turns;
+        if (row && running(row) === false && row.step_count === earlierSteps + turnSteps.size)
+          return { turns, afterStep, afterLines };
       }
       // Even an input alone can already have a Host ID from an earlier idle
       // snapshot. Aligning a shorter prefix would discard that mapping.
-      if (mode === "align")
-        throw Object.assign(new Error("A Desktop Turn is still active."), { code: "sessionBusy" });
+      if (mode === "align") throw busy();
       turns.pop();
     }
-    return turns;
+    return { turns, afterStep, afterLines };
   });
 }

@@ -36,8 +36,8 @@ async function importFailure(home: string, id: string, cwd?: string) {
   const source = await findSource(home, id);
   if (!source || !cwd || !sameDirectory(source.candidate.cwd, cwd))
     return failure("sessionNotFound", "Desktop workspace changed.");
-  if (source.candidate.running)
-    return failure("sessionBusy", "The native conversation is active.", true);
+  if (source.candidate.running !== false)
+    return failure("sessionBusy", "Cannot confirm that the native conversation is idle.", true);
 }
 
 export class DesktopAdapter implements HarnessAdapter {
@@ -241,8 +241,7 @@ export class DesktopAdapter implements HarnessAdapter {
           ref = { harnessId, formatVersion: 1, nativeSessionId: restored.conversationId };
       }
       if (ref) {
-        const mode = input.kind === "resume" && input.knownTurnRefs?.length ? "align" : undefined;
-        turns = await bridge.history(ref.nativeSessionId, input.cwd, mode);
+        turns = await bridge.history(ref.nativeSessionId, input.cwd, "align");
         const keys = new Set(turns.map((turn) => turn.requestId));
         if (
           input.kind === "resume" &&

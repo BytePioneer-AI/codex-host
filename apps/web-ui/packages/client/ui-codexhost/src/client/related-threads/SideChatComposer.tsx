@@ -48,6 +48,15 @@ export interface SideChatPendingQuote {
   readonly id: string;
   readonly quote: RelatedSideChatQuote;
 }
+
+/** Compare two Side Chat quotes by normalized text, source, and optional annotation. */
+export function isSameSideChatQuote(a: RelatedSideChatQuote, b: RelatedSideChatQuote): boolean {
+  return (
+    a.text === b.text &&
+    (a.source ?? "") === (b.source ?? "") &&
+    (a.annotation ?? "") === (b.annotation ?? "")
+  );
+}
 const MODEL_ID_SEPARATOR = "\0";
 const PASTE_QUOTE_MIN_CHARS = 160;
 const PASTE_QUOTE_MIN_LINES = 2;
@@ -80,7 +89,7 @@ export interface SideChatComposerProps {
   readonly onInterrupt?: () => Promise<void> | void;
   readonly incomingQuote?: SideChatPendingQuote | null;
   readonly onIncomingQuoteHandled?: (id: string) => void;
-  readonly onQuoteCountChange?: (count: number) => void;
+  readonly onQuotesChange?: (quotes: readonly RelatedSideChatQuote[]) => void;
   readonly loadCatalog?: (signal?: AbortSignal) => Promise<SideChatModelCatalog>;
   readonly t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>;
 }
@@ -288,7 +297,7 @@ export function SideChatComposer({
   onInterrupt,
   incomingQuote,
   onIncomingQuoteHandled,
-  onQuoteCountChange,
+  onQuotesChange,
   loadCatalog = loadSideChatModelCatalog,
   t,
 }: SideChatComposerProps): ReactNode {
@@ -348,18 +357,18 @@ export function SideChatComposer({
   }, [lockedHarnessId, mode, parentHarnessId]);
 
   useEffect(() => {
-    onQuoteCountChange?.(quotes.length);
-  }, [onQuoteCountChange, quotes.length]);
+    onQuotesChange?.(quotes);
+  }, [onQuotesChange, quotes]);
 
   const locked = disabled || submitting || localSubmitting;
 
   useEffect(() => {
-    if (!incomingQuote || incomingQuote.id === handledIncomingQuoteRef.current) return;
+    if (!incomingQuote || incomingQuote.id === handledIncomingQuoteRef.current || locked) return;
     handledIncomingQuoteRef.current = incomingQuote.id;
     const trimmedText = incomingQuote.quote.text.trim();
     const trimmedSource = incomingQuote.quote.source?.trim();
     const trimmedAnnotation = incomingQuote.quote.annotation?.trim();
-    if (!trimmedText || locked) {
+    if (!trimmedText) {
       onIncomingQuoteHandled?.(incomingQuote.id);
       return;
     }
@@ -385,12 +394,7 @@ export function SideChatComposer({
       ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
     };
     const current = quotesRef.current;
-    const duplicate = current.some(
-      (entry) =>
-        entry.text === nextQuote.text &&
-        (entry.source ?? "") === (nextQuote.source ?? "") &&
-        (entry.annotation ?? "") === (nextQuote.annotation ?? ""),
-    );
+    const duplicate = current.some((entry) => isSameSideChatQuote(entry, nextQuote));
     if (!duplicate) {
       if (current.length >= SIDE_CHAT_MAX_QUOTES) {
         setValidationError(
@@ -758,7 +762,7 @@ export function SideChatComposer({
                   className={css.quoteChipTrigger}
                   editDisabled={locked}
                   onUpdate={(next) => {
-                    if (locked) return;
+                    if (locked) return false;
                     const trimmed = next?.trim();
                     if (trimmed && trimmed.length > SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS) {
                       setValidationError(
@@ -766,7 +770,7 @@ export function SideChatComposer({
                           max: SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS.toLocaleString(),
                         }),
                       );
-                      return;
+                      return false;
                     }
                     setValidationError(null);
                     setQuotes((prev) =>
@@ -780,6 +784,7 @@ export function SideChatComposer({
                           : entry,
                       ),
                     );
+                    return true;
                   }}
                   onRemove={() => {
                     if (locked) return;

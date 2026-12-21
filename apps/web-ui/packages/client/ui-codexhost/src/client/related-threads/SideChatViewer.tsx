@@ -8,7 +8,11 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type { RelatedThreadSummary, RelatedThreadTarget } from "@codexhost/shared-contracts";
+import type {
+  RelatedSideChatQuote,
+  RelatedThreadSummary,
+  RelatedThreadTarget,
+} from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
   IconWarningOutlineRegular,
@@ -34,6 +38,7 @@ import {
   RelatedThreadTranscriptBody,
 } from "./RelatedThreadTranscriptBody.tsx";
 import {
+  isSameSideChatQuote,
   SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS,
   SIDE_CHAT_MAX_QUOTE_CHARS,
   SIDE_CHAT_MAX_QUOTES,
@@ -627,7 +632,7 @@ function SideChatDetailView({
   const [submitting, setSubmitting] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [pendingQuote, setPendingQuote] = useState<SideChatPendingQuote | null>(null);
-  const quoteCountRef = useRef(0);
+  const quotesRef = useRef<readonly RelatedSideChatQuote[]>([]);
   const [fallbackNotice, setFallbackNotice] = useState<string | undefined>(() =>
     store.getSideChatFallbackNotice(target.childId),
   );
@@ -635,7 +640,7 @@ function SideChatDetailView({
   useEffect(() => {
     setComposerError(null);
     setPendingQuote(null);
-    quoteCountRef.current = 0;
+    quotesRef.current = [];
     setFallbackNotice(store.getSideChatFallbackNotice(target.childId));
   }, [store, target.childId]);
 
@@ -733,20 +738,22 @@ function SideChatDetailView({
         );
         return false;
       }
-      if (quoteCountRef.current >= SIDE_CHAT_MAX_QUOTES) {
+      const nextQuote: RelatedSideChatQuote = {
+        text: trimmedText,
+        ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
+      };
+      if (quotesRef.current.some((entry) => isSameSideChatQuote(entry, nextQuote))) {
+        setComposerError(null);
+        return true;
+      }
+      if (quotesRef.current.length >= SIDE_CHAT_MAX_QUOTES) {
         setComposerError(
           t("sidechat.composer.quoteTooMany", { max: SIDE_CHAT_MAX_QUOTES.toLocaleString() }),
         );
         return false;
       }
       setComposerError(null);
-      setPendingQuote({
-        id: randomUUID(),
-        quote: {
-          text: trimmedText,
-          ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
-        },
-      });
+      setPendingQuote({ id: randomUUID(), quote: nextQuote });
       return true;
     },
     [canQuoteSelection, submitting, t],
@@ -853,8 +860,8 @@ function SideChatDetailView({
             onIncomingQuoteHandled={(id) => {
               setPendingQuote((current) => (current?.id === id ? null : current));
             }}
-            onQuoteCountChange={(count) => {
-              quoteCountRef.current = count;
+            onQuotesChange={(nextQuotes) => {
+              quotesRef.current = nextQuotes;
             }}
             onSubmit={handleSideChatSend}
             onInterrupt={handleSideChatInterrupt}

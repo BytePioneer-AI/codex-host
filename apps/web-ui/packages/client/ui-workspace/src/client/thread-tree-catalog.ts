@@ -99,29 +99,42 @@ export function archivePartialFailureCount(reason: unknown): number | undefined 
   return Array.isArray(details?.failedSessionIds) ? details.failedSessionIds.length : 0;
 }
 
+/** Where the parent of an archive write ended once the write settled. */
+export type ArchiveParentOutcome = "archived" | "restored" | "deleted";
+
 /**
- * Whether the parent is archived after an archive write. A `session/archive-partial`
- * response carries the Host-confirmed parent outcome, which outranks the Workspace
- * snapshot because the archive push may not have arrived yet.
+ * The parent's end state after an archive write. A `session/archive-partial` response
+ * carries the Host-confirmed parent outcome, which outranks the Workspace snapshot
+ * because the archive push may not have arrived yet. A parent the snapshot shows
+ * unarchived was restored or deleted meanwhile: a deleted Session leaves the Session
+ * list, while a Subagent row stays listed after removal and cannot report a restore.
  */
-export function archiveParentArchived(reason: unknown, snapshotArchived: boolean): boolean {
+export function archiveParentOutcome(
+  reason: unknown,
+  sessionId: SessionId,
+  list: SessionListState,
+  snapshotArchived: boolean,
+): ArchiveParentOutcome {
   const details = archivePartial(reason)?.details as { parentArchived?: unknown } | undefined;
-  return typeof details?.parentArchived === "boolean" ? details.parentArchived : snapshotArchived;
+  if (details?.parentArchived === true) return "archived";
+  if (details?.parentArchived === false) return "deleted";
+  if (snapshotArchived) return "archived";
+  const summary = list.byId[sessionId];
+  return summary !== undefined && summary.origin !== "subagent" ? "restored" : "deleted";
 }
 
 /**
- * Notice after an archive write once the Workspace snapshot shows whether the
- * parent is archived or already gone. A deleted parent keeps the descendant
- * failure count but offers no archive undo.
+ * Notice after an archive write once the parent's end state is known. A restored or
+ * deleted parent keeps the descendant failure count but offers no archive undo.
  */
 export function archiveCompletionNotice(
   sessionId: SessionId,
-  archived: boolean,
+  outcome: ArchiveParentOutcome,
   options: { readonly stopActivity: boolean; readonly failedChildren: number },
 ): RowToast {
-  if (!archived)
+  if (outcome !== "archived")
     return {
-      kind: "deleted",
+      kind: outcome,
       ...(options.failedChildren > 0 ? { failedChildren: options.failedChildren } : {}),
     };
   return {

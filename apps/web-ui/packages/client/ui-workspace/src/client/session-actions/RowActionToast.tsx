@@ -75,14 +75,20 @@ export function RowActionToast({
       />
     );
   }
-  if (toast.kind === "deleted") {
+  // A parent the write left unarchived was deleted or restored; neither offers an undo.
+  if (toast.kind === "deleted" || toast.kind === "restored") {
     return (
       <Toast
         key={`toast-${String(toast.seq)}`}
         text={
           toast.failedChildren
-            ? t("delete.session.children.partial", { n: toast.failedChildren })
-            : t("toast.deleted")
+            ? t(
+                toast.kind === "deleted"
+                  ? "delete.session.children.partial"
+                  : "archive.children.restored",
+                { n: toast.failedChildren },
+              )
+            : t(toast.kind === "deleted" ? "toast.deleted" : "toast.restored")
         }
         {...(toast.failedChildren
           ? { icon: <IconWarningOutlineRegular />, holdMs: LONG_TOAST_HOLD_MS }
@@ -166,6 +172,7 @@ function plainNoticeText(
         | "archived"
         | "stoppedAndArchived"
         | "deleted"
+        | "restored"
         | "createFailed"
         | "folderOpenFailed"
         | "forkFailed"

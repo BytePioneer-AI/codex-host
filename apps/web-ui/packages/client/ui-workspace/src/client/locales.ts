@@ -193,6 +193,7 @@ export const zh = {
   "archive.children.include": "同时归档全部 {n} 个子会话",
   "archive.children.unloaded": "其中 {n} 个子会话尚未加载到侧栏，将按完整会话树一并归档",
   "archive.children.partial": "父会话已归档，{n} 个子会话未归档。",
+  "archive.children.restored": "父会话已恢复，{n} 个子会话未归档。",
   "menu.moveToSection": "移动到分区",
   "menu.moveToProject": "移到项目",
   "project.destination": "目标项目",
@@ -270,6 +271,7 @@ export const zh = {
   "toast.archivedNotOpenable": "已归档对话暂时无法查看，请取消归档后查看",
   "toast.archived": "会话已归档，可",
   "toast.stoppedAndArchived": "已停止并归档，可",
+  "toast.restored": "会话已恢复",
   "archive.confirm.title": "停止并归档此会话？",
   "archive.confirm.desc":
     "“{title}”仍有正在进行的工作。归档会先停止这些工作；之后可在侧栏“视图选项 → 归档 → 全部”中恢复会话，被停止的工作不会自动继续。",
@@ -538,6 +540,7 @@ export const en = {
   "archive.children.unloaded":
     "{n} child sessions are not loaded in the sidebar yet and will be archived by the full session tree.",
   "archive.children.partial": "Parent archived. {n} child sessions could not be archived.",
+  "archive.children.restored": "Parent restored. {n} child sessions could not be archived.",
   "menu.moveToSection": "Move to section",
   "menu.moveToProject": "Move to project",
   "project.destination": "Destination project",
@@ -623,6 +626,7 @@ export const en = {
   "toast.archivedNotOpenable": "Archived sessions cannot be opened. Unarchive it to view.",
   "toast.archived": "Session archived. You can ",
   "toast.stoppedAndArchived": "Session stopped and archived. You can ",
+  "toast.restored": "Session restored",
   "archive.confirm.title": "Stop and archive this session?",
   "archive.confirm.desc":
     "“{title}” still has work in progress. Archiving stops it first; you can restore the session later from “View options → Archived → All” in the sidebar, and the stopped work will not resume on its own.",

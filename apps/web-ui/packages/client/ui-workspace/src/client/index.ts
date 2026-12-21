@@ -134,7 +134,7 @@ import {
   archiveCandidates,
   archiveCompletionNotice,
   archiveDescendantTotal,
-  archiveParentArchived,
+  archiveParentOutcome,
   archivePartialFailureCount,
   archiveScopeFor,
   deleteCandidates,
@@ -555,11 +555,20 @@ export function apply(ctx: Context): void {
       partialError = reason;
     }
     // A partial response confirms the parent even before the archive push updates the snapshot.
-    const archived = archiveParentArchived(
-      partialError,
-      workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
+    // Without a confirmed outcome, an unarchived parent is restored while it is still listed
+    // and deleted once it has left the Session list.
+    notify(
+      archiveCompletionNotice(
+        sessionId,
+        archiveParentOutcome(
+          partialError,
+          sessionId,
+          sessions.list.getSnapshot(),
+          workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
+        ),
+        { stopActivity, failedChildren },
+      ),
     );
-    notify(archiveCompletionNotice(sessionId, archived, { stopActivity, failedChildren }));
   };
   const requestArchive = (sessionId: SessionId, includeChildren: boolean): void => {
     const list = sessions.list.getSnapshot();

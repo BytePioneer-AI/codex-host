@@ -37,7 +37,7 @@ import {
   archiveCandidates,
   archiveCompletionNotice,
   archiveDescendantTotal,
-  archiveParentArchived,
+  archiveParentOutcome,
   archivePartialFailureCount,
   archiveScopeFor,
   deleteCandidates,
@@ -788,21 +788,29 @@ it("prefers the authoritative archive count and falls back to the sidebar count"
   assert.equal(archiveScopeFor(false), "single");
 });
 
-it("reports a deleted archive parent without undo after partial descendant failures", () => {
+it("reports a restored or deleted archive parent without undo, and an archived one with undo", () => {
   assert.deepEqual(
-    archiveCompletionNotice(id("root"), false, { stopActivity: false, failedChildren: 2 }),
+    archiveCompletionNotice(id("root"), "deleted", { stopActivity: false, failedChildren: 2 }),
     { kind: "deleted", failedChildren: 2 },
   );
   assert.deepEqual(
-    archiveCompletionNotice(id("root"), false, { stopActivity: true, failedChildren: 0 }),
+    archiveCompletionNotice(id("root"), "deleted", { stopActivity: true, failedChildren: 0 }),
     { kind: "deleted" },
   );
   assert.deepEqual(
-    archiveCompletionNotice(id("root"), true, { stopActivity: false, failedChildren: 1 }),
+    archiveCompletionNotice(id("root"), "restored", { stopActivity: false, failedChildren: 1 }),
+    { kind: "restored", failedChildren: 1 },
+  );
+  assert.deepEqual(
+    archiveCompletionNotice(id("root"), "restored", { stopActivity: true, failedChildren: 0 }),
+    { kind: "restored" },
+  );
+  assert.deepEqual(
+    archiveCompletionNotice(id("root"), "archived", { stopActivity: false, failedChildren: 1 }),
     { kind: "archived", sessionId: id("root"), failedChildren: 1 },
   );
   assert.deepEqual(
-    archiveCompletionNotice(id("root"), true, { stopActivity: true, failedChildren: 0 }),
+    archiveCompletionNotice(id("root"), "archived", { stopActivity: true, failedChildren: 0 }),
     { kind: "stoppedAndArchived", sessionId: id("root"), failedChildren: 0 },
   );
 });
@@ -826,34 +834,97 @@ it("counts failed descendants only for an archive partial failure", () => {
   assert.equal(archivePartialFailureCount(new Error("other")), undefined);
 });
 
+/** A `session/archive-partial` rejection carrying `details`. */
+function partialRejection(details: unknown): Error {
+  return Object.assign(new Error("partial"), {
+    name: "WorkspaceArchiveError",
+    rpcError: { code: "session/archive-partial", details },
+  });
+}
+
 it("prefers the host-confirmed parent archive outcome over a stale snapshot after partial failure", () => {
-  const partial = (details: unknown) =>
-    Object.assign(new Error("partial"), {
-      name: "WorkspaceArchiveError",
-      rpcError: { code: "session/archive-partial", details },
-    });
   assert.equal(
-    archiveParentArchived(partial({ failedSessionIds: ["child"], parentArchived: true }), false),
-    true,
+    archiveParentOutcome(
+      partialRejection({ failedSessionIds: ["child"], parentArchived: true }),
+      id("root"),
+      catalog(),
+      false,
+    ),
+    "archived",
   );
   assert.equal(
-    archiveParentArchived(partial({ failedSessionIds: ["child"], parentArchived: false }), true),
-    false,
+    archiveParentOutcome(
+      partialRejection({ failedSessionIds: ["child"], parentArchived: false }),
+      id("root"),
+      catalog(row("root")),
+      true,
+    ),
+    "deleted",
   );
-  assert.equal(archiveParentArchived(partial({ failedSessionIds: ["child"] }), true), true);
-  assert.equal(archiveParentArchived(partial({ failedSessionIds: ["child"] }), false), false);
   assert.equal(
-    archiveParentArchived(partial({ failedSessionIds: ["child"], parentArchived: "yes" }), false),
-    false,
+    archiveParentOutcome(
+      partialRejection({ failedSessionIds: ["child"] }),
+      id("root"),
+      catalog(),
+      true,
+    ),
+    "archived",
   );
-  assert.equal(archiveParentArchived(new Error("other"), true), true);
+  assert.equal(
+    archiveParentOutcome(
+      partialRejection({ failedSessionIds: ["child"] }),
+      id("root"),
+      catalog(),
+      false,
+    ),
+    "deleted",
+  );
+  assert.equal(
+    archiveParentOutcome(
+      partialRejection({ failedSessionIds: ["child"], parentArchived: "yes" }),
+      id("root"),
+      catalog(),
+      false,
+    ),
+    "deleted",
+  );
+  assert.equal(archiveParentOutcome(new Error("other"), id("root"), catalog(), true), "archived");
   assert.deepEqual(
     archiveCompletionNotice(
       id("root"),
-      archiveParentArchived(partial({ failedSessionIds: ["child"], parentArchived: true }), false),
+      archiveParentOutcome(
+        partialRejection({ failedSessionIds: ["child"], parentArchived: true }),
+        id("root"),
+        catalog(),
+        false,
+      ),
       { stopActivity: false, failedChildren: 1 },
     ),
     { kind: "archived", sessionId: id("root"), failedChildren: 1 },
+  );
+});
+
+it("reports a parent restored while its tree archive ran as restored, not deleted", () => {
+  // The Host omits the parent outcome once a restore supersedes it, and the restore push
+  // leaves the Workspace snapshot unarchived, the same as a deletion would.
+  const omitted = partialRejection({ failedSessionIds: ["child"] });
+  const restored = archiveParentOutcome(omitted, id("root"), catalog(row("root")), false);
+  assert.equal(restored, "restored");
+  assert.deepEqual(
+    archiveCompletionNotice(id("root"), restored, { stopActivity: false, failedChildren: 2 }),
+    { kind: "restored", failedChildren: 2 },
+  );
+  // A deleted parent leaves the Session list, which is what tells the two apart.
+  assert.equal(archiveParentOutcome(omitted, id("root"), catalog(), false), "deleted");
+  // A Subagent row stays listed once removed, so its presence reports no restore.
+  const subagent = { ...row("root"), origin: "subagent" as const };
+  assert.equal(archiveParentOutcome(omitted, id("root"), catalog(subagent), false), "deleted");
+  // An archive push that still shows the parent archived outranks the list.
+  assert.equal(archiveParentOutcome(omitted, id("root"), catalog(row("root")), true), "archived");
+  // A write that settled without confirming the parent takes the same path.
+  assert.equal(
+    archiveParentOutcome(undefined, id("root"), catalog(row("root")), false),
+    "restored",
   );
 });
 

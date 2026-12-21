@@ -518,6 +518,8 @@ export type SessionRowActionProps<Injected extends object = object> =
 export type RowToast =
   | { kind: "archived" | "stoppedAndArchived"; sessionId: SessionId; failedChildren?: number }
   | { kind: "deleted"; failedChildren?: number }
+  /** The parent was restored while its archive write ran; failed descendants keep their count. */
+  | { kind: "restored"; failedChildren?: number }
   | { kind: "archiveFailed"; message: string }
   | { kind: "unarchiveFailed"; message: string }
   | { kind: "deleteFailed"; message: string }

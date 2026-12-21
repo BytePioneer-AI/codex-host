@@ -4,7 +4,12 @@ import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { hasExplicitServicePort } from "../src/background-service.ts";
+import {
+  hasExplicitServicePort,
+  readServiceOptions,
+  saveLocalComputerName,
+  saveServiceOptions,
+} from "../src/background-service.ts";
 import { HotSwapListener } from "../src/hot-swap-listener.ts";
 import {
   formatPortFallbackNotice,
@@ -131,65 +136,108 @@ test("listenWithPortFallback rethrows non-conflict errors immediately and primar
   );
 });
 
-test("formatWebListenError and formatPortFallbackNotice include Windows WinNAT guidance", () => {
-  const winEacces = formatWebListenError(
+test("formatWebListenError and formatPortFallbackNotice match background vs foreground config guidance", () => {
+  const winBgEacces = formatWebListenError(
     errnoError("EACCES", "listen EACCES: permission denied 127.0.0.1:4400"),
     {
       port: 4400,
       host: "127.0.0.1",
+      mode: "background",
       serviceConfigPath: "C:\\Users\\demo\\.codexhost\\web\\service.json",
       platform: "win32",
     },
   );
-  assert.match(winEacces, /Hyper-V \/ WSL2 \/ Docker Desktop \(WinNAT\)/);
-  assert.match(winEacces, /netsh interface ipv4 show excludedportrange protocol=tcp/);
-  assert.match(winEacces, /service\.json/);
-  assert.equal(winEacces.includes("\n"), false);
+  assert.match(winBgEacces, /Hyper-V \/ WSL2 \/ Docker Desktop \(WinNAT\)/);
+  assert.match(winBgEacces, /netsh interface ipv4 show excludedportrange protocol=tcp/);
+  assert.match(winBgEacces, /service\.json/);
+  assert.doesNotMatch(winBgEacces, /--port/);
+  assert.equal(winBgEacces.includes("\n"), false);
+
+  const winFgEacces = formatWebListenError(
+    errnoError("EACCES", "listen EACCES: permission denied 127.0.0.1:4400"),
+    {
+      port: 4400,
+      host: "127.0.0.1",
+      mode: "foreground",
+      serviceConfigPath: "C:\\Users\\demo\\.codexhost\\web\\service.json",
+      platform: "win32",
+    },
+  );
+  assert.match(winFgEacces, /--port or CODEXHOST_WEB_PORT/);
+  assert.doesNotMatch(winFgEacces, /service\.json/);
 
   const linuxEacces = formatWebListenError(
     errnoError("EACCES", "listen EACCES: permission denied 127.0.0.1:80"),
     {
       port: 80,
       host: "127.0.0.1",
+      mode: "foreground",
       serviceConfigPath: "/home/demo/.codexhost/web/service.json",
       platform: "linux",
     },
   );
   assert.doesNotMatch(linuxEacces, /WinNAT/);
-  assert.match(linuxEacces, /--port/);
+  assert.match(linuxEacces, /--port or CODEXHOST_WEB_PORT/);
 
   const inUse = formatWebListenError(errnoError("EADDRINUSE", "in use"), {
     port: 4400,
     host: "127.0.0.1",
+    mode: "foreground",
     serviceConfigPath: "/tmp/service.json",
     platform: "win32",
   });
   assert.match(inUse, /Web port 4400 is in use; use --port/);
 
-  const notice = formatPortFallbackNotice({
+  const bgNotice = formatPortFallbackNotice({
     requestedPort: 4400,
     boundPort: 14400,
     host: "127.0.0.1",
     code: "EACCES",
+    mode: "background",
     serviceConfigPath: "C:\\Users\\demo\\.codexhost\\web\\service.json",
     platform: "win32",
   });
-  assert.match(notice, /4400.*14400/);
-  assert.match(notice, /WinNAT/);
+  assert.match(bgNotice, /4400.*14400/);
+  assert.match(bgNotice, /WinNAT/);
+  assert.match(bgNotice, /service\.json/);
+  assert.doesNotMatch(bgNotice, /--port/);
+
+  const fgNotice = formatPortFallbackNotice({
+    requestedPort: 4400,
+    boundPort: 14400,
+    host: "127.0.0.1",
+    code: "EACCES",
+    mode: "foreground",
+    serviceConfigPath: "C:\\Users\\demo\\.codexhost\\web\\service.json",
+    platform: "win32",
+  });
+  assert.match(fgNotice, /--port 14400 or set CODEXHOST_WEB_PORT=14400/);
+  assert.doesNotMatch(fgNotice, /service\.json/);
 });
 
-test("hasExplicitServicePort distinguishes missing/default service.json from explicit port", (t) => {
+test("hasExplicitServicePort distinguishes missing/default service.json from explicit port and ignores unrelated saves", (t) => {
   const root = mkdtempSync(join(tmpdir(), "web-port-explicit-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const data = new DataDir(root);
 
   assert.equal(hasExplicitServicePort(data), false);
 
-  data.writeJson("service.json", { host: "127.0.0.1" });
+  // Saving unrelated settings must not persist implicit default port 4400 as explicit.
+  saveLocalComputerName(data, "Workstation");
+  assert.equal(hasExplicitServicePort(data), false);
+  assert.equal(readServiceOptions(data).port, 4400);
+
+  saveServiceOptions(data, { host: "0.0.0.0" });
   assert.equal(hasExplicitServicePort(data), false);
 
-  data.writeJson("service.json", { host: "127.0.0.1", port: 14400 });
+  // Explicitly setting a non-default port marks it explicit; clearing with "" restores fallback.
+  assert.equal(saveServiceOptions(data, { port: "14400" }), true);
   assert.equal(hasExplicitServicePort(data), true);
+  // Saving unrelated settings preserves an explicit port.
+  saveLocalComputerName(data, "Workstation 2");
+  assert.equal(hasExplicitServicePort(data), true);
+  assert.equal(saveServiceOptions(data, { port: "" }), true);
+  assert.equal(hasExplicitServicePort(data), false);
 });
 
 test("HotSwapListener integrates with listenWithPortFallback onto an available TCP port", async (t) => {

@@ -63,18 +63,25 @@ export async function listenWithPortFallback(
   }
 }
 
+export type WebListenMode = "background" | "foreground";
+
 export function formatWebListenError(
   error: unknown,
   options: {
     readonly port: number;
     readonly host: string;
-    readonly serviceConfigPath: string;
+    readonly mode: WebListenMode;
+    readonly serviceConfigPath?: string;
     readonly platform?: NodeJS.Platform;
   },
 ): string {
   const errno = error as NodeJS.ErrnoException;
   const code = errno?.code;
   const platform = options.platform ?? process.platform;
+  const configHint =
+    options.mode === "background" && options.serviceConfigPath
+      ? `in ${options.serviceConfigPath}`
+      : "via --port or CODEXHOST_WEB_PORT";
   if (code === "EADDRINUSE") {
     return `Web port ${String(options.port)} is in use; use --port to select another port`;
   }
@@ -85,12 +92,12 @@ export function formatWebListenError(
         `(EACCES: permission denied). On Windows, Hyper-V / WSL2 / Docker Desktop (WinNAT) ` +
         `may reserve this TCP port range — check with ` +
         `"netsh interface ipv4 show excludedportrange protocol=tcp" or set another port ` +
-        `(e.g. 14400) in ${options.serviceConfigPath} or via --port.`
+        `(e.g. 14400) ${configHint}.`
       );
     }
     return (
       `Web port ${String(options.port)} on ${options.host} could not be bound ` +
-      `(EACCES: permission denied); choose another port via --port or in ${options.serviceConfigPath}.`
+      `(EACCES: permission denied); choose another port ${configHint}.`
     );
   }
   return errno instanceof Error ? errno.message : String(error);
@@ -101,7 +108,8 @@ export function formatPortFallbackNotice(options: {
   readonly boundPort: number;
   readonly host: string;
   readonly code: string;
-  readonly serviceConfigPath: string;
+  readonly mode: WebListenMode;
+  readonly serviceConfigPath?: string;
   readonly platform?: NodeJS.Platform;
 }): string {
   const platform = options.platform ?? process.platform;
@@ -109,9 +117,13 @@ export function formatPortFallbackNotice(options: {
     options.code === "EACCES" && platform === "win32"
       ? "EACCES, often reserved by Windows Hyper-V/WSL2/WinNAT"
       : options.code;
+  const pinHint =
+    options.mode === "background" && options.serviceConfigPath
+      ? `set {"port": ${String(options.boundPort)}} in ${options.serviceConfigPath}`
+      : `pass --port ${String(options.boundPort)} or set CODEXHOST_WEB_PORT=${String(options.boundPort)}`;
   return (
     `Web default port ${String(options.requestedPort)} on ${options.host} is unavailable ` +
     `(${reason}); fell back to port ${String(options.boundPort)}. ` +
-    `To pin a port, set {"port": ${String(options.boundPort)}} in ${options.serviceConfigPath} or pass --port.`
+    `To pin a port, ${pinHint}.`
   );
 }

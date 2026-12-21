@@ -1813,6 +1813,7 @@ process.on("SIGTERM", () => void shutdown());
 let bound: ListenWithPortFallbackResult;
 const requestedPort = Number(values.port);
 const serviceConfigPath = data.path("service.json");
+const listenMode = background ? "background" : "foreground";
 try {
   bound = await listenWithPortFallback(listener, {
     port: requestedPort,
@@ -1826,6 +1827,7 @@ try {
       formatWebListenError(error, {
         port: requestedPort,
         host: listenHost,
+        mode: listenMode,
         serviceConfigPath,
       }),
     );
@@ -1840,6 +1842,7 @@ if (bound.fallbackFrom !== undefined) {
       boundPort: bound.port,
       host: bound.host,
       code: bound.fallbackFrom.code,
+      mode: listenMode,
       serviceConfigPath,
     }),
   );

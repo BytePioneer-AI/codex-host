@@ -1033,20 +1033,21 @@ function MarkdownVideo({
 }): ReactNode {
   const [failed, setFailed] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const srcRef = useRef(src);
-  srcRef.current = src;
-  const attachVideoRef = useCallback((node: HTMLVideoElement | null) => {
-    const prev = videoRef.current;
-    videoRef.current = node;
-    if (prev !== null && prev !== node) {
-      prev.pause();
-      prev.removeAttribute("src");
-      prev.load();
-    }
-    if (node !== null && !node.hasAttribute("src")) {
-      node.src = srcRef.current;
-    }
-  }, []);
+  const attachVideoRef = useCallback(
+    (node: HTMLVideoElement | null) => {
+      const prev = videoRef.current;
+      videoRef.current = node;
+      if (prev !== null && prev !== node) {
+        prev.pause();
+        prev.removeAttribute("src");
+        prev.load();
+      }
+      if (node !== null && !node.hasAttribute("src")) {
+        node.src = src;
+      }
+    },
+    [src],
+  );
   if (failed) return <>{fallback}</>;
   return (
     <video

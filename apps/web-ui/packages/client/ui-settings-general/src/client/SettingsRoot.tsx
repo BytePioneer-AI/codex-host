@@ -188,6 +188,16 @@ function SettingsPanel({
   // Entries can unmount underneath the requested id, so the render-time
   // projection falls back to the first row when the id is gone.
   const [navQuery, setNavQuery] = useState("");
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 640px)");
+    if (mq.matches) setNavQuery("");
+    const onChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setNavQuery("");
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const groups = useMemo(() => groupSections(rows, t), [rows, t]);
   const normalizedQuery = navQuery.trim().toLowerCase();
   const visibleGroups = useMemo(() => {

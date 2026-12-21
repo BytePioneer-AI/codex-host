@@ -13,6 +13,10 @@ import {
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_TREE_DETACH_METHOD,
+  WORKTREE_CREATE_METHOD,
+  WORKTREE_DRAFT_INSPECT_METHOD,
+  WORKTREE_DRAFT_SET_METHOD,
+  WORKTREE_INSPECT_METHOD,
   THREAD_SECTION_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_FIELD,
   THREAD_STEER_STRICT_TARGET_PARAM,
@@ -24,6 +28,12 @@ import {
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
+  draftWorktreeInspectParamsSchema,
+  draftWorktreeSetParamsSchema,
+  worktreeCreateResultSchema,
+  worktreeInspectResultSchema,
+  type DraftWorktreeSelection,
+  type WorktreeCreateResult,
   clientThreadSectionMutationResultSchema,
   clientThreadTreeDetachResultSchema,
   webThreadMarkdownRequestSchema,
@@ -88,6 +98,7 @@ import {
   nativeUserInput,
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
+import { invalidateSessionWorktreeCache, readSessionWorktreeInfo } from "./ch-worktree.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
@@ -188,6 +199,10 @@ interface Draft {
   explicitSelection?: boolean;
   /** Custom Thread section the started Thread joins (New conversation from a section heading). */
   sectionId?: string;
+  /** Draft worktree creation configuration; default absent means Local (current workspace). */
+  worktree?: DraftWorktreeSelection;
+  /** Created managed worktree retained across retries if thread/start or project assignment fails. */
+  createdWorktree?: WorktreeCreateResult;
 }
 
 interface OwnerConfigurationSnapshot {
@@ -1979,6 +1994,7 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
+      worktreeInfo: await readSessionWorktreeInfo(row.cwd),
       sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
     };
     return {
@@ -2080,10 +2096,14 @@ export class ChSessions {
                     : null,
                 draftRoleSlug: draft.roleSlug ?? null,
                 draftSelectionExplicit: draft.explicitSelection === true,
+                draftWorktree: draft.worktree ?? { mode: "local" as const },
               }
-            : draft.roleSlug !== undefined || includeClearedRole
-              ? { draftRoleSlug: draft.roleSlug ?? null }
-              : {}),
+            : {
+                ...(draft.roleSlug !== undefined || includeClearedRole
+                  ? { draftRoleSlug: draft.roleSlug ?? null }
+                  : {}),
+                draftWorktree: draft.worktree ?? { mode: "local" as const },
+              }),
           harnessIdentity: {
             id: draft.selection.provider,
             name,
@@ -2373,28 +2393,61 @@ export class ChSessions {
   private async commit(draft: Draft, prompt: string): Promise<string> {
     if (draft.canonicalId) return draft.canonicalId;
     if (!draft.creating) {
-      const creating = this.startThread(draft, prompt);
+      let threadStartAttempted = false;
+      const creating = this.startThread(draft, prompt, () => {
+        threadStartAttempted = true;
+      });
       draft.creating = creating;
-      // Only a failed project assignment reopens the draft: the retry reuses the started Thread.
+      // Reopen the draft if worktree preparation failed before thread/start ran, or if a
+      // started Thread only failed project assignment (retry reuses draft.started).
       creating.catch(() => {
-        if (draft.started && draft.creating === creating) delete draft.creating;
+        if ((!threadStartAttempted || draft.started) && draft.creating === creating)
+          delete draft.creating;
       });
     }
     // No automatic retry after creation failure: the Host may already have allocated an identity.
     return draft.creating;
   }
 
-  private async startThread(draft: Draft, prompt: string): Promise<string> {
+  private async startThread(
+    draft: Draft,
+    prompt: string,
+    onThreadStartAttempt?: () => void,
+  ): Promise<string> {
     if (!draft.started) {
+      let targetCwd = draft.cwd;
+      if (draft.worktree?.mode === "worktree") {
+        if (!draft.cwd) {
+          throw new RpcError(
+            "workspace/invalid-path",
+            "Choose a local workspace folder before starting in a Git worktree.",
+          );
+        }
+        if (!draft.createdWorktree) {
+          const created = worktreeCreateResultSchema.parse(
+            await this.host.request(WORKTREE_CREATE_METHOD, {
+              cwd: draft.cwd,
+              ...(draft.worktree.branch ? { branch: draft.worktree.branch } : {}),
+              ...(draft.worktree.base ? { base: draft.worktree.base } : {}),
+              autoInitGit: !draft.worktree.base,
+              ...(prompt.trim() ? { promptHint: prompt.trim().slice(0, 120) } : {}),
+            }),
+          );
+          draft.createdWorktree = created;
+          invalidateSessionWorktreeCache(created.path);
+        }
+        targetCwd = draft.createdWorktree.path;
+      }
       const plugin = (await this.catalog.list()).some(
         (item) => item.id === draft.selection.provider,
       );
+      onThreadStartAttempt?.();
       const result = await this.host.request<{ thread: ChThread }>("thread/start", {
         historyMode: "paginated",
         ...(draft.roleSlug ? { roleSlug: draft.roleSlug } : {}),
         ...(draft.projectId ? { projectId: draft.projectId } : {}),
-        ...(draft.cwd
-          ? { cwd: draft.cwd }
+        ...(targetCwd
+          ? { cwd: targetCwd }
           : { projectlessWorkspace: { prompt: prompt.slice(0, 16_384) } }),
         ...(draft.roleSlug && draft.thinkingCleared && !draft.selection.reasoningEffort
           ? { thinkingOptionId: null }
@@ -2469,7 +2522,10 @@ export class ChSessions {
       this.workspaces.updateNativeProjectMember(thread.id, draft.projectId);
     } else if (draft.cwd) {
       this.workspaces.selectReferenceWorkspace(draft.cwd);
-      this.workspaces.attachReferencedSession(thread.id, thread.cwd);
+      this.workspaces.attachReferencedSession(
+        thread.id,
+        draft.createdWorktree ? draft.cwd : thread.cwd,
+      );
       this.workspaces.addDraftReference(thread.id, draft.cwd);
     } else {
       this.workspaces.addDraftReference(thread.id, undefined);
@@ -3354,6 +3410,77 @@ export class ChSessions {
       if (sectionId === null) delete draft.sectionId;
       else draft.sectionId = sectionId;
       return { sectionId };
+    });
+    rpc.register(WORKTREE_DRAFT_INSPECT_METHOD, async (args) => {
+      const parsed = draftWorktreeInspectParamsSchema.safeParse(requestOf(args));
+      if (!parsed.success) {
+        throw new RpcError("session/invalid-request", "Invalid draft worktree inspect request.");
+      }
+      const draft = this.drafts.get(parsed.data.sessionId);
+      if (!draft || draft.canonicalId) {
+        throw new RpcError(
+          "session/not-found",
+          "This conversation has already started or is no longer a draft.",
+        );
+      }
+      if (!draft.cwd) {
+        throw new RpcError(
+          "workspace/invalid-path",
+          "Choose a local workspace folder before inspecting Git worktree support.",
+        );
+      }
+      return worktreeInspectResultSchema.parse(
+        await this.host.request(WORKTREE_INSPECT_METHOD, { cwd: draft.cwd }),
+      );
+    });
+    rpc.register(WORKTREE_DRAFT_SET_METHOD, async (args) => {
+      const parsed = draftWorktreeSetParamsSchema.safeParse(requestOf(args));
+      if (!parsed.success) {
+        throw new RpcError("session/invalid-request", "Invalid draft worktree selection.");
+      }
+      const { sessionId, mode } = parsed.data;
+      const draft = this.drafts.get(sessionId);
+      if (!draft || draft.creating || draft.started || draft.canonicalId) {
+        throw new RpcError(
+          "session/busy",
+          "This conversation has already started or is no longer a draft.",
+        );
+      }
+      if (mode === "worktree" && !draft.cwd) {
+        throw new RpcError(
+          "workspace/invalid-path",
+          "Choose a local workspace folder before enabling Worktree mode.",
+        );
+      }
+      if (mode === "local") {
+        delete draft.worktree;
+      } else {
+        const nextBase =
+          parsed.data.base === undefined
+            ? draft.worktree?.base
+            : parsed.data.base?.trim() || undefined;
+        const nextBranch =
+          parsed.data.branch === undefined
+            ? draft.worktree?.branch
+            : parsed.data.branch?.trim() || undefined;
+        draft.worktree = {
+          mode: "worktree",
+          ...(nextBase ? { base: nextBase } : {}),
+          ...(nextBranch ? { branch: nextBranch } : {}),
+        };
+      }
+      const draftWorktree: DraftWorktreeSelection = draft.worktree ?? { mode: "local" };
+      this.events.emit("api-session/added", await this.draftSummary(draft, false));
+      for (const sink of this.controls) {
+        sink.push({
+          type: "projection",
+          sessionId: draft.id,
+          key: "draftWorktree",
+          value: draftWorktree,
+          seq: 0,
+        });
+      }
+      return { draftWorktree };
     });
     rpc.register("workspace/moveSessionToSection", async (args) => {
       const input = requestOf<{

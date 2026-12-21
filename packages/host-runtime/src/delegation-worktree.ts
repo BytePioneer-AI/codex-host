@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, lstat, mkdir, realpath, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
 
+import type { WorktreeCreateResult, WorktreeInspectResult } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import {
   CODEXHOST_WORKTREES_DIR_ENV,
   delegationWorktreeTarget,
+  isManagedWorktreeCheckout,
   isProtectedAutoInitDirectory,
   isWorktreeContainerDirectory,
   managedWorktreesRoot,
@@ -22,6 +25,7 @@ import {
 export {
   CODEXHOST_WORKTREES_DIR_ENV,
   delegationWorktreeTarget,
+  isManagedWorktreeCheckout,
   isProtectedAutoInitDirectory,
   isWorktreeContainerDirectory,
   managedWorktreesRoot,
@@ -896,6 +900,199 @@ async function createWorktree(
     },
     options,
   );
+}
+
+/** Generate a clean, valid Git branch name for an automatically named single-chat worktree. */
+export function generateWorktreeBranchName(promptHint?: string): string {
+  const cleaned = (promptHint ?? "")
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 28)
+    .replace(/-+$/gu, "");
+  const suffix = randomBytes(3).toString("hex");
+  return cleaned ? `codex/${cleaned}-${suffix}` : `codex/wt-${suffix}`;
+}
+
+/**
+ * Read-only inspection of a directory for single-chat Git worktree eligibility and current checkout metadata.
+ */
+export async function inspectWorktreeDirectory(
+  cwd: string,
+  options?: {
+    ceilingDirectory?: string | undefined;
+    environment?: NodeJS.ProcessEnv | undefined;
+  },
+): Promise<WorktreeInspectResult> {
+  if (!path.isAbsolute(cwd)) {
+    return {
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: false,
+      isLinkedWorktree: false,
+      isManagedWorktree: false,
+    };
+  }
+  const [inspection, autoInitGitSupported] = await Promise.all([
+    inspectGitWorkingTree(cwd, { ceilingDirectory: options?.ceilingDirectory }),
+    canAutoInitGitDirectory(cwd, {
+      ceilingDirectory: options?.ceilingDirectory,
+      environment: options?.environment,
+    }),
+  ]);
+  if (!inspection.isGitRepo) {
+    return {
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported,
+      isLinkedWorktree: false,
+      isManagedWorktree: false,
+    };
+  }
+  const env = await buildGitEnv(options?.ceilingDirectory);
+  const [topLevelRaw, gitDirsRaw, symrefRaw, headShaRaw, worktreeListRaw] = await Promise.all([
+    runGit(cwd, ["rev-parse", "--show-toplevel"], {
+      timeoutMs: 3_000,
+      maxBuffer: 65_536,
+      env,
+    }).catch(() => ""),
+    runGit(cwd, ["rev-parse", "--git-dir", "--git-common-dir"], {
+      timeoutMs: 3_000,
+      maxBuffer: 65_536,
+      env,
+    }).catch(() => ""),
+    runGit(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+      timeoutMs: 3_000,
+      maxBuffer: 65_536,
+      env,
+    }).catch(() => ""),
+    inspection.hasHeadCommit
+      ? runGit(cwd, ["rev-parse", "--verify", "--quiet", "--short", "HEAD"], {
+          timeoutMs: 3_000,
+          maxBuffer: 65_536,
+          env,
+        }).catch(() => "")
+      : Promise.resolve(""),
+    runGit(cwd, ["worktree", "list", "--porcelain", "-z"], {
+      timeoutMs: 3_000,
+      maxBuffer: 262_144,
+      env,
+    }).catch(() => ""),
+  ]);
+
+  const worktreeRoot = topLevelRaw
+    ? await resolveRealPathBestEffort(topLevelRaw)
+    : await resolveRealPathBestEffort(cwd);
+  const [gitDirRaw, commonDirRaw] = gitDirsRaw.split(/\r?\n/u);
+  let isLinkedWorktree = false;
+  if (gitDirRaw && commonDirRaw) {
+    const resolvedGitDir = await resolveRealPathBestEffort(path.resolve(cwd, gitDirRaw));
+    const resolvedCommonDir = await resolveRealPathBestEffort(path.resolve(cwd, commonDirRaw));
+    isLinkedWorktree = normalizePathKey(resolvedGitDir) !== normalizePathKey(resolvedCommonDir);
+  }
+  const isManagedWorktree = isLinkedWorktree
+    ? await isManagedWorktreeCheckout(worktreeRoot, options?.environment)
+    : false;
+  const firstWorktreeEntry = worktreeListRaw.split("\0")[0];
+  const rawMain =
+    firstWorktreeEntry && firstWorktreeEntry.startsWith("worktree ")
+      ? firstWorktreeEntry.slice("worktree ".length)
+      : undefined;
+  const mainRepoRoot =
+    rawMain && path.isAbsolute(rawMain) ? await resolveRealPathBestEffort(rawMain) : worktreeRoot;
+  const branch = symrefRaw || undefined;
+  const headSha = headShaRaw || undefined;
+  const detached = inspection.hasHeadCommit && branch === undefined;
+
+  return {
+    isGitRepo: true,
+    hasCommits: inspection.hasCommits,
+    hasHeadCommit: inspection.hasHeadCommit,
+    autoInitGitSupported,
+    isLinkedWorktree,
+    isManagedWorktree,
+    ...(branch ? { branch } : {}),
+    ...(inspection.hasHeadCommit ? { detached } : {}),
+    ...(headSha ? { headSha } : {}),
+    ...(mainRepoRoot ? { mainRepoRoot } : {}),
+    ...(worktreeRoot ? { worktreeRoot } : {}),
+  };
+}
+
+/**
+ * Create a managed Git worktree using CodexHost's shared worktree directory and auto-init rules.
+ * When `branch` is omitted, generates a collision-resistant branch name from `promptHint`.
+ */
+export async function createManagedWorktree(input: {
+  cwd: string;
+  branch?: string | undefined;
+  base?: string | undefined;
+  autoInitGit?: boolean | undefined;
+  promptHint?: string | undefined;
+  ceilingDirectory?: string | undefined;
+  environment?: NodeJS.ProcessEnv | undefined;
+}): Promise<WorktreeCreateResult> {
+  if (typeof input.cwd !== "string" || !path.isAbsolute(input.cwd)) {
+    throw invalid("--worktree requires an absolute cwd");
+  }
+  const explicitBranch = input.branch?.trim() || undefined;
+  const base = input.base?.trim() || undefined;
+  if (input.base !== undefined && !base) {
+    throw invalid("base must be a non-empty ref");
+  }
+  const autoInitGit = base === undefined ? (input.autoInitGit ?? true) : false;
+  const maxAttempts = explicitBranch ? 1 : 3;
+  let created: DelegationWorktree | undefined;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const branch = explicitBranch ?? generateWorktreeBranchName(input.promptHint);
+    try {
+      created = await createWorktree({
+        cwd: path.resolve(input.cwd),
+        branch,
+        ...(base ? { base } : {}),
+        autoInitGit,
+        ceilingDirectory: input.ceilingDirectory,
+        environment: input.environment,
+      });
+      break;
+    } catch (error) {
+      if (
+        !explicitBranch &&
+        attempt + 1 < maxAttempts &&
+        error instanceof DelegationControlError &&
+        error.code === "INVALID_ARGUMENT" &&
+        (error.message.startsWith("Git branch already exists:") ||
+          error.message.startsWith("Worktree directory already exists:"))
+      ) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  if (!created) {
+    throw invalid("Could not allocate a unique worktree branch");
+  }
+  const listed = await runGit(created.path, ["worktree", "list", "--porcelain", "-z"], {
+    timeoutMs: 3_000,
+    maxBuffer: 262_144,
+    env: input.environment,
+  }).catch(() => "");
+  const firstEntry = listed.split("\0")[0];
+  const rawMain =
+    firstEntry && firstEntry.startsWith("worktree ") ? firstEntry.slice("worktree ".length) : "";
+  const mainRepoRoot =
+    rawMain && path.isAbsolute(rawMain)
+      ? await resolveRealPathBestEffort(rawMain)
+      : await resolveRealPathBestEffort(path.resolve(input.cwd));
+  return {
+    path: created.path,
+    branch: created.branch,
+    base: created.base,
+    mainRepoRoot,
+  };
 }
 
 /** Shared CLI/Host filesystem preparation; callers must resolve their own source cwd. */

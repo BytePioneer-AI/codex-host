@@ -20,9 +20,11 @@ import { readSafeRelatedHistoryPage } from "./related-threads-history.ts";
 import { RpcError } from "./transport.ts";
 import type { WebImages } from "./web-images.ts";
 
-const MAX_SUMMARY_TURNS = 6;
-const MAX_SUMMARY_CHARS = 6_000;
-const MAX_TURN_SNIPPET_CHARS = 900;
+const MAX_SUMMARY_TURNS = 10;
+const MAX_SUMMARY_CHARS = 16_000;
+const MAX_TURN_SNIPPET_CHARS = 2_400;
+const USER_TRUNCATED_MARKER = "\n[...truncated]";
+const ASSISTANT_TRUNCATED_MARKER = "[...earlier output truncated]\n";
 
 export const SIDE_CHAT_BOUNDARY_NOTE =
   "You are replying in a private Side Chat attached to the main conversation. " +
@@ -76,24 +78,43 @@ function extractTextFromUserContent(content: unknown): string {
   return parts.join("\n").trim();
 }
 
+function clipHead(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  const budget = Math.max(0, maxChars - USER_TRUNCATED_MARKER.length);
+  return `${value.slice(0, budget).replace(/[\ud800-\udbff]$/u, "").trimEnd()}${USER_TRUNCATED_MARKER}`;
+}
+
+function clipTail(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  const budget = Math.max(0, maxChars - ASSISTANT_TRUNCATED_MARKER.length);
+  return `${ASSISTANT_TRUNCATED_MARKER}${value.slice(value.length - budget).replace(/^[\udc00-\udfff]/u, "").trimStart()}`;
+}
+
 function extractTurnExcerpt(turn: ChTurn): { user?: string; assistant?: string } {
   const userParts: string[] = [];
-  const assistantParts: string[] = [];
+  const assistantAllParts: string[] = [];
+  const assistantFinalParts: string[] = [];
   for (const item of (turn.items ?? []) as ChItem[]) {
     if (item.type === "userMessage") {
       const text = extractTextFromUserContent(item.content);
       if (text) userParts.push(text);
     } else if (item.type === "agentMessage") {
       const text = String(item.codexhostNativeText ?? item.text ?? "").trim();
-      if (text) assistantParts.push(text);
+      if (!text) continue;
+      assistantAllParts.push(text);
+      if (item.phase === "final" || item.phase === "final_answer") {
+        assistantFinalParts.push(text);
+      }
     }
   }
-  const clip = (value: string) =>
-    value.length > MAX_TURN_SNIPPET_CHARS
-      ? `${value.slice(0, MAX_TURN_SNIPPET_CHARS - 1).trimEnd()}…`
-      : value;
-  const user = userParts.length > 0 ? clip(userParts.join("\n")) : undefined;
-  const assistant = assistantParts.length > 0 ? clip(assistantParts.join("\n")) : undefined;
+  const user = userParts.length > 0 ? clipHead(userParts.join("\n"), MAX_TURN_SNIPPET_CHARS) : undefined;
+  const assistantRaw =
+    assistantFinalParts.length > 0
+      ? assistantFinalParts.at(-1)
+      : assistantAllParts.length > 0
+        ? assistantAllParts.join("\n")
+        : undefined;
+  const assistant = assistantRaw ? clipTail(assistantRaw, MAX_TURN_SNIPPET_CHARS) : undefined;
   return { ...(user ? { user } : {}), ...(assistant ? { assistant } : {}) };
 }
 
@@ -107,63 +128,98 @@ export async function buildParentSideChatContext(
   parentOwner: ThreadOwnership,
 ): Promise<{ text: string; turnCount: number }> {
   let completedTurnsDesc: ChTurn[] = [];
+  let inProgressTurnCount = 0;
+  let totalCompletedTurns: number | undefined;
+  let hasMorePages = false;
   try {
     if (parentOwner.owner === "codex" && parentThread.historyMode === "legacy") {
       const full = await host.request<{ thread?: ChThread }>("thread/read", {
         threadId: parentThread.id,
         includeTurns: true,
       });
-      completedTurnsDesc = (full.thread?.turns ?? [])
-        .filter((turn) => turn.status === "completed")
-        .slice(-MAX_SUMMARY_TURNS)
-        .reverse();
+      const turns = full.thread?.turns ?? [];
+      inProgressTurnCount = turns.filter(
+        (turn) => turn.status === "inProgress" || turn.status === "running",
+      ).length;
+      const completed = turns.filter((turn) => turn.status === "completed");
+      totalCompletedTurns = completed.length;
+      completedTurnsDesc = completed.slice(-MAX_SUMMARY_TURNS).reverse();
     } else {
-      const page = await host.request<{ data?: ChTurn[] }>("thread/turns/list", {
-        threadId: parentThread.id,
-        cursor: null,
-        limit: MAX_SUMMARY_TURNS * 2,
-        sortDirection: "desc",
-        itemsView: "full",
-      });
-      completedTurnsDesc = (page.data ?? [])
-        .filter((turn) => turn.status === "completed")
-        .slice(0, MAX_SUMMARY_TURNS);
+      const page = await host.request<{ data?: ChTurn[]; nextCursor?: string | null }>(
+        "thread/turns/list",
+        {
+          threadId: parentThread.id,
+          cursor: null,
+          limit: MAX_SUMMARY_TURNS * 2,
+          sortDirection: "desc",
+          itemsView: "full",
+        },
+      );
+      const turns = page.data ?? [];
+      inProgressTurnCount = turns.filter(
+        (turn) => turn.status === "inProgress" || turn.status === "running",
+      ).length;
+      completedTurnsDesc = turns.filter((turn) => turn.status === "completed");
+      hasMorePages = Boolean(page.nextCursor);
     }
   } catch {
     completedTurnsDesc = [];
+    inProgressTurnCount = 0;
+    totalCompletedTurns = undefined;
+    hasMorePages = false;
   }
 
   const sectionsNewestFirst: string[] = [];
   let totalChars = 0;
   let includedTurns = 0;
+  let omittedByLimitOrBudget = false;
   for (const turn of completedTurnsDesc) {
+    if (includedTurns >= MAX_SUMMARY_TURNS) {
+      omittedByLimitOrBudget = true;
+      break;
+    }
     const excerpt = extractTurnExcerpt(turn);
     if (!excerpt.user && !excerpt.assistant) continue;
     const lines: string[] = [];
     if (excerpt.user) lines.push(`User: ${excerpt.user}`);
     if (excerpt.assistant) lines.push(`Assistant: ${excerpt.assistant}`);
     const block = lines.join("\n");
-    if (totalChars + block.length > MAX_SUMMARY_CHARS && sectionsNewestFirst.length > 0) break;
+    if (totalChars + block.length > MAX_SUMMARY_CHARS && sectionsNewestFirst.length > 0) {
+      omittedByLimitOrBudget = true;
+      break;
+    }
     sectionsNewestFirst.push(block);
     totalChars += block.length;
     includedTurns += 1;
   }
   const sections = sectionsNewestFirst.reverse();
+  const hasEarlierOmitted =
+    omittedByLimitOrBudget ||
+    hasMorePages ||
+    (totalCompletedTurns !== undefined && totalCompletedTurns > includedTurns);
 
   const headerLines = [
     "<side_chat_context>",
     SIDE_CHAT_BOUNDARY_NOTE,
+    `Main thread: thread://${parentThread.id}`,
     ...(nonEmptyString(parentThread.name)
       ? [`Main thread title: ${nonEmptyString(parentThread.name)}`]
       : []),
     ...(parentThread.cwd ? [`Workspace: ${parentThread.cwd}`] : []),
+    ...(inProgressTurnCount > 0
+      ? [
+          `Main thread status: ${String(inProgressTurnCount)} ${inProgressTurnCount === 1 ? "turn" : "turns"} in progress (omitted from snapshot).`,
+        ]
+      : []),
   ];
   if (sections.length > 0) {
-    headerLines.push(
-      `Recent main conversation turns (${String(includedTurns)}):`,
-      "",
-      sections.join("\n\n---\n\n"),
-    );
+    const turnsHeading =
+      totalCompletedTurns !== undefined && hasEarlierOmitted
+        ? `Recent main conversation turns (${String(includedTurns)} of ${String(totalCompletedTurns)} completed; earlier turns omitted):`
+        : hasEarlierOmitted
+          ? `Recent main conversation turns (${String(includedTurns)}; earlier completed turns omitted):`
+          : `Recent main conversation turns (${String(includedTurns)}):`;
+    headerLines.push(turnsHeading, "", sections.join("\n\n---\n\n"));
   }
   headerLines.push("</side_chat_context>");
   return { text: headerLines.join("\n"), turnCount: includedTurns };

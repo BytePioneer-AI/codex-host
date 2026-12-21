@@ -1527,24 +1527,37 @@ it("routes extension downloads through the injected proxy environment", async ()
 
   try {
     // Uppercase-only proxy variables route the download through the proxy stub, which receives
-    // the absolute-form URL of the real target instead of any direct connection.
-    proxyEnvVars = { HTTP_PROXY: `http://127.0.0.1:${proxyPort}` };
+    // the absolute-form URL of the real target instead of any direct connection. The launcher
+    // also injects NODE_USE_ENV_PROXY=1 whenever a proxy is active.
+    proxyEnvVars = { HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, NODE_USE_ENV_PROXY: "1" };
     const proxied = await download("http://catalog.example.test/asset.zip");
     expect(proxied.equals(proxyPayload)).toBe(true);
     expect(seenProxyUrls).toEqual(["http://catalog.example.test/asset.zip"]);
     expect(originHits).toBe(0);
 
-    // Loopback targets stay direct even with a proxy configured.
+    // Loopback targets stay direct even with a proxy configured and the built-in env proxy on:
+    // they fetch through the explicit direct dispatcher, never the proxy stub.
     const loopback = await download(`http://127.0.0.1:${originPort}/asset.zip`);
     expect(loopback.equals(originPayload)).toBe(true);
     expect(originHits).toBe(1);
+    expect(seenProxyUrls).toHaveLength(1);
+
+    // NO_PROXY hits stay direct under NODE_USE_ENV_PROXY=1 for the same reason.
+    proxyEnvVars = {
+      HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+      NO_PROXY: "*",
+      NODE_USE_ENV_PROXY: "1",
+    };
+    const bypassed = await download(`http://127.0.0.1:${originPort}/asset.zip`);
+    expect(bypassed.equals(originPayload)).toBe(true);
+    expect(originHits).toBe(2);
     expect(seenProxyUrls).toHaveLength(1);
 
     // Without proxy variables the download keeps the previous direct behavior.
     proxyEnvVars = {};
     const direct = await download(`http://127.0.0.1:${originPort}/asset.zip`);
     expect(direct.equals(originPayload)).toBe(true);
-    expect(originHits).toBe(2);
+    expect(originHits).toBe(3);
     expect(seenProxyUrls).toHaveLength(1);
   } finally {
     origin.closeAllConnections();
@@ -1637,4 +1650,27 @@ it("resolves proxy slots with undici precedence and bypasses NO_PROXY and loopba
   expect(proxyFor("http://127.0.0.1:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
   expect(proxyFor("http://localhost:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
   expect(proxyFor("http://[::1]:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
+
+  // NODE_USE_ENV_PROXY=0 forces direct and ignores the proxy variables without diagnostics.
+  expect(
+    proxyFor("http://a.example.test/x", {
+      HTTP_PROXY: "http://p:1",
+      NODE_USE_ENV_PROXY: "0",
+    }),
+  ).toBeUndefined();
+  const forcedDirect = resolveDownloadProxySlots(
+    env({ HTTP_PROXY: "http://p:1", ALL_PROXY: "socks5://ring:1080", NODE_USE_ENV_PROXY: " 0 " }),
+  );
+  expect(forcedDirect.httpProxy).toBeUndefined();
+  expect(forcedDirect.httpsProxy).toBeUndefined();
+  expect(forcedDirect.diagnostics).toEqual([]);
+  expect(forcedDirect.envProxyActive).toBe(false);
+
+  // NODE_USE_ENV_PROXY=1 marks the built-in env proxy active; other values leave it off.
+  expect(
+    resolveDownloadProxySlots(env({ HTTP_PROXY: "http://p:1", NODE_USE_ENV_PROXY: "1" }))
+      .envProxyActive,
+  ).toBe(true);
+  expect(resolveDownloadProxySlots(env({ HTTP_PROXY: "http://p:1" })).envProxyActive).toBe(false);
+  expect(resolveDownloadProxySlots(env({ NODE_USE_ENV_PROXY: "true" })).envProxyActive).toBe(false);
 });

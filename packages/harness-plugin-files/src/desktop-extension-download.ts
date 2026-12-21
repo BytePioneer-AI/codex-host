@@ -4,6 +4,7 @@ import {
   isGitHubDesktopExtensionZipballUrl,
 } from "@codexhost/shared-contracts";
 import {
+  downloadDirectDispatcher,
   downloadProxyDispatcherFor,
   processEnvLookup,
   resolveDownloadProxySlots,
@@ -112,25 +113,28 @@ export async function downloadExtensionBytes(
         if (!allowUrl(target) || target.username || target.password)
           throw new ExtensionDownloadError("Unsafe download URL");
         resetIdle();
-        // With a proxy in play, fetch and dispatcher both come from this package's undici so
-        // they share one wire protocol — handing an npm dispatcher to the built-in fetch's
-        // init.dispatcher would pair it with the Node-bundled fetch across package versions.
-        // Without a proxy the built-in fetch keeps its previous behavior unchanged.
+        // Fetch and dispatcher always come from the same undici copy so they share one wire
+        // protocol — handing an npm dispatcher to the built-in fetch's init.dispatcher would
+        // pair it with the Node-bundled fetch across package versions. Routes that must be
+        // direct also use the explicit direct dispatcher when the launcher injected
+        // NODE_USE_ENV_PROXY=1, because the built-in fetch would then apply the proxy
+        // environment itself and send loopback and NO_PROXY targets through the proxy. Without
+        // that flag the built-in fetch keeps its previous behavior unchanged.
         const dispatcher = await downloadProxyDispatcherFor(proxySlots, target);
-        if (dispatcher === undefined) {
+        if (dispatcher !== undefined || proxySlots.envProxyActive) {
+          const { fetch: undiciFetch } = await import("undici");
+          response = (await undiciFetch(target.href, {
+            signal,
+            redirect: "manual",
+            dispatcher: dispatcher ?? (await downloadDirectDispatcher()),
+            ...(requestHeaders ? { headers: requestHeaders } : {}),
+          })) as unknown as DownloadResponse;
+        } else {
           response = await fetch(target.href, {
             signal,
             redirect: "manual",
             ...(requestHeaders ? { headers: requestHeaders } : {}),
           });
-        } else {
-          const { fetch: undiciFetch } = await import("undici");
-          response = (await undiciFetch(target.href, {
-            signal,
-            redirect: "manual",
-            dispatcher,
-            ...(requestHeaders ? { headers: requestHeaders } : {}),
-          })) as unknown as DownloadResponse;
         }
         const location = response.headers.get("location");
         if (!location || ![301, 302, 303, 307, 308].includes(response.status)) break;

@@ -71,6 +71,13 @@ export interface DownloadProxySlots {
   readonly noProxy: string;
   /** Operator-facing sentences for candidate values that were rejected and left direct. */
   readonly diagnostics: readonly string[];
+  /**
+   * Whether `NODE_USE_ENV_PROXY=1` makes the built-in fetch apply the proxy environment itself.
+   * When set, even a routing decision of "direct" must fetch through this module's explicit
+   * direct dispatcher, or the built-in env proxy would send loopback and `NO_PROXY` targets
+   * through the proxy anyway.
+   */
+  readonly envProxyActive: boolean;
 }
 
 /**
@@ -124,8 +131,23 @@ function resolveScheme(
 /**
  * Resolve the proxy slots for downloads from the environment. Call once per download; rejected
  * values surface as entries on `diagnostics`, which the caller reports where it chooses.
+ *
+ * `NODE_USE_ENV_PROXY=0` is the repository's forced-direct opt-out (same value rule as the
+ * launcher and the web server's outbound proxy): the proxy variables are ignored entirely and
+ * produce no diagnostics. `NODE_USE_ENV_PROXY=1` activates the built-in fetch's own env proxy,
+ * which is why direct routes still need this module's explicit direct dispatcher.
  */
 export function resolveDownloadProxySlots(env: ProxyEnvLookup): DownloadProxySlots {
+  const nodeUseEnvProxy = readEnv(env, "node_use_env_proxy");
+  if (nodeUseEnvProxy === "0") {
+    return {
+      httpProxy: undefined,
+      httpsProxy: undefined,
+      noProxy: readEnv(env, "no_proxy") ?? "",
+      diagnostics: [],
+      envProxyActive: false,
+    };
+  }
   const diagnostics: string[] = [];
   const all = acceptCandidate(readEnv(env, "all_proxy"), "ALL_PROXY", diagnostics);
   const allValue = all.kind === "accepted" ? all.value : undefined;
@@ -135,7 +157,13 @@ export function resolveDownloadProxySlots(env: ProxyEnvLookup): DownloadProxySlo
   // HTTPS falls back to the HTTP proxy last, matching undici — but never past a value the user
   // named for HTTPS and we refused.
   const httpsProxy = resolveScheme(https, allValue, httpProxy);
-  return { httpProxy, httpsProxy, noProxy: readEnv(env, "no_proxy") ?? "", diagnostics };
+  return {
+    httpProxy,
+    httpsProxy,
+    noProxy: readEnv(env, "no_proxy") ?? "",
+    diagnostics,
+    envProxyActive: nodeUseEnvProxy === "1",
+  };
 }
 
 /** Split one bypass entry into host and optional port (IPv6 literals carry several colons). */
@@ -226,4 +254,21 @@ export async function downloadProxyDispatcherFor(
   })();
   dispatchers.set(proxy, created);
   return created;
+}
+
+/**
+ * An explicitly direct dispatcher from this package's undici.
+ *
+ * Routes that must not use a proxy (loopback, `NO_PROXY` hits, rejected slots, forced direct)
+ * still need to avoid the built-in fetch when `NODE_USE_ENV_PROXY=1` is injected, because the
+ * built-in fetch would apply the proxy environment to them; this plain `Agent` connects directly.
+ */
+let directDispatcher: Promise<Dispatcher> | undefined;
+
+export function downloadDirectDispatcher(): Promise<Dispatcher> {
+  directDispatcher ??= (async (): Promise<Dispatcher> => {
+    const { Agent } = await import("undici");
+    return new Agent();
+  })();
+  return directDispatcher;
 }

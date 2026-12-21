@@ -176,6 +176,24 @@ it("adds approvalPolicy: never when starting a native Thread with Full access un
     { permissions: ":danger-full-access", approvalPolicy: "never" },
     { permissions: ":danger-full-access" },
   ]);
+
+  // Unknown-outcome timeout (-32093) must NOT retry non-idempotent thread/start.
+  const timeoutSeen: JsonObject[] = [];
+  const timeoutChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      if (method === "configRequirements/read") return { result: { requirements: null } };
+      if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
+      timeoutSeen.push(params);
+      return { error: { code: -32093, message: "Official request timed out" } };
+    },
+    respond: async () => {},
+  });
+  const timeoutReply = await timeoutChannel.request("thread/start", {
+    permissions: ":danger-full-access",
+  });
+  expect(timeoutReply).toEqual({ error: { code: -32093, message: "Official request timed out" } });
+  expect(timeoutSeen).toEqual([{ permissions: ":danger-full-access", approvalPolicy: "never" }]);
 });
 
 it("shows a Desktop Thread's confirmed legacy workspace sandbox and automatic reviewer", async () => {

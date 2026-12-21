@@ -88,6 +88,15 @@ function record(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const APPROVAL_POLICY_REJECTION_PATTERN =
+  /approval[_ ]?policy|allowedApprovalPolicies|policy.*never|never.*(?:not allowed|disallowed|unsupported|invalid|rejected)/iu;
+
+export function isApprovalPolicyRejectionError(error: unknown): boolean {
+  if (!record(error)) return false;
+  if (error.code === -32602) return true;
+  return typeof error.message === "string" && APPROVAL_POLICY_REJECTION_PATTERN.test(error.message);
+}
+
 export function canUseCodexApprovalPolicy(result: unknown, policy: string): boolean {
   if (!record(result)) return true;
   const requirements = result.requirements;

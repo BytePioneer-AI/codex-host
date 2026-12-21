@@ -9,6 +9,7 @@ import {
 import {
   canUseCodexApprovalPolicy,
   CODEX_DANGER_FULL_ACCESS_PROFILE,
+  isApprovalPolicyRejectionError,
   nativePermissionSettingsForMode,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
@@ -88,7 +89,8 @@ export async function createOfficialGroupThread(
   if (
     input.permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE &&
     permissionSettings.approvalPolicy === "never" &&
-    object(startReply.error)
+    object(startReply.error) &&
+    isApprovalPolicyRejectionError(startReply.error)
   ) {
     startReply = await request("thread/start", {
       ...startBaseParams,

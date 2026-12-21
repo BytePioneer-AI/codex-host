@@ -24,6 +24,7 @@ import {
   CODEX_DANGER_FULL_ACCESS_PROFILE,
   codexApproveForMeSettings,
   codexDangerFullAccessSettings,
+  isApprovalPolicyRejectionError,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import {
@@ -881,7 +882,7 @@ export class NativeClientChannel {
           : params;
     let reply = await this.#host.request(method, nativeParams);
     if (generation !== this.#generationToken) return stale();
-    if (dangerFullAccess && "error" in reply) {
+    if (dangerFullAccess && "error" in reply && isApprovalPolicyRejectionError(reply.error)) {
       reply = await this.#host.request(method, params);
       if (generation !== this.#generationToken) return stale();
     }

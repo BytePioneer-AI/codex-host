@@ -214,7 +214,9 @@ function sessionMetadata(record: ServerSession, adapter: HarnessAdapter): object
     readCapabilities: true,
     readBackgroundWork: record.session.hasBackgroundWork !== undefined,
     readAccountCredits: record.session.readAccountCredits !== undefined,
-    supportsIndependentSnapshotRead: typeof adapter.readSnapshot === "function",
+    supportsIndependentSnapshotRead:
+      typeof adapter.readSnapshot === "function" &&
+      record.session.supportsIndependentSnapshotRead !== false,
     initialState: {
       ...initialState,
       ...(record.nativeRef ? { nativeRef: record.nativeRef } : {}),

@@ -1,4 +1,4 @@
-import {
+import fs, {
   chmod,
   mkdir,
   mkdtemp,
@@ -9,6 +9,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -171,6 +172,60 @@ describe("Grok auth helpers", () => {
 });
 
 describe("GrokAdapter.auth capability", () => {
+  it("drops pending quota when the native login changes but the slot index write fails", async () => {
+    const root = await makeTempDir("codexhost-grok-switch-");
+    const authSlotsDir = path.join(root, "auth-slots");
+    const authPath = path.join(root, "auth.json");
+    const oauth = JSON.stringify({ "https://auth.x.ai::cli": { key: "fixture-token" } });
+    await writeFile(authPath, oauth);
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const adapter = new GrokAdapter(
+      { authSlotsDir, environment: { GROK_HOME: root } },
+      {
+        fetchAccount: async () => {
+          started.resolve();
+          await reply.promise;
+          return { plan: "previous plan" };
+        },
+        fetchCredits: async () => {
+          await reply.promise;
+          return { usedPercent: 99, periodType: "weekly", fetchedAt: new Date().toISOString() };
+        },
+      },
+    );
+    adapters.push(adapter);
+    const status = await adapter.auth.handle({
+      harnessId: GROK_ID,
+      action: "loginStart",
+      methodId: "grok-api-key",
+      secrets: { apiKey: "fixture-api-key" },
+    });
+    const accountId = status.accounts.find((account) => account.authKind === "oauth")!.id;
+    expect(await fileExists(authPath)).toBe(false);
+    const account = adapter.inspectAccount();
+    const credits = adapter.refreshCredits();
+    await started.promise;
+    const rename = fs.rename;
+    const failure = vi.spyOn(fs, "rename").mockImplementation(async (source, target) => {
+      if (target === path.join(authSlotsDir, "grok", "index.json")) throw new Error("index failed");
+      await rename(source, target);
+    });
+    syncBuiltinESMExports();
+    try {
+      await expect(
+        adapter.auth.handle({ harnessId: GROK_ID, action: "switchAccount", accountId }),
+      ).rejects.toThrow("index failed");
+      expect(await readFile(authPath, "utf8")).toBe(oauth);
+    } finally {
+      failure.mockRestore();
+      syncBuiltinESMExports();
+      reply.resolve();
+    }
+    expect(await Promise.all([account, credits])).toEqual([null, null]);
+    expect(adapter.credits()).toBeNull();
+  });
+
   it("supports device-code login, save-before-switch, OAuth/API-Key mutual exclusion, and clears #credits on switch/logout", async () => {
     const root = await makeTempDir("codexhost-grok-auth-");
     const grokHome = path.join(root, "grok-home");

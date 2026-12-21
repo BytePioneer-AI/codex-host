@@ -4,6 +4,8 @@ import {
   collectHiddenGroupMemberIds,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
+  recentExpandCrossesWatermark,
+  recentPaginatedCatalogWatermark,
   recentSidebarWindow,
   sidebarWindow,
   WORKSPACE_INITIAL_ROWS,
@@ -460,4 +462,61 @@ it("prunes nested hidden group members and promotes visible non-member descendan
   assert.ok(promotedEntry && promotedEntry.kind === "session");
   assert.equal(promotedEntry.node.tree?.depth, 0);
   assert.equal(promotedEntry.node.tree?.parentId, null);
+});
+
+it("triggers server pagination when expanding Recents crosses the paginated Codex/remote watermark", () => {
+  const codex20 = Array.from({ length: 20 }, (_, i) => ({
+    id: `codex-${i}`,
+    updatedAt: 1000 - i * 10,
+    blank: false,
+    harnessId: "codex",
+  }));
+  const ext60 = Array.from({ length: 60 }, (_, i) => ({
+    id: `ext-${i}`,
+    updatedAt: 995 - i * 10,
+    blank: false,
+    harnessId: "antigravity",
+  }));
+  const watermark = recentPaginatedCatalogWatermark(
+    [
+      ...codex20,
+      ...ext60,
+      { id: "pinned-old", updatedAt: 50, blank: false, harnessId: "codex" },
+      { id: "parent-old", updatedAt: 60, blank: false, harnessId: "codex" },
+      { id: "archived-old", updatedAt: 70, blank: false, harnessId: "codex" },
+    ],
+    {
+      excludedIds: new Set(["pinned-old"]),
+      archivedIds: new Set(["archived-old"]),
+      archivedFilter: "default",
+      parentIds: new Set(["parent-old"]),
+    },
+  );
+  assert.equal(watermark, 810);
+
+  // Under archivedFilter="show", separate live/archived branches take the newest tail so
+  // older archived rows cannot pull the live watermark into the distant past.
+  const showWatermark = recentPaginatedCatalogWatermark(
+    [
+      ...codex20,
+      { id: "archived-old", updatedAt: 70, blank: false, harnessId: "codex" },
+      { id: "remote-1", updatedAt: 850, blank: false, remote: { hostId: "peer-1" } },
+    ],
+    {
+      excludedIds: new Set(),
+      archivedIds: new Set(["archived-old"]),
+      archivedFilter: "show",
+      parentIds: new Set(),
+    },
+  );
+  assert.equal(showWatermark, 850);
+
+  const rowsForWindow = [
+    ...codex20.map((s) => recentRow(s.id, s.updatedAt)),
+    ...ext60.map((s) => recentRow(s.id, s.updatedAt)),
+    recentRow("running-old", 100, { running: true }),
+  ];
+  assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 15, watermark), false);
+  assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 45, watermark), true);
+  assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 15, undefined), true);
 });

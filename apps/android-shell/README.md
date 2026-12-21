@@ -25,6 +25,14 @@ Inside a session, the WebView runs full-bleed with zero swipe-gesture conflicts;
 - Android Network Security Config permits cleartext HTTP so both private and user-selected HTTP origins work. The native login client does not follow redirects; the GitHub update client uses only HTTPS. The WebView separately checks navigation and request URLs and waits for a Chromium proxy policy with exact scheme/host/port bypass rules for the approved origin and its WebSocket transport. Everything else is routed to a local listener that closes connections without forwarding; this also covers resource redirects and WebSockets that URL interception alone cannot enforce. External HTTP(S) links open in the system browser. Third-party embedded resources do not load inside the session.
 - If an HTTPS Relay v2 endpoint requests a client certificate (mTLS), select the installed identity in Android's system picker. Only the configured relay host and port can trigger the picker. If you dismiss it, retry the connection to choose again. WebView may remember a successful choice for that host and port while the app is running.
 
+## Relay v2 task notifications
+
+The native notification service subscribes over HTTPS/WSS. An outer WebSocket 4401 or a failed Host proof stops the current subscription without marking the saved computer invalid or clearing its alerts. Following the computer again can start a fresh subscription.
+
+Notification clicks stay out of the Relay entry URL. The shell waits for the native encrypted event stream to report ready for the selected computer and Relay profile. It delivers the target only to the visible HTTPS entry page at the paired path through a main-frame listener that supports receipts. If the subscription is unavailable or the page lacks receipt support, the target stays pending while the activity retains the click.
+
+The native check verifies the background connection. It cannot attest the WebView script or its separate connection. Only pair a trusted entry site. Its scripts already handle the pairing key in the URL fragment and can read and acknowledge a delivered click.
+
 ## Device checks
 
 JVM tests cover URL and token parsing, private/public transport classification, login requests and cookie/status handling, and profile serialization. On a device, verify CameraX scan and manual fallback, relaunch after cookie expiry and token rotation, switching between two origins, IME/gesture insets, browser handoff, reconnect, and photo/camera/file uploads. Test both an HTTPS connection and an HTTP connection; check that a foreign redirect or subresource never loads inside the shell.

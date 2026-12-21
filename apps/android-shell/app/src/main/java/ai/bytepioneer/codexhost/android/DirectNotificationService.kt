@@ -26,6 +26,8 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.*
 
 internal class DirectNotificationService : Service() {
@@ -46,6 +48,9 @@ internal class DirectNotificationService : Service() {
         const val ROOM = "notificationRoom"
         @Volatile var listening: String? = null
             private set
+
+        private val readyRelay = MutableStateFlow<Pair<String, RelayV2Profile>?>(null)
+        val readyRelayHost = readyRelay.asStateFlow()
 
         fun start(context: Context, id: String) {
             ContextCompat.startForegroundService(context, Intent(context, DirectNotificationService::class.java).putExtra(HOST, id))
@@ -196,6 +201,7 @@ internal class DirectNotificationService : Service() {
         main.removeCallbacks(reconnect)
         main.removeCallbacks(timeout)
         relaySession?.closeGracefully()
+        readyRelay.value = null
         relaySession = null
         socket?.cancel()
         socket = null
@@ -225,6 +231,7 @@ internal class DirectNotificationService : Service() {
 
     private fun retryRelay(session: RelayV2EventSession) {
         if (relaySession !== session) return
+        readyRelay.value = null
         relaySession = null
         session.closeGracefully()
         scheduleBackoffReconnect()
@@ -265,6 +272,7 @@ internal class DirectNotificationService : Service() {
                                 DirectEvent.Ready -> {
                                     main.removeCallbacks(timeout)
                                     attempt = 0
+                                    readyRelay.value = id to relayV2
                                     status(R.string.notify_connected)
                                 }
                                 DirectEvent.Closed -> retryRelay(current)
@@ -280,11 +288,6 @@ internal class DirectNotificationService : Service() {
                             val current = created ?: return@post
                             if (relaySession !== current) return@post
                             when (termination) {
-                                RelayV2Termination.INVALID_AUTH -> {
-                                    TaskNotifications.markInvalid(id)
-                                    clearAlerts(this@DirectNotificationService, id)
-                                    finishListening(R.string.notify_failed)
-                                }
                                 RelayV2Termination.STOP -> finishListening(R.string.notify_failed)
                                 RelayV2Termination.RETRY -> retryRelay(current)
                             }

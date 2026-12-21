@@ -168,15 +168,8 @@ class RelayV2EventSessionTest {
     }
 
     @Test
-    fun `maps relay close codes and HTTP failures to INVALID_AUTH STOP or RETRY`() {
-        assertEquals(
-            RelayV2Termination.INVALID_AUTH,
-            RelayV2EventSession.classifyCloseCode(4401, clientHelloSent = true),
-        )
-        assertEquals(
-            RelayV2Termination.STOP,
-            RelayV2EventSession.classifyCloseCode(4401, clientHelloSent = false),
-        )
+    fun `maps relay close codes and HTTP failures to STOP or RETRY`() {
+        assertEquals(RelayV2Termination.STOP, RelayV2EventSession.classifyCloseCode(4401))
         assertEquals(RelayV2Termination.STOP, RelayV2EventSession.classifyCloseCode(4403))
         for (code in listOf(4404, 4408, 4429, 1001, 1000)) {
             assertEquals(RelayV2Termination.RETRY, RelayV2EventSession.classifyCloseCode(code))
@@ -198,7 +191,7 @@ class RelayV2EventSessionTest {
             RelayV2EventSession.classifyFailure(RuntimeException("redirect"), 302),
         )
 
-        // End-to-end pre-pair WebSocket close codes: 4401 before ClientHello must STOP without INVALID_AUTH.
+        // End-to-end pre-pair WebSocket close codes: 4401 before ClientHello must STOP.
         val prePairCases = listOf(
             4401 to RelayV2Termination.STOP,
             4403 to RelayV2Termination.STOP,
@@ -224,7 +217,7 @@ class RelayV2EventSessionTest {
             }
         }
 
-        // End-to-end post-ClientHello 4401 (host rejects wrong PSK) -> INVALID_AUTH.
+        // A 4401 after ClientHello is still an unauthenticated outer close.
         server.enqueue(
             MockResponse().withWebSocketUpgrade(
                 FakeRelayHostListener(hostId = hostId, psk = "different-host-psk") {},
@@ -233,7 +226,7 @@ class RelayV2EventSessionTest {
         val postHandshake4401 = LinkedBlockingQueue<RelayV2Termination>()
         val authSession = openTestSession(LinkedBlockingQueue(), postHandshake4401)
         try {
-            assertEquals(RelayV2Termination.INVALID_AUTH, postHandshake4401.poll(5, TimeUnit.SECONDS))
+            assertEquals(RelayV2Termination.STOP, postHandshake4401.poll(5, TimeUnit.SECONDS))
         } finally {
             authSession.closeGracefully()
         }
@@ -308,6 +301,20 @@ class RelayV2EventSessionTest {
         )
     }
 
+    @Test
+    fun `unverified ServerHello proof stops only the current connection`() {
+        server.enqueue(MockResponse().withWebSocketUpgrade(
+            FakeRelayHostListener(hostId, psk) { it.invalidProof = true },
+        ))
+        val terminations = LinkedBlockingQueue<RelayV2Termination>()
+        val session = openTestSession(LinkedBlockingQueue(), terminations)
+        try {
+            assertEquals(RelayV2Termination.STOP, terminations.poll(5, TimeUnit.SECONDS))
+        } finally {
+            session.closeGracefully()
+        }
+    }
+
     private sealed interface FakeServerFrame {
         data class WsOpen(val streamId: Int, val payload: JsonObject) : FakeServerFrame
         data class WsText(val streamId: Int, val text: String) : FakeServerFrame
@@ -321,6 +328,7 @@ class RelayV2EventSessionTest {
         private val psk: String,
         private val configure: (FakeRelayHostListener) -> Unit,
     ) : WebSocketListener() {
+        var invalidProof = false
         var onDecrypted: ((WebSocket, FakeServerFrame) -> Unit)? = null
         var onClosing: ((Int) -> Unit)? = null
         private var cipher: RelayV2Cipher? = null
@@ -442,6 +450,7 @@ class RelayV2EventSessionTest {
             out[0] = RelayV2Crypto.PACKET_SERVER_HELLO
             serverPub.copyInto(out, 1)
             serverNonce.copyInto(out, 66)
+            if (invalidProof) serverProof.fill(0)
             serverProof.copyInto(out, 82)
             out[114] = ((encryptedMeta.size ushr 8) and 0xFF).toByte()
             out[115] = (encryptedMeta.size and 0xFF).toByte()

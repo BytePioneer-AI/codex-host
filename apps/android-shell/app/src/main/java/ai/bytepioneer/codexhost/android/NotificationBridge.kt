@@ -6,6 +6,7 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import ai.bytepioneer.codexhost.android.core.NotificationDelivery
 import ai.bytepioneer.codexhost.android.core.NotificationPolicy
 import ai.bytepioneer.codexhost.android.core.Origin
 
@@ -13,8 +14,7 @@ internal class NotificationBridge(
     private val activity: NativeActivity,
     private val pageVisible: () -> Boolean,
 ) {
-    private var deliveryId: String? = null
-    val hasPendingDelivery: Boolean get() = deliveryId != null
+    val delivery = NotificationDelivery()
     var supportsReceipt = false
         private set
     private var port: JavaScriptReplyProxy? = null
@@ -38,8 +38,8 @@ internal class NotificationBridge(
         TaskNotifications.visible = target?.takeIf { activity.hasWindowFocus() && pageVisible() }?.let { id to it }
     }
 
-    fun reset() {
-        deliveryId = null
+    fun reset(navigationId: String? = null) {
+        delivery.reset(navigationId)
         port = null
         supportsReceipt = false
         target = null
@@ -48,8 +48,7 @@ internal class NotificationBridge(
 
     // Older pages use the existing URL deep link when no click listener is registered.
     fun beginDelivery(intent: Intent): String? {
-        deliveryId = if (destination(intent) == null) null else java.util.UUID.randomUUID().toString()
-        return deliveryId
+        return destination(intent)?.let { delivery.begin() }
     }
 
     private fun destination(intent: Intent) = NotificationPolicy.destination(
@@ -61,10 +60,10 @@ internal class NotificationBridge(
         val destination = destination(intent) ?: return false
         val listener = port ?: return false
         if (!pageVisible() || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
-        val id = if (supportsReceipt) beginDelivery(intent) else null
+        val id = if (supportsReceipt) delivery.begin() else null
         val message = if (id != null) "click:$id:$destination" else destination
         return runCatching { listener.postMessage(message) }
-            .onFailure { if (id != null && deliveryId == id) deliveryId = null }
+            .onFailure { if (id != null) delivery.complete(id) }
             .isSuccess
     }
 
@@ -92,10 +91,7 @@ internal class NotificationBridge(
                 "settings" -> if (view.hasWindowFocus() && pageVisible()) activity.showNotificationSettings()
                 else -> {
                     if (data.startsWith("received:") || data.startsWith("cancelled:")) {
-                        if (deliveryId == data.substringAfter(':')) {
-                            deliveryId = null
-                            received()
-                        }
+                        if (delivery.complete(data.substringAfter(':'))) received()
                         return@addWebMessageListener
                     }
                     target = data.takeIf { it.length <= 4096 && (it.startsWith("session:") || it.startsWith("room:")) }

@@ -14,7 +14,6 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 
 internal enum class RelayV2Termination {
-    INVALID_AUTH,
     STOP,
     RETRY,
 }
@@ -64,11 +63,11 @@ internal class RelayV2EventSession private constructor(
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 runCatching { webSocket.close(NORMAL_CLOSE_CODE, null) }
-                terminate(classifyCloseCode(code, clientHelloSent = phase != Phase.AWAITING_PAIRED))
+                terminate(classifyCloseCode(code))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                terminate(classifyCloseCode(code, clientHelloSent = phase != Phase.AWAITING_PAIRED))
+                terminate(classifyCloseCode(code))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -144,12 +143,7 @@ internal class RelayV2EventSession private constructor(
                         clientHello = hello,
                     )
                 } catch (error: RelayV2CryptoException) {
-                    val termination = if (error.code == RelayV2CryptoErrorCode.AUTH) {
-                        RelayV2Termination.INVALID_AUTH
-                    } else {
-                        RelayV2Termination.RETRY
-                    }
-                    closeAndTerminate(ws, termination)
+                    closeAndTerminate(ws, classifyCryptoFailure(error))
                     return
                 }
                 clientHello = null
@@ -167,12 +161,7 @@ internal class RelayV2EventSession private constructor(
                 val frame = try {
                     activeCipher.decryptMuxFrame(raw)
                 } catch (error: RelayV2CryptoException) {
-                    val termination = if (error.code == RelayV2CryptoErrorCode.AUTH) {
-                        RelayV2Termination.INVALID_AUTH
-                    } else {
-                        RelayV2Termination.RETRY
-                    }
-                    closeAndTerminate(ws, termination)
+                    closeAndTerminate(ws, classifyCryptoFailure(error))
                     return
                 }
                 handleMuxFrame(ws, frame)
@@ -316,12 +305,15 @@ internal class RelayV2EventSession private constructor(
             maxWsTextBytes = maxWsTextBytes,
         ).also { it.attach(client, request) }
 
-        fun classifyCloseCode(code: Int, clientHelloSent: Boolean = true): RelayV2Termination = when (code) {
-            CLOSE_UNAUTHORIZED ->
-                if (clientHelloSent) RelayV2Termination.INVALID_AUTH else RelayV2Termination.STOP
-            CLOSE_FORBIDDEN -> RelayV2Termination.STOP
+        // The outer socket belongs to the relay even after pairing. It cannot revoke Host credentials.
+        fun classifyCloseCode(code: Int): RelayV2Termination = when (code) {
+            CLOSE_UNAUTHORIZED, CLOSE_FORBIDDEN -> RelayV2Termination.STOP
             else -> RelayV2Termination.RETRY
         }
+
+        // Failure to authenticate the peer is not evidence that the Host rejected this device.
+        private fun classifyCryptoFailure(error: RelayV2CryptoException) =
+            if (error.code == RelayV2CryptoErrorCode.AUTH) RelayV2Termination.STOP else RelayV2Termination.RETRY
 
         fun classifyFailure(error: Throwable, httpCode: Int?): RelayV2Termination {
             if (error is SSLException) return RelayV2Termination.STOP

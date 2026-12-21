@@ -17,7 +17,34 @@ internal class HttpNetworkPins<N : Any> {
     fun needsConfirmation(id: String, network: N?) = pins.containsKey(id) && !permits(id, network)
 }
 
+internal class NotificationDelivery {
+    private var id: String? = null
+    val pending get() = id != null
+
+    fun begin(): String = java.util.UUID.randomUUID().toString().also { id = it }
+
+    fun reset(navigationId: String? = null) {
+        // Only a direct navigation carrying our existing ID may retain a receipt across page start.
+        if (id != navigationId) id = null
+    }
+
+    fun complete(receipt: String): Boolean {
+        if (receipt != id) return false
+        id = null
+        return true
+    }
+}
+
 internal object NotificationPolicy {
+    fun canDeliverRelay(
+        host: String,
+        profile: RelayV2Profile,
+        ready: Pair<String, RelayV2Profile>?,
+        committedPath: String?,
+        supportsReceipt: Boolean,
+    ): Boolean = supportsReceipt && ready?.first == host && ready.second == profile &&
+        committedPath != null && normalizeRelayEntryPath(committedPath) == normalizeRelayEntryPath(profile.entryPath)
+
     fun target(current: String?, enabled: Boolean, allowed: Boolean): String? =
         current?.takeIf { it.isNotBlank() && enabled && allowed }
 

@@ -4,6 +4,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NotificationPolicyTest {
+    @Test fun directNavigationPreservesOnlyItsOwnReceipt() {
+        val delivery = NotificationDelivery()
+        val old = delivery.begin()
+        val current = delivery.begin()
+        val origin = requireNotNull(Origin.parse("https://host.example"))
+        val url = DirectEvents.destination(origin, "session", null, current)
+        delivery.reset(url.queryParameter("notificationClick"))
+        assertFalse(delivery.complete(old))
+        assertTrue(delivery.complete(current))
+        assertFalse(delivery.complete(current))
+        val stale = delivery.begin()
+        delivery.reset(current)
+        assertFalse(delivery.complete(stale))
+        val bridge = delivery.begin()
+        delivery.reset()
+        assertFalse(delivery.complete(bridge))
+    }
+
+    @Test fun relayClicksRequireNativeReadinessForThisProfileAndReceipts() {
+        val profile = RelayV2Profile("https://relay.example", "paired", "/app/")
+        fun allowed(ready: Pair<String, RelayV2Profile>?, path: String? = "/app/", receipts: Boolean = true) =
+            NotificationPolicy.canDeliverRelay("a", profile, ready, path, receipts)
+        assertFalse(allowed(null))
+        assertFalse(allowed("b" to profile))
+        assertFalse(allowed("a" to profile.copy(hostId = "other")))
+        assertFalse(allowed("a" to profile, path = null))
+        assertFalse(allowed("a" to profile, path = "/other/"))
+        assertFalse(allowed("a" to profile, receipts = false))
+        assertTrue(allowed("a" to profile))
+    }
+
     @Test fun resumeCannotMoveHttpCredentialsToAnotherNetwork() {
         val pins = HttpNetworkPins<String>()
         pins.remember("host", "home")

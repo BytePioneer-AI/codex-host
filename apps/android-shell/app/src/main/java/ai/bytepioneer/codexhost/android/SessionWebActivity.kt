@@ -43,6 +43,7 @@ import ai.bytepioneer.codexhost.android.core.AuthResult
 import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
 import ai.bytepioneer.codexhost.android.core.NetworkLossAction
+import ai.bytepioneer.codexhost.android.core.NotificationPolicy
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
@@ -64,6 +65,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class SessionWebActivity : NativeActivity() {
     private enum class SessionState { CONNECTING, CONNECTED, ERROR }
@@ -205,6 +207,7 @@ internal class SessionWebActivity : NativeActivity() {
     private lateinit var switchCoverButton: MaterialButton
     private lateinit var switcherSheet: HostSwitcherSheet
     private var origin: Origin? = null
+    private var committedRelayPath: String? = null
     private var activeRelayV2: RelayV2Profile? = null
     private var activeRelayOrigin: Origin? = null
     private var clientCertJob: Job? = null
@@ -265,6 +268,9 @@ internal class SessionWebActivity : NativeActivity() {
         connectivity?.let {
             observingNetwork = runCatching { it.registerDefaultNetworkCallback(networkListener) }.isSuccess
         }
+        lifecycleScope.launch {
+            DirectNotificationService.readyRelayHost.collect { deliverPendingRelayNotification() }
+        }
         updatePillStatusDot()
         refreshHostUi()
         connect()
@@ -282,6 +288,7 @@ internal class SessionWebActivity : NativeActivity() {
     private fun handleHostIntent(intent: Intent) {
         val targetId = intent.getStringExtra(EXTRA_ID).orEmpty()
         if (targetId.isBlank() || runCatching { store.get(targetId) }.getOrNull() == null) return
+        notifications.delivery.reset()
         setIntent(intent)
         switchToHost(targetId)
     }
@@ -311,6 +318,7 @@ internal class SessionWebActivity : NativeActivity() {
         } else {
             maybeAutoReconnectOnNetwork()
         }
+        deliverPendingRelayNotification()
         ApkUpdater.resumePendingInstall(this)
     }
 
@@ -372,12 +380,15 @@ internal class SessionWebActivity : NativeActivity() {
         intent.removeExtra(DirectNotificationService.ROOM)
     }
 
-    /** Delivers pending Relay v2 notification clicks strictly via the local WebView bridge after E2EE boot. */
+    // A page can announce a listener before the native encrypted subscription is ready.
     private fun deliverPendingRelayNotification() {
-        if (activeRelayV2 == null || intent.data?.scheme != "codexhost") return
-        if (notifications.hasPendingDelivery) return
-        if (notifications.open(intent) && !notifications.supportsReceipt) {
-            clearNotificationTarget()
+        val relay = activeRelayV2 ?: return
+        if (!notifications.resumed || notifications.delivery.pending) return
+        if (intent.data?.scheme != "codexhost" || intent.getStringExtra(EXTRA_ID) != id) return
+        if (origin?.secure != true || TaskNotifications.current != id) return
+        val ready = DirectNotificationService.readyRelayHost.value
+        if (NotificationPolicy.canDeliverRelay(id, relay, ready, committedRelayPath, notifications.supportsReceipt)) {
+            notifications.open(intent)
         }
     }
 
@@ -385,6 +396,10 @@ internal class SessionWebActivity : NativeActivity() {
         switcherSheet.dismiss()
         if (targetId == id && !revoked && !failed) {
             if (intent.data?.scheme != "codexhost") return
+            if (activeRelayV2 != null && web != null) {
+                deliverPendingRelayNotification()
+                return
+            }
             if (notifications.open(intent)) {
                 if (!notifications.supportsReceipt) clearNotificationTarget()
                 return
@@ -648,7 +663,11 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
             if (view === web) {
-                notifications.reset()
+                committedRelayPath = null
+                val navigationId = if (relayV2 == null) {
+                    url.toHttpUrlOrNull()?.queryParameter("notificationClick")
+                } else null
+                notifications.reset(navigationId)
             }
         }
 
@@ -663,6 +682,7 @@ internal class SessionWebActivity : NativeActivity() {
             coverActive = false
             view.isVisible = true
             if (!opened && !switcherSheet.isShowing) view.requestFocus()
+            committedRelayPath = if (relayV2 != null) url.toHttpUrlOrNull()?.encodedPath else null
             notifications.refresh()
             deliverPendingRelayNotification()
             revealWebViewOverCover()
@@ -1082,6 +1102,7 @@ internal class SessionWebActivity : NativeActivity() {
     private fun closeWebView() {
         clientCertJob?.cancel()
         clientCertJob = null
+        committedRelayPath = null
         notifications.reset()
         opened = false
         pageFinishedAtMillis = null

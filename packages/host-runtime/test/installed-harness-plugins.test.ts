@@ -38,6 +38,7 @@ const classes = {
   qoder: "QoderAdapter",
   "qoder-cn": "QoderAdapter",
   zcode: "ZcodeAdapter",
+  muse: "MuseAdapter",
 };
 
 const unavailable: HarnessInspection = {
@@ -103,6 +104,7 @@ describe("installed Harness composition", () => {
       ["hermes", "CODEXHOST_HERMES_COMMAND"],
       ["qoder", "CODEXHOST_QODER_COMMAND"],
       ["qoder-cn", "CODEXHOST_QODERCN_COMMAND"],
+      ["muse", "CODEXHOST_MUSE_COMMAND"],
     ];
     let registry: Awaited<ReturnType<typeof load>>;
     beforeAll(async () => {

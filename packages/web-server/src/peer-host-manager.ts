@@ -386,8 +386,7 @@ export class PeerHostManager {
     }
     const peerId = record.peerId;
     const isOfficialPeer = this.isOfficialRelayV2Peer(record.relayV2);
-    let createdTunnel: PeerRelayV2Tunnel | undefined;
-    createdTunnel = new PeerRelayV2Tunnel({
+    const createdTunnel = new PeerRelayV2Tunnel({
       relayUrl: record.relayV2.relayUrl,
       hostId: record.relayV2.hostId,
       token: record.token,

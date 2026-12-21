@@ -804,7 +804,7 @@ export class RemoteRelay {
       let promoted = false;
       let detached = false;
       let stagedSupportsCompactLink = false;
-      let handle: RelayV2ClientHandle | undefined;
+      const handleRef: { current?: RelayV2ClientHandle } = {};
 
       const isActive = (): boolean => promoted && !detached && session === this.v2Session;
 
@@ -814,7 +814,7 @@ export class RemoteRelay {
         clearTimeout(timer);
         if (!ok) {
           detached = true;
-          handle?.close();
+          handleRef.current?.close();
         }
         resolve(ok);
       };
@@ -824,7 +824,7 @@ export class RemoteRelay {
 
       const slot: ActiveV2Slot = {
         get handle(): RelayV2ClientHandle {
-          return handle!;
+          return handleRef.current!;
         },
         relayUrl: candidate.url,
         node: candidate,
@@ -833,7 +833,7 @@ export class RemoteRelay {
         },
       };
 
-      handle = connectV2({
+      const handle = connectV2({
         relayUrl: candidate.url,
         identity: relayIdentity(this.data),
         appVersion: this.v2Options?.appVersion ?? "0.0.0",
@@ -842,7 +842,7 @@ export class RemoteRelay {
         localPort: this.resolveLocalPort,
         getPskCandidates: this.resolvePskCandidates,
         onDrained: () => {
-          if (handle) this.drainingV2Handles.delete(handle);
+          if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
         },
         featuresUpdated: (features) => {
           const compact = features.includes("compact-link");
@@ -915,12 +915,12 @@ export class RemoteRelay {
               this.drainHandleForCutover(oldSlot.handle);
             }
             this.v2ActiveSlot = slot;
-            this.v2Handle = handle;
+            this.v2Handle = handleRef.current;
             this.v2SupportsCompactLink = stagedSupportsCompactLink;
             this.disconnect = () => {
               slot.detach();
-              handle?.close();
-              if (this.v2Handle === handle) this.v2Handle = undefined;
+              handleRef.current?.close();
+              if (this.v2Handle === handleRef.current) this.v2Handle = undefined;
               if (this.v2ActiveSlot === slot) this.v2ActiveSlot = undefined;
             };
             this.state = {
@@ -968,6 +968,10 @@ export class RemoteRelay {
           this.handleV2Stopped(reason);
         },
       });
+      handleRef.current = handle;
+      if (promoted && this.v2ActiveSlot === slot) {
+        this.v2Handle = handle;
+      }
 
       if (settled && !promoted) {
         handle.close();
@@ -1015,10 +1019,10 @@ export class RemoteRelay {
     this.v2SupportsCompactLink = false;
     let detached = false;
     const isCurrent = (): boolean => !detached && session === this.v2Session;
-    let handle: RelayV2ClientHandle | undefined;
+    const handleRef: { current?: RelayV2ClientHandle } = {};
     const slot: ActiveV2Slot = {
       get handle(): RelayV2ClientHandle {
-        return handle!;
+        return handleRef.current!;
       },
       relayUrl,
       node,
@@ -1027,7 +1031,7 @@ export class RemoteRelay {
       },
     };
 
-    handle = connectV2({
+    const handle = connectV2({
       relayUrl,
       identity: relayIdentity(this.data),
       accessKey,
@@ -1038,7 +1042,7 @@ export class RemoteRelay {
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
       onDrained: () => {
-        if (handle) this.drainingV2Handles.delete(handle);
+        this.drainingV2Handles.delete(handle);
       },
       featuresUpdated: (features) => {
         if (isCurrent()) {
@@ -1095,6 +1099,7 @@ export class RemoteRelay {
         this.handleV2Stopped(reason);
       },
     });
+    handleRef.current = handle;
     this.v2Handle = handle;
     this.v2ActiveSlot = slot;
     this.disconnect = () => {
@@ -1269,10 +1274,10 @@ export class RemoteRelay {
       !promotedDetached &&
       pending.promotedSession !== undefined &&
       pending.promotedSession === this.v2Session &&
-      this.v2Handle === handle;
+      this.v2Handle === handleRef.current;
 
-    let handle: RelayV2ClientHandle | undefined;
-    handle = connectV2({
+    const handleRef: { current?: RelayV2ClientHandle } = {};
+    const handle = connectV2({
       relayUrl: targetRelayUrl,
       identity: relayIdentity(this.data),
       accessKey: targetAccessKey,
@@ -1283,7 +1288,7 @@ export class RemoteRelay {
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
       onDrained: () => {
-        if (handle) this.drainingV2Handles.delete(handle);
+        if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
       },
       featuresUpdated: (features) => {
         const supports = features.includes("compact-link");
@@ -1415,6 +1420,7 @@ export class RemoteRelay {
         }
       },
     });
+    handleRef.current = handle;
     pending.handle = handle;
     pending.detachCallbacks = () => {
       promotedDetached = true;

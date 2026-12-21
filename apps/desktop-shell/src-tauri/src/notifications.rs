@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -548,65 +547,115 @@ pub(crate) fn show_native(
     }
 }
 
-static BADGE_PUBLISH_LOCK: Mutex<()> = Mutex::new(());
-
-/// Shows `count` on the application icon; `0` clears it. Returns `true` when at least
-/// one native indicator surface (dock/taskbar or system tray) accepted the update.
+/// Schedules `count` to be shown on the application icon on the main thread; `0` clears it.
+/// Returns `true` when badge support is enabled and the main-thread update was scheduled.
 pub(crate) fn set_badge_count(app: &AppHandle, count: u64) -> bool {
     if !BADGE_SUPPORTED {
         return false;
     }
-    let _publish_guard = BADGE_PUBLISH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    apply_badge_count_locked(app, count)
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        apply_badge_count_on_main_thread(&handle, count);
+    })
+    .is_ok()
 }
 
-/// Publishes the controller's latest effective badge count while serialized against
-/// concurrent mode/enable/restore updates so a stale non-zero snapshot can never
-/// overwrite a newer clear (`0`).
-pub(crate) fn sync_badge(app: &AppHandle) -> bool {
+/// Publishes the controller's latest effective badge count on the main thread so
+/// concurrent mode/enable/restore updates serialize naturally without holding a
+/// lock across synchronous main-thread Tauri tray/window calls.
+pub(crate) fn sync_badge(app: &AppHandle) {
     if !BADGE_SUPPORTED {
-        return false;
+        return;
     }
-    let _publish_guard = BADGE_PUBLISH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let count = app
-        .state::<crate::Shell>()
-        .notifications
-        .lock()
-        .unwrap()
-        .effective_badge_count();
-    apply_badge_count_locked(app, count)
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(shell) = handle.try_state::<crate::Shell>() else {
+            return;
+        };
+        let count = shell.notifications.lock().unwrap().effective_badge_count();
+        apply_badge_count_on_main_thread(&handle, count);
+    });
 }
 
-fn apply_badge_count_locked(app: &AppHandle, count: u64) -> bool {
+/// Re-applies the Windows taskbar overlay icon after showing the main window from
+/// the system tray. Explorer recreates the taskbar button asynchronously after
+/// `window.show()`, so re-syncing the overlay icon once more after a short delay
+/// ensures the badge survives taskbar button recreation.
+#[cfg(target_os = "windows")]
+pub(crate) fn sync_badge_after_window_show(app: &AppHandle, was_visible: bool) {
+    sync_badge(app);
+    if was_visible {
+        return;
+    }
+    let should_reapply = app.try_state::<crate::Shell>().is_some_and(|shell| {
+        !shell.launcher.is_stopping()
+            && shell.notifications.lock().unwrap().effective_badge_count() > 0
+    });
+    if !should_reapply {
+        return;
+    }
+    let delayed_app = app.clone();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        for delay in [Duration::from_millis(150), Duration::from_millis(350)] {
+            std::thread::sleep(delay);
+            let keep_going = delayed_app
+                .try_state::<crate::Shell>()
+                .is_some_and(|shell| !shell.launcher.is_stopping());
+            if !keep_going {
+                return;
+            }
+            let handle = delayed_app.clone();
+            if delayed_app
+                .run_on_main_thread(move || {
+                    let Some(shell) = handle.try_state::<crate::Shell>() else {
+                        return;
+                    };
+                    if shell.launcher.is_stopping() {
+                        return;
+                    }
+                    let Some(window) = handle.get_window(crate::MAIN) else {
+                        return;
+                    };
+                    if !window.is_visible().unwrap_or(false) {
+                        return;
+                    }
+                    let count = shell.notifications.lock().unwrap().effective_badge_count();
+                    let icon = crate::windows_badge::render_overlay_icon(count);
+                    let _ = window.set_overlay_icon(icon);
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
+    }));
+}
+
+fn apply_badge_count_on_main_thread(app: &AppHandle, count: u64) {
     #[cfg(target_os = "macos")]
     {
         // A window that hosts child webviews is no longer resolved as a single
         // webview window; the window itself keeps owning the application icon.
         let Some(window) = app.get_window(crate::MAIN) else {
-            return false;
+            return;
         };
         let count = u32::try_from(count).unwrap_or(u32::MAX);
         let badge = (count > 0).then_some(i64::from(count));
-        window.set_badge_count(badge).is_ok()
+        let _ = window.set_badge_count(badge);
     }
     #[cfg(target_os = "windows")]
     {
         // Always update the tray icon + tooltip so badge-only reminders stay visible
         // even after the main window is closed/hidden to the Windows system tray.
-        let tray_ok = crate::windows_badge::apply_tray_badge(app, count);
-        let overlay_ok = app
-            .get_window(crate::MAIN)
-            .map(|window| {
-                let icon = crate::windows_badge::render_overlay_icon(count);
-                window.set_overlay_icon(icon).is_ok()
-            })
-            .unwrap_or(false);
-        overlay_ok || tray_ok
+        crate::windows_badge::apply_tray_badge(app, count);
+        if let Some(window) = app.get_window(crate::MAIN) {
+            let icon = crate::windows_badge::render_overlay_icon(count);
+            let _ = window.set_overlay_icon(icon);
+        }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, count);
-        false
     }
 }
 
@@ -835,6 +884,11 @@ mod tests {
                 && prod_source.contains("window.set_badge_count(")
                 && prod_source.contains("window.set_overlay_icon("),
             "the application icon badge must be set on the main window on both macOS and Windows"
+        );
+        assert!(
+            !prod_source.contains("BADGE_PUBLISH_LOCK")
+                && prod_source.contains("app.run_on_main_thread("),
+            "badge publishing must serialize on the main thread without holding a mutex across Tauri tray/window calls"
         );
     }
 

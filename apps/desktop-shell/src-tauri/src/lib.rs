@@ -916,6 +916,8 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
     };
     hibernate::visibility_changed(app, visible);
     if visible {
+        #[cfg(target_os = "windows")]
+        let was_visible = window.is_visible().unwrap_or(false);
         #[cfg(target_os = "macos")]
         {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -926,7 +928,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let _ = window.set_focus();
         #[cfg(target_os = "windows")]
         if shown {
-            let _ = notifications::sync_badge(app);
+            notifications::sync_badge_after_window_show(app, was_visible);
         }
         app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
@@ -1930,7 +1932,7 @@ async fn notification_set_enabled(
     if changed {
         schedule_notification_persist(&shell);
         if !enabled {
-            let _ = notifications::sync_badge(&app);
+            notifications::sync_badge(&app);
         }
         #[cfg(target_os = "macos")]
         sync_dock_policy_with_notification_mode(&app);
@@ -1950,7 +1952,7 @@ async fn notification_set_mode(
     if changed {
         schedule_notification_persist(&shell);
         if mode == NotificationMode::Banner {
-            let _ = notifications::sync_badge(&app);
+            notifications::sync_badge(&app);
         }
         #[cfg(target_os = "macos")]
         sync_dock_policy_with_notification_mode(&app);
@@ -1974,7 +1976,7 @@ async fn notification_set_badge_count(
         controller.set_badge_count(count);
         active
     };
-    let _ = notifications::sync_badge(&app);
+    notifications::sync_badge(&app);
     Ok(active)
 }
 

@@ -189,12 +189,12 @@ pub(crate) fn render_overlay_icon(count: u64) -> Option<tauri::image::Image<'sta
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn apply_tray_badge(app: &tauri::AppHandle, count: u64) -> bool {
+pub(crate) fn apply_tray_badge(app: &tauri::AppHandle, count: u64) {
     let Some(tray) = app.tray_by_id("codexhost") else {
-        return false;
+        return;
     };
     let Ok(base) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")) else {
-        return false;
+        return;
     };
     let icon = if count == 0 {
         base.to_owned()
@@ -205,9 +205,8 @@ pub(crate) fn apply_tray_badge(app: &tauri::AppHandle, count: u64) -> bool {
     } else {
         base.to_owned()
     };
-    let icon_ok = tray.set_icon(Some(icon)).is_ok();
+    let _ = tray.set_icon(Some(icon));
     let _ = tray.set_tooltip(Some(format_tray_tooltip(count)));
-    icon_ok
 }
 
 fn background_sdf(x: f32, y: f32, is_pill: bool) -> f32 {

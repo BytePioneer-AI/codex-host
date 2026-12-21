@@ -244,6 +244,17 @@ describe("public authenticated owner channel", () => {
         })}\n`,
       );
       if (!fails) {
+        const account = await readJsonLine(fixture.official.stdin);
+        expect(account.method).toBe("account/read");
+        fixture.official.stdout.write(
+          `${JSON.stringify({
+            id: account.id,
+            result: {
+              requiresOpenaiAuth: true,
+              account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
+            },
+          })}\n`,
+        );
         const config = await readJsonLine(fixture.official.stdin);
         expect(config.method).toBe("config/read");
         fixture.official.stdout.write(
@@ -477,6 +488,17 @@ describe("public authenticated owner channel", () => {
     expect(request.method).toBe("model/list");
     fixture.official.stdout.write(
       `${JSON.stringify({ id: request.id, result: { data: [{ model: "gpt", isDefault: true }] } })}\n`,
+    );
+    const account = await readJsonLine(fixture.official.stdin);
+    expect(account.method).toBe("account/read");
+    fixture.official.stdout.write(
+      `${JSON.stringify({
+        id: account.id,
+        result: {
+          requiresOpenaiAuth: true,
+          account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
+        },
+      })}\n`,
     );
     const config = await readJsonLine(fixture.official.stdin);
     expect(config.method).toBe("config/read");

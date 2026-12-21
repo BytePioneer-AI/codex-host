@@ -52,7 +52,6 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   --settings-danger: var(--dsw-alias-state-error-primary, light-dark(#b42318, #f87171));
   --settings-danger-bg: color-mix(in srgb, var(--dsw-alias-state-error-primary, #b42318) 8%, transparent);
   --settings-danger-border: color-mix(in srgb, var(--dsw-alias-state-error-primary, #b42318) 24%, transparent);
-  --settings-success: var(--dsw-alias-state-success-primary, light-dark(#16784a, #4ade80));
   --settings-backdrop: var(--dsw-alias-bg-mask-1, light-dark(rgb(15 23 42 / 28%), rgb(0 0 0 / 56%)));
   --settings-modal-border: var(--dsw-alias-border-l3, light-dark(rgb(15 23 42 / 10%), rgb(255 255 255 / 11%)));
   font-family: inherit;

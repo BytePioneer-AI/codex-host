@@ -28,7 +28,7 @@ import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { MarkdownTable } from "./MarkdownTable.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
-import { isLocalFilePath, parseFileLink } from "./file-link.ts";
+import { isInlineVideoPath, isLocalFilePath, parseFileLink } from "./file-link.ts";
 import { linkContextMenuProps } from "./link-context-menu.ts";
 import { freshImageUrl, nextImageLoad } from "./image-load.ts";
 import { LazyKatexMath } from "./lazy-katex.tsx";
@@ -990,8 +990,19 @@ function MarkdownImage({
   inLink: boolean;
   standalone: boolean;
 }): ReactNode {
-  const { fileImages } = useMarkdownDelegate();
+  const { fileImages, fileVideos } = useMarkdownDelegate();
   const file = streaming ? undefined : parseFileLink(destination);
+  if (file !== undefined && !inLink && isInlineVideoPath(file.path) && fileVideos !== undefined) {
+    const videoSrc = fileVideos.resolve(file.path);
+    const label = alt || destination;
+    const fallback = (
+      <MarkdownFileLink href={destination} file={file} glyph>
+        {[label]}
+      </MarkdownFileLink>
+    );
+    if (videoSrc === undefined) return fallback;
+    return <MarkdownVideo key={videoSrc} src={videoSrc} alt={label} fallback={fallback} />;
+  }
   const resolved = file === undefined ? undefined : fileImages?.resolve(file.path);
   const source =
     resolved === undefined
@@ -1007,6 +1018,49 @@ function MarkdownImage({
       destination={destination}
       preview={inLink ? undefined : fileImages}
       standalone={standalone}
+    />
+  );
+}
+
+function MarkdownVideo({
+  src,
+  alt,
+  fallback,
+}: {
+  src: string;
+  alt: string;
+  fallback: ReactNode;
+}): ReactNode {
+  const [failed, setFailed] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const attachVideoRef = useCallback(
+    (node: HTMLVideoElement | null) => {
+      const prev = videoRef.current;
+      videoRef.current = node;
+      if (prev !== null && prev !== node) {
+        prev.pause();
+        prev.removeAttribute("src");
+        prev.load();
+      }
+      if (node !== null && !node.hasAttribute("src")) {
+        node.src = src;
+      }
+    },
+    [src],
+  );
+  if (failed) return <>{fallback}</>;
+  return (
+    <video
+      ref={attachVideoRef}
+      className={css.video}
+      src={src}
+      controls
+      playsInline
+      preload="metadata"
+      aria-label={alt}
+      onError={() => {
+        setFailed(true);
+      }}
     />
   );
 }

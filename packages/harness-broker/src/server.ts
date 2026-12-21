@@ -196,7 +196,7 @@ async function publishDescriptor(
   if (process.platform !== "win32") await chmod(descriptorPath, 0o600);
 }
 
-function sessionMetadata(record: ServerSession): object {
+function sessionMetadata(record: ServerSession, adapter: HarnessAdapter): object {
   const initialState = { ...record.session.initialState };
   if (record.selection.model && initialState.effectiveModel?.id !== record.selection.model.id) {
     delete initialState.resolvedModelLabel;
@@ -214,6 +214,9 @@ function sessionMetadata(record: ServerSession): object {
     readCapabilities: true,
     readBackgroundWork: record.session.hasBackgroundWork !== undefined,
     readAccountCredits: record.session.readAccountCredits !== undefined,
+    supportsIndependentSnapshotRead:
+      typeof adapter.readSnapshot === "function" &&
+      record.session.supportsIndependentSnapshotRead !== false,
     initialState: {
       ...initialState,
       ...(record.nativeRef ? { nativeRef: record.nativeRef } : {}),
@@ -936,7 +939,7 @@ export async function startHarnessBrokerServer(input: {
             record.generation,
             record.forwarderEpoch,
           );
-          return { ok: true, value: sessionMetadata(record) };
+          return { ok: true, value: sessionMetadata(record, input.adapter) };
         } finally {
           if (createSettled) {
             openingCreate = undefined;
@@ -1053,7 +1056,7 @@ export async function startHarnessBrokerServer(input: {
       if (request.method === "session.reopen") {
         const record = requireSession(request.params);
         if (!record.faulted) {
-          return { ok: true, value: sessionMetadata(record) };
+          return { ok: true, value: sessionMetadata(record, input.adapter) };
         }
         if (!record.nativeRef) {
           return {
@@ -1142,7 +1145,7 @@ export async function startHarnessBrokerServer(input: {
           record.generation,
           record.forwarderEpoch,
         );
-        return { ok: true, value: sessionMetadata(record) };
+        return { ok: true, value: sessionMetadata(record, input.adapter) };
       }
       const record = requireSession(request.params);
       await closeRecord(record);

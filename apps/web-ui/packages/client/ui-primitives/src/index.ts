@@ -316,6 +316,7 @@ export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
 export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
 export { usePresenceExit } from "./usePresenceExit.ts";
 export type { PresenceExitState } from "./usePresenceExit.ts";
+export { observeCapsLockComposition, bindCapsLockTextarea } from "./caps-lock-composition.ts";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
 export {

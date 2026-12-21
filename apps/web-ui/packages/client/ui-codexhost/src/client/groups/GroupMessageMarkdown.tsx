@@ -2,7 +2,11 @@
 import { memo, useCallback, useMemo, type ReactNode } from "react";
 import { REMOTE_PEER_FILE_PROXY_PATH } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
+import {
+  fileMediaUrl,
+  resolveWorkspacePath,
+  workspaceFileMediaUrl,
+} from "@deepseek-ai/dsh-util-workspace-path";
 import {
   classifyLinkPath,
   MarkdownDelegateProvider,
@@ -233,6 +237,25 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
     }),
     [fileImages],
   );
+  const fileVideos = useMemo(
+    () => ({
+      resolve: (rawPath: string) => {
+        if (
+          typeof document === "undefined" ||
+          isRemoteRoom ||
+          !threadId ||
+          !isGroupAttachmentsEnabled() ||
+          hasCustomGroupRpcTransport() ||
+          !isSafeGroupFilePath(rawPath)
+        ) {
+          return undefined;
+        }
+        const path = resolveWorkspacePath(cwd || defaultCwd, rawPath);
+        return workspaceFileMediaUrl(document.baseURI, threadId, path);
+      },
+    }),
+    [cwd, defaultCwd, isRemoteRoom, threadId],
+  );
   const openFile = useCallback(
     (path: string, options?: { line?: number; external?: boolean }) => {
       if (!canOpenFiles || !isSafeGroupFilePath(path)) return;
@@ -277,6 +300,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
       expandCodeLabel={expandCodeLabel}
       collapseCodeLabel={collapseCodeLabel}
       fileImages={fileImages}
+      fileVideos={fileVideos}
       openFile={canOpenFiles ? openFile : undefined}
       openExternalLink={onOpenExternalLink}
       onLinkContextMenu={handleContextMenu}

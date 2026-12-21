@@ -616,6 +616,10 @@ function formatDisplayPath(
 
 const MAX_ALLOWED_REPOS_CACHE = 128;
 
+export function disabledReadHooksPath(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "NUL" : "/dev/null";
+}
+
 export class WebGit {
   private readonly dataDir: DataDir | undefined;
   private readonly readTimeoutMs: number;
@@ -738,7 +742,7 @@ export class WebGit {
         ? [
             "--no-optional-locks",
             "-c",
-            "core.hooksPath=/dev/null",
+            `core.hooksPath=${disabledReadHooksPath()}`,
             "-c",
             "core.fsmonitor=false",
             "-c",

@@ -1455,6 +1455,17 @@ describe("macOS Aqua Harness broker", () => {
         value: snapshot,
       });
       expect(open).not.toHaveBeenCalled();
+      await expect(adapter.open({ kind: "create", cwd: root })).resolves.toMatchObject({
+        ok: true,
+        value: { supportsIndependentSnapshotRead: true },
+      });
+      const session = Object.assign(new FakeHarnessSession(harnessId, native.catalog), {
+        supportsIndependentSnapshotRead: false,
+      });
+      open.mockResolvedValueOnce({ ok: true, value: session });
+      const opened = await adapter.open({ kind: "create", cwd: root });
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.supportsIndependentSnapshotRead).toBe(false);
     } finally {
       await adapter.close();
       await server.close();

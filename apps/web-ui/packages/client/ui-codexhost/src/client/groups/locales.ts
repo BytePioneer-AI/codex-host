@@ -344,6 +344,7 @@ export const en = {
   "member.edit": "Edit name & note",
   "member.sidebarVisibleTooltip": "Shown in sidebar (click to hide)",
   "member.sidebarHiddenTooltip": "Hidden in sidebar (click to show)",
+  "member.sidebarHiddenPinnedTooltip": "Hidden in regular lists (kept in Pinned; click to show)",
   "member.remove": "Remove from group",
   "member.removeTitle": "Remove {name}?",
   "member.removeDesc":
@@ -452,6 +453,9 @@ export const en = {
   "timeline.nameSeparator": ", ",
   "timeline.steerUnconfirmed":
     "Delivery of #{seq} to {name} is unconfirmed. Check the member’s turn before resending.",
+  "timeline.steerReceiptInserted": "Steered {name}",
+  "timeline.steerReceiptQueued": "Queued for {name}",
+  "timeline.steerReceiptUnconfirmed": "Steer unconfirmed ({name})",
   "timeline.hopLimitReached":
     "Automatic relay reached the {hops}-hop limit. Waiting for human input.",
   "composer.all": "@all",
@@ -1122,6 +1126,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "member.edit": "编辑名称与备注",
   "member.sidebarVisibleTooltip": "在侧栏显示（点击隐藏）",
   "member.sidebarHiddenTooltip": "已在侧栏隐藏（点击显示）",
+  "member.sidebarHiddenPinnedTooltip": "已在普通列表隐藏（置顶区保留，点击在侧栏显示）",
   "member.remove": "移出群聊",
   "member.removeTitle": "移出成员「{name}」？",
   "member.removeDesc": "仅解除群聊绑定，历史发言会保留在时间线中，其原生会话不受影响。",
@@ -1226,6 +1231,9 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "timeline.attachmentFile": "[文件]",
   "timeline.nameSeparator": "、",
   "timeline.steerUnconfirmed": "无法确认第 {seq} 条消息是否已送达 {name}，重发前请先查看成员会话。",
+  "timeline.steerReceiptInserted": "已插话 {name}",
+  "timeline.steerReceiptQueued": "已排队 {name}",
+  "timeline.steerReceiptUnconfirmed": "插话未确认（{name}）",
   "timeline.hopLimitReached": "自动接力已达 {hops} 跳上限，等待你发言后继续。",
   "composer.all": "@所有人",
   "composer.replyPrefix": "回复:",

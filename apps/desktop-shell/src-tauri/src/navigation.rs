@@ -48,6 +48,63 @@ pub(crate) fn apply_host_route(url: &mut Url, route: &str) {
     }
 }
 
+/// Whether a host route may be dispatched to the loaded Web UI in place instead
+/// of reloading the document: a valid root route carrying a non-empty `session`
+/// or `room` query parameter (without `newSessionPath`, which must keep the full
+/// navigation parser's precedence), whose fragment is empty or only `sidechat=...`.
+pub(crate) fn is_in_page_session_route(route: &str) -> bool {
+    valid_host_route(route)
+        && Url::parse("http://127.0.0.1/")
+            .and_then(|base| base.join(route))
+            .is_ok_and(|target| {
+                let has_new_session = target
+                    .query_pairs()
+                    .any(|(name, _)| name == "newSessionPath");
+                if has_new_session {
+                    return false;
+                }
+                let has_target = target.query_pairs().any(|(name, value)| {
+                    (name == "session" || name == "room") && !value.is_empty()
+                });
+                match target.fragment() {
+                    None | Some("") => has_target,
+                    Some(fragment) => {
+                        let pairs: Vec<(String, String)> =
+                            url::form_urlencoded::parse(fragment.as_bytes())
+                                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                                .collect();
+                        has_target
+                            && !pairs.is_empty()
+                            && pairs.iter().all(|(name, _)| name == "sidechat")
+                    }
+                }
+            })
+}
+
+/// Whether `show_main(route)` may hand `route` to the already loaded Web UI via
+/// `__codexhostDispatchHostRoute` instead of navigating. Requires the main window
+/// to be on `Page::Web` at a same-origin Web app path. The document itself
+/// confirms whether it contains the app, since the sign-in page shares its URL.
+pub(crate) fn should_dispatch_in_page_route(
+    page: &crate::Page,
+    has_window: bool,
+    current_url: Option<&Url>,
+    login_url: Option<&Url>,
+    route: &str,
+) -> bool {
+    if !has_window || !matches!(page, crate::Page::Web) || !is_in_page_session_route(route) {
+        return false;
+    }
+    match (current_url, login_url) {
+        (Some(current), Some(login)) => {
+            current != login
+                && is_live_web_document(current, login)
+                && matches!(current.path(), "/" | "/index.html")
+        }
+        _ => false,
+    }
+}
+
 #[derive(PartialEq, Eq, Debug)]
 pub(crate) enum Navigation {
     Embedded,
@@ -602,6 +659,111 @@ mod tests {
     }
 
     #[test]
+    fn switches_only_session_and_room_routes_in_place() {
+        for route in [
+            "/?session=thread-1",
+            "/?session=p1&relatedKind=subagent&relatedChild=c1",
+            "/?session=p1#sidechat=sc1",
+            "/?room=r1",
+        ] {
+            assert!(is_in_page_session_route(route), "{route}");
+        }
+        for route in [
+            "/",
+            "/#settings",
+            "/#sidechat=sc1",
+            "/?session=",
+            "/?room=",
+            "/?session=t1#settings",
+            "/?session=p1&newSessionPath=%2Ftmp",
+            "/?room=r1&newSessionPath=",
+            "/?session=p1&newSessionPath=%2Ftmp#sidechat=sc1",
+            "/?token=leak",
+            "/settings",
+        ] {
+            assert!(!is_in_page_session_route(route), "{route}");
+        }
+    }
+
+    #[test]
+    fn dispatches_in_place_only_from_the_loaded_live_web_page() {
+        use crate::{Page, Status};
+        let login = Url::parse("http://127.0.0.1:4400/?token=fixture").unwrap();
+        let main = login.join("/?session=old").unwrap();
+        let cases = [
+            (Page::Web, true, Some(main.clone()), true),
+            (
+                Page::Web,
+                true,
+                Some(login.join("/index.html").unwrap()),
+                true,
+            ),
+            (
+                Page::Web,
+                true,
+                Some(login.join("/extensions").unwrap()),
+                false,
+            ),
+            (Page::Web, true, Some(login.clone()), false),
+            (Page::Web, true, Some(embedded(LOADING)), false),
+            (Page::Web, true, Some(embedded(ONBOARDING)), false),
+            (
+                Page::Web,
+                true,
+                Some(Url::parse("about:blank").unwrap()),
+                false,
+            ),
+            (
+                Page::Web,
+                true,
+                Some(Url::parse("http://127.0.0.1:4401/").unwrap()),
+                false,
+            ),
+            (Page::Web, false, Some(main.clone()), false),
+            (Page::Web, true, None, false),
+            (
+                Page::Loading(Status::Starting, None),
+                true,
+                Some(main.clone()),
+                false,
+            ),
+            (Page::Onboarding, true, Some(main.clone()), false),
+            (Page::Dormant, true, Some(main), false),
+        ];
+        for (case_idx, (page, has_window, current_url, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                should_dispatch_in_page_route(
+                    &page,
+                    has_window,
+                    current_url.as_ref(),
+                    Some(&login),
+                    "/?session=thread-1"
+                ),
+                expected,
+                "case {case_idx} {}",
+                current_url.map(|url| url.to_string()).unwrap_or_default()
+            );
+        }
+        let main = login.join("/").unwrap();
+        for route in [
+            "/",
+            "/#settings",
+            "/?token=leak",
+            "/?session=p1&newSessionPath=%2Ftmp",
+            "/?room=r1&newSessionPath=",
+        ] {
+            assert!(
+                !should_dispatch_in_page_route(&Page::Web, true, Some(&main), Some(&login), route),
+                "{route}"
+            );
+        }
+        assert!(
+            !should_dispatch_in_page_route(&Page::Web, true, Some(&main), None, "/?session=t1"),
+            "no login URL means the Web UI cannot be identified"
+        );
+    }
+
+    #[test]
     fn initialization_script_defines_shell_bridges_before_dom_root_access_and_gates_embedded_keys()
     {
         let script = initialization_script(
@@ -652,6 +814,22 @@ mod tests {
                 && non_embedded_gate < notifications_pos
                 && non_embedded_gate < fonts_pos,
             "notifications and fonts bridges must be explicitly gated to non-embedded pages"
+        );
+        let host_route_pos = script
+            .find("window.__codexhostDispatchHostRoute =")
+            .expect("host route dispatcher must exist");
+        let host_navigation_pos = script
+            .find("window.__codexhostHostNavigation = Object.freeze")
+            .expect("host navigation bridge must exist");
+        let host_route_gate = script[..host_route_pos]
+            .rfind("if (!isEmbeddedPage)")
+            .expect("host route bridge must be inside an !isEmbeddedPage branch");
+        assert!(
+            host_route_gate == non_embedded_gate
+                && fonts_pos < host_route_pos
+                && host_route_pos < host_navigation_pos
+                && host_navigation_pos < root_pos,
+            "host route bridge must be gated to non-embedded pages and registered before the DOM is touched"
         );
         assert!(
             script.contains("\"homeOrigin\":\"http://127.0.0.1:4400\"")

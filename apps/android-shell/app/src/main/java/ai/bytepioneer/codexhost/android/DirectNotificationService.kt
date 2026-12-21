@@ -20,6 +20,7 @@ import ai.bytepioneer.codexhost.android.core.RelayV2EventSession
 import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.RelayV2Termination
 import ai.bytepioneer.codexhost.android.core.SpkiPinVerifier
+import ai.bytepioneer.codexhost.android.core.StoredHost
 import ai.bytepioneer.codexhost.android.core.systemDefaultTrustManager
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -83,6 +84,7 @@ internal class DirectNotificationService : Service() {
     private var attempt = 0
     private var hostName = ""
     private var client: OkHttpClient? = null
+    private var clientHost: StoredHost? = null
     private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(old: Network) {
             main.post { if (old == network) changeNetwork() }
@@ -133,8 +135,9 @@ internal class DirectNotificationService : Service() {
         val id = listening ?: return
         disconnect()
         val current = connectivity.activeNetwork
-        val profile = runCatching { HostStore.getInstance(this).get(id)?.profile }.getOrNull()
+        val snapshot = runCatching { HostStore.getInstance(this).get(id) }.getOrNull()
             ?: return finishListening(R.string.notify_failed)
+        val profile = snapshot.profile
         val relayV2 = profile.relayV2
         val builder = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
@@ -177,6 +180,7 @@ internal class DirectNotificationService : Service() {
         }
         if (current == null) return status(R.string.notify_retry)
         network = current
+        clientHost = snapshot
         client = builder
             .socketFactory(current.socketFactory).dns(object : Dns {
                 override fun lookup(hostname: String) = current.getAllByName(hostname).toList()
@@ -207,6 +211,7 @@ internal class DirectNotificationService : Service() {
         socket = null
         client?.dispatcher?.cancelAll()
         client = null
+        clientHost = null
     }
 
     private val reconnect = Runnable { connect() }
@@ -241,17 +246,22 @@ internal class DirectNotificationService : Service() {
         val id = listening ?: return
         if (id != TaskNotifications.current || !TaskNotifications.enabled(this)) return stopSelf()
         if (network != connectivity.activeNetwork) return changeNetwork()
-        val stored = runCatching { HostStore.getInstance(this).get(id) }.getOrNull()
+        val snapshot = clientHost?.takeIf { it.profile.id == id }
             ?: return finishListening(R.string.notify_failed)
-        hostName = stored.profile.name
-        val token = stored.token?.takeIf { it.isNotBlank() }
+        val token = snapshot.token?.takeIf { it.isNotBlank() }
             ?: return finishListening(R.string.notify_failed)
-        val relayV2 = stored.profile.relayV2
-        if (relayV2 != null) {
-            connectRelayV2(id, relayV2, token)
-        } else {
-            connectDirect(id, stored.profile.origin, token)
-        }
+        val started = runCatching {
+            HostStore.getInstance(this).startIfCurrent(snapshot) { name ->
+                hostName = name
+                val relayV2 = snapshot.profile.relayV2
+                if (relayV2 != null) {
+                    connectRelayV2(id, relayV2, token)
+                } else {
+                    connectDirect(id, snapshot.profile.origin, token)
+                }
+            }
+        }.getOrDefault(false)
+        if (!started) finishListening(R.string.notify_failed)
     }
 
     private fun connectRelayV2(id: String, relayV2: RelayV2Profile, psk: String) {

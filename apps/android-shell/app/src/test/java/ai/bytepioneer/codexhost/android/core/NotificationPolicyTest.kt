@@ -4,6 +4,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NotificationPolicyTest {
+    private val entry = requireNotNull(Origin.parse("https://entry.example"))
+
     @Test fun directNavigationPreservesOnlyItsOwnReceipt() {
         val delivery = NotificationDelivery()
         val old = delivery.begin()
@@ -25,7 +27,7 @@ class NotificationPolicyTest {
     @Test fun relayClicksRequireNativeReadinessForThisProfileAndReceipts() {
         val profile = RelayV2Profile("https://relay.example", "paired", "/app/")
         fun allowed(ready: Pair<String, RelayV2Profile>?, path: String? = "/app/", receipts: Boolean = true) =
-            NotificationPolicy.canDeliverRelay("a", profile, ready, path, receipts)
+            NotificationPolicy.canDeliverRelay("a", profile, ready, entry, path, receipts)
         assertFalse(allowed(null))
         assertFalse(allowed("b" to profile))
         assertFalse(allowed("a" to profile.copy(hostId = "other")))
@@ -33,6 +35,31 @@ class NotificationPolicyTest {
         assertFalse(allowed("a" to profile, path = "/other/"))
         assertFalse(allowed("a" to profile, receipts = false))
         assertTrue(allowed("a" to profile))
+    }
+
+    @Test fun relayEntryMatchesUnicodeWithoutDecodingPathSeparators() {
+        val profile = RelayV2Profile("https://relay.example", "paired", "/中转/")
+        fun allowed(path: String) = NotificationPolicy.canDeliverRelay("a", profile, "a" to profile, entry, path, true)
+        assertTrue(allowed("/%E4%B8%AD%E8%BD%AC/"))
+        assertFalse(allowed("/%E4%B8%AD%E8%BD%AC%2F/"))
+        assertFalse(allowed("/other/"))
+    }
+
+    @Test fun relayRoomNeedsBothTheClickReceiptAndTheVisibleRoom() {
+        val delivery = NotificationDelivery()
+        val first = delivery.begin("room:a")
+        assertFalse(delivery.complete(first))
+        assertTrue(delivery.pending)
+        assertFalse(delivery.onVisible("room:b"))
+        delivery.reset()
+        assertFalse(delivery.onVisible("room:a"))
+        val second = delivery.begin("room:a")
+        assertFalse(delivery.complete(first, "room:a"))
+        assertFalse(delivery.complete(second))
+        assertTrue(delivery.onVisible("room:a"))
+        assertFalse(delivery.pending)
+        assertTrue(delivery.complete(delivery.begin("room:b"), "room:b"))
+        assertTrue(delivery.complete(delivery.begin("room:c"), cancelled = true))
     }
 
     @Test fun resumeCannotMoveHttpCredentialsToAnotherNetwork() {

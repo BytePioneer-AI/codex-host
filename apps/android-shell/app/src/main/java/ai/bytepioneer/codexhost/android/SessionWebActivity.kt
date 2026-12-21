@@ -385,10 +385,14 @@ internal class SessionWebActivity : NativeActivity() {
         val relay = activeRelayV2 ?: return
         if (!notifications.resumed || notifications.delivery.pending) return
         if (intent.data?.scheme != "codexhost" || intent.getStringExtra(EXTRA_ID) != id) return
-        if (origin?.secure != true || TaskNotifications.current != id) return
+        val entry = origin ?: return
+        if (TaskNotifications.current != id) return
         val ready = DirectNotificationService.readyRelayHost.value
-        if (NotificationPolicy.canDeliverRelay(id, relay, ready, committedRelayPath, notifications.supportsReceipt)) {
-            notifications.open(intent)
+        val allowed = NotificationPolicy.canDeliverRelay(
+            id, relay, ready, entry, committedRelayPath, notifications.supportsReceipt,
+        )
+        if (allowed) {
+            notifications.open(intent, relay = true)
         }
     }
 

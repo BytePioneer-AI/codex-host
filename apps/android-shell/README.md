@@ -27,9 +27,9 @@ Inside a session, the WebView runs full-bleed with zero swipe-gesture conflicts;
 
 ## Relay v2 task notifications
 
-The native notification service subscribes over HTTPS/WSS. An outer WebSocket 4401 or a failed Host proof stops the current subscription without marking the saved computer invalid or clearing its alerts. Following the computer again can start a fresh subscription.
+The native notification service subscribes over HTTPS/WSS. An outer WebSocket 4401 or a failed Host proof stops the current subscription without marking the saved computer invalid or clearing its alerts. Following the computer again can start a fresh subscription. The TLS client and session use the same pairing snapshot. Each connection attempt checks that the endpoint, Relay configuration and credential still match the saved record.
 
-Notification clicks stay out of the Relay entry URL. The shell waits for the native encrypted event stream to report ready for the selected computer and Relay profile. It delivers the target only to the visible HTTPS entry page at the paired path through a main-frame listener that supports receipts. If the subscription is unavailable or the page lacks receipt support, the target stays pending while the activity retains the click.
+Notification clicks stay out of the Relay entry URL. The shell waits for the native encrypted event stream to report ready for the selected computer and Relay profile. It delivers the target only to the visible HTTPS entry page at the paired path through a main-frame listener that supports receipts. Entry paths are compared by URL segment. A room receipt can arrive while the page is still initializing, so the shell retains the click until the page also reports the requested room as visible. If the subscription is unavailable or the page lacks receipt support, the target stays pending while the activity retains the click.
 
 The native check verifies the background connection. It cannot attest the WebView script or its separate connection. Only pair a trusted entry site. Its scripts already handle the pairing key in the URL fragment and can read and acknowledge a delivered click.
 

@@ -21,16 +21,37 @@ internal class NotificationDelivery {
     private var id: String? = null
     val pending get() = id != null
 
-    fun begin(): String = java.util.UUID.randomUUID().toString().also { id = it }
+    private var expectedRoom: String? = null
+    private var acknowledged = false
+
+    fun begin(waitForRoom: String? = null): String {
+        expectedRoom = waitForRoom
+        acknowledged = false
+        return java.util.UUID.randomUUID().toString().also { id = it }
+    }
 
     fun reset(navigationId: String? = null) {
         // Only a direct navigation carrying our existing ID may retain a receipt across page start.
-        if (id != navigationId) id = null
+        if (navigationId != null && id == navigationId) return
+        id = null
+        expectedRoom = null
+        acknowledged = false
     }
 
-    fun complete(receipt: String): Boolean {
+    fun complete(receipt: String, visible: String? = null, cancelled: Boolean = false): Boolean {
         if (receipt != id) return false
-        id = null
+        // A room receipt may only mean that the page queued the click before its store mounted.
+        if (!cancelled && expectedRoom != null) {
+            acknowledged = true
+            return onVisible(visible)
+        }
+        reset()
+        return true
+    }
+
+    fun onVisible(target: String?): Boolean {
+        if (!acknowledged || target != expectedRoom) return false
+        reset()
         return true
     }
 }
@@ -40,10 +61,17 @@ internal object NotificationPolicy {
         host: String,
         profile: RelayV2Profile,
         ready: Pair<String, RelayV2Profile>?,
+        entry: Origin,
         committedPath: String?,
         supportsReceipt: Boolean,
-    ): Boolean = supportsReceipt && ready?.first == host && ready.second == profile &&
-        committedPath != null && normalizeRelayEntryPath(committedPath) == normalizeRelayEntryPath(profile.entryPath)
+    ): Boolean {
+        if (!entry.secure || !supportsReceipt || ready?.first != host || ready.second != profile) return false
+        if (committedPath == null) return false
+        // Decode per segment so an escaped slash never becomes a path separator.
+        fun segments(path: String) =
+            entry.url.newBuilder().encodedPath(normalizeRelayEntryPath(path)).build().pathSegments
+        return segments(committedPath) == segments(profile.entryPath)
+    }
 
     fun target(current: String?, enabled: Boolean, allowed: Boolean): String? =
         current?.takeIf { it.isNotBlank() && enabled && allowed }

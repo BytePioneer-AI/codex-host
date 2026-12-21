@@ -56,14 +56,15 @@ internal class NotificationBridge(
         intent.getStringExtra(DirectNotificationService.ROOM),
     )
 
-    fun open(intent: Intent): Boolean {
+    fun open(intent: Intent, relay: Boolean = false): Boolean {
         val destination = destination(intent) ?: return false
         val listener = port ?: return false
         if (!pageVisible() || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
-        val id = if (supportsReceipt) delivery.begin() else null
+        val room = destination.takeIf { relay && it.startsWith("room:") }
+        val id = if (supportsReceipt) delivery.begin(room) else null
         val message = if (id != null) "click:$id:$destination" else destination
         return runCatching { listener.postMessage(message) }
-            .onFailure { if (id != null) delivery.complete(id) }
+            .onFailure { if (id != null) delivery.complete(id, cancelled = true) }
             .isSuccess
     }
 
@@ -91,10 +92,12 @@ internal class NotificationBridge(
                 "settings" -> if (view.hasWindowFocus() && pageVisible()) activity.showNotificationSettings()
                 else -> {
                     if (data.startsWith("received:") || data.startsWith("cancelled:")) {
-                        if (delivery.complete(data.substringAfter(':'))) received()
+                        val cancelled = data.startsWith("cancelled:")
+                        if (delivery.complete(data.substringAfter(':'), target, cancelled)) received()
                         return@addWebMessageListener
                     }
                     target = data.takeIf { it.length <= 4096 && (it.startsWith("session:") || it.startsWith("room:")) }
+                    if (delivery.onVisible(target)) received()
                     refresh()
                 }
             }

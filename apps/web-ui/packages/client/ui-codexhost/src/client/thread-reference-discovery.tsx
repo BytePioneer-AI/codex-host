@@ -79,6 +79,7 @@ interface ChildEpochLoadState {
   revision: number | null;
   emptyPagesUsed: number;
   searchPagesUsed: number;
+  stalled: boolean;
 }
 
 export function supportsThreadReferences(ctx: Context, id: SessionId): boolean {
@@ -181,9 +182,11 @@ export function registerThreadReferenceDiscovery(ctx: Context): void {
     sessionId: SessionId,
     query: string,
     signal: AbortSignal,
+    singlePage: boolean,
   ): Promise<void> | undefined => {
     if (ctx.sessions.loadMoreChildren === undefined) return undefined;
-    const revKey = ctx.sessions.list.getSnapshot().headRefreshRevision ?? null;
+    const initial = ctx.sessions.list.getSnapshot();
+    const revKey = initial.headRefreshRevision ?? null;
     let state: ChildEpochLoadState;
     if (epoch !== undefined) {
       let perSession = childLoadStates.get(epoch);
@@ -195,31 +198,52 @@ export function registerThreadReferenceDiscovery(ctx: Context): void {
       if (existing !== undefined) {
         state = existing;
       } else {
-        state = { revision: revKey, emptyPagesUsed: 0, searchPagesUsed: 0 };
+        state = { revision: revKey, emptyPagesUsed: 0, searchPagesUsed: 0, stalled: false };
         perSession.set(sessionId, state);
       }
     } else {
-      state = { revision: revKey, emptyPagesUsed: 0, searchPagesUsed: 0 };
+      state = { revision: revKey, emptyPagesUsed: 0, searchPagesUsed: 0, stalled: false };
     }
     if (state.revision !== revKey) {
       state.revision = revKey;
       state.emptyPagesUsed = 0;
       state.searchPagesUsed = 0;
+      state.stalled = false;
     }
 
     const isSearch = query.length > 0;
     const maxPages = isSearch ? MAX_SEARCH_CHILD_LOAD_PAGES : MAX_EMPTY_QUERY_CHILD_LOAD_PAGES;
     const pagesUsed = () => (isSearch ? state.searchPagesUsed : state.emptyPagesUsed);
-    if (pagesUsed() >= maxPages || !hasMoreChildrenToLoad(sessionId)) return undefined;
+    const initialHistory = initial.parentChildrenHistory?.[sessionId];
+    if (singlePage && initialHistory === "loading") {
+      // A page is already in flight; when it updates `ctx.sessions.list`, an open menu
+      // will re-enter `candidates()` and decide whether to request another page.
+      return undefined;
+    }
+    if (
+      state.stalled ||
+      (initialHistory !== "loading" && pagesUsed() >= maxPages) ||
+      !hasMoreChildrenToLoad(sessionId)
+    ) {
+      return undefined;
+    }
+    if (isSearch) {
+      const workspaces = ctx.workspaces.list.getSnapshot();
+      const matchedCount = cache
+        .descendantsOf(sessionId, initial, workspaces)
+        .items.filter(({ entry }) => matchesChildThreadQuery(entry, query)).length;
+      if (matchedCount >= NON_EMPTY_QUERY_THREAD_LIMIT) return undefined;
+    }
 
     return (async () => {
-      while (!signal.aborted && hasMoreChildrenToLoad(sessionId)) {
+      while (!signal.aborted && !state.stalled && hasMoreChildrenToLoad(sessionId)) {
         const before = ctx.sessions.list.getSnapshot();
         const beforeRev = before.headRefreshRevision ?? null;
         if (state.revision !== beforeRev) {
           state.revision = beforeRev;
           state.emptyPagesUsed = 0;
           state.searchPagesUsed = 0;
+          state.stalled = false;
         }
         const historyBefore = before.parentChildrenHistory?.[sessionId];
         const joiningInFlight = historyBefore === "loading";
@@ -249,9 +273,19 @@ export function registerThreadReferenceDiscovery(ctx: Context): void {
           state.revision = afterRev;
           state.emptyPagesUsed = 0;
           state.searchPagesUsed = 0;
+          state.stalled = false;
+          if (singlePage) return;
           continue;
         }
-        if (loadedDescendantCountOf(sessionId) <= descendantsBefore) return;
+        if (loadedDescendantCountOf(sessionId) <= descendantsBefore) {
+          state.stalled = true;
+          return;
+        }
+        // When `candidates()` already returned immediate rows, `InputTriggerController`
+        // drops this request's `AbortController` on settle. Stop after one page so closing
+        // the menu or changing the query never leaves a detached pagination loop running;
+        // while the menu stays open, `subscribeCandidates` drives any subsequent page.
+        if (singlePage) return;
       }
     })();
   };
@@ -312,22 +346,25 @@ export function registerThreadReferenceDiscovery(ctx: Context): void {
               .map((item) => ({ ...item, status: childStatusOf(item.entry) }));
             const stableOrder = epochOrderOf(req.menuEpoch, sessionId);
             matched.sort((a, b) => {
-              // Keep relative row order stable within one open menu so live status updates
-              // refresh labels without shifting rows under the active highlight.
+              // Always keep shallower descendants (direct children) ahead of deeper ones
+              // even when additional direct children arrive on later pages; within the same
+              // depth, keep relative row order stable across live status updates.
+              const depthDiff = a.depth - b.depth;
+              if (depthDiff !== 0) return depthDiff;
               const aOrder = stableOrder?.get(a.entry.id);
               const bOrder = stableOrder?.get(b.entry.id);
               if (aOrder !== undefined && bOrder !== undefined) return aOrder - bOrder;
               if (aOrder !== undefined) return -1;
               if (bOrder !== undefined) return 1;
               return (
-                a.depth - b.depth ||
                 statusRank(b.status) - statusRank(a.status) ||
                 b.entry.updatedAt - a.entry.updatedAt ||
                 a.entry.threadId.localeCompare(b.entry.threadId)
               );
             });
             if (stableOrder !== undefined) {
-              for (const item of matched) {
+              for (let i = 0; i < matched.length && i < limit; i += 1) {
+                const item = matched[i]!;
                 if (!stableOrder.has(item.entry.id)) {
                   stableOrder.set(item.entry.id, stableOrder.size);
                 }
@@ -379,11 +416,24 @@ export function registerThreadReferenceDiscovery(ctx: Context): void {
           };
 
           const immediate = buildChildRows();
-          const loadChildren = ensureChildrenLoaded(req.menuEpoch, sessionId, query, req.signal);
           if (immediate.length > 0) {
-            if (loadChildren !== undefined) void loadChildren.catch(() => undefined);
+            const loadNextPage = ensureChildrenLoaded(
+              req.menuEpoch,
+              sessionId,
+              query,
+              req.signal,
+              true,
+            );
+            if (loadNextPage !== undefined) void loadNextPage.catch(() => undefined);
             return immediate;
           }
+          const loadChildren = ensureChildrenLoaded(
+            req.menuEpoch,
+            sessionId,
+            query,
+            req.signal,
+            false,
+          );
           if (loadChildren === undefined) return [];
           await loadChildren.catch(() => undefined);
           req.signal.throwIfAborted();

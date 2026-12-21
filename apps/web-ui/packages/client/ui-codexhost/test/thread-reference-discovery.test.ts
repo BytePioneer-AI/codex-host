@@ -687,7 +687,7 @@ describe("registerThreadReferenceDiscovery child session mentions", () => {
         parentChildrenHistory: { ...before.parentChildrenHistory, [parentId]: "loading" },
       });
       inFlight = (async () => {
-        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
         const nextChunk = allChildren.slice(cursor, cursor + limit);
         cursor += nextChunk.length;
         const cur = sessionsListRef!.getSnapshot();
@@ -719,12 +719,19 @@ describe("registerThreadReferenceDiscovery child session mentions", () => {
     });
     sessionsListRef = harness.sessionsList;
 
-    // Simulate InputTriggerController invalidation loop: every list update aborts the previous
-    // fetch and re-invokes childSource.candidates() in the same menuEpoch.
-    const driveMenu = async (epoch: object, query: string, closeAfterFirstPage = false) => {
+    // Simulate InputTriggerController invalidation loop, including controller.ts:700-703
+    // dropping `activeController` once `candidates()` settles (so closing after an immediate
+    // return cannot abort that settled request's signal).
+    const driveMenu = async (
+      epoch: object,
+      query: string,
+      options: { closeAfterPages?: number; closeOnceSettled?: boolean } = {},
+    ) => {
       let open = true;
       let activeController: AbortController | null = null;
       let scheduled = false;
+      let closedAfterControllerDropped = false;
+      const startPages = networkPages;
       const pending = new Set<Promise<unknown>>();
       const triggerFetch = () => {
         scheduled = false;
@@ -744,7 +751,21 @@ describe("registerThreadReferenceDiscovery child session mentions", () => {
               signal: controller.signal,
             },
           )
-          .catch(() => undefined)
+          .then(
+            () => {
+              if (activeController === controller) activeController = null;
+              if (controller.signal.aborted) return;
+              if (options.closeOnceSettled && open) {
+                // Mirror menu close after `candidates()` settled live and controller.ts
+                // removed the AbortController from `sourceFetches` while page 2 is in flight.
+                closedAfterControllerDropped = activeController === null && inFlight !== null;
+                open = false;
+              }
+            },
+            () => {
+              if (activeController === controller) activeController = null;
+            },
+          )
           .finally(() => {
             pending.delete(p);
           });
@@ -753,7 +774,11 @@ describe("registerThreadReferenceDiscovery child session mentions", () => {
       const unsubscribe = harness.childSource.subscribeCandidates?.(
         { sessionId: parent.id },
         () => {
-          if (closeAfterFirstPage && cursor >= 50) {
+          if (
+            options.closeAfterPages !== undefined &&
+            networkPages - startPages >= options.closeAfterPages &&
+            inFlight === null
+          ) {
             open = false;
             activeController?.abort();
             return;
@@ -771,22 +796,120 @@ describe("registerThreadReferenceDiscovery child session mentions", () => {
       }
       unsubscribe?.();
       activeController?.abort();
+      return { closedAfterControllerDropped };
     };
 
     // Case 1: closing the menu right after page 1 stops immediately (no extra pages fetched).
-    await driveMenu({}, "", true);
+    await driveMenu({}, "", { closeAfterPages: 1 });
     expect(networkPages).toBe(1);
 
-    // Case 2: empty query in a fresh menuEpoch caps total pages at 3 (not scanning all 25 pages).
+    // Case 2: when immediate rows exist (cursor=50 already loaded), `candidates()` settles
+    // immediately and controller.ts drops its AbortController. Closing the menu before the
+    // background page resolves must NOT trigger any further pages beyond that single page.
+    networkPages = 0;
+    const immediateClose = await driveMenu({}, "", { closeOnceSettled: true });
+    expect(immediateClose.closedAfterControllerDropped).toBe(true);
+    expect(networkPages).toBe(1);
+
+    // Case 3: empty query in a fresh menuEpoch caps total pages at 3 (not scanning all 25 pages).
     networkPages = 0;
     const epoch = {};
     await driveMenu(epoch, "");
     expect(networkPages).toBe(3);
 
-    // Case 3: unmatched search in the same menuEpoch caps at 20 search pages (never exceeds budget).
+    // Case 4: unmatched search in the same menuEpoch caps at 20 search pages (never exceeds budget).
     networkPages = 0;
     await driveMenu(epoch, "totally-nonexistent-title");
     expect(networkPages).toBe(20);
+  });
+
+  it("ranks newly loaded direct children ahead of previously shown grandchildren within the same menuEpoch", async () => {
+    const parent = makeRow(0, {
+      title: "父会话",
+      projectionValues: {
+        threadReference: { threadId: "parent-depth", hostId: "local" },
+        threadTreeDescendantCount: 11,
+      },
+    });
+    const initialDirect = Array.from({ length: 6 }, (_, idx) =>
+      makeRow(10 + idx, {
+        title: `Direct ${idx}`,
+        updatedAt: 3000 - idx,
+        projectionValues: {
+          threadReference: { threadId: `direct-${idx}`, hostId: "local" },
+          threadTreeParent: parent.id,
+        },
+      }),
+    );
+    const grandChildren = Array.from({ length: 3 }, (_, idx) =>
+      makeRow(20 + idx, {
+        title: `Grandchild ${idx}`,
+        updatedAt: 4000 - idx,
+        projectionValues: {
+          threadReference: { threadId: `grand-${idx}`, hostId: "local" },
+          threadTreeParent: initialDirect[0]!.id,
+        },
+      }),
+    );
+    const { childSource, sessionsList } = createDiscoveryHarness([
+      parent,
+      ...initialDirect,
+      ...grandChildren,
+    ]);
+    const epoch = {};
+    const signal = new AbortController().signal;
+
+    // Initial empty query shows 6 direct children + 2 grandchildren (capped at 8).
+    const first = await childSource.candidates(
+      { sessionId: parent.id },
+      { query: "", quoted: false, position: "inline", drilled: false, menuEpoch: epoch, signal },
+    );
+    expect(first.map((item) => item.name)).toEqual([
+      ...initialDirect.map((row) => row.id),
+      grandChildren[0]!.id,
+      grandChildren[1]!.id,
+    ]);
+
+    // Later page delivers 2 more direct children during the same menuEpoch.
+    const lateDirect = [
+      makeRow(30, {
+        title: "Late Direct A",
+        updatedAt: 5000,
+        projectionValues: {
+          threadReference: { threadId: "late-direct-a", hostId: "local" },
+          threadTreeParent: parent.id,
+        },
+      }),
+      makeRow(31, {
+        title: "Late Direct B",
+        updatedAt: 4900,
+        projectionValues: {
+          threadReference: { threadId: "late-direct-b", hostId: "local" },
+          threadTreeParent: parent.id,
+        },
+      }),
+    ];
+    const prev = sessionsList.getSnapshot();
+    sessionsList.set({
+      ids: [...prev.ids, ...lateDirect.map((row) => row.id)],
+      byId: {
+        ...prev.byId,
+        [lateDirect[0]!.id]: lateDirect[0]!,
+        [lateDirect[1]!.id]: lateDirect[1]!,
+      },
+    });
+
+    // Newly loaded direct children rank ahead of already-seen grandchildren (not truncated),
+    // while existing direct children keep their relative order.
+    const second = await childSource.candidates(
+      { sessionId: parent.id },
+      { query: "", quoted: false, position: "inline", drilled: false, menuEpoch: epoch, signal },
+    );
+    expect(second.map((item) => item.name)).toEqual([
+      ...initialDirect.map((row) => row.id),
+      lateDirect[0]!.id,
+      lateDirect[1]!.id,
+    ]);
   });
 
   it("isolates child sessions across local and multiple remote peers, handles cycles safely, and caps empty queries", async () => {

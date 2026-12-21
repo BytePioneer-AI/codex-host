@@ -1,10 +1,114 @@
 import { createHash, timingSafeEqual, X509Certificate } from "node:crypto";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { isIP } from "node:net";
+import { globalAgent as httpGlobalAgent, request as httpRequest } from "node:http";
+import { globalAgent as httpsGlobalAgent, request as httpsRequest } from "node:https";
+import { connect as netConnect, isIP } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import type { ClientOptions } from "ws";
 import { webRelayPinSchema, webRelayUrlSchema } from "@codexhost/shared-contracts";
+
+export type RelayV2TransportMode = "direct" | "proxy";
+
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+}
+
+function matchesNoProxy(parsed: URL, noProxyRaw: string): boolean {
+  if (!noProxyRaw.trim()) return false;
+  const host = stripIpv6Brackets(parsed.hostname.toLowerCase());
+  const isSecure = parsed.protocol === "https:" || parsed.protocol === "wss:";
+  const port = parsed.port || (isSecure ? "443" : "80");
+  const hostIsIp = isIP(host) !== 0;
+
+  for (const rawEntry of noProxyRaw.split(",")) {
+    const entry = rawEntry.trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === "*") return true;
+
+    let patternHost = entry;
+    let patternPort: string | undefined;
+    if (entry.startsWith("[")) {
+      const match = /^\[([^\]]+)\](?::(\d+))?$/u.exec(entry);
+      if (!match) continue;
+      patternHost = match[1]!;
+      patternPort = match[2];
+    } else {
+      const colonIdx = entry.lastIndexOf(":");
+      if (colonIdx > 0 && entry.indexOf(":") === colonIdx) {
+        const candidatePort = entry.slice(colonIdx + 1);
+        if (/^\d+$/u.test(candidatePort)) {
+          patternHost = entry.slice(0, colonIdx);
+          patternPort = candidatePort;
+        }
+      }
+    }
+
+    if (patternPort !== undefined && patternPort !== port) continue;
+    const barePattern = patternHost.replace(/^\.+/u, "");
+    if (!barePattern) continue;
+    if (host === barePattern) return true;
+    if (!hostIsIp && isIP(barePattern) === 0 && host.endsWith(`.${barePattern}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `true` only when Node's built-in env proxy mode (`NODE_USE_ENV_PROXY=1`) is enabled,
+ * a non-empty proxy URL is configured for the target scheme, and the target host is not excluded
+ * by `no_proxy`/`NO_PROXY`. Never mutates `process.env`.
+ */
+export function isEnvProxyActiveForUrl(
+  rawUrl: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  if (env.NODE_USE_ENV_PROXY !== "1") return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+
+  let proxyUrl: string | undefined;
+  if (parsed.protocol === "https:" || parsed.protocol === "wss:") {
+    proxyUrl = env.https_proxy || env.HTTPS_PROXY;
+  } else if (parsed.protocol === "http:" || parsed.protocol === "ws:") {
+    proxyUrl = env.http_proxy || env.HTTP_PROXY;
+  } else {
+    return false;
+  }
+  if (!proxyUrl || proxyUrl.trim().length === 0) return false;
+
+  const noProxy = env.no_proxy || env.NO_PROXY || "";
+  if (matchesNoProxy(parsed, noProxy)) return false;
+  return true;
+}
+
+/**
+ * Direct socket options that bypass Node's env proxy agent without mutating `process.env`,
+ * preserving full default TLS certificate verification (`rejectUnauthorized: true`).
+ */
+export function createDirectConnectionOptions(parsed: URL): {
+  agent: false;
+  createConnection: () => ReturnType<typeof tlsConnect> | ReturnType<typeof netConnect>;
+} {
+  const bareHost = stripIpv6Brackets(parsed.hostname);
+  const isSecure = parsed.protocol === "https:" || parsed.protocol === "wss:";
+  const port = Number(parsed.port || (isSecure ? "443" : "80"));
+  return {
+    agent: false,
+    createConnection: isSecure
+      ? () =>
+          tlsConnect({
+            host: bareHost,
+            port,
+            servername: isIP(bareHost) === 0 ? bareHost : undefined,
+            ALPNProtocols: ["http/1.1"],
+          })
+      : () => netConnect({ host: bareHost, port }),
+  };
+}
 
 export const OFFICIAL_RELAY_V2_URL = "https://ws.chost.dev";
 export const OFFICIAL_RELAY_V2_WEB_ENTRY_URL = "https://app.chost.dev";
@@ -398,7 +502,11 @@ function verifyPeerSpkiPin(actualPin: string, expectedPin: string): boolean {
  */
 export function createRelayV2WsOptions(
   wsUrl: string,
-  options: { pin?: string | undefined; maxPayload?: number | undefined } = {},
+  options: {
+    pin?: string | undefined;
+    maxPayload?: number | undefined;
+    transport?: RelayV2TransportMode | undefined;
+  } = {},
 ): ClientOptions {
   const parsed = new URL(wsUrl);
   const baseOptions: ClientOptions = {
@@ -406,6 +514,18 @@ export function createRelayV2WsOptions(
     ...(options.maxPayload !== undefined ? { maxPayload: options.maxPayload } : {}),
   };
   if (!options.pin || parsed.protocol !== "wss:") {
+    if (options.transport === "direct") {
+      return {
+        ...baseOptions,
+        createConnection: createDirectConnectionOptions(parsed).createConnection,
+      };
+    }
+    if (options.transport === "proxy") {
+      return {
+        ...baseOptions,
+        agent: parsed.protocol === "wss:" ? httpsGlobalAgent : httpGlobalAgent,
+      };
+    }
     return baseOptions;
   }
 
@@ -482,7 +602,11 @@ export function buildRelayV2InfoUrl(baseUrl: string): string {
  */
 export function fetchRelayV2Info(
   relayUrl: string,
-  options: { pin?: string | undefined; timeoutMs?: number | undefined } = {},
+  options: {
+    pin?: string | undefined;
+    timeoutMs?: number | undefined;
+    transport?: RelayV2TransportMode | undefined;
+  } = {},
 ): Promise<RelayV2ServerInfo | undefined> {
   let parsed: URL;
   try {
@@ -511,19 +635,22 @@ export function fetchRelayV2Info(
       }
     }
 
+    const directOptions =
+      !expectedPin && options.transport === "direct"
+        ? createDirectConnectionOptions(parsed)
+        : undefined;
+
     const req =
       parsed.protocol === "https:"
         ? httpsRequest(parsed, {
             method: "GET",
             headers: { accept: "application/json" },
+            ...(directOptions ?? {}),
             ...(expectedPin
               ? {
                   rejectUnauthorized: false,
                   createConnection: () => {
-                    const bareHost =
-                      parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
-                        ? parsed.hostname.slice(1, -1)
-                        : parsed.hostname;
+                    const bareHost = stripIpv6Brackets(parsed.hostname);
                     const port = Number(parsed.port || "443");
                     const socket = tlsConnect({
                       host: bareHost,
@@ -564,6 +691,7 @@ export function fetchRelayV2Info(
         : httpRequest(parsed, {
             method: "GET",
             headers: { accept: "application/json" },
+            ...(directOptions ?? {}),
           });
 
     const timer = setTimeout(() => {

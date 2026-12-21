@@ -623,3 +623,71 @@ describe("WorkBuddy model-free history copy startup", () => {
     expect(copy.environment).not.toHaveProperty("DISABLE_TELEMETRY");
   });
 });
+
+describe("WorkBuddy macOS TCC disclaim wrapping", () => {
+  const launcher = "/Applications/codexhost.app/Contents/MacOS/codexhost";
+
+  it("wraps bundled macOS WorkBuddy Electron via internal exec-disclaimed when launcher capability is present", () => {
+    const invocation = workBuddyInvocation(
+      {
+        HOME: "/Users/test",
+        CODEXHOST_LAUNCHER_EXECUTABLE: launcher,
+        CODEXHOST_LAUNCHER_EXEC_DISCLAIMED: "1",
+      },
+      true,
+      {
+        platform: "darwin",
+        readProduct: internationalRelease,
+        isExecutable: isBundledExecutable,
+      },
+    );
+
+    expect(invocation.command).toBe(launcher);
+    expect(invocation.bundledCliPath).toBe(WORKBUDDY_MACOS_CLI);
+    expect(invocation.arguments).toEqual([
+      "internal",
+      "exec-disclaimed",
+      "--",
+      WORKBUDDY_MACOS_ELECTRON,
+      "--eval",
+      expect.any(String),
+      WORKBUDDY_MACOS_CLI,
+      "--acp",
+      "--no-session-persistence",
+    ]);
+    expect(invocation.windowsVerbatimArguments).toBe(false);
+  });
+
+  it("does not wrap when launcher capability marker is absent or for standalone CLI", () => {
+    const withoutFlag = workBuddyInvocation(
+      {
+        HOME: "/Users/test",
+        CODEXHOST_LAUNCHER_EXECUTABLE: launcher,
+      },
+      true,
+      {
+        platform: "darwin",
+        readProduct: internationalRelease,
+        isExecutable: isBundledExecutable,
+      },
+    );
+    expect(withoutFlag.command).toBe(WORKBUDDY_MACOS_ELECTRON);
+
+    const standaloneCli = workBuddyInvocation(
+      {
+        HOME: "/Users/test",
+        CODEXHOST_WORKBUDDY_COMMAND: "/custom/workbuddy-cli",
+        CODEXHOST_LAUNCHER_EXECUTABLE: launcher,
+        CODEXHOST_LAUNCHER_EXEC_DISCLAIMED: "1",
+      },
+      false,
+      {
+        platform: "darwin",
+        readProduct: () => ({ dataFolderName: ".workbuddy-ai" }),
+        isExecutable: (candidate) => candidate === "/custom/workbuddy-cli",
+      },
+    );
+    expect(standaloneCli.command).toBe("/custom/workbuddy-cli");
+    expect(standaloneCli.arguments).toEqual(["--acp"]);
+  });
+});

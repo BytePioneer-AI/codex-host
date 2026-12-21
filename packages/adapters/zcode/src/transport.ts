@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { disclaimedMacosAppInvocation } from "@codexhost/harness-discovery";
 import { ZcodeError } from "./errors.js";
 import { record, text } from "./protocol.js";
 import { resolveInstallation, type ZcodeInstallation } from "./installation.js";
@@ -112,26 +113,27 @@ export class CliTransport {
     this.#codingPlan = codingPlan;
     // ZCode Desktop runs its Agent CLI on its own Electron build as Node; the CLI's native
     // plugin modules are built for that runtime. Its tool children inherit the variable, as there.
-    const child = spawn(
+    const invocation = disclaimedMacosAppInvocation(
       installation.runtime,
       [installation.cli, "app-server", "--stdio", "--surface", "desktop"],
-      {
-        cwd: this.options.cwd,
-        env: {
-          ...this.options.environment,
-          ELECTRON_RUN_AS_NODE: "1",
-          // Desktop injects the App version the same way; without it the CLI self-reports its
-          // internal version in the request fingerprint headers (User-Agent, X-ZCode-App-Version),
-          // and the Start Plan gateway rejects those requests as unusual activity.
-          ZCODE_APP_VERSION: installation.version,
-          ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: installation.builtinProviderConfig,
-          ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: installation.personalProviderConfig,
-        },
-        stdio: "pipe",
-        windowsHide: true,
-        detached: process.platform !== "win32",
-      },
+      this.options.environment,
     );
+    const child = spawn(invocation.command, invocation.arguments, {
+      cwd: this.options.cwd,
+      env: {
+        ...this.options.environment,
+        ELECTRON_RUN_AS_NODE: "1",
+        // Desktop injects the App version the same way; without it the CLI self-reports its
+        // internal version in the request fingerprint headers (User-Agent, X-ZCode-App-Version),
+        // and the Start Plan gateway rejects those requests as unusual activity.
+        ZCODE_APP_VERSION: installation.version,
+        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: installation.builtinProviderConfig,
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: installation.personalProviderConfig,
+      },
+      stdio: "pipe",
+      windowsHide: true,
+      detached: process.platform !== "win32",
+    });
     this.#child = child;
     child.stderr.resume();
     child.on("error", () => this.#fail(new ZcodeError("unavailable", "Could not start ZCode")));

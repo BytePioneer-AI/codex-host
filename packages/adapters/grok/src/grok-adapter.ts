@@ -1753,7 +1753,9 @@ export class GrokAdapter implements HarnessAdapter {
 
   async inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
     if (this.#closePromise) return null;
+    const generation = this.#creditsGeneration;
     const effectiveEnv = await this.#effectiveEnvironment();
+    if (generation !== this.#creditsGeneration) return null;
     const account = await (this.#dependencies.fetchAccount ?? fetchGrokAccount)({
       unifiedCache: this.#unifiedQuota,
       ...(input?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : {}),
@@ -1761,6 +1763,8 @@ export class GrokAdapter implements HarnessAdapter {
       ...(effectiveEnv ? { environment: effectiveEnv } : {}),
       signal: this.#accountAbort.signal,
     });
+    // A login change or close also invalidates the result for the waiting caller.
+    if (generation !== this.#creditsGeneration) return null;
     // The account overview reports the shared plan cap. Product breakdowns
     // remain available through credits(), not a Renderer Harness-ID filter.
     if (!account?.credits) return account;

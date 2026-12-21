@@ -43,6 +43,7 @@ export interface FetchGrokCreditsInput {
 }
 
 export interface UnifiedQuotaCache {
+  refresh?: symbol;
   entry?: { login: string; until: number; account: HarnessAccountSnapshot };
 }
 
@@ -374,6 +375,10 @@ async function unifiedAccount(
 export async function fetchGrokAccount(
   input: FetchGrokAccountInput = {},
 ): Promise<HarnessAccountSnapshot | null> {
+  const cache = input.unifiedCache;
+  const refresh = cache && input.allowCredentialRefresh !== false ? Symbol() : undefined;
+  if (cache && refresh) cache.refresh = refresh;
+  let next: UnifiedQuotaCache["entry"];
   try {
     const environment = input.environment ?? process.env;
     // Do not attribute a saved OAuth account to an explicitly API-configured environment.
@@ -391,7 +396,6 @@ export async function fetchGrokAccount(
     const auth: unknown = JSON.parse(raw);
     const token = selectAccessToken(auth, now);
     if (!token) {
-      const cache = input.unifiedCache;
       const login = cache
         ? createHash("sha256").update(authPath).update("\0").update(raw).digest("hex")
         : "";
@@ -403,7 +407,7 @@ export async function fetchGrokAccount(
       }
       const account = await unifiedAccount(auth, environment, input);
       if (cache && account?.credits?.resetsAt && !input.signal?.aborted) {
-        cache.entry = {
+        next = {
           login,
           until: Math.min(Date.parse(account.credits.resetsAt), now.getTime() + ORB_REFRESH_MS),
           account: structuredClone(account),
@@ -452,6 +456,13 @@ export async function fetchGrokAccount(
     };
   } catch {
     return null;
+  } finally {
+    // Only the latest active request may replace or invalidate the silent snapshot.
+    if (cache && refresh && cache.refresh === refresh) {
+      delete cache.refresh;
+      if (next) cache.entry = next;
+      else delete cache.entry;
+    }
   }
 }
 

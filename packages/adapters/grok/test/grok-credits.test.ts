@@ -229,6 +229,33 @@ describe("Grok account discovery", () => {
     },
   );
 
+  it("does not resurrect a previous quota after a failed active refresh", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "grok refresh "));
+    try {
+      const fixture = await unifiedFixture(home, "console.log(process.env.USAGE);");
+      const options = {
+        ...fixture,
+        unifiedCache: {},
+        environment: { ...fixture.environment, USAGE: "" },
+      };
+      const silent = { ...options, allowCredentialRefresh: false };
+      for (const error of ['{"status":"error"}', "invalid JSON"]) {
+        options.environment.USAGE = JSON.stringify({
+          status: "ok",
+          period: "weekly",
+          usedPercent: 21,
+          resetsAt: "2026-09-08T00:00:00Z",
+        });
+        expect((await fetchGrokAccount(options))?.credits?.usedPercent).toBe(21);
+        options.environment.USAGE = error;
+        expect(await fetchGrokAccount(options)).toBeNull();
+        expect(await fetchGrokAccount(silent)).toBeNull();
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("returns only public identity and real quota, including zero usage", async () => {
     const input = fixture();
     expect(await fetchGrokAccount(input)).toEqual({

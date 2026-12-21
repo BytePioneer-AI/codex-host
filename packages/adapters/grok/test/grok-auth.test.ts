@@ -188,6 +188,8 @@ describe("GrokAdapter.auth capability", () => {
 
     const transportEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
     const creditEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    const accountStarted = Promise.withResolvers<void>();
+    const accountReply = Promise.withResolvers<{ plan: string }>();
     let inspectCalls = 0;
     let creditsFetchGate: PromiseWithResolvers<{
       usedPercent: number;
@@ -203,6 +205,10 @@ describe("GrokAdapter.auth capability", () => {
       },
       {
         randomUUID: () => "uuid-1",
+        fetchAccount: () => {
+          accountStarted.resolve();
+          return accountReply.promise;
+        },
         createTransport: (opts) => {
           transportEnvs.push(opts.environment ? { ...opts.environment } : undefined);
           return createFakeGrokTransport(() => {
@@ -296,6 +302,8 @@ describe("GrokAdapter.auth capability", () => {
     // Start an in-flight credits refresh BEFORE switching; it must not repopulate #credits after switch.
     creditsFetchGate = Promise.withResolvers();
     const staleRefresh = adapter.refreshCredits();
+    const staleAccount = adapter.inspectAccount();
+    await accountStarted.promise;
 
     // 3. Switch to API Key slot -> saves Bob's auth.json, removes live auth.json, clears #credits!
     const apiKeyStatus = await adapter.auth.handle({
@@ -312,6 +320,9 @@ describe("GrokAdapter.auth capability", () => {
     expect(await fileExists(authJsonPath)).toBe(false);
     expect(adapter.credits()).toBeNull();
 
+    // The pending caller must not receive Bob's plan under the new account.
+    accountReply.resolve({ plan: "Bob's plan" });
+    expect(await staleAccount).toBeNull();
     // Resolve stale in-flight refresh -> must stay null because generation incremented.
     creditsFetchGate.resolve({
       usedPercent: 99,

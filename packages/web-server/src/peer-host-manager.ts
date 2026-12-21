@@ -415,7 +415,7 @@ export class PeerHostManager {
                 updatedAt: new Date().toISOString(),
               };
               this.store.save(this.records());
-              this.changed(peerId);
+              this.changed(client.hostId);
             },
           }
         : {}),

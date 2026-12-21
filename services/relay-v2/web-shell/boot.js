@@ -6526,6 +6526,14 @@ export class ShellApp {
     shadow.getElementById("switch")?.addEventListener("click", () => this.switchHost());
   }
 
+  _resolveEffectiveFormRelayUrl() {
+    const candidate = this.formState.relayUrl.trim();
+    if (this.relayMode === "official") {
+      return candidate && isOfficialRelayUrl(candidate) ? candidate : OFFICIAL_RELAY_URL;
+    }
+    return candidate;
+  }
+
   _canSubmitManual() {
     const hostOk = this.formState.hostId.trim().length > 0;
     const keyOk = this.formState.key.trim().length > 0;
@@ -7492,7 +7500,7 @@ export class ShellApp {
     }
 
     if (showParsedSummary) {
-      const effectiveRelay = isSelfHosted ? this.formState.relayUrl.trim() : OFFICIAL_RELAY_URL;
+      const effectiveRelay = this._resolveEffectiveFormRelayUrl();
       const relayHost = formatRelayHost(effectiveRelay);
       const hasPin = Boolean(this.formState.pin.trim());
       const routeText = !isSelfHosted
@@ -7769,6 +7777,10 @@ export class ShellApp {
           if (mode !== "official" && mode !== "self-hosted") return;
           if (mode === this.relayMode) return;
           this.relayMode = mode;
+          if (mode === "official" && !isOfficialRelayUrl(this.formState.relayUrl.trim())) {
+            this.formState.relayUrl = "";
+            this.formState.pin = "";
+          }
           this.formError = "";
           this.render();
         } else if (action === "paste-clipboard") {
@@ -8052,8 +8064,7 @@ export class ShellApp {
           this.render();
           return;
         }
-        const relayUrl =
-          this.relayMode === "official" ? OFFICIAL_RELAY_URL : this.formState.relayUrl.trim();
+        const relayUrl = this._resolveEffectiveFormRelayUrl();
         const hostId = this.formState.hostId.trim();
         const key = this.formState.key.trim();
         const label = this.formState.label.trim();

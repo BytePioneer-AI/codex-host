@@ -29,6 +29,8 @@ pub struct MacOsLocalSigningStatus {
     pub enabled: bool,
     pub certificate_present: bool,
     pub app_signed_with_local_cert: bool,
+    #[serde(default)]
+    pub app_signed_with_developer_id: bool,
     pub app_path: Option<String>,
     pub certificate_name: String,
     pub certificate_sha1: Option<String>,
@@ -93,6 +95,35 @@ pub fn remove_macos_local_signing_config(data_dir: &Path) -> Result<(), Box<dyn 
 
 pub fn is_valid_sha1(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub fn is_developer_id_application_signature(codesign_output: &str) -> bool {
+    let mut has_leaf = false;
+    let mut has_intermediate = false;
+    let mut has_apple_root = false;
+    for line in codesign_output.lines() {
+        let Some(authority) = line.trim().strip_prefix("Authority=") else {
+            continue;
+        };
+        let authority = authority.trim();
+        if authority.starts_with("Developer ID Application:") {
+            has_leaf = true;
+        } else if authority == "Developer ID Certification Authority" {
+            has_intermediate = true;
+        } else if authority == "Apple Root CA" {
+            has_apple_root = true;
+        }
+    }
+    has_leaf && has_intermediate && has_apple_root
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_named_authority_signature(codesign_output: &str, authority_name: &str) -> bool {
+    codesign_output.lines().any(|line| {
+        line.trim()
+            .strip_prefix("Authority=")
+            .is_some_and(|authority| authority.trim() == authority_name)
+    })
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -200,6 +231,37 @@ fn identity_exists_in_keychain(sha1: &str, valid_only: bool) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn codesign_details_output(app_path: &Path) -> Option<String> {
+    if !app_path.is_dir() {
+        return None;
+    }
+    let output = Command::new("/usr/bin/codesign")
+        .args(["-dvv"])
+        .arg(app_path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ))
+}
+
+#[cfg(target_os = "macos")]
+pub fn app_signed_with_developer_id(app_path: &Path) -> bool {
+    codesign_details_output(app_path)
+        .is_some_and(|output| is_developer_id_application_signature(&output))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn app_signed_with_developer_id(_app_path: &Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
 fn app_leaf_certificate_sha1(app_path: &Path) -> Option<String> {
     if !app_path.is_dir() {
         return None;
@@ -284,11 +346,13 @@ pub fn inspect_macos_local_signing(
         }
         _ => false,
     };
+    let app_signed_with_developer_id = resolved_app.is_some_and(app_signed_with_developer_id);
     Ok(MacOsLocalSigningStatus {
         supported: true,
         enabled,
         certificate_present,
         app_signed_with_local_cert,
+        app_signed_with_developer_id,
         app_path: resolved_app.map(|path| path.display().to_string()),
         certificate_name,
         certificate_sha1,
@@ -305,6 +369,7 @@ pub fn inspect_macos_local_signing(
         enabled: false,
         certificate_present: false,
         app_signed_with_local_cert: false,
+        app_signed_with_developer_id: false,
         app_path: None,
         certificate_name: DEFAULT_LOCAL_SIGNING_CERT_NAME.to_string(),
         certificate_sha1: None,
@@ -447,6 +512,12 @@ pub fn setup_macos_local_signing(
         )
         .into());
     }
+    if app_signed_with_developer_id(app_path) {
+        return Err(
+            "codexhost.app is already signed with an Apple Developer ID Application certificate; local self-signing is unnecessary and will not overwrite the official signature"
+                .into(),
+        );
+    }
 
     let existing = read_macos_local_signing_config(data_dir)?;
     let (certificate_name, sha1) = match existing {
@@ -488,6 +559,34 @@ pub fn remove_macos_local_signing(
     let config = read_macos_local_signing_config(data_dir)?;
     let keychain = login_keychain_path()?;
 
+    let should_resign_adhoc = if let Some(app) = app_path
+        && app.is_dir()
+        && app.join("Contents/MacOS/codexhost").is_file()
+    {
+        let details = codesign_details_output(app);
+        let is_developer_id = details
+            .as_deref()
+            .is_some_and(is_developer_id_application_signature);
+        if is_developer_id {
+            false
+        } else {
+            let signed_with_configured_sha1 = config.as_ref().is_some_and(|cfg| {
+                app_leaf_certificate_sha1(app)
+                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case(&cfg.certificate_sha1))
+            });
+            let signed_with_local_authority = details.as_deref().is_some_and(|output| {
+                let name = config
+                    .as_ref()
+                    .map(|cfg| cfg.certificate_name.as_str())
+                    .unwrap_or(DEFAULT_LOCAL_SIGNING_CERT_NAME);
+                is_named_authority_signature(output, name)
+            });
+            signed_with_configured_sha1 || signed_with_local_authority
+        }
+    } else {
+        false
+    };
+
     if let Some(config) = &config {
         let _ = Command::new("/usr/bin/security")
             .args(["delete-identity", "-Z", &config.certificate_sha1])
@@ -506,9 +605,9 @@ pub fn remove_macos_local_signing(
 
     remove_macos_local_signing_config(data_dir)?;
 
-    if let Some(app) = app_path
-        && app.is_dir()
-        && app.join("Contents/MacOS/codexhost").is_file()
+    if should_resign_adhoc
+        && let Some(app) = app_path
+        && !app_signed_with_developer_id(app)
     {
         sign_macos_app_bundle(app, "-")?;
     }
@@ -537,6 +636,12 @@ pub fn resign_staged_macos_app_if_enabled(
         return Ok(false);
     };
     if !config.enabled {
+        return Ok(false);
+    }
+    if app_signed_with_developer_id(staged_app_path) {
+        eprintln!(
+            "codexhost updater: staged macOS app is already signed with Apple Developer ID Application; skipping local re-signing"
+        );
         return Ok(false);
     }
     if !identity_exists_in_keychain(&config.certificate_sha1, true) {
@@ -636,5 +741,58 @@ mod tests {
                 < targets.iter().position(|p| p == &app)
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn detects_developer_id_application_signature_across_formats() {
+        let official = "\
+Executable=/Applications/codexhost.app/Contents/MacOS/codexhost
+Identifier=com.codexhost.app
+Format=app bundle with Mach-O thin (arm64)
+Authority=Developer ID Application: Example Developer (ABC123DEF4)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+Timestamp=Dec 21, 2026 at 8:00:00 PM
+";
+        assert!(is_developer_id_application_signature(official));
+
+        let reordered_with_whitespace = "Format=app bundle\r\n  Authority= Developer ID Application: Jane Doe (9876543210)\r\n  Authority= Developer ID Certification Authority\r\n  Authority= Apple Root CA\r\nIdentifier=com.codexhost.app\r\n";
+        assert!(is_developer_id_application_signature(
+            reordered_with_whitespace
+        ));
+
+        let spoofed_self_signed = "Authority=Developer ID Application: Spoofed Local Cert\nIdentifier=com.codexhost.app\n";
+        assert!(!is_developer_id_application_signature(spoofed_self_signed));
+
+        let adhoc =
+            "Executable=/Applications/codexhost.app/Contents/MacOS/codexhost\nSignature=adhoc\n";
+        assert!(!is_developer_id_application_signature(adhoc));
+
+        let local_self_signed = "Authority=CodexHost Local Signer\nIdentifier=com.codexhost.app\n";
+        assert!(!is_developer_id_application_signature(local_self_signed));
+        assert!(is_named_authority_signature(
+            local_self_signed,
+            DEFAULT_LOCAL_SIGNING_CERT_NAME
+        ));
+
+        let intermediate_only =
+            "Authority=Developer ID Certification Authority\nAuthority=Apple Root CA\n";
+        assert!(!is_developer_id_application_signature(intermediate_only));
+        assert!(!is_developer_id_application_signature(""));
+    }
+
+    #[test]
+    fn status_deserializes_without_developer_id_field_for_backwards_compatibility() {
+        let legacy_json = r#"{
+            "supported": true,
+            "enabled": false,
+            "certificatePresent": false,
+            "appSignedWithLocalCert": false,
+            "appPath": "/Applications/codexhost.app",
+            "certificateName": "CodexHost Local Signer",
+            "certificateSha1": null
+        }"#;
+        let status: MacOsLocalSigningStatus = serde_json::from_str(legacy_json).unwrap();
+        assert!(!status.app_signed_with_developer_id);
     }
 }

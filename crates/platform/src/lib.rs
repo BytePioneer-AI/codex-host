@@ -129,7 +129,8 @@ pub use installation::discover_registered_codex_desktop;
 pub use linux_installation::discover_codex_desktop;
 pub use macos_local_signing::{
     DEFAULT_LOCAL_SIGNING_CERT_NAME, MACOS_LOCAL_SIGNING_FILE, MacOsLocalSigningConfig,
-    MacOsLocalSigningStatus, inspect_macos_local_signing, read_macos_local_signing_config,
+    MacOsLocalSigningStatus, app_signed_with_developer_id, inspect_macos_local_signing,
+    is_developer_id_application_signature, read_macos_local_signing_config,
     remove_macos_local_signing, remove_macos_local_signing_config, setup_macos_local_signing,
     write_macos_local_signing_config,
 };

@@ -71,6 +71,15 @@ fn format_status_human(status: &codexhost_platform::MacOsLocalSigningStatus) -> 
     if !status.supported {
         return "unsupported".to_string();
     }
+    if status.app_signed_with_developer_id {
+        if status.enabled || status.certificate_present {
+            return format!(
+                "developer-id (legacy local signing present: {})",
+                status.certificate_name
+            );
+        }
+        return "developer-id".to_string();
+    }
     if !status.enabled {
         return "disabled".to_string();
     }
@@ -141,5 +150,30 @@ mod tests {
 
         assert!(parse_optional_app_flag(&["--app".into(), "relative.app".into()]).is_err());
         assert!(parse_optional_app_flag(&["--unknown".into()]).is_err());
+    }
+
+    #[test]
+    fn formats_developer_id_status_for_humans() {
+        let base = codexhost_platform::MacOsLocalSigningStatus {
+            supported: true,
+            enabled: false,
+            certificate_present: false,
+            app_signed_with_local_cert: false,
+            app_signed_with_developer_id: true,
+            app_path: Some("/Applications/codexhost.app".into()),
+            certificate_name: "CodexHost Local Signer".into(),
+            certificate_sha1: None,
+        };
+        assert_eq!(format_status_human(&base), "developer-id");
+
+        let with_legacy = codexhost_platform::MacOsLocalSigningStatus {
+            enabled: true,
+            certificate_present: true,
+            ..base
+        };
+        assert_eq!(
+            format_status_human(&with_legacy),
+            "developer-id (legacy local signing present: CodexHost Local Signer)"
+        );
     }
 }

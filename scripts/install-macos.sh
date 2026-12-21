@@ -548,6 +548,19 @@ cleanup() {
   fi
 }
 
+codesign_output_has_developer_id() {
+  printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Authority=[[:space:]]*Developer ID Application:' &&
+    printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Authority=[[:space:]]*Developer ID Certification Authority[[:space:]]*$' &&
+    printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Authority=[[:space:]]*Apple Root CA[[:space:]]*$'
+}
+
+is_developer_id_signed_app() {
+  local app_path="$1"
+  local details
+  details="$(/usr/bin/codesign -dvv "$app_path" 2>&1 || true)"
+  codesign_output_has_developer_id "$details"
+}
+
 main() {
   if [[ "$(uname -s)" != "Darwin" ]]; then
     die "this installer is for macOS only"
@@ -600,9 +613,15 @@ main() {
   fi
   rm -rf "$BACKUP_APP"
 
-  # If the user previously opted into local code signing, re-sign automatically.
+  local has_developer_id=0
+  if is_developer_id_signed_app "$target_app"; then
+    has_developer_id=1
+  fi
+
+  # If the app is not officially Developer ID signed and the user previously opted
+  # into local code signing, re-sign automatically.
   local signing_config="${CODEXHOST_DATA_DIR:-${HOME}/.codexhost}/macos-local-signing-v1.json"
-  if [[ -f "$signing_config" && -x "${target_app}/Contents/MacOS/codexhost" ]]; then
+  if [[ "$has_developer_id" -eq 0 && -f "$signing_config" && -x "${target_app}/Contents/MacOS/codexhost" ]]; then
     "${target_app}/Contents/MacOS/codexhost" macos-signing setup --app "$target_app" >/dev/null 2>&1 || true
   fi
 
@@ -616,7 +635,9 @@ main() {
   echo ""
   echo "CodexHost ${tag} installed to ${target_app}"
   echo "You can open CodexHost from Applications or Spotlight without Gatekeeper warnings."
-  echo "Optional: to keep macOS notification/microphone permissions across future updates, enable 'Local signing' in Settings -> Updates (or run '${target_app}/Contents/MacOS/codexhost' macos-signing setup)."
+  if [[ "$has_developer_id" -eq 0 ]]; then
+    echo "Optional: to keep macOS notification/microphone permissions across future updates, enable 'Local signing' in Settings -> Updates (or run '${target_app}/Contents/MacOS/codexhost' macos-signing setup)."
+  fi
 }
 
 if [[ "${BASH_SOURCE[0]:-}" == "$0" || -z "${BASH_SOURCE[0]:-}" ]]; then

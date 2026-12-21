@@ -118,6 +118,7 @@ export const macosLocalSigningStatusSchema = z.strictObject({
   enabled: z.boolean(),
   certificatePresent: z.boolean(),
   appSignedWithLocalCert: z.boolean(),
+  appSignedWithDeveloperId: z.boolean().default(false),
   appPath: z.string().min(1).nullable(),
   certificateName: z.string().min(1),
   certificateSha1: z

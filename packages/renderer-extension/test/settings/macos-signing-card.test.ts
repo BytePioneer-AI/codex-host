@@ -19,6 +19,7 @@ const signingStatus = (
   enabled: false,
   certificatePresent: false,
   appSignedWithLocalCert: false,
+  appSignedWithDeveloperId: false,
   appPath: "/Applications/codexhost.app",
   certificateName: "CodexHost Local Signer",
   certificateSha1: null,
@@ -180,5 +181,84 @@ describe("Updates page macOS local signing controls", () => {
     const card = content.querySelector<HTMLElement>(".settings-macos-signing");
     expect(card?.hidden).toBe(true);
     expect(client.getMacOsSigningStatus).not.toHaveBeenCalled();
+  });
+
+  it("hides the entire section when the app uses Developer ID signing and has no legacy local signing", async () => {
+    const client: RendererUpdateClient = {
+      checkUpdate: vi.fn(async () => macosCheck(false)),
+      startUpdate: vi.fn(async () => {
+        throw new Error("not used");
+      }),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+      getMacOsSigningStatus: vi.fn(async () =>
+        signingStatus({
+          appSignedWithDeveloperId: true,
+          enabled: false,
+          certificatePresent: false,
+        }),
+      ),
+    };
+
+    const content = await mountUpdates(client);
+    const card = content.querySelector<HTMLElement>(".settings-macos-signing");
+    expect(card?.hidden).toBe(true);
+    expect(client.getMacOsSigningStatus).toHaveBeenCalledOnce();
+  });
+
+  it("offers only a legacy certificate cleanup button on Developer ID signed apps with legacy local signing, and hides after cleanup", async () => {
+    const removeDeferred = Promise.withResolvers<MacOsLocalSigningStatus>();
+    const client: RendererUpdateClient = {
+      checkUpdate: vi.fn(async () => macosCheck(false)),
+      startUpdate: vi.fn(async () => {
+        throw new Error("not used");
+      }),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+      getMacOsSigningStatus: vi.fn(async () =>
+        signingStatus({
+          appSignedWithDeveloperId: true,
+          enabled: true,
+          certificatePresent: true,
+          certificateSha1: "53DCA7F81873FBB433FB4873628452BC22C7CE73",
+        }),
+      ),
+      setupMacOsSigning: vi.fn(async () => {
+        throw new Error("setup should not be called");
+      }),
+      removeMacOsSigning: vi.fn(() => removeDeferred.promise),
+    };
+
+    const content = await mountUpdates(client);
+    const card = content.querySelector<HTMLElement>(".settings-macos-signing");
+    expect(card?.hidden).toBe(false);
+    expect(card?.textContent).toContain(messages.macosSigningLegacyCleanupTitle);
+    expect(card?.textContent).toContain(messages.macosSigningLegacyCleanupDescription);
+
+    const switchWrap = card?.querySelector<HTMLElement>(".settings-affect-switch");
+    expect(switchWrap?.hidden).toBe(true);
+    expect(card?.querySelector(".settings-macos-signing__badge")).toBeNull();
+
+    const visibleButtons = [...(card?.querySelectorAll<HTMLButtonElement>("button") ?? [])].filter(
+      (button) => !button.hidden && !button.closest("[hidden]"),
+    );
+    expect(visibleButtons.map((button) => button.textContent)).toEqual([
+      messages.macosSigningLegacyCleanupButton,
+    ]);
+
+    visibleButtons[0]?.click();
+    expect(client.removeMacOsSigning).toHaveBeenCalledOnce();
+    expect(client.setupMacOsSigning).not.toHaveBeenCalled();
+    expect(visibleButtons[0]?.disabled).toBe(true);
+    expect(visibleButtons[0]?.textContent).toBe(messages.macosSigningLegacyCleaningUp);
+
+    removeDeferred.resolve(
+      signingStatus({
+        appSignedWithDeveloperId: true,
+        enabled: false,
+        certificatePresent: false,
+      }),
+    );
+    await flush();
+
+    expect(card?.hidden).toBe(true);
   });
 });

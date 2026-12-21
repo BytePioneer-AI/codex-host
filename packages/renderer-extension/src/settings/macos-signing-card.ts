@@ -127,6 +127,11 @@ export function createMacOsSigningSection(
   resignButton.className = "settings-command-button settings-command-button--secondary";
   resignButton.hidden = true;
 
+  const cleanupButton = document.createElement("button");
+  cleanupButton.type = "button";
+  cleanupButton.className = "settings-command-button settings-command-button--secondary";
+  cleanupButton.hidden = true;
+
   const switchWrap = document.createElement("span");
   switchWrap.className = "settings-affect-switch";
 
@@ -145,7 +150,7 @@ export function createMacOsSigningSection(
   track.append(thumb);
 
   switchWrap.append(switchInput, track);
-  actions.append(busyLabel, resignButton, switchWrap);
+  actions.append(busyLabel, resignButton, cleanupButton, switchWrap);
 
   row.append(copy, actions);
 
@@ -193,6 +198,7 @@ export function createMacOsSigningSection(
   };
 
   resignButton.addEventListener("click", () => runAction("setup"));
+  cleanupButton.addEventListener("click", () => runAction("remove"));
   switchInput.addEventListener("change", () => {
     if (switchInput.checked) {
       runAction("setup");
@@ -202,9 +208,48 @@ export function createMacOsSigningSection(
   });
 
   const renderSection = (): void => {
-    const visible = currentInstallation === "macos-dmg" && status !== null && status.supported;
+    const developerIdSigned = Boolean(status?.appSignedWithDeveloperId);
+    const hasLegacyLocalSigning = Boolean(status?.enabled || status?.certificatePresent);
+    const legacyCleanupMode = developerIdSigned && hasLegacyLocalSigning;
+    const visible =
+      currentInstallation === "macos-dmg" &&
+      status !== null &&
+      status.supported &&
+      (!developerIdSigned || hasLegacyLocalSigning);
     section.hidden = !visible;
     if (!visible || !status) return;
+
+    if (legacyCleanupMode) {
+      title.removeAttribute("for");
+      title.textContent = messages.macosSigningLegacyCleanupTitle;
+      description.textContent = messages.macosSigningLegacyCleanupDescription;
+      helpTooltip.hidden = true;
+      badge.hidden = true;
+      if (badge.parentElement) badge.remove();
+
+      busyLabel.hidden = true;
+      busyLabel.textContent = "";
+      resignButton.hidden = true;
+      switchWrap.hidden = true;
+
+      cleanupButton.hidden = false;
+      cleanupButton.disabled = busy !== null || !currentClient?.removeMacOsSigning;
+      cleanupButton.textContent =
+        busy === "remove"
+          ? messages.macosSigningLegacyCleaningUp
+          : messages.macosSigningLegacyCleanupButton;
+
+      errorRow.hidden = !errorText;
+      errorMessage.textContent = errorText ?? "";
+      return;
+    }
+
+    title.htmlFor = switchId;
+    title.textContent = messages.macosSigningTitle;
+    description.textContent = messages.macosSigningDescription;
+    helpTooltip.hidden = false;
+    cleanupButton.hidden = true;
+    switchWrap.hidden = false;
 
     const fullyActive =
       status.enabled && status.certificatePresent && status.appSignedWithLocalCert;

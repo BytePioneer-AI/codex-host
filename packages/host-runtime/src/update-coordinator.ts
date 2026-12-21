@@ -47,6 +47,7 @@ const UNSUPPORTED_MACOS_SIGNING_STATUS: MacOsLocalSigningStatus = Object.freeze(
   enabled: false,
   certificatePresent: false,
   appSignedWithLocalCert: false,
+  appSignedWithDeveloperId: false,
   appPath: null,
   certificateName: "CodexHost Local Signer",
   certificateSha1: null,

@@ -593,6 +593,10 @@ export interface RendererSettingsMessages {
   readonly macosSigningSettingUp: string;
   readonly macosSigningRemoveButton: string;
   readonly macosSigningRemoving: string;
+  readonly macosSigningLegacyCleanupTitle: string;
+  readonly macosSigningLegacyCleanupDescription: string;
+  readonly macosSigningLegacyCleanupButton: string;
+  readonly macosSigningLegacyCleaningUp: string;
   readonly aboutDescription: string;
   readonly aboutTagline: string;
   readonly aboutParagraphs: readonly string[];
@@ -1010,6 +1014,11 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   macosSigningSettingUp: "Verifying...",
   macosSigningRemoveButton: "Turn off",
   macosSigningRemoving: "Turning off...",
+  macosSigningLegacyCleanupTitle: "Clean up old local signing certificate",
+  macosSigningLegacyCleanupDescription:
+    "This version already uses an official signature. You can safely remove the old local certificate.",
+  macosSigningLegacyCleanupButton: "Clean up",
+  macosSigningLegacyCleaningUp: "Cleaning up...",
   aboutDescription: "Product overview, open-source links, and local support tools.",
   aboutTagline: "Multi-Agent workbench synced across desktop, web, and mobile",
   aboutParagraphs: Object.freeze([
@@ -1474,6 +1483,10 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   macosSigningSettingUp: "验证中…",
   macosSigningRemoveButton: "关闭",
   macosSigningRemoving: "关闭中…",
+  macosSigningLegacyCleanupTitle: "清理旧的本机签名证书",
+  macosSigningLegacyCleanupDescription: "当前版本已使用正式签名，可安全清理旧的本机自签证书。",
+  macosSigningLegacyCleanupButton: "清理旧证书",
+  macosSigningLegacyCleaningUp: "清理中…",
   aboutDescription: "了解 CodexHost 的产品定位、开源仓库与本机工具入口。",
   aboutTagline: "多 Agent 协作工作台，桌面、Web 与手机实时同步",
   aboutParagraphs: Object.freeze([

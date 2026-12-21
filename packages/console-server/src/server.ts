@@ -502,6 +502,7 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
             enabled: false,
             certificatePresent: false,
             appSignedWithLocalCert: false,
+            appSignedWithDeveloperId: false,
             appPath: null,
             certificateName: "CodexHost Local Signer",
             certificateSha1: null,

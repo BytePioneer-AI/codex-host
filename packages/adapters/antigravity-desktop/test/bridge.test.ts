@@ -602,6 +602,9 @@ it("keeps the request pending when cancellation fails and allows a retry", async
     code: "nativeFailure",
   });
   await expect(client.history(app, home)).rejects.toMatchObject({ code: "sessionBusy" });
+  // A failed command can still be followed by another planner call.
+  const toolError = { step_index: 1, type: "RUN_COMMAND", source: "MODEL", status: "ERROR" };
+  await writeFile(file, "\n" + JSON.stringify(toolError), { flag: "a" });
   refused = false;
   await client.cancel(first.requestId, signal);
   await finish();

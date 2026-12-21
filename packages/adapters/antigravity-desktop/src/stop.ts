@@ -219,7 +219,14 @@ async function readTurn(path: string, pending: Pending) {
         // DONE can close a tool request before the planner has written its final text.
         if (planner)
           awaitingToolReply = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
-        terminal = awaitingToolReply && step.status === "DONE" ? undefined : step.status;
+        // Tool steps (including RUN_COMMAND) can fail or be cancelled while
+        // the planner is still active. Only a fully idle Stop can close a
+        // transcript with no final text and no outstanding tool request.
+        terminal =
+          planner || step.type === "ERROR_MESSAGE" || step.status === "DONE"
+            ? step.status
+            : undefined;
+        if (awaitingToolReply && terminal === "DONE") terminal = undefined;
         plannerStep =
           planner && !awaitingToolReply && (terminal === "DONE" || terminal === "ERROR")
             ? step.step_index
@@ -428,12 +435,13 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     if (pause) await delay(pause);
     const turn = await readTurn(path, pending).catch(() => undefined);
     if (!turn) continue;
-    if (
-      turn.nextInput !== undefined &&
-      !marked &&
-      !(sawInput && deferredTerminal(pending, turn, reason))
-    )
-      return;
+    if (turn.nextInput !== undefined && !marked) {
+      // A follow-up can already be historical on our very first read.
+      // Its own terminal (or its bounded executor) must confirm the Stop.
+      // An unmarked first turn has no such boundary and needs prior observation.
+      if (!sawInput && !needsEvidence) return;
+      if (!deferredTerminal(pending, turn, reason)) return;
+    }
     sawInput = true;
     const value = await outcome(
       home,

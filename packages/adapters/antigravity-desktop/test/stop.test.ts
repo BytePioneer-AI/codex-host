@@ -272,6 +272,14 @@ it.each([
           { ...model, status: terminal },
         ]
       : [];
+    await steps(
+      model,
+      input,
+      { type: later ? "RUN_COMMAND" : "TOOL_RESULT", source: "MODEL", status: terminal },
+      ...next,
+    );
+    await recheck();
+    expect(await readdir(completed)).toEqual([]);
     if (later) {
       await steps(model, input, model, ...next);
       await recheck();
@@ -407,8 +415,10 @@ it.each([
   "before",
   "after",
   "before a later App input",
+  "cancel after a later App input",
   "delayed normal reply",
   "answered before a new input",
+  "new input already visible at Stop",
   "duplicate normal Stop",
   "terminal planner error",
 ])("correlates an unmarked Stop with its own executor (%s)", async (when) => {
@@ -455,12 +465,13 @@ it.each([
       }
       return;
     }
-    if (when === "answered before a new input") {
-      await stop();
+    if (when === "answered before a new input" || when === "new input already visible at Stop") {
+      if (when === "answered before a new input") await stop();
       const next = { ...input, content: "manual" };
       await steps(model, input, model, next, { ...model, content: "later reply" });
       db.exec("INSERT INTO steps VALUES(2,'answer',15,3),(3,'manual',14,3),(4,'later reply',15,3)");
       put.run(2, Buffer.from([8, 4, 24, 4]));
+      if (when === "new input already visible at Stop") await stop();
       await recheck();
       expect(await readdir(completed)).toEqual([]);
       put.run(1, Buffer.from([8, 4, 24, 2]));
@@ -524,9 +535,10 @@ it.each([
       expect(await result()).toMatchObject({ status: "cancelled", reply: "" });
       return;
     }
-    await stop({ terminationReason: "USER_CANCELED" });
+    if (when !== "cancel after a later App input")
+      await stop({ terminationReason: "USER_CANCELED" });
     expect(await readdir(completed)).toEqual([]);
-    if (when === "before a later App input") {
+    if (when === "before a later App input" || when === "cancel after a later App input") {
       const later = { ...input, content: "manual" };
       const previous = { ...model, step_index: 55 };
       db.exec("INSERT INTO steps VALUES(2,'manual',14,3), (3,'new answer',15,3)");
@@ -535,6 +547,8 @@ it.each([
       await recheck();
       expect(await readdir(completed)).toEqual([]);
       await steps(previous, input, later, model);
+      if (when === "cancel after a later App input")
+        await stop({ terminationReason: "USER_CANCELED" });
       await recheck();
       expect(await readdir(completed)).toEqual([]);
       put.run(1, Buffer.from([8, 2, 24, 1]));

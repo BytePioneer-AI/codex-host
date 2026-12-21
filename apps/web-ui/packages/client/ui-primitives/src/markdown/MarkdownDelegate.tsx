@@ -38,6 +38,13 @@ export interface MarkdownDelegate {
           ((file: File) => boolean | void | Promise<boolean | void>) | null | undefined;
       }
     | undefined;
+  /** Streaming playback URLs for decoded local video paths in this owner's workspace. */
+  readonly fileVideos?:
+    | {
+        /** Absolute streaming URL, or undefined when this owner cannot serve the path. */
+        resolve: (path: string) => string | undefined;
+      }
+    | undefined;
   /** Ordinary HTTP(S) activation; absent handlers retain native anchor behavior. */
   readonly openExternalLink?: MarkdownExternalLinkHandler | undefined;
   readonly onLinkContextMenu?: ((target: MarkdownLinkMenuTarget) => void) | undefined;
@@ -77,6 +84,7 @@ export function MarkdownDelegateProvider({
   onLinkContextMenu,
   openFile,
   fileImages,
+  fileVideos,
   resolveLink,
   collapsibleCodeBlocks,
   expandCodeLabel,
@@ -89,6 +97,7 @@ export function MarkdownDelegateProvider({
       onLinkContextMenu,
       openFile,
       fileImages,
+      fileVideos,
       resolveLink,
       collapsibleCodeBlocks,
       expandCodeLabel,
@@ -100,6 +109,7 @@ export function MarkdownDelegateProvider({
       onLinkContextMenu,
       openFile,
       fileImages,
+      fileVideos,
       resolveLink,
       collapsibleCodeBlocks,
       expandCodeLabel,

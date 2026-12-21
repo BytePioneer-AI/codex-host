@@ -762,6 +762,32 @@
 .imageGrid .imageButton {
   margin: 0;
 }
+.video {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: min(320px, 50vh);
+  margin: 12px 0;
+  box-sizing: border-box;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-skeleton);
+  object-fit: contain;
+}
+.markdown > p:first-child > .video:first-child {
+  margin-top: 0;
+}
+.markdown > p:last-child > .video:last-child {
+  margin-bottom: 0;
+}
+.markdown li:not(:last-child) > .video:last-child,
+.markdown li:not(:last-child) > p:last-child > .video:last-child {
+  margin-bottom: 12px;
+}
+.imageGrid .video {
+  margin: 0;
+}
 .markdown li:not(:last-child) > .imageGrid:last-child {
   margin-bottom: 12px;
 }

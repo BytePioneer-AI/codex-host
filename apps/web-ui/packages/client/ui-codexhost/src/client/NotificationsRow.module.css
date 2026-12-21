@@ -38,6 +38,19 @@
   margin-top: 4px;
 }
 
+.flashRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.flashLabel {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
 .button {
   flex: none;
   min-height: 36px;

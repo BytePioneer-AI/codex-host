@@ -97,6 +97,25 @@ export async function setNotificationMode(
   return normalizeShellNotificationMode(await bridge.setMode(mode));
 }
 
+/** Optional Windows taskbar flash toggle state; `undefined` when unsupported by the shell. */
+export async function notificationFlashTaskbarState(
+  targetWindow?: Window,
+): Promise<boolean | undefined> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setFlashTaskbar === undefined) return undefined;
+  const state = await bridge.getState();
+  return state.flashSupported === true ? state.flashTaskbar === true : undefined;
+}
+
+export async function setNotificationFlashTaskbar(
+  enabled: boolean,
+  targetWindow?: Window,
+): Promise<boolean> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setFlashTaskbar === undefined) return false;
+  return Boolean(await bridge.setFlashTaskbar(enabled));
+}
+
 /** `true` when the user is currently looking at the notification's target in the foreground. */
 export function isViewingNotificationTarget(options: {
   visibilityState: DocumentVisibilityState;

@@ -4,9 +4,11 @@ import {
   enableNotifications,
   ensureServiceWorker,
   isIosBrowserTab,
+  notificationFlashTaskbarState,
   notificationState,
   resubmitNotifications,
   sendTestNotification,
+  setNotificationFlashTaskbar,
   shouldDeliverShellNotification,
   vapidKeysMatch,
 } from "../src/client/notifications.ts";
@@ -456,5 +458,35 @@ describe("cross-host VAPID mismatch reconciliation", () => {
     expect(await enableNotifications(win)).toBe("on");
     expect(oldUnsubscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Windows taskbar flash preference", () => {
+  it("returns undefined on shells without taskbar flash support and toggles when supported", async () => {
+    const { bridge: legacyBridge } = fakeShellBridge({ enabled: true, permission: "granted" });
+    const legacyWin = fakeBrowserWindow({ __codexhostNotifications: legacyBridge });
+    expect(await notificationFlashTaskbarState(legacyWin)).toBeUndefined();
+    expect(await setNotificationFlashTaskbar(true, legacyWin)).toBe(false);
+
+    let flashTaskbar = false;
+    const winBridge: ShellNotificationBridge = {
+      ...legacyBridge,
+      getState: vi.fn(async () => ({
+        enabled: true,
+        permission: "granted" as const,
+        flashSupported: true,
+        flashTaskbar,
+      })),
+      setFlashTaskbar: vi.fn(async (enabled: boolean) => {
+        flashTaskbar = enabled;
+        return flashTaskbar;
+      }),
+    };
+    const windowsWin = fakeBrowserWindow({ __codexhostNotifications: winBridge });
+    expect(await notificationFlashTaskbarState(windowsWin)).toBe(false);
+    expect(await setNotificationFlashTaskbar(true, windowsWin)).toBe(true);
+    expect(await notificationFlashTaskbarState(windowsWin)).toBe(true);
+    expect(await setNotificationFlashTaskbar(false, windowsWin)).toBe(false);
+    expect(await notificationFlashTaskbarState(windowsWin)).toBe(false);
   });
 });

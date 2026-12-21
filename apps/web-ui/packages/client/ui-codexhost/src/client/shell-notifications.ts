@@ -12,6 +12,10 @@ export interface ShellNotificationState {
   readonly mode?: ShellNotificationMode;
   /** Absent or false when the shell platform has no application-icon badge. */
   readonly badgeSupported?: boolean;
+  /** Whether the Windows taskbar icon flashes on new background notifications. */
+  readonly flashTaskbar?: boolean;
+  /** Absent or false when the shell platform does not support taskbar flashing. */
+  readonly flashSupported?: boolean;
 }
 
 export interface ShellNotificationPayload {
@@ -35,6 +39,8 @@ export interface ShellNotificationBridge {
   send(payload: ShellNotificationPayload): Promise<boolean>;
   /** Selects the reminder style; only shells that know reminder styles provide it. */
   setMode?(mode: ShellNotificationMode): Promise<ShellNotificationMode>;
+  /** Enables or disables optional Windows taskbar icon flashing on new notifications. */
+  setFlashTaskbar?(enabled: boolean): Promise<boolean>;
   /** Shows the unread session count on the application icon; `0` clears it. */
   setBadgeCount?(count: number): Promise<boolean>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;

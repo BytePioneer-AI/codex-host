@@ -51,6 +51,8 @@ pub(crate) struct NotificationStatePayload {
     pub permission: NotificationPermission,
     pub mode: NotificationMode,
     pub badge_supported: bool,
+    pub flash_taskbar: bool,
+    pub flash_supported: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -84,6 +86,8 @@ pub(crate) struct NotificationRecord {
     enabled: bool,
     #[serde(default)]
     mode: NotificationMode,
+    #[serde(default)]
+    flash_taskbar: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -122,9 +126,14 @@ mod macos_app_nap {
 /// Whether this platform can show an unread count on the application icon.
 pub(crate) const BADGE_SUPPORTED: bool = cfg!(target_os = "macos");
 
+/// Whether this platform supports optional taskbar flashing (`FlashWindowEx`) on new notifications.
+pub(crate) const FLASH_SUPPORTED: bool = cfg!(target_os = "windows");
+
 pub(crate) struct NotificationController {
     enabled: bool,
     mode: NotificationMode,
+    flash_taskbar: bool,
+    last_badge_count: u64,
     recent_sends: VecDeque<Instant>,
 }
 
@@ -137,6 +146,8 @@ impl NotificationController {
         Self {
             enabled: record.is_some_and(|record| record.enabled),
             mode: record.map_or(NotificationMode::default(), |record| record.mode),
+            flash_taskbar: record.is_some_and(|record| record.flash_taskbar),
+            last_badge_count: 0,
             recent_sends: VecDeque::new(),
         }
     }
@@ -149,10 +160,15 @@ impl NotificationController {
         self.mode
     }
 
+    pub(crate) fn flash_taskbar(&self) -> bool {
+        self.flash_taskbar
+    }
+
     pub(crate) fn record(&self) -> NotificationRecord {
         NotificationRecord {
             enabled: self.enabled,
             mode: self.mode,
+            flash_taskbar: self.flash_taskbar,
         }
     }
 
@@ -166,6 +182,11 @@ impl NotificationController {
         self.enabled && self.mode != NotificationMode::Banner
     }
 
+    /// `true` when the Windows taskbar button should flash on background notifications.
+    pub(crate) fn flash_enabled(&self) -> bool {
+        FLASH_SUPPORTED && self.enabled && self.flash_taskbar
+    }
+
     pub(crate) fn set_enabled(
         &mut self,
         enabled: bool,
@@ -173,6 +194,9 @@ impl NotificationController {
     ) -> bool {
         let changed = self.enabled != enabled;
         self.enabled = enabled;
+        if !enabled {
+            self.last_badge_count = 0;
+        }
         self.sync_background_activity(permission);
         changed
     }
@@ -181,6 +205,20 @@ impl NotificationController {
         let changed = self.mode != mode;
         self.mode = mode;
         changed
+    }
+
+    pub(crate) fn set_flash_taskbar(&mut self, flash_taskbar: bool) -> bool {
+        let changed = self.flash_taskbar != flash_taskbar;
+        self.flash_taskbar = flash_taskbar;
+        changed
+    }
+
+    /// Records the latest unread badge count and returns `true` when it increased
+    /// while taskbar flashing is enabled.
+    pub(crate) fn update_badge_count_for_flash(&mut self, count: u64) -> bool {
+        let prev = self.last_badge_count;
+        self.last_badge_count = count;
+        self.flash_enabled() && count > prev
     }
 
     pub(crate) fn sync_background_activity(&mut self, permission: NotificationPermission) {
@@ -597,6 +635,30 @@ pub(crate) fn install_action_handler(app: &AppHandle) {
     }
 }
 
+pub(crate) fn flash_taskbar(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(window) = handle.get_window(crate::MAIN) else {
+                return;
+            };
+            if !window.is_visible().unwrap_or(false) || window.is_focused().unwrap_or(false) {
+                return;
+            }
+            if let Err(error) =
+                window.request_user_attention(Some(tauri::UserAttentionType::Informational))
+            {
+                eprintln!("CodexHost: could not flash Windows taskbar icon: {error}");
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+    }
+}
+
 pub(crate) fn system_settings_url() -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     {
@@ -667,6 +729,7 @@ mod tests {
         let record = NotificationRecord {
             enabled: true,
             mode: NotificationMode::Both,
+            flash_taskbar: true,
         };
         let saved = persist(dir.path(), record).unwrap();
         assert_eq!(saved, dir.path().join(NOTIFICATIONS_FILE));
@@ -730,6 +793,7 @@ mod tests {
         let permissions = capability["permissions"].as_array().unwrap();
         for command in [
             "notification_set_mode",
+            "notification_set_flash_taskbar",
             "notification_set_badge_count",
             "notification_take_click",
             "window_set_memory_draft",
@@ -868,6 +932,34 @@ mod tests {
                 .count(),
             MAX_ROOM_ID_CHARS
         );
+    }
+
+    #[test]
+    fn persists_flash_taskbar_and_defaults_false_for_legacy_records() {
+        let dir = tempfile::tempdir().unwrap();
+        // Legacy record without `flash_taskbar` must deserialize cleanly as false.
+        fs::write(
+            dir.path().join(NOTIFICATIONS_FILE),
+            r#"{"enabled":true,"mode":"banner"}"#,
+        )
+        .unwrap();
+        let mut ctrl = NotificationController::load(dir.path());
+        assert!(ctrl.enabled());
+        assert!(!ctrl.flash_taskbar());
+        assert!(!ctrl.flash_enabled());
+
+        assert!(ctrl.set_flash_taskbar(true));
+        assert!(!ctrl.set_flash_taskbar(true));
+        assert_eq!(ctrl.flash_enabled(), FLASH_SUPPORTED);
+        assert_eq!(ctrl.update_badge_count_for_flash(2), FLASH_SUPPORTED);
+        assert!(!ctrl.update_badge_count_for_flash(2));
+        assert!(!ctrl.update_badge_count_for_flash(1));
+        assert_eq!(ctrl.update_badge_count_for_flash(3), FLASH_SUPPORTED);
+
+        persist(dir.path(), ctrl.record()).unwrap();
+        let reloaded = NotificationController::load(dir.path());
+        assert!(reloaded.flash_taskbar());
+        assert_eq!(reloaded.flash_enabled(), FLASH_SUPPORTED);
     }
 
     #[cfg(target_os = "macos")]

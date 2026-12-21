@@ -1,14 +1,16 @@
 /** Settings row that turns notifications on or off for this browser or native shell. */
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { SegmentedControl } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SegmentedControl, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
   disableNotifications,
   enableNotifications,
   notificationBadgeMode,
+  notificationFlashTaskbarState,
   notificationState,
   sendTestNotification,
+  setNotificationFlashTaskbar,
   setNotificationMode,
   type NotificationState,
 } from "./notifications.ts";
@@ -51,6 +53,7 @@ export function NotificationsRow(props: NotificationsRowProps): ReactNode {
 function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const [state, setState] = useState<NotificationState | null>(null);
   const [mode, setMode] = useState<ShellNotificationMode | undefined>(undefined);
+  const [flashTaskbar, setFlashTaskbar] = useState<boolean | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testSent, setTestSent] = useState<"banner" | "badge" | null>(null);
@@ -68,6 +71,7 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
       });
       if (!shellMode) return;
       void notificationBadgeMode().then(setMode, () => setMode(undefined));
+      void notificationFlashTaskbarState().then(setFlashTaskbar, () => setFlashTaskbar(undefined));
     };
     refresh();
     if (!shellMode) return;
@@ -173,6 +177,19 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
               );
             }}
           />
+        )}
+        {shellMode && state === "on" && flashTaskbar !== undefined && (
+          <div className={css.flashRow}>
+            <span className={css.flashLabel}>{t("notifications.flashTaskbar")}</span>
+            <Switch
+              checked={flashTaskbar}
+              disabled={busy || testing}
+              aria-label={t("notifications.flashTaskbar")}
+              onChange={(next) => {
+                run(() => setNotificationFlashTaskbar(next), setFlashTaskbar);
+              }}
+            />
+          </div>
         )}
       </div>
       {state === "denied" && openSystemSettings !== undefined && (

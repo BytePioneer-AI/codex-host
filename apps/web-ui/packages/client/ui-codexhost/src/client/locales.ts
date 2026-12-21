@@ -1420,6 +1420,7 @@ export const en = {
   "notifications.badge.mode.banner": "Banner",
   "notifications.badge.mode.badge": "Badge",
   "notifications.badge.mode.both": "Banner + badge",
+  "notifications.flashTaskbar": "Flash taskbar icon on new notifications",
   "notifications.badge.on":
     "The application icon shows how many sessions finished or need you. No banners pop up.",
   "notifications.badge.testSent":
@@ -2604,6 +2605,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "notifications.badge.mode.banner": "系统弹窗",
   "notifications.badge.mode.badge": "数字角标",
   "notifications.badge.mode.both": "弹窗+角标",
+  "notifications.flashTaskbar": "新通知时闪烁任务栏图标",
   "notifications.badge.on": "一轮结束或需要处理时，在应用图标上显示未读会话数，不弹出横幅。",
   "notifications.badge.testSent": "测试角标已显示在应用图标上，几秒后恢复。",
   "desktop.label": "桌面截图",

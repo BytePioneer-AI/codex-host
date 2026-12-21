@@ -412,6 +412,8 @@ function __codexhostDesktopShellInit(config) {
             permission: normalizePermission(raw?.permission),
             mode: normalizeMode(raw?.mode),
             badgeSupported: raw?.badgeSupported === true,
+            flashTaskbar: raw?.flashTaskbar === true,
+            flashSupported: raw?.flashSupported === true,
           };
         },
         requestPermission: async () =>
@@ -420,6 +422,8 @@ function __codexhostDesktopShellInit(config) {
           Boolean(await invoke("notification_set_enabled", { enabled: Boolean(enabled) })),
         setMode: async (mode) =>
           normalizeMode(await invoke("notification_set_mode", { mode: normalizeMode(mode) })),
+        setFlashTaskbar: async (enabled) =>
+          Boolean(await invoke("notification_set_flash_taskbar", { enabled: Boolean(enabled) })),
         setBadgeCount: async (count) => {
           const value = Math.floor(Number(count));
           return Boolean(

@@ -1872,6 +1872,8 @@ async fn notification_get_state(
         permission,
         mode: controller.mode(),
         badge_supported: notifications::BADGE_SUPPORTED,
+        flash_taskbar: controller.flash_taskbar(),
+        flash_supported: notifications::FLASH_SUPPORTED,
     })
 }
 
@@ -1952,6 +1954,24 @@ async fn notification_set_mode(
     Ok(mode)
 }
 
+#[tauri::command]
+async fn notification_set_flash_taskbar(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    enabled: bool,
+) -> Result<bool, String> {
+    require_live_web_window(&webview, &shell)?;
+    let changed = shell
+        .notifications
+        .lock()
+        .unwrap()
+        .set_flash_taskbar(enabled);
+    if changed {
+        schedule_notification_persist(&shell);
+    }
+    Ok(enabled)
+}
+
 /// Shows the unread session count on the application icon while the badge mode
 /// is active; any other mode clears it.
 #[tauri::command]
@@ -1962,8 +1982,17 @@ async fn notification_set_badge_count(
     count: u64,
 ) -> Result<bool, String> {
     require_live_web_window(&webview, &shell)?;
-    let active = shell.notifications.lock().unwrap().badge_enabled();
+    let (active, should_flash) = {
+        let mut controller = shell.notifications.lock().unwrap();
+        let active = controller.badge_enabled();
+        let effective = if active { count } else { 0 };
+        let should_flash = controller.update_badge_count_for_flash(effective);
+        (active, should_flash)
+    };
     notifications::set_badge_count(&app, if active { count } else { 0 });
+    if should_flash {
+        notifications::flash_taskbar(&app);
+    }
     Ok(active)
 }
 
@@ -1979,12 +2008,16 @@ async fn notification_send(
         return Ok(false);
     };
     let is_test = payload.kind.as_deref() == Some("test");
-    let (banner, badge) = {
+    let (banner, badge, flash) = {
         let controller = shell.notifications.lock().unwrap();
-        (controller.banner_enabled(), controller.badge_enabled())
+        (
+            controller.banner_enabled(),
+            controller.badge_enabled(),
+            controller.flash_enabled(),
+        )
     };
     let preview_badge = badge && is_test;
-    if !banner && !preview_badge {
+    if !banner && !preview_badge && !flash {
         return Ok(false);
     }
     if query_notification_permission(&app).await != NotificationPermission::Granted {
@@ -1995,7 +2028,7 @@ async fn notification_send(
         .lock()
         .unwrap()
         .try_acquire_send_slot(Instant::now());
-    if !allowed && !preview_badge {
+    if !allowed && !preview_badge && !flash {
         return Ok(false);
     }
     if allowed {
@@ -2008,6 +2041,9 @@ async fn notification_send(
     }
     if preview_badge {
         notifications::set_badge_count(&app, 1);
+    }
+    if flash {
+        notifications::flash_taskbar(&app);
     }
     Ok(true)
 }
@@ -2318,6 +2354,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             notification_request_permission,
             notification_set_enabled,
             notification_set_mode,
+            notification_set_flash_taskbar,
             notification_set_badge_count,
             notification_send,
             notification_open_settings,

@@ -91,6 +91,7 @@ fn main() {
                 "notification_request_permission",
                 "notification_set_enabled",
                 "notification_set_mode",
+                "notification_set_flash_taskbar",
                 "notification_set_badge_count",
                 "notification_send",
                 "notification_open_settings",

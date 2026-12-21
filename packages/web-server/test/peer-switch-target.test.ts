@@ -9,9 +9,10 @@ import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostStore, type PeerRecord } from "../src/peer-host-store.ts";
 import { resolvePeerSwitchTarget } from "../src/peer-switch-target.ts";
 import { SWITCH_TOKEN_SCRIPT, signInDocument } from "../src/auth-page.ts";
+import type { PeerRelayV2Tunnel } from "../src/peer-relay-v2-tunnel.ts";
 import type { SshTunnel } from "../src/peer-ssh-tunnel.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry } from "../src/transport.ts";
 
 const AUTH_CTX = {
   credential: "local",
@@ -252,6 +253,102 @@ it("resolves direct, Relay v2, offline, disabled, and SSH switch targets with fr
     relayCustomWsRes.url?.startsWith("http://192.168.1.25:8787/relay/?mode=lan#"),
     relayCustomWsRes.url,
   );
+
+  // Self-hosted pinned Relay v2 peer:
+  // - local client reuses/establishes the SPKI-pinned local loopback PeerRelayV2Tunnel
+  // - remote client never receives 127.0.0.1 and still gets the navigable Relay v2 entry URL
+  const syntheticPin = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+  const pinnedRelayRecord: PeerRecord = {
+    ...relayRecord,
+    peerId: "p-relay2-pinned",
+    name: "Home Self-Hosted",
+    origin: "relay-v2://aaaaaaaaaaaaaaaaaaaaaaaaaa@203.0.113.10:8443",
+    relayV2: {
+      relayUrl: "https://203.0.113.10:8443",
+      hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      pin: syntheticPin,
+    },
+  };
+  let relayLivePort: number | undefined;
+  let relayEnsured = 0;
+  const fakeRelayTunnel = {
+    livePort: () => relayLivePort,
+    ensureConnected: async () => {
+      relayEnsured += 1;
+      relayLivePort = 54322;
+      return relayLivePort;
+    },
+  } as unknown as PeerRelayV2Tunnel;
+
+  const relayLocal = await resolvePeerSwitchTarget({
+    client: makeClient(pinnedRelayRecord, "connected", makeManifest()),
+    relayV2Tunnel: fakeRelayTunnel,
+    isLocalClient: true,
+  });
+  assert.equal(relayEnsured, 1);
+  assert.equal(relayLocal.ok, true);
+  assert.equal(relayLocal.viaLocalTunnel, true);
+  assert.equal(relayLocal.transportKind, "relay-v2");
+  assert.equal(relayLocal.origin, "http://127.0.0.1:54322");
+  assert.equal(
+    relayLocal.url,
+    `http://127.0.0.1:54322/#token=${encodeURIComponent(pinnedRelayRecord.token)}`,
+  );
+
+  // Subsequent local switches reuse the already-bound loopback port without re-dialing.
+  const relayLocalReuse = await resolvePeerSwitchTarget({
+    client: makeClient(pinnedRelayRecord, "connected", makeManifest()),
+    relayV2Tunnel: fakeRelayTunnel,
+    isLocalClient: true,
+  });
+  assert.equal(relayEnsured, 1);
+  assert.equal(relayLocalReuse.ok, true);
+  assert.equal(relayLocalReuse.viaLocalTunnel, true);
+  assert.equal(relayLocalReuse.origin, "http://127.0.0.1:54322");
+
+  const relayRemote = await resolvePeerSwitchTarget({
+    client: makeClient(pinnedRelayRecord, "connected", makeManifest()),
+    relayV2Tunnel: fakeRelayTunnel,
+    isLocalClient: false,
+  });
+  assert.equal(relayRemote.ok, true);
+  assert.equal(relayRemote.viaLocalTunnel, false);
+  assert.equal(relayRemote.origin, "https://203.0.113.10:8443");
+  assert.ok(relayRemote.url?.startsWith("https://203.0.113.10:8443/#"), relayRemote.url);
+  assert.ok(relayRemote.url?.includes(syntheticPin));
+
+  // Local Relay v2 tunnel handshake failures fail closed even if a loopback port was already bound.
+  let boundBeforeFailure: number | undefined;
+  const failingOfflineRelayTunnel = {
+    livePort: () => boundBeforeFailure,
+    ensureConnected: async () => {
+      boundBeforeFailure = 54323;
+      throw new RpcError("remote/offline", "Remote peer is offline on Relay v2");
+    },
+  } as unknown as PeerRelayV2Tunnel;
+  const relayTunnelOffline = await resolvePeerSwitchTarget({
+    client: makeClient(pinnedRelayRecord, "connected", makeManifest()),
+    relayV2Tunnel: failingOfflineRelayTunnel,
+    isLocalClient: true,
+  });
+  assert.equal(relayTunnelOffline.ok, false);
+  assert.equal(relayTunnelOffline.reason, "offline");
+  assert.equal(relayTunnelOffline.url, undefined);
+
+  const failingAuthRelayTunnel = {
+    livePort: () => undefined,
+    ensureConnected: async () => {
+      throw new RpcError("remote/auth-error", "Remote peer rejected the access token");
+    },
+  } as unknown as PeerRelayV2Tunnel;
+  const relayTunnelAuthErr = await resolvePeerSwitchTarget({
+    client: makeClient(pinnedRelayRecord, "connected", makeManifest()),
+    relayV2Tunnel: failingAuthRelayTunnel,
+    isLocalClient: true,
+  });
+  assert.equal(relayTunnelAuthErr.ok, false);
+  assert.equal(relayTunnelAuthErr.reason, "auth-error");
+  assert.equal(relayTunnelAuthErr.url, undefined);
 
   // SSH peer advertising a standalone Relay v2 Web shell origin preserves that entry URL.
   const sshRelayShareRes = await resolvePeerSwitchTarget({

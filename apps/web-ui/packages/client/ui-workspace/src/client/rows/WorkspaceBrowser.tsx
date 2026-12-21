@@ -143,6 +143,7 @@ import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
   isManageableCustomSection,
+  orderSectionThreadIds,
   type SectionMoveOutcome,
   type SectionMovePayload,
 } from "./section-dnd.ts";
@@ -699,6 +700,10 @@ type SessionTreeProps = Pick<
     setAllWorkspacesShown: (shown: boolean) => void;
     /** Project order inside each section; `activity` also locks manual project reordering. */
     projectOrderBy: ProjectOrderBy;
+    /** Session order inside workspaces and custom sections (`updated` disables same-section manual reorder). */
+    orderBy: SessionOrderBy;
+    /** Subtree-recency summaries matching workspace ordering when `orderBy === "updated"`. */
+    recencySummaries?: SessionListState["byId"];
     /** Explicit persisted group expansion keyed by Workspace identity. */
     groupExpansion: Readonly<Record<string, boolean>>;
     /** Persist one Workspace group's expansion. */
@@ -853,6 +858,8 @@ function SessionTree({
   insertWorkspaceBefore,
   moveWorkspaceToSection,
   projectOrderBy,
+  orderBy,
+  recencySummaries,
   groupExpansion,
   setGroupExpanded,
   sectionExpansion,
@@ -968,8 +975,19 @@ function SessionTree({
         statuses,
         sectionExpansion,
         visibleForestRoots,
+        orderBy,
+        recencySummaries,
       ),
-    [nativeSections, list, rowState, statuses, sectionExpansion, visibleForestRoots],
+    [
+      nativeSections,
+      list,
+      rowState,
+      statuses,
+      sectionExpansion,
+      visibleForestRoots,
+      orderBy,
+      recencySummaries,
+    ],
   );
   const visibleSectionRows = useMemo(
     () =>
@@ -983,6 +1001,7 @@ function SessionTree({
   );
   const sectionDrag = useSectionDrag({
     enabled: finePointer && moveSessionToSection !== undefined && nativeSections.length > 0,
+    orderBy,
     nativeSections,
     visibleSectionRows,
     nativeThreadIds,
@@ -1782,11 +1801,11 @@ function SessionTree({
           <div
             role="group"
             className={css.groupSessions}
-            // A 16px folder slot plus its 6px gap: child glyphs start at the
-            // project's title edge. Keep the same inherited indent for exit clones.
+            // Indent child rows 12px beneath their Workspace folder so leading
+            // icons stay anchored to the folder without double-indenting titles.
             style={
               {
-                "--dsh-workspace-indent": workspaceId === undefined ? "0px" : "22px",
+                "--dsh-workspace-indent": workspaceId === undefined ? "0px" : "12px",
               } as CSSProperties
             }
             onDragOver={
@@ -2348,16 +2367,20 @@ function nativeSectionLayout(
   statuses: SessionStatuses,
   expansion: SessionTreeProps["sectionExpansion"],
   precomputedRoots?: ReadonlyMap<SessionId, SessionNode>,
+  orderBy: SessionOrderBy = "manual",
+  recencySummaries?: SessionListState["byId"],
 ) {
   if (!sections.length) return [];
   const roots =
     precomputedRoots ??
     new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node]));
   const placed = new Set<SessionId>();
+  const summaries = recencySummaries ?? list.byId;
   return sections.map((section) => {
     const { id, threadIds } = section;
     const key = nativeSectionOrderKey(id);
-    const rows = threadIds.flatMap((threadId) => {
+    const orderedIds = orderSectionThreadIds(threadIds, orderBy, summaries);
+    const rows = orderedIds.flatMap((threadId) => {
       const row = roots.get(threadId);
       if (!row || row.pinned || placed.has(threadId)) return [];
       placed.add(threadId);
@@ -4029,6 +4052,8 @@ function WorkspaceBrowserContent({
               canStartProjectless={scopedCanStartProjectless}
               workspaceReady={workspaceReady}
               projectOrderBy={projectOrderBy}
+              orderBy={orderBy}
+              recencySummaries={threadOrder.summaries}
               animationResetKey={animationResetKey}
               groupExpansion={groupExpansion}
               setGroupExpanded={actions.setGroupExpanded}

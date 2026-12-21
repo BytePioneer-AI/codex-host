@@ -1571,6 +1571,7 @@ export class PeerHostManager {
             await resolvePeerSwitchTarget({
               client,
               tunnel: this.tunnels.get(peerId),
+              relayV2Tunnel: this.relayV2Tunnels.get(peerId),
               isLocalClient: ctx.loopback === true && !ctx.relay,
               signal: ctx.signal,
             }),

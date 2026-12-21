@@ -206,6 +206,7 @@ async function run(args: string[], candidates: readonly string[]): Promise<strin
       // macOS Tailscale.app starts a GUI unless this is set; the official CLI ignores it.
       const { stdout } = await exec(command, args, {
         timeout: STATUS_TIMEOUT_MS,
+        windowsHide: true,
         env: { ...process.env, TAILSCALE_BE_CLI: "1" },
       });
       return stdout;

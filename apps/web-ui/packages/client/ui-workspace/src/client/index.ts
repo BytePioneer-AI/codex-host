@@ -393,6 +393,9 @@ export function apply(ctx: Context): void {
     viewInstance,
     (snapshot) => snapshot.archivedFilter ?? "default",
   );
+  const orderBySource = derive(viewInstance, (snapshot) =>
+    snapshot.orderBy === "manual" ? "manual" : "updated",
+  );
   const sectionMoveCoordinator = createSectionMoveCoordinator({
     execute: (sessionId, sectionId, beforeSessionId, expectedSourceSectionId) => {
       if (!workspaces.moveSessionToSection)
@@ -420,6 +423,7 @@ export function apply(ctx: Context): void {
       sectionSessions: sessions.list,
       scopedSessionIds: scopedSessionIdsStore,
       archivedFilter: archivedFilterSource,
+      orderBy: orderBySource,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
     },
     requestMove: (request) => threadSectionMove.set(request),

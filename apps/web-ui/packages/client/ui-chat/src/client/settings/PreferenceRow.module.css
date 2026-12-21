@@ -3,13 +3,14 @@
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   padding: 16px 0;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
 
 .rowText {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -49,14 +50,29 @@
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .selector:active {
   background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale));
 }
 
-.chevron {
+.selector:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.chevron,
+.chevronOpen {
   flex: none;
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -65,11 +81,11 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 640px), (pointer: coarse) {
   .row {
     min-height: 44px;
     padding: 12px 0;
-    gap: 12px;
+    gap: 10px 12px;
   }
 
   .rowText {
@@ -77,10 +93,18 @@
   }
 
   .selector {
-    min-height: 44px;
-    height: 44px;
+    min-height: 36px;
+    height: 36px;
     gap: 8px;
     padding: 0 12px;
     font-size: 13.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selector,
+  .chevron,
+  .chevronOpen {
+    transition: none;
   }
 }

@@ -17,6 +17,22 @@ export type Selection = {
   planner?: string;
 };
 
+// Older threads can retain an agentapi tier or a concrete coordinator ID
+// which the current picker groups under Orchestrator.
+export function agentApiModelKey(id: string) {
+  switch (id) {
+    case "default":
+      return "flash";
+    case "flash_lite":
+      return "flashLite";
+    case "flash":
+    case "pro":
+    case "gemini-pro-orchestrator":
+    case "gemini-pro-orchestrator-neon":
+      return id;
+  }
+}
+
 export class DesktopModels {
   readonly catalog: HarnessModelCatalog;
   readonly #groups = new Map<string, Row[]>();
@@ -70,19 +86,7 @@ export class DesktopModels {
     const original = this.menu.rows.find((r) => r.id === ref.id);
     const group = this.#groups.get(ref.id) ?? (original && this.#groups.get(original.base));
     if (!group) {
-      // Existing 0.1.x threads can still resume without advertising agentapi aliases.
-      if (
-        !level &&
-        [
-          "default",
-          "flash_lite",
-          "flash",
-          "pro",
-          "gemini-pro-orchestrator",
-          "gemini-pro-orchestrator-neon",
-        ].includes(ref.id)
-      )
-        return { model: ref, options: [], id: ref.id };
+      if (!level && agentApiModelKey(ref.id)) return { model: ref, options: [], id: ref.id };
       return;
     }
     const row = level

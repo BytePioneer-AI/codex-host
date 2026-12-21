@@ -10,6 +10,7 @@ import { executorCancelled } from "./cancel.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { recoverStop, submissionTimeout } from "./submission.js";
+import { hasMarker, matchesInput, sdkReminder, taskNotification } from "./transcript-step.js";
 
 type Pending = {
   submittedAt: number;
@@ -28,7 +29,7 @@ function record(value: unknown): value is Record<string, unknown> {
 async function binding(
   path: string,
   id: string,
-  event?: { home: string; conversationId: string },
+  event?: { home: string; conversationId: string; marked: boolean },
 ): Promise<Pending | undefined> {
   const value: unknown = await readFile(path, "utf8")
     .then((raw) => JSON.parse(raw))
@@ -45,6 +46,7 @@ async function binding(
     return;
   }
   let conversationId = value.conversationId;
+  let deferMarked = false;
   if (
     !conversationId &&
     typeof value.startKey === "string" &&
@@ -58,14 +60,24 @@ async function binding(
       .catch(() => undefined);
     if (!record(start) || start.requestId !== id) return;
     if (isId(start.conversationId)) conversationId = start.conversationId;
-    else if (typeof start.deadline !== "number" || start.deadline < Date.now()) {
-      if (!event) return;
-      conversationId = await recoverStop(event.home, value.startKey, id, event.conversationId);
-      if (!conversationId) return;
+    else {
+      if (
+        !event ||
+        start.preparing !== undefined ||
+        (start.expectedId !== undefined && start.expectedId !== event.conversationId)
+      )
+        return;
+      // The deadline limits acknowledgement, not how late the App can write
+      // its input. Retain a correlated notice without claiming this App ID.
+      deferMarked = event.marked && isId(start.projectId);
+      if (typeof start.deadline !== "number" || start.deadline <= Date.now()) {
+        conversationId = await recoverStop(event.home, value.startKey, id, event.conversationId);
+        if (!conversationId && !deferMarked) return;
+      }
     }
   }
   const submittedAt = typeof value.submittedAt === "number" ? value.submittedAt : 0;
-  if (!conversationId) {
+  if (!conversationId && !deferMarked) {
     const created = submittedAt || (await stat(path).catch(() => undefined))?.mtimeMs;
     if (!created || created + submissionTimeout < Date.now()) return;
   }
@@ -134,18 +146,19 @@ async function findPending(
     const id = name.slice(0, -5);
     if (!name.endsWith(".json") || !isId(id)) continue;
     const path = join(dir, name);
-    let pending = await binding(path, id, { home, conversationId });
-    if (!pending || pending.submittedAt > received || (marked && !input.includes(pending.marker)))
-      continue;
+    if (marked && !hasMarker(input, "[codexhost:" + id + "]")) continue;
+    const event = { home, conversationId, marked };
+    let pending = await binding(path, id, event);
+    if (!pending || pending.submittedAt > received) continue;
     if (!pending.conversationId) {
       // Either the Sidecar sees this notice after binding, or our re-read
       // sees its binding. Both paths use the same write-once receipt.
       const file = notice(dir, id, conversationId, reason);
       await writeFile(file, marked ? "marked" : "", { mode: 0o600, flag: marked ? "w" : "a" });
-      pending = await binding(path, id);
+      pending = await binding(path, id, event);
       if (pending?.conversationId === "") {
         await delay(75);
-        pending = await binding(path, id);
+        pending = await binding(path, id, event);
       }
       if (pending?.conversationId === "") continue;
       if (pending?.conversationId !== conversationId) await unlink(file).catch(() => {});
@@ -155,24 +168,6 @@ async function findPending(
     if (await result(root, { conversationId, requestId: id }, "")) continue;
     return { pending, marked };
   }
-}
-
-// Background tasks send system notifications between the prompt and Stop.
-// Only a task belonging to this same conversation can continue its request.
-function taskNotification(step: Record<string, unknown>, id: string) {
-  if (
-    step.type !== "SYSTEM_MESSAGE" ||
-    step.source !== "SYSTEM" ||
-    step.status !== "DONE" ||
-    typeof step.content !== "string" ||
-    step.content.includes("[codexhost:")
-  )
-    return false;
-  const message =
-    /(?:^|<SYSTEM_MESSAGE>\r?\n)\[Message\] timestamp=\S+ sender=(\S+)\/task-\d+ priority=MESSAGE_PRIORITY_HIGH content=/u.exec(
-      step.content,
-    );
-  return message?.[1] === id;
 }
 
 async function readTurn(path: string, pending: Pending) {
@@ -199,13 +194,14 @@ async function readTurn(path: string, pending: Pending) {
         continue;
       if (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE") {
         if (matched) {
+          if (sdkReminder(step)) continue;
           if (!taskNotification(step, pending.conversationId)) {
             // A later App input closes the previous transcript slice. It must
             // never make the new request a target for the old interrupt.
             if (
               step.type === "USER_INPUT" &&
               step.source === "USER_EXPLICIT" &&
-              (reply.trim() || terminal === "ERROR" || terminal === "CANCELED")
+              (terminal === "DONE" || terminal === "ERROR" || terminal === "CANCELED")
             )
               return { reply, terminal, inputStep, superseded: true };
             return;
@@ -214,13 +210,7 @@ async function readTurn(path: string, pending: Pending) {
           terminal = undefined;
           continue;
         }
-        matched =
-          ((step.type === "USER_INPUT" && step.source === "USER_EXPLICIT") ||
-            (step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM")) &&
-          typeof step.content === "string" &&
-          (step.type !== "SYSTEM_MESSAGE" || !/(?:^|\n)\[Message\] /u.test(step.content)) &&
-          step.content.split("[codexhost:").length === 2 &&
-          step.content.split(/\r?\n/u).some((line) => line.trim() === pending.marker);
+        matched = matchesInput(step, pending.marker);
         reply = "";
         terminal = undefined;
         awaitingToolReply = false;

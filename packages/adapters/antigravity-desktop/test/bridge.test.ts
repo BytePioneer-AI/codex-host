@@ -90,6 +90,24 @@ function startSidecar(
     },
     [],
     async (method, body) => {
+      if (method === "GetAvailableModels")
+        return {
+          response: {
+            defaultAgentModelId: "opus-low",
+            tieredModelIds: {
+              flashLite: ["lite-id"],
+              flash: ["old", "flash-id", "opus-low"],
+              pro: ["opus-low"],
+            },
+            models: {
+              old: { model: "disabled", disabled: true },
+              "lite-id": { model: "lite" },
+              "flash-id": { model: "flash-model" },
+              "opus-low": { model: "planner" },
+              "gemini-pro-orchestrator": { model: "classic-orch" },
+            },
+          },
+        };
       if (method === "GetCascadeModelConfigData")
         return {
           clientModelConfigs: [
@@ -225,6 +243,57 @@ it("sends an authorized Skill as a native command on creation and follow-up", as
   ]);
 });
 
+it.each([
+  [undefined, "flash-model"],
+  ["flash", "flash-model"],
+  ["flash_lite", "lite"],
+  ["pro", "planner"],
+  ["gemini-pro-orchestrator", "classic-orch"],
+])("keeps agentapi model %s when creating a conversation with a Skill", async (model, expected) => {
+  const client = await connect(home, home);
+  const text = '[$explain](/demo/explain/SKILL.md "Read this skill")';
+  const { conversationId: cascadeId } = await client.start(
+    { cwd: home, text, ...(model ? { model } : {}) },
+    AbortSignal.timeout(3000),
+  );
+  expect(requests).toMatchObject([
+    {
+      method: "GetSlashCommands",
+      body: { cascadeConfig: { plannerConfig: { planModel: expected } } },
+    },
+    { method: "StartCascade", body: { cascadeId, requestedModel: expected } },
+    {
+      method: "SendUserCascadeMessage",
+      body: {
+        cascadeId,
+        items: [{ item: { slashCommand: { info: exampleSkill } } }, { text: expect.any(String) }],
+        cascadeConfig: { plannerConfig: { planModel: expected } },
+      },
+    },
+  ]);
+});
+
+it("keeps the conversation model for a default Skill follow-up", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(3000);
+  await client.start({ cwd: home, text: "first", model: "pro" }, signal);
+  await finish();
+  await client.start(
+    {
+      cwd: home,
+      conversationId: app,
+      text: '[$explain](/demo/explain/SKILL.md "Read this skill")',
+    },
+    signal,
+  );
+  expect(requests).toMatchObject([
+    { method: "GetSlashCommands", body: { cascadeId: app } },
+    { method: "SendUserCascadeMessage", body: { cascadeId: app } },
+  ]);
+  for (const request of requests)
+    expect(request).not.toHaveProperty("body.cascadeConfig.plannerConfig.planModel");
+});
+
 it("filters the planner menu and sends Desktop's plan and execution models in one turn", async () => {
   const client = await connect(home, home, undefined, randomUUID());
   const { rows } = await client.ping();
@@ -357,6 +426,13 @@ it("publishes live tool names only for the pending request before Stop", async (
       { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0] },
       {
         step_index: 1,
+        type: "SYSTEM_MESSAGE",
+        source: "SYSTEM_SDK",
+        status: "DONE",
+        content: "Remember to lint",
+      },
+      {
+        step_index: 2,
         type: "PLANNER_RESPONSE",
         source: "MODEL",
         status: "DONE",
@@ -364,7 +440,7 @@ it("publishes live tool names only for the pending request before Stop", async (
         tool_calls: [{ id: "one", name: "search", args: { query: "private" } }],
       },
       {
-        step_index: 1,
+        step_index: 2,
         type: "PLANNER_RESPONSE",
         source: "MODEL",
         status: "DONE",

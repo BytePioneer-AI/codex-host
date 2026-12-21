@@ -6,9 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { connect } from "../src/bridge.js";
 import { executorBoundary } from "../src/cancel.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
 import { finishBinding, handleStop, recheckStop } from "../src/stop.js";
+import { submission } from "../src/submission.js";
 
 const conversationId = randomUUID();
 const requestId = randomUUID();
@@ -152,20 +154,43 @@ it("ignores an unmarked Stop belonging to the superseding App input", async () =
   expect(await readdir(completed)).toEqual([]);
 });
 
-it("keeps a deferred final reply when the App has already appended a new input", async () => {
-  await bind({ afterLines: 1 });
-  await steps(model, input);
+it.each([
+  ["answer", "succeeded"],
+  ["", "failed"],
+])(
+  "keeps the deferred '%s' result when the App has appended a new input",
+  async (reply, status) => {
+    await bind({ afterLines: 1 });
+    await steps(model, input);
+    await stop({ lastUserInput: input.content });
+    expect(await readdir(completed)).toEqual([]);
+    const next = [
+      { ...input, content: "new question" },
+      { ...model, content: "new reply" },
+    ];
+    await steps(model, input, { ...model, tool_calls: [{ name: "search" }] }, ...next);
+    await recheck();
+    expect(await readdir(completed)).toEqual([]);
+    await steps(model, input, { ...model, content: reply }, ...next);
+    await recheck();
+    expect(await result()).toMatchObject({ reply, status });
+  },
+);
+
+it("preserves the matched turn through SDK reminders, including after the final reply", async () => {
+  const reminder = { type: "SYSTEM_MESSAGE", source: "SYSTEM_SDK", content: "Remember to lint" };
+  await steps(input, { ...reminder, content: "[codexhost:" + randomUUID() + "]" }, model);
   await stop({ lastUserInput: input.content });
   expect(await readdir(completed)).toEqual([]);
-  await steps(
-    model,
-    input,
-    model,
-    { ...input, content: "new question" },
-    { ...model, content: "new reply" },
-  );
+  await steps(input, { ...reminder, source: "SYSTEM" }, model);
   await recheck();
-  expect(await result()).toMatchObject({ reply: "answer", status: "succeeded" });
+  expect(await readdir(completed)).toEqual([]);
+  await steps(input, reminder, { ...model, tool_calls: [{ name: "search" }] }, reminder);
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
+  await steps(input, reminder, model, reminder);
+  await recheck();
+  expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
 });
 
 it("excludes old steps, marker echoes, and unrelated later user messages", async () => {
@@ -397,4 +422,44 @@ it("stores no notice for an unrelated Stop after a first submission has expired"
   await bind({ conversationId: undefined, submittedAt: Date.now() - 60_000 });
   await stop();
   expect(await readdir(dirname(pending))).toEqual([requestId + ".json"]);
+});
+
+it("retains a marked Stop after expiry until native acceptance becomes visible", async () => {
+  const thread = randomUUID();
+  const project = randomUUID();
+  const entry = submission(home, { cwd: home, text: "ask" }, randomUUID(), thread);
+  await mkdir(join(dataRoot(home), "starts"));
+  const row = await entry.reserve(requestId, project, 0, 0);
+  await row.dispatch();
+  await row.unconfirmed();
+  await bind({ conversationId: undefined, startKey: entry.key, submittedAt: Date.now() - 60_000 });
+  const client = await connect(home, home, undefined, thread);
+  await stop();
+  await stop({ lastUserInput: input.content + "\n[codexhost:" + randomUUID() + "]" });
+  expect(await readdir(dirname(pending))).toEqual([requestId + ".json"]);
+  await stop({ lastUserInput: input.content });
+  await expect(client.recoverThread?.()).rejects.toThrow(/unconfirmed/iu);
+  expect(await readdir(completed)).toEqual([]);
+
+  const db = new DatabaseSync(join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  try {
+    db.exec(
+      "CREATE TABLE conversation_summaries(conversation_id, project_id, title, parent_conversation_id, killed)",
+    );
+    db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,NULL,0)").run(
+      conversationId,
+      project,
+      "CodexHost " + requestId.slice(0, 8),
+    );
+  } finally {
+    db.close();
+  }
+  await steps({ ...input, content: "unrelated" }, model);
+  await expect(client.recoverThread?.()).rejects.toThrow(/unconfirmed/iu);
+  await steps(input, model);
+  expect(await client.recoverThread?.()).toEqual({ conversationId, requestId });
+  expect(await client.history(conversationId, home)).toMatchObject([
+    { requestId, status: "succeeded", reply: "answer" },
+  ]);
+  expect(await readdir(dirname(pending))).toEqual([]);
 });

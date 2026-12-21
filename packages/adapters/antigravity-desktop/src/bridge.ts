@@ -10,6 +10,7 @@ import { storedSession, recoverThread, submission, submissionTimeout } from "./s
 import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
 import { toolNames } from "./tool-calls.js";
+import { matchesInput, sdkReminder, taskNotification } from "./transcript-step.js";
 import { visibleHistory } from "./native-import.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 
@@ -143,7 +144,13 @@ async function call(
 
 // Stop owns completion. Observe only tool names after this request's unique marker.
 // A partial last line is retried on the next append. Skip very large old histories.
-function toolProgress(path: string, id: string, notify: (name: string) => void) {
+function toolProgress(
+  home: string,
+  conversationId: string,
+  id: string,
+  notify: (name: string) => void,
+) {
+  const path = transcriptPath(home, conversationId);
   const freshTools = toolNames();
   let offset = 0;
   let matched = false;
@@ -181,9 +188,8 @@ function toolProgress(path: string, id: string, notify: (name: string) => void) 
         }
         offset = start + from;
         if (step?.type === "USER_INPUT" || step?.type === "SYSTEM_MESSAGE") {
-          matched =
-            typeof step.content === "string" &&
-            step.content.split(/\r?\n/u).some((part: string) => part.trim() === marker);
+          if (matched && (sdkReminder(step) || taskNotification(step, conversationId))) continue;
+          matched = matchesInput(step, marker);
         } else if (
           matched &&
           step?.type === "PLANNER_RESPONSE" &&
@@ -276,7 +282,7 @@ export async function connect(
       if (!active) throw failure("invalidState");
       try {
         const progress = onTool
-          ? toolProgress(transcriptPath(home, active.conversationId), requestId, onTool)
+          ? toolProgress(home, active.conversationId, requestId, onTool)
           : undefined;
         const end = Date.now() + 30 * 60_000;
         while (Date.now() < end) {

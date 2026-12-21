@@ -1,4 +1,4 @@
-// Offline repair for a single interrupted Desktop follow-up. Never call agentapi or the Hub.
+// Offline repair for one interrupted Desktop submission. Never call agentapi or the Hub.
 import { createHash } from "node:crypto";
 import {
   linkSync,
@@ -8,7 +8,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmdirSync,
   unlinkSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -20,9 +19,13 @@ const root = join(app, "sidecar_data", "codexhost-desktop", "data");
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const exists = (path) => !!lstatSync(path, { throwIfNoEntry: false });
-const [conversation, request, flag, token] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const first = args[0] === "--first";
+if (first) args.shift();
+const [target, request, flag, token] = args;
+const conversation = first ? undefined : target;
 
-function check(ok, reason = "Missing or inconsistent follow-up evidence") {
+function check(ok, reason = "Missing or inconsistent submission evidence") {
   if (!ok) throw new Error(reason, { cause: "recovery" });
 }
 
@@ -126,28 +129,99 @@ function checkNative(row, pending) {
   return hash(log);
 }
 
+function checkFirst(row, pending) {
+  const project = JSON.parse(read(join(app, "..", "config", "projects", row.projectId + ".json")));
+  check(project.id === row.projectId && project.sidecar?.sidecarId === "codexhost-desktop");
+  for (const name of readdirSync(join(root, "sessions"))) {
+    if (!name.endsWith(".json")) continue;
+    const session = JSON.parse(read(join(root, "sessions", name)));
+    check(!session.turns.some((turn) => turn.requestId === request), "Existing Desktop session");
+  }
+  for (const name of readdirSync(join(root, "starts"))) {
+    if (!name.endsWith(".json") || name === pending.startKey + ".json") continue;
+    const entry = JSON.parse(read(join(root, "starts", name)));
+    check(
+      entry.requestId !== request && (!row.expectedId || entry.conversationId !== row.expectedId),
+      "Another registration refers to this request or candidate",
+    );
+  }
+  // A renamed conversation may still have received the prompt. Refuse other recent project activity.
+  const candidate = row.expectedId;
+  const index = join(app, "conversation_summaries.db");
+  const conflicts = query(
+    index,
+    "SELECT count(*) AS n FROM conversation_summaries WHERE project_id=? AND conversation_id<>? AND " +
+      "(title=? OR status IS NOT 'CASCADE_RUN_STATUS_IDLE' OR not_fully_idle IS NOT 0 OR " +
+      "unixepoch(last_modified_time) IS NULL OR unixepoch(last_modified_time)>=?)",
+    row.projectId,
+    candidate ?? "",
+    "CodexHost " + request.slice(0, 8),
+    Math.floor(pending.submittedAt / 1000),
+  );
+  check(conflicts.n === 0, "Check the App for a matching conversation or later activity");
+  if (!candidate) return;
+  // The Hub creates an empty conversation before sending a Skill or Orchestrator prompt.
+  const receipt = JSON.parse(read(join(root, "unpaired", candidate + ".json")));
+  check(
+    receipt.requestId === request &&
+      receipt.projectId === row.projectId &&
+      receipt.startKey === pending.startKey,
+  );
+  check(!exists(join(root, "sessions", candidate + ".json")));
+  const empty = query(
+    index,
+    "SELECT step_count FROM conversation_summaries WHERE conversation_id=? AND project_id=? " +
+      "AND status='CASCADE_RUN_STATUS_IDLE' AND not_fully_idle=0 AND killed=0 AND coalesce(parent_conversation_id,'')=''",
+    candidate,
+    row.projectId,
+  );
+  const state = query(
+    join(app, "conversations", candidate + ".db"),
+    "SELECT cascade_id, EXISTS(SELECT 1 FROM steps) AS steps, EXISTS(SELECT 1 FROM executor_metadata) AS runs FROM trajectory_meta",
+  );
+  const log = join(app, "brain", candidate, ".system_generated", "logs", "transcript.jsonl");
+  check(
+    empty.step_count === 0 &&
+      state.cascade_id === candidate &&
+      !state.steps &&
+      !state.runs &&
+      (!exists(log) || !read(log).trim()),
+    "Hub candidate is not empty",
+  );
+}
+
 function main() {
   check(
-    uuid.test(conversation) &&
+    uuid.test(target) &&
       uuid.test(request) &&
-      (process.argv.length === 4 ||
-        (process.argv.length === 6 &&
-          flag === "--confirm-unsent" &&
-          /^[a-f0-9]{64}$/u.test(token))),
-    "Usage: node recover-unsent.mjs <conversation-id> <request-id> [--confirm-unsent <preview-token>]",
+      (args.length === 2 ||
+        (args.length === 4 && flag === "--confirm-unsent" && /^[a-f0-9]{64}$/u.test(token))),
+    "Usage: node recover-unsent.mjs (<conversation-id> | --first <thread-id>) <request-id> [--confirm-unsent <preview-token>]",
   );
   const pendingPath = join(root, "pending", request + ".json");
-  const key = JSON.parse(read(pendingPath)).startKey;
-  check(
-    typeof key === "string" &&
-      key.startsWith(conversation + ".") &&
-      /^[a-f0-9]{64}$/u.test(key.slice(37)),
-  );
-  const startPath = join(root, "starts", key + ".json");
   const backup = "unsent-" + request;
   const archive = join(root, backup);
   const savedPending = join(archive, "pending.json");
   const savedStart = join(archive, "start.json");
+  if (exists(archive)) {
+    check(
+      lstatSync(archive).isDirectory() &&
+        !relative(archive, realpathSync.native(archive)) &&
+        readdirSync(archive).every((name) => name === "pending.json" || name === "start.json"),
+      "Unexpected backup directory",
+    );
+  }
+  const bind = exists(savedPending) ? savedPending : pendingPath;
+  check(bind === pendingPath || !exists(pendingPath), "Conflicting pending records");
+  const key = JSON.parse(read(bind)).startKey;
+  check(
+    typeof key === "string" &&
+      (first
+        ? /^[a-f0-9]{64}$/u.test(key)
+        : key.startsWith(conversation + ".") && /^[a-f0-9]{64}$/u.test(key.slice(37))),
+  );
+  const startPath = join(root, "starts", key + ".json");
+  const scope = first ? { thread: target, request } : { conversation, request };
 
   function inspect(start, bind) {
     if (token) offline();
@@ -156,7 +230,9 @@ function main() {
     const row = JSON.parse(startRaw);
     const pending = JSON.parse(bindRaw);
     check(
-      row.expectedId === conversation &&
+      (first
+        ? row.expectedId === undefined || uuid.test(row.expectedId)
+        : row.expectedId === conversation) &&
         row.requestId === request &&
         uuid.test(row.projectId) &&
         Array.isArray(row.turns) &&
@@ -173,10 +249,17 @@ function main() {
         pending.marker === "[codexhost:" + request + "]" &&
         row.afterLines === pending.afterLines &&
         Number.isSafeInteger(row.afterLines) &&
-        row.afterLines > 0 &&
-        Number.isSafeInteger(pending.afterStep) &&
-        pending.afterStep >= 0,
+        Number.isSafeInteger(pending.afterStep),
     );
+    if (first)
+      check(
+        row.position === 0 &&
+          row.afterLines === 0 &&
+          pending.afterStep === -1 &&
+          /^[a-f0-9]{64}$/u.test(row.turnKey) &&
+          key === hash(JSON.stringify([row.cwd, "thread", target])),
+      );
+    else check(row.afterLines > 0 && pending.afterStep >= 0);
     check(
       Number.isSafeInteger(pending.submittedAt) &&
         pending.submittedAt > 0 &&
@@ -185,6 +268,8 @@ function main() {
         row.deadline < Date.now(),
       "Only expired dispatch attempts are eligible",
     );
+    if (start === savedStart && !token) return;
+    check(start !== savedStart || !exists(startPath), "A new submission has arrived");
     check(
       !readdirSync(join(root, "completed")).some((n) => n.startsWith(request + ".")) &&
         !readdirSync(join(root, "pending")).some(
@@ -192,6 +277,12 @@ function main() {
         ),
       "A result, Stop or new binding exists",
     );
+    if (first) {
+      checkFirst(row, pending);
+      const confirmation = hash(JSON.stringify([startRaw, bindRaw]));
+      if (token) check(confirmation === token, "The preview has changed");
+      return confirmation;
+    }
     const sessionRaw = read(join(root, "sessions", conversation + ".json"));
     const session = JSON.parse(sessionRaw);
     check(
@@ -227,30 +318,41 @@ function main() {
     return confirmation;
   }
 
-  const confirmation = inspect(startPath, pendingPath);
-  if (!token) return { dryRun: true, conversation, request, confirmation };
-  // Exclusive directory serializes repairs. Keep the journal blocking new sends until the last rename.
-  mkdirSync(archive, { mode: 0o700 });
+  if (exists(savedStart)) {
+    check(
+      bind === savedPending && !exists(startPath) && !token,
+      "Already archived or conflicting registration. Run preview.",
+    );
+    inspect(savedStart, savedPending);
+    return { dryRun: true, ...scope, archived: true, backup };
+  }
+  const confirmation = inspect(startPath, bind);
+  if (!token) return { dryRun: true, ...scope, confirmation };
+  // Each successful rename advances the archive one step. Resume from the first remaining file.
+  if (!exists(archive)) mkdirSync(archive, { mode: 0o700 });
+  const moved = [];
   try {
-    renameSync(pendingPath, savedPending);
+    if (bind === pendingPath) {
+      check(!exists(savedPending));
+      renameSync(pendingPath, savedPending);
+      moved.push([savedPending, pendingPath]);
+    }
     inspect(startPath, savedPending);
+    check(!exists(savedStart));
     renameSync(startPath, savedStart);
+    moved.push([savedStart, startPath]);
     inspect(savedStart, savedPending);
   } catch (error) {
     // Restore without ever replacing another writer's records.
-    for (const [saved, active] of [
-      [savedStart, startPath],
-      [savedPending, pendingPath],
-    ]) {
-      if (exists(saved)) {
+    for (const [saved, active] of moved.reverse()) {
+      if (exists(saved) && !(saved === savedPending && exists(savedStart))) {
         linkSync(saved, active);
         unlinkSync(saved);
       }
     }
-    rmdirSync(archive);
     throw error;
   }
-  return { dryRun: false, conversation, request, backup };
+  return { dryRun: false, ...scope, backup };
 }
 
 try {

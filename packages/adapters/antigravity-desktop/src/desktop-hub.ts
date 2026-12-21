@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { request } from "node:http";
+import { agentApiModelKey } from "./model-catalog.js";
 import { isModelId } from "./paths.js";
 import { skillItems } from "./skills.js";
 
@@ -26,6 +27,7 @@ type Config = {
 };
 type Method =
   | "GetCascadeModelConfigData"
+  | "GetAvailableModels"
   | "GetMendelFlags"
   | "GetSlashCommands"
   | "StartCascade"
@@ -230,6 +232,30 @@ export async function readMenu(home: string, call: HubCall) {
   return { menu, models, executor, planners, requestedModel: coordinator?.modelOrAlias?.model };
 }
 
+// agentapi new-conversation defaults to the Flash tier. Its ordered choices
+// can differ from the picker and from the App's defaultAgentModelId.
+async function legacyModel(call: HubCall, id: string) {
+  const key = agentApiModelKey(id);
+  if (!key) return;
+  const data = (await call("GetAvailableModels", { forceRefresh: false })) as {
+    response?: {
+      tieredModelIds?: { flashLite?: string[]; flash?: string[]; pro?: string[] };
+      models?: Record<string, { model?: string; disabled?: boolean }>;
+    };
+  };
+  const ids =
+    key === "flashLite" || key === "flash" || key === "pro"
+      ? data.response?.tieredModelIds?.[key]
+      : [key];
+  if (!Array.isArray(ids)) return;
+  for (const candidate of ids) {
+    if (!isModelId(candidate)) continue;
+    const detail = data.response?.models?.[candidate];
+    if (!detail || detail.disabled) continue;
+    return typeof detail.model === "string" ? detail.model : undefined;
+  }
+}
+
 // Native skills and separate planner/executor choices need structured Hub input.
 export async function sendHubTurn(
   call: HubCall,
@@ -242,18 +268,26 @@ export async function sendHubTurn(
   onSend: () => Promise<void>,
 ) {
   const { executor, planners, requestedModel: coordinator, models } = await readMenu(home, call);
-  const { model, planner } = selection;
-  const planModel = planner ? planners.get(planner) : models.get(model ?? "");
+  const { model = "default", planner } = selection;
+  // send-message --as-user without --model inherits the original conversation's model.
+  const inherit = !!conversationId && !planner && model === "default";
+  const planModel = inherit
+    ? undefined
+    : planner
+      ? planners.get(planner)
+      : (models.get(model) ?? (await legacyModel(call, model)));
   const requestedModel = planner ? coordinator : planModel;
-  if (!planModel || !requestedModel || (planner && !executor))
+  if (!inherit && (!planModel || !requestedModel || (planner && !executor)))
     throw new Error("Unavailable Desktop model selection.");
   const separate = !!planner && planModel !== executor;
-  const cascadeConfig = {
-    plannerConfig: {
-      planModel,
-      ...(separate ? { planExecuteConfig: { executionModel: executor } } : {}),
-    },
-  };
+  const cascadeConfig = inherit
+    ? {}
+    : {
+        plannerConfig: {
+          planModel,
+          ...(separate ? { planExecuteConfig: { executionModel: executor } } : {}),
+        },
+      };
   const customAgentSpec = {
     builtinAgent: {
       defaultAgent: { isInteractive: true, surface: "AGENT_SURFACE_HUB", planExecute: separate },
@@ -280,8 +314,7 @@ export async function sendHubTurn(
   const response = await call("SendUserCascadeMessage", {
     cascadeId,
     items,
-    cascadeConfig,
-    customAgentSpec,
+    ...(inherit ? {} : { cascadeConfig, customAgentSpec }),
   });
   if (!response || typeof response !== "object" || Array.isArray(response) || "error" in response)
     throw new Error("Desktop submission was not acknowledged.");

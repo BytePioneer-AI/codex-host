@@ -3,6 +3,7 @@ import { realpath, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { isId, transcriptPath } from "./paths.js";
+import { matchesInput } from "./transcript-step.js";
 
 type Request = { requestId: string; projectId: string; expectedId?: string; afterLines: number };
 
@@ -51,13 +52,7 @@ export async function nativeAcceptance(
       for await (const line of lines) {
         if (!line.trim() || ++position <= afterLines || !line.includes(marker)) continue;
         const step = JSON.parse(line);
-        if (
-          ((step.type === "USER_INPUT" && step.source === "USER_EXPLICIT") ||
-            (step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM")) &&
-          typeof step.content === "string" &&
-          step.content.split(/\r?\n/u).includes(marker)
-        )
-          return id;
+        if (matchesInput(step, marker)) return id;
       }
     } finally {
       lines.close();

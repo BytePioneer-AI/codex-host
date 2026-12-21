@@ -23,7 +23,7 @@
 
 Sidecar 按父进程匹配本机 Desktop Hub，使用本机的 GetCascadeModelConfigData 读取排序、型号和档位。Orchestrator 规划模型按原版角色配置筛选，缺少角色字段时从 GetMendelFlags 读取。每次 Host 刷新目录都会重新查询。旧版 agy 缓存和手动列表已停用。升级时一并重载 Sidecar。目录不可用时检查原版 App、版本和 Sidecar 日志。
 
-CodexHost 的模型和思考强度分别对应原版型号和档位。默认选择参考 App 上次保存的型号，同系列使用对应档位，其余系列优先 Medium。App 保存的多个协调器型号在菜单中统一对应 Orchestrator。强度菜单组合显示规划模型和档位。规划和执行角色各自按 Desktop 顺序取首个可用系列，优先 High 档，没有 High 时按可用档位回退。暂未同步单独指定的执行模型偏好。旧线程仍识别历史快捷档。
+CodexHost 的模型和思考强度分别对应原版型号和档位。默认选择参考 App 上次保存的型号，同系列使用对应档位，其余系列优先 Medium。App 保存的多个协调器型号在菜单中统一对应 Orchestrator。强度菜单组合显示规划模型和档位。规划和执行角色各自按 Desktop 顺序取首个可用系列，优先 High 档，没有 High 时按可用档位回退。暂未同步单独指定的执行模型偏好。旧线程仍识别历史快捷档。带 Skill 引用时，插件通过 Hub 的 `GetAvailableModels` 查询快捷档对应的可用型号。旧版 `default` 新建对话使用 Flash，续聊沿用原生对话的型号。找不到指定档位时会在发送前报错。
 
 普通请求通过 agentapi 传递具体 ID。Orchestrator 通过 Desktop Hub 的 StartCascade 和 SendUserCascadeMessage 传入规划和执行模型，沿用原项目与 Stop 回执。该路径只做了离线请求测试。Hub 接口属于 App 内部接口，版本更新后需核对兼容性。
 
@@ -73,27 +73,31 @@ Orchestrator 首轮在调用 `StartCascade` 前，先在 Sidecar 数据目录的
 
 管道中断时，插件先核对提交记录。原生 ID 尚未写入时，普通首轮按项目和自动生成的标题从本机 SQLite 索引查找唯一的主对话，Orchestrator 和带 Skill 引用的首轮使用预先分配的 ID。只有原 Host 回合可认领迟到的首轮回执。重新打开线程可恢复已经确认的历史。还需在提交位置之后的原生输入中找到完整的请求标记才能认领。证据不足时保留未确认状态。若 Host 进程在保存关联前退出且原线程无法恢复，可在 App 核对后手动导入原生对话。
 
-全局 Stop Hook 会收到其他会话的结束事件。首轮等待确认时，Hook 暂存候选顶层会话的 ID 和结束原因。读取可见日志 `transcript.jsonl` 前，先核对事件 ID 与已绑定的会话或上述唯一候选。App 2.41 上报的 `transcript_full.jsonl` 仅用于验证路径。首轮或带本轮标记的 Stop 早于日志写入时，插件保留结束通知，等待、重读历史和下一次续聊时会再次核对。匹配到本轮输入后，正常 Stop 遇到无正文的终态会写入失败回执，工具仍在运行时继续等待。缺少标记的续聊 Stop 需要本轮最终回复、取消或错误的证据。取消可以由本轮日志的 `CANCELED` 或该对话 SQLite 的请求标记、执行记录和步骤范围确认。Host 通过 `turn.completed` 处理监听和通知。
+全局 Stop Hook 会收到其他会话的结束事件。首轮等待确认时，Hook 暂存候选顶层会话的 ID 和结束原因。读取可见日志 `transcript.jsonl` 前，先核对事件 ID 与已绑定的会话或上述唯一候选。App 2.41 上报的 `transcript_full.jsonl` 仅用于验证路径。首轮或带本轮标记的 Stop 早于日志写入时，插件保留结束通知，等待、重读历史和下一次续聊时会再次核对。登记超时后，带唯一请求标记的首轮通知仍可暂存，待原生输入确认后处理。匹配到本轮输入后，插件识别同一对话的后台任务通知和 SDK 注入的系统提醒。新的用户输入会隔开两轮回复。正常 Stop 遇到无正文的终态会写入失败回执，工具仍在运行时继续等待。缺少标记的续聊 Stop 需要本轮最终回复、取消或错误的证据。取消可以由本轮日志的 `CANCELED` 或该对话 SQLite 的请求标记、执行记录和步骤范围确认。Host 通过 `turn.completed` 处理监听和通知。
 
 `~/.gemini/antigravity/sidecar_data/codexhost-desktop/data/` 中的 `starts`、`sessions`、`pending`、`completed` 分别记录各轮提交、对话索引、处理中请求与结果。内容包括目录、明文提示和回复。`endpoint` 含本次启动密钥。仅让本地账户访问这些文件，勿提交或分享它们。原版 App 另有自己的对话历史与 Sidecar 日志。
 
 无法核对回复时不会猜测结果或自动重发。等待 30 分钟后本地报告失败，仍缺终态的会话会保持忙碌。请先在 App 查看是否需要审批或停止任务，待终态写入后可恢复原会话。若事件已丢失，请保留原生记录并新建线程，不要重复执行有副作用的任务。
 
-### 手动解除未送达的续聊登记
+### 手动解除未送达的登记
 
-仅用于 Sidecar 写完派发登记后异常退出、且你已在 App 确认该次续聊从未送达的情形。先核对 `data/pending/<请求 ID>.json` 中的 `conversationId` 和 `requestId`。在源码包 `packages/adapters/antigravity-desktop` 下使用 Node 22.19+ 或 24.x 预览。
+仅用于 Sidecar 写完派发登记后异常退出、且你已在 App 确认该条消息从未送达的情形。先核对 `data/pending/<请求ID>.json` 中的 `requestId` 和 `submittedAt`，以及 `data/starts/<startKey>.json` 中的工作目录和原始提示。首轮使用 CodexHost 线程 ID，续聊使用 pending 里的原生 `conversationId`。在源码包 `packages/adapters/antigravity-desktop` 下使用 Node 22.19+ 或 24.x 选择对应命令预览。
 
 ```powershell
+node recover-unsent.mjs --first <Host线程ID> <请求ID>
 node recover-unsent.mjs <原生对话ID> <请求ID>
 ```
 
 预览会输出这次检查的 `confirmation` 值。请等其他任务完成，退出原版 App、Sidecar 和使用这个账户的 CodexHost 服务，核对实际 Host 数据目录（自定义目录使用 `CODEXHOST_DATA_DIR`）。如仍确认未送达，保持离线并执行以下命令。
 
 ```powershell
+node recover-unsent.mjs --first <Host线程ID> <请求ID> --confirm-unsent <confirmation值>
 node recover-unsent.mjs <原生对话ID> <请求ID> --confirm-unsent <confirmation值>
 ```
 
-脚本只处理已过期且有前一轮回执的续聊。它会再次核对原生空闲状态、日志、步骤、执行边界和本地记录。已有 Stop、回执、传输失败登记或状态变化都会阻止恢复。成功后，原登记和待处理文件保留在 `data/unsent-<请求ID>/`。重新打开原线程，核对历史后自行决定是否发送下一条消息。脚本不会发消息、修改原生数据库或关闭进程。误认未送达可能造成重复执行，无法确认时请保留原记录。
+脚本只处理已过期的派发登记。首轮需有稳定的 Host 线程关联。若专用项目中已有匹配标题、其他活动对话或提交后更新的记录，脚本会拒绝恢复。Skill 和 Orchestrator 首轮还需核实预分配的候选会话为空且空闲，保留其 `unpaired` 记录。续聊需有前一轮回执，且原生空闲状态、日志、步骤和执行边界均能核实。已有 Stop、回执或传输失败登记时请保留原记录。
+
+成功后，原登记和待处理文件保留在 `data/unsent-<请求ID>/`。中途退出时，用原参数重新预览。若返回 `archived: true`，归档已完成。若返回 `confirmation`，再次确认未送达后可继续。发生冲突时请保留两处文件。脚本不会发消息、修改原生数据库或关闭进程。重新打开原线程，核对历史后自行决定是否发送下一条消息。误认未送达可能造成重复执行。
 
 ## 停用
 

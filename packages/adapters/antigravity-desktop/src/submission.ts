@@ -6,6 +6,7 @@ import type { Conversation, Start } from "./bridge.js";
 import { hasSkillReference } from "./skills.js";
 import { nativeAcceptance } from "./native-acceptance.js";
 import { dataRoot, isId } from "./paths.js";
+import { result } from "./receipt.js";
 
 export const submissionTimeout = 40_000;
 
@@ -125,16 +126,19 @@ export function submission(home: string, input: Start, turnId: string, threadId?
   const id = input.conversationId;
   if (id !== undefined && !isId(id)) throw new Error("Invalid Desktop conversation ID.");
   const turnKey = digest([input.cwd, turnId]);
-  const key = id ? id + "." + turnKey : threadId ? initialKey(input.cwd, threadId) : turnKey;
+  const firstKey = threadId ? initialKey(input.cwd, threadId) : turnKey;
+  const key = id ? id + "." + turnKey : firstKey;
   const file = join(dataRoot(home), "starts", key + ".json");
   const fingerprint = digest([input.cwd, input.text, input.model, input.planner]);
   return {
     key,
     async recover(signal: AbortSignal) {
-      if (id && threadId) {
-        const first = join(dataRoot(home), "starts", initialKey(input.cwd, threadId) + ".json");
+      if (id) {
+        // A retry can carry the ID learned from the first call. Without a thread
+        // identity that call used the turn key itself as its registration name.
+        const first = join(dataRoot(home), "starts", firstKey + ".json");
         const row = await read<Entry>(first);
-        if (row?.turnKey === turnKey && row.conversationId === id)
+        if (row?.conversationId === id && row.turnKey === (threadId ? turnKey : undefined))
           return recover(home, first, signal, fingerprint);
       }
       return recover(home, file, signal, fingerprint, !id && threadId ? turnKey : undefined);
@@ -299,19 +303,26 @@ export async function savedPrompts(root: string, conversationId: string) {
       recovered = true;
       const dir = join(root, "starts");
       for (const file of await readdir(dir).catch(() => [])) {
-        const name = file.startsWith(conversationId + ".") ? file.slice(37) : file;
+        const followUp = file.startsWith(conversationId + ".");
+        const name = followUp ? file.slice(37) : file;
         if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
         const row = await read<Entry>(join(dir, file)).catch(() => undefined);
         const turn = row?.turns?.[0];
         if (
-          row?.conversationId === conversationId &&
-          isId(row.requestId) &&
-          turn?.requestId === row.requestId &&
-          typeof turn.text === "string" &&
-          turn.text.trim() &&
-          !prompts.has(row.requestId)
+          !row ||
+          !isId(row.requestId) ||
+          turn?.requestId !== row.requestId ||
+          typeof turn.text !== "string" ||
+          !turn.text.trim() ||
+          prompts.has(row.requestId)
         )
-          prompts.set(row.requestId, turn.text);
+          continue;
+        // A bound follow-up can receive its Stop before the Sidecar commits the ID.
+        if (row.conversationId === undefined && followUp && row.expectedId === conversationId) {
+          const receipt = { conversationId, requestId: row.requestId };
+          if (!(await result(root, receipt, "").catch(() => undefined))) continue;
+        } else if (row.conversationId !== conversationId) continue;
+        prompts.set(row.requestId, turn.text);
       }
     }
     return prompts.get(requestId);

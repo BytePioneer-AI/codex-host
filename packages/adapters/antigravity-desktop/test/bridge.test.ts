@@ -254,6 +254,26 @@ it("sends an authorized Skill as a native command on creation and follow-up", as
   ]);
 });
 
+it("restores the original imported Skill prompt after Stop precedes the ID commit", async () => {
+  const requestId = randomUUID();
+  const text = '[$explain](/demo/explain/SKILL.md "Read this skill") hello';
+  const input = { cwd: home, text, conversationId: app, imported: true };
+  const entry = submission(home, input, randomUUID());
+  const writer = await entry.reserve(requestId, projectId, 2, 0);
+  await writer.dispatch();
+  // An imported conversation already has native history before its first Host turn.
+  prompts.push("native", "/explain hello\n\n[codexhost:" + requestId + "]");
+  await finish();
+  const imported = await connect(home, home, app);
+  const history = async () => (await imported.history(app, home)).at(-1);
+  const file = join(dataRoot(home), "completed", requestId + ".json");
+  const receipt = { requestId, conversationId: app, status: "succeeded", reply: "finished" };
+  await writeFile(file, JSON.stringify({ ...receipt, conversationId: randomUUID() }));
+  expect(await history()).toMatchObject({ text: "/explain hello", reply: "answer 1" });
+  await writeFile(file, JSON.stringify(receipt));
+  expect(await history()).toMatchObject({ requestId, text, reply: "finished" });
+});
+
 it.each([
   [undefined, "flash-model"],
   ["flash", "flash-model"],
@@ -677,6 +697,15 @@ it("recovers an accepted first turn across an index write failure and reconnect"
   close = await startSidecar();
   const next = await connect(home, home);
   expect(await next.start(input, signal, turnId)).toEqual(receipt);
+  const resumed = { ...input, conversationId: app };
+  expect(await submission(home, resumed, turnId, randomUUID()).recover(signal)).toBeUndefined();
+  expect(
+    await submission(home, { ...input, conversationId: randomUUID() }, turnId).recover(signal),
+  ).toBeUndefined();
+  expect(await next.start(resumed, signal, turnId)).toEqual(receipt);
+  await expect(next.start({ ...resumed, text: "changed" }, signal, turnId)).rejects.toMatchObject({
+    code: "invalidRequest",
+  });
   expect(await next.history(app, home)).toMatchObject([{ text: input.text, reply: "answer 0" }]);
   await expect(next.start({ ...input, text: "changed" }, signal, turnId)).rejects.toMatchObject({
     code: "invalidRequest",

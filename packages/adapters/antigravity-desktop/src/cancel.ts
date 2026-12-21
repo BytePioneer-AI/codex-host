@@ -81,6 +81,24 @@ function termination(data: Uint8Array) {
   if (reason !== undefined && lastStep !== undefined) return { reason, lastStep };
 }
 
+// Legacy transcript-only profiles have no native databases. Only the live
+// fullyIdle hook can confirm their visible planner, never an old saved notice.
+async function transcriptOnly(home: string, id: string) {
+  const app = join(home, ".gemini", "antigravity");
+  for (const path of [
+    join(app, "conversations", id + ".db"),
+    join(app, "conversation_summaries.db"),
+  ]) {
+    try {
+      await stat(path);
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    }
+  }
+  return true;
+}
+
 async function idleAt(home: string, id: string, step: number) {
   const path = join(home, ".gemini", "antigravity", "conversation_summaries.db");
   if (relative(path, await realpath(path)) || !(await stat(path)).isFile()) return false;
@@ -105,15 +123,22 @@ async function idleAt(home: string, id: string, step: number) {
 export async function executorConfirms(
   home: string,
   pending: { conversationId: string; marker: string; executorBoundary?: number },
-  turn: { inputStep: number; nextInput?: number; replyStep?: number | undefined },
+  turn: {
+    inputStep: number;
+    nextInput?: number;
+    plannerStep: number | undefined;
+    terminal: unknown;
+  },
   reason: "cancelled" | "normal",
 ): Promise<boolean> {
   const { executorBoundary: before, conversationId, marker } = pending;
-  const { inputStep, nextInput, replyStep } = turn;
-  if (before === undefined || !Number.isSafeInteger(inputStep) || inputStep < 0) return false;
+  const { inputStep, nextInput, plannerStep } = turn;
+  if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
   if (nextInput !== undefined && (!Number.isSafeInteger(nextInput) || nextInput <= inputStep))
     return false;
-  if (reason === "normal" && (replyStep === undefined || nextInput !== undefined)) return false;
+  if (reason === "normal" && plannerStep === undefined) return false;
+  if (before === undefined)
+    return reason === "normal" && nextInput === undefined && transcriptOnly(home, conversationId);
   const confirmed = await withConversation(home, conversationId, (db) => {
     // Desktop stores numeric step types: USER_INPUT (14), SYSTEM_MESSAGE
     // (101), PLANNER_RESPONSE (15). The database can lead the visible log.
@@ -122,12 +147,12 @@ export async function executorConfirms(
         "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data, " +
           "(SELECT max(idx) FROM steps) AS lastStep, " +
           "(SELECT min(idx) FROM steps WHERE idx > ? AND step_type = 14) AS nextUser, " +
-          "EXISTS (SELECT 1 FROM steps WHERE idx = ? AND step_type = 15 AND status = 3) AS plannerDone " +
+          "(SELECT status FROM steps WHERE idx = ? AND step_type = 15) AS plannerStatus " +
           "FROM executor_metadata WHERE idx > ? AND EXISTS " +
           "(SELECT 1 FROM steps WHERE idx = ? AND step_type IN (14,101) AND instr(step_payload, ?) > 0) " +
           "ORDER BY idx DESC",
       )
-      .iterate(inputStep, replyStep ?? null, before, inputStep, Buffer.from(marker));
+      .iterate(inputStep, plannerStep ?? null, before, inputStep, Buffer.from(marker));
     for (const row of rows) {
       if (!(row.data instanceof Uint8Array) || typeof row.lastStep !== "number") return false;
       const end = termination(row.data);
@@ -136,17 +161,21 @@ export async function executorConfirms(
       if (nextInput !== undefined && end.lastStep >= nextInput) continue;
       if (typeof row.nextUser === "number" && end.lastStep >= row.nextUser) continue;
       if (reason === "cancelled") return end.reason === 2; // USER_CANCELED
-      // NO_TOOL_CALL or TERMINAL_STEP_TYPE, with the exact final planner step.
+      // NO_TOOL_CALL or TERMINAL_STEP_TYPE with the same planner DONE (3) or ERROR (7).
+      // A subsequent input in both stores closes the slice even if the App
+      // is now busy on that newer turn. Never skip past intervening work.
       return (
-        row.plannerDone === 1 &&
+        row.plannerStatus === (turn.terminal === "ERROR" ? 7 : 3) &&
         (end.reason === 4 || end.reason === 8) &&
-        end.lastStep === replyStep &&
-        end.lastStep === row.lastStep
+        end.lastStep === plannerStep &&
+        (nextInput === undefined
+          ? row.nextUser === null && end.lastStep === row.lastStep
+          : row.nextUser === nextInput && end.lastStep === nextInput - 1)
       );
     }
     return false;
   });
   if (!confirmed) return false;
-  if (reason === "cancelled") return true;
-  return replyStep !== undefined && idleAt(home, conversationId, replyStep).catch(() => false);
+  if (reason === "cancelled" || nextInput !== undefined) return true;
+  return plannerStep !== undefined && idleAt(home, conversationId, plannerStep).catch(() => false);
 }

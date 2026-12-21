@@ -512,6 +512,25 @@ it("pin writes publish delegation and Fork isolation, excluding pinned subtrees 
   );
 });
 
+it("excludes a pinned delegation child from the archive descendant count and tree cascade", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  for (const id of ["root", "child"]) add(id);
+  host.parents = { child: "root" };
+  await call("workspace/pinSession", { sessionId: "child" });
+  const page = await list();
+  assert.equal(
+    page.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    0,
+  );
+  await call("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root"],
+  );
+  assert.deepEqual([...host.archivedIds], ["root"]);
+});
+
 it("does not reject or replay a confirmed pin when the following tree refresh fails", async (t) => {
   const { host, add, list, call } = fixture(t);
   add("child");

@@ -239,6 +239,14 @@ function __codexhostDesktopShellInit(config) {
       returnHome: () => invoke("host_switch_return_home"),
     });
 
+    window.__codexhostWindows = Object.freeze({
+      openSession: (route, title) =>
+        invoke("window_open_session", {
+          route: String(route ?? ""),
+          title: typeof title === "string" && title.trim().length > 0 ? title.trim() : null,
+        }),
+    });
+
     // Native macOS menu bar selections are routed into the Web UI's shortcut
     // registry through this dispatcher. The menu only exists while the Web page
     // is interactive, so no pending-command queue is needed.

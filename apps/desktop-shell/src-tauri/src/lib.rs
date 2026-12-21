@@ -16,6 +16,7 @@ mod notifications;
 mod open_url;
 mod preview_window;
 mod readiness;
+mod session_window;
 mod sidebar_webview;
 mod startup_log;
 mod system_fonts;
@@ -1458,7 +1459,9 @@ fn window_minimize(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<(
         .window()
         .minimize()
         .map_err(|error| error.to_string())?;
-    schedule_window_hidden_refresh(webview.app_handle());
+    if webview.label() == MAIN {
+        schedule_window_hidden_refresh(webview.app_handle());
+    }
     Ok(())
 }
 
@@ -1524,6 +1527,30 @@ fn window_chrome_state(
 }
 
 #[tauri::command]
+fn window_open_session(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    route: String,
+    title: Option<String>,
+) -> Result<String, String> {
+    let current_url = require_active_web_window(&webview, &shell)?;
+    let base_url = {
+        let view = shell.view.lock().unwrap();
+        let home_login = view
+            .home_login
+            .as_ref()
+            .ok_or_else(|| "Home computer login is not available".to_owned())?;
+        if is_same_web_origin(&current_url, home_login) {
+            home_login.clone()
+        } else {
+            current_url
+        }
+    };
+    session_window::open(&app, &base_url, route.trim(), title.as_deref())
+}
+
+#[tauri::command]
 fn window_visibility_get(
     webview: tauri::Webview,
     shell: State<'_, Shell>,
@@ -1535,6 +1562,12 @@ fn window_visibility_get(
         window.is_minimized().unwrap_or(false),
         window_is_occluded(&window),
     );
+    if webview.label() != MAIN {
+        return Ok(WindowVisibilityState {
+            hidden,
+            revision: 0,
+        });
+    }
     let mut visibility = shell.visibility.lock().unwrap();
     let _ = visibility.update(hidden);
     Ok(visibility.state())
@@ -1786,9 +1819,13 @@ fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<()
         .authorize_main_web(webview.label(), &url)
 }
 
+fn is_shell_web_window_label(label: &str) -> bool {
+    label == MAIN || session_window::is_session_window_label(label)
+}
+
 fn require_active_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
-    if webview.label() != MAIN {
-        return Err("Desktop shell commands are only available on the main window".into());
+    if !is_shell_web_window_label(webview.label()) {
+        return Err("Desktop shell commands are only available on CodexHost web windows".into());
     }
     let current_url = webview.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
@@ -1805,8 +1842,8 @@ pub(crate) fn require_window_chrome_window(
     webview: &tauri::Webview,
     shell: &Shell,
 ) -> Result<(), String> {
-    if webview.label() != MAIN {
-        return Err("Window chrome commands are only available on the main window".into());
+    if !is_shell_web_window_label(webview.label()) {
+        return Err("Window chrome commands are only available on CodexHost web windows".into());
     }
     let current_url = webview.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
@@ -2364,6 +2401,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_minimize,
             window_toggle_maximize,
             window_close,
+            window_open_session,
             window_set_theme,
             window_chrome_state,
             context_menu::show_page_menu,
@@ -2402,7 +2440,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             if window.label() != MAIN {
                 #[cfg(target_os = "macos")]
                 if matches!(event, WindowEvent::Destroyed)
-                    && preview_window::is_preview_window_label(window.label())
+                    && (preview_window::is_preview_window_label(window.label())
+                        || session_window::is_session_window_label(window.label()))
                 {
                     let app = window.app_handle();
                     let main_visible = app
@@ -2410,6 +2449,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .is_some_and(|main| main.is_visible().unwrap_or(false));
                     if !main_visible
                         && !preview_window::has_other_preview_windows(app, window.label())
+                        && !session_window::has_other_session_windows(app, window.label())
                     {
                         apply_dock_policy_while_hidden(app);
                     }

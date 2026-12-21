@@ -39,6 +39,7 @@ import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
+import { registerOpenInNewWindowSidebarAction } from "./open-in-new-window-action.tsx";
 import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
@@ -831,6 +832,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
   registerCopyConversationMarkdownAction(ctx);
+  registerOpenInNewWindowSidebarAction(ctx);
   registerDetachThreadParentAction(ctx);
   registerPreviewFloatingChat(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {

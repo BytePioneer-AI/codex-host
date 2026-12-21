@@ -244,6 +244,35 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
   });
 
+  it("merges confirmed tree descendants when a restored root is omitted from the response", async () => {
+    let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveRpc = resolve;
+        }),
+    );
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+      }),
+    );
+    model.replaceBaseline({
+      items: [],
+      archivedSessionIds: [],
+      pinnedSessionIds: [child],
+    });
+
+    const pending = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
+
+    resolveRpc({ ok: true, value: { archivedSessionIds: ["child"] } });
+    await pending;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["child"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
+  });
+
   it("defaults to single scope and applies only the requested Session", async () => {
     const archiveSessionMock = vi.fn(async () => ({
       ok: true as const,

@@ -281,18 +281,19 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
           });
           if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
             // Apply this write only: complete unary sets can predate other writes or frames.
-            if (result.value.archivedSessionIds.includes(sessionId)) {
-              if (scope === "tree") {
-                // A tree archive confirms descendants the sidebar never loaded; merge
-                // every confirmed id into the local set and drop their pins.
-                const confirmed = result.value.archivedSessionIds;
+            if (scope === "tree") {
+              // A tree archive confirms descendants the sidebar never loaded; merge every
+              // confirmed id into the local set and drop their pins. A restored root is
+              // omitted from the response and must not be re-archived locally.
+              const confirmed = result.value.archivedSessionIds;
+              if (confirmed.length > 0) {
                 this.installArchived([...new Set([...this.archivedSessionIds, ...confirmed])]);
                 const confirmedSet = new Set(confirmed);
                 this.installPinned(this.pinnedSessionIds.filter((id) => !confirmedSet.has(id)));
-              } else {
-                this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
-                this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
               }
+            } else if (result.value.archivedSessionIds.includes(sessionId)) {
+              this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+              this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
             }
           }
           return result;

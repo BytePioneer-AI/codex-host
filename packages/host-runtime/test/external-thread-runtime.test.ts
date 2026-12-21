@@ -2423,8 +2423,8 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
     await adapter.close();
   });
 
-  it.each(["mapped", "imported", "brokered"] as const)(
-    "loads %s history before a cold turn without independent reads",
+  it.each(["mapped", "imported", "imported with independent reads", "brokered"] as const)(
+    "loads %s history before a cold turn",
     async (source) => {
       const directory = await mkdtemp(path.join(os.tmpdir(), "cx-history-"));
       const store = new MappingStore({ directory });
@@ -2443,6 +2443,12 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
         outcome: { status: "succeeded" },
       };
       const snapshot = { turns: [prior] };
+      const importedSource = source.startsWith("imported");
+      if (source === "imported with independent reads") {
+        // The independent read has not finished when the first Turn would be admitted.
+        const background = Promise.withResolvers<{ ok: true; value: HostThreadSnapshot }>();
+        adapter.readSnapshot = () => background.promise;
+      }
       const catalog = adapter.catalog;
       const session = new FakeHarnessSession(harnessId, catalog, undefined, nativeRef, snapshot);
       vi.spyOn(adapter, "open").mockResolvedValue({ ok: true, value: session });
@@ -2467,7 +2473,7 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
       try {
         await repository.initialize();
         let threadId = hostThreadId;
-        if (source === "imported") {
+        if (importedSource) {
           const candidate = {
             nativeSessionId: nativeRef.nativeSessionId,
             cwd: "/synthetic",
@@ -2511,13 +2517,16 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
         if (resolved.kind !== "external") throw new Error(JSON.stringify(resolved));
         const expected = [
           {
-            ...(source !== "imported" ? { id: "turn-prior" } : {}),
+            ...(!importedSource ? { id: "turn-prior" } : {}),
             items: [{ type: "userMessage", content: [{ type: "text", text: "old question" }] }],
           },
         ];
         expect(resolved.thread.turns).toMatchObject(expected);
         expect(resolved.thread.hasLoadedHistory).toBe(true);
         expect(resolved.historyFresh).toBe(true);
+        expect(await repository.find(threadId)).toMatchObject({
+          turnMappings: [{ nativeTurnRef }],
+        });
       } finally {
         await broker?.close();
         await server?.close();

@@ -3037,10 +3037,12 @@ export class ExternalThreadRuntime {
           message: "External Native Session is unavailable",
         });
       }
-      const canReadIndependently =
-        adapter.readSnapshot !== undefined && session.supportsIndependentSnapshotRead !== false;
-      // A resumed Session may already have native history even with no Host mappings.
-      if (options?.skipInitialSnapshot && (createdNewSession || canReadIndependently)) {
+      // Establish the historical Turn identities before admitting live work on an unmapped Session.
+      const canHydrateInBackground =
+        currentRecord.turnMappings.length > 0 &&
+        adapter.readSnapshot !== undefined &&
+        session.supportsIndependentSnapshotRead !== false;
+      if (options?.skipInitialSnapshot && (createdNewSession || canHydrateInBackground)) {
         const effectiveState = session.initialState;
         const effectiveModel = effectiveState.effectiveModel ?? restoredSelection?.model;
         const effectiveThinkingOptionId =
@@ -3085,7 +3087,7 @@ export class ExternalThreadRuntime {
           transportModelId,
           preserveStoredModelOnFallback,
         });
-        if (!thread.historyHydrated && canReadIndependently && finalRecord.nativeSessionRef) {
+        if (!thread.historyHydrated && canHydrateInBackground && finalRecord.nativeSessionRef) {
           void this.#hydrateColdHistoryInBackground(thread, adapter, finalRecord.nativeSessionRef);
         }
         return { kind: "external", thread, historyFresh: false };

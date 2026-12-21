@@ -73,6 +73,7 @@ describe("Grok account discovery", () => {
     "stops the wrapped usage process on %s",
     async (reason) => {
       const home = await mkdtemp(path.join(os.tmpdir(), "grok cleanup "));
+      const controller = new AbortController();
       try {
         const options = await unifiedFixture(
           home,
@@ -84,7 +85,6 @@ describe("Grok account discovery", () => {
           setTimeout(() => process.exit(1), 10000);
       `,
         );
-        const controller = new AbortController();
         if (reason === "deadline") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const result = fetchGrokAccount({
           ...options,
@@ -101,7 +101,9 @@ describe("Grok account discovery", () => {
         });
         if (reason === "abort") controller.abort();
         if (reason === "deadline") {
-          await vi.advanceTimersByTimeAsync(15_000);
+          // Leave time for tree cleanup before the Host stops waiting at 12s.
+          await vi.advanceTimersByTimeAsync(9_000);
+          expect(await Promise.race([result, Promise.resolve("still pending")])).toBeNull();
           vi.useRealTimers();
         }
         expect(await result).toBeNull();
@@ -110,6 +112,7 @@ describe("Grok account discovery", () => {
         await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 4_000 });
       } finally {
         vi.useRealTimers();
+        controller.abort();
         await rm(home, { recursive: true, force: true });
       }
     },

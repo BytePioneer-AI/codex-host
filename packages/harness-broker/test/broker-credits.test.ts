@@ -38,6 +38,7 @@ async function fixture(withCredits = true) {
   const refreshCredits = client.refreshCredits;
   if (!readCredits || !refreshCredits) throw new Error("Expected quota capability");
   return {
+    adapter: client,
     client: {
       credits: readCredits,
       refreshCredits,
@@ -48,6 +49,23 @@ async function fixture(withCredits = true) {
     inspectAccount,
   };
 }
+
+it("preserves the credential refresh restriction for all account inspection paths", async () => {
+  const { adapter, native, inspectAccount } = await fixture();
+  const readOnly = { allowCredentialRefresh: false };
+  await adapter.inspectAccount(readOnly);
+  expect(inspectAccount).toHaveBeenLastCalledWith(readOnly);
+
+  // A single-account plugin also serves list requests through inspectAccount.
+  const refresh = { refresh: true, ...readOnly };
+  await adapter.inspectAccounts(refresh);
+  expect(inspectAccount).toHaveBeenLastCalledWith(refresh);
+
+  const inspectAccounts = vi.fn(async () => []);
+  Object.assign(native, { inspectAccounts });
+  await adapter.inspectAccounts(readOnly);
+  expect(inspectAccounts).toHaveBeenCalledWith(readOnly);
+});
 
 it("does not advertise quota when the plugin disables that optional capability", async () => {
   const client = new BrokeredHarnessAdapter({

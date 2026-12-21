@@ -11,6 +11,8 @@ export const GROK_CREDITS_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/billing
 /** The native CLI reads the subscription name from here (`subscription_tier_display`). */
 export const GROK_SETTINGS_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/settings";
 const REQUEST_TIMEOUT_MS = 15_000;
+// Leave room for two bounded Windows cleanup attempts inside the Host's 12s inspection.
+const USAGE_TIMEOUT_MS = 8_000;
 /** The plan is optional decoration, so it never delays the quota for long. */
 const PLAN_TIMEOUT_MS = 2_000;
 
@@ -262,7 +264,7 @@ function readUsage(
     const chunks: Buffer[] = [];
     let bytes = 0;
     let done = false;
-    const timer = setTimeout(stop, REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(stop, USAGE_TIMEOUT_MS);
     function finish(output: string | null) {
       if (done) return;
       done = true;

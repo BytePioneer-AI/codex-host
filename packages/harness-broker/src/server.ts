@@ -9,6 +9,7 @@ import type {
   HarnessError,
   HarnessOutput,
   HarnessSession,
+  InspectHarnessAccountInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
 
@@ -96,6 +97,15 @@ interface ConnectionState {
 export interface HarnessBrokerServer {
   readonly descriptor: HarnessBrokerDescriptorV1;
   close(): Promise<void>;
+}
+
+function accountInspectionArgs(params: unknown): [] | [InspectHarnessAccountInput] {
+  const { refresh, allowCredentialRefresh } = harnessAccountListParamsSchema.parse(params);
+  if (refresh === undefined && allowCredentialRefresh === undefined) return [];
+  const input: InspectHarnessAccountInput = {};
+  if (refresh !== undefined) input.refresh = refresh;
+  if (allowCredentialRefresh !== undefined) input.allowCredentialRefresh = allowCredentialRefresh;
+  return [input];
 }
 
 function harnessError(message: string, retryable = true): HarnessError {
@@ -553,26 +563,15 @@ export async function startHarnessBrokerServer(input: {
         return credits;
       }
       if (request.method === "adapter.inspectAccount") {
-        const { refresh } = harnessAccountListParamsSchema.parse(request.params);
-        const account =
-          refresh === undefined
-            ? await input.adapter.inspectAccount?.()
-            : await input.adapter.inspectAccount?.({ refresh });
+        const args = accountInspectionArgs(request.params);
+        const account = await input.adapter.inspectAccount?.(...args);
         return harnessAccountSnapshotSchema.nullable().parse(account ?? null);
       }
       if (request.method === "adapter.inspectAccounts") {
-        const { refresh } = harnessAccountListParamsSchema.parse(request.params);
+        const args = accountInspectionArgs(request.params);
         const raw = input.adapter.inspectAccounts
-          ? refresh === undefined
-            ? await input.adapter.inspectAccounts()
-            : await input.adapter.inspectAccounts({ refresh })
-          : input.adapter.inspectAccount
-            ? [
-                refresh === undefined
-                  ? await input.adapter.inspectAccount()
-                  : await input.adapter.inspectAccount({ refresh }),
-              ].filter((entry): entry is NonNullable<typeof entry> => entry != null)
-            : [];
+          ? await input.adapter.inspectAccounts(...args)
+          : [await input.adapter.inspectAccount?.(...args)].filter((entry) => entry != null);
         return raw
           .map((entry) => harnessAccountSnapshotSchema.safeParse(entry))
           .filter((parsed) => parsed.success)

@@ -147,7 +147,6 @@ export function RelayControl({
   kind,
   relay,
   protocol,
-  onProtocolChange: _onProtocolChange,
   busy,
   onChange,
   onRefresh,
@@ -160,7 +159,6 @@ export function RelayControl({
   kind: WebRelayKind;
   relay: NonNullable<WebAccessState["relay"]>;
   protocol: WebRelayProtocol;
-  onProtocolChange(next: WebRelayProtocol): void;
   busy: boolean;
   onChange(enabled: boolean, settings?: WebRelaySetSettings): void;
   onRefresh(): void;

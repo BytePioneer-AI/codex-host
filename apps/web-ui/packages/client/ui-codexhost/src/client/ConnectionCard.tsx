@@ -126,20 +126,13 @@ export function ConnectionCard({
       : addresses.some((entry) => entry.kind === "lan")
         ? "lan"
         : "tailscale-https");
-  // Active legacy v1 connections and saved/prefilled v1 configs keep their protocol until
-  // migrated; new setups always default to v2.
-  const isSavedV1ForKind = (target: "official" | "self-hosted"): boolean => {
-    if (relay === undefined) return false;
-    if (relay.kind === target && relay.protocol === "v1") return true;
-    if (relay.protocol === "v2") return false;
-    return target === "official"
-      ? relay.officialHostname !== undefined
-      : relay.customHost !== undefined || relay.customHostname !== undefined;
-  };
+  // Only keep a relay card on legacy v1 while that card itself is actively running v1;
+  // inactive cards and new setups always default to v2.
   const selectedRelayKind = method === "relay" ? "official" : "self-hosted";
-  const activeRelayProtocol: WebRelayProtocol = relay?.enabled
-    ? (relay.state.protocol ?? relay.protocol ?? "v1")
-    : isSavedV1ForKind(selectedRelayKind)
+  const activeRelayProtocol: WebRelayProtocol =
+    relay?.enabled &&
+    relay.kind === selectedRelayKind &&
+    (relay.state.protocol ?? relay.protocol ?? "v1") === "v1"
       ? "v1"
       : "v2";
   const [selectedUrl, setSelectedUrl] = useState<string>();
@@ -501,7 +494,6 @@ export function ConnectionCard({
               kind={method === "relay" ? "official" : "self-hosted"}
               relay={relay}
               protocol={activeRelayProtocol}
-              onProtocolChange={() => undefined}
               busy={busy}
               onChange={onRelay}
               onRefresh={onRefresh}

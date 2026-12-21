@@ -2420,6 +2420,61 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
     await adapter.close();
   });
 
+  it("loads existing history before a cold turn when the adapter cannot read it independently", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-cold-history-"));
+    const store = new MappingStore({ directory });
+    const repository = new ExternalThreadRepository(store);
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const nativeRef = nativeSessionRefSchema.parse({
+      harnessId,
+      nativeSessionId: "native-prior",
+      formatVersion: 1,
+    });
+    const nativeTurnRef = nativeTurnRefSchema.parse({ ...nativeRef, nativeTurnKey: "prior" });
+    const prior: HostThreadSnapshot["turns"][number] = {
+      nativeTurnRef,
+      input: [{ type: "text", text: "old question" }],
+      items: [],
+      outcome: { status: "succeeded" },
+    };
+    const snapshot = { turns: [prior] };
+    const catalog = adapter.catalog;
+    const session = new FakeHarnessSession(harnessId, catalog, undefined, nativeRef, snapshot);
+    vi.spyOn(adapter, "open").mockResolvedValue({ ok: true, value: session });
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+    try {
+      await repository.initialize();
+      const provisional = {
+        hostThreadId,
+        createRequestId: "create-prior",
+        harnessId,
+        cwd: "/synthetic",
+        transportModelId: "codexhost/pi-native",
+        ephemeral: false,
+        historyMode: "paginated" as const,
+      };
+      await store.createProvisional(provisional);
+      const turnMappings = [{ hostTurnId: hostTurnIdSchema.parse("turn-prior"), nativeTurnRef }];
+      await store.commitReady({ hostThreadId, nativeSessionRef: nativeRef, turnMappings });
+      const resolved = await runtime.resolve(hostThreadId, { skipInitialSnapshot: true });
+      expect(resolved.kind).toBe("external");
+      if (resolved.kind !== "external") return;
+      const expected = [{ id: "turn-prior", items: [{ type: "userMessage" }] }];
+      expect(resolved.thread.turns).toMatchObject(expected);
+      expect(resolved.thread.hasLoadedHistory).toBe(true);
+    } finally {
+      await session.close();
+      await adapter.close();
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("skips synchronous session.readSnapshot during cold resolve with skipInitialSnapshot and hydrates in background", async () => {
     const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const created = await adapter.open({ kind: "create", cwd: "/synthetic" });

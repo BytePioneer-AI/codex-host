@@ -3048,7 +3048,12 @@ export class ExternalThreadRuntime {
           message: "External Native Session is unavailable",
         });
       }
-      if (options?.skipInitialSnapshot === true) {
+      // Adapters without independent reads cannot hydrate after a Turn starts.
+      // Restore known history before admission so live snapshots remain complete.
+      if (
+        options?.skipInitialSnapshot === true &&
+        (adapter.readSnapshot || currentRecord.turnMappings.length === 0)
+      ) {
         const effectiveState = session.initialState;
         const effectiveModel = effectiveState.effectiveModel ?? restoredSelection?.model;
         const effectiveThinkingOptionId =

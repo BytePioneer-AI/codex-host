@@ -175,14 +175,14 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   };
   for (const session of sessions) recordRoomMembership(session);
 
-  // Prune hidden group members from trees while promoting visible descendants
-  // (e.g., standalone child sessions delegated from a hidden group member).
+  // Prune hidden group members from Recents (including pinned ones, which stay
+  // in the top Pinned section) while promoting visible non-hidden descendants.
   const visibleRoots =
     hiddenMemberIds.size === 0
       ? sessions
       : pruneThreadTree(
           sessions as readonly (T & { tree?: { children?: readonly T[] } })[],
-          (session) => !session.pinned && hiddenMemberIds.has(session.id),
+          (session) => hiddenMemberIds.has(session.id),
         );
 
   const visibleMembersByRoomId = new Map<string, T[]>();

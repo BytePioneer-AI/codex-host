@@ -344,6 +344,7 @@ export const en = {
   "member.edit": "Edit name & note",
   "member.sidebarVisibleTooltip": "Shown in sidebar (click to hide)",
   "member.sidebarHiddenTooltip": "Hidden in sidebar (click to show)",
+  "member.sidebarHiddenPinnedTooltip": "Hidden in regular lists (kept in Pinned; click to show)",
   "member.remove": "Remove from group",
   "member.removeTitle": "Remove {name}?",
   "member.removeDesc":
@@ -1122,6 +1123,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "member.edit": "编辑名称与备注",
   "member.sidebarVisibleTooltip": "在侧栏显示（点击隐藏）",
   "member.sidebarHiddenTooltip": "已在侧栏隐藏（点击显示）",
+  "member.sidebarHiddenPinnedTooltip": "已在普通列表隐藏（置顶区保留，点击在侧栏显示）",
   "member.remove": "移出群聊",
   "member.removeTitle": "移出成员「{name}」？",
   "member.removeDesc": "仅解除群聊绑定，历史发言会保留在时间线中，其原生会话不受影响。",

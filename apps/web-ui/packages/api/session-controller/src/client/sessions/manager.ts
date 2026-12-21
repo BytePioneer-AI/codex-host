@@ -1311,6 +1311,10 @@ function applyMutation(
       );
       if (index === -1) return [mutation.summary, ...summaries];
       const existing = summaries[index]!;
+      const nextUpdatedAt =
+        mutation.kind === "upsert" && mutation.summary.updatedAt > existing.updatedAt
+          ? mutation.summary.updatedAt
+          : existing.updatedAt;
       const filled: SessionSummary = {
         ...existing,
         // Blank only lowers: a stale true (session-added racing the local
@@ -1320,6 +1324,7 @@ function applyMutation(
           ? {
               agentAvailable: mutation.summary.agentAvailable,
               running: mutation.summary.running,
+              updatedAt: nextUpdatedAt,
             }
           : {}),
         ...(existing.cwd === undefined && mutation.summary.cwd !== undefined
@@ -1338,7 +1343,8 @@ function applyMutation(
         filled.origin === existing.origin &&
         filled.blank === existing.blank &&
         filled.agentAvailable === existing.agentAvailable &&
-        filled.running === existing.running
+        filled.running === existing.running &&
+        filled.updatedAt === existing.updatedAt
       )
         return summaries as SessionSummary[];
       const next = [...summaries];

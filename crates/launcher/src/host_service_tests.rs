@@ -412,4 +412,14 @@ fn serve_command_passes_node_runtime_flags_before_entrypoint() {
             expected_entrypoint.as_os_str(),
         ]
     );
+    #[cfg(target_os = "macos")]
+    assert!(command.get_envs().any(|(key, value)| {
+        key == crate::LAUNCHER_EXEC_DISCLAIMED_ENV && value == Some(std::ffi::OsStr::new("1"))
+    }));
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        !command
+            .get_envs()
+            .any(|(key, _)| key == crate::LAUNCHER_EXEC_DISCLAIMED_ENV)
+    );
 }

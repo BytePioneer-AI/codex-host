@@ -5442,13 +5442,20 @@ describe("Antigravity idle wake Turns", () => {
     try {
       expect(session.capabilities.confirmedSteer).toBe("text");
       expect(session.capabilities.steer).toBe(true);
-      // Image attachments are refused before dispatch (notTaken).
+      // Image attachments and inline data:image URIs are refused before dispatch (notTaken).
       await expect(
         session.execute({
           type: "turn.steer",
           turnId: turnId("t1"),
           input: [{ type: "text", text: "with image" }],
           imagePaths: ["/tmp/img.png"],
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+      await expect(
+        session.execute({
+          type: "turn.steer",
+          turnId: turnId("t1"),
+          input: [{ type: "text", text: "data:image/png;base64,iVBORw0KGgo=" }],
         }),
       ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
       expect(transport.steer).not.toHaveBeenCalled();

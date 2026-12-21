@@ -13859,43 +13859,54 @@ export class AppServerHost {
     if (!this.#externalAdapters.has(thread.harnessId)) {
       throw new ExternalSteerError(-32070, "Harness is unavailable");
     }
-    await insertNativeSteer(thread, input, {
-      rewriteMentions: async (text) => {
-        const rewritten = input.group ? text : await this.#rewriteExternalDelegationMentions(text);
-        if (await this.#sharedHarnessDisabled(thread.harnessId)) {
-          throw new ExternalSteerError(-32070, "Harness is unavailable");
-        }
-        return rewritten;
-      },
-      beforeExecute: () => {
-        if (!this.#externalAdapters.has(thread.harnessId)) {
-          throw new ExternalSteerError(-32070, "Harness is unavailable");
-        }
-        if (!preserveGroupSticky) this.#groups.clearStickyReply(thread.id);
-      },
-      project: async (turnId, item, clientUserMessageId) => {
-        // A later accepted 1:1 steer makes even a previously group-steered Turn private.
-        if (!preserveGroupSticky)
-          this.#groups.clearStickyReply(thread.id, { steerActiveTurn: true, turnId });
-        const projection = projectedTurn(thread, turnId);
-        if (clientUserMessageId) {
-          projection.projector.bindUserMessageClientId(item.itemId, clientUserMessageId);
-        }
-        await this.#projectHarnessOutput(thread, {
-          kind: "event",
-          event: { type: "item.started", turnId, item },
-        });
-        await this.#projectHarnessOutput(thread, {
-          kind: "event",
-          event: {
-            type: "item.completed",
-            turnId,
-            snapshot: { item, outcome: { status: "succeeded" } },
-          },
-        });
-      },
-      diagnose: (error) => this.#diagnose(error),
-    });
+    try {
+      await insertNativeSteer(thread, input, {
+        rewriteMentions: async (text) => {
+          const rewritten = input.group
+            ? text
+            : await this.#rewriteExternalDelegationMentions(text);
+          if (await this.#sharedHarnessDisabled(thread.harnessId)) {
+            throw new ExternalSteerError(-32070, "Harness is unavailable");
+          }
+          return rewritten;
+        },
+        beforeExecute: () => {
+          if (!this.#externalAdapters.has(thread.harnessId)) {
+            throw new ExternalSteerError(-32070, "Harness is unavailable");
+          }
+          if (!preserveGroupSticky) this.#groups.clearStickyReply(thread.id);
+        },
+        project: async (turnId, item, clientUserMessageId) => {
+          // A later accepted 1:1 steer makes even a previously group-steered Turn private.
+          if (!preserveGroupSticky)
+            this.#groups.clearStickyReply(thread.id, { steerActiveTurn: true, turnId });
+          const projection = projectedTurn(thread, turnId);
+          if (clientUserMessageId) {
+            projection.projector.bindUserMessageClientId(item.itemId, clientUserMessageId);
+          }
+          await this.#projectHarnessOutput(thread, {
+            kind: "event",
+            event: { type: "item.started", turnId, item },
+          });
+          await this.#projectHarnessOutput(thread, {
+            kind: "event",
+            event: {
+              type: "item.completed",
+              turnId,
+              snapshot: { item, outcome: { status: "succeeded" } },
+            },
+          });
+        },
+        diagnose: (error) => this.#diagnose(error),
+      });
+    } catch (error) {
+      if (!preserveGroupSticky && error instanceof ExternalSteerOutcomeUnknownError) {
+        // Private 1:1 input may have entered this active Turn even when confirmation
+        // failed or timed out; suppress group auto-publication for the Turn.
+        this.#groups.clearStickyReply(thread.id, { steerActiveTurn: true, turnId: input.turnId });
+      }
+      throw error;
+    }
     return {
       turnId: input.turnId,
       gate: { promise: Promise.resolve(), resolve: () => undefined },

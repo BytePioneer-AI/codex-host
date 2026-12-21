@@ -1629,7 +1629,10 @@ export class AntigravitySession implements HarnessSession {
       return err("invalidState", "Antigravity steer target is not accepting input");
 
     const dbPath = turn.dbPath;
-    const beforeIdx = (await readNativeMaxStepIndex(dbPath)) ?? -1;
+    const beforeIdx = await readNativeMaxStepIndex(dbPath);
+    if (beforeIdx === null) {
+      return err("invalidState", "Antigravity native history watermark is unavailable");
+    }
     if (
       this.#closed ||
       this.#faulted ||
@@ -1642,6 +1645,9 @@ export class AntigravitySession implements HarnessSession {
     }
 
     const parts = promptParts(command);
+    if (parts.some((part) => part.type === "image")) {
+      return err("invalidState", "Antigravity native steer does not support image attachments");
+    }
     const expectedText = parts
       .filter((part): part is { type: "text"; text: string } => part.type === "text")
       .map((part) => part.text)

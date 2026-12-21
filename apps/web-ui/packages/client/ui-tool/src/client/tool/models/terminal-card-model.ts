@@ -4,7 +4,10 @@ import type {
   TerminalBlockProps,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
+import {
+  isAbsoluteWorkspacePath,
+  resolveWorkspacePath,
+} from "@deepseek-ai/dsh-util-workspace-path";
 import { hasSpillNotice } from "@deepseek-ai/dsh-spill-policy/notice";
 import type { ToolCallBlock } from "./tool-call-model.ts";
 import { parsedToolCall, singleResultText } from "./raw-tool-call.ts";
@@ -230,6 +233,21 @@ function shellCall(name: string, args: Record<string, unknown>): ShellCall | nul
 }
 
 /**
+ * Read a result-recorded absolute path from settled tool metadata.
+ * Bash calls that omit `description` use an absolute recorded `cwd` to identify
+ * one-shot foreground executions (matching upstream DSH 0.3.0 semantics), while
+ * persistent shells without a recorded `cwd` stay on the generic result body.
+ */
+function recordedAbsolutePath(meta: unknown, key: string): string | undefined {
+  if (typeof meta !== "object" || meta === null || Array.isArray(meta)) return undefined;
+  const raw = (meta as Record<string, unknown>)[key];
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "" || !isAbsoluteWorkspacePath(trimmed)) return undefined;
+  return normalizeSegments(trimmed);
+}
+
+/**
  * Identify a settled root call from the persistent Bash or PowerShell tool.
  * Its result stays on the generic input/output path because the persistent
  * shell can report resets and partial output without one process exit status.
@@ -240,7 +258,8 @@ export function isSettledPersistentShellCall(block: ToolCallBlock): boolean {
   if (!("kind" in block) || block.parentCallId !== undefined) return false;
   const parsed = parsedToolCall(block);
   if (parsed === null) return false;
-  return shellCall(parsed.name, parsed.args)?.persistent === true;
+  if (shellCall(parsed.name, parsed.args)?.persistent !== true) return false;
+  return recordedAbsolutePath(block.meta, "cwd") === undefined;
 }
 
 /**
@@ -330,15 +349,17 @@ export function terminalCardModel(
       },
     };
   }
-  if (block.isError || (call.kind === "shell" && call.persistent) || isSpilledShellCall(block))
-    return null;
+  const recordedCwd = call.kind === "shell" ? recordedAbsolutePath(block.meta, "cwd") : undefined;
+  const persistentWithoutRecordedCwd =
+    call.kind === "shell" && call.persistent && recordedCwd === undefined;
+  if (block.isError || persistentWithoutRecordedCwd || isSpilledShellCall(block)) return null;
   const output = singleResultText(block);
   if (output === undefined) return null;
   const status = call.kind === "terminal-send" ? { output } : parseExitStatus(output);
   return {
     copy,
     card: {
-      cwd,
+      cwd: recordedCwd ?? cwd,
       output: status.output,
       exitCode: status.exitCode,
       signal: status.signal,

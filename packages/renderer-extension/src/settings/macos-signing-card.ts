@@ -69,6 +69,97 @@ export function createMacOsSigningSection(
   const groupTitleId = preferenceId("macos-signing-group");
   section.setAttribute("aria-labelledby", groupTitleId);
 
+  // Build stable DOM once so switch thumb transitions run smoothly on state updates.
+  const groupTitle = document.createElement("h2");
+  groupTitle.id = groupTitleId;
+  groupTitle.className = "settings-update-group__title";
+  groupTitle.textContent = messages.updateOptionsGroup;
+
+  const groupCard = document.createElement("div");
+  groupCard.className = "settings-update-group__card";
+
+  const row = document.createElement("div");
+  row.className = "settings-update-row settings-macos-signing__row";
+
+  const copy = document.createElement("div");
+  copy.className = "settings-macos-signing__copy";
+
+  const titleRow = document.createElement("div");
+  titleRow.className = "settings-macos-signing__title-row";
+
+  const title = document.createElement("label");
+  title.className = "settings-macos-signing__title";
+  title.htmlFor = switchId;
+  title.textContent = messages.macosSigningTitle;
+
+  const helpTooltip = createSigningHelpTooltip(
+    document,
+    messages.macosSigningHelpLabel,
+    messages.macosSigningHelpLines,
+  );
+
+  const badge = document.createElement("span");
+  badge.className = "settings-macos-signing__badge";
+  badge.dataset.state = "warn";
+  badge.textContent = messages.macosSigningStatusNeedsResign;
+  badge.hidden = true;
+
+  titleRow.append(title, helpTooltip, badge);
+
+  const description = document.createElement("p");
+  description.id = descriptionId;
+  description.className = "settings-macos-signing__description";
+  description.textContent = messages.macosSigningDescription;
+
+  copy.append(titleRow, description);
+
+  const actions = document.createElement("div");
+  actions.className = "settings-macos-signing__actions";
+
+  const busyLabel = document.createElement("span");
+  busyLabel.className = "settings-macos-signing__busy";
+  busyLabel.setAttribute("role", "status");
+  busyLabel.setAttribute("aria-live", "polite");
+  busyLabel.hidden = true;
+
+  const resignButton = document.createElement("button");
+  resignButton.type = "button";
+  resignButton.className = "settings-command-button settings-command-button--secondary";
+  resignButton.hidden = true;
+
+  const switchWrap = document.createElement("span");
+  switchWrap.className = "settings-affect-switch";
+
+  const switchInput = document.createElement("input");
+  switchInput.type = "checkbox";
+  switchInput.id = switchId;
+  switchInput.className = "settings-affect-switch__input";
+  switchInput.setAttribute("role", "switch");
+  switchInput.setAttribute("aria-describedby", descriptionId);
+
+  const track = document.createElement("span");
+  track.className = "settings-affect-switch__track";
+  track.setAttribute("aria-hidden", "true");
+  const thumb = document.createElement("span");
+  thumb.className = "settings-affect-switch__thumb";
+  track.append(thumb);
+
+  switchWrap.append(switchInput, track);
+  actions.append(busyLabel, resignButton, switchWrap);
+
+  row.append(copy, actions);
+
+  const errorRow = document.createElement("div");
+  errorRow.className = "settings-macos-signing__error-row";
+  errorRow.hidden = true;
+  const errorMessage = document.createElement("p");
+  errorMessage.className = "settings-update-error";
+  errorMessage.setAttribute("role", "alert");
+  errorRow.append(errorMessage);
+
+  groupCard.append(row, errorRow);
+  section.append(groupTitle, groupCard);
+
   let currentClient: MacOsSigningClient | null = null;
   let currentInstallation: UpdateInstallation | null = null;
   let status: MacOsLocalSigningStatus | null = null;
@@ -101,6 +192,15 @@ export function createMacOsSigningSection(
       });
   };
 
+  resignButton.addEventListener("click", () => runAction("setup"));
+  switchInput.addEventListener("change", () => {
+    if (switchInput.checked) {
+      runAction("setup");
+    } else {
+      runAction("remove");
+    }
+  });
+
   const renderSection = (): void => {
     const visible = currentInstallation === "macos-dmg" && status !== null && status.supported;
     section.hidden = !visible;
@@ -110,75 +210,26 @@ export function createMacOsSigningSection(
       status.enabled && status.certificatePresent && status.appSignedWithLocalCert;
     const needsResign = status.enabled && !fullyActive;
 
-    const groupTitle = document.createElement("h2");
-    groupTitle.id = groupTitleId;
-    groupTitle.className = "settings-update-group__title";
-    groupTitle.textContent = messages.updateOptionsGroup;
-
-    const groupCard = document.createElement("div");
-    groupCard.className = "settings-update-group__card";
-
-    const row = document.createElement("div");
-    row.className = "settings-update-row settings-macos-signing__row";
-
-    const copy = document.createElement("div");
-    copy.className = "settings-macos-signing__copy";
-
-    const titleRow = document.createElement("div");
-    titleRow.className = "settings-macos-signing__title-row";
-
-    const title = document.createElement("label");
-    title.className = "settings-macos-signing__title";
-    title.htmlFor = switchId;
-    title.textContent = messages.macosSigningTitle;
-    titleRow.append(title);
-
-    titleRow.append(
-      createSigningHelpTooltip(
-        document,
-        messages.macosSigningHelpLabel,
-        messages.macosSigningHelpLines,
-      ),
-    );
-
+    badge.hidden = !needsResign;
     if (needsResign) {
-      const badge = document.createElement("span");
-      badge.className = "settings-macos-signing__badge";
-      badge.dataset.state = "warn";
       badge.textContent = messages.macosSigningStatusNeedsResign;
-      titleRow.append(badge);
+      if (!badge.parentElement) titleRow.append(badge);
+    } else if (badge.parentElement) {
+      badge.remove();
     }
 
-    const description = document.createElement("p");
-    description.id = descriptionId;
-    description.className = "settings-macos-signing__description";
-    description.textContent = messages.macosSigningDescription;
+    busyLabel.hidden = busy === null;
+    busyLabel.textContent =
+      busy === "setup"
+        ? messages.macosSigningSettingUp
+        : busy === "remove"
+          ? messages.macosSigningRemoving
+          : "";
 
-    copy.append(titleRow, description);
-
-    const actions = document.createElement("div");
-    actions.className = "settings-macos-signing__actions";
-
-    if (busy !== null) {
-      const busyLabel = document.createElement("span");
-      busyLabel.className = "settings-macos-signing__busy";
-      busyLabel.setAttribute("role", "status");
-      busyLabel.setAttribute("aria-live", "polite");
-      busyLabel.textContent =
-        busy === "setup" ? messages.macosSigningSettingUp : messages.macosSigningRemoving;
-      actions.append(busyLabel);
-    }
-
-    if (needsResign) {
-      const resignButton = document.createElement("button");
-      resignButton.type = "button";
-      resignButton.className = "settings-command-button settings-command-button--secondary";
-      resignButton.disabled = busy !== null || !currentClient?.setupMacOsSigning;
-      resignButton.textContent =
-        busy === "setup" ? messages.macosSigningSettingUp : messages.macosSigningResignButton;
-      resignButton.addEventListener("click", () => runAction("setup"));
-      actions.append(resignButton);
-    }
+    resignButton.hidden = !needsResign;
+    resignButton.disabled = busy !== null || !currentClient?.setupMacOsSigning;
+    resignButton.textContent =
+      busy === "setup" ? messages.macosSigningSettingUp : messages.macosSigningResignButton;
 
     const isOn = fullyActive || needsResign;
     const canToggle = isOn
@@ -186,52 +237,21 @@ export function createMacOsSigningSection(
       : Boolean(currentClient?.setupMacOsSigning);
     const switchDisabled = busy !== null || !canToggle;
 
-    const switchWrap = document.createElement("span");
-    switchWrap.className = "settings-affect-switch";
-    if (switchDisabled) switchWrap.dataset.disabled = "true";
-
-    const switchInput = document.createElement("input");
-    switchInput.type = "checkbox";
-    switchInput.id = switchId;
-    switchInput.className = "settings-affect-switch__input";
-    switchInput.setAttribute("role", "switch");
-    switchInput.setAttribute("aria-describedby", descriptionId);
-    if (busy !== null) switchInput.setAttribute("aria-busy", "true");
+    if (switchDisabled) {
+      switchWrap.dataset.disabled = "true";
+    } else {
+      delete switchWrap.dataset.disabled;
+    }
+    if (busy !== null) {
+      switchInput.setAttribute("aria-busy", "true");
+    } else {
+      switchInput.removeAttribute("aria-busy");
+    }
     switchInput.checked = isOn;
     switchInput.disabled = switchDisabled;
-    switchInput.addEventListener("change", () => {
-      if (switchInput.checked) {
-        runAction("setup");
-      } else {
-        runAction("remove");
-      }
-    });
 
-    const track = document.createElement("span");
-    track.className = "settings-affect-switch__track";
-    track.setAttribute("aria-hidden", "true");
-    const thumb = document.createElement("span");
-    thumb.className = "settings-affect-switch__thumb";
-    track.append(thumb);
-
-    switchWrap.append(switchInput, track);
-    actions.append(switchWrap);
-
-    row.append(copy, actions);
-    groupCard.append(row);
-
-    if (errorText) {
-      const errorRow = document.createElement("div");
-      errorRow.className = "settings-macos-signing__error-row";
-      const error = document.createElement("p");
-      error.className = "settings-update-error";
-      error.setAttribute("role", "alert");
-      error.textContent = errorText;
-      errorRow.append(error);
-      groupCard.append(errorRow);
-    }
-
-    section.replaceChildren(groupTitle, groupCard);
+    errorRow.hidden = !errorText;
+    errorMessage.textContent = errorText ?? "";
   };
 
   return {

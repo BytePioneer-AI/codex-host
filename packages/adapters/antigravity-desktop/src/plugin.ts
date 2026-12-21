@@ -47,9 +47,8 @@ export class DesktopAdapter implements HarnessAdapter {
     private readonly context: HarnessPluginContext,
     private readonly connectBridge: typeof connect = connect,
   ) {
-    const home = context.environment.USERPROFILE ?? context.environment.HOME;
-    if (context.platform === "win32" && !context.managedRemoteHost && home && isAbsolute(home))
-      this.sessionImport = new DesktopImport(home);
+    const home = this.#desktopHome();
+    if (home.ok) this.sessionImport = new DesktopImport(home.value);
   }
 
   async installation(_action: "check" | "update"): Promise<HarnessInstallationState> {
@@ -99,11 +98,10 @@ export class DesktopAdapter implements HarnessAdapter {
     };
   }
 
-  async #connect(
+  #desktopHome(
     cwd?: string,
     environment?: Record<string, string | undefined>,
-    importedId?: string,
-  ): Promise<HarnessResult<{ bridge: Bridge; models: DesktopModels }>> {
+  ): HarnessResult<string> {
     if (this.#closed) return failure("invalidState", "Antigravity Desktop adapter is closed.");
     if (this.context.managedRemoteHost || this.context.platform !== "win32") {
       return failure("unsupported", "Antigravity Desktop requires a local Windows Host.");
@@ -116,6 +114,17 @@ export class DesktopAdapter implements HarnessAdapter {
     if (!home || !isAbsolute(home)) {
       return failure("configurationRequired", "Set USERPROFILE for Antigravity Desktop.");
     }
+    return { ok: true, value: home };
+  }
+
+  async #connect(
+    cwd?: string,
+    environment?: Record<string, string | undefined>,
+    importedId?: string,
+  ): Promise<HarnessResult<{ bridge: Bridge; models: DesktopModels }>> {
+    const profile = this.#desktopHome(cwd, environment);
+    if (!profile.ok) return profile;
+    const home = profile.value;
     try {
       if (importedId) {
         const error = await importFailure(home, importedId, cwd);
@@ -152,12 +161,10 @@ export class DesktopAdapter implements HarnessAdapter {
 
   async readSnapshot(input: ReadThreadSnapshotInput): Promise<HarnessResult<HostThreadSnapshot>> {
     const { nativeRef: ref, cwd } = input;
-    if (this.#closed) return failure("invalidState", "Desktop adapter is closed.");
-    const env = this.context.environment;
-    const home = env.USERPROFILE ?? env.HOME;
+    const profile = this.#desktopHome(cwd, input.environment);
+    if (!profile.ok) return profile;
+    const home = profile.value;
     if (
-      !this.sessionImport ||
-      !home ||
       ref.harnessId !== harnessId ||
       !isId(ref.nativeSessionId) ||
       (ref.locator !== undefined && ref.locator !== transcriptLocator)

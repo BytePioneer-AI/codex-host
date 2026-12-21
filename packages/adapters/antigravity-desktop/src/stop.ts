@@ -109,7 +109,8 @@ export async function finishBinding(home: string, requestId: string, conversatio
     ) {
       const pending = await binding(join(dir, requestId + ".json"), requestId);
       if (pending?.conversationId === id) {
-        await complete(home, pending, reason, false);
+        const tag = await readFile(join(dir, name), "utf8").catch(() => "");
+        await complete(home, pending, reason, tag === "marked");
         // Publication removes the notice. The matching input may still be in flight.
         continue;
       }
@@ -140,7 +141,7 @@ async function findPending(
       // Either the Sidecar sees this notice after binding, or our re-read
       // sees its binding. Both paths use the same write-once receipt.
       const file = notice(dir, id, conversationId, reason);
-      await writeFile(file, "", { mode: 0o600, flag: "a" });
+      await writeFile(file, marked ? "marked" : "", { mode: 0o600, flag: marked ? "w" : "a" });
       pending = await binding(path, id);
       if (pending?.conversationId === "") {
         await delay(75);
@@ -198,7 +199,17 @@ async function readTurn(path: string, pending: Pending) {
         continue;
       if (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE") {
         if (matched) {
-          if (!taskNotification(step, pending.conversationId)) return;
+          if (!taskNotification(step, pending.conversationId)) {
+            // A later App input closes the previous transcript slice. It must
+            // never make the new request a target for the old interrupt.
+            if (
+              step.type === "USER_INPUT" &&
+              step.source === "USER_EXPLICIT" &&
+              (reply.trim() || terminal === "ERROR" || terminal === "CANCELED")
+            )
+              return { reply, terminal, inputStep, superseded: true };
+            return;
+          }
           reply = "";
           terminal = undefined;
           continue;
@@ -247,7 +258,7 @@ export async function canCancel(home: string, receipt: Receipt) {
       () => undefined,
     );
     if (!turn) continue;
-    if (turn.terminal === "CANCELED" || turn.terminal === "ERROR") return false;
+    if (turn.superseded || turn.terminal === "CANCELED" || turn.terminal === "ERROR") return false;
     return !(await result(root, receipt, ""));
   }
   return false;
@@ -327,6 +338,14 @@ async function outcome(
   needsEvidence: boolean,
   allowEmpty: boolean,
 ) {
+  // An uncorrelated callback may belong to the newly appended input.
+  if (
+    turn.superseded &&
+    (needsEvidence ||
+      (reason === "cancelled" && turn.terminal !== "CANCELED") ||
+      (reason === "failed" && turn.terminal !== "ERROR"))
+  )
+    return;
   if (reason === "cancelled") {
     if (
       !needsEvidence ||
@@ -379,6 +398,7 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
   if (!turn) return;
   for (const event of notices) {
     if (!event) continue;
+    if (turn.superseded && !event.marked && !followUp(pending)) continue;
     // Older normal notices are empty. Only correlated normal Stops can be deferred.
     const needsEvidence = event.reason !== "normal" && followUp(pending) && !event.marked;
     const value = await outcome(home, pending, turn, event.reason, needsEvidence, true);
@@ -396,6 +416,7 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     if (pause) await delay(pause);
     const turn = await readTurn(path, pending).catch(() => undefined);
     if (!turn) continue;
+    if (turn.superseded && !marked) return;
     const value = await outcome(
       home,
       pending,
@@ -410,7 +431,6 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
   if (reason === "normal" && needsEvidence) return;
   const file = notice(join(root, "pending"), pending.requestId, pending.conversationId, reason);
   // Do not downgrade an already matched notice when a stale callback also arrives.
-  const saveMarker = marked && followUp(pending) && reason !== "normal";
-  await writeFile(file, saveMarker ? "marked" : "", { flag: saveMarker ? "w" : "a", mode: 0o600 });
+  await writeFile(file, marked ? "marked" : "", { flag: marked ? "w" : "a", mode: 0o600 });
   if (await result(root, pending, "")) await unlink(file).catch(() => {});
 }

@@ -353,6 +353,12 @@ export class DesktopSession implements HarnessSession {
         this.#emit({
           type: "turn.completed",
           turnId,
+          nativeTurnRef: {
+            harnessId,
+            formatVersion: 1,
+            nativeSessionId: ref.nativeSessionId,
+            nativeTurnKey: requestId,
+          },
           outcome: { status: "failed", error: bridgeError(cause) },
         });
       }

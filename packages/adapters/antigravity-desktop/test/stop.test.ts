@@ -145,6 +145,29 @@ it("requires a matching top-level App event and a fully idle answer", async () =
   expect(await readdir(completed)).toEqual([]);
 });
 
+it("ignores an unmarked Stop belonging to the superseding App input", async () => {
+  await steps(input, model, { ...input, content: "next" }, { ...model, content: "new reply" });
+  await stop({ lastUserInput: "next" });
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
+});
+
+it("keeps a deferred final reply when the App has already appended a new input", async () => {
+  await bind({ afterLines: 1 });
+  await steps(model, input);
+  await stop({ lastUserInput: input.content });
+  expect(await readdir(completed)).toEqual([]);
+  await steps(
+    model,
+    input,
+    model,
+    { ...input, content: "new question" },
+    { ...model, content: "new reply" },
+  );
+  await recheck();
+  expect(await result()).toMatchObject({ reply: "answer", status: "succeeded" });
+});
+
 it("excludes old steps, marker echoes, and unrelated later user messages", async () => {
   await bind({ afterStep: 1 });
   await steps(input, model, { ...model, content: marker }, model);

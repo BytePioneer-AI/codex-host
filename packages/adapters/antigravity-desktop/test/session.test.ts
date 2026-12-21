@@ -399,6 +399,7 @@ describe("Antigravity Desktop public session", () => {
     const failed = await events(iterator);
     expect(failed.at(-2)).toEqual({ type: "usage.history", complete: false });
     expect(failed.at(-1)).toMatchObject({
+      nativeTurnRef: { nativeTurnKey: acceptedId },
       outcome: { status: "failed", error: { message: "Bearer [redacted]" } },
     });
     accepted(await session.readSnapshot());

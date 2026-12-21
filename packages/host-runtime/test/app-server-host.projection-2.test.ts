@@ -1676,6 +1676,81 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
+  it("returns the existing child on an object-form legacy model replay after logout", async () => {
+    let delegationApi: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (api) => {
+        delegationApi = api;
+        return undefined;
+      },
+    });
+    await fixture.ready;
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+    if (!delegationApi) throw new Error("Delegation API was not registered");
+    const start = {
+      harnessId: "codex" as const,
+      task: "review auth",
+      cwd: "/synthetic",
+      parentThreadId: "parent-thread",
+      requestId: "legacy-object-replay-request",
+      model: { id: "codex-fast-model-v1.Z3B0LTU" },
+    };
+    const answerModelList = async () => {
+      const modelList = await readJsonLine(fixture.official.stdin);
+      expect(modelList).toMatchObject({ method: "model/list", params: {} });
+      fixture.official.stdout.write(
+        `${JSON.stringify({
+          id: modelList.id,
+          result: {
+            data: [{ model: "codex-fast-model-v1.Z3B0LTU", displayName: "Legacy GPT-5" }],
+          },
+        })}\n`,
+      );
+    };
+
+    const pending = delegationApi.start(start);
+    await answerModelList();
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
+    const inspectConfig = await readJsonLine(fixture.official.stdin);
+    expect(inspectConfig).toMatchObject({ method: "config/read" });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: inspectConfig.id, result: { config: {}, origins: {} } })}\n`,
+    );
+    await answerOfficialParentCwd(fixture);
+    const threadStart = await readJsonLine(fixture.official.stdin);
+    expect(threadStart).toMatchObject({
+      method: "thread/start",
+      params: { model: "codex-fast-model-v1.Z3B0LTU" },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: threadStart.id, result: { thread: { id: "legacy-child" } } })}\n`,
+    );
+    await answerOfficialChildName(fixture);
+    const turnStart = await readJsonLine(fixture.official.stdin);
+    expect(turnStart).toMatchObject({ method: "turn/start" });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: turnStart.id, result: { turn: { id: "legacy-turn" } } })}\n`,
+    );
+    await expect(pending).resolves.toMatchObject({
+      threadId: "legacy-child",
+      turnId: "legacy-turn",
+    });
+
+    const replay = delegationApi.start(start);
+    await answerModelList();
+    await answerOfficialAccountRead(fixture, null);
+    await expect(replay).resolves.toMatchObject({
+      threadId: "legacy-child",
+      turnId: "legacy-turn",
+    });
+    expect(fixture.official.stdin.readableLength).toBe(0);
+    await stopFixture(fixture);
+  });
+
   it("rejects a ~fast replay that resolves differently while the catalog is ready", async () => {
     let delegationApi: DelegationControlApi | undefined;
     const fixture = createFixture({

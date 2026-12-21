@@ -5759,7 +5759,7 @@ export class AppServerHost {
     // A ~fast/~ultrafast string only splits into model + tier while the
     // catalog advertises that tier, and a legacy-encoded ID only stays
     // literal while the catalog lists it. After logout the catalog is
-    // withheld and the same string parses the other way, so an explicit
+    // withheld and the same input parses the other way, so an explicit
     // request-ID replay must also match the digest stored under the other
     // reading. While the catalog is ready the current reading is
     // authoritative: a literal "gpt~fast" entry must not let a priority
@@ -5768,13 +5768,14 @@ export class AppServerHost {
     const replayDigests = new Set([digest]);
     if (
       input.requestId &&
-      typeof requestedModel === "string" &&
+      requestedModel !== undefined &&
       inspected?.inspection.status !== "ready"
     ) {
-      const suffix = /~(fast|ultrafast)$/u.exec(requestedModel);
+      const suffix =
+        typeof requestedModel === "string" ? /~(fast|ultrafast)$/u.exec(requestedModel) : null;
       for (const candidate of [
-        { id: requestedModel },
-        ...(suffix
+        typeof requestedModel === "string" ? { id: requestedModel } : requestedModel,
+        ...(suffix && typeof requestedModel === "string"
           ? [
               {
                 id: requestedModel.slice(0, suffix.index),

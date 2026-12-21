@@ -138,7 +138,8 @@ internal class SessionWebActivity : NativeActivity() {
     private val networkListener = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (origin?.secure == true && sessionState == SessionState.CONNECTED && !failed && !revoked) {
+            val secureTarget = if (activeRelayV2 != null) activeRelayOrigin?.secure == true else origin?.secure == true
+            if (secureTarget && sessionState == SessionState.CONNECTED && !failed && !revoked) {
                 followConnectedHost()
             }
             maybeAutoReconnectOnNetwork()
@@ -352,8 +353,12 @@ internal class SessionWebActivity : NativeActivity() {
 
     private fun followConnectedHost() {
         if (!notifications.resumed) return
-        val allowed = origin?.let { it.secure || ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy.isPrivateOrLoopback(it) } == true
-        TaskNotifications.follow(this, id.takeIf { activeRelayV2 == null && allowed })
+        val allowed = if (activeRelayV2 != null) {
+            activeRelayOrigin?.secure == true
+        } else {
+            origin?.let { it.secure || ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy.isPrivateOrLoopback(it) } == true
+        }
+        TaskNotifications.follow(this, id.takeIf { allowed })
     }
 
     private fun refreshHostUi() {
@@ -487,13 +492,22 @@ internal class SessionWebActivity : NativeActivity() {
                 }
                 if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
                 val browser = web ?: createWebView(selected, relayV2, relayOrigin)
-                val targetUrl = relayV2?.buildUrl(selected, key = token, name = stored.profile.name)
-                    ?: ai.bytepioneer.codexhost.android.core.DirectEvents.destination(
-                        selected,
-                        intent.getStringExtra(DirectNotificationService.SESSION),
-                        intent.getStringExtra(DirectNotificationService.ROOM),
-                        notifications.beginDelivery(intent),
-                    ).toString()
+                val notificationSession = intent.getStringExtra(DirectNotificationService.SESSION)
+                val notificationRoom = intent.getStringExtra(DirectNotificationService.ROOM)
+                val notificationDelivery = notifications.beginDelivery(intent)
+                val targetUrl = relayV2?.buildUrl(
+                    selected,
+                    key = token,
+                    name = stored.profile.name,
+                    session = notificationSession,
+                    room = notificationRoom,
+                    notificationClick = notificationDelivery,
+                ) ?: ai.bytepioneer.codexhost.android.core.DirectEvents.destination(
+                    selected,
+                    notificationSession,
+                    notificationRoom,
+                    notificationDelivery,
+                ).toString()
                 browser.loadUrl(targetUrl)
             } catch (cancelled: CancellationException) {
                 throw cancelled

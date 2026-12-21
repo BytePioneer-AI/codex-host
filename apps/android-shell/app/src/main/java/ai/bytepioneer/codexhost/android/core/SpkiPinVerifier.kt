@@ -1,8 +1,11 @@
 package ai.bytepioneer.codexhost.android.core
 
 import java.security.MessageDigest
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.Base64
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.X509TrustManager
 
 internal object SpkiPinVerifier {
     private val PIN_PATTERN = Regex("^[A-Za-z0-9_-]{43}$")
@@ -24,6 +27,38 @@ internal object SpkiPinVerifier {
             actual.toByteArray(Charsets.UTF_8),
             expectedPin.toByteArray(Charsets.UTF_8),
         )
+    }
+
+    fun createPinnedTrustManager(expectedPin: String): X509TrustManager {
+        require(isValidPin(expectedPin)) { "Invalid SPKI pin" }
+        return object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                throw CertificateException("Client certificates are not supported")
+            }
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull()
+                    ?: throw CertificateException("Missing server certificate")
+                if (!matches(leaf, expectedPin)) {
+                    throw CertificateException("Server certificate SPKI pin mismatch")
+                }
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+    }
+
+    fun createPinnedHostnameVerifier(expectedOrigin: Origin, expectedPin: String): HostnameVerifier {
+        require(expectedOrigin.secure) { "SPKI pinning requires an HTTPS/WSS origin" }
+        require(isValidPin(expectedPin)) { "Invalid SPKI pin" }
+        return HostnameVerifier { hostname, session ->
+            val hostMatches = hostname.equals(expectedOrigin.url.host, ignoreCase = true) ||
+                hostname.equals(expectedOrigin.socketHost, ignoreCase = true)
+            if (!hostMatches) return@HostnameVerifier false
+            val leaf = runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }
+                .getOrNull()
+            matches(leaf, expectedPin)
+        }
     }
 
     fun parseTlsOrigin(rawUrl: String?): Origin? {

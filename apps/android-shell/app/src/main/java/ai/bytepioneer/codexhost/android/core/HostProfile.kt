@@ -11,8 +11,21 @@ internal data class RelayV2Profile(
     val entryPath: String = "/",
     val pin: String? = null,
 ) {
-    fun buildUrl(entryOrigin: Origin, key: String? = null, name: String? = null): String {
+    fun buildUrl(
+        entryOrigin: Origin,
+        key: String? = null,
+        name: String? = null,
+        session: String? = null,
+        room: String? = null,
+        notificationClick: String? = null,
+    ): String {
         val normalizedPath = normalizeRelayEntryPath(entryPath)
+        val urlBuilder = entryOrigin.url.newBuilder().encodedPath(normalizedPath)
+        if (!room.isNullOrBlank()) urlBuilder.addQueryParameter("room", room)
+        else if (!session.isNullOrBlank()) urlBuilder.addQueryParameter("session", session)
+        if (!notificationClick.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("notificationClick", notificationClick)
+        }
         val params = buildList {
             add("v=2")
             add("relay=${encodeFragmentValue(relayUrl)}")
@@ -22,7 +35,7 @@ internal data class RelayV2Profile(
             val cleanName = name?.trim().orEmpty()
             if (cleanName.isNotEmpty()) add("name=${encodeFragmentValue(cleanName)}")
         }.joinToString("&")
-        return "${entryOrigin.address}$normalizedPath#$params"
+        return "${urlBuilder.build()}#$params"
     }
 }
 

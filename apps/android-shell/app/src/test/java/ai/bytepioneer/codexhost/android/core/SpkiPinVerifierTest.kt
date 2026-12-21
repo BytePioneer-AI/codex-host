@@ -4,9 +4,13 @@ import java.math.BigInteger
 import java.security.KeyPairGenerator
 import java.security.Principal
 import java.security.PublicKey
+import java.security.cert.Certificate
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Date
+import javax.net.ssl.SSLSession
+import javax.net.ssl.SSLSessionContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -87,6 +91,54 @@ class SpkiPinVerifierTest {
                 expectedPin = null,
             ),
         )
+    }
+
+    @Test fun `pinned trust manager and hostname verifier enforce strict leaf SPKI and host matching`() {
+        val relayOrigin = Origin.parse("https://203.0.113.10:18443")!!
+        val pinA = SpkiPinVerifier.computePin(certA)
+        val trustManager = SpkiPinVerifier.createPinnedTrustManager(pinA)
+
+        trustManager.checkServerTrusted(arrayOf(certA), "ECDHE_ECDSA")
+        assertTrue(runCatching { trustManager.checkServerTrusted(arrayOf(certB), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateException)
+        assertTrue(runCatching { trustManager.checkServerTrusted(emptyArray(), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateException)
+        assertTrue(runCatching { trustManager.checkClientTrusted(arrayOf(certA), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateException)
+
+        val verifier = SpkiPinVerifier.createPinnedHostnameVerifier(relayOrigin, pinA)
+        assertTrue(verifier.verify("203.0.113.10", stubSession(arrayOf(certA))))
+        assertFalse(verifier.verify("203.0.113.10", stubSession(arrayOf(certB))))
+        assertFalse(verifier.verify("app.chost.dev", stubSession(arrayOf(certA))))
+
+        assertTrue(runCatching { SpkiPinVerifier.createPinnedTrustManager("bad-pin") }.isFailure)
+        assertTrue(
+            runCatching {
+                SpkiPinVerifier.createPinnedHostnameVerifier(Origin.parse("http://203.0.113.10")!!, pinA)
+            }.isFailure,
+        )
+    }
+
+    private fun stubSession(certs: Array<Certificate>): SSLSession = object : SSLSession {
+        override fun getPeerCertificates(): Array<Certificate> = certs
+        override fun getId(): ByteArray = byteArrayOf()
+        override fun getSessionContext(): SSLSessionContext? = null
+        override fun getCreationTime(): Long = 0
+        override fun getLastAccessedTime(): Long = 0
+        override fun invalidate() = Unit
+        override fun isValid(): Boolean = true
+        override fun putValue(name: String?, value: Any?) = Unit
+        override fun getValue(name: String?): Any? = null
+        override fun removeValue(name: String?) = Unit
+        override fun getValueNames(): Array<String> = emptyArray()
+        override fun getLocalCertificates(): Array<Certificate>? = null
+        @Suppress("DEPRECATION")
+        override fun getPeerCertificateChain(): Array<javax.security.cert.X509Certificate> = emptyArray()
+        override fun getPeerPrincipal(): Principal? = null
+        override fun getLocalPrincipal(): Principal? = null
+        override fun getCipherSuite(): String = "TLS_AES_256_GCM_SHA384"
+        override fun getProtocol(): String = "TLSv1.3"
+        override fun getPeerHost(): String = "203.0.113.10"
+        override fun getPeerPort(): Int = 18443
+        override fun getPacketBufferSize(): Int = 16384
+        override fun getApplicationBufferSize(): Int = 16384
     }
 
     private fun generateEcPublicKey(): PublicKey =

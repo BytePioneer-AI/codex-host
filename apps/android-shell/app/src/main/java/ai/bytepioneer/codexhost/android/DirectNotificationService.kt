@@ -14,8 +14,14 @@ import androidx.core.content.ContextCompat
 import ai.bytepioneer.codexhost.android.core.DirectEvent
 import ai.bytepioneer.codexhost.android.core.DirectEvents
 import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.RelayV2EventListener
+import ai.bytepioneer.codexhost.android.core.RelayV2EventSession
+import ai.bytepioneer.codexhost.android.core.RelayV2Profile
+import ai.bytepioneer.codexhost.android.core.RelayV2Termination
+import ai.bytepioneer.codexhost.android.core.SpkiPinVerifier
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
 import okhttp3.*
 
 internal class DirectNotificationService : Service() {
@@ -64,6 +70,7 @@ internal class DirectNotificationService : Service() {
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java)!! }
     private var network: Network? = null
     private var socket: WebSocket? = null
+    private var relaySession: RelayV2EventSession? = null
     private var attempt = 0
     private var hostName = ""
     private var client: OkHttpClient? = null
@@ -118,18 +125,39 @@ internal class DirectNotificationService : Service() {
         disconnect()
         val current = connectivity.activeNetwork
         val profile = runCatching { HostStore.getInstance(this).get(id)?.profile }.getOrNull()
-        val origin = profile?.let { Origin.parse(it.origin) } ?: return finishListening(R.string.notify_failed)
-        if (!origin.secure && !TaskNotifications.httpNetworks.permits(id, current)) {
-            return finishListening(R.string.notify_network_lost)
+            ?: return finishListening(R.string.notify_failed)
+        val relayV2 = profile.relayV2
+        val builder = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+            .pingInterval(30, TimeUnit.SECONDS)
+        if (relayV2 != null) {
+            val relayOrigin = SpkiPinVerifier.parseTlsOrigin(relayV2.relayUrl)
+                ?.takeIf { it.secure }
+                ?: return finishListening(R.string.notify_failed)
+            val pin = relayV2.pin
+            if (pin != null) {
+                if (!SpkiPinVerifier.isValidPin(pin)) return finishListening(R.string.notify_failed)
+                val trustManager = SpkiPinVerifier.createPinnedTrustManager(pin)
+                val sslContext = runCatching {
+                    SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }
+                }.getOrNull() ?: return finishListening(R.string.notify_failed)
+                builder
+                    .sslSocketFactory(sslContext.socketFactory, trustManager)
+                    .hostnameVerifier(SpkiPinVerifier.createPinnedHostnameVerifier(relayOrigin, pin))
+            }
+        } else {
+            val origin = Origin.parse(profile.origin) ?: return finishListening(R.string.notify_failed)
+            if (!origin.secure && !TaskNotifications.httpNetworks.permits(id, current)) {
+                return finishListening(R.string.notify_network_lost)
+            }
         }
         if (current == null) return status(R.string.notify_retry)
         network = current
-        client = OkHttpClient.Builder()
-            .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+        client = builder
             .socketFactory(current.socketFactory).dns(object : Dns {
                 override fun lookup(hostname: String) = current.getAllByName(hostname).toList()
             })
-            .pingInterval(30, TimeUnit.SECONDS).build()
+            .build()
         connect()
     }
 
@@ -148,6 +176,8 @@ internal class DirectNotificationService : Service() {
         network = null
         main.removeCallbacks(reconnect)
         main.removeCallbacks(timeout)
+        relaySession?.closeGracefully()
+        relaySession = null
         socket?.cancel()
         socket = null
         client?.dispatcher?.cancelAll()
@@ -155,29 +185,105 @@ internal class DirectNotificationService : Service() {
     }
 
     private val reconnect = Runnable { connect() }
-    private val timeout = Runnable { socket?.let { retry(it) } }
+    private val timeout = Runnable {
+        socket?.let { retry(it) }
+        relaySession?.let { retryRelay(it) }
+    }
 
-    private fun retry(ws: WebSocket) {
-        if (socket !== ws) return
-        socket = null
-        ws.cancel()
+    private fun scheduleBackoffReconnect() {
         main.removeCallbacks(timeout)
         status(R.string.notify_retry)
         main.postDelayed(reconnect, (2000L shl attempt.coerceAtMost(4)).coerceAtMost(30000L))
         attempt = (attempt + 1).coerceAtMost(4)
     }
 
+    private fun retry(ws: WebSocket) {
+        if (socket !== ws) return
+        socket = null
+        ws.cancel()
+        scheduleBackoffReconnect()
+    }
+
+    private fun retryRelay(session: RelayV2EventSession) {
+        if (relaySession !== session) return
+        relaySession = null
+        session.closeGracefully()
+        scheduleBackoffReconnect()
+    }
+
     private fun connect() {
         val id = listening ?: return
         if (id != TaskNotifications.current || !TaskNotifications.enabled(this)) return stopSelf()
         if (network != connectivity.activeNetwork) return changeNetwork()
+        val stored = runCatching { HostStore.getInstance(this).get(id) }.getOrNull()
+            ?: return finishListening(R.string.notify_failed)
+        hostName = stored.profile.name
+        val token = stored.token?.takeIf { it.isNotBlank() }
+            ?: return finishListening(R.string.notify_failed)
+        val relayV2 = stored.profile.relayV2
+        if (relayV2 != null) {
+            connectRelayV2(id, relayV2, token)
+        } else {
+            connectDirect(id, stored.profile.origin, token)
+        }
+    }
+
+    private fun connectRelayV2(id: String, relayV2: RelayV2Profile, psk: String) {
+        val activeClient = client ?: return finishListening(R.string.notify_failed)
+        status(R.string.notify_connecting)
+        var created: RelayV2EventSession? = null
+        val session = runCatching {
+            RelayV2EventSession.open(
+                client = activeClient,
+                relayV2 = relayV2,
+                psk = psk,
+                listener = object : RelayV2EventListener {
+                    override fun onEvent(event: DirectEvent) {
+                        main.post {
+                            val current = created ?: return@post
+                            if (relaySession !== current) return@post
+                            when (event) {
+                                DirectEvent.Ready -> {
+                                    main.removeCallbacks(timeout)
+                                    attempt = 0
+                                    status(R.string.notify_connected)
+                                }
+                                DirectEvent.Closed -> retryRelay(current)
+                                is DirectEvent.Alert -> if (TaskNotifications.accepts(this@DirectNotificationService, id, event)) {
+                                    publish(id, event)
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onTerminated(termination: RelayV2Termination) {
+                        main.post {
+                            val current = created ?: return@post
+                            if (relaySession !== current) return@post
+                            when (termination) {
+                                RelayV2Termination.INVALID_AUTH -> {
+                                    TaskNotifications.markInvalid(id)
+                                    clearAlerts(this@DirectNotificationService, id)
+                                    finishListening(R.string.notify_failed)
+                                }
+                                RelayV2Termination.STOP -> finishListening(R.string.notify_failed)
+                                RelayV2Termination.RETRY -> retryRelay(current)
+                            }
+                        }
+                    }
+                },
+            )
+        }.getOrNull() ?: return finishListening(R.string.notify_failed)
+        created = session
+        relaySession = session
+        main.postDelayed(timeout, 20000)
+    }
+
+    private fun connectDirect(id: String, rawOrigin: String, token: String) {
         val request = runCatching {
-            val host = requireNotNull(HostStore.getInstance(this).get(id))
-            require(!host.profile.isRelayV2)
-            hostName = host.profile.name
-            val origin = requireNotNull(Origin.parse(host.profile.origin))
+            val origin = requireNotNull(Origin.parse(rawOrigin))
             require(origin.secure || TaskNotifications.httpNetworks.permits(id, network))
-            DirectEvents.request(origin, requireNotNull(host.token))
+            DirectEvents.request(origin, token)
         }.getOrNull() ?: return finishListening(R.string.notify_failed)
         status(R.string.notify_connecting)
         socket = client?.newWebSocket(request, object : WebSocketListener() {

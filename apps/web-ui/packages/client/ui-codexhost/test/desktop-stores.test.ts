@@ -4,8 +4,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  GROUPS_LIST_WORKSPACE_FILES_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_READ_WORKSPACE_FILE_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   type GroupRoom,
@@ -1024,7 +1026,7 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     );
   });
 
-  it("enables group attachments while keeping role avatar upload disabled, and routes Desktop openFile to GROUPS_OPEN_LOCAL_FILE_METHOD", async () => {
+  it("enables group attachments while keeping role avatar upload disabled, and routes Desktop openFile to the workspace drawer", async () => {
     vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
     vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
 
@@ -1045,8 +1047,14 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       lastSeq: 1,
       members: [],
     };
-    const rpc = vi.fn(async (method: string) => {
+    const rpc = vi.fn(async (method: string, params: Record<string, unknown>) => {
       if (method === "codexhost/roles/list") return { roles: [] };
+      if (method === GROUPS_LIST_WORKSPACE_FILES_METHOD) {
+        return { roomId: params.roomId, path: params.path ?? "", entries: [] };
+      }
+      if (method === GROUPS_READ_WORKSPACE_FILE_METHOD) {
+        return { roomId: params.roomId, absolutePath: String(params.path), kind: "text", text: "" };
+      }
       if (method === GROUPS_OPEN_LOCAL_FILE_METHOD) return { opened: true };
       return {};
     }) as DesktopSurfacesAdapter["rpc"];
@@ -1075,14 +1083,13 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       });
       await stores.refreshThreadsAndWorkspaces();
 
-      // Relative path resolves against member thread cwd and passes line number.
+      // A relative path resolves against the member thread cwd and previews in the drawer.
       await stores.openFile("src/app.ts", { threadId: "thread-member-1", line: 42 });
-      expect(rpc).toHaveBeenCalledWith(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+      expect(rpc).toHaveBeenCalledWith(GROUPS_READ_WORKSPACE_FILE_METHOD, {
         roomId: room.roomId,
         path: "/workspace/member-wt/src/app.ts",
-        mode: "open",
-        line: 42,
       });
+      expect(rpc).not.toHaveBeenCalledWith(GROUPS_OPEN_LOCAL_FILE_METHOD, expect.anything());
 
       // Reveal mode routes to mode: "reveal" and uses room.defaultCwd fallback.
       await stores.openFile("docs/plan.md", { reveal: true });
@@ -1097,11 +1104,25 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
         /Unsupported file path/u,
       );
 
-      // Older Host returning -32601 produces a readable GroupRequestError.
+      // An Older Host answering -32601 on the folder lookup does not block the preview read.
       vi.mocked(rpc).mockRejectedValueOnce(
         Object.assign(new Error("Method not found"), { code: -32601 }),
       );
-      await expect(stores.openFile("/workspace/default/readme.md")).rejects.toMatchObject({
+      await stores.openFile("/workspace/default/readme.md");
+      expect(rpc).toHaveBeenLastCalledWith(GROUPS_READ_WORKSPACE_FILE_METHOD, {
+        roomId: room.roomId,
+        path: "readme.md",
+      });
+      expect(stores.workspaceDrawer.store.getSnapshot().preview).toMatchObject({
+        path: "readme.md",
+        status: "ready",
+      });
+
+      // The explicit external branch turns an Older Host's -32601 into a readable GroupRequestError.
+      vi.mocked(rpc).mockRejectedValueOnce(
+        Object.assign(new Error("Method not found"), { code: -32601 }),
+      );
+      await expect(stores.openFile("docs/plan.md", { external: true })).rejects.toMatchObject({
         name: "GroupRequestError",
         code: "method_unavailable",
       });

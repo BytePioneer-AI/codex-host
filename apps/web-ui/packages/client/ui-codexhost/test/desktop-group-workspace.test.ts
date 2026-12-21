@@ -47,10 +47,12 @@ const DOCS_ENTRIES = [{ name: "plan.md", type: "file", size: 10 } as const];
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function createAdapter() {
@@ -240,6 +242,104 @@ describe("workspace drawer controller", () => {
       directory: "docs",
       listing: "ready",
     });
+  });
+
+  it("cancels an open whose folder lookup is still pending once the file list opens", async () => {
+    const pendingList = deferred<{
+      roomId: string;
+      path: string;
+      entries: typeof ROOT_ENTRIES;
+    }>();
+    let firstLookup = true;
+    const list = vi.fn((params: { roomId: string; path?: string }) => {
+      if (firstLookup) {
+        firstLookup = false;
+        return pendingList.promise;
+      }
+      return Promise.resolve({
+        roomId: params.roomId,
+        path: params.path ?? "",
+        entries: ROOT_ENTRIES,
+      });
+    });
+    const read = vi.fn(async (params: { roomId: string; path: string }) => ({
+      roomId: params.roomId,
+      absolutePath: `/workspace/default/${params.path}`,
+      kind: "text" as const,
+      text: "# Plan",
+    }));
+    const drawer = createWorkspaceDrawerController({ list, read });
+
+    const opening = drawer.openPath(ROOM_ID, "notes.md");
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+
+    await drawer.openFiles(ROOM_ID);
+    pendingList.resolve({ roomId: ROOM_ID, path: "", entries: ROOT_ENTRIES });
+    await opening;
+
+    expect(read).not.toHaveBeenCalled();
+    expect(drawer.store.getSnapshot()).toMatchObject({
+      roomId: ROOM_ID,
+      directory: "",
+      listing: "ready",
+      preview: null,
+    });
+    expect(drawer.store.getSnapshot().entries).toEqual(ROOT_ENTRIES);
+  });
+
+  it("cancels an open superseded by a newer target, including a late failed folder lookup", async () => {
+    const pendingList = deferred<{
+      roomId: string;
+      path: string;
+      entries: typeof ROOT_ENTRIES;
+    }>();
+    const list = vi.fn(() => pendingList.promise);
+    const read = vi.fn(async (params: { roomId: string; path: string }) => ({
+      roomId: params.roomId,
+      absolutePath: params.path,
+      kind: "text" as const,
+      text: "export {};",
+    }));
+    const drawer = createWorkspaceDrawerController({ list, read });
+
+    const opening = drawer.openPath(ROOM_ID, "notes.md");
+    // An absolute target skips the folder lookup and must still retire the pending one.
+    await drawer.openPath(ROOM_ID, "/workspace/member-wt/src/app.ts");
+    expect(read).toHaveBeenCalledTimes(1);
+
+    pendingList.reject(new Error("Path is outside the Group Chat workspace."));
+    await opening;
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenLastCalledWith({
+      roomId: ROOM_ID,
+      path: "/workspace/member-wt/src/app.ts",
+    });
+    expect(drawer.store.getSnapshot().preview).toMatchObject({
+      path: "/workspace/member-wt/src/app.ts",
+      status: "ready",
+    });
+  });
+
+  it("cancels an open whose folder lookup is still pending once the active room changes", async () => {
+    const pendingList = deferred<{
+      roomId: string;
+      path: string;
+      entries: typeof ROOT_ENTRIES;
+    }>();
+    const list = vi.fn(() => pendingList.promise);
+    const read = vi.fn();
+    const drawer = createWorkspaceDrawerController({ list, read: read as never });
+
+    const opening = drawer.openPath(ROOM_ID, "notes.md");
+    drawer.setRoom("22222222-2222-4222-8222-222222222222");
+    pendingList.resolve({ roomId: ROOM_ID, path: "", entries: ROOT_ENTRIES });
+    await opening;
+
+    expect(read).not.toHaveBeenCalled();
+    expect(drawer.expanded.getSnapshot()).toBe(false);
+    expect(drawer.store.getSnapshot()).toMatchObject({ roomId: null, preview: null });
   });
 
   it("previews a file whose folder cannot be listed and surfaces read failures", async () => {

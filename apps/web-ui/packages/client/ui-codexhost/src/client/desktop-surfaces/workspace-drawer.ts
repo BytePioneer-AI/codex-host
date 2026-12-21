@@ -216,17 +216,23 @@ export function createWorkspaceDrawerController(
       if (!isAbsolutePreviewPath(target)) {
         const name = workspaceBaseName(target);
         const request = ++listSeq;
+        const ticket = previewSeq;
+        // Closing, switching rooms, a newer listing or a newer preview cancels the whole open.
+        const cancelled = () =>
+          request !== listSeq || ticket !== previewSeq || currentRoomId() !== roomId;
+        let entries: readonly GroupWorkspaceFileEntry[] | undefined;
         try {
           const result = await fetchList(roomId, parentWorkspacePath(target) ?? "");
-          if (
-            showListing(request, result) &&
-            result.entries.some((entry) => entry.name === name && entry.type === "directory")
-          ) {
-            await enterDirectory(target);
-            return;
-          }
+          if (cancelled()) return;
+          showListing(request, result);
+          entries = result.entries;
         } catch {
+          if (cancelled()) return;
           // A folder that cannot be listed must not block a file the Host allows this room to read.
+        }
+        if (entries?.some((entry) => entry.name === name && entry.type === "directory")) {
+          await enterDirectory(target);
+          return;
         }
       }
       await preview(roomId, target);

@@ -11,6 +11,7 @@ import {
   findSiblingRelayV2Nodes,
   parseRelayV2NodesPayload,
   probeRelayV2Node,
+  probeRelayV2Nodes,
   rankRelayV2Nodes,
   stableRelayV2NodeTieHash,
   type RelayV2DirectoryNode,
@@ -382,6 +383,88 @@ describe("Relay v2 multi-node catalog & zero-tuning capacity ranking", () => {
       ]);
     }
   });
+
+  it("uses widened probe timeouts, stops early after a probe-1 timeout, and keeps probe-1 samples within totalBudgetMs", async () => {
+    const observedOptions: Array<{ timeoutMs?: number; totalBudgetMs?: number }> = [];
+    await probeRelayV2Nodes(
+      [{ id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true }],
+      async (_url, opts) => {
+        observedOptions.push({ timeoutMs: opts?.timeoutMs, totalBudgetMs: opts?.totalBudgetMs });
+        return {
+          reachable: true,
+          rttMs: 120,
+          accepting: true,
+          successCount: 2,
+          totalCount: 2,
+        };
+      },
+    );
+    assert.equal(observedOptions.length, 1);
+    assert.equal(observedOptions[0]?.timeoutMs, 8_000);
+    assert.ok((observedOptions[0]?.totalBudgetMs ?? 0) >= 11_000);
+
+    // A blackholed server that never responds must only receive 1 probe (stops early on timeout
+    // instead of burning 2x timeoutMs).
+    let blackholeRequests = 0;
+    const blackholeSockets = new Set<import("node:net").Socket>();
+    const blackholeSrv = createServer((req) => {
+      blackholeRequests += 1;
+      if (req.socket) blackholeSockets.add(req.socket);
+    });
+
+    // A slow server that completes probe 1 in ~160ms then hangs on probe 2 must still be marked
+    // reachable when totalBudgetMs cuts probe 2 short before the outer cap fires.
+    let slowRequests = 0;
+    const slowSockets = new Set<import("node:net").Socket>();
+    const slowSrv = createServer((req, res) => {
+      slowRequests += 1;
+      if (req.socket) slowSockets.add(req.socket);
+      if (slowRequests === 1) {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true, accepting: true, activeConns: 1, capacity: 100 }));
+          }
+        }, 160);
+      }
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => blackholeSrv.listen(0, "127.0.0.1", () => r())),
+      new Promise<void>((r) => slowSrv.listen(0, "127.0.0.1", () => r())),
+    ]);
+    const blackholePort = (blackholeSrv.address() as { port: number }).port;
+    const slowPort = (slowSrv.address() as { port: number }).port;
+
+    try {
+      const startedAt = performance.now();
+      const timedOut = await probeRelayV2Node(`http://127.0.0.1:${blackholePort}`, {
+        probes: 2,
+        timeoutMs: 120,
+      });
+      const elapsed = performance.now() - startedAt;
+      assert.equal(timedOut.reachable, false);
+      assert.equal(timedOut.successCount, 0);
+      assert.equal(blackholeRequests, 1, "expected probe to stop after probe-1 timeout");
+      assert.ok(elapsed < 230, `expected single timeout wait (<230ms), got ${elapsed}ms`);
+
+      const [slowResult] = await probeRelayV2Nodes(
+        [{ id: "slow-1", url: `http://127.0.0.1:${slowPort}`, tier: "official", healthy: true }],
+        probeRelayV2Node,
+        { totalBudgetMs: 420 },
+      );
+      assert.equal(slowResult?.probe?.reachable, true);
+      assert.equal(slowResult?.probe?.successCount, 1);
+      assert.ok((slowResult?.probe?.rttMs ?? 0) >= 140);
+    } finally {
+      for (const s of blackholeSockets) s.destroy();
+      for (const s of slowSockets) s.destroy();
+      await Promise.all([
+        new Promise<void>((r) => blackholeSrv.close(() => r())),
+        new Promise<void>((r) => slowSrv.close(() => r())),
+      ]);
+    }
+  });
 });
 
 describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust boundary, 4403)", () => {
@@ -739,6 +822,182 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
       const staged = await relay.beginV2Migration({ kind: "official" });
       assert.equal(staged.relayUrl, "https://hk-1.n.chost.dev");
       relay.abortV2Migration();
+    } finally {
+      relay.close();
+      server.close();
+      cleanup();
+    }
+  });
+
+  it("falls back to direct WebSocket connect when /healthz probes time out, fails over once per candidate, and still honors all-unhealthy catalogs", async () => {
+    const { data, cleanup } = makeTempDataDir();
+    const server = createServer();
+    const trust = new RequestTrust(undefined);
+    let catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true },
+    ];
+    let wsMode: "us-succeeds" | "all-fail" = "us-succeeds";
+    const attempts: ConnectRelayV2Options[] = [];
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async () => ({
+        reachable: false,
+        successCount: 0,
+        totalCount: 2,
+      }),
+      failoverCooldownMs: 0,
+      failoverFailureThreshold: 2,
+      allDrainingRetryMs: 60_000,
+      connectV2: (opts): RelayV2ClientHandle => {
+        attempts.push(opts);
+        queueMicrotask(() => {
+          if (wsMode === "us-succeeds") {
+            opts.registered({ hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", heartbeatIntervalMs: 25_000 });
+          } else {
+            opts.connecting("unreachable");
+            opts.attemptFailed?.({ consecutiveFailures: 2, reason: "unreachable" });
+          }
+        });
+        return {
+          close: () => {},
+          drainForCutover: () => {},
+          activeBridgeCount: () => 0,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+
+    try {
+      // 1) Both /healthz probes time out -> must still attempt real WS, preferring ws.chost.dev.
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0]?.relayUrl, "https://ws.chost.dev");
+      assert.equal(relay.state.status, "connected");
+
+      // 2) Truly offline (probes time out AND real WS fails on both nodes): tries us-1, fails over
+      //    to hk-1 once, then backs off cleanly without hot-looping.
+      relay.setEnabled(false);
+      attempts.length = 0;
+      wsMode = "all-fail";
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.deepEqual(
+        attempts.map((a) => a.relayUrl),
+        ["https://ws.chost.dev", "https://hk-1.n.chost.dev"],
+      );
+      assert.deepEqual(relay.state, {
+        status: "connecting",
+        protocol: "v2",
+        reason: "unreachable",
+      });
+
+      // 3) Explicitly healthy:false catalog must NEVER connect or invent ws.chost.dev.
+      relay.setEnabled(false);
+      attempts.length = 0;
+      wsMode = "us-succeeds";
+      catalog = [
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: false },
+        { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: false },
+      ];
+      await relay.refreshV2Nodes(true);
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(attempts.length, 0);
+      assert.deepEqual(relay.state, {
+        status: "connecting",
+        protocol: "v2",
+        reason: "unreachable",
+      });
+    } finally {
+      relay.close();
+      server.close();
+      cleanup();
+    }
+  });
+
+  it("probeV2Nodes() immediately recovers a stuck waiting session without disturbing an active connection", async () => {
+    const { data, cleanup } = makeTempDataDir();
+    const server = createServer();
+    const trust = new RequestTrust(undefined);
+    const catalog: RelayV2DirectoryNode[] = [
+      { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+      { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true },
+    ];
+    let probeMode: "quota-draining" | "hk-fast" | "us-fast" = "quota-draining";
+    const attempts: ConnectRelayV2Options[] = [];
+    let closedCount = 0;
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      probeNode: async (url) => {
+        if (probeMode === "quota-draining") {
+          return {
+            reachable: true,
+            rttMs: 30,
+            accepting: false,
+            reason: "quota_draining",
+            activeConns: 5,
+            capacity: 1000,
+            successCount: 2,
+            totalCount: 2,
+          };
+        }
+        const hkFast = probeMode === "hk-fast";
+        return {
+          reachable: true,
+          rttMs: url.includes("hk-1") ? (hkFast ? 35 : 220) : hkFast ? 220 : 35,
+          accepting: true,
+          activeConns: 5,
+          capacity: 1000,
+          successCount: 2,
+          totalCount: 2,
+        };
+      },
+      allDrainingRetryMs: 60_000,
+      connectV2: (opts): RelayV2ClientHandle => {
+        attempts.push(opts);
+        opts.registered({ hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", heartbeatIntervalMs: 25_000 });
+        return {
+          close: () => {
+            closedCount += 1;
+          },
+          drainForCutover: () => {},
+          activeBridgeCount: () => 0,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+
+    try {
+      // Stuck waiting on 60s retry timer because all nodes were quota-draining.
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(attempts.length, 0);
+      assert.deepEqual(relay.state, {
+        status: "connecting",
+        protocol: "v2",
+        reason: "quota-draining",
+      });
+
+      // Manual Re-test finds healthy hk-1 -> immediately cancels retry timer and connects!
+      probeMode = "hk-fast";
+      const nodes = await relay.probeV2Nodes();
+      assert.equal(nodes.length, 2);
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0]?.relayUrl, "https://hk-1.n.chost.dev");
+      assert.equal(relay.state.status, "connected");
+
+      // Another manual Re-test when us-1 is now faster MUST NOT disturb the active hk-1 connection!
+      probeMode = "us-fast";
+      await relay.probeV2Nodes();
+      assert.equal(attempts.length, 1);
+      assert.equal(closedCount, 0);
+      if (relay.state.status === "connected") {
+        assert.equal(relay.state.relayUrl, "https://hk-1.n.chost.dev");
+      }
     } finally {
       relay.close();
       server.close();

@@ -8,11 +8,11 @@ import { request as httpsRequest } from "node:https";
 import type { WebRelayV2Node, WebRelayV2NodeStatus } from "@codexhost/shared-contracts";
 import { normalizeRelayV2BaseUrl, OFFICIAL_RELAY_V2_URL } from "./links.ts";
 
-const DEFAULT_NODES_TIMEOUT_MS = 3_000;
-const DEFAULT_PROBE_TIMEOUT_MS = 2_500;
+const DEFAULT_NODES_TIMEOUT_MS = 8_000;
+const DEFAULT_PROBE_TIMEOUT_MS = 8_000;
 const DEFAULT_PROBE_COUNT = 2;
 const DEFAULT_PROBE_CONCURRENCY = 6;
-const DEFAULT_RANK_TOTAL_BUDGET_MS = 6_000;
+const DEFAULT_RANK_TOTAL_BUDGET_MS = 12_000;
 const DEFAULT_SPEED_TIER_MS = 30;
 const PARTIAL_LOSS_PENALTY_MS = 600;
 const UNKNOWN_UTILIZATION = 0.5;
@@ -62,7 +62,10 @@ export type RelayV2NodeFetcher = (
 ) => Promise<readonly RelayV2DirectoryNode[] | RelayV2NodesFetchResult>;
 export type RelayV2NodeProber = (
   url: string,
-  options?: { readonly timeoutMs?: number | undefined },
+  options?: {
+    readonly timeoutMs?: number | undefined;
+    readonly totalBudgetMs?: number | undefined;
+  },
 ) => Promise<RelayV2NodeProbeInput>;
 
 export const DEFAULT_OFFICIAL_NODE: RelayV2DirectoryNode = Object.freeze({
@@ -468,19 +471,41 @@ function singleHealthzProbe(
  */
 export async function probeRelayV2Node(
   url: string,
-  options: { probes?: number | undefined; timeoutMs?: number | undefined } = {},
+  options: {
+    probes?: number | undefined;
+    timeoutMs?: number | undefined;
+    totalBudgetMs?: number | undefined;
+  } = {},
 ): Promise<RelayV2NodeProbeResult> {
   const totalCount = Math.max(1, options.probes ?? DEFAULT_PROBE_COUNT);
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const budgetDeadline =
+    options.totalBudgetMs !== undefined
+      ? performance.now() + Math.max(50, options.totalBudgetMs)
+      : undefined;
   const rttSamples: number[] = [];
   let lastMeta: Omit<SingleHealthzSample, "rttMs"> = { accepting: true };
+  let attemptedCount = 0;
 
   for (let i = 0; i < totalCount; i += 1) {
-    const sample = await singleHealthzProbe(url, timeoutMs);
+    let attemptTimeoutMs = timeoutMs;
+    if (budgetDeadline !== undefined) {
+      const remainingBudgetMs = budgetDeadline - performance.now();
+      if (remainingBudgetMs <= 0 || (rttSamples.length > 0 && remainingBudgetMs < 100)) {
+        break;
+      }
+      attemptTimeoutMs = Math.max(50, Math.min(timeoutMs, Math.floor(remainingBudgetMs)));
+    }
+    attemptedCount += 1;
+    const attemptStartedAt = performance.now();
+    const sample = await singleHealthzProbe(url, attemptTimeoutMs);
     if (sample !== undefined) {
       rttSamples.push(sample.rttMs);
       const { rttMs: _rtt, ...meta } = sample;
       lastMeta = meta;
+    } else if (performance.now() - attemptStartedAt >= attemptTimeoutMs * 0.5) {
+      // Stop probing a timed-out/blackholed node instead of burning another full timeout.
+      break;
     }
   }
 
@@ -493,16 +518,17 @@ export async function probeRelayV2Node(
     };
   }
 
+  const effectiveTotalCount = Math.max(rttSamples.length, attemptedCount);
   rttSamples.sort((a, b) => a - b);
   const medianRtt = rttSamples[Math.floor(rttSamples.length / 2)]!;
-  const lostCount = totalCount - rttSamples.length;
+  const lostCount = effectiveTotalCount - rttSamples.length;
   const score = computeRelayV2NodeScore({ rttMs: medianRtt, lostCount });
   return {
     reachable: true,
     rttMs: medianRtt,
     ...lastMeta,
     successCount: rttSamples.length,
-    totalCount,
+    totalCount: effectiveTotalCount,
     score,
   };
 }
@@ -564,10 +590,14 @@ async function runBoundedProbe(
   remainingMs: number,
 ): Promise<RelayV2NodeProbeResult> {
   const capMs = Math.max(50, Math.min(DEFAULT_PROBE_TIMEOUT_MS * DEFAULT_PROBE_COUNT, remainingMs));
+  const innerBudgetMs = capMs > 200 ? capMs - 100 : capMs;
   let timer: NodeJS.Timeout | undefined;
   try {
     const raw = await Promise.race<RelayV2NodeProbeInput | undefined>([
-      probeFn(url, { timeoutMs: Math.min(DEFAULT_PROBE_TIMEOUT_MS, capMs) }),
+      probeFn(url, {
+        timeoutMs: Math.min(DEFAULT_PROBE_TIMEOUT_MS, innerBudgetMs),
+        totalBudgetMs: innerBudgetMs,
+      }),
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), capMs);
         timer.unref();

@@ -38,6 +38,7 @@ import {
   fetchRelayV2NodesResult,
   filterRelayV2CandidateNodes,
   isRelayV2ProbeUnusableReason,
+  normalizeRelayV2NodeUrl,
   probeRelayV2Node,
   probeRelayV2Nodes,
   sortProbedRelayV2Nodes,
@@ -141,6 +142,21 @@ function isFetchResultEnvelope(
   return !Array.isArray(value) && typeof value === "object" && value !== null && "ok" in value;
 }
 
+function normalizeNodeUrlKey(rawUrl: string): string {
+  return (
+    normalizeRelayV2NodeUrl(rawUrl, { allowInsecureHttp: true })?.toLowerCase() ??
+    rawUrl.toLowerCase()
+  );
+}
+
+function pickOfficialV2FallbackNode(
+  candidates: readonly RelayV2DirectoryNode[],
+): RelayV2DirectoryNode | undefined {
+  if (candidates.length === 0) return undefined;
+  const defaultKey = OFFICIAL_RELAY_V2_URL.toLowerCase();
+  return candidates.find((node) => node.url.toLowerCase() === defaultKey) ?? candidates[0];
+}
+
 /** Owns the saved switch and the lifetime of this Web process's relay connection. */
 export class RemoteRelay {
   state: WebRelayState = { status: "off" };
@@ -155,6 +171,7 @@ export class RemoteRelay {
   private v2CatalogHasSuccess = false;
   private v2CatalogInFlight: Promise<readonly RelayV2DirectoryNode[]> | undefined;
   private readonly v2NodeProbes = new Map<string, RelayV2NodeProbeResult>();
+  private readonly v2FailedFallbackUrls = new Set<string>();
   private v2LastFailoverAt = 0;
   private v2FailoverInFlight = false;
   private v2DeferredFailoverTimer: NodeJS.Timeout | undefined;
@@ -481,21 +498,50 @@ export class RemoteRelay {
 
   /**
    * On-demand probe of all official directory nodes for the Layer 2 read-only UI ("Re-test").
-   * Never migrates or interrupts an active healthy connection.
+   * Never migrates or interrupts an active healthy connection; when an official v2 session is
+   * stuck waiting on the retry timer with no active handle, immediately attaches to the best
+   * usable node discovered by the probe.
    */
   async probeV2Nodes(): Promise<WebRelayV2Node[]> {
     if (!this.isOfficialV2DirectoryAllowed()) return [];
+    const session = this.v2Session;
     const catalog = await this.refreshV2Nodes(true);
     const healthyNodes = catalog.filter((node) => node.tier === "official" && node.healthy);
+    let probed: RelayV2RankedNode[] = [];
     if (healthyNodes.length > 0) {
       const probeFn = this.v2Options?.probeNode ?? probeRelayV2Node;
-      const probed = await probeRelayV2Nodes(healthyNodes, probeFn);
+      probed = await probeRelayV2Nodes(healthyNodes, probeFn);
       for (const item of probed) {
         if (item.probe) {
           this.v2NodeProbes.set(item.url, item.probe);
         }
       }
     }
+
+    if (
+      probed.length > 0 &&
+      this.authenticated &&
+      readServiceOptions(this.data).relayEnabled &&
+      this.isOfficialV2DirectoryAllowed() &&
+      session === this.v2Session &&
+      !this.v2Handle &&
+      !this.v2ActiveSlot &&
+      !this.v2FailoverInFlight &&
+      this.pendingV2Migration === undefined &&
+      this.v2AllDrainingRetryTimer !== undefined &&
+      this.state.status === "connecting"
+    ) {
+      const ranked = sortProbedRelayV2Nodes(probed, {
+        hostId: relayIdentity(this.data).id,
+      });
+      if (ranked.length > 0) {
+        clearTimeout(this.v2AllDrainingRetryTimer);
+        this.v2AllDrainingRetryTimer = undefined;
+        this.v2FailedFallbackUrls.clear();
+        this.attachOfficialV2Slot(session, ranked[0]!);
+      }
+    }
+
     return toWebRelayV2Nodes(this.v2Catalog, this.v2NodeProbes);
   }
 
@@ -511,13 +557,18 @@ export class RemoteRelay {
     } = {},
   ): Promise<{
     readonly ranked: readonly RelayV2RankedNode[];
+    readonly fallbackCandidates: readonly RelayV2DirectoryNode[];
     readonly allQuotaDraining: boolean;
   }> {
     const catalog = await this.refreshV2Nodes(options.forceRefresh === true);
     const candidates = filterRelayV2CandidateNodes(catalog);
     if (candidates.length === 0) {
-      return { ranked: [], allQuotaDraining: false };
+      return { ranked: [], fallbackCandidates: [], allQuotaDraining: false };
     }
+
+    const excluded = options.excludeUrls
+      ? new Set([...options.excludeUrls].map((u) => normalizeNodeUrlKey(u)))
+      : undefined;
 
     // When a test mocks `connectV2` + `fetchNodes` returning a single node without supplying
     // `probeNode`, avoid making real outbound HTTPS /healthz requests to synthetic URLs.
@@ -527,8 +578,12 @@ export class RemoteRelay {
       this.v2Options.probeNode === undefined
     ) {
       const only = candidates[0]!;
-      const excluded = options.excludeUrls?.has(only.url);
-      return { ranked: excluded ? [] : [{ ...only }], allQuotaDraining: false };
+      const isExcluded = excluded?.has(normalizeNodeUrlKey(only.url)) === true;
+      return {
+        ranked: isExcluded ? [] : [{ ...only }],
+        fallbackCandidates: [],
+        allQuotaDraining: false,
+      };
     }
 
     const probeFn = this.v2Options?.probeNode ?? probeRelayV2Node;
@@ -544,13 +599,23 @@ export class RemoteRelay {
       excludeUrls: options.excludeUrls,
     });
 
+    const eligibleProbed = probed.filter((item) => !excluded?.has(normalizeNodeUrlKey(item.url)));
+
     const allQuotaDraining =
       ranked.length === 0 &&
-      probed.length > 0 &&
-      probed.every(
+      eligibleProbed.length > 0 &&
+      eligibleProbed.every(
         (item) => item.probe?.reachable === true && isRelayV2ProbeUnusableReason(item.probe.reason),
       );
-    return { ranked, allQuotaDraining };
+
+    // Only unreachable candidates (probe failed/timed out) are eligible for fallback WS connect;
+    // nodes that explicitly responded with quota_draining/quota_exceeded/draining are skipped.
+    const fallbackCandidates =
+      ranked.length === 0 && !allQuotaDraining
+        ? eligibleProbed.filter((item) => !item.probe?.reachable)
+        : [];
+
+    return { ranked, fallbackCandidates, allQuotaDraining };
   }
 
   private startV2(saved: ReturnType<typeof readServiceOptions>): void {
@@ -558,6 +623,7 @@ export class RemoteRelay {
     const webEntryUrl = relayV2WebEntryUrl(saved);
     const session = ++this.v2Session;
     this.v2FailoverInFlight = false;
+    this.v2FailedFallbackUrls.clear();
     this.clearV2FailoverTimers();
 
     if (selfHosted) {
@@ -616,12 +682,14 @@ export class RemoteRelay {
     session: number,
     options: { readonly forceRefresh?: boolean | undefined } = {},
   ): Promise<void> {
-    const { ranked, allQuotaDraining } = await this.selectOfficialV2Nodes({
+    this.v2FailedFallbackUrls.clear();
+    const { ranked, fallbackCandidates, allQuotaDraining } = await this.selectOfficialV2Nodes({
       forceRefresh: options.forceRefresh,
     });
     if (session !== this.v2Session) return;
 
-    if (ranked.length === 0) {
+    const target = ranked[0] ?? pickOfficialV2FallbackNode(fallbackCandidates);
+    if (!target) {
       this.state = {
         status: "connecting",
         protocol: "v2",
@@ -631,7 +699,6 @@ export class RemoteRelay {
       return;
     }
 
-    const target = ranked[0]!;
     this.attachOfficialV2Slot(session, target);
   }
 
@@ -718,19 +785,32 @@ export class RemoteRelay {
       readonly retryAfterMs?: number | undefined;
     },
   ): Promise<void> {
+    if (!params.gracefulCutover) {
+      this.v2FailedFallbackUrls.add(normalizeNodeUrlKey(params.failedUrl));
+    }
     const excludeUrls = new Set<string>([params.failedUrl]);
-    const { ranked, allQuotaDraining } = await this.selectOfficialV2Nodes({
+    const { ranked, fallbackCandidates, allQuotaDraining } = await this.selectOfficialV2Nodes({
       forceRefresh: true,
       excludeUrls,
     });
     if (session !== this.v2Session) return;
 
+    const untriedFallbacks = fallbackCandidates.filter(
+      (node) => !this.v2FailedFallbackUrls.has(normalizeNodeUrlKey(node.url)),
+    );
     const oldSlot = this.v2ActiveSlot;
 
     if (params.gracefulCutover && oldSlot) {
       // Graceful cutover: establish registration on a healthy new node FIRST, then stop new
       // sessions on the old node while keeping existing active data bridges alive until completion.
-      for (const candidate of ranked) {
+      const preferredFallback = pickOfficialV2FallbackNode(untriedFallbacks);
+      const candidatesToStage: readonly RelayV2DirectoryNode[] =
+        ranked.length > 0
+          ? ranked
+          : preferredFallback
+            ? [preferredFallback, ...untriedFallbacks.filter((n) => n !== preferredFallback)]
+            : [];
+      for (const candidate of candidatesToStage) {
         if (session !== this.v2Session) return;
         const promoted = await this.stageAndPromoteOfficialV2Candidate(session, candidate, oldSlot);
         if (promoted) return;
@@ -756,7 +836,8 @@ export class RemoteRelay {
       return;
     }
 
-    if (ranked.length === 0) {
+    const nextTarget = ranked[0] ?? pickOfficialV2FallbackNode(untriedFallbacks);
+    if (!nextTarget) {
       if (oldSlot && this.v2ActiveSlot === oldSlot) {
         oldSlot.detach();
         this.v2ActiveSlot = undefined;
@@ -773,7 +854,6 @@ export class RemoteRelay {
       return;
     }
 
-    const nextTarget = ranked[0]!;
     if (oldSlot && this.v2ActiveSlot === oldSlot) {
       oldSlot.detach();
       this.v2ActiveSlot = undefined;
@@ -908,6 +988,7 @@ export class RemoteRelay {
           }
           if (!promoted) {
             promoted = true;
+            this.v2FailedFallbackUrls.clear();
             // Promote new healthy node first, then stop accepting new sessions on old node
             // while keeping existing active bridges on old node alive.
             if (this.v2ActiveSlot === oldSlot) {
@@ -1084,6 +1165,7 @@ export class RemoteRelay {
           onRegisteredQuotaDraining?.();
           return;
         }
+        this.v2FailedFallbackUrls.clear();
         this.state = {
           status: "connected",
           protocol: "v2",
@@ -1150,10 +1232,11 @@ export class RemoteRelay {
         selectedOfficialNode = DEFAULT_OFFICIAL_NODE;
         targetRelayUrl = OFFICIAL_RELAY_V2_URL;
       } else {
-        const { ranked, allQuotaDraining } = await this.selectOfficialV2Nodes({
+        const { ranked, fallbackCandidates, allQuotaDraining } = await this.selectOfficialV2Nodes({
           forceRefresh: false,
         });
-        if (ranked.length === 0) {
+        selectedOfficialNode = ranked[0] ?? pickOfficialV2FallbackNode(fallbackCandidates);
+        if (!selectedOfficialNode) {
           throw new RpcError(
             "relay/v2-connect-failed",
             allQuotaDraining
@@ -1162,7 +1245,6 @@ export class RemoteRelay {
             {},
           );
         }
-        selectedOfficialNode = ranked[0]!;
         targetRelayUrl = selectedOfficialNode.url;
       }
     } else {
@@ -1514,6 +1596,7 @@ export class RemoteRelay {
     const promotedSession = ++this.v2Session;
     pending.promotedSession = promotedSession;
     this.v2FailoverInFlight = false;
+    this.v2FailedFallbackUrls.clear();
     this.clearV2FailoverTimers();
     clearTimeout(this.quotaTimer);
     this.quotaUntil = undefined;
@@ -1614,6 +1697,7 @@ export class RemoteRelay {
     this.v1Session += 1;
     this.v2Session += 1;
     this.v2FailoverInFlight = false;
+    this.v2FailedFallbackUrls.clear();
     this.clearV2FailoverTimers();
     clearTimeout(this.quotaTimer);
     this.quotaUntil = undefined;

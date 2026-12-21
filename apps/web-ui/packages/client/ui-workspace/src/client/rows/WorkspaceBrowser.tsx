@@ -1801,11 +1801,11 @@ function SessionTree({
           <div
             role="group"
             className={css.groupSessions}
-            // A 16px folder slot plus its 6px gap: child glyphs start at the
-            // project's title edge. Keep the same inherited indent for exit clones.
+            // Indent child rows 12px beneath their Workspace folder so leading
+            // icons stay anchored to the folder without double-indenting titles.
             style={
               {
-                "--dsh-workspace-indent": workspaceId === undefined ? "0px" : "22px",
+                "--dsh-workspace-indent": workspaceId === undefined ? "0px" : "12px",
               } as CSSProperties
             }
             onDragOver={

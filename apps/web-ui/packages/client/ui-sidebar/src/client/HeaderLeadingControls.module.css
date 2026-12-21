@@ -216,7 +216,10 @@
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   :global([data-phone]) .sidebarButton,
-  :global([data-ds-dark-theme] [data-phone]) .sidebarButton {
+  :global([data-ds-dark-theme] [data-phone]) .sidebarButton,
+  :global([data-phone] [data-phone-stage]:has([data-group-chat-page])) .sidebarButton,
+  :global([data-ds-dark-theme] [data-phone] [data-phone-stage]:has([data-group-chat-page]))
+    .sidebarButton {
     border: 1px solid var(--dsw-alias-border-l3);
     background: var(--dsw-alias-bg-layer-1);
     -webkit-backdrop-filter: none;
@@ -227,7 +230,10 @@
 
 @media (prefers-contrast: more) {
   :global([data-phone]) .sidebarButton,
-  :global([data-ds-dark-theme] [data-phone]) .sidebarButton {
+  :global([data-ds-dark-theme] [data-phone]) .sidebarButton,
+  :global([data-phone] [data-phone-stage]:has([data-group-chat-page])) .sidebarButton,
+  :global([data-ds-dark-theme] [data-phone] [data-phone-stage]:has([data-group-chat-page]))
+    .sidebarButton {
     border-color: var(--dsw-alias-label-secondary);
     box-shadow: none;
   }
@@ -235,7 +241,10 @@
 
 @media (forced-colors: active) {
   :global([data-phone]) .sidebarButton,
-  :global([data-ds-dark-theme] [data-phone]) .sidebarButton {
+  :global([data-ds-dark-theme] [data-phone]) .sidebarButton,
+  :global([data-phone] [data-phone-stage]:has([data-group-chat-page])) .sidebarButton,
+  :global([data-ds-dark-theme] [data-phone] [data-phone-stage]:has([data-group-chat-page]))
+    .sidebarButton {
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;

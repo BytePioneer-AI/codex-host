@@ -184,6 +184,120 @@ function placePopover(
   el.dataset.align = align;
 }
 
+interface RoomAvatarListener {
+  readonly onPendingChange: (avatar: GroupRoomAvatar | null) => void;
+  readonly onSaved: () => void;
+  readonly onError: (error: unknown) => void;
+}
+
+interface RoomAvatarQueueEntry {
+  inFlight: boolean;
+  seq: number;
+  queued: { readonly avatar: GroupRoomAvatar; readonly seq: number } | null;
+  pending: GroupRoomAvatar | null;
+  readonly listeners: Set<RoomAvatarListener>;
+}
+
+const roomAvatarQueuesByStore = new WeakMap<GroupStore, Map<string, RoomAvatarQueueEntry>>();
+
+function getRoomAvatarMap(groupStore: GroupStore): Map<string, RoomAvatarQueueEntry> {
+  let map = roomAvatarQueuesByStore.get(groupStore);
+  if (map === undefined) {
+    map = new Map();
+    roomAvatarQueuesByStore.set(groupStore, map);
+  }
+  return map;
+}
+
+function getOrCreateRoomAvatarEntry(groupStore: GroupStore, roomId: string): RoomAvatarQueueEntry {
+  const map = getRoomAvatarMap(groupStore);
+  const existing = map.get(roomId);
+  if (existing !== undefined) return existing;
+  const entry: RoomAvatarQueueEntry = {
+    inFlight: false,
+    seq: 0,
+    queued: null,
+    pending: null,
+    listeners: new Set(),
+  };
+  map.set(roomId, entry);
+  return entry;
+}
+
+function cleanupRoomAvatarEntryIfIdle(
+  groupStore: GroupStore,
+  roomId: string,
+  entry: RoomAvatarQueueEntry,
+): void {
+  const map = roomAvatarQueuesByStore.get(groupStore);
+  if (
+    !entry.inFlight &&
+    entry.queued === null &&
+    entry.pending === null &&
+    entry.listeners.size === 0 &&
+    map?.get(roomId) === entry
+  ) {
+    map.delete(roomId);
+  }
+}
+
+function drainRoomAvatarSave(
+  groupStore: GroupStore,
+  roomId: string,
+  entry: RoomAvatarQueueEntry,
+): void {
+  if (entry.inFlight) return;
+  const next = entry.queued;
+  if (next === null) {
+    cleanupRoomAvatarEntryIfIdle(groupStore, roomId, entry);
+    return;
+  }
+  entry.queued = null;
+  entry.inFlight = true;
+
+  void groupStore
+    .updateRoom({ roomId, avatar: next.avatar })
+    .then(() => {
+      if (entry.seq !== next.seq) return;
+      entry.pending = null;
+      for (const listener of entry.listeners) {
+        listener.onPendingChange(null);
+        listener.onSaved();
+      }
+    })
+    .catch((err: unknown) => {
+      if (entry.seq !== next.seq) return;
+      entry.pending = null;
+      for (const listener of entry.listeners) {
+        listener.onPendingChange(null);
+        listener.onError(err);
+      }
+    })
+    .finally(() => {
+      entry.inFlight = false;
+      if (entry.queued !== null) {
+        drainRoomAvatarSave(groupStore, roomId, entry);
+      } else {
+        cleanupRoomAvatarEntryIfIdle(groupStore, roomId, entry);
+      }
+    });
+}
+
+function enqueueRoomAvatarSave(
+  groupStore: GroupStore,
+  roomId: string,
+  nextAvatar: GroupRoomAvatar,
+): void {
+  const entry = getOrCreateRoomAvatarEntry(groupStore, roomId);
+  const seq = ++entry.seq;
+  entry.pending = nextAvatar;
+  entry.queued = { avatar: nextAvatar, seq };
+  for (const listener of entry.listeners) {
+    listener.onPendingChange(nextAvatar);
+  }
+  drainRoomAvatarSave(groupStore, roomId, entry);
+}
+
 export interface GroupAvatarPickerContentProps {
   readonly room: GroupRoom;
   readonly members: readonly GroupMember[];
@@ -205,18 +319,13 @@ export function GroupAvatarPickerContent({
   const savedAvatar = resolveGroupRoomAvatar(room.avatar);
   const [activeTab, setActiveTab] = useState<AvatarTab>(() => tabForGroupAvatar(savedAvatar));
   const [hoveredPresetId, setHoveredPresetId] = useState<BuiltinGroupAvatarId | null>(null);
-  const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(null);
+  const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(
+    () => roomAvatarQueuesByStore.get(groupStore)?.get(room.roomId)?.pending ?? null,
+  );
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const tabsId = useId();
   const prevRoomIdRef = useRef(room.roomId);
-  const activeRoomIdRef = useRef(room.roomId);
-  activeRoomIdRef.current = room.roomId;
-  const requestSeqRef = useRef(0);
-  const inFlightSaveRoomsRef = useRef<Set<string>>(new Set());
-  const queuedAvatarByRoomRef = useRef<
-    Map<string, { readonly avatar: GroupRoomAvatar; readonly reqSeq: number }>
-  >(new Map());
   const translateRef = useRef(t);
   translateRef.current = t;
   const onSavedRef = useRef(onSaved);
@@ -227,64 +336,41 @@ export function GroupAvatarPickerContent({
   const selectedAvatar = pendingAvatar ?? savedAvatar;
 
   useEffect(() => {
+    const entry = getOrCreateRoomAvatarEntry(groupStore, room.roomId);
+    const listener: RoomAvatarListener = {
+      onPendingChange: (avatar) => setPendingAvatar(avatar),
+      onSaved: () => onSavedRef.current?.(),
+      onError: (err) => {
+        const msg = translateRef.current("settings.avatar.saveFailed", {
+          message: err instanceof Error ? err.message : String(err),
+        });
+        setErrorText(msg);
+        onNotifyRef.current(msg);
+      },
+    };
+    entry.listeners.add(listener);
+    setPendingAvatar(entry.pending);
+    return () => {
+      entry.listeners.delete(listener);
+      cleanupRoomAvatarEntryIfIdle(groupStore, room.roomId, entry);
+    };
+  }, [groupStore, room.roomId]);
+
+  useEffect(() => {
     if (prevRoomIdRef.current === room.roomId) return;
     prevRoomIdRef.current = room.roomId;
-    requestSeqRef.current += 1;
     setActiveTab(tabForGroupAvatar(resolveGroupRoomAvatar(room.avatar)));
     setHoveredPresetId(null);
-    setPendingAvatar(null);
     setErrorText(null);
   }, [room.roomId, room.avatar]);
-
-  const drainAvatarSave = useCallback(
-    (targetRoomId: string): void => {
-      if (inFlightSaveRoomsRef.current.has(targetRoomId)) return;
-      const queued = queuedAvatarByRoomRef.current.get(targetRoomId);
-      if (queued === undefined) return;
-      queuedAvatarByRoomRef.current.delete(targetRoomId);
-      inFlightSaveRoomsRef.current.add(targetRoomId);
-
-      void groupStore
-        .updateRoom({ roomId: targetRoomId, avatar: queued.avatar })
-        .then(() => {
-          if (activeRoomIdRef.current !== targetRoomId || requestSeqRef.current !== queued.reqSeq) {
-            return;
-          }
-          setPendingAvatar(null);
-          onSavedRef.current?.();
-        })
-        .catch((err: unknown) => {
-          if (activeRoomIdRef.current !== targetRoomId || requestSeqRef.current !== queued.reqSeq) {
-            return;
-          }
-          setPendingAvatar(null);
-          const msg = translateRef.current("settings.avatar.saveFailed", {
-            message: err instanceof Error ? err.message : String(err),
-          });
-          setErrorText(msg);
-          onNotifyRef.current(msg);
-        })
-        .finally(() => {
-          inFlightSaveRoomsRef.current.delete(targetRoomId);
-          if (queuedAvatarByRoomRef.current.has(targetRoomId)) {
-            drainAvatarSave(targetRoomId);
-          }
-        });
-    },
-    [groupStore],
-  );
 
   const selectAvatar = useCallback(
     (nextAvatar: GroupRoomAvatar): void => {
       if (nextAvatar === selectedAvatar) return;
-      const targetRoomId = activeRoomIdRef.current;
-      const reqSeq = ++requestSeqRef.current;
-      setPendingAvatar(nextAvatar);
       setErrorText(null);
-      queuedAvatarByRoomRef.current.set(targetRoomId, { avatar: nextAvatar, reqSeq });
-      drainAvatarSave(targetRoomId);
+      enqueueRoomAvatarSave(groupStore, room.roomId, nextAvatar);
     },
-    [drainAvatarSave, selectedAvatar],
+    [groupStore, room.roomId, selectedAvatar],
   );
 
   const renderPresetGrid = (
@@ -503,7 +589,9 @@ export function GroupAvatarPopover({
   const [leaving, setLeaving] = useState(false);
   const [activeTab, setActiveTab] = useState<AvatarTab>(() => tabForGroupAvatar(savedAvatar));
   const [hoveredPresetId, setHoveredPresetId] = useState<BuiltinGroupAvatarId | null>(null);
-  const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(null);
+  const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(
+    () => roomAvatarQueuesByStore.get(groupStore)?.get(room.roomId)?.pending ?? null,
+  );
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const tabsId = useId();
@@ -514,13 +602,6 @@ export function GroupAvatarPopover({
   const prevRoomIdRef = useRef(room.roomId);
   const isControlledRef = useRef(controlledOpen !== undefined);
   isControlledRef.current = controlledOpen !== undefined;
-  const activeRoomIdRef = useRef(room.roomId);
-  activeRoomIdRef.current = room.roomId;
-  const requestSeqRef = useRef(0);
-  const inFlightSaveRoomsRef = useRef<Set<string>>(new Set());
-  const queuedAvatarByRoomRef = useRef<
-    Map<string, { readonly avatar: GroupRoomAvatar; readonly reqSeq: number }>
-  >(new Map());
   const translateRef = useRef(t);
   translateRef.current = t;
   const onOpenChangeRef = useRef(onOpenChange);
@@ -531,6 +612,27 @@ export function GroupAvatarPopover({
   onNotifyRef.current = onNotify;
 
   const selectedAvatar = pendingAvatar ?? savedAvatar;
+
+  useEffect(() => {
+    const entry = getOrCreateRoomAvatarEntry(groupStore, room.roomId);
+    const listener: RoomAvatarListener = {
+      onPendingChange: (avatar) => setPendingAvatar(avatar),
+      onSaved: () => onSavedRef.current?.(),
+      onError: (err) => {
+        const msg = translateRef.current("settings.avatar.saveFailed", {
+          message: err instanceof Error ? err.message : String(err),
+        });
+        setErrorText(msg);
+        onNotifyRef.current(msg);
+      },
+    };
+    entry.listeners.add(listener);
+    setPendingAvatar(entry.pending);
+    return () => {
+      entry.listeners.delete(listener);
+      cleanupRoomAvatarEntryIfIdle(groupStore, room.roomId, entry);
+    };
+  }, [groupStore, room.roomId]);
 
   const setOpenState = useCallback((next: boolean): void => {
     if (!isControlledRef.current) setUncontrolledOpen(next);
@@ -560,13 +662,11 @@ export function GroupAvatarPopover({
   useEffect(() => {
     if (prevRoomIdRef.current === room.roomId) return;
     prevRoomIdRef.current = room.roomId;
-    requestSeqRef.current += 1;
     clearExitTimer();
     setOpenState(false);
     setMounted(false);
     setLeaving(false);
     setHoveredPresetId(null);
-    setPendingAvatar(null);
     setErrorText(null);
   }, [room.roomId, clearExitTimer, setOpenState]);
 
@@ -664,55 +764,13 @@ export function GroupAvatarPopover({
 
   useBackDismiss(panelRef, open, closePopover);
 
-  const drainAvatarSave = useCallback(
-    (targetRoomId: string): void => {
-      if (inFlightSaveRoomsRef.current.has(targetRoomId)) return;
-      const queued = queuedAvatarByRoomRef.current.get(targetRoomId);
-      if (queued === undefined) return;
-      queuedAvatarByRoomRef.current.delete(targetRoomId);
-      inFlightSaveRoomsRef.current.add(targetRoomId);
-
-      void groupStore
-        .updateRoom({ roomId: targetRoomId, avatar: queued.avatar })
-        .then(() => {
-          if (activeRoomIdRef.current !== targetRoomId || requestSeqRef.current !== queued.reqSeq) {
-            return;
-          }
-          setPendingAvatar(null);
-          onSavedRef.current?.();
-        })
-        .catch((err: unknown) => {
-          if (activeRoomIdRef.current !== targetRoomId || requestSeqRef.current !== queued.reqSeq) {
-            return;
-          }
-          setPendingAvatar(null);
-          const msg = translateRef.current("settings.avatar.saveFailed", {
-            message: err instanceof Error ? err.message : String(err),
-          });
-          setErrorText(msg);
-          onNotifyRef.current(msg);
-        })
-        .finally(() => {
-          inFlightSaveRoomsRef.current.delete(targetRoomId);
-          if (queuedAvatarByRoomRef.current.has(targetRoomId)) {
-            drainAvatarSave(targetRoomId);
-          }
-        });
-    },
-    [groupStore],
-  );
-
   const selectAvatar = useCallback(
     (nextAvatar: GroupRoomAvatar): void => {
       if (nextAvatar === selectedAvatar) return;
-      const targetRoomId = activeRoomIdRef.current;
-      const reqSeq = ++requestSeqRef.current;
-      setPendingAvatar(nextAvatar);
       setErrorText(null);
-      queuedAvatarByRoomRef.current.set(targetRoomId, { avatar: nextAvatar, reqSeq });
-      drainAvatarSave(targetRoomId);
+      enqueueRoomAvatarSave(groupStore, room.roomId, nextAvatar);
     },
-    [drainAvatarSave, selectedAvatar],
+    [groupStore, room.roomId, selectedAvatar],
   );
 
   const renderPresetGrid = (

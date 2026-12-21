@@ -3777,7 +3777,7 @@
   align-items: center;
   min-width: 0;
   flex: 1 1 auto;
-  padding-inline-start: 38px;
+  padding-inline-start: max(38px, calc(var(--dsh-frame-leading-clearance, 58px) - 20px));
 }
 
 .mobileIdentityBtn {
@@ -3800,6 +3800,13 @@
   -webkit-app-region: no-drag;
   -webkit-tap-highlight-color: transparent;
   transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.mobileIdentityBtn::after {
+  content: "";
+  position: absolute;
+  inset-block: -2px;
+  inset-inline: 0;
 }
 
 .mobileIdentityBtn:hover {
@@ -4154,7 +4161,14 @@
   content: "";
   position: absolute;
   inset-block: -10px;
-  inset-inline: -2px -6px;
+  inset-inline: -2px -8px;
+}
+
+@media (pointer: coarse) {
+  .mobileFilterClearBtn {
+    min-width: 34px;
+    padding: 0 4px 0 2px;
+  }
 }
 
 /* ==================== Mobile 390x844 Safe Layout ==================== */

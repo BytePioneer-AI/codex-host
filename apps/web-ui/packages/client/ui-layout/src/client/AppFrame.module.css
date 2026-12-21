@@ -830,7 +830,7 @@
 
 .frame[data-phone]:has([data-group-chat-page]) .leadingSeat {
   top: calc(env(safe-area-inset-top) + 10px);
-  left: calc(var(--dsh-mac-lights-end, -12px) + 20px);
+  left: calc(var(--dsh-mac-lights-end, 0px) + 8px);
 }
 
 :global([data-windows-titlebar]) .frame[data-phone] .leadingSeat {

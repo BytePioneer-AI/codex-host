@@ -3,8 +3,10 @@
  * Consolidates group avatar switching, usage & compaction details, 2x2 workspace/memory/
  * subsessions/queue tiles, member management, group settings, and relay pause switch.
  */
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
+import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
+import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import {
   ChevronLeft,
   ChevronRight,
@@ -50,6 +52,14 @@ import {
 } from "./usage-summary.ts";
 import { SubsessionIdentityIcon } from "../summary-island/SubsessionIdentityIcon.tsx";
 import css from "./GroupMobileControlSheet.module.css";
+
+function formatPendingDeliveryPreview(entry: GroupPendingDeliveryItem): string {
+  const rawContent = entry.message?.content;
+  if (!rawContent) return "";
+  const split = splitAnnotatedMessage(rawContent);
+  const body = split.body.replace(/\s+/gu, " ").trim();
+  return stripGroupMentionLinks(body);
+}
 
 export type GroupMobileSheetView =
   "home" | "usage" | "subsessions" | "queue" | "settings" | "avatar";
@@ -168,6 +178,17 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
 }: GroupMobileControlSheetProps): ReactNode {
   const [view, setView] = useState<GroupMobileSheetView>(initialView);
   const [showAllSubsessions, setShowAllSubsessions] = useState(false);
+  const settingsFlushRef = useRef<(() => void) | null>(null);
+
+  const handleCloseSheet = useCallback((): void => {
+    settingsFlushRef.current?.();
+    onClose();
+  }, [onClose]);
+
+  const handleBackToHome = useCallback((): void => {
+    settingsFlushRef.current?.();
+    setView("home");
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -217,7 +238,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
           type="button"
           className={css.backBtn}
           data-group-mobile-sheet-back=""
-          onClick={() => setView("home")}
+          onClick={handleBackToHome}
         >
           <ChevronLeft size={16} strokeWidth={1.7} aria-hidden="true" />
           <span>{t("mobileSheet.back")}</span>
@@ -748,38 +769,41 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
         <div className={css.emptyState}>{t("mobileSheet.queue.empty")}</div>
       ) : (
         <>
-          {pendingDeliveries.map((entry) => (
-            <div key={entry.id} className={css.queueCard}>
-              <div className={css.queuePreview}>
-                {entry.preview ||
-                  (entry.triggerSeq !== undefined
-                    ? t("queue.pendingFallbackSeq", { seq: String(entry.triggerSeq) })
-                    : t("queue.pendingFallback"))}
-              </div>
-              {entry.waitingMembers.length > 0 && (
-                <div className={css.queueChips}>
-                  {entry.waitingMembers.map((waiting) => (
-                    <span key={waiting.member.memberId} className={css.queueChip}>
-                      <MemberAvatar member={waiting.member} size={14} />
-                      <span>@{waiting.member.displayName}</span>
-                      {onCancelPendingMember !== undefined && (
-                        <button
-                          type="button"
-                          className={css.queueDangerIconBtn}
-                          aria-label={t("queue.cancelMember", {
-                            name: waiting.member.displayName,
-                          })}
-                          onClick={() => onCancelPendingMember(waiting.member.memberId)}
-                        >
-                          <X size={12} strokeWidth={1.7} aria-hidden="true" />
-                        </button>
-                      )}
-                    </span>
-                  ))}
+          {pendingDeliveries.map((entry) => {
+            const previewText = formatPendingDeliveryPreview(entry);
+            return (
+              <div key={entry.id} className={css.queueCard}>
+                <div className={css.queuePreview}>
+                  {previewText ||
+                    (entry.triggerSeq !== undefined
+                      ? t("queue.pendingFallbackSeq", { seq: String(entry.triggerSeq) })
+                      : t("queue.pendingFallback"))}
                 </div>
-              )}
-            </div>
-          ))}
+                {entry.waitingMembers.length > 0 && (
+                  <div className={css.queueChips}>
+                    {entry.waitingMembers.map((waiting) => (
+                      <span key={waiting.member.memberId} className={css.queueChip}>
+                        <MemberAvatar member={waiting.member} size={14} />
+                        <span>@{waiting.member.displayName}</span>
+                        {onCancelPendingMember !== undefined && (
+                          <button
+                            type="button"
+                            className={css.queueDangerIconBtn}
+                            aria-label={t("queue.cancelMember", {
+                              name: waiting.member.displayName,
+                            })}
+                            onClick={() => onCancelPendingMember(waiting.member.memberId)}
+                          >
+                            <X size={12} strokeWidth={1.7} aria-hidden="true" />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
 
           {queueItems.map((item) => (
             <div key={item.id} className={css.queueCard}>
@@ -825,7 +849,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
   return (
     <BottomSheet
       open={open}
-      onClose={onClose}
+      onClose={handleCloseSheet}
       title={subviewTitle}
       header={subviewHeader}
       dataSheet="group-mobile-controls"
@@ -839,6 +863,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
           <GroupSettingsContent
             open={open && view === "settings"}
             embedded
+            flushRef={settingsFlushRef}
             room={room}
             members={members}
             effectiveLeaderMemberId={effectiveLeaderMemberId}
@@ -849,15 +874,15 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
             addMemberDisabled={addMemberDisabled}
             addMemberDisabledReason={addMemberDisabledReason}
             onOpenAddMember={() => {
-              onClose();
+              handleCloseSheet();
               onOpenAddMember();
             }}
             onRequestDeleteRoom={() => {
-              onClose();
+              handleCloseSheet();
               onRequestDeleteRoom();
             }}
             onNotify={onNotify}
-            onClose={onClose}
+            onClose={handleCloseSheet}
             t={t}
           />
         </div>

@@ -122,7 +122,7 @@ export interface GroupChatHeaderProps {
 const EMPTY_SENDER_FILTER_OPTIONS: readonly GroupSenderFilterOption[] = [];
 const EMPTY_PENDING_DELIVERIES: readonly GroupPendingDeliveryItem[] = [];
 const EMPTY_QUEUE_ITEMS: readonly GroupQueuedMessage[] = [];
-const MOBILE_HEADER_QUERY = "(max-width: 720px)";
+const MOBILE_HEADER_QUERY = "(max-width: 720px) and (pointer: coarse)";
 const noopToggleSenderFilter = (_senderId: string): void => {};
 const noopClearSenderFilter = (): void => {};
 

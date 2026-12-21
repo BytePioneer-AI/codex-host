@@ -78,6 +78,13 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+@media (pointer: coarse) {
+  .handleZone {
+    min-height: 44px;
+    padding: 10px 0;
+  }
+}
+
 .handleZone:active {
   cursor: grabbing;
 }

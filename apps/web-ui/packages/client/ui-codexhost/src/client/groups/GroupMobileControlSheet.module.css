@@ -610,6 +610,7 @@
 }
 
 .memberJumpBtn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -622,6 +623,14 @@
   font-family: inherit;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
+}
+
+.memberJumpBtn::after {
+  content: "";
+  position: absolute;
+  inset-block: -8px;
+  inset-inline: -4px;
 }
 
 .memberName {
@@ -686,6 +695,7 @@
 }
 
 .compactBtn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -703,6 +713,13 @@
   cursor: pointer;
   flex: none;
   touch-action: manipulation;
+}
+
+.compactBtn::after {
+  content: "";
+  position: absolute;
+  inset-block: -4px;
+  inset-inline: -4px;
 }
 
 .compactBtnRecommend:not(:disabled) {
@@ -877,7 +894,7 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .queueChips {
@@ -900,6 +917,7 @@
 }
 
 .queueActionBtn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -915,9 +933,17 @@
   white-space: nowrap;
   cursor: pointer;
   flex: none;
+  touch-action: manipulation;
+}
+
+.queueActionBtn::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
 }
 
 .queueDangerIconBtn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -930,6 +956,13 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   flex: none;
+  touch-action: manipulation;
+}
+
+.queueDangerIconBtn::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
 }
 
 .queueDangerIconBtn:hover {

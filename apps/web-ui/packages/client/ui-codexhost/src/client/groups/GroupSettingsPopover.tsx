@@ -1,5 +1,14 @@
 /** Lightweight unmasked 384px anchored Group Settings popover. */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import { ChevronRight, Users } from "lucide-react";
 import {
@@ -34,9 +43,62 @@ import {
 import type { GroupStore } from "./store.ts";
 import css from "./GroupSettingsPopover.module.css";
 
+interface RoomPolicyListener {
+  readonly onPendingChange: (pending: PendingReplyPolicy | null) => void;
+  readonly onError: (error: unknown) => void;
+}
+
+interface RoomPolicyQueueEntry {
+  readonly queue: LatestPolicyQueue;
+  pending: PendingReplyPolicy | null;
+  readonly listeners: Set<RoomPolicyListener>;
+}
+
+const roomPolicyQueuesByStore = new WeakMap<GroupStore, Map<string, RoomPolicyQueueEntry>>();
+
+function getRoomPolicyMap(groupStore: GroupStore): Map<string, RoomPolicyQueueEntry> {
+  let map = roomPolicyQueuesByStore.get(groupStore);
+  if (map === undefined) {
+    map = new Map();
+    roomPolicyQueuesByStore.set(groupStore, map);
+  }
+  return map;
+}
+
+function getOrCreateRoomPolicyEntry(groupStore: GroupStore, roomId: string): RoomPolicyQueueEntry {
+  const map = getRoomPolicyMap(groupStore);
+  const existing = map.get(roomId);
+  if (existing !== undefined) return existing;
+
+  const listeners = new Set<RoomPolicyListener>();
+  const entry: RoomPolicyQueueEntry = {
+    queue: createLatestPolicyQueue({
+      onPendingChange: (next) => {
+        entry.pending = next;
+        for (const listener of listeners) {
+          listener.onPendingChange(next);
+        }
+        if (next === null && listeners.size === 0 && map.get(roomId) === entry) {
+          map.delete(roomId);
+        }
+      },
+      onError: (err) => {
+        for (const listener of listeners) {
+          listener.onError(err);
+        }
+      },
+    }),
+    pending: null,
+    listeners,
+  };
+  map.set(roomId, entry);
+  return entry;
+}
+
 export interface GroupSettingsContentProps {
   readonly open: boolean;
   readonly embedded?: boolean | undefined;
+  readonly flushRef?: MutableRefObject<(() => void) | null> | undefined;
   readonly room: GroupRoom;
   readonly members: readonly GroupMember[];
   readonly effectiveLeaderMemberId?: string | undefined;
@@ -53,13 +115,17 @@ export interface GroupSettingsContentProps {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-export interface GroupSettingsPopoverProps extends Omit<GroupSettingsContentProps, "embedded"> {
+export interface GroupSettingsPopoverProps extends Omit<
+  GroupSettingsContentProps,
+  "embedded" | "flushRef"
+> {
   readonly anchor: ReactNode;
 }
 
 export function GroupSettingsContent({
   open,
   embedded = false,
+  flushRef,
   room,
   members,
   effectiveLeaderMemberId,
@@ -92,7 +158,9 @@ export function GroupSettingsContent({
   hopsDraftRef.current = hopsDraft;
   const lastSubmittedHopsRef = useRef<number | null>(null);
 
-  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(
+    () => roomPolicyQueuesByStore.get(groupStore)?.get(room.roomId)?.pending ?? null,
+  );
 
   const nameInputId = useId();
   const hopsInputId = useId();
@@ -112,16 +180,27 @@ export function GroupSettingsContent({
   onNotifyRef.current = onNotify;
   const prevRoomIdRef = useRef(room.roomId);
 
-  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
-  policyQueueRef.current ??= createLatestPolicyQueue({
-    onPendingChange: (next) => setPendingPolicy(next),
-    onError: (err) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      onNotifyRef.current(translateRef.current("composer.policyUpdateFailed", { message: msg }));
-    },
-  });
-
   const ime = useImeGuard(`${room.roomId}:${String(open)}:${String(advancedOpen)}`);
+
+  useEffect(() => {
+    const entry = getOrCreateRoomPolicyEntry(groupStore, room.roomId);
+    const listener: RoomPolicyListener = {
+      onPendingChange: (next) => setPendingPolicy(next),
+      onError: (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        onNotifyRef.current(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+      },
+    };
+    entry.listeners.add(listener);
+    setPendingPolicy(entry.pending);
+    return () => {
+      entry.listeners.delete(listener);
+      const map = roomPolicyQueuesByStore.get(groupStore);
+      if (entry.pending === null && entry.listeners.size === 0 && map?.get(room.roomId) === entry) {
+        map.delete(room.roomId);
+      }
+    };
+  }, [groupStore, room.roomId]);
 
   useEffect(() => {
     setNameDraft(room.title);
@@ -135,19 +214,6 @@ export function GroupSettingsContent({
     setHopsError(null);
   }, [effectiveMaxAgentHops]);
 
-  const prevOpenRef = useRef(open);
-  useEffect(() => {
-    const wasOpen = prevOpenRef.current;
-    prevOpenRef.current = open;
-    if (wasOpen && !open) {
-      flushPendingEdits();
-      setAvatarPopoverOpen(false);
-      setAdvancedOpen(false);
-      setNameError(null);
-      setHopsError(null);
-    }
-  }, [open, flushPendingEdits]);
-
   useEffect(() => {
     const roomChanged = prevRoomIdRef.current !== room.roomId;
     prevRoomIdRef.current = room.roomId;
@@ -159,7 +225,6 @@ export function GroupSettingsContent({
     setHopsError(null);
     lastSubmittedTitleRef.current = null;
     lastSubmittedHopsRef.current = null;
-    policyQueueRef.current?.reset();
   }, [room.roomId]);
 
   useEffect(
@@ -167,7 +232,6 @@ export function GroupSettingsContent({
       if (nameSavedTimerRef.current !== null) {
         window.clearTimeout(nameSavedTimerRef.current);
       }
-      policyQueueRef.current?.reset();
     },
     [],
   );
@@ -275,6 +339,29 @@ export function GroupSettingsContent({
       commitHops();
     }
   }, [commitHops, commitRoomName]);
+
+  useEffect(() => {
+    if (!flushRef) return;
+    flushRef.current = flushPendingEdits;
+    return () => {
+      if (flushRef.current === flushPendingEdits) {
+        flushRef.current = null;
+      }
+    };
+  }, [flushPendingEdits, flushRef]);
+
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (wasOpen && !open) {
+      flushPendingEdits();
+      setAvatarPopoverOpen(false);
+      setAdvancedOpen(false);
+      setNameError(null);
+      setHopsError(null);
+    }
+  }, [open, flushPendingEdits]);
 
   const handleClose = useCallback((): void => {
     flushPendingEdits();
@@ -545,9 +632,14 @@ export function GroupSettingsContent({
                           })),
                       ]}
                       onChange={(next) => {
-                        policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
-                          await groupStore.updateRoom({ roomId: room.roomId, ...patch });
-                        });
+                        const targetRoomId = room.roomId;
+                        getOrCreateRoomPolicyEntry(groupStore, targetRoomId).queue.select(
+                          next,
+                          savedPolicyId,
+                          async (patch) => {
+                            await groupStore.updateRoom({ roomId: targetRoomId, ...patch });
+                          },
+                        );
                       }}
                     />
                     {isDefaultSyncedWithLeader && (
@@ -680,16 +772,22 @@ export function GroupSettingsPopover({
   onClose,
   ...rest
 }: GroupSettingsPopoverProps): ReactNode {
+  const flushRef = useRef<(() => void) | null>(null);
+  const handleMenuClose = useCallback((): void => {
+    flushRef.current?.();
+    onClose();
+  }, [onClose]);
+
   return (
     <Menu
       open={open}
-      onClose={onClose}
+      onClose={handleMenuClose}
       align="end"
       portal
       listClassName={css.menuSurface}
       anchor={anchor}
     >
-      <GroupSettingsContent open={open} onClose={onClose} {...rest} />
+      <GroupSettingsContent open={open} onClose={onClose} flushRef={flushRef} {...rest} />
     </Menu>
   );
 }

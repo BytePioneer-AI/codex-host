@@ -102,6 +102,8 @@ export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export { Skeleton } from "./Skeleton.tsx";
+export type { SkeletonProps } from "./Skeleton.tsx";
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
 export { ApprovalCard, partitionApprovalCardActions } from "./ApprovalCard.tsx";
 export type {
@@ -318,6 +320,7 @@ export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
 export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
 export { usePresenceExit } from "./usePresenceExit.ts";
 export type { PresenceExitState } from "./usePresenceExit.ts";
+export { observeCapsLockComposition, bindCapsLockTextarea } from "./caps-lock-composition.ts";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
 export {

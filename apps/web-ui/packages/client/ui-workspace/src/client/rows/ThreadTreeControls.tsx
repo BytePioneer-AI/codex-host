@@ -71,7 +71,7 @@ export function GroupThreadTreeBranch({
           style={
             {
               "--dsh-thread-guide-indent": "0px",
-              "--dsh-thread-parent-icon-size": "18px",
+              "--dsh-thread-parent-icon-size": "22px",
               "--dsh-thread-guide-parent-gap": "11px",
             } as CSSProperties
           }

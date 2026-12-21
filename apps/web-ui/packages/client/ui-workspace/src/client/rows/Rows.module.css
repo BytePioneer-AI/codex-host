@@ -263,11 +263,11 @@
   border-radius: var(--dsw-radius-md);
   padding: 0 8px;
   padding-inline-start: calc(8px + var(--dsh-workspace-indent, 0px));
+  background-color: transparent;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
   color: var(--dsw-alias-label-primary);
-  transition: background-color 120ms ease;
 }
 
 .projectRow:is(:focus-visible, :has(:focus-visible), .menuOpen),
@@ -574,14 +574,16 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.sessionRow .slot,
 .slot:has([data-harness-id]),
 .slot:has([data-role-avatar]) {
-  width: 18px;
+  width: 22px;
+  height: 22px;
   color: inherit;
 }
 
 .sessionRow .titleGroup {
-  margin-inline-start: 8px;
+  margin-inline-start: 6px;
 }
 
 .sessionRow .titleGroup [data-group-prefix] {
@@ -1019,9 +1021,9 @@
 /* Keep a collapsed Thread's title and summary inside one phone-height row. */
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
   grid-template-rows: 24px 22px;
-  column-gap: 8px;
+  column-gap: 6px;
   padding-block: 2px;
 }
 
@@ -1338,8 +1340,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .projectRow,
-  .sessionRow,
   .foldChevron::before,
   .time,
   .projectActivity,

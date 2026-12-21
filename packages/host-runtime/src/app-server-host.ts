@@ -1132,6 +1132,7 @@ export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
     "CODEXHOST_STOCK_CODEX_PATH",
     "CODEXHOST_LAUNCHER_PID",
     "CODEXHOST_LAUNCHER_EXECUTABLE",
+    "CODEXHOST_LAUNCHER_EXEC_DISCLAIMED",
     "CODEXHOST_RUNTIME_DESCRIPTOR_PATH",
     "CODEXHOST_UPDATE_SERVICE",
     "CODEXHOST_CONTROL_PORT",
@@ -6457,6 +6458,30 @@ export class AppServerHost {
       );
     }
     const result = isRecord(response.result) ? response.result : null;
+    // Ask the official runtime whether an account is present instead of
+    // reading auth.json: credentials may live in a keyring, the
+    // environment, or a provider that needs no OpenAI auth. Only a
+    // server that requires OpenAI auth and reports no account counts as
+    // not logged in; an unimplemented or failing account/read leaves
+    // the previous ready behaviour in place.
+    const accountResponse = await this.#requestOfficial("account/read", {
+      refreshToken: false,
+    }).catch(() => undefined);
+    const account =
+      isRecord(accountResponse) && isRecord(accountResponse.result) ? accountResponse.result : null;
+    if (account?.requiresOpenaiAuth === true && account.account === null) {
+      return {
+        harnessId: input.harnessId,
+        inspection: {
+          status: "unavailable",
+          error: {
+            code: "authenticationRequired",
+            message: "Official Codex is not logged in. Run `codex login`, then try again.",
+            retryable: false,
+          },
+        },
+      };
+    }
     const data = result && Array.isArray(result.data) ? result.data : [];
     const thinkingById = new Map<ReturnType<typeof harnessThinkingOptionIdSchema.parse>, string>();
     const models = data.flatMap((candidate) => {
@@ -6723,29 +6748,68 @@ export class AppServerHost {
               : undefined;
           })
         : undefined;
-    const digest = createHash("sha256")
-      .update(
-        JSON.stringify({
-          task: input.task,
-          ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
-          cwd: input.cwd,
-          model: explicitModel ? [explicitModel.id, explicitModel.serviceTier ?? null] : null,
-          thinkingOptionId: input.thinkingOptionId ?? null,
-        }),
-      )
-      .digest("hex");
-    const existing = input.requestId
+    const digestFor = (model: HarnessModelRef | undefined) =>
+      createHash("sha256")
+        .update(
+          JSON.stringify({
+            task: input.task,
+            ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
+            cwd: input.cwd,
+            model: model ? [model.id, model.serviceTier ?? null] : null,
+            thinkingOptionId: input.thinkingOptionId ?? null,
+          }),
+        )
+        .digest("hex");
+    const digest = digestFor(explicitModel);
+    // A ~fast/~ultrafast string only splits into model + tier while the
+    // catalog advertises that tier, and a legacy-encoded ID only stays
+    // literal while the catalog lists it. After logout the catalog is
+    // withheld and the same input parses the other way, so an explicit
+    // request-ID replay must also match the digest stored under the other
+    // reading. While the catalog is ready the current reading is
+    // authoritative: a literal "gpt~fast" entry must not let a priority
+    // replay return its child. Implicit dedup stays exact-digest only, so
+    // it never merges two different model configurations.
+    const replayDigests = new Set([digest]);
+    if (
+      input.requestId &&
+      requestedModel !== undefined &&
+      inspected?.inspection.status !== "ready"
+    ) {
+      const suffix =
+        typeof requestedModel === "string" ? /~(fast|ultrafast)$/u.exec(requestedModel) : null;
+      for (const candidate of [
+        typeof requestedModel === "string" ? { id: requestedModel } : requestedModel,
+        ...(suffix && typeof requestedModel === "string"
+          ? [
+              {
+                id: requestedModel.slice(0, suffix.index),
+                serviceTier: suffix[1] === "fast" ? "priority" : "ultrafast",
+              },
+            ]
+          : []),
+      ]) {
+        const parsed = harnessModelRefSchema.safeParse(candidate);
+        if (parsed.success) replayDigests.add(digestFor(parsed.data));
+      }
+    }
+    let existing = input.requestId
       ? await this.#repository.findDelegationByRequest(input.requestId)
-      : await this.#repository.findRecentDelegation({
-          parentHostThreadId: hostThreadIdSchema.parse(input.parentThreadId),
-          targetHarnessId: harnessIdSchema.parse("codex"),
-          taskDigest: digest,
-          since: new Date(Date.now() - 30_000),
-        });
+      : null;
+    if (!existing && !input.requestId) {
+      existing = await this.#repository.findRecentDelegation({
+        parentHostThreadId: hostThreadIdSchema.parse(input.parentThreadId),
+        targetHarnessId: harnessIdSchema.parse("codex"),
+        taskDigest: digest,
+        since: new Date(Date.now() - 30_000),
+      });
+    }
     if (
       existing &&
       input.requestId &&
-      (existing.targetHarnessId !== "codex" || existing.taskDigest !== digest)
+      (existing.targetHarnessId !== "codex" ||
+        existing.parentHostThreadId !== input.parentThreadId ||
+        !replayDigests.has(existing.taskDigest))
     ) {
       throw new DelegationControlError(
         "INVALID_ARGUMENT",

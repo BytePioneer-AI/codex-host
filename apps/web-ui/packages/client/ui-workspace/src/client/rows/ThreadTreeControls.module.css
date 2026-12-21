@@ -1,6 +1,6 @@
 .branch {
   --dsh-thread-row-height: 30px;
-  --dsh-thread-icon-size: 18px;
+  --dsh-thread-icon-size: 22px;
   --dsh-thread-icon-center-y: calc(var(--dsh-thread-row-height) / 2);
   --dsh-thread-row-gap: 1px;
   position: relative;
@@ -17,7 +17,7 @@
   flex-direction: column;
   gap: var(--dsh-thread-row-gap);
   margin-top: var(--dsh-thread-row-gap);
-  --dsh-thread-parent-icon-size: 18px;
+  --dsh-thread-parent-icon-size: 22px;
   --dsh-thread-guide-parent-gap: 12px;
   --dsh-thread-guide-start: calc(
     var(--dsh-thread-guide-parent-gap) -
@@ -131,9 +131,9 @@
 .summary {
   appearance: none;
   display: block;
-  width: calc(100% - 26px);
+  width: calc(100% - 28px);
   min-width: 0;
-  margin-inline-start: 26px;
+  margin-inline-start: 28px;
   margin-top: -2px;
   margin-block-end: 3px;
   padding: 0 0 2px;

@@ -91,17 +91,6 @@ function extractModelEfforts(raw: Record<string, unknown>): {
     if (parsed.success) effortIds.add(parsed.data);
   }
 
-  if (effortIds.size === 0 && raw.isReasoning === true) {
-    for (const std of ["low", "medium", "high", "max"]) {
-      const parsed = harnessThinkingOptionIdSchema.safeParse(std);
-      if (parsed.success) effortIds.add(parsed.data);
-    }
-    if (raw.supportsDisabled === true) {
-      const parsed = harnessThinkingOptionIdSchema.safeParse("off");
-      if (parsed.success) effortIds.add(parsed.data);
-    }
-  }
-
   if (
     !defaultEffortId &&
     typeof raw.defaultEffort === "string" &&
@@ -174,17 +163,20 @@ export function parseQoderModelCatalog(rawModels?: unknown[]): HarnessModelCatal
               ? raw.name.trim()
               : value;
         let rateSuffix = "";
-        if (raw.isFree === true) {
+        if (raw.isFree === true || raw.priceFactor === 0) {
           rateSuffix = " · Free";
         } else if (
           typeof raw.priceFactor === "number" &&
           Number.isFinite(raw.priceFactor) &&
-          raw.priceFactor >= 0
+          raw.priceFactor > 0
         ) {
           rateSuffix = ` · ${raw.priceFactor}x`;
         }
-        const label =
-          labelCandidate.slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH - rateSuffix.length) + rateSuffix;
+        const baseLabel =
+          rateSuffix && labelCandidate.endsWith(rateSuffix)
+            ? labelCandidate.slice(0, -rateSuffix.length)
+            : labelCandidate;
+        const label = `${baseLabel.slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH - rateSuffix.length)}${rateSuffix}`;
 
         const { supportedEffortIds, defaultEffortId } = extractModelEfforts(raw);
         for (const effortId of supportedEffortIds) {

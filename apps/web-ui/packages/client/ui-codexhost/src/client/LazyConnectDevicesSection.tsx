@@ -10,6 +10,7 @@ import {
 } from "react";
 import { Button } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConnectDevicesSection } from "./ConnectDevicesSection.tsx";
+import css from "./ConnectDevicesSection.module.css";
 
 export type LazyConnectDevicesSectionProps = ComponentProps<typeof ConnectDevicesSection>;
 
@@ -109,21 +110,8 @@ class SectionRenderBoundary extends Component<
   override render(): ReactNode {
     if (this.state.errorMessage !== null) {
       return (
-        <div
-          role="alert"
-          data-connect-devices-error="render"
-          style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12 }}
-        >
-          <p
-            style={{
-              margin: 0,
-              fontSize: 13,
-              lineHeight: "20px",
-              color: "var(--dsw-alias-state-error-primary)",
-            }}
-          >
-            {this.props.messagePrefix(this.state.errorMessage)}
-          </p>
+        <div role="alert" data-connect-devices-error="render" className={css.lazyError}>
+          <p className={css.lazyErrorText}>{this.props.messagePrefix(this.state.errorMessage)}</p>
           <Button
             variant="outline"
             size="sm"
@@ -175,19 +163,8 @@ export function LazyConnectDevicesSection(props: LazyConnectDevicesSectionProps)
 
   if (loadError !== null) {
     return (
-      <div
-        role="alert"
-        data-connect-devices-error="load"
-        style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12 }}
-      >
-        <p
-          style={{
-            margin: 0,
-            fontSize: 13,
-            lineHeight: "20px",
-            color: "var(--dsw-alias-state-error-primary)",
-          }}
-        >
+      <div role="alert" data-connect-devices-error="load" className={css.lazyError}>
+        <p className={css.lazyErrorText}>
           {props.t("connectDevices.loadFailed", { message: loadError })}
         </p>
         <Button variant="outline" size="sm" onClick={handleRetry}>
@@ -199,18 +176,30 @@ export function LazyConnectDevicesSection(props: LazyConnectDevicesSectionProps)
 
   if (Loaded === null) {
     return (
-      <p
+      <div
         role="status"
+        aria-busy="true"
         data-connect-devices-loading=""
-        style={{
-          margin: 0,
-          fontSize: 13,
-          lineHeight: "20px",
-          color: "var(--dsw-alias-label-tertiary)",
-        }}
+        className={css.skeletonStack}
       >
-        {props.t("connectDevices.loading")}
-      </p>
+        <span className={css.srOnly}>{props.t("connectDevices.loading")}</span>
+        <div className={css.skeletonCard} aria-hidden="true">
+          <div className={css.skeletonGrid}>
+            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
+          </div>
+          <div className={css.skeletonRow}>
+            <span className={`${css.skeletonBlock} ${css.skeletonLine}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+          </div>
+        </div>
+        <div className={css.skeletonCard} aria-hidden="true">
+          <div className={css.skeletonRow}>
+            <span className={`${css.skeletonBlock} ${css.skeletonSubline}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+          </div>
+        </div>
+      </div>
     );
   }
 

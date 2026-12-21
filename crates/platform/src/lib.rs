@@ -26,8 +26,7 @@ mod windows_command_line;
 mod windows_file_applications;
 pub use desktop_screenshot::{
     DesktopDisplay, DesktopScreenshotCommand, DesktopScreenshotError, LimitedDesktopImage,
-    MAX_DESKTOP_SCREENSHOT_BYTES, capture_desktop, capture_primary_desktop,
-    check_desktop_screenshot_dimensions, list_desktop_displays, normalize_display_name,
+    MAX_DESKTOP_SCREENSHOT_BYTES, check_desktop_screenshot_dimensions, normalize_display_name,
     parse_desktop_display_id, parse_desktop_screenshot_args, select_desktop_index,
     select_primary_desktop_index, serialize_desktop_displays, sort_desktop_displays,
 };
@@ -44,6 +43,9 @@ mod linux_process_stat;
 #[cfg(target_os = "macos")]
 mod macos_aqua_process;
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_disclaim;
+#[cfg(target_os = "macos")]
 mod macos_launchd_process;
 mod macos_local_signing;
 mod macos_native_harness_broker;
@@ -53,6 +55,8 @@ mod unix_process_observation;
 pub use macos_aqua_process::{
     AQUA_SPAWN_ARGUMENT, run_aqua_spawn_helper, spawn_in_desktop_session,
 };
+#[cfg(target_os = "macos")]
+pub use macos_disclaim::{exec_disclaimed_absolute, responsible_pid};
 #[cfg(target_os = "macos")]
 pub use macos_launchd_process::{
     DETACHED_GUI_SPAWN_ARGUMENT, DetachedLaunchdProcess, DetachedLaunchdSpawn, format_launchd_exit,

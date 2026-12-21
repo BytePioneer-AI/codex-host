@@ -210,7 +210,16 @@ fn ensure(arguments: &[String], options: Options) -> Result<(), Box<dyn Error>> 
     }
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let ready = launches.join(format!("{}-{nonce}.ready", std::process::id()));
-    let mut command = Command::new(env::current_exe()?);
+    let current_exe = env::current_exe()?;
+    let mut command = Command::new(&current_exe);
+    #[cfg(target_os = "macos")]
+    if crate::is_update_recovery_disclaim_active() {
+        command
+            .arg("internal")
+            .arg("exec-disclaimed")
+            .arg("--")
+            .arg(&current_exe);
+    }
     command
         .current_dir(&options.data)
         .arg("host")
@@ -272,6 +281,8 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
         .env("CODEXHOST_UPDATE_SERVICE", "1")
         // Host-side fetch (for example voice transcription) follows the system proxy.
         .envs(codexhost_platform::proxy_environment());
+    #[cfg(target_os = "macos")]
+    command.env(crate::LAUNCHER_EXEC_DISCLAIMED_ENV, "1");
     if let Some(shell) =
         crate::installation_layout::InstalledResources::from_current_executable()?.desktop_shell
     {

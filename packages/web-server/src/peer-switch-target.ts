@@ -6,7 +6,9 @@ import {
   isSshPeerRecord,
   type PeerRecord,
 } from "./peer-host-store.ts";
+import type { PeerRelayV2Tunnel } from "./peer-relay-v2-tunnel.ts";
 import type { SshTunnel } from "./peer-ssh-tunnel.ts";
+import { RpcError } from "./transport.ts";
 import {
   formatRelayV2AccessUrl,
   normalizeRelayV2BaseUrl,
@@ -131,6 +133,7 @@ async function ensureConnectedForSwitch(
 export interface ResolvePeerSwitchTargetOptions {
   readonly client: PeerHostClient;
   readonly tunnel?: SshTunnel | undefined;
+  readonly relayV2Tunnel?: PeerRelayV2Tunnel | undefined;
   readonly isLocalClient: boolean;
   readonly signal?: AbortSignal | undefined;
 }
@@ -139,11 +142,13 @@ export interface ResolvePeerSwitchTargetOptions {
  * Resolve a navigable Web URL for switching directly to a paired remote peer.
  *
  * Access tokens are placed only in URL fragments (`#token=` or Relay v2 `#2.<blob>` / `#v=2&...`),
- * and loopback SSH tunnel targets are returned only when the caller itself is connected locally.
+ * and loopback tunnel targets (SSH or Relay v2) are returned only when the caller itself is
+ * connected locally.
  */
 export async function resolvePeerSwitchTarget({
   client,
   tunnel,
+  relayV2Tunnel,
   isLocalClient,
   signal,
 }: ResolvePeerSwitchTargetOptions): Promise<c.RemotePeerSwitchTargetResult> {
@@ -248,6 +253,88 @@ export async function resolvePeerSwitchTarget({
     };
   }
 
+  if (isRelayV2PeerRecord(record)) {
+    if (record.relayV2 === undefined) {
+      return {
+        ok: false,
+        reason: "unsupported",
+        error: "Relay v2 peer configuration is missing",
+      };
+    }
+    if (isLocalClient && relayV2Tunnel !== undefined) {
+      let port = relayV2Tunnel.livePort();
+      if (port === undefined) {
+        try {
+          await relayV2Tunnel.ensureConnected(signal);
+        } catch (error) {
+          const isAuthError = error instanceof RpcError && error.code === "remote/auth-error";
+          return {
+            ok: false,
+            reason: isAuthError ? "auth-error" : "offline",
+            error:
+              error instanceof Error
+                ? error.message
+                : (client.lastError ?? "Relay v2 tunnel is not connected"),
+          };
+        }
+        port = relayV2Tunnel.livePort();
+      }
+      if (port !== undefined) {
+        const nextState = await ensureConnectedForSwitch(client, signal);
+        if (nextState === "auth-error") {
+          return {
+            ok: false,
+            reason: "auth-error",
+            error: client.lastError ?? "Remote computer rejected the access token",
+          };
+        }
+        const livePort = relayV2Tunnel.livePort() ?? port;
+        if (nextState === "connected" && livePort !== undefined) {
+          const latestRecord = client.record;
+          const localOrigin = `http://127.0.0.1:${String(livePort)}`;
+          return {
+            ok: true,
+            url: `${localOrigin}/#token=${encodeURIComponent(latestRecord.token)}`,
+            origin: localOrigin,
+            transportKind: "relay-v2",
+            viaLocalTunnel: true,
+          };
+        }
+        return {
+          ok: false,
+          reason: "offline",
+          error: client.lastError ?? "Remote computer is offline",
+        };
+      }
+      return {
+        ok: false,
+        reason: "offline",
+        error: client.lastError ?? "Relay v2 tunnel is not connected",
+      };
+    }
+
+    const nextState = await ensureConnectedForSwitch(client, signal);
+    if (nextState === "auth-error") {
+      return {
+        ok: false,
+        reason: "auth-error",
+        error: client.lastError ?? "Remote computer rejected the access token",
+      };
+    }
+    if (nextState !== "connected") {
+      return {
+        ok: false,
+        reason: "offline",
+        error: client.lastError ?? "Remote computer is offline",
+      };
+    }
+    return {
+      ok: true,
+      ...buildRelayV2Target(record.relayV2, record.token, record.name),
+      viaLocalTunnel: false,
+    };
+  }
+
   const nextState = await ensureConnectedForSwitch(client, signal);
   if (nextState === "auth-error") {
     return {
@@ -261,21 +348,6 @@ export async function resolvePeerSwitchTarget({
       ok: false,
       reason: "offline",
       error: client.lastError ?? "Remote computer is offline",
-    };
-  }
-
-  if (isRelayV2PeerRecord(record)) {
-    if (record.relayV2 === undefined) {
-      return {
-        ok: false,
-        reason: "unsupported",
-        error: "Relay v2 peer configuration is missing",
-      };
-    }
-    return {
-      ok: true,
-      ...buildRelayV2Target(record.relayV2, record.token, record.name),
-      viaLocalTunnel: false,
     };
   }
 

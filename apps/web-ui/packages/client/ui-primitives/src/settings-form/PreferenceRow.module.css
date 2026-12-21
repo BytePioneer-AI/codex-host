@@ -170,8 +170,8 @@
   }
 
   .choice {
-    min-height: 38px;
-    padding: 6px 12px;
+    min-height: 32px;
+    padding: 4px 12px;
     border-radius: 7px;
     font-size: 13.5px;
   }
@@ -179,7 +179,7 @@
 
 @media (pointer: coarse) {
   .choice {
-    min-height: 40px;
+    min-height: 32px;
   }
 }
 

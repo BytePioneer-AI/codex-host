@@ -235,7 +235,7 @@
   }
 
   .button {
-    min-height: 40px;
+    min-height: 36px;
     padding: 0 12px;
     font-size: var(--dsw-font-xs-13-font-size);
   }

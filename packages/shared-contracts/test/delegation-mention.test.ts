@@ -195,6 +195,17 @@ describe("Harness command carrier", () => {
     expect(restoreHarnessCommandMentions(`${link("/a")} x ${link("/b")}`)).toBe("/a x");
   });
 
+  it("restores every native Skill carrier in place", () => {
+    expect(
+      restoreHarnessCommandMentions(
+        `use ${link("$build")} then ${link("$test")} and ${link("$build")} again`,
+      ),
+    ).toBe("use $build then $test and $build again");
+    expect(restoreHarnessCommandMentions(`${link("$build")} ${link("$test")} check  tests`)).toBe(
+      "$build $test check  tests",
+    );
+  });
+
   it("preserves internal spaces, tabs and code indentation in command arguments", () => {
     const argumentsText = "Review this:\n    const x =  1;\n\treturn x;\nname\t\tvalue";
     expect(restoreHarnessCommandMentions(`${link("/review")} ${argumentsText}`)).toBe(

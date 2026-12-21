@@ -798,7 +798,7 @@ it("prunes hidden group members inside delegation trees without dropping visible
   assert.ok(wsGroup);
   assert.deepEqual(
     wsGroup.sessions.map((node) => node.id),
-    ["p", "c-under-hidden-root"],
+    ["p", "c-under-hidden-root", "c-under-pinned-branch"],
   );
   const pNode = wsGroup.sessions.find((node) => node.id === "p");
   assert.ok(pNode);
@@ -818,20 +818,45 @@ it("prunes hidden group members inside delegation trees without dropping visible
   assert.equal(promotedRoot.tree?.children[0]?.tree.depth, 1);
   assert.equal(promotedRoot.tree?.children[0]?.tree.parentId, "c-under-hidden-root");
 
-  // Unexcluded pinned hidden root stays visible while its hidden non-pinned child is pruned.
+  // Workspace strictly hides pinned hidden members even when excludePinned is false,
+  // promoting non-hidden descendants while keeping g-pinned in the top Pinned section only.
   const withoutExcludePinned = deriveGroups(list, [ws], rowState, new Map(), {
     expandedGroups: ["ws"],
     excludePinned: false,
     hiddenSessionIds,
   });
-  const pinnedNode = withoutExcludePinned[0]?.sessions.find((node) => node.id === "g-pinned");
-  assert.ok(pinnedNode);
-  assert.deepEqual(pinnedNode.tree?.descendantIds, ["c-under-pinned-branch"]);
   assert.deepEqual(
-    visibleThreadRows([pinnedNode], { "g-pinned": true, "g-nested-under-pinned": true }).map(
-      (node) => node.id,
-    ),
-    ["g-pinned", "c-under-pinned-branch"],
+    withoutExcludePinned[0]?.sessions.map((node) => node.id),
+    ["p", "c-under-hidden-root", "c-under-pinned-branch"],
+  );
+  assert.equal(
+    withoutExcludePinned[0]?.sessions.some((node) => node.id === "g-pinned"),
+    false,
+  );
+
+  // Top Pinned section retains g-pinned while pruning its hidden non-pinned child.
+  const pinnedRows = deriveFlat(list, rowState.pinnedSessionIds, rowState, new Map(), undefined, {
+    hiddenSessionIds,
+  });
+  assert.deepEqual(
+    pinnedRows.map((node) => node.id),
+    ["g-pinned"],
+  );
+  assert.deepEqual(pinnedRows[0]?.tree?.descendantIds, ["c-under-pinned-branch"]);
+
+  // Archived-only filter stays exempt from hidden group member filtering.
+  const archivedOnlyState: SessionRowState = {
+    pinnedSessionIds: [id("g-pinned")],
+    archivedSessionIds: [id("g-pinned")],
+    archivedFilter: "only",
+  };
+  const archivedGroups = deriveGroups(list, [ws], archivedOnlyState, new Map(), {
+    expandedGroups: ["ws"],
+    excludePinned: true,
+  });
+  assert.deepEqual(
+    archivedGroups.find((group) => group.key === "ws")?.sessions.map((node) => node.id),
+    ["g-pinned"],
   );
 });
 

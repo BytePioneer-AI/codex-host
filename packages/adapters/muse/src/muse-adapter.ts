@@ -11,7 +11,6 @@ import {
   type HarnessModelRef,
   type HarnessOutput,
   type HarnessPermissionModeCatalog,
-  type HarnessPermissionModeId,
   type HarnessResult,
   type HarnessSession,
   type HarnessSessionCapabilities,

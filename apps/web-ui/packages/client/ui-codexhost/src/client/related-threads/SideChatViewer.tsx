@@ -631,7 +631,9 @@ function SideChatDetailView({
 }): ReactNode {
   const [submitting, setSubmitting] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
-  const [pendingQuote, setPendingQuote] = useState<SideChatPendingQuote | null>(null);
+  const [pendingQuotes, setPendingQuotes] = useState<readonly SideChatPendingQuote[]>([]);
+  const pendingQuotesRef = useRef<readonly SideChatPendingQuote[]>([]);
+  pendingQuotesRef.current = pendingQuotes;
   const quotesRef = useRef<readonly RelatedSideChatQuote[]>([]);
   const [fallbackNotice, setFallbackNotice] = useState<string | undefined>(() =>
     store.getSideChatFallbackNotice(target.childId),
@@ -639,7 +641,8 @@ function SideChatDetailView({
 
   useEffect(() => {
     setComposerError(null);
-    setPendingQuote(null);
+    pendingQuotesRef.current = [];
+    setPendingQuotes([]);
     quotesRef.current = [];
     setFallbackNotice(store.getSideChatFallbackNotice(target.childId));
   }, [store, target.childId]);
@@ -742,18 +745,21 @@ function SideChatDetailView({
         text: trimmedText,
         ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
       };
-      if (quotesRef.current.some((entry) => isSameSideChatQuote(entry, nextQuote))) {
-        setComposerError(null);
-        return true;
-      }
-      if (quotesRef.current.length >= SIDE_CHAT_MAX_QUOTES) {
+      const existingOrQueued = [
+        ...quotesRef.current,
+        ...pendingQuotesRef.current.map((entry) => entry.quote),
+      ];
+      const isDuplicate = existingOrQueued.some((entry) => isSameSideChatQuote(entry, nextQuote));
+      if (!isDuplicate && existingOrQueued.length >= SIDE_CHAT_MAX_QUOTES) {
         setComposerError(
           t("sidechat.composer.quoteTooMany", { max: SIDE_CHAT_MAX_QUOTES.toLocaleString() }),
         );
         return false;
       }
       setComposerError(null);
-      setPendingQuote({ id: randomUUID(), quote: nextQuote });
+      const nextQueue = [...pendingQuotesRef.current, { id: randomUUID(), quote: nextQuote }];
+      pendingQuotesRef.current = nextQueue;
+      setPendingQuotes(nextQueue);
       return true;
     },
     [canQuoteSelection, submitting, t],
@@ -856,9 +862,11 @@ function SideChatDetailView({
             currentModelLabel={summary?.model ?? null}
             errorMessage={composerError}
             onDismissError={() => setComposerError(null)}
-            incomingQuote={pendingQuote}
+            incomingQuote={pendingQuotes[0] ?? null}
             onIncomingQuoteHandled={(id) => {
-              setPendingQuote((current) => (current?.id === id ? null : current));
+              const next = pendingQuotesRef.current.filter((item) => item.id !== id);
+              pendingQuotesRef.current = next;
+              setPendingQuotes(next);
             }}
             onQuotesChange={(nextQuotes) => {
               quotesRef.current = nextQuotes;

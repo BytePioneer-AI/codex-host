@@ -62,11 +62,14 @@ export function resolvePiExecutable(
     { ...(dependencies.isExecutable ? { isExecutable: dependencies.isExecutable } : {}) },
   );
   if (!resolution) return input.command ?? input.environment.PI_COMMAND ?? "pi";
-  // Pin relative paths only after discovery has verified the executable in the Host cwd.
+  const { executable } = resolution;
   const paths = (dependencies.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
-  return paths.isAbsolute(resolution.executable)
-    ? resolution.executable
-    : paths.resolve(resolution.executable);
+  // POSIX resolves symlinks before "..". Keep the launcher's own name for wrapper scripts.
+  if (paths === path.posix && executable.split("/").includes("..")) {
+    const directory = fs.realpathSync.native(paths.dirname(executable));
+    return paths.join(directory, paths.basename(executable));
+  }
+  return paths.isAbsolute(executable) ? executable : paths.resolve(executable);
 }
 
 function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {

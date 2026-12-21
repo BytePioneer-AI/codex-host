@@ -213,19 +213,28 @@ describe("Pi credential imports", () => {
     const before = readFileSync(entry, "utf8");
     const metadata = path.join(path.dirname(entry), "import.json");
     const previous = readFileSync(metadata, "utf8");
-    let interrupted = "";
+    let atCommit = "";
+    let installed = "";
     const failing = createPiCredentialImports({
       ...config,
       writeAuth: () => {
-        interrupted = readFileSync(metadata, "utf8");
+        atCommit = readFileSync(metadata, "utf8");
+        installed = readFileSync(entry, "utf8");
         throw new Error("Disk full");
       },
     });
     await expect(failing.reimport("codex", credential)).rejects.toThrow("Disk full");
+    // Older Hosts only recognize the exact extension in the primary field.
+    expect(JSON.parse(atCommit).extension).toBe(installed);
+    expect(JSON.parse(atCommit)).not.toHaveProperty("pendingExtension");
     expect(readFileSync(entry, "utf8")).toBe(before);
     expect(readFileSync(metadata, "utf8")).toBe(previous);
-    // Restart with the metadata already written but the extension still at its old path.
-    writeFileSync(metadata, interrupted, "utf8");
+    // Restart after staging the rebind but before replacing the old extension.
+    writeFileSync(
+      metadata,
+      JSON.stringify({ ...JSON.parse(atCommit), pendingExtension: before }),
+      "utf8",
+    );
     const upgraded = createPiCredentialImports(config);
     expect(await upgraded.list()).toMatchObject([{ name: "codex" }]);
     await upgraded.reimport("codex", credential);

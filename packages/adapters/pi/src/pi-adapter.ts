@@ -2591,10 +2591,8 @@ export class PiAdapter implements HarnessAdapter {
       this.#inspectionInFlight.clear();
       this.#thinkingSelectionSupported = null;
     };
-    const updateCatalog = async (operation: Promise<void>): Promise<void> => {
-      await operation;
-      invalidateInspection();
-    };
+    // A failed operation can still have changed the on-disk catalog.
+    const updateCatalog = (operation: Promise<void>) => operation.finally(invalidateInspection);
     this.credentialImports = {
       ...imports,
       add: (name, credential) => updateCatalog(imports.add(name, credential)),

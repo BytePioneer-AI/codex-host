@@ -92,6 +92,23 @@ exec "$pi_release_bin" "$@"
     expect(findPiPackageDirectory(launcher)).toBeUndefined();
   });
 
+  it.skipIf(process.platform === "win32")("resolves .. after following a directory symlink", () => {
+    const root = temporaryRoot(process.cwd());
+    const actual = path.join(root, "actual");
+    mkdirSync(path.join(actual, "bin"), { recursive: true });
+    symlinkSync(path.join(actual, "bin"), path.join(root, "link"));
+    for (const dir of [root, actual]) {
+      writeFileSync(path.join(dir, "pi"), "#!/bin/sh\n", { mode: 0o755, encoding: "utf8" });
+      writePiPackage(path.join(dir, "node_modules/@earendil-works/pi-coding-agent"));
+    }
+    const command = `${path.relative(process.cwd(), root)}/link/../pi`;
+    const resolved = resolvePiExecutable({ command, environment: {} });
+    expect(realpathSync.native(resolved)).toBe(realpathSync.native(command));
+    expect(findPiPackageDirectory(resolved)).toBe(
+      path.join(realpathSync(actual), "node_modules/@earendil-works/pi-coding-agent"),
+    );
+  });
+
   it("finds the package next to a version-manager npm shim", () => {
     // Keep the shim on the cwd volume so Windows can form a relative path.
     const versionRoot = path.join(temporaryRoot(process.cwd()), "nvm", "v24.13.1");

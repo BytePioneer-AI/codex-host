@@ -418,42 +418,43 @@ export function createPiCredentialImports(
           name,
           meta.owner,
         );
-        const updated = JSON.stringify({
+        const final = JSON.stringify({
           ...meta,
           extension,
           record: { ...meta.record, importedAt: new Date().toISOString() },
         });
         const rebind = extension !== meta.extension;
-        const staged = rebind ? JSON.stringify({ ...meta, pendingExtension: extension }) : updated;
+        // Older Hosts compare only extension. Match the new file as soon as it is installed.
+        const staged = rebind
+          ? JSON.stringify({ ...meta, extension, pendingExtension: meta.extension })
+          : final;
         sdk.assertCurrent?.();
         writeAuth(metadataPath, staged);
         try {
-          if (rebind) writeAuth(extensionPath, extension);
+          if (rebind) {
+            writeAuth(extensionPath, extension);
+            writeAuth(metadataPath, final);
+          }
+          // Commit credentials last. No metadata writes may fail after this point.
           saveAuth({
             ...auth,
             [name]: { type: "oauth", ...transfer.oauth, codexhostImportId: meta.owner },
           });
         } catch (error) {
           try {
-            if (readFileSync(metadataPath, "utf8") !== staged)
+            const currentMetadata = readFileSync(metadataPath, "utf8");
+            if (currentMetadata !== staged && currentMetadata !== final)
               throw new Error("Import metadata changed during rollback");
-            if (rebind && readRecord(name).extension === extension)
+            if (rebind && readRecord(name).extension === extension) {
+              // Cover both files during rollback too, even if recovery itself is interrupted.
+              if (currentMetadata === final) writeAuth(metadataPath, staged);
               writeAuth(extensionPath, meta.extension);
-            // Keep both versions recognizable if restoring the extension fails.
+            }
             writeAuth(metadataPath, previous);
           } catch (rollbackError) {
             throw new AggregateError([error, rollbackError], "Pi reimport and rollback failed");
           }
           throw error;
-        }
-        if (rebind) {
-          try {
-            writeAuth(metadataPath, updated);
-          } catch (error) {
-            throw new Error("Pi credentials saved. Retry reimport to finish updating metadata.", {
-              cause: error,
-            });
-          }
         }
         return { result: undefined };
       });

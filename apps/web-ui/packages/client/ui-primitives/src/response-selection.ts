@@ -76,8 +76,10 @@ export function resolveAnswerSelectionRange(root: Element, range: Range): Resolv
 
   const commonEl = elementOfNode(range.commonAncestorContainer);
   if (commonEl === null) return { kind: "none" };
-  const walkRoot = root.contains(commonEl) ? commonEl : commonEl.contains(root) ? root : null;
-  if (walkRoot === null) return { kind: "none" };
+  if (!root.contains(commonEl) && !commonEl.contains(root)) return { kind: "none" };
+  // Walk from `commonEl` (pruned by `range.intersectsNode`) so real prose outside `root`
+  // is still inspected and rejected before clamping benign edge bleed inside `root`.
+  const walkRoot = commonEl;
 
   // When the entire selection sits inside a single text node, resolve directly without a walker.
   if (range.startContainer.nodeType === TEXT_NODE && range.startContainer === range.endContainer) {

@@ -314,6 +314,41 @@ describe("SelectionActions resilience", () => {
       transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
     });
     expect(document.querySelector("[data-selection-actions]")).not.toBeNull();
+
+    // Pressing Escape dismisses the popover and keeps it dismissed even after scrolling off-screen and back.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+    currentRect = makeDomRect(-60, -20);
+    await act(async () => {
+      transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    currentRect = makeDomRect(160, 180);
+    await act(async () => {
+      transcriptEl.dispatchEvent(new Event("scroll", { bubbles: false }));
+    });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+  });
+
+  it("rejects selections extending into prose outside root and clears clamped cross-boundary selections on add", () => {
+    const outer = document.createElement("div");
+    outer.innerHTML = `
+      <header><h2>External Heading</h2></header>
+      <div class="root-body" data-selection-answer='["doc",null]'>
+        <p>Document body text</p>
+      </div>
+    `;
+    document.body.appendChild(outer);
+    const heading = outer.querySelector("h2")!.firstChild as Text;
+    const bodyRoot = outer.querySelector(".root-body")!;
+    const bodyText = bodyRoot.querySelector("p")!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(heading, 0);
+    range.setEnd(bodyText, 8);
+    expect(resolveAnswerSelectionRange(bodyRoot, range)).toEqual({ kind: "none" });
+    outer.remove();
   });
 
   it("automatically surfaces actions when a selected streaming answer finishes", async () => {

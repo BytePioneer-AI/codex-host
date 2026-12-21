@@ -84,13 +84,59 @@ function isMobileTouch(event: PointerEvent, origin: Element | null): boolean {
 type SelectionReadResult =
   | { readonly kind: "none" }
   | { readonly kind: "streaming"; readonly host: Element }
+  | { readonly kind: "offscreen"; readonly host: Element; readonly text: string }
   | { readonly kind: "ready"; readonly selection: AnswerSelection };
+
+const CLIP_OVERFLOW = new Set(["auto", "scroll", "hidden", "clip"]);
+
+/** Intersect the visual viewport with `root` and any vertically clipping/scrolling ancestors. */
+function visibleVerticalBounds(root: Element): { readonly top: number; readonly bottom: number } {
+  let top = window.visualViewport?.offsetTop ?? 0;
+  let bottom = top + (window.visualViewport?.height ?? window.innerHeight);
+  const rootRect = root.getBoundingClientRect();
+  if (rootRect.width > 0 || rootRect.height > 0) {
+    top = Math.max(top, rootRect.top);
+    bottom = Math.min(bottom, rootRect.bottom);
+  }
+  for (let el = root.parentElement; el !== null; el = el.parentElement) {
+    if (el === document.documentElement || el === document.body) break;
+    const style = window.getComputedStyle(el);
+    if (!CLIP_OVERFLOW.has(style.overflowY) && !CLIP_OVERFLOW.has(style.overflow)) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) {
+      top = Math.max(top, rect.top);
+      bottom = Math.min(bottom, rect.bottom);
+    }
+  }
+  return { top, bottom };
+}
+
+/** Pick the last non-zero client rect of `range` that intersects `[visibleTop, visibleBottom]`. */
+function lastVisibleSelectionRect(
+  range: Range,
+  visibleTop: number,
+  visibleBottom: number,
+): DOMRect | undefined {
+  const rects = Array.from(range.getClientRects()).filter(
+    (rect) => rect.width > 0 || rect.height > 0,
+  );
+  if (rects.length === 0) {
+    const fallback = lastSelectionRect(range);
+    if (fallback === undefined) return undefined;
+    return fallback.bottom > visibleTop && fallback.top < visibleBottom ? fallback : undefined;
+  }
+  for (let i = rects.length - 1; i >= 0; i -= 1) {
+    const rect = rects[i]!;
+    if (rect.bottom > visibleTop && rect.top < visibleBottom) return rect;
+  }
+  return undefined;
+}
 
 /**
  * Read the current selection when it belongs to exactly one answer body.
  * @param root - the scrolling transcript that holds every rendered answer.
  * @param mobileTouch - whether a finger started the selection on a phone or tablet.
- * @returns the resolved selection, a streaming host to watch, or none.
+ * @returns the resolved selection, a streaming host to watch, offscreen state, or none.
  */
 function readSelection(root: Element | null, mobileTouch: boolean): SelectionReadResult {
   if (root === null || typeof window === "undefined") return { kind: "none" };
@@ -104,17 +150,14 @@ function readSelection(root: Element | null, mobileTouch: boolean): SelectionRea
 
   const { host, range } = resolved;
   const text = selectedText(range);
-  const rect = lastSelectionRect(range);
-  if (text === "" || rect === undefined) return { kind: "none" };
-  // Hide when the selected passage has scrolled completely out of the visible viewport/container.
-  const viewportTop = window.visualViewport?.offsetTop ?? 0;
-  const viewportBottom = viewportTop + (window.visualViewport?.height ?? window.innerHeight);
-  const rootRect = root.getBoundingClientRect();
-  const hasRootRect = rootRect.width > 0 || rootRect.height > 0;
-  const visibleTop = hasRootRect ? Math.max(viewportTop, rootRect.top) : viewportTop;
-  const visibleBottom = hasRootRect ? Math.min(viewportBottom, rootRect.bottom) : viewportBottom;
-  if (rect.bottom <= visibleTop || rect.top >= visibleBottom) {
-    return { kind: "none" };
+  if (text === "") return { kind: "none" };
+  // Hide when every client rect of the selected passage has scrolled outside the visible viewport/clipping ancestor.
+  const { top: visibleTop, bottom: visibleBottom } = visibleVerticalBounds(root);
+  const rect = lastVisibleSelectionRect(range, visibleTop, visibleBottom);
+  if (rect === undefined) {
+    return lastSelectionRect(range) === undefined
+      ? { kind: "none" }
+      : { kind: "offscreen", host, text };
   }
   return {
     kind: "ready",
@@ -130,8 +173,15 @@ function readSelection(root: Element | null, mobileTouch: boolean): SelectionRea
 
 function clearSelection(host: Element): void {
   const live = window.getSelection();
-  if (live !== null && host.contains(live.anchorNode) && host.contains(live.focusNode))
+  if (live === null || live.rangeCount === 0 || live.isCollapsed) return;
+  const liveRange = live.getRangeAt(0);
+  if (
+    host.contains(live.anchorNode) ||
+    host.contains(live.focusNode) ||
+    liveRange.intersectsNode(host)
+  ) {
     live.removeAllRanges();
+  }
 }
 
 /**
@@ -278,6 +328,18 @@ export function SelectionActions({
       return;
     }
     clearStreamingObserver();
+    if (result.kind === "offscreen") {
+      // Preserve Escape dismissal across offscreen scroll; only hide the popover temporarily.
+      const dismissed = dismissedRef.current;
+      if (
+        dismissed !== null &&
+        (dismissed.host !== result.host || dismissed.text !== result.text)
+      ) {
+        dismissedRef.current = null;
+      }
+      updateSelection(null);
+      return;
+    }
     const next = result.kind === "ready" ? result.selection : null;
     const dismissed = dismissedRef.current;
     if (

@@ -341,8 +341,15 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.pendingArchives.delete(sessionId);
     this.invalidate();
     const result = await this.remote.unarchiveSession({ sessionId, scope: "single" });
-    if (result.ok && requestSeq === this.archiveRequestSeq) {
-      this.installArchived(result.value.archivedSessionIds);
+    if (result.ok) {
+      this.markRestored([sessionId], requestSeq);
+      if (requestSeq === this.archiveRequestSeq) {
+        this.markRestored(
+          this.archivedSessionIds.filter((id) => !result.value.archivedSessionIds.includes(id)),
+          requestSeq,
+        );
+        this.installArchived(result.value.archivedSessionIds);
+      }
     }
     return result;
   }

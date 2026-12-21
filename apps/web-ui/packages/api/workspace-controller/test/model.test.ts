@@ -451,6 +451,36 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().archivedSessionIds).toEqual(["root", "child"]);
   });
 
+  it("does not re-archive a descendant restored while a tree archive is in flight", async () => {
+    let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveRpc = resolve;
+        }),
+    );
+    const unarchiveSessionMock = vi.fn(async () => ({
+      ok: true as const,
+      value: { archivedSessionIds: [] },
+    }));
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+        unarchiveSession: unarchiveSessionMock as unknown as WorkspaceRemote["unarchiveSession"],
+      }),
+    );
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: [child] });
+
+    const pending = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    await model.unarchiveSession(child);
+
+    resolveRpc({ ok: true, value: { archivedSessionIds: ["root", "child"] } });
+    await pending;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
+  });
+
   it("shares one request for repeated equivalent options", async () => {
     let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
     const archiveSessionMock = vi.fn(

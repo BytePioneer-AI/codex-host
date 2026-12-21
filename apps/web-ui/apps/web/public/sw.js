@@ -170,11 +170,15 @@ function isCacheableShellNavigation(request, url, scope) {
   return url.pathname === scope.pathname || url.pathname === indexPathname;
 }
 
+function isHtmlContentType(response) {
+  const contentType = response?.headers?.get?.("content-type") ?? "";
+  return contentType.toLowerCase().includes("text/html");
+}
+
 function isHtmlShellResponse(response) {
   if (!response || response.status !== 200 || response.redirected) return false;
   if (typeof response.clone !== "function") return false;
-  const contentType = response.headers?.get?.("content-type") ?? "";
-  return contentType.includes("text/html");
+  return isHtmlContentType(response);
 }
 
 function unescapeHtmlAttr(value) {
@@ -425,7 +429,9 @@ async function precacheSingleAsset(store, assetUrl) {
       );
       if (!response) return "failed";
       if (response.status === 401) return "unauthorized";
-      if (response.status !== 200 || response.redirected) return "failed";
+      if (response.status !== 200 || response.redirected || isHtmlContentType(response)) {
+        return "failed";
+      }
       const buffered = await bufferResponseWithIdleTimeout(response, controller);
       if (!buffered) return "failed";
       const written = await writeAssetToCache(store, assetUrl, buffered);
@@ -619,7 +625,7 @@ async function serveImmutableAsset(event) {
     return response;
   }
 
-  if (response && response.status === 404) {
+  if (response && (response.status === 404 || isHtmlContentType(response))) {
     finishWriteGate("failed");
     event.waitUntil?.(clearShellCacheIfAssetRequired(store, assetUrl, scope));
     return response;

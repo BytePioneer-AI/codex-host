@@ -81,6 +81,7 @@ fn main() {
                 "window_zoom_step",
                 "window_zoom_set",
                 "shortcut_recording_set",
+                "resolve_host_route_dispatch",
                 "host_switch_state",
                 "host_switch_navigate",
                 "host_switch_return_home",

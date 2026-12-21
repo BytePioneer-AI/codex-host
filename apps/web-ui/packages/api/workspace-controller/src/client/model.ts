@@ -618,7 +618,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     sessionIds: readonly WorkspaceArchiveSessionRequest["sessionId"][],
     requestSeq: number,
   ): void {
-    for (const id of sessionIds) this.restoredArchiveSeq.set(id, requestSeq);
+    for (const id of sessionIds) {
+      const current = this.restoredArchiveSeq.get(id);
+      if (current === undefined || requestSeq > current) {
+        this.restoredArchiveSeq.set(id, requestSeq);
+      }
+    }
   }
 
   private restoredSince(requestSeq: number): Set<WorkspaceArchiveSessionRequest["sessionId"]> {

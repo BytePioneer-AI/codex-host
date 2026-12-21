@@ -481,6 +481,42 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
   });
 
+  it("keeps a newer restore record when a superseded unarchive resolves later", async () => {
+    let resolveArchive!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveArchive = resolve;
+        }),
+    );
+    let resolveUnarchive!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const unarchiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveUnarchive = resolve;
+        }),
+    );
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+        unarchiveSession: unarchiveSessionMock as unknown as WorkspaceRemote["unarchiveSession"],
+      }),
+    );
+    model.replaceBaseline({ items: [], archivedSessionIds: [child], pinnedSessionIds: [child] });
+
+    const unarchive = model.unarchiveSession(child);
+    const pending = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    model.replaceArchived([]);
+
+    resolveUnarchive({ ok: true, value: { archivedSessionIds: [] } });
+    await unarchive;
+    resolveArchive({ ok: true, value: { archivedSessionIds: ["root", "child"] } });
+    await pending;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
+  });
+
   it("shares one request for repeated equivalent options", async () => {
     let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
     const archiveSessionMock = vi.fn(

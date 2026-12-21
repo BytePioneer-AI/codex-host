@@ -177,6 +177,39 @@ it.each([
   },
 );
 
+it.each(["after the hook", "during the hook"])(
+  "recovers an unmarked first Stop if the App appends a new input %s",
+  async (when) => {
+    await steps(input);
+    const callback = stop();
+    if (when === "after the hook") await callback;
+    else await delay(125);
+    const next = [
+      { ...input, content: "next" },
+      { ...model, content: "new reply" },
+    ];
+    if (when === "during the hook") {
+      await steps(input, model, ...next);
+      await callback;
+      expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+      return;
+    }
+    for (const progress of [
+      { ...model, tool_calls: [{ name: "search" }] },
+      { type: "TOOL_RESULT", content: "private" },
+    ]) {
+      await steps(input, progress, ...next);
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+    }
+    await steps(input, model, ...next);
+    await stop({ lastUserInput: "next", terminationReason: "USER_CANCELED" });
+    await recheck();
+    expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+    expect(await readdir(dirname(pending))).toEqual([]);
+  },
+);
+
 it("preserves the matched turn through SDK reminders, including after the final reply", async () => {
   const reminder = { type: "SYSTEM_MESSAGE", source: "SYSTEM_SDK", content: "Remember to lint" };
   await steps(input, { ...reminder, content: "[codexhost:" + randomUUID() + "]" }, model);

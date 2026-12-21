@@ -58,6 +58,13 @@ export function bridgeError(cause: unknown): HarnessError {
       ? sanitizeDiagnosticTail(cause.message)
       : "Antigravity Desktop did not return a result.";
   switch (code) {
+    case "commandLineTooLong":
+      return {
+        code: "invalidRequest",
+        message:
+          "Shorten the message. After escaping, the Windows command line exceeds 32,767 UTF-16 units.",
+        retryable: false,
+      };
     case "unavailable":
     case "sessionBusy":
       return { code, message, retryable: true };

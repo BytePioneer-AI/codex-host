@@ -31,14 +31,28 @@ function check(ok, reason = "Missing or inconsistent submission evidence") {
   if (!ok) throw new Error(reason, { cause: "recovery" });
 }
 
-function regular(path) {
-  const info = lstatSync(path);
-  check(info.isFile() && info.nlink === 1 && !relative(path, realpathSync.native(path)));
+function regular(path, backup) {
+  const info = lstatSync(path, { bigint: true });
+  check(info.isFile() && !relative(path, realpathSync.native(path)));
+  if (backup) {
+    // An interrupted rollback can leave exactly these two names for one record.
+    const other = lstatSync(backup, { bigint: true });
+    check(
+      other.isFile() &&
+        !relative(backup, realpathSync.native(backup)) &&
+        info.nlink === 2n &&
+        other.nlink === 2n &&
+        info.dev === other.dev &&
+        info.ino !== 0n &&
+        info.ino === other.ino,
+      "Conflicting active and backup records",
+    );
+  } else check(info.nlink === 1n);
   return path;
 }
 
-function read(path) {
-  return readFileSync(regular(path), "utf8");
+function read(path, backup) {
+  return readFileSync(regular(path, backup && exists(backup) ? backup : undefined), "utf8");
 }
 
 function offline() {
@@ -311,9 +325,8 @@ function main() {
       "Unexpected backup directory",
     );
   }
-  const bind = exists(savedPending) ? savedPending : pendingPath;
-  check(bind === pendingPath || !exists(pendingPath), "Conflicting pending records");
-  const key = JSON.parse(read(bind)).startKey;
+  const bind = exists(pendingPath) ? pendingPath : savedPending;
+  const key = JSON.parse(read(bind, bind === pendingPath ? savedPending : undefined)).startKey;
   check(
     typeof key === "string" &&
       (first
@@ -325,8 +338,8 @@ function main() {
 
   function inspect(start, bind) {
     if (token) offline();
-    const startRaw = read(start);
-    const bindRaw = read(bind);
+    const startRaw = read(start, start === startPath ? savedStart : undefined);
+    const bindRaw = read(bind, bind === pendingPath ? savedPending : undefined);
     const row = JSON.parse(startRaw);
     const pending = JSON.parse(bindRaw);
     check(
@@ -390,9 +403,9 @@ function main() {
     return confirmation;
   }
 
-  if (exists(savedStart)) {
+  if (exists(savedStart) && !exists(startPath)) {
     check(
-      bind === savedPending && !exists(startPath) && !token,
+      bind === savedPending && !token,
       "Already archived or conflicting registration. Run preview.",
     );
     inspect(savedStart, savedPending);
@@ -400,25 +413,26 @@ function main() {
   }
   const confirmation = inspect(startPath, bind);
   if (!token) return { dryRun: true, ...scope, confirmation };
-  // Each successful rename advances the archive one step. Resume from the first remaining file.
+  // Keep the journal blocking new sends until the final move.
   if (!exists(archive)) mkdirSync(archive, { mode: 0o700 });
   const moved = [];
+  function move(active, saved) {
+    if (exists(saved)) {
+      regular(active, saved);
+      unlinkSync(active);
+    } else renameSync(active, saved);
+    moved.push([saved, active]);
+  }
   try {
-    if (bind === pendingPath) {
-      check(!exists(savedPending));
-      renameSync(pendingPath, savedPending);
-      moved.push([savedPending, pendingPath]);
-    }
+    if (bind === pendingPath) move(pendingPath, savedPending);
     inspect(startPath, savedPending);
-    check(!exists(savedStart));
-    renameSync(startPath, savedStart);
-    moved.push([savedStart, startPath]);
+    move(startPath, savedStart);
     inspect(savedStart, savedPending);
   } catch (error) {
     // Restore without ever replacing another writer's records.
     for (const [saved, active] of moved.reverse()) {
       if (exists(saved) && !(saved === savedPending && exists(savedStart))) {
-        linkSync(saved, active);
+        linkSync(regular(saved), active);
         unlinkSync(saved);
       }
     }

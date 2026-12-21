@@ -81,6 +81,12 @@ it("withholds an unfinished App turn from both imported and Sidecar snapshots", 
     const clients = [await connect(home, home, id), await connect(home, home)];
     const input = { type: "USER_INPUT", source: "USER_EXPLICIT" };
     const model = { type: "PLANNER_RESPONSE", source: "MODEL" };
+    const notice = (sender: string) => ({
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      status: "DONE",
+      content: `[Message] timestamp=2026-01-15T00:00:00Z sender=${sender}/task-2 priority=MESSAGE_PRIORITY_HIGH content=progress`,
+    });
     const rows: object[] = [
       { ...input, content: `first\n\n[codexhost:${requestId}]` },
       { ...model, status: "RUNNING" },
@@ -89,6 +95,7 @@ it("withholds an unfinished App turn from both imported and Sidecar snapshots", 
       writeFile(file, rows.map((s, step_index) => JSON.stringify({ ...s, step_index })).join("\n"));
     const first = { requestId, status: "succeeded", reply: "answer" };
     for (const step of [
+      notice(id),
       { ...input, content: "second" },
       { ...model, status: "RUNNING", content: "partial" },
       { ...model, status: "DONE", tool_calls: [{ name: "read" }] },
@@ -98,6 +105,14 @@ it("withholds an unfinished App turn from both imported and Sidecar snapshots", 
       await save();
       for (const client of clients) expect(await client.history(id, home)).toMatchObject([first]);
     }
+    rows.push({ ...model, status: "DONE", content: "intermediate" }, notice(randomUUID()));
+    await save();
+    for (const client of clients) {
+      expect(await client.history(id, home)).toMatchObject([first, { reply: "intermediate" }]);
+    }
+    rows.push(notice(id));
+    await save();
+    for (const client of clients) expect(await client.history(id, home)).toMatchObject([first]);
     rows.push(
       { ...model, status: "DONE", content: "finished" },
       { ...input, content: "stopped" },

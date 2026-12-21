@@ -24,6 +24,7 @@ import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { connect, pipeName } from "../src/bridge.js";
 import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
 import { nativeApi, serve } from "../src/sidecar.js";
+import { bridgeError } from "../src/session.js";
 import { localHub } from "../src/desktop-hub.js";
 import { submission } from "../src/submission.js";
 import { handleStop } from "../src/stop.js";
@@ -952,6 +953,52 @@ it("allows another message after a planner is rejected before any native follow-
   expect(await client.wait(receipt.requestId, signal)).toMatchObject({ reply: "answer 1" });
   expect(prompts).toHaveLength(2);
 });
+
+it.runIf(process.platform === "win32")(
+  "checks the escaped Windows agentapi command before spawning",
+  async () => {
+    const dir = join(home, "test programs");
+    const exe = join(dir, "Programs", "antigravity", "resources", "bin", "language_server.exe");
+    await mkdir(dirname(exe), { recursive: true });
+    await copyFile(process.execPath, exe);
+    const script = join(home, "agentapi-ok.mjs");
+    await writeFile(
+      script,
+      `import { writeFileSync } from "node:fs";
+writeFileSync(1, JSON.stringify({ response: { newConversation: { conversationId: "${app}" } } }));
+process.exit(0);`,
+    );
+    vi.stubEnv("LOCALAPPDATA", dir);
+    vi.stubEnv("ANTIGRAVITY_LS_ADDRESS", "test-only");
+    vi.stubEnv("NODE_OPTIONS", "--import=" + pathToFileURL(script).href);
+    try {
+      await close();
+      close = await serve(home, home, await nativeApi());
+      const client = await connect(home, home, undefined, randomUUID());
+      const signal = AbortSignal.timeout(4500);
+      const turnId = randomUUID();
+      const prefix = `"${exe}" agentapi new-conversation --model=lite "--title=CodexHost 12345678" -- "`;
+      const suffix = `\n\n[codexhost:${app}]"\0`;
+      // Each backslash-quote pair expands to four UTF-16 units.
+      const padding = 32767 - prefix.length - suffix.length - 7800 * 4;
+      const text = '\\"'.repeat(7800) + "🙂".padEnd(padding, "x");
+      const input = { cwd: home, model: "lite", text };
+      await expect(
+        client.start({ ...input, text: text + "x" }, signal, turnId).catch(bridgeError),
+      ).resolves.toMatchObject({
+        code: "invalidRequest",
+        message: expect.stringMatching(/Windows.*32,767/u),
+      });
+      for (const name of ["starts", "pending"])
+        expect(await readdir(join(dataRoot(home), name))).toEqual([]);
+      await expect(client.start(input, signal, turnId)).resolves.toMatchObject({
+        conversationId: app,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("allows a retry in the same thread when agentapi cannot start", async () => {
   const exe = join(home, "Programs", "antigravity", "resources", "bin", "language_server.exe");

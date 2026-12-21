@@ -25,8 +25,25 @@ import { findSource } from "./native-import.js";
 import { dataRoot, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
 
 const execute = promisify(execFile);
-const maxPrompt = 24000; // Leave space for escaping under CreateProcess's 32K limit.
+const maxPrompt = 24000;
 type NativeApi = (args: string[]) => Promise<unknown>;
+
+// Match libuv's quote_cmd_arg. Each argument also costs one separator or the final NUL.
+function windowsCommandLength(argv: string[]) {
+  let length = 0;
+  for (const arg of argv) {
+    length += arg.length + 1;
+    if (arg && !/[ \t"]/u.test(arg)) continue;
+    length += 2;
+    let slashes = 0;
+    for (const char of arg) {
+      if (char === '"') length += slashes + 1;
+      slashes = char === "\\" ? slashes + 1 : 0;
+    }
+    length += slashes;
+  }
+  return length;
+}
 
 async function lastStep(file: string) {
   const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
@@ -57,9 +74,12 @@ export async function nativeApi(): Promise<NativeApi> {
   );
   await access(executable);
   return async (args) => {
+    const argv = ["agentapi", ...args];
+    if (process.platform === "win32" && windowsCommandLength([executable, ...argv]) > 32767)
+      throw failure("commandLineTooLong");
     let command;
     try {
-      command = execute(executable, ["agentapi", ...args], {
+      command = execute(executable, argv, {
         encoding: "utf8",
         windowsHide: true,
         timeout: 15000,
@@ -275,7 +295,7 @@ export async function serve(
       return { conversationId: id, requestId };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (record && (!dispatched || code === "nativeRejected")) {
+      if (record && (!dispatched || code === "nativeRejected" || code === "commandLineTooLong")) {
         if (await record.release()) {
           await unlink(pending).catch(() => {});
           await finishBinding(home, requestId);
@@ -367,6 +387,7 @@ export async function serve(
               "sessionBusy",
               "sessionNotFound",
               "invalidRequest",
+              "commandLineTooLong",
               "invalidState",
               "configurationRequired",
               "protocolError",

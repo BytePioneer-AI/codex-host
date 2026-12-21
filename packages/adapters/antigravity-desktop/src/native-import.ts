@@ -17,6 +17,7 @@ import { result } from "./receipt.js";
 import { recheckStop } from "./stop.js";
 import { savedPrompts } from "./submission.js";
 import { toolNames } from "./tool-calls.js";
+import { taskNotification } from "./transcript-step.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -209,6 +210,12 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
           const key = marker && isId(marker[1]) ? marker[1] : undefined;
           const receipt = key ? await importedReceipt(home, id, key) : undefined;
           if (system && !receipt) {
+            // A task can wake the planner again after an apparent final answer.
+            if (turn && !hasReceipt && taskNotification(s, id)) {
+              pending = "active";
+              turn.reply = "";
+              turn.status = "failed";
+            }
             // An unpaired request's output must not be attributed to the previous turn.
             if (key) {
               finishUsage();

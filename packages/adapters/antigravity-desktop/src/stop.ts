@@ -370,6 +370,12 @@ async function outcome(
     };
 }
 
+// A normal Stop saved before the next input may finish the first request
+// only from its own completed planner. A tool result alone is ambiguous.
+function deferredAnswer(pending: Pending, turn: VisibleTurn, reason: Reason) {
+  return !followUp(pending) && reason === "normal" && turn.reply !== undefined;
+}
+
 // Read the transcript once per poll and only after a Stop for this request.
 export async function recheckStop(home: string, receipt: Receipt): Promise<void> {
   const { conversationId, requestId } = receipt;
@@ -391,8 +397,9 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
   if (!turn) return;
   for (const event of notices) {
     if (!event) continue;
-    if (turn.superseded && !event.marked && !followUp(pending)) continue;
-    // Older normal notices are empty. Only correlated normal Stops can be deferred.
+    if (turn.superseded && !event.marked && !deferredAnswer(pending, turn, event.reason)) continue;
+    // Older normal notices have no tag. Unmarked follow-up errors and
+    // cancellations still require independent evidence from the same turn.
     const needsEvidence = event.reason !== "normal" && followUp(pending) && !event.marked;
     const value = await outcome(home, pending, turn, event.reason, needsEvidence, true);
     if (value) return publish(root, pending, value);
@@ -403,13 +410,15 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
   const root = dataRoot(home);
   const path = transcriptPath(home, pending.conversationId);
   const needsEvidence = followUp(pending) && !marked;
-  // Allow a final planner message to follow a tool result before failing an empty Stop.
+  // A later App input can appear while waiting for the final planner message.
+  let sawInput = false;
   const pauses = [0, 50, 150, 300];
   for (const [index, pause] of pauses.entries()) {
     if (pause) await delay(pause);
     const turn = await readTurn(path, pending).catch(() => undefined);
     if (!turn) continue;
-    if (turn.superseded && !marked) return;
+    if (turn.superseded && !marked && !(sawInput && deferredAnswer(pending, turn, reason))) return;
+    sawInput = true;
     const value = await outcome(
       home,
       pending,

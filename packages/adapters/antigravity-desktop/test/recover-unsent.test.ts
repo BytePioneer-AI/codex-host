@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -24,6 +26,15 @@ const request = randomUUID();
 const project = randomUUID();
 const first = randomUUID();
 let home: string, root: string, start: string, pending: string, log: string, native: string;
+
+function withDatabase<T>(path: string, use: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(path);
+  try {
+    return use(db);
+  } finally {
+    db.close();
+  }
+}
 
 function command(...args: string[]) {
   return spawnSync(
@@ -63,17 +74,17 @@ beforeEach(async () => {
     mkdirSync(join(root, folder), { recursive: true });
   const app = join(home, ".gemini", "antigravity");
   mkdirSync(join(app, "conversations"));
-  const summaries = new DatabaseSync(join(app, "conversation_summaries.db"));
-  summaries.exec(`CREATE TABLE conversation_summaries(conversation_id, project_id, status, step_count, killed, parent_conversation_id, not_fully_idle, title, last_modified_time);
+  withDatabase(join(app, "conversation_summaries.db"), (summaries) => {
+    summaries.exec(`CREATE TABLE conversation_summaries(conversation_id, project_id, status, step_count, killed, parent_conversation_id, not_fully_idle, title, last_modified_time);
     INSERT INTO conversation_summaries VALUES ('${conversation}','${project}','CASCADE_RUN_STATUS_IDLE',2,0,NULL,0,'old','2020-01-01T00:00:00Z')`);
-  summaries.close();
+  });
   native = join(app, "conversations", conversation + ".db");
-  const db = new DatabaseSync(native);
-  db.exec(`CREATE TABLE trajectory_meta(cascade_id);
+  withDatabase(native, (db) => {
+    db.exec(`CREATE TABLE trajectory_meta(cascade_id);
     INSERT INTO trajectory_meta VALUES ('${conversation}');
     CREATE TABLE steps(idx,step_payload); INSERT INTO steps VALUES(0,'first'),(1,'done');
     CREATE TABLE executor_metadata(idx); INSERT INTO executor_metadata VALUES (0)`);
-  db.close();
+  });
   log = transcriptPath(home, conversation);
   mkdirSync(dirname(log), { recursive: true });
   writeFileSync(log, '{"step_index":0,"status":"DONE"}\n{"step_index":1,"status":"DONE"}\n');
@@ -129,21 +140,25 @@ it("releases the first imported follow-up only with its original workspace and i
   rmSync(join(root, "sessions", conversation + ".json"));
   rmSync(join(root, "completed", first + ".json"));
   await interruptFollowUp(0);
-  const index = new DatabaseSync(join(home, ".gemini", "antigravity", "conversation_summaries.db"));
-  index.exec("ALTER TABLE conversation_summaries ADD COLUMN workspace_uris");
-  const change = index.prepare("UPDATE conversation_summaries SET workspace_uris=?");
-  change.run(JSON.stringify([pathToFileURL(home).href]));
-  const original = readFileSync(start, "utf8");
-  const row = JSON.parse(original);
-  expect.soft(row.imported).toBe(true);
-  writeFileSync(start, JSON.stringify({ ...row, imported: undefined }));
-  expect(run().status).toBe(1);
-  writeFileSync(start, original);
-  const token = preview();
-  change.run(JSON.stringify([pathToFileURL(dirname(home)).href]));
-  expect(run("--confirm-unsent", token).status).toBe(1);
-  change.run(JSON.stringify([pathToFileURL(home).href]));
-  index.close();
+  const token = withDatabase(
+    join(home, ".gemini", "antigravity", "conversation_summaries.db"),
+    (index) => {
+      index.exec("ALTER TABLE conversation_summaries ADD COLUMN workspace_uris");
+      const change = index.prepare("UPDATE conversation_summaries SET workspace_uris=?");
+      change.run(JSON.stringify([pathToFileURL(home).href]));
+      const original = readFileSync(start, "utf8");
+      const row = JSON.parse(original);
+      expect.soft(row.imported).toBe(true);
+      writeFileSync(start, JSON.stringify({ ...row, imported: undefined }));
+      expect(run().status).toBe(1);
+      writeFileSync(start, original);
+      const token = preview();
+      change.run(JSON.stringify([pathToFileURL(dirname(home)).href]));
+      expect(run("--confirm-unsent", token).status).toBe(1);
+      change.run(JSON.stringify([pathToFileURL(home).href]));
+      return token;
+    },
+  );
   const old = readFileSync(log);
   expect(run("--confirm-unsent", token).status).toBe(0);
   expect(readFileSync(log)).toEqual(old);
@@ -204,7 +219,7 @@ it.each(["equivalent path", "missing cache", "stale cache"])(
   },
 );
 
-it.each(["new", "empty", "pending"])(
+it.each(["new", "empty", "pending", "pending link", "start link"])(
   "resumes archive state %s after confirmation, keeping both records",
   async (state) => {
     const bridge = await connect(home, home);
@@ -215,6 +230,21 @@ it.each(["new", "empty", "pending"])(
     expect(existsSync(pending)).toBe(true);
     const archive = join(root, "unsent-" + request);
     if (state !== "new") mkdirSync(archive);
+    if (state.endsWith(" link")) {
+      const active = state === "pending link" ? pending : start;
+      const saved = join(archive, state.split(" ")[0] + ".json");
+      if (active === start) renameSync(pending, join(archive, "pending.json"));
+      // A rollback stopped between re-linking the active name and dropping the backup name.
+      linkSync(active, saved);
+      const extra = join(home, "outside");
+      linkSync(active, extra);
+      expect(run("--confirm-unsent", token).status).toBe(1);
+      expect(lstatSync(extra).nlink).toBe(3);
+      rmSync(extra);
+      expect(preview()).toBe(token);
+      expect(run("--confirm-unsent", "a".repeat(64)).status).toBe(1);
+      expect(lstatSync(active).nlink).toBe(2);
+    }
     if (state === "pending") {
       renameSync(pending, join(archive, "pending.json"));
       writeFileSync(pending, prior[1]!);
@@ -258,21 +288,20 @@ it.each([false, true])("releases only a verified unsent first turn (Hub %s)", as
   const writer = await entry.reserve(id, projectId, 0, 0);
   const summaries = join(home, ".gemini", "antigravity", "conversation_summaries.db");
   mkdirSync(join(root, "unpaired"));
-  let allocated: string | undefined;
-  if (hub) {
-    allocated = await writer.prepareCascade();
-    const index = new DatabaseSync(summaries);
-    index
-      .prepare(
-        "INSERT INTO conversation_summaries VALUES (?,?,'CASCADE_RUN_STATUS_IDLE',0,0,NULL,0,'','2020-01-01T00:00:00Z')",
-      )
-      .run(allocated, projectId);
-    index.close();
-    const db = new DatabaseSync(join(dirname(native), allocated + ".db"));
-    db.exec(`CREATE TABLE trajectory_meta(cascade_id);
+  const allocated = hub ? await writer.prepareCascade() : undefined;
+  if (allocated) {
+    withDatabase(summaries, (index) => {
+      index
+        .prepare(
+          "INSERT INTO conversation_summaries VALUES (?,?,'CASCADE_RUN_STATUS_IDLE',0,0,NULL,0,'','2020-01-01T00:00:00Z')",
+        )
+        .run(allocated, projectId);
+    });
+    withDatabase(join(dirname(native), allocated + ".db"), (db) => {
+      db.exec(`CREATE TABLE trajectory_meta(cascade_id);
       INSERT INTO trajectory_meta VALUES ('${allocated}');
       CREATE TABLE steps(idx,step_payload); CREATE TABLE executor_metadata(idx)`);
-    db.close();
+    });
   }
   await writer.dispatch();
   const journal = join(root, "starts", entry.key + ".json");
@@ -297,22 +326,22 @@ it.each([false, true])("releases only a verified unsent first turn (Hub %s)", as
   expect(command("--first", randomUUID(), id).status).toBe(1);
   const token = preview(firstRun());
   const confirm = () => firstRun("--confirm-unsent", token);
-  const index = new DatabaseSync(summaries);
   const other = randomUUID();
-  index
-    .prepare(
-      "INSERT INTO conversation_summaries VALUES (?,?,'CASCADE_RUN_STATUS_IDLE',1,0,NULL,0,?,'2020-01-01T00:00:00Z')",
-    )
-    .run(other, projectId, "CodexHost " + id.slice(0, 8));
-  expect(confirm().status).toBe(1);
-  index.prepare("DELETE FROM conversation_summaries WHERE conversation_id=?").run(other);
-  index.close();
-  if (allocated) {
-    const db = new DatabaseSync(join(dirname(native), allocated + ".db"));
-    db.exec("INSERT INTO steps VALUES(0,'arrived')");
+  withDatabase(summaries, (index) => {
+    index
+      .prepare(
+        "INSERT INTO conversation_summaries VALUES (?,?,'CASCADE_RUN_STATUS_IDLE',1,0,NULL,0,?,'2020-01-01T00:00:00Z')",
+      )
+      .run(other, projectId, "CodexHost " + id.slice(0, 8));
     expect(confirm().status).toBe(1);
-    db.exec("DELETE FROM steps");
-    db.close();
+    index.prepare("DELETE FROM conversation_summaries WHERE conversation_id=?").run(other);
+  });
+  if (allocated) {
+    withDatabase(join(dirname(native), allocated + ".db"), (db) => {
+      db.exec("INSERT INTO steps VALUES(0,'arrived')");
+      expect(confirm().status).toBe(1);
+      db.exec("DELETE FROM steps");
+    });
   } else {
     const notice = join(root, "pending", id + "." + other + ".normal.stop");
     writeFileSync(notice, "marked");
@@ -344,9 +373,9 @@ it("refuses changed or concurrently active state after preview, without releasin
   writeFileSync(start, original.replace("sensitive", "changed"));
   expect(confirm().status).toBe(1);
   writeFileSync(start, original);
-  const db = new DatabaseSync(native);
-  db.exec("INSERT INTO steps VALUES(2,'new input')");
-  db.close();
+  withDatabase(native, (db) => {
+    db.exec("INSERT INTO steps VALUES(2,'new input')");
+  });
   expect(confirm().status).toBe(1);
   expect(existsSync(start) && existsSync(pending)).toBe(true);
 });

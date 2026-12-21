@@ -7778,6 +7778,7 @@ it("guards remote peer tree archives against a root restored during descendants"
   peerProvider.source = (h) => (h === hostId ? source : undefined);
   const archiveWrites: Array<{ threadId: string; archived: boolean }> = [];
   let restoreRootDuringChild = true;
+  let resetEpochDuringChild = false;
   let childSucceeds = false;
   const remote = new RemoteSessions(
     events,
@@ -7811,6 +7812,20 @@ it("guards remote peer tree archives against a root restored during descendants"
               threadId: "root",
               method: "thread/unarchived",
             });
+            if (resetEpochDuringChild)
+              emit({
+                type: "hello",
+                version: 1,
+                cursor: {
+                  epoch: "33333333-3333-4333-8333-333333333333",
+                  sequence: ++sequence,
+                },
+                reset: false,
+              });
+          }
+          if (!op.archived) {
+            archivedIds.delete("child");
+            return {};
           }
           if (!childSucceeds)
             throw new RpcError("remote/request-failed", "Archive rejected by Peer.");
@@ -7899,6 +7914,31 @@ it("guards remote peer tree archives against a root restored during descendants"
   assert.equal(source.archiveState("child")?.archived, true);
   assert.equal(workspaces.archivedSessionIds().includes(rootId), false);
   assert.equal(workspaces.archivedSessionIds().includes(childId), true);
+
+  // A root restore recorded before an epoch reset still supersedes the root outcome
+  // after the reset clears cached archive state.
+  const restoreChild = await rpc.dispatch("workspace/unarchiveSession", {
+    args: { request: { sessionId: childId, scope: "single" } },
+  });
+  assert.ok(restoreChild.ok, JSON.stringify(restoreChild));
+  archiveWrites.length = 0;
+  restoreRootDuringChild = true;
+  resetEpochDuringChild = true;
+  childSucceeds = false;
+  const epochResetPartial = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootId, scope: "tree" } },
+  });
+  assert.ok(!epochResetPartial.ok);
+  assert.equal(epochResetPartial.error.code, "session/archive-partial");
+  const epochResetDetails = epochResetPartial.error.details as Record<string, unknown>;
+  assert.deepEqual(epochResetDetails, { failedSessionIds: ["child"] });
+  assert.equal("parentArchived" in epochResetDetails, false);
+  assert.deepEqual(archiveWrites, [
+    { threadId: "root", archived: true },
+    { threadId: "child", archived: true },
+  ]);
+  assert.equal(source.archiveState("root")?.archived, false);
+  assert.equal(workspaces.archivedSessionIds().includes(rootId), false);
 });
 
 it("retries an invalidated peer initial refresh instead of returning an unloaded empty view", async (t) => {

@@ -3792,7 +3792,9 @@ export class RemoteSessions {
     const rootArchiveSuperseded = (): boolean => {
       if (!archived) return false;
       const known = source.archiveState(threadId);
-      return known !== undefined && known.seq > rootArchiveSeqBefore && !known.archived;
+      if (known !== undefined && known.seq > rootArchiveSeqBefore && !known.archived) return true;
+      const restored = source.lastRestoredSeq(threadId);
+      return restored !== undefined && restored > rootArchiveSeqBefore;
     };
     const confirmRootOutcome = (outcome: ThreadArchiveOutcome): boolean => {
       if (outcome === "deleted") return true;
@@ -3808,7 +3810,11 @@ export class RemoteSessions {
         throw new RpcError("workspace/session-active", "Session is still running.", {
           activity: [],
         });
-      if (memberId === threadId) rootArchiveSeqBefore = source.archiveState(threadId)?.seq ?? 0;
+      if (memberId === threadId)
+        rootArchiveSeqBefore = Math.max(
+          source.archiveState(threadId)?.seq ?? 0,
+          source.lastRestoredSeq(threadId) ?? 0,
+        );
       const reply = await this.invoke({
         kind: "archive",
         hostId,

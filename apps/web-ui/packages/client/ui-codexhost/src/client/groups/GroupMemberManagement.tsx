@@ -53,7 +53,10 @@ export interface GroupMemberManagementProps {
   readonly effectiveLeaderMemberId?: string | undefined;
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
-  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly workspacesSnapshot?:
+    | (Pick<WorkspaceSnapshot, "items"> &
+        Partial<Pick<WorkspaceSnapshot, "pinnedSessionIds" | "archivedSessionIds">>)
+    | undefined;
   readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly reconnectingPeerIds?: ReadonlySet<string> | undefined;
   readonly onReconnectPeer?: ((peerId: string) => Promise<void>) | undefined;
@@ -213,6 +216,17 @@ export function resolveThinkingOptionsForSnapshot(
   return catalog.thinkingOptionsScope === "activeModel" ? catalog.thinkingOptions : [];
 }
 
+export function resolveMemberSidebarVisibilityTooltipKey(
+  visibleInSidebar: boolean,
+  pinnedInSidebar: boolean,
+):
+  | "member.sidebarVisibleTooltip"
+  | "member.sidebarHiddenTooltip"
+  | "member.sidebarHiddenPinnedTooltip" {
+  if (visibleInSidebar) return "member.sidebarVisibleTooltip";
+  return pinnedInSidebar ? "member.sidebarHiddenPinnedTooltip" : "member.sidebarHiddenTooltip";
+}
+
 function normalizePathCompare(p: string | undefined): string {
   return (p ?? "").replace(/^\/private(\/(?:tmp|var)\/)/u, "$1").replace(/[\\/]+$/u, "");
 }
@@ -242,6 +256,14 @@ export function GroupMemberManagement({
   t,
 }: GroupMemberManagementProps): ReactNode {
   const memberConfigCache = getRoomMemberConfigCache(groupStore);
+  const pinnedSessionIds = useMemo(
+    () => new Set<string>(workspacesSnapshot?.pinnedSessionIds ?? []),
+    [workspacesSnapshot?.pinnedSessionIds],
+  );
+  const archivedSessionIds = useMemo(
+    () => new Set<string>(workspacesSnapshot?.archivedSessionIds ?? []),
+    [workspacesSnapshot?.archivedSessionIds],
+  );
   const [editingNameId, setEditingNameId] = useState<string | null>(null);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [savingNameId, setSavingNameId] = useState<string | null>(null);
@@ -576,8 +598,10 @@ export function GroupMemberManagement({
             const configDisabled = isBusy || configBusy || isMemberOffline;
             const justSaved = savedMemberIds.has(member.memberId);
             const visibleInSidebar = isGroupMemberVisibleInSidebar(member);
+            const pinnedInSidebar =
+              !archivedSessionIds.has(member.threadId) && pinnedSessionIds.has(member.threadId);
             const visibilityLabel = t(
-              visibleInSidebar ? "member.sidebarVisibleTooltip" : "member.sidebarHiddenTooltip",
+              resolveMemberSidebarVisibilityTooltipKey(visibleInSidebar, pinnedInSidebar),
             );
             const isLeader = effectiveLeaderMemberId === member.memberId;
             const memberCwd =

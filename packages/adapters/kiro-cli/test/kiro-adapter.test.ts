@@ -1124,6 +1124,11 @@ describe("Kiro regression lifecycle", () => {
       expect(JSON.stringify(outputs)).not.toContain("do-not-show");
       expect(JSON.stringify(outputs)).toContain("123");
       expect(JSON.stringify(outputs)).not.toContain("nativeTurnRef");
+      expect(
+        outputs.find((o) => o.kind === "event" && o.event.type === "turn.completed"),
+      ).toMatchObject({
+        event: { type: "turn.completed", ephemeral: true, outcome: { status: "succeeded" } },
+      });
     },
   );
 
@@ -1596,6 +1601,164 @@ describe("KiroAdapter", () => {
         expect(inspection.error.code).toBe("authenticationRequired");
       }
     });
+
+    it("handles inspect({ purpose: 'availability' }) without starting ACP and without poisoning full cache", async () => {
+      let authenticated = false;
+      const createTransport = vi.fn(() => new FakeKiroTransport());
+      const adapter = new KiroAdapter(
+        { command: dummyBin },
+        {
+          inspectInstallation: () => undefined,
+          checkAvailabilityAuth: async () => authenticated,
+          createTransport,
+        },
+      );
+      try {
+        const unauth = await adapter.inspect({ purpose: "availability" });
+        expect(unauth).toMatchObject({
+          status: "error",
+          error: { code: "authenticationRequired" },
+        });
+        expect(createTransport).not.toHaveBeenCalled();
+
+        authenticated = true;
+        const avail = await adapter.inspect({ purpose: "availability" });
+        expect(avail.status).toBe("ready");
+        expect(createTransport).not.toHaveBeenCalled();
+
+        // Full inspect still runs ACP to load the real model catalog (not poisoned by availability).
+        const full = await adapter.inspect();
+        expect(full.status).toBe("ready");
+        if (full.status === "ready") {
+          expect(full.catalog.models).toHaveLength(2);
+        }
+        expect(createTransport).toHaveBeenCalledTimes(1);
+      } finally {
+        await adapter.close();
+      }
+    });
+  });
+
+  describe("Adapter stateless readSnapshot() and account quota", () => {
+    it("reads snapshots statelessly without opening a live Session", async () => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), "kiro-adapter-snapshot-"));
+      const createTransport = vi.fn(() => new FakeKiroTransport());
+      try {
+        await fs.writeFile(
+          path.join(directory, "messages.jsonl"),
+          [
+            { id: "u1", payload: { type: "user", content: "Ping" } },
+            { id: "a1", payload: { type: "assistant", content: "Pong" } },
+            { id: "e1", payload: { type: "turn_end", stopReason: "end_turn" } },
+          ]
+            .map((row) => JSON.stringify(row))
+            .join("\n"),
+          "utf8",
+        );
+
+        const adapter = new KiroAdapter(
+          { command: dummyBin },
+          {
+            createTransport,
+            locateSession: async (_opts, id) =>
+              id === "sess-stateless"
+                ? {
+                    sessionDirectory: directory,
+                    cwd: directory,
+                    sessionMeta: { id, workspacePaths: [directory], modelId: "claude-sonnet-4.5" },
+                  }
+                : null,
+          },
+        );
+
+        const result = await adapter.readSnapshot({
+          nativeRef: nativeSessionRefSchema.parse({
+            harnessId: "kiro-cli",
+            nativeSessionId: "sess-stateless",
+            formatVersion: 1,
+          }),
+          cwd: directory,
+        });
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          expect(result.value.turns).toHaveLength(1);
+          expect(result.value.turns[0]?.input[0]?.text).toBe("Ping");
+        }
+        expect(createTransport).not.toHaveBeenCalled();
+
+        const missing = await adapter.readSnapshot({
+          nativeRef: nativeSessionRefSchema.parse({
+            harnessId: "kiro-cli",
+            nativeSessionId: "does-not-exist",
+            formatVersion: 1,
+          }),
+          cwd: directory,
+        });
+        expect(missing).toMatchObject({ ok: false, error: { code: "sessionNotFound" } });
+
+        await adapter.close();
+      } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+      }
+    });
+
+    it("queries account quota via session-free queryAccountUsage() and exposes credits()/refreshCredits()", async () => {
+      const fakeTransport = new FakeKiroTransport();
+      const queryAccountUsage = vi.fn(async () => ({
+        success: true,
+        data: {
+          planName: "KIRO FREE",
+          billingCycleReset: "2027-01-01",
+          usageBreakdowns: [
+            {
+              resourceType: "CREDIT",
+              displayName: "Credits",
+              used: 12.5,
+              limit: 50,
+              percentage: 25,
+              hasLimit: true,
+            },
+          ],
+        },
+      }));
+      (fakeTransport as KiroAcpTransportLike).queryAccountUsage = queryAccountUsage;
+
+      const adapter = new KiroAdapter(
+        {
+          command: dummyBin,
+          authDependencies: {
+            resolveKiroCommand: () => dummyBin,
+            runCommand: async () => ({
+              exitCode: 0,
+              stdout:
+                '{"accountType":"SocialGoogle","provider":"Google","email":"dev@example.com"}',
+              stderr: "",
+            }),
+          },
+        },
+        { createTransport: () => fakeTransport },
+      );
+
+      try {
+        expect(adapter.credits()).toBeNull();
+        const account = await adapter.inspectAccount();
+        expect(account).toMatchObject({
+          email: "dev@example.com",
+          plan: "KIRO FREE",
+          credits: {
+            used: 12.5,
+            limit: 50,
+            usedPercent: 25,
+            periodType: "monthly",
+          },
+        });
+        expect(adapter.credits()?.usedPercent).toBe(25);
+        expect(fakeTransport.openCalls).toEqual([]);
+        expect(fakeTransport.closed).toBe(true);
+      } finally {
+        await adapter.close();
+      }
+    });
   });
 
   describe("open()", () => {
@@ -1615,6 +1778,8 @@ describe("KiroAdapter", () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.code).toBe("unsupported");
+        expect(result.error.message).toMatch(/V3 ACP/i);
+        expect(result.error.message).toMatch(/--trust-all-tools/i);
       }
     });
 
@@ -1727,6 +1892,10 @@ describe("KiroAdapter", () => {
       if (!openResult.ok) return;
 
       const session = openResult.value;
+      expect(session.modelCatalog?.()?.models.map((m) => m.ref.id)).toEqual([
+        "claude-haiku-4.5",
+        "claude-sonnet-4.5",
+      ]);
 
       // Select model
       const modelRes = await session.execute({

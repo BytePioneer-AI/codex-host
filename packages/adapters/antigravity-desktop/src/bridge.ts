@@ -1,10 +1,12 @@
 import type { HostUsageRequest } from "@codexhost/harness-adapter";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, stat, realpath, open } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { finishBinding } from "./stop.js";
+import { firstSession, submission, submissionTimeout } from "./submission.js";
 import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
 import { visibleHistory } from "./native-import.js";
@@ -34,7 +36,7 @@ export type Conversation = { cwd: string; turns: Pick<DesktopTurn, "requestId" |
 
 export interface Bridge {
   ping(): Promise<Menu>;
-  start(input: Start, signal: AbortSignal): Promise<Receipt>;
+  start(input: Start, signal: AbortSignal, turnId?: string): Promise<Receipt>;
   wait(
     requestId: string,
     signal: AbortSignal,
@@ -69,7 +71,11 @@ export async function conversation(root: string, id: string, cwd: string): Promi
   if (!isId(id)) throw failure("sessionNotFound");
   const file = join(root, "sessions", id + ".json");
   const data: Conversation = JSON.parse(
-    await readFile(file, "utf8").catch(() => {
+    await readFile(file, "utf8").catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "EISDIR") {
+        const fallback = await firstSession(root, id);
+        if (fallback) return fallback;
+      }
       throw failure("sessionNotFound");
     }),
   );
@@ -81,7 +87,7 @@ export async function conversation(root: string, id: string, cwd: string): Promi
   ) {
     throw failure("sessionNotFound");
   }
-  return data;
+  return { cwd: data.cwd, turns: data.turns };
 }
 
 // Only start and availability cross the pipe. Replies are durable even after the
@@ -127,7 +133,7 @@ async function call(
         });
       },
     );
-    req.setTimeout(path === "/ping" ? 3000 : 40000, () =>
+    req.setTimeout(path === "/ping" ? 3000 : submissionTimeout, () =>
       req.destroy(new Error("Sidecar timeout")),
     );
     req.on("error", () => reject(failure("unavailable")));
@@ -200,16 +206,31 @@ export async function connect(home: string, cwd?: string, importedId?: string): 
     async ping() {
       const response = await call(root, "/ping", { cwd, importedId });
       const ping = response as { version?: number; menu?: Menu };
-      if (ping?.version !== 2 || !ping.menu?.rows?.length) throw failure("protocolError");
+      if (ping?.version !== 3 || !ping.menu?.rows?.length) throw failure("protocolError");
       return ping.menu;
     },
-    async start(input, signal) {
-      const receipt = (await call(
-        root,
-        "/start",
-        importedId === input.conversationId && importedId ? { ...input, imported: true } : input,
-        signal,
-      )) as Receipt;
+    async start(input, signal, turnId: string = randomUUID()) {
+      const first = input.conversationId ? undefined : submission(root, input, turnId);
+      const recover = async (disconnected = false) => {
+        const found = await first?.recover(signal, disconnected);
+        if (found) await finishBinding(home, found.requestId, found.conversationId);
+        return found;
+      };
+      let receipt = await recover();
+      if (!receipt) {
+        const payload = first
+          ? { ...input, turnId }
+          : importedId && importedId === input.conversationId
+            ? { ...input, imported: true }
+            : input;
+        try {
+          receipt = (await call(root, "/start", payload, signal)) as Receipt;
+        } catch (cause) {
+          if (!first || signal.aborted) throw cause;
+          receipt = await recover(true);
+          if (!receipt) throw cause;
+        }
+      }
       if (
         !isId(receipt?.conversationId) ||
         !isId(receipt.requestId) ||

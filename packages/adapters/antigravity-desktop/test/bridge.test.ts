@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -41,7 +41,7 @@ beforeEach(async () => {
 });
 
 const requests: object[] = [];
-function startSidecar() {
+function startSidecar(onCreate?: () => Promise<void>) {
   requests.length = 0;
   return serve(
     home,
@@ -52,6 +52,7 @@ function startSidecar() {
         return { conversationMetadata: { metadata: { projectId } } };
       if (args[0] === "new-conversation") {
         prompts.push(args.at(-1)!);
+        await onCreate?.();
         return { newConversation: { conversationId: app } };
       }
       if (args[0] === "send-message" && args[1] === "--as-user" && args.at(-2) === app) {
@@ -309,4 +310,121 @@ it("rejects a different workspace, unknown session and disabled hooks before sen
     code: "configurationRequired",
   });
   expect(prompts).toEqual([]);
+});
+
+it("delivers a Stop even when the hook has exited before agentapi returns an ID", async () => {
+  await close();
+  close = await startSidecar(finish);
+  const bridge = await connect(home, home);
+  const signal = AbortSignal.timeout(3000);
+  const first = await bridge.start({ cwd: home, text: "early" }, signal);
+  expect(await bridge.history(app, home)).toMatchObject([
+    { requestId: first.requestId, status: "succeeded", reply: "answer 0" },
+  ]);
+  expect(prompts).toHaveLength(1);
+});
+
+it("recovers an accepted first turn across an index write failure and reconnect", async () => {
+  const bridge = await connect(home, home);
+  const input = { cwd: home, text: "only once" };
+  const turnId = randomUUID();
+  const signal = AbortSignal.timeout(3000);
+  const index = join(dataRoot(home), "sessions", app + ".json");
+  await mkdir(index);
+  const receipt = await bridge.start(input, signal, turnId);
+  expect(receipt.conversationId).toBe(app);
+  await finish();
+  expect(await bridge.history(app, home)).toMatchObject([
+    { requestId: receipt.requestId, reply: "answer 0" },
+  ]);
+  await rm(index, { recursive: true });
+  await close();
+  close = await startSidecar();
+  const next = await connect(home, home);
+  expect(await next.start(input, signal, turnId)).toEqual(receipt);
+  expect(await next.history(app, home)).toMatchObject([{ text: input.text, reply: "answer 0" }]);
+  await expect(next.start({ ...input, text: "changed" }, signal, turnId)).rejects.toMatchObject({
+    code: "invalidRequest",
+  });
+  expect(prompts).toHaveLength(1);
+  await next.start({ ...input, conversationId: app, text: "follow up" }, signal);
+  await finish();
+  expect((await next.history(app, home)).map((t) => t.text)).toEqual(["only once", "follow up"]);
+});
+
+it("reattaches the original Host turn if its pipe closes during native submission", async () => {
+  const controller = new AbortController();
+  const turnId = randomUUID();
+  const input = { cwd: home, text: "once" };
+  await close();
+  close = await startSidecar(async () => controller.abort());
+  const bridge = await connect(home, home);
+  await expect(bridge.start(input, controller.signal, turnId)).rejects.toThrow();
+  await close();
+  close = await startSidecar();
+  await finish();
+  const next = await connect(home, home);
+  const signal = AbortSignal.timeout(3000);
+  const receipt = await next.start(input, signal, turnId);
+  expect(prompts).toHaveLength(1);
+  expect(await next.wait(receipt.requestId, signal)).toMatchObject({ reply: "answer 0" });
+});
+
+it("allows correcting a rejected request and reserves a concurrent first turn once", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(3000);
+  const turnId = randomUUID();
+  const input = { cwd: home, text: "race" };
+  await expect(
+    client.start({ ...input, model: "--bad flag" }, signal, turnId),
+  ).rejects.toMatchObject({
+    code: "invalidRequest",
+  });
+  const [a, b] = await Promise.all([
+    client.start(input, signal, turnId),
+    client.start(input, signal, turnId),
+  ]);
+  expect(a).toEqual(b);
+  expect(prompts).toHaveLength(1);
+});
+
+it("reports an unconfirmed submission without replaying or waiting on a stopped writer", async () => {
+  await close();
+  close = await startSidecar(async () => {
+    throw Error("transport lost");
+  });
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(1700);
+  const turnId = randomUUID();
+  const input = { cwd: home, text: "may have arrived" };
+  await expect(client.start(input, signal, turnId)).rejects.toThrow(/unconfirmed/iu);
+  await expect(client.start(input, signal, turnId)).rejects.toThrow(/unconfirmed/iu);
+  expect(prompts).toHaveLength(1);
+});
+
+it("consumes an early Stop on recovery if the Sidecar exited at the acceptance boundary", async () => {
+  const root = dataRoot(home);
+  const saved = join(home, "before-acceptance");
+  await close();
+  close = await startSidecar(async () => {
+    await finish();
+    await cp(join(root, "pending"), saved, { recursive: true });
+  });
+  const signal = AbortSignal.timeout(3000);
+  const client = await connect(home, home);
+  const turnId = randomUUID();
+  const input = { cwd: home, text: "early and disconnected" };
+  const receipt = await client.start(input, signal, turnId);
+  await close();
+  // Keep the committed submission, discard every later write from the stopped process.
+  await rm(join(root, "completed", receipt.requestId + ".json"));
+  await rm(join(root, "sessions", app + ".json"));
+  await cp(saved, join(root, "pending"), { recursive: true });
+  close = await startSidecar();
+  const other = await connect(home, home);
+  expect(await other.start(input, signal, turnId)).toEqual(receipt);
+  expect(await other.history(app, home)).toMatchObject([
+    { requestId: receipt.requestId, reply: "answer 0" },
+  ]);
+  expect(prompts).toHaveLength(1);
 });

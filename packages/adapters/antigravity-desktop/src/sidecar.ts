@@ -1,15 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import {
-  access,
-  readdir,
-  mkdir,
-  readFile,
-  rename,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { access, readdir, mkdir, readFile, stat, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -25,6 +16,8 @@ import {
   type Start,
 } from "./bridge.js";
 import { localHub, orchestrate, readMenu, type HubCall } from "./desktop-hub.js";
+import { publish, submission } from "./submission.js";
+import { finishBinding } from "./stop.js";
 import { result } from "./receipt.js";
 import { findSource } from "./native-import.js";
 import { dataRoot, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
@@ -32,16 +25,6 @@ import { dataRoot, isId, isModelId, sidecarId, transcriptPath } from "./paths.js
 const execute = promisify(execFile);
 const maxPrompt = 24000; // Leave space for escaping under CreateProcess's 32K limit.
 type NativeApi = (args: string[]) => Promise<unknown>;
-
-async function publish(file: string, body: string) {
-  const tmp = file + "." + randomUUID() + ".tmp";
-  try {
-    await writeFile(tmp, body, { flag: "wx", mode: 0o600 });
-    await rename(tmp, file);
-  } finally {
-    await unlink(tmp).catch(() => {});
-  }
-}
 
 async function lastStep(file: string) {
   const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
@@ -157,11 +140,11 @@ export async function serve(
   }
   if (!isAbsolute(cwd) || !(await stat(cwd)).isDirectory()) throw failure("configurationRequired");
   const root = dataRoot(home);
-  for (const child of ["sessions", "pending", "completed"])
+  for (const child of ["sessions", "pending", "completed", "starts"])
     await mkdir(join(root, child), { recursive: true, mode: 0o700 });
   const sending = new Set<string>();
 
-  async function submit(input: Start, projectId: string): Promise<Receipt> {
+  async function submit(input: Start & { turnId?: string }, projectId: string): Promise<Receipt> {
     const { text, conversationId } = input;
     const imported =
       input.imported && conversationId ? await findSource(home, conversationId) : null;
@@ -186,12 +169,16 @@ export async function serve(
       (conversationId !== undefined && !isId(conversationId))
     )
       throw failure("invalidRequest");
+    if (!conversationId && (typeof input.turnId !== "string" || !input.turnId))
+      throw failure("invalidRequest");
+    const first = conversationId ? undefined : submission(root, input, input.turnId!);
     const requestId = randomUUID();
     const marker = "[codexhost:" + requestId + "]";
     const prompt = text + "\n\n" + marker;
     if (conversationId && sending.has(conversationId)) throw failure("sessionBusy");
     if (conversationId) sending.add(conversationId);
     const pending = join(root, "pending", requestId + ".json");
+    let reserved = false;
     let accepted = false;
     try {
       let session: Conversation = { cwd: targetCwd, turns: [] };
@@ -213,7 +200,18 @@ export async function serve(
           throw failure("sessionNotFound");
         boundary = await lastStep(transcriptPath(home, conversationId));
       }
-      const bind = { requestId, marker, ...boundary, conversationId };
+      if (first) {
+        await first.reserve(requestId);
+        reserved = true;
+      }
+      const bind = {
+        submittedAt: Date.now(),
+        requestId,
+        marker,
+        ...boundary,
+        conversationId,
+        startKey: first?.key,
+      };
       await publish(pending, JSON.stringify(bind));
       const response = input.planner
         ? await orchestrate(
@@ -236,13 +234,18 @@ export async function serve(
                 ],
           );
       const id = conversationId ?? createdId(response);
+      await first?.commit({ requestId, conversationId: id });
       accepted = true;
-      if (!conversationId) await publish(pending, JSON.stringify({ ...bind, conversationId: id }));
+      if (first) await finishBinding(home, requestId, id);
       session.turns.push({ text, requestId });
       await publish(join(root, "sessions", id + ".json"), JSON.stringify(session));
       return { conversationId: id, requestId };
     } finally {
-      if (!accepted) await unlink(pending).catch(() => {});
+      if (!accepted) {
+        if (first && reserved) await first.unconfirmed(requestId);
+        await unlink(pending).catch(() => {});
+        if (!conversationId) await finishBinding(home, requestId);
+      }
       if (conversationId) sending.delete(conversationId);
     }
   }
@@ -278,7 +281,7 @@ export async function serve(
         throw failure("configurationRequired");
       const output =
         req.url === "/ping"
-          ? { version: 2, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
+          ? { version: 3, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
           : await submit(data, projectId);
       res.end(JSON.stringify(output));
     } catch (err) {

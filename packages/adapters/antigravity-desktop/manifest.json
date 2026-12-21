@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "antigravity-desktop",
   "name": "Antigravity Desktop",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "adapterApiVersion": 1,
   "entry": "./dist/plugin.js",
   "links": {

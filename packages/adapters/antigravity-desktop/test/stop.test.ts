@@ -161,3 +161,59 @@ it("waits for Sidecar binding on fast first responses and accepts the documented
   await task;
   expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
 });
+
+it("skips a stale binding left behind after a successful publication", async () => {
+  const stale = "00000000-0000-0000-0000-000000000000";
+  const receipt = { requestId: stale, conversationId, status: "succeeded", reply: "prior" };
+  await writeFile(join(completed, stale + ".json"), JSON.stringify(receipt));
+  await writeFile(
+    join(dirname(pending), stale + ".json"),
+    JSON.stringify({
+      requestId: stale,
+      conversationId,
+      marker: "[codexhost:" + stale + "]",
+      afterStep: -1,
+    }),
+  );
+  await steps(input, model);
+  await stop();
+  expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
+  expect(JSON.parse(await readFile(join(completed, stale + ".json"), "utf8"))).toEqual(receipt);
+});
+
+it("keeps the next turn active when a delayed, unmarked Stop sees only its input", async () => {
+  await bind({ afterLines: 1 });
+  await steps(model, input);
+  await stop();
+  expect(await readdir(completed)).toEqual([]);
+  await stop({ lastUserInput: "truncated", terminationReason: "USER_CANCELED" });
+  expect(await readdir(completed)).toEqual([]);
+  await steps(model, input, model);
+  await stop();
+  expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
+});
+
+it("does not attach an old callback to a newer submission even when its text has arrived", async () => {
+  const received = Date.now();
+  await bind({ submittedAt: received + 1, afterStep: 0 });
+  await steps({ type: "CHECKPOINT" }, input, model);
+  await handleStop(
+    home,
+    {
+      hookEventName: "Stop",
+      conversationId,
+      rootConversationId: conversationId,
+      terminationReason: "NO_TOOL_CALL",
+      transcriptPath: transcript,
+      fullyIdle: true,
+    },
+    received,
+  );
+  expect(await readdir(completed)).toEqual([]);
+});
+
+it("stores no notice for an unrelated Stop after a first submission has expired", async () => {
+  await bind({ conversationId: undefined, submittedAt: Date.now() - 60_000 });
+  await stop();
+  expect(await readdir(dirname(pending))).toEqual([requestId + ".json"]);
+});

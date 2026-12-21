@@ -180,6 +180,7 @@ describe("Antigravity Desktop public session", () => {
     expect(live).toMatchObject([
       { type: "turn.started", turnId: prompt.turnId },
       { type: "session.state.changed", state: { nativeRef: ref } },
+      { type: "usage.history", complete: false },
       { type: "item.started", item: { text: "" } },
       { type: "item.updated", update: { type: "text.append", text: "Hi" } },
       { type: "item.completed", snapshot: turn.items[0] },
@@ -207,17 +208,43 @@ describe("Antigravity Desktop public session", () => {
     );
     accepted(await reopened.execute(second));
     const next = await events(reopened.outputs[Symbol.asyncIterator]());
-    expect(next[0]).toMatchObject({
+    expect(next[0]).toEqual({ type: "usage.history", complete: false });
+    expect(next[1]).toMatchObject({
       type: "session.state.changed",
       state: { effectiveModel: { id: "flash" } },
     });
-    expect(next[1]).toMatchObject({ type: "turn.started", turnId: second.turnId });
+    expect(next[2]).toMatchObject({ type: "turn.started", turnId: second.turnId });
     expect(submissions).toEqual([
       { cwd, text: "Hello" },
       { cwd, text: "Hello", model: "flash", conversationId: ref.nativeSessionId },
     ]);
     const history = accepted(await reopened.readSnapshot());
     expect(new Set(history.turns.map((row) => row.nativeTurnRef.nativeTurnKey)).size).toBe(2);
+    await adapter.close();
+  });
+
+  it("invalidates complete usage after a receipt-only turn until history is replayed", async () => {
+    const { adapter, bridge } = desktop();
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    for (const [index, complete] of [true, false, false].entries()) {
+      bridge.wait = async (requestId) => ({
+        requestId,
+        text: "Hello",
+        status: "succeeded",
+        reply: "OK",
+        ...(index === 1
+          ? {}
+          : { requests: [{ requestId: requestId + "/0", inputTokens: 10, outputTokens: 3 }] }),
+      });
+      accepted(
+        await session.execute({ ...prompt, turnId: hostTurnIdSchema.parse("turn-" + index) }),
+      );
+      const live = await events(iterator);
+      expect(live.filter((event) => event.type === "usage.history")).toEqual([
+        { type: "usage.history", complete },
+      ]);
+    }
     await adapter.close();
   });
 

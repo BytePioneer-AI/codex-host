@@ -3,7 +3,7 @@ import { build } from "esbuild";
 
 await build({
   absWorkingDir: import.meta.dirname,
-  entryPoints: ["src/plugin.ts", "src/sidecar.ts", "src/stop.ts"],
+  entryPoints: { plugin: "src/plugin.ts", sidecar: "src/sidecar.ts", stop: "src/stop-main.ts" },
   outdir: "bundle",
   outExtension: { ".js": ".mjs" },
   platform: "node",

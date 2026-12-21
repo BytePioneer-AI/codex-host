@@ -15,6 +15,8 @@
 4. 在插件根目录 `enabled.json` 的 `enabled` 数组中追加 `antigravity-desktop`，保留其他已启用 ID。Host 在下一次启动时加载插件。请等当前任务结束再安排重启。实测 App 可以热加载 Sidecar 和 Hook。
 5. 在允许的目录验证 `codexhost harness inspect antigravity-desktop --cwd "$PWD" --refresh true`。预期 `ready`。这一步检查连接、项目和 Hook 配置，模型登录及额度由首次发送验证。缺少 Sidecar、项目未就绪、目录不符或 Hook 被禁用时，检查会报告不可用。
 
+升级时请一起更新插件、Sidecar 和 Stop Hook。首次提交恢复使用本机管道协议 v3，旧 Sidecar 需要重新加载。
+
 **目录与权限**　配置里的工作目录用于核对 Host 请求。App 的专用项目有自己的资源和权限。配置 Host 目录不会把仓库挂载给 Gemini，也不会授权文件操作。请先用纯文本任务验收。在 App 内管理工具、审批、提问和停止。当前版本仅支持本机 Windows，使用 `%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe agentapi`，直接传递参数。
 
 ## 模型目录
@@ -54,11 +56,11 @@ codexhost thread read <thread-id> --view messages --format json
 
 ## 回传、恢复和隐私
 
-Host 插件通过带有单次启动密钥的本机命名管道调用 Sidecar。触发首次 `new-conversation` 后记录原生会话 ID。续聊先核对 App 项目、请求目录和前一轮终态，再调用 `send-message --as-user`。每次提交在本地保存请求标记和提交前的消息位置。
+Host 插件通过带有单次启动密钥的本机命名管道调用 Sidecar。首次发送前按工作目录和 Host 回合 ID 登记请求。App 确认后，插件先保存原生会话 ID，再更新会话索引。若管道中断或索引写入失败，原回合可按登记记录恢复。相同回合 ID 携带不同文本或模型时会被拒绝。手动新发一条消息会产生新的回合 ID。续聊先核对 App 项目、请求目录和前一轮终态，再调用 `send-message --as-user`。每次提交在本地保存请求标记和提交前的消息位置。
 
-全局 Stop Hook 会收到其他会话的结束事件。它只在顶层会话 ID 与待处理记录匹配后读取该对话的 `transcript.jsonl`。App 2.41 上报的 `transcript_full.jsonl` 用于验证路径，插件仍从可见记录中提取结果。完成时核对本轮标记、消息来源和结束原因，写入一次终态。插件把它转成公共的 `turn.completed` 事件，后续监听和通知由 Host 处理。
+全局 Stop Hook 会收到其他会话的结束事件。它只在顶层会话 ID 与待处理记录匹配后读取该对话的 `transcript.jsonl`。App 2.41 上报的 `transcript_full.jsonl` 用于验证路径，插件仍从可见记录中提取结果。首轮会话 ID 尚未返回时，Hook 短暂记录候选顶层会话的 ID 和结束原因。确认绑定后只处理匹配事件。已有回执的旧绑定会被跳过。续聊收到没有请求标记的 Stop 时，需要本轮日志中的最终回复、取消或错误状态才能结算。插件把它转成公共的 `turn.completed` 事件，后续监听和通知由 Host 处理。
 
-`~/.gemini/antigravity/sidecar_data/codexhost-desktop/data/` 中的 `sessions`、`pending`、`completed` 用于记录对话、处理中请求和结果。内容包括目录、明文提示和回复。`endpoint` 含本次启动密钥。仅让本地账户访问这些文件，勿提交或分享它们。原版 App 另有自己的对话历史与 Sidecar 日志。
+`~/.gemini/antigravity/sidecar_data/codexhost-desktop/data/` 中的 `starts`、`sessions`、`pending`、`completed` 分别记录首次提交、对话索引、处理中请求与结果。内容包括目录、明文提示和回复。`endpoint` 含本次启动密钥。仅让本地账户访问这些文件，勿提交或分享它们。原版 App 另有自己的对话历史与 Sidecar 日志。
 
 无法核对回复时不会猜测结果或自动重发。等待 30 分钟后本地报告失败，仍缺终态的会话会保持忙碌。请先在 App 查看是否需要审批或停止任务，待终态写入后可恢复原会话。若事件已丢失，请保留原生记录并新建线程，不要重复执行有副作用的任务。
 

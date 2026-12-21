@@ -141,25 +141,28 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
         if (!line.trim()) continue;
         const s = JSON.parse(line);
         const raw = typeof s.content === "string" ? s.content : "";
-        const content =
-          s.type === "USER_INPUT"
-            ? (/<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u.exec(
-                raw,
-              )?.[1] ?? raw)
-            : raw;
         if (!Number.isSafeInteger(s.step_index)) throw new Error("Invalid transcript index");
-        const marker = /(?:\r?\n){2}\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
-        const key = marker?.[1];
-        const receipt =
-          key && isId(key)
+        const system = s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM";
+        if (system || (s.type === "USER_INPUT" && s.source === "USER_EXPLICIT")) {
+          const wrapper = system
+            ? /<SYSTEM_MESSAGE>\r?\n?([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u
+            : /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u;
+          const content = wrapper.exec(raw)?.[1] ?? raw;
+          // The initial system message may contain only the Stop marker.
+          const marker = system
+            ? /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content)
+            : /(?:\r?\n){2}\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
+          const key = marker?.[1];
+          const receipt = isId(key)
             ? await result(dataRoot(home), { conversationId: id, requestId: key }, "").catch(
                 () => undefined,
               )
             : undefined;
-        if (
-          (s.type === "USER_INPUT" && s.source === "USER_EXPLICIT") ||
-          (receipt && s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM")
-        ) {
+          if (system && !receipt) {
+            // An unpaired request's output must not be attributed to the previous turn.
+            if (isId(key)) turn = undefined;
+            continue;
+          }
           // A new trajectory may reuse step indices. Keep previous single-step keys stable.
           const base = receipt?.requestId ?? "step-" + s.step_index;
           const count = (occurrences.get(base) ?? 0) + 1;
@@ -204,7 +207,7 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
             turn.incompleteUsage = true;
           if (hasReceipt) continue;
           // A planner message before a tool result is progress, not a final answer.
-          turn.reply = s.status === "DONE" && !s.tool_calls?.length ? content : "";
+          turn.reply = s.status === "DONE" && !s.tool_calls?.length ? raw : "";
           turn.status = s.status === "CANCELED" ? "cancelled" : turn.reply ? "succeeded" : "failed";
         } else if (
           turn &&

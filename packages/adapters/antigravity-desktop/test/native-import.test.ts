@@ -7,6 +7,70 @@ import { connect } from "../src/bridge.js";
 import { visibleHistory } from "../src/native-import.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
 
+it("restores wrapped system prompts only with a matching Stop receipt", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
+  try {
+    const id = randomUUID();
+    const first = randomUUID();
+    const second = randomUUID();
+    const foreign = randomUUID();
+    const file = transcriptPath(home, id);
+    const completed = join(dataRoot(home), "completed");
+    await mkdir(dirname(file), { recursive: true });
+    await mkdir(completed, { recursive: true });
+    for (const requestId of [first, second, foreign]) {
+      await writeFile(
+        join(completed, requestId + ".json"),
+        JSON.stringify({
+          requestId,
+          conversationId: requestId === foreign ? randomUUID() : id,
+          status: "succeeded",
+          reply: "final",
+        }),
+      );
+    }
+    const system = { type: "SYSTEM_MESSAGE", source: "SYSTEM" };
+    const response = { type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE" };
+    const rows = [
+      { type: "USER_INPUT", source: "USER_EXPLICIT", content: "before" },
+      { ...response, content: "original" },
+      { ...system, content: `<SYSTEM_MESSAGE>\n[codexhost:${foreign}]\n</SYSTEM_MESSAGE>` },
+      { ...response, content: "unrelated", tool_calls: [{ name: "private" }] },
+      { ...system, content: `<SYSTEM_MESSAGE>\n[codexhost:${first}]\n</SYSTEM_MESSAGE>` },
+      { ...response, content: "progress", tool_calls: [{ name: "search" }] },
+      {
+        ...system,
+        content: `<SYSTEM_MESSAGE>\r\nask\r\n\r\n[codexhost:${second}]\r\n</SYSTEM_MESSAGE>\r\n<ADDITIONAL_METADATA>private</ADDITIONAL_METADATA>`,
+      },
+      { ...response, content: "progress", input_tokens: 8, output_tokens: 3 },
+    ];
+    await writeFile(
+      file,
+      rows.map((s, step_index) => JSON.stringify({ ...s, step_index })).join("\n"),
+    );
+    const imported = await connect(home, home, id);
+    expect(await imported.history(id, home)).toEqual([
+      { requestId: "step-0", text: "before", reply: "original", status: "succeeded" },
+      {
+        requestId: first,
+        text: "[Empty message]",
+        reply: "final",
+        status: "succeeded",
+        tools: ["search"],
+      },
+      {
+        requestId: second,
+        text: "ask",
+        reply: "final",
+        status: "succeeded",
+        requests: [{ requestId: second + "/0", inputTokens: 8, outputTokens: 3 }],
+      },
+    ]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it("restores visible messages and preserves the live turn key on a fresh read", async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
   try {

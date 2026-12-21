@@ -123,7 +123,7 @@ export class DesktopSession implements HarnessSession {
   readonly outputs = this.#channel.outputs;
   readonly #lifetime = new AbortController();
   #starting = false;
-  #usageComplete: boolean;
+  #usageComplete = true;
   #active: HostTurnId | undefined;
   #ref: NativeSessionRef | undefined;
 
@@ -137,13 +137,8 @@ export class DesktopSession implements HarnessSession {
     previous: DesktopTurn[] = [],
   ) {
     this.#ref = ref;
-    this.#usageComplete = previous.every((t) => !!t.requests?.length && !t.incompleteUsage);
     for (const turn of previous) this.#meter(turn, true);
-    if (previous.some((t) => t.requests?.length))
-      this.#emit({
-        type: "usage.history",
-        complete: this.#usageComplete,
-      });
+    if (previous.length) this.#emit({ type: "usage.history", complete: this.#usageComplete });
     this.initialState = this.#state();
   }
   #state(): HarnessSessionState {
@@ -236,6 +231,7 @@ export class DesktopSession implements HarnessSession {
           ...(target ? { conversationId: target } : {}),
         },
         signal,
+        turnId,
       );
       if (signal.aborted)
         return failure("invalidState", "Desktop session closed during submission.");
@@ -261,6 +257,7 @@ export class DesktopSession implements HarnessSession {
   }
 
   #meter(turn: DesktopTurn, historical: boolean) {
+    this.#usageComplete &&= !!turn.requests?.length && !turn.incompleteUsage;
     for (const request of turn.requests ?? [])
       this.#emit({
         type: "usage.request",
@@ -286,12 +283,7 @@ export class DesktopSession implements HarnessSession {
       if (turn.requestId !== requestId) throw new Error("Unexpected Antigravity Desktop response.");
       const { items, nativeTurnRef, outcome } = projectTurn(ref, turn);
       this.#meter(turn, false);
-      this.#usageComplete &&= !!turn.requests?.length && !turn.incompleteUsage;
-      if (turn.requests?.length || turn.incompleteUsage)
-        this.#emit({
-          type: "usage.history",
-          complete: this.#usageComplete,
-        });
+      this.#emit({ type: "usage.history", complete: this.#usageComplete });
       for (const snapshot of items) {
         const { item } = snapshot;
         if (item.type !== "agentMessage" || published.has(item.itemId)) continue;

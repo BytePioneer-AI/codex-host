@@ -9,7 +9,7 @@
 | 已验证的原生版本 | Windows App 2.41.1 的 agentapi 收发，2.42.0 的 Desktop Hub 目录 |
 | 交付范围 | 独立用户插件，受限后端 |
 | 参考插件 | Pi 的工厂和输出流、DSH 的终态上报、Antigravity CLI 的身份隔离 |
-| 最后验证 | 2026-12-20，Windows，Antigravity Desktop Hub 2.42.0，插件 0.1.6 |
+| 最后验证 | 2026-12-21，Windows，插件 0.1.7 离线回归，原版菜单实测用 Desktop Hub 2.42.0 和插件 0.1.6 |
 
 ## 能力
 
@@ -69,13 +69,13 @@
 
 ## 验证记录
 
-下表的普通收发和群聊实发来自早期版本。原生新会话使用 Sidecar 的专用项目，Host 目录用于线程归档和准入。0.1.6 按原版菜单验收了模型和档位。Orchestrator 的规划与执行参数仅作离线验证。App 内工具调用名称在日志写入后按本轮标记读取，完整正文等待 Stop。计量仅使用明确报告的请求，缺少数据时无法得出完整用量。
+下表的普通收发和群聊实发来自早期版本。原生新会话使用 Sidecar 的专用项目，Host 目录用于线程归档和准入。0.1.6 按原版菜单验收了模型和档位。Orchestrator 的规划与执行参数仅作离线验证。App 内工具调用名称在日志写入后按本轮标记读取，完整正文等待 Stop。计量仅使用明确报告的请求。历史或新回合缺少用量时，插件报告 `usage.history.complete=false`，后续单个回合的完整数据不会补齐先前缺口。
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
-| 公开会话契约 | `test/session.test.ts` | 5 项通过，包含模型与档位切换、首次提交、续聊、互斥、关闭、取消与权限拒绝 |
-| 原生边界 | `test/stop.test.ts` 和 `test/bridge.test.ts` | 17 项通过，含 Orchestrator 参数、多工作区、App 追加、工具名、编号重置、非目标过滤、终态、工具内容过滤、并发回执、断线、禁用 Hook、管道鉴权与目录校验 |
-| 导入历史 | `test/native-import.test.ts` | 已配对回执、取消、无回执的工具步骤、重复编号和用量恢复通过 |
+| 公开会话契约 | `test/session.test.ts` | 6 项通过，包含用量缺失、模型与档位切换、首次提交、续聊、互斥、关闭、取消与权限拒绝 |
+| 原生边界 | `test/stop.test.ts` 和 `test/bridge.test.ts` | 27 项通过，含首轮提交恢复、早到与过期的 Stop、残留绑定、Orchestrator 参数、多工作区、App 追加、工具名、编号重置、非目标过滤、终态、工具内容过滤、并发回执、断线、禁用 Hook、管道鉴权与目录校验 |
+| 导入历史 | `test/native-import.test.ts` | 2 项通过，含带回执的系统输入、错配过滤、取消、无回执的工具步骤、重复编号和用量恢复 |
 | 构建 | 当前工作区 `tsc -b` 和 `node build.mjs` | 通过，产出独立 ESM 插件、Sidecar 和 Stop Hook |
 | 插件加载 | 临时根、真实 Shared Host Loader 和 CLI | 无 Sidecar 时 unavailable，启用后 ready。安装接口读取 App 2.41.1.0 |
 | Host 集成 | 仅含测试插件的隔离 Host，通过原生客户端通道创建普通线程，CLI 两轮 send、watch、wait、read | 两轮状态 completed，回复与通知分别匹配，每轮一个客户端完成事件，工作目录保持为空 |

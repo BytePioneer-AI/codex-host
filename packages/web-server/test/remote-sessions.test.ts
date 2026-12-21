@@ -7667,7 +7667,7 @@ it("cleanly removes remote peer threads when thread/archive returns { deleted: t
   assert.ok(removedEvents.includes(rootDeletedId));
 });
 
-it("guards remote peer tree archives against a root restored during descendants", async (t) => {
+it("guards remote peer tree archives against a root restored or deleted during descendants", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "remote-peer-archive-stale-root-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const hostId = "remote-peer:stale-root";
@@ -7778,6 +7778,7 @@ it("guards remote peer tree archives against a root restored during descendants"
   peerProvider.source = (h) => (h === hostId ? source : undefined);
   const archiveWrites: Array<{ threadId: string; archived: boolean }> = [];
   let restoreRootDuringChild = true;
+  let deleteRootDuringChild = false;
   let resetEpochDuringChild = false;
   let childSucceeds = false;
   const remote = new RemoteSessions(
@@ -7804,7 +7805,15 @@ it("guards remote peer tree archives against a root restored during descendants"
           return {};
         }
         if (op.threadId === "child") {
-          if (restoreRootDuringChild && op.archived) {
+          if (deleteRootDuringChild && op.archived) {
+            archivedIds.delete("root");
+            emit({
+              type: "changed",
+              cursor: { epoch, sequence: ++sequence },
+              threadId: "root",
+              method: "thread/deleted",
+            });
+          } else if (restoreRootDuringChild && op.archived) {
             archivedIds.delete("root");
             emit({
               type: "changed",
@@ -7914,6 +7923,47 @@ it("guards remote peer tree archives against a root restored during descendants"
   assert.equal(source.archiveState("child")?.archived, true);
   assert.equal(workspaces.archivedSessionIds().includes(rootId), false);
   assert.equal(workspaces.archivedSessionIds().includes(childId), true);
+
+  // A realtime deletion of the root during the descendant cascade supersedes the root outcome.
+  const restoreChildForDelete = await rpc.dispatch("workspace/unarchiveSession", {
+    args: { request: { sessionId: childId, scope: "single" } },
+  });
+  assert.ok(restoreChildForDelete.ok, JSON.stringify(restoreChildForDelete));
+  archiveWrites.length = 0;
+  restoreRootDuringChild = false;
+  deleteRootDuringChild = true;
+  childSucceeds = false;
+  const deletedPartial = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootId, scope: "tree" } },
+  });
+  assert.ok(!deletedPartial.ok);
+  assert.equal(deletedPartial.error.code, "session/archive-partial");
+  const deletedDetails = deletedPartial.error.details as Record<string, unknown>;
+  assert.deepEqual(deletedDetails, { failedSessionIds: ["child"] });
+  assert.equal("parentArchived" in deletedDetails, false);
+  assert.deepEqual(archiveWrites, [
+    { threadId: "root", archived: true },
+    { threadId: "child", archived: true },
+  ]);
+  assert.equal(source.archiveState("root"), undefined);
+  assert.equal(workspaces.archivedSessionIds().includes(rootId), false);
+  assert.equal(workspaces.archivedSessionIds().includes(childId), false);
+
+  // A deleted root also stays out of a successful tree archive response and archive projection.
+  archiveWrites.length = 0;
+  childSucceeds = true;
+  const deletedSuccess = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootId, scope: "tree" } },
+  });
+  assert.ok(deletedSuccess.ok, JSON.stringify(deletedSuccess));
+  assert.deepEqual((deletedSuccess.value as { archivedSessionIds: string[] }).archivedSessionIds, [
+    childId,
+  ]);
+  assert.equal(source.archiveState("root"), undefined);
+  assert.equal(workspaces.archivedSessionIds().includes(rootId), false);
+  assert.equal(workspaces.archivedSessionIds().includes(childId), true);
+
+  deleteRootDuringChild = false;
 
   // A root restore recorded before an epoch reset still supersedes the root outcome
   // after the reset clears cached archive state.

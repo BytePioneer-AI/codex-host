@@ -3893,8 +3893,14 @@ export class RemoteSessions {
     const updated: string[] = [];
     const deleted: string[] = [];
     let rootArchiveSeqBefore = 0;
+    const rootDeletedSince = (): boolean => {
+      if (!archived) return false;
+      const deleted = source.lastDeletedSeq(threadId);
+      return deleted !== undefined && deleted > rootArchiveSeqBefore;
+    };
     const rootArchiveSuperseded = (): boolean => {
       if (!archived) return false;
+      if (rootDeletedSince()) return true;
       const known = source.archiveState(threadId);
       if (known !== undefined && known.seq > rootArchiveSeqBefore && !known.archived) return true;
       const restored = source.lastRestoredSeq(threadId);
@@ -3918,6 +3924,7 @@ export class RemoteSessions {
         rootArchiveSeqBefore = Math.max(
           source.archiveState(threadId)?.seq ?? 0,
           source.lastRestoredSeq(threadId) ?? 0,
+          source.lastDeletedSeq(threadId) ?? 0,
         );
       const reply = await this.invoke({
         kind: "archive",
@@ -3949,9 +3956,10 @@ export class RemoteSessions {
         throw error;
       }
     } finally {
-      // A realtime restore of the root supersedes this write while descendants run; keep
-      // the confirmed descendants, but do not write the stale root archive projection back.
+      // A realtime restore or deletion of the root supersedes this write while descendants
+      // run; keep the confirmed descendants, but do not write the stale root projection back.
       const supersededRoot = archived && updated.includes(threadId) && rootArchiveSuperseded();
+      const deletedRoot = archived && updated.includes(threadId) && rootDeletedSince();
       const target = this.peerArchivedIds.get(hostId) ?? peerArchived;
       for (const memberId of updated) {
         if (supersededRoot && memberId === threadId) continue;
@@ -3963,9 +3971,12 @@ export class RemoteSessions {
       }
       if (supersededRoot) {
         target.delete(threadId);
-        source.setArchived(threadId, false);
-        const rootEntry = this.entries.get(remoteSessionId(hostId, threadId));
-        if (rootEntry) rootEntry.archived = false;
+        // A deleted root has no archive state left to restore.
+        if (!deletedRoot) {
+          source.setArchived(threadId, false);
+          const rootEntry = this.entries.get(remoteSessionId(hostId, threadId));
+          if (rootEntry) rootEntry.archived = false;
+        }
       }
       this.peerArchivedIds.set(hostId, target);
       for (const memberId of deleted) {

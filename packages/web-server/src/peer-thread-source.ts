@@ -119,6 +119,7 @@ export class PeerThreadSource {
   private archiveSeq = 0;
   private readonly knownArchived = new Map<string, { archived: boolean; seq: number }>();
   private readonly restoredSeq = new Map<string, number>();
+  private readonly deletedSeq = new Map<string, number>();
   private pinSeq = 0;
   private pinnedIds: string[] = [];
   private pinWrites: Promise<unknown> = Promise.resolve();
@@ -142,6 +143,10 @@ export class PeerThreadSource {
     return this.restoredSeq.get(threadId);
   }
 
+  lastDeletedSeq(threadId: string): number | undefined {
+    return this.deletedSeq.get(threadId);
+  }
+
   setArchived(threadId: string, archived: boolean): void {
     const seq = ++this.archiveSeq;
     this.knownArchived.set(threadId, { archived, seq });
@@ -156,6 +161,7 @@ export class PeerThreadSource {
   }
 
   forgetDeleted(threadId: string): void {
+    this.deletedSeq.set(threadId, ++this.archiveSeq);
     this.knownArchived.delete(threadId);
     this.restoredSeq.delete(threadId);
     this.confirmedAncestors.delete(threadId);

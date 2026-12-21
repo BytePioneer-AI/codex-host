@@ -517,6 +517,32 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
   });
 
+  it("skips a tree descendant restored before a reconnect baseline that arrived mid-request", async () => {
+    let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveRpc = resolve;
+        }),
+    );
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+      }),
+    );
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: [child] });
+
+    const pending = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    // The local side missed the child's archive push, then another client restored it.
+    model.replaceBaseline({ items: [], archivedSessionIds: [root], pinnedSessionIds: [child] });
+
+    resolveRpc({ ok: true, value: { archivedSessionIds: ["root", "child"] } });
+    await pending;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
+  });
+
   it("shares one request for repeated equivalent options", async () => {
     let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
     const archiveSessionMock = vi.fn(

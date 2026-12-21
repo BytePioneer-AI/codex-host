@@ -131,6 +131,10 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     WorkspaceArchiveSessionRequest["sessionId"],
     number
   >();
+  /** Latest complete archive set installed by a baseline, push, or unarchive reply. */
+  private completeArchivedSessionIds = new Set<WorkspaceArchiveSessionRequest["sessionId"]>();
+  /** Archive sequence of the latest reconnect baseline. */
+  private baselineArchiveSeq = 0;
   /** Latest pin-set request; a later request or a pushed set supersedes it. */
   private pinRequestSeq = 0;
   /** Latest pinned-workspace request; a later request or a pushed set supersedes it. */
@@ -293,11 +297,17 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
               // write was in flight, and keep a root re-archived by a newer push.
               const confirmed = result.value.archivedSessionIds;
               const restored = this.restoredSince(requestSeq);
+              // A reconnect baseline installed after this request started supersedes the
+              // request's view, including descendants the local set never received.
+              const current =
+                this.baselineArchiveSeq > requestSeq ? this.completeArchivedSessionIds : undefined;
               let nextArchived = this.archivedSessionIds;
               if (!confirmed.includes(sessionId) && !request.observed) {
                 nextArchived = nextArchived.filter((id) => id !== sessionId);
               }
-              const mergeable = confirmed.filter((id) => !restored.has(id));
+              const mergeable = confirmed.filter(
+                (id) => !restored.has(id) && (current === undefined || current.has(id)),
+              );
               if (mergeable.length > 0) {
                 nextArchived = [...new Set([...nextArchived, ...mergeable])];
               }
@@ -419,6 +429,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   replaceBaseline(baseline: WorkspaceBaseline): void {
     this.orderFrameGeneration++;
     const archiveSeq = ++this.archiveRequestSeq;
+    this.baselineArchiveSeq = archiveSeq;
     this.pinRequestSeq++;
     this.pinnedWorkspaceRequestSeq++;
     this.canStartProjectless = baseline.canStartProjectless === true;
@@ -611,6 +622,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     archiveSeq: number,
   ): void {
     const next = new Set(archivedSessionIds);
+    this.completeArchivedSessionIds = next;
     this.markRestored(
       this.archivedSessionIds.filter((id) => !next.has(id)),
       archiveSeq,

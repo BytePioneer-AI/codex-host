@@ -93,7 +93,7 @@ export function computeZoomLimits(natW: number, natH: number, stage: StageBounds
   const fitScale = Math.min(stage.width / w, stage.height / h);
   const fitWidthScale = stage.width / w;
   const minZoom = Math.max(0.05, Math.min(0.2, fitScale * 0.25));
-  const maxZoom = Math.min(20, Math.max(8, fitScale * 3, fitWidthScale * 2));
+  const maxZoom = 20;
   return { fitScale, fitWidthScale, minZoom, maxZoom };
 }
 

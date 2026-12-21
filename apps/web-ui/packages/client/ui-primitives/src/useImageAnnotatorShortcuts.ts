@@ -150,11 +150,14 @@ export function useImageAnnotatorShortcuts({
       const mod = event.ctrlKey || event.metaKey;
       const lower = event.key.toLowerCase();
 
-      // Hold Space to temporarily pan while using any drawing tool.
+      // Hold Space to temporarily pan while using any drawing tool, without blocking focused buttons.
       if (event.code === "Space" && !mod && !event.altKey) {
         const focusedInPopover =
           target instanceof Node && popoverRef.current?.contains(target) === true;
-        if (!focusedInPopover) {
+        const focusedInteractive =
+          target instanceof Element &&
+          target.closest('button, a, select, [role="button"], [role="menuitem"]') !== null;
+        if (!focusedInPopover && !focusedInteractive) {
           event.preventDefault();
           event.stopImmediatePropagation();
           setSpacePan(true);

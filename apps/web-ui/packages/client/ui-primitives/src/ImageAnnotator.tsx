@@ -741,6 +741,7 @@ export default function ImageAnnotator({
     };
 
     const handleResize = () => {
+      cancelViewportAnim();
       syncDockClearance();
       if (!viewportReadyRef.current || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
         syncViewportCanvasAndImage();
@@ -788,6 +789,7 @@ export default function ImageAnnotator({
     };
 
     const onImgLoad = () => {
+      cancelViewportAnim();
       sourceImageDataRef.current = null;
       sourceSnapshotKeyRef.current = "";
       readableSourceImgRef.current = null;

@@ -92,6 +92,18 @@
 }
 
 @media (max-width: 640px) {
+  .zoomHud {
+    left: 12px;
+    right: 68px;
+    transform: none;
+    max-inline-size: calc(100vw - 80px);
+    width: fit-content;
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: var(--dsw-radius-lg);
+    animation: none;
+  }
+
   .zoomDim,
   .zoomDimSep {
     display: none;

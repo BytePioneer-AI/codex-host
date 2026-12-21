@@ -234,6 +234,7 @@
   .fallback,
   .backdrop[data-leaving="true"] .mask,
   .backdrop[data-leaving="true"] .image,
+  .backdropAnnotatable[data-leaving="true"] .image[data-reader-stage="true"],
   .backdrop[data-leaving="true"] .fallback,
   .backdrop[data-leaving="true"] .close,
   .backdrop[data-leaving="true"] .navButton,

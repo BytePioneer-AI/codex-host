@@ -508,10 +508,23 @@ export function useImageAnnotatorPointer({
       if (activeTool === "number") {
         const nextNum = nextAnnotationNumber(itemsRef.current);
         const radius = Math.max(13, Math.round(strokeWidth * 4.2));
-        setItems((prev) => [
-          ...prev,
-          { type: "number", x: pt.x, y: pt.y, num: nextNum, color: activeColor, radius },
-        ]);
+        const nextItem: AnnotationItem = {
+          type: "number",
+          x: pt.x,
+          y: pt.y,
+          num: nextNum,
+          color: activeColor,
+          radius,
+        };
+        if (event.pointerType === "touch") {
+          // Defer touch number commit until pointerup so a 2nd finger can cancel into pinch zoom.
+          drawingPointerIdRef.current = event.pointerId;
+          dragStartRef.current = pt;
+          activeDraftRef.current = nextItem;
+          redrawCanvas();
+          return;
+        }
+        setItems((prev) => [...prev, nextItem]);
         setRedoStack([]);
         lastDrawEndAtRef.current = Date.now();
         return;
@@ -797,9 +810,11 @@ export function useImageAnnotatorPointer({
 
       const visualZoom = Math.max(0.1, viewportRef.current.zoom);
       const meaningful =
-        draft.type === "rect" || draft.type === "ellipse" || draft.type === "arrow"
-          ? Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) * visualZoom >= 3
-          : true;
+        draft.type === "number"
+          ? event.type === "pointerup"
+          : draft.type === "rect" || draft.type === "ellipse" || draft.type === "arrow"
+            ? Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) * visualZoom >= 3
+            : true;
 
       if (meaningful) {
         setItems((prev) => [...prev, draft]);

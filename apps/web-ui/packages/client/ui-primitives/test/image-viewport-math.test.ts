@@ -147,6 +147,8 @@ describe("image-viewport-math", () => {
 
   it("keeps stepZoom and wheelZoom monotonic within zoom bounds", () => {
     const { minZoom, maxZoom } = computeZoomLimits(320, 200, DESKTOP_STAGE);
+    expect(maxZoom).toBe(20);
+    expect(computeZoomLimits(2400, 1600, DESKTOP_STAGE).maxZoom).toBe(20);
     const up1 = stepZoom(1, 1, minZoom, maxZoom);
     const up2 = stepZoom(up1, 1, minZoom, maxZoom);
     const down1 = stepZoom(up2, -1, minZoom, maxZoom);

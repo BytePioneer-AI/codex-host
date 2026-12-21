@@ -322,16 +322,12 @@ export async function connect(
         history.push(done);
       }
       // A Sidecar-only profile can read receipts without access to the App log.
-      const visible = await snapshotHistory(home, conversationId, mode).catch(
+      return snapshotHistory(home, conversationId, mode, history).catch(
         (err: NodeJS.ErrnoException) => {
-          if (err.code === "ENOENT") return [];
+          if (err.code === "ENOENT") return history;
           throw err;
         },
       );
-      const receipts = new Map(history.map((turn) => [turn.requestId, turn]));
-      const keys = new Set(visible.map((turn) => turn.requestId));
-      if (history.some((turn) => !keys.has(turn.requestId))) return history;
-      return visible.map((turn) => ({ ...turn, ...receipts.get(turn.requestId) }));
     },
   };
 }

@@ -160,8 +160,29 @@ export async function snapshotHistory(
   home: string,
   id: string,
   mode: "settled" | "align" = "settled",
+  history?: DesktopTurn[],
 ) {
-  return (await readHistory(home, id, mode)).turns;
+  const { turns, firstStep } = await readHistory(home, id, mode);
+  if (!history?.length) return turns;
+  if (!turns.length) return history;
+
+  const receipts = new Map(history.map((turn) => [turn.requestId, turn]));
+  const visible = turns.map((turn) => ({ ...turn, ...receipts.get(turn.requestId) }));
+  // Reverting in Desktop rewrites the branch from step zero. Old receipts
+  // absent from that branch must not reappear alongside its replacement.
+  if (firstStep === 0) return visible;
+
+  // In a clipped log only a matching suffix of the receipt journal can
+  // place the missing prefix before App turns without guessing their order.
+  const anchors = turns.filter((turn) => receipts.has(turn.requestId));
+  const offset = history.length - anchors.length;
+  if (
+    !anchors.length ||
+    offset > firstStep ||
+    anchors.some((turn, i) => turn.requestId !== history[offset + i]?.requestId)
+  )
+    throw busy();
+  return history.slice(0, offset).concat(visible);
 }
 
 // A user may have started an App turn since import. Derive the dispatch boundary
@@ -189,6 +210,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
     let hasReceipt = false;
     let pending: "input" | "active" | undefined;
     let afterLines = 0;
+    let firstStep = -1;
     let afterStep = -1;
     let earlierSteps = 0;
     const turnSteps = new Set<number>();
@@ -219,6 +241,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
         const system = s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM";
         const user = s.type === "USER_INPUT" && s.source === "USER_EXPLICIT";
         if (snapshot) {
+          if (!afterLines) firstStep = s.step_index;
           afterLines++;
           afterStep = s.step_index;
           // Stream updates share a logical index. Desktop may restart numbering on a new input.
@@ -233,15 +256,16 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
             ? /<SYSTEM_MESSAGE>\r?\n?([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u
             : /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u;
           const content = wrapper.exec(raw)?.[1] ?? raw;
-          // The initial system message may contain only the Stop marker.
-          const marker = system
-            ? /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content)
-            : /(?:\r?\n){2}\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
-          const key = marker && isId(marker[1]) ? marker[1] : undefined;
+          // Desktop can trim the blank line before the marker or leave it alone.
+          const marker = /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
+          const candidate = marker && isId(marker[1]) ? marker[1] : undefined;
           const receipt =
-            key && (!system || matchesInput(s, "[codexhost:" + key + "]"))
-              ? await importedReceipt(home, id, key)
+            candidate && matchesInput(s, "[codexhost:" + candidate + "]")
+              ? await importedReceipt(home, id, candidate)
               : undefined;
+          // Preserve unpaired App text unless it uses the normal Host delimiter.
+          const key =
+            system || receipt || /^(?:\r?\n){2}/u.test(marker?.[0] ?? "") ? candidate : undefined;
           if (system && !receipt) {
             // A task can wake the planner again after an apparent final answer.
             if (turn && !hasReceipt && taskNotification(s, id)) {
@@ -336,13 +360,13 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
       if (pending === "input") {
         const [row] = await summaries(home, id);
         if (row && running(row) === false && row.step_count === earlierSteps + turnSteps.size)
-          return { turns, afterStep, afterLines };
+          return { turns, firstStep, afterStep, afterLines };
       }
       // Even an input alone can already have a Host ID from an earlier idle
       // snapshot. Aligning a shorter prefix would discard that mapping.
       if (mode === "align") throw busy();
       turns.pop();
     }
-    return { turns, afterStep, afterLines };
+    return { turns, firstStep, afterStep, afterLines };
   });
 }

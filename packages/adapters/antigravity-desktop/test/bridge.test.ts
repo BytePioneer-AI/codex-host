@@ -553,6 +553,69 @@ it("continues after a client disconnect before Stop and a Sidecar restart betwee
   ]);
 });
 
+it("retains App history across a clipped prefix without resurrecting a reverted turn", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(5000);
+  const first = await client.start({ cwd: home, text: "first" }, signal);
+  await finish();
+  const last = await client.start({ conversationId: app, cwd: home, text: "last" }, signal);
+  await finish();
+  const input = { type: "USER_INPUT", source: "USER_EXPLICIT" };
+  const done = { type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE" };
+  const manual = [
+    { ...input, content: "manual" },
+    { ...done, content: "manual reply" },
+  ];
+  const save = (start: number, rows: object[]) =>
+    writeFile(
+      transcriptPath(home, app),
+      rows.map((s, i) => JSON.stringify({ ...s, step_index: start + i })).join("\n"),
+    );
+  await save(2, [
+    ...manual,
+    { ...input, content: "expanded\n\n[codexhost:" + last.requestId + "]" },
+    { ...done, tool_calls: [{ name: "search" }], input_tokens: 4, output_tokens: 2 },
+    { ...done, content: "native answer", input_tokens: 6, output_tokens: 3 },
+  ]);
+  const previous = { requestId: first.requestId, text: "first", reply: "answer 0" };
+  const extra = { requestId: "step-2", text: "manual", reply: "manual reply" };
+  expect.soft(await client.history(app, home, "align")).toMatchObject([
+    previous,
+    extra,
+    {
+      requestId: last.requestId,
+      text: "last",
+      reply: "answer 1",
+      tools: ["search"],
+      requests: [
+        { requestId: last.requestId + "/0", inputTokens: 4, outputTokens: 2 },
+        { requestId: last.requestId + "/1", inputTokens: 6, outputTokens: 3 },
+      ],
+    },
+  ]);
+
+  await save(0, [
+    { ...input, content: prompts[0] },
+    { ...done, content: "first reply" },
+    ...manual,
+  ]);
+  expect.soft(await client.history(app, home, "align")).toMatchObject([previous, extra]);
+
+  // Stop also recognizes a lone marker and a single newline after the user text.
+  await save(0, [
+    { ...input, content: "[codexhost:" + first.requestId + "]" },
+    { ...done, content: "first reply" },
+    ...manual,
+    { ...input, content: "expanded\n[codexhost:" + last.requestId + "]" },
+    { ...done, content: "last reply" },
+  ]);
+  expect(await client.history(app, home, "align")).toMatchObject([
+    previous,
+    extra,
+    { requestId: last.requestId, text: "last", reply: "answer 1" },
+  ]);
+});
+
 it("accepts a configured native workspace, keeps its binding and includes App-side turns", async () => {
   const dir = join(home, "second");
   await mkdir(dir);

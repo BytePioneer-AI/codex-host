@@ -183,6 +183,8 @@ export interface GroupMemberInteractionsAccess {
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
   dataDir?: string | undefined;
+  /** Disable local schedule timers/persistence on proxied Desktop connections that forward group RPCs to a shared primary Host. */
+  enableSchedules?: boolean | undefined;
   localFileOpener?: GroupLocalFileOpener | undefined;
   roomLocks?: Map<string, Promise<unknown>> | undefined;
   allocateDefaultCwd?: (prompt: string) => Promise<ProjectlessWorkspace>;
@@ -282,7 +284,9 @@ interface PublishOptions {
   readonly stickyReply?: boolean;
   readonly privateReply?: boolean;
   readonly suppressMemberIds?: ReadonlySet<string>;
-  readonly onAppended?: () => void;
+  readonly restrictTargetsToInput?: boolean;
+  readonly preserveRelayPaused?: boolean;
+  readonly onAppended?: (messageSeq: number) => void;
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
@@ -519,28 +523,54 @@ export class GroupRoomHost {
   #compactionIndexPromise: Promise<void> | null = null;
   #pendingCompactionSync: Promise<void> = Promise.resolve();
   #closed = false;
-  readonly #schedules: GroupScheduleManager;
+  readonly #schedules?: GroupScheduleManager | undefined;
 
   constructor(private readonly options: GroupRoomHostOptions) {
     this.#locks = options.roomLocks ?? new Map();
-    this.#schedules = new GroupScheduleManager({
-      dataDir: options.dataDir,
-      getRoom: (roomId) => this.options.store.getGroupRoom(roomId),
-      isMemberBusy: (_room, member) => this.#seatBusy(member),
-      dispatchScheduleWake: async (room, member, schedule) => {
-        const content = `[Scheduled · ${schedule.name}] @${member.handle}\n${schedule.prompt}`;
-        const posted = await this.post({
-          roomId: room.roomId,
-          content,
-          targetMemberIds: [member.memberId],
-          ...(schedule.visibility === "private" ? { private: true } : {}),
-        });
-        return { messageSeq: posted.message.seq };
-      },
-      onChanged: (roomId) => this.options.changed(roomId),
-      diagnose: (error) => this.options.diagnose?.(error),
-    });
-    this.#schedules.start();
+    if (options.enableSchedules !== false) {
+      this.#schedules = new GroupScheduleManager({
+        dataDir: options.dataDir,
+        getRoom: (roomId) => this.options.store.getGroupRoom(roomId),
+        isMemberBusy: (_room, member) => this.#seatBusy(member),
+        dispatchScheduleWake: async (room, member, schedule, trigger) => {
+          const content = `[Scheduled · ${schedule.name}] @${member.handle}\n${schedule.prompt}`;
+          let appendedSeq: number | undefined;
+          try {
+            const posted = await this.#lock(room.roomId, async () => {
+              const freshRoom = await this.#room(room.roomId);
+              return this.#publish(
+                freshRoom,
+                {
+                  roomId: room.roomId,
+                  content,
+                  targetMemberIds: [member.memberId],
+                  ...(schedule.visibility === "private" ? { private: true } : {}),
+                },
+                undefined,
+                undefined,
+                undefined,
+                {
+                  restrictTargetsToInput: true,
+                  preserveRelayPaused: trigger === "timer",
+                  onAppended: (seq) => {
+                    appendedSeq = seq;
+                  },
+                },
+              );
+            });
+            return { messageSeq: posted.message.seq };
+          } catch (error) {
+            if (appendedSeq !== undefined && error instanceof Error) {
+              (error as Error & { messageSeq?: number }).messageSeq = appendedSeq;
+            }
+            throw error;
+          }
+        },
+        onChanged: (roomId) => this.options.changed(roomId),
+        diagnose: (error) => this.options.diagnose?.(error),
+      });
+      this.#schedules.start();
+    }
   }
 
   backfillFormerSeatThreads(): Promise<void> {
@@ -555,7 +585,7 @@ export class GroupRoomHost {
 
   close(): void {
     this.#closed = true;
-    this.#schedules.close();
+    this.#schedules?.close();
     this.#backfillAbort.abort();
     this.#clearAllRetries();
     this.#pending.clear();
@@ -2286,35 +2316,45 @@ export class GroupRoomHost {
       this.#purgeRoomCompaction(roomId);
       this.#pendingNotifyRooms.delete(roomId);
       if (deleted) {
-        this.#schedules.cleanupRoom(roomId);
+        this.#schedules?.cleanupRoom(roomId);
         this.options.changed(roomId);
       }
       return { deleted };
     });
   }
 
+  #requireSchedules(): GroupScheduleManager {
+    if (!this.#schedules) {
+      throw new DelegationControlError(
+        "INVALID_ARGUMENT",
+        "Group schedules are managed by the primary shared Host",
+      );
+    }
+    return this.#schedules;
+  }
+
   listSchedules(input: GroupsSchedulesListParams): Promise<GroupsSchedulesListResult> {
-    return this.#schedules.list(input);
+    return this.#requireSchedules().list(input);
   }
 
   createSchedule(input: GroupsSchedulesCreateParams): Promise<GroupsSchedulesCreateResult> {
-    return this.#schedules.create(input);
+    return this.#requireSchedules().create(input);
   }
 
   updateSchedule(input: GroupsSchedulesUpdateParams): Promise<GroupsSchedulesUpdateResult> {
-    return this.#schedules.update(input);
+    return this.#requireSchedules().update(input);
   }
 
   deleteSchedule(input: GroupsSchedulesDeleteParams): Promise<GroupsSchedulesDeleteResult> {
-    return this.#schedules.delete(input);
+    return this.#requireSchedules().delete(input);
   }
 
   runSchedule(input: GroupsSchedulesRunParams): Promise<GroupsSchedulesRunResult> {
-    return this.#schedules.run(input);
+    return this.#requireSchedules().run(input);
   }
 
   listScheduleLogs(input: GroupsSchedulesLogsParams): Promise<GroupsSchedulesLogsResult> {
-    return this.#schedules.logs(input);
+    return this.#requireSchedules().logs(input);
   }
 
   addMember({ roomId, member: input }: GroupsAddMemberParams) {
@@ -2402,7 +2442,7 @@ export class GroupRoomHost {
       if (!wasRemoved && member.status === "removed") {
         const key = memberThreadKey(member);
         this.#bumpMemberBindingGeneration(roomId, memberId);
-        this.#schedules.cleanupMember(roomId, memberId);
+        this.#schedules?.cleanupMember(roomId, memberId);
         this.#compactedRoomThreads.delete(roomThreadKey(roomId, key));
         this.#excludeUnresolvedCompaction(roomId, key);
         if (member.hostId !== undefined) {
@@ -3886,15 +3926,19 @@ export class GroupRoomHost {
         : !sender && /[@＠]!/u.test(input.content)
           ? canonicalizeAgentGroupMentions(input.content, room.members, undefined, true)
           : input.content;
-    const parsed = isPrivateAgentReply
-      ? { memberIds: [], mentionAll: false, addressed: false }
-      : parseGroupMentions({
-          content,
-          senderType,
-          members: room.members,
-          senderMemberId: sender?.memberId,
-        });
-    const mentionAll = !sender && (input.mentionAll === true || parsed.mentionAll);
+    const parsed =
+      isPrivateAgentReply || publishOptions?.restrictTargetsToInput
+        ? { memberIds: [], mentionAll: false, addressed: false, steerMemberIds: [] }
+        : parseGroupMentions({
+            content,
+            senderType,
+            members: room.members,
+            senderMemberId: sender?.memberId,
+          });
+    const mentionAll =
+      !sender &&
+      !publishOptions?.restrictTargetsToInput &&
+      (input.mentionAll === true || parsed.mentionAll);
     if (isPrivateUserMessage && mentionAll) {
       throw invalid("Private messages cannot mention @all");
     }
@@ -4056,7 +4100,7 @@ export class GroupRoomHost {
           }
         : {}),
     });
-    publishOptions?.onAppended?.();
+    publishOptions?.onAppended?.(message.seq);
     if (publishOptions?.viaCli && sender && senderKey !== undefined) {
       if (sameFlightRoomAndMember) {
         matchingFlight.cliAppended = true;
@@ -4079,7 +4123,7 @@ export class GroupRoomHost {
       if (!isPrivateAgentReply) room.lastSpeakerMemberId = sender.memberId;
     } else {
       room.humanEpoch = epoch;
-      if (!isPrivateUserMessage) room.relayPaused = false;
+      if (!isPrivateUserMessage && !publishOptions?.preserveRelayPaused) room.relayPaused = false;
     }
     if (breaker) {
       room.relayPaused = true;

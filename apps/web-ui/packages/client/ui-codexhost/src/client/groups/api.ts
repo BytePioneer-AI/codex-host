@@ -176,13 +176,13 @@ interface GroupCallOptions {
 
 const READ_CALL_OPTIONS: GroupCallOptions = { timeoutMs: GROUP_REQUEST_TIMEOUT_MS };
 
-/** Detect JSON-RPC `-32601` / `RendererMethodUnavailableError` from older Hosts. */
+/** Detect JSON-RPC `-32601` / `RendererMethodUnavailableError` / Web `groups/unsupported` from older Hosts. */
 export function isUnsupportedRpcMethodError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   if ("name" in error && error.name === "RendererMethodUnavailableError") return true;
   const code =
     "code" in error ? error.code : "jsonRpcCode" in error ? error.jsonRpcCode : undefined;
-  return code === -32601;
+  return code === -32601 || code === "groups/unsupported" || code === "method_unavailable";
 }
 
 function createAbortError(signal: AbortSignal): Error {

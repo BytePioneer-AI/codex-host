@@ -184,7 +184,7 @@ export function GroupMemberSchedules({
     setFormKind(schedule.kind);
     setFormInterval(schedule.intervalMinutes ?? 60);
     setFormCron(schedule.cronExpr ?? "0 9 * * *");
-    setFormSkipBusy(schedule.skipWhenBusy);
+    setFormSkipBusy(schedule.skipIfBusy);
     setFormVisibility(schedule.visibility);
     setError(null);
     setNotice(null);
@@ -211,7 +211,7 @@ export function GroupMemberSchedules({
           ...(formKind === "interval"
             ? { intervalMinutes: formInterval }
             : { cronExpr: formCron.trim() }),
-          skipWhenBusy: formSkipBusy,
+          skipIfBusy: formSkipBusy,
           visibility: formVisibility,
         });
       } else if (editingId !== null) {
@@ -224,7 +224,7 @@ export function GroupMemberSchedules({
           ...(formKind === "interval"
             ? { intervalMinutes: formInterval }
             : { cronExpr: formCron.trim() }),
-          skipWhenBusy: formSkipBusy,
+          skipIfBusy: formSkipBusy,
           visibility: formVisibility,
         });
       }
@@ -315,7 +315,7 @@ export function GroupMemberSchedules({
         onClick={() => setExpanded((prev) => !prev)}
       >
         <span className={css.triggerMain}>
-          <Clock size={12} strokeWidth={1.75} aria-hidden="true" />
+          <Clock size={12} strokeWidth={1.7} aria-hidden="true" />
           <span>{t("settings.members.schedules")}</span>
           {activeCount > 0 && (
             <span className={css.countBadge}>
@@ -324,9 +324,9 @@ export function GroupMemberSchedules({
           )}
         </span>
         {expanded ? (
-          <ChevronUp size={13} strokeWidth={1.75} aria-hidden="true" />
+          <ChevronUp size={13} strokeWidth={1.7} aria-hidden="true" />
         ) : (
-          <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
+          <ChevronDown size={13} strokeWidth={1.7} aria-hidden="true" />
         )}
       </button>
 
@@ -339,7 +339,7 @@ export function GroupMemberSchedules({
               disabled={disabled || editingId !== null}
               onClick={startCreate}
             >
-              <Plus size={12} strokeWidth={2} aria-hidden="true" />
+              <Plus size={12} strokeWidth={1.7} aria-hidden="true" />
               <span>{t("settings.members.schedulesAdd")}</span>
             </button>
             <button
@@ -351,7 +351,7 @@ export function GroupMemberSchedules({
                 if (next) void loadLogs();
               }}
             >
-              <History size={12} strokeWidth={1.75} aria-hidden="true" />
+              <History size={12} strokeWidth={1.7} aria-hidden="true" />
               <span>{t("settings.members.schedulesLogs")}</span>
             </button>
           </div>
@@ -482,8 +482,8 @@ export function GroupMemberSchedules({
                   </button>
                   <button
                     type="button"
-                    className={clsx(css.pill, formVisibility === "silent" && css.pillActive)}
-                    onClick={() => setFormVisibility("silent")}
+                    className={clsx(css.pill, formVisibility === "private" && css.pillActive)}
+                    onClick={() => setFormVisibility("private")}
                   >
                     {t("settings.members.schedulesVisibilitySilent")}
                   </button>
@@ -495,7 +495,7 @@ export function GroupMemberSchedules({
                 <Switch
                   checked={formSkipBusy}
                   onChange={setFormSkipBusy}
-                  aria-label={t("settings.members.schedulesSkipBusy")}
+                  label={t("settings.members.schedulesSkipBusy")}
                 />
               </div>
 
@@ -544,7 +544,7 @@ export function GroupMemberSchedules({
                         <span className={css.itemName}>{schedule.name}</span>
                         <span className={css.cadenceTag}>{formatCadence(schedule)}</span>
                         <span className={css.visibilityTag}>
-                          {schedule.visibility === "silent"
+                          {schedule.visibility === "private"
                             ? t("settings.members.schedulesVisibilitySilent")
                             : t("settings.members.schedulesVisibilityPublic")}
                         </span>
@@ -552,7 +552,7 @@ export function GroupMemberSchedules({
                       <Switch
                         checked={schedule.enabled}
                         disabled={disabled || isBusy}
-                        aria-label={schedule.name}
+                        label={schedule.name}
                         onChange={(checked) => void toggleEnabled(schedule, checked)}
                       />
                     </div>
@@ -574,7 +574,7 @@ export function GroupMemberSchedules({
                           aria-label={t("settings.members.schedulesRunNow")}
                           onClick={() => void runNow(schedule)}
                         >
-                          <Play size={12} strokeWidth={1.8} aria-hidden="true" />
+                          <Play size={12} strokeWidth={1.7} aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -584,7 +584,7 @@ export function GroupMemberSchedules({
                           aria-label={t("settings.members.schedulesEdit")}
                           onClick={() => startEdit(schedule)}
                         >
-                          <Pencil size={12} strokeWidth={1.8} aria-hidden="true" />
+                          <Pencil size={12} strokeWidth={1.7} aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -594,7 +594,7 @@ export function GroupMemberSchedules({
                           aria-label={t("settings.members.schedulesDelete")}
                           onClick={() => void deleteSchedule(schedule)}
                         >
-                          <Trash2 size={12} strokeWidth={1.8} aria-hidden="true" />
+                          <Trash2 size={12} strokeWidth={1.7} aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -615,20 +615,19 @@ export function GroupMemberSchedules({
                   {logs.map((entry) => {
                     const statusKey = `settings.members.schedulesStatus.${entry.status}` as const;
                     return (
-                      <div key={entry.logId} className={css.logRow}>
+                      <div key={entry.runId} className={css.logRow}>
                         <span
                           className={clsx(
                             css.logStatus,
-                            entry.status === "triggered" && css.logStatusOk,
-                            entry.status === "failed" && css.logStatusError,
-                            (entry.status === "skipped_busy" || entry.status === "skipped_muted") &&
-                              css.logStatusWarn,
+                            entry.status === "ok" && css.logStatusOk,
+                            entry.status === "error" && css.logStatusError,
+                            entry.status === "skipped_busy" && css.logStatusWarn,
                           )}
                         >
                           {t(statusKey)}
                         </span>
                         <span className={css.logName}>{entry.scheduleName}</span>
-                        <span className={css.logTime}>{formatDateTime(entry.triggeredAt)}</span>
+                        <span className={css.logTime}>{formatDateTime(entry.startedAt)}</span>
                       </div>
                     );
                   })}

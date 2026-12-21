@@ -145,33 +145,40 @@ export function computeNextGroupScheduleRunAt(
   const cron = parseGroupCronExpression(schedule.cronExpr);
   if (!cron) return undefined;
 
-  // Start at the next whole local minute strictly after `afterMs`.
-  const candidate = new Date(afterMs);
-  candidate.setSeconds(0, 0);
-  candidate.setMinutes(candidate.getMinutes() + 1);
+  // Start at the next whole minute strictly after `afterMs` using monotonic epoch math
+  // so DST fall-back ambiguity can never jump the candidate backward into the past.
+  const advanceMonotonic = (currentMs: number, proposed: Date): number => {
+    const proposedMs = proposed.getTime();
+    return proposedMs > currentMs ? proposedMs : currentMs + 60_000;
+  };
+  let candidateMs = Math.floor(afterMs / 60_000) * 60_000 + 60_000;
 
   const limitMs = afterMs + 4 * 366 * 24 * 60 * 60_000;
   let guard = 0;
-  while (candidate.getTime() <= limitMs && guard++ < 600_000) {
+  while (candidateMs <= limitMs && guard++ < 600_000) {
+    const candidate = new Date(candidateMs);
     if (!cron.months.has(candidate.getMonth() + 1)) {
       candidate.setMonth(candidate.getMonth() + 1, 1);
       candidate.setHours(0, 0, 0, 0);
+      candidateMs = advanceMonotonic(candidateMs, candidate);
       continue;
     }
     if (!matchesCronDay(cron, candidate)) {
       candidate.setDate(candidate.getDate() + 1);
       candidate.setHours(0, 0, 0, 0);
+      candidateMs = advanceMonotonic(candidateMs, candidate);
       continue;
     }
     if (!cron.hours.has(candidate.getHours())) {
       candidate.setHours(candidate.getHours() + 1, 0, 0, 0);
+      candidateMs = advanceMonotonic(candidateMs, candidate);
       continue;
     }
     if (!cron.minutes.has(candidate.getMinutes())) {
-      candidate.setMinutes(candidate.getMinutes() + 1, 0, 0);
+      candidateMs += 60_000;
       continue;
     }
-    return candidate.getTime();
+    return candidateMs;
   }
   return undefined;
 }

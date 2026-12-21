@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import {
   GROUP_SCHEDULE_MAX_LOGS_PER_ROOM,
@@ -31,10 +39,10 @@ import { DelegationControlError } from "./delegation-types.js";
 const DEFAULT_TICK_INTERVAL_MS = 15_000;
 const STORE_SCHEMA_VERSION = 1;
 
-const persistedStoreSchema = z.object({
+const persistedStoreEnvelopeSchema = z.object({
   version: z.literal(STORE_SCHEMA_VERSION),
-  schedules: z.array(groupMemberScheduleSchema).default([]),
-  logs: z.array(groupScheduleRunLogSchema).default([]),
+  schedules: z.array(z.unknown()).default([]),
+  logs: z.array(z.unknown()).default([]),
 });
 
 export interface GroupScheduleDispatcher {
@@ -61,12 +69,16 @@ export class GroupScheduleManager {
   readonly #schedules = new Map<string, GroupMemberSchedule>();
   readonly #logs: GroupScheduleRunLog[] = [];
   readonly #running = new Set<string>();
+  readonly #roomCleanupEpoch = new Map<string, number>();
   readonly #storePath?: string | undefined;
   readonly #tickIntervalMs: number;
   readonly #now: () => number;
   #timer: ReturnType<typeof setInterval> | null = null;
   #closed = false;
   #loaded = false;
+  #loadFailed = false;
+  #loadError?: string | undefined;
+  #corruptBackupPending = false;
 
   constructor(private readonly dispatcher: GroupScheduleDispatcher) {
     this.#storePath = dispatcher.dataDir
@@ -95,14 +107,36 @@ export class GroupScheduleManager {
 
   #ensureLoaded(): void {
     if (this.#loaded) return;
-    this.#loaded = true;
-    if (!this.#storePath || !existsSync(this.#storePath)) return;
+    if (!this.#storePath || !existsSync(this.#storePath)) {
+      this.#loaded = true;
+      this.#loadFailed = false;
+      this.#loadError = undefined;
+      return;
+    }
     try {
       const raw = readFileSync(this.#storePath, "utf8");
-      const parsed = persistedStoreSchema.safeParse(JSON.parse(raw));
-      if (!parsed.success) return;
+      const envelope = persistedStoreEnvelopeSchema.safeParse(JSON.parse(raw));
+      if (!envelope.success) {
+        const reason = envelope.error.issues[0]?.message ?? "Invalid schedule store envelope";
+        this.#loadFailed = true;
+        this.#loadError = reason;
+        this.dispatcher.diagnose?.(new Error(`Failed to parse group schedules store: ${reason}`));
+        return;
+      }
       const now = this.#now();
-      for (const item of parsed.data.schedules) {
+      let droppedInvalid = 0;
+      for (const rawItem of envelope.data.schedules) {
+        const parsed = groupMemberScheduleSchema.safeParse(rawItem);
+        if (!parsed.success) {
+          droppedInvalid += 1;
+          this.dispatcher.diagnose?.(
+            new Error(
+              `Skipping invalid group schedule entry: ${parsed.error.issues[0]?.message ?? "schema mismatch"}`,
+            ),
+          );
+          continue;
+        }
+        const item = parsed.data;
         // On restart, schedule the next future run rather than backfilling missed offline ticks.
         const nextRunAt = item.enabled
           ? item.nextRunAt && item.nextRunAt > now
@@ -114,18 +148,55 @@ export class GroupScheduleManager {
           ...(nextRunAt !== undefined ? { nextRunAt } : { nextRunAt: undefined }),
         });
       }
-      this.#logs.push(...parsed.data.logs);
+      for (const rawLog of envelope.data.logs) {
+        const parsed = groupScheduleRunLogSchema.safeParse(rawLog);
+        if (!parsed.success) {
+          droppedInvalid += 1;
+          this.dispatcher.diagnose?.(
+            new Error(
+              `Skipping invalid group schedule log entry: ${parsed.error.issues[0]?.message ?? "schema mismatch"}`,
+            ),
+          );
+          continue;
+        }
+        this.#logs.push(parsed.data);
+      }
+      if (droppedInvalid > 0) {
+        this.#corruptBackupPending = true;
+      }
+      this.#loaded = true;
+      this.#loadFailed = false;
+      this.#loadError = undefined;
     } catch (error) {
+      this.#loadFailed = true;
+      this.#loadError = error instanceof Error ? error.message : String(error);
       this.dispatcher.diagnose?.(error);
     }
   }
 
-  #persist(): void {
+  #persist(options?: { readonly throwOnError?: boolean }): void {
     if (!this.#storePath) return;
+    if (this.#loadFailed) {
+      const error = new DelegationControlError(
+        "INTERNAL_ERROR",
+        `Refusing to overwrite group schedules store after load failure: ${this.#loadError ?? "unreadable store"}`,
+      );
+      if (options?.throwOnError) throw error;
+      this.dispatcher.diagnose?.(error);
+      return;
+    }
     let tmp: string | undefined;
     try {
       const dir = path.dirname(this.#storePath);
       mkdirSync(dir, { recursive: true });
+      if (this.#corruptBackupPending && existsSync(this.#storePath)) {
+        try {
+          copyFileSync(this.#storePath, `${this.#storePath}.corrupt.${this.#now()}`);
+        } catch (backupError) {
+          this.dispatcher.diagnose?.(backupError);
+        }
+        this.#corruptBackupPending = false;
+      }
       const payload = JSON.stringify(
         {
           version: STORE_SCHEMA_VERSION,
@@ -148,6 +219,12 @@ export class GroupScheduleManager {
         }
       }
       this.dispatcher.diagnose?.(error);
+      if (options?.throwOnError) {
+        throw new DelegationControlError(
+          "INTERNAL_ERROR",
+          `Failed to persist group schedules: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
   }
 
@@ -223,7 +300,12 @@ export class GroupScheduleManager {
       ...(nextRunAt !== undefined ? { nextRunAt } : {}),
     });
     this.#schedules.set(schedule.scheduleId, schedule);
-    this.#persist();
+    try {
+      this.#persist({ throwOnError: true });
+    } catch (error) {
+      this.#schedules.delete(schedule.scheduleId);
+      throw error;
+    }
     this.dispatcher.onChanged(input.roomId);
     return { schedule };
   }
@@ -278,7 +360,12 @@ export class GroupScheduleManager {
       );
     }
     this.#schedules.set(parsed.data.scheduleId, parsed.data);
-    this.#persist();
+    try {
+      this.#persist({ throwOnError: true });
+    } catch (error) {
+      this.#schedules.set(existing.scheduleId, existing);
+      throw error;
+    }
     this.dispatcher.onChanged(input.roomId);
     return { schedule: parsed.data };
   }
@@ -290,7 +377,12 @@ export class GroupScheduleManager {
       return { deleted: false };
     }
     this.#schedules.delete(input.scheduleId);
-    this.#persist();
+    try {
+      this.#persist({ throwOnError: true });
+    } catch (error) {
+      this.#schedules.set(existing.scheduleId, existing);
+      throw error;
+    }
     this.dispatcher.onChanged(input.roomId);
     return { deleted: true };
   }
@@ -301,7 +393,11 @@ export class GroupScheduleManager {
     if (!existing || existing.roomId !== input.roomId) {
       throw new DelegationControlError("THREAD_NOT_FOUND", "Group schedule not found");
     }
-    return this.#executeSchedule(existing, "manual");
+    const result = await this.#executeSchedule(existing.scheduleId, "manual");
+    if (!result) {
+      throw new DelegationControlError("THREAD_NOT_FOUND", "Group schedule no longer exists");
+    }
+    return result;
   }
 
   async logs(input: GroupsSchedulesLogsParams): Promise<GroupsSchedulesLogsResult> {
@@ -320,6 +416,7 @@ export class GroupScheduleManager {
   }
 
   cleanupRoom(roomId: string): void {
+    this.#roomCleanupEpoch.set(roomId, (this.#roomCleanupEpoch.get(roomId) ?? 0) + 1);
     this.#ensureLoaded();
     let changed = false;
     for (const [id, item] of this.#schedules) {
@@ -356,42 +453,71 @@ export class GroupScheduleManager {
     if (this.#closed) return;
     this.#ensureLoaded();
     const now = this.#now();
-    const due = [...this.#schedules.values()].filter(
-      (item) =>
-        item.enabled &&
-        item.nextRunAt !== undefined &&
-        item.nextRunAt <= now &&
-        !this.#running.has(item.scheduleId),
-    );
-    for (const item of due) {
+    const dueIds = [...this.#schedules.values()]
+      .filter(
+        (item) =>
+          item.enabled &&
+          item.nextRunAt !== undefined &&
+          item.nextRunAt <= now &&
+          !this.#running.has(item.scheduleId),
+      )
+      .map((item) => item.scheduleId);
+    for (const scheduleId of dueIds) {
       if (this.#closed) break;
-      await this.#executeSchedule(item, "timer").catch((error) => {
+      await this.#executeSchedule(scheduleId, "timer").catch((error) => {
         this.dispatcher.diagnose?.(error);
       });
     }
   }
 
   async #executeSchedule(
-    initial: GroupMemberSchedule,
+    scheduleId: string,
     trigger: GroupScheduleTrigger,
-  ): Promise<GroupsSchedulesRunResult> {
-    if (this.#running.has(initial.scheduleId)) {
+  ): Promise<GroupsSchedulesRunResult | undefined> {
+    if (this.#running.has(scheduleId)) {
+      if (trigger === "timer") return undefined;
       throw new DelegationControlError("THREAD_BUSY", "This scheduled task is already running");
     }
-    this.#running.add(initial.scheduleId);
+    const current = this.#schedules.get(scheduleId);
+    if (!current) {
+      if (trigger === "timer") return undefined;
+      throw new DelegationControlError("THREAD_NOT_FOUND", "Group schedule not found");
+    }
     const startedAt = this.#now();
+    if (
+      trigger === "timer" &&
+      (!current.enabled || current.nextRunAt === undefined || current.nextRunAt > startedAt)
+    ) {
+      return undefined;
+    }
+
+    this.#running.add(scheduleId);
+    const cleanupEpoch = this.#roomCleanupEpoch.get(current.roomId) ?? 0;
     try {
-      const current = this.#schedules.get(initial.scheduleId) ?? initial;
       const room = await this.dispatcher.getRoom(current.roomId);
       if (!room) {
         this.cleanupRoom(current.roomId);
+        if (trigger === "timer") return undefined;
         throw new DelegationControlError("THREAD_NOT_FOUND", "Group room no longer exists");
       }
+      const refreshed = this.#schedules.get(scheduleId);
+      if (trigger === "timer") {
+        if (
+          !refreshed ||
+          !refreshed.enabled ||
+          refreshed.nextRunAt === undefined ||
+          refreshed.nextRunAt > this.#now()
+        ) {
+          return undefined;
+        }
+      }
+      const activeSchedule = refreshed ?? current;
       const member = room.members.find(
-        (m) => m.memberId === current.memberId && m.status !== "removed",
+        (m) => m.memberId === activeSchedule.memberId && m.status !== "removed",
       );
       if (!member) {
-        this.cleanupMember(current.roomId, current.memberId);
+        this.cleanupMember(activeSchedule.roomId, activeSchedule.memberId);
+        if (trigger === "timer") return undefined;
         throw new DelegationControlError("THREAD_NOT_FOUND", "Group member no longer exists");
       }
 
@@ -404,7 +530,7 @@ export class GroupScheduleManager {
         errorText = `Member @${member.handle} is ${member.status}`;
       } else if (
         trigger === "timer" &&
-        current.skipIfBusy &&
+        activeSchedule.skipIfBusy &&
         this.dispatcher.isMemberBusy(room, member)
       ) {
         status = "skipped_busy";
@@ -414,18 +540,28 @@ export class GroupScheduleManager {
           const dispatched = await this.dispatcher.dispatchScheduleWake(
             room,
             member,
-            current,
+            activeSchedule,
             trigger,
           );
           messageSeq = dispatched.messageSeq;
         } catch (error) {
           status = "error";
           errorText = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "messageSeq" in error &&
+            typeof error.messageSeq === "number"
+          ) {
+            messageSeq = error.messageSeq;
+          }
         }
       }
 
       const finishedAt = this.#now();
-      const latest = this.#schedules.get(current.scheduleId) ?? current;
+      const roomCleanedUp =
+        (this.#roomCleanupEpoch.get(activeSchedule.roomId) ?? 0) !== cleanupEpoch;
+      const latest = this.#schedules.get(activeSchedule.scheduleId) ?? activeSchedule;
       const nextRunAt = latest.enabled
         ? computeNextGroupScheduleRunAt(latest, finishedAt)
         : undefined;
@@ -438,16 +574,12 @@ export class GroupScheduleManager {
         runCount: status === "ok" ? latest.runCount + 1 : latest.runCount,
         updatedAt: finishedAt,
       };
-      if (this.#schedules.has(current.scheduleId)) {
-        this.#schedules.set(current.scheduleId, updated);
-      }
-
       const log: GroupScheduleRunLog = {
         runId: randomUUID(),
-        scheduleId: current.scheduleId,
-        roomId: current.roomId,
-        memberId: current.memberId,
-        scheduleName: current.name,
+        scheduleId: activeSchedule.scheduleId,
+        roomId: activeSchedule.roomId,
+        memberId: activeSchedule.memberId,
+        scheduleName: activeSchedule.name,
         trigger,
         startedAt,
         finishedAt,
@@ -455,12 +587,18 @@ export class GroupScheduleManager {
         ...(messageSeq !== undefined ? { messageSeq } : {}),
         ...(errorText !== undefined ? { error: errorText } : {}),
       };
+      if (roomCleanedUp) {
+        return { schedule: updated, log };
+      }
+      if (this.#schedules.has(activeSchedule.scheduleId)) {
+        this.#schedules.set(activeSchedule.scheduleId, updated);
+      }
       this.#appendLog(log);
       this.#persist();
-      this.dispatcher.onChanged(current.roomId);
+      this.dispatcher.onChanged(activeSchedule.roomId);
       return { schedule: updated, log };
     } finally {
-      this.#running.delete(initial.scheduleId);
+      this.#running.delete(scheduleId);
     }
   }
 }

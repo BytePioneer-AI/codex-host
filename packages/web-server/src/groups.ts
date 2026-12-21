@@ -1914,10 +1914,30 @@ export class WebGroups {
       return groupsRespondInteractionResultSchema.parse(raw);
     });
 
+    const requestSchedule = async (
+      peer: RemoteGroupPeer | undefined,
+      method: string,
+      params: Record<string, unknown>,
+    ): Promise<unknown> => {
+      try {
+        return await (peer?.host ?? this.host).request(method, params);
+      } catch (error) {
+        if (isUnsupportedGroupMethodError(error)) {
+          throw new RpcError(
+            "groups/unsupported",
+            peer === undefined
+              ? "This Host version does not support group member scheduled tasks; update codexhost and try again."
+              : `Remote peer “${peer.displayName}” does not support group member scheduled tasks; update the remote host.`,
+          );
+        }
+        throw error;
+      }
+    };
+
     rpc.register(GROUPS_SCHEDULES_LIST_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsSchedulesListParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_LIST_METHOD, {
+      const raw = await requestSchedule(peer, GROUPS_SCHEDULES_LIST_METHOD, {
         ...parsed,
         roomId: nativeRoomId,
       });
@@ -1930,7 +1950,7 @@ export class WebGroups {
     rpc.register(GROUPS_SCHEDULES_CREATE_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsSchedulesCreateParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_CREATE_METHOD, {
+      const raw = await requestSchedule(peer, GROUPS_SCHEDULES_CREATE_METHOD, {
         ...parsed,
         roomId: nativeRoomId,
       });
@@ -1941,7 +1961,7 @@ export class WebGroups {
     rpc.register(GROUPS_SCHEDULES_UPDATE_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsSchedulesUpdateParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_UPDATE_METHOD, {
+      const raw = await requestSchedule(peer, GROUPS_SCHEDULES_UPDATE_METHOD, {
         ...parsed,
         roomId: nativeRoomId,
       });
@@ -1952,7 +1972,7 @@ export class WebGroups {
     rpc.register(GROUPS_SCHEDULES_DELETE_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsSchedulesDeleteParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_DELETE_METHOD, {
+      const raw = await requestSchedule(peer, GROUPS_SCHEDULES_DELETE_METHOD, {
         ...parsed,
         roomId: nativeRoomId,
       });
@@ -1962,7 +1982,7 @@ export class WebGroups {
     rpc.register(GROUPS_SCHEDULES_RUN_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsSchedulesRunParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_RUN_METHOD, {
+      const raw = await requestSchedule(peer, GROUPS_SCHEDULES_RUN_METHOD, {
         ...parsed,
         roomId: nativeRoomId,
       });
@@ -1976,7 +1996,7 @@ export class WebGroups {
     rpc.register(GROUPS_SCHEDULES_LOGS_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsSchedulesLogsParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_SCHEDULES_LOGS_METHOD, {
+      const raw = await requestSchedule(peer, GROUPS_SCHEDULES_LOGS_METHOD, {
         ...parsed,
         roomId: nativeRoomId,
       });

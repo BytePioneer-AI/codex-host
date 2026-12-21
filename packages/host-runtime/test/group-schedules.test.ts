@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -175,6 +175,106 @@ describe("GroupScheduleManager", () => {
       // Removing member cleans up its schedules.
       reloaded.cleanupMember(room.roomId, TEST_MEMBER_ID);
       expect((await reloaded.list({ roomId: room.roomId })).schedules).toHaveLength(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("revalidates timer due items against concurrent disable/delete and suppresses logs after room cleanup", async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "ch-group-sched-race-"));
+    try {
+      let now = 1_700_000_000_000;
+      const room = makeRoom();
+      const dispatched: string[] = [];
+      let mgr!: GroupScheduleManager;
+      let secondId = "";
+
+      mgr = new GroupScheduleManager({
+        dataDir: tmp,
+        now: () => now,
+        getRoom: async (id) => (id === room.roomId ? room : null),
+        isMemberBusy: () => false,
+        dispatchScheduleWake: async (_r, _m, schedule) => {
+          dispatched.push(schedule.name);
+          if (schedule.name === "First" && secondId) {
+            await mgr.update({ roomId: room.roomId, scheduleId: secondId, enabled: false });
+          }
+          if (schedule.name === "RoomDeleted") {
+            mgr.cleanupRoom(room.roomId);
+          }
+          return { messageSeq: 1 };
+        },
+        onChanged: () => {},
+      });
+
+      await mgr.create({
+        roomId: room.roomId,
+        memberId: TEST_MEMBER_ID,
+        name: "First",
+        prompt: "run first",
+        kind: "interval",
+        intervalMinutes: 5,
+      });
+      const second = await mgr.create({
+        roomId: room.roomId,
+        memberId: TEST_MEMBER_ID,
+        name: "Second",
+        prompt: "run second",
+        kind: "interval",
+        intervalMinutes: 5,
+      });
+      secondId = second.schedule.scheduleId;
+
+      now += 6 * 60_000;
+      await mgr.tick();
+      expect(dispatched).toEqual(["First"]);
+
+      const third = await mgr.create({
+        roomId: room.roomId,
+        memberId: TEST_MEMBER_ID,
+        name: "RoomDeleted",
+        prompt: "trigger cleanup mid-flight",
+        kind: "interval",
+        intervalMinutes: 5,
+      });
+      await mgr.run({ roomId: room.roomId, scheduleId: third.schedule.scheduleId });
+      expect((await mgr.logs({ roomId: room.roomId })).logs).toHaveLength(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to overwrite corrupt store files and rolls back memory on persist failure", async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "ch-group-sched-corrupt-"));
+    try {
+      const storePath = path.join(tmp, "group-schedules.json");
+      writeFileSync(storePath, "{corrupt json", "utf8");
+      const room = makeRoom();
+      const diagnostics: unknown[] = [];
+
+      const mgr = new GroupScheduleManager({
+        dataDir: tmp,
+        getRoom: async (id) => (id === room.roomId ? room : null),
+        isMemberBusy: () => false,
+        dispatchScheduleWake: async () => ({ messageSeq: 1 }),
+        onChanged: () => {},
+        diagnose: (error) => diagnostics.push(error),
+      });
+
+      await expect(
+        mgr.create({
+          roomId: room.roomId,
+          memberId: TEST_MEMBER_ID,
+          name: "Should Fail",
+          prompt: "do not wipe store",
+          kind: "interval",
+          intervalMinutes: 10,
+        }),
+      ).rejects.toThrow(/load failure/i);
+
+      expect(readFileSync(storePath, "utf8")).toBe("{corrupt json");
+      expect((await mgr.list({ roomId: room.roomId })).schedules).toHaveLength(0);
+      expect(diagnostics.length).toBeGreaterThan(0);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

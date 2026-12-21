@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import {
   existsSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
   mkdirSync,
   rmSync,
@@ -12,10 +13,10 @@ import {
   renameSync,
   rmdirSync,
 } from "node:fs";
-import { realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolve as resolveModule } from "import-meta-resolve";
 import type {
   HarnessCredentialImports,
   HarnessCredentialTransfer,
@@ -110,30 +111,42 @@ function removeOwnedFiles(dir: string): void {
   }
 }
 
-/** Resolve the installed npm Pi, never a vendored SDK or an unrelated global install. */
+function resolvePiProviders(directory: string) {
+  const parent = pathToFileURL(path.join(directory, "package.json")).href;
+  const nested = path.join(directory, "node_modules/@earendil-works/pi-ai");
+  const sibling = path.join(path.dirname(directory), "pi-ai");
+  const root = existsSync(nested) ? nested : sibling;
+  // Honor import-only exports, but never follow Node's upward search beyond this installation.
+  function provider(id: string) {
+    const url = resolveModule(`@earendil-works/pi-ai/providers/${id}`, parent);
+    const local = path.relative(root, realpathSync(fileURLToPath(url)));
+    if (local === ".." || local.startsWith(`..${path.sep}`) || path.isAbsolute(local))
+      throw new Error("Pi provider is outside the selected Pi installation");
+    return url;
+  }
+  return { all: provider("all"), "openai-codex": provider("openai-codex"), xai: provider("xai") };
+}
+
+/** Resolve the installed Pi, never a vendored SDK or an unrelated global install. */
 async function installation(
   command: string | undefined,
   environment: NodeJS.ProcessEnv,
   authPath: string,
 ): Promise<PiCredentialInstallation> {
-  const executable = await realpath(
-    resolvePiExecutable({ ...(command ? { command } : {}), environment }),
-  );
+  const executable = resolvePiExecutable({ ...(command ? { command } : {}), environment });
   const directory = findPiPackageDirectory(executable);
   const cliEntry = directory ? findPiCliEntry(directory) : undefined;
   if (!directory || !cliEntry)
-    throw new Error("Pi credential import requires a supported npm Pi installation");
+    throw new Error(
+      "Pi credential import requires the official Pi installer or an npm installation",
+    );
+  const { all: catalog, ...providerModules } = resolvePiProviders(directory);
   // Native lock implementation coordinates with Pi's own auth.json writers.
   const storage = await import(
     pathToFileURL(path.join(directory, "dist/core/auth-storage.js")).href
   );
-  const ai = path.join(directory, "node_modules/@earendil-works/pi-ai/dist");
-  const all = await import(pathToFileURL(path.join(ai, "providers/all.js")).href);
+  const all = await import(catalog);
   const providers = all.getBuiltinProviders();
-  const providerModules = {
-    "openai-codex": pathToFileURL(path.join(ai, "providers/openai-codex.js")).href,
-    xai: pathToFileURL(path.join(ai, "providers/xai.js")).href,
-  };
   for (const [id, url] of Object.entries(providerModules)) {
     const module = await import(url);
     const provider = id === "xai" ? module.xaiProvider() : module.openaiCodexProvider();

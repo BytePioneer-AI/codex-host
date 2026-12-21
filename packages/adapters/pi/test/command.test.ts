@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,6 +29,69 @@ function writePiPackage(directory: string): void {
 }
 
 describe("Pi package discovery", () => {
+  function managedShell() {
+    const root = realpathSync(temporaryRoot());
+    const launcher = path.join(root, "agent/bin/pi");
+    const install = path.join(root, "agent/install");
+    mkdirSync(path.dirname(launcher), { recursive: true });
+    writeFileSync(
+      launcher,
+      `#!/bin/sh
+pi_current_file=$pi_agent_dir/install/current-version
+pi_release_dir=$pi_agent_dir/install/releases/$pi_current_version
+pi_release_bin=$pi_release_dir/node_modules/.bin/pi
+exec "$pi_release_bin" "$@"
+`,
+      "utf8",
+    );
+    const relative = "node_modules/@earendil-works/pi-coding-agent";
+    writePiPackage(path.join(root, relative));
+    const pkg = path.join(install, "releases/2.0.0-beta+1", relative);
+    writePiPackage(pkg);
+    mkdirSync(path.join(pkg, "dist/bundle"), { recursive: true });
+    writeFileSync(path.join(pkg, "dist/bundle/cli.js"), "", "utf8");
+    const current = path.join(install, "current-version");
+    writeFileSync(current, "2.0.0-beta+1\n", "utf8");
+    const marker = (type: string, entry: string) =>
+      writeFileSync(
+        path.join(install, "managed-install.json"),
+        JSON.stringify({
+          kind: "pi-managed-install",
+          schemaVersion: 1,
+          layout: "releases-v1",
+          entrypoint: { type, path: entry },
+        }),
+        "utf8",
+      );
+    return { root, launcher, pkg, current, marker };
+  }
+
+  it("binds the managed shell launcher to its marker and active release", () => {
+    const { launcher, pkg, current, marker } = managedShell();
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+    marker("symlink", launcher);
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+    marker("script", launcher);
+    expect(findPiPackageDirectory(launcher)).toBe(pkg);
+    writeFileSync(current, "../..\n", "utf8");
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+    writeFileSync(current, "2.0.0-beta+1\n", "utf8");
+    writeFileSync(launcher, "#!/bin/sh\nexit 1\n", "utf8");
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")("follows only a matching managed PATH link", () => {
+    const { root, launcher, pkg, marker } = managedShell();
+    const link = path.join(root, "pi");
+    symlinkSync(launcher, link);
+    marker("symlink", link);
+    expect(findPiPackageDirectory(link)).toBe(pkg);
+    expect(findPiPackageDirectory(launcher)).toBe(pkg);
+    rmSync(link);
+    symlinkSync(process.execPath, link);
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+  });
+
   it("finds the package next to a version-manager npm shim", () => {
     const versionRoot = path.join(temporaryRoot(), "nvm", "v24.13.1");
     mkdirSync(versionRoot, { recursive: true });

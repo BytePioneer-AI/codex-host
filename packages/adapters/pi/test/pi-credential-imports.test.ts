@@ -60,6 +60,75 @@ function setup(failWrite = false) {
   return { home, authPath, original, imports };
 }
 describe("Pi credential imports", () => {
+  function installedPi() {
+    const { home } = setup();
+    const prefix = path.join(home, "release");
+    const pkg = path.join(prefix, "node_modules/@earendil-works/pi-coding-agent");
+    const command = path.join(pkg, "cli.js");
+    mkdirSync(path.join(pkg, "dist/core"), { recursive: true });
+    writeFileSync(command, "", { mode: 0o755, encoding: "utf8" });
+    writeFileSync(
+      path.join(pkg, "package.json"),
+      JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "module", bin: "cli.js" }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(pkg, "dist/core/auth-storage.js"),
+      "export class FileAuthStorageBackend {}",
+      "utf8",
+    );
+    const imports = createPiCredentialImports({
+      command,
+      environment: { PI_CODING_AGENT_DIR: home },
+    });
+    return { imports, pkg, prefix, home };
+  }
+
+  function writeAi(base: string, oauth = true) {
+    const ai = path.join(base, "node_modules/@earendil-works/pi-ai");
+    mkdirSync(ai, { recursive: true });
+    writeFileSync(
+      path.join(ai, "package.json"),
+      JSON.stringify({
+        name: "@earendil-works/pi-ai",
+        type: "module",
+        exports: { "./providers/*": { import: "./*.js" } },
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(ai, "all.js"),
+      'export const getBuiltinProviders = () => ["builtin"];',
+      "utf8",
+    );
+    for (const [id, factory] of [
+      ["openai-codex", "openaiCodexProvider"],
+      ["xai", "xaiProvider"],
+    ]) {
+      writeFileSync(
+        path.join(ai, `${id}.js`),
+        `export const ${factory} = () => ({ auth: { oauth: ${oauth} }, getModels: () => [{}] });`,
+        "utf8",
+      );
+    }
+  }
+
+  it.each(["nested", "hoisted"])("uses %s Pi provider import exports", async (layout) => {
+    const { imports, pkg, prefix } = installedPi();
+    if (layout === "nested") writeAi(prefix, false);
+    writeAi(layout === "nested" ? pkg : prefix);
+    expect(await imports.list()).toEqual([]);
+    await expect(imports.add("builtin", credential)).rejects.toThrow("already exists");
+  });
+
+  it("rejects unrelated ancestor providers and preserves the OAuth check", async () => {
+    const { imports, prefix, home } = installedPi();
+    writeAi(home);
+    await expect(imports.list()).rejects.toThrow();
+    writeAi(prefix, false);
+    await expect(imports.list()).rejects.toThrow("does not support subscription imports");
+  });
+
   it("adds an independent provider and never takes ownership of existing auth", async () => {
     const { home, authPath, imports } = setup();
     await imports.add("codex", credential);

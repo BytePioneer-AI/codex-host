@@ -1139,7 +1139,7 @@ export const SessionNodeItem = memo(
                     <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
                   ) : !row.blank ? (
                     <RelativeTimeLabel
-                      updatedAt={row.updatedAt}
+                      updatedAt={!expanded && tree !== undefined ? tree.updatedAt : row.updatedAt}
                       now={now}
                       variant="compact"
                       t={t}

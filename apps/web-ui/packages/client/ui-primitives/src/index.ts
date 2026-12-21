@@ -87,6 +87,38 @@ export type {
   ImageAnnotatorLabels,
   ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
+export {
+  PAN_EDGE_PADDING,
+  SMALL_AUTO_MAX_ZOOM,
+  TALL_IMAGE_MIN_RATIO,
+  ZOOM_STEPS,
+  clamp,
+  clampPan,
+  clientToImagePoint,
+  computeActualTarget,
+  computeDoubleClickTarget,
+  computeFitTarget,
+  computeFitWidthTarget,
+  computeInitialViewport,
+  computeStageBounds,
+  computeWheelZoom,
+  computeZoomLimits,
+  detectZoomPreset,
+  getImageVisualRect,
+  isPointInRect,
+  normalizeWheelDelta,
+  stepZoom,
+  zoomAtAnchor,
+} from "./image-viewport-math.ts";
+export type {
+  InitialViewportMode,
+  InitialViewportResult,
+  StageBounds,
+  ViewportState,
+  VisualRect,
+  ZoomLimits,
+  ZoomPreset,
+} from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 

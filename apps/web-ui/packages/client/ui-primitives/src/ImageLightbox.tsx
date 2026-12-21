@@ -209,11 +209,11 @@ export function ImageLightbox({
   useBackDismiss(closeRef, activeOpen, onClose);
 
   useEffect(() => {
-    if (!mounted) return;
+    if (!mounted || annotatable) return;
     // Keep the gesture state when a thumbnail is replaced by the original image.
     if (viewRef.current && imageRef.current)
       return bindTouchZoom(viewRef.current, imageRef.current);
-  }, [mounted, snapshot?.src]);
+  }, [annotatable, mounted, snapshot?.src]);
 
   useEffect(() => {
     if (!activeOpen) return;
@@ -340,12 +340,13 @@ export function ImageLightbox({
           />
           {snapshot.annotate !== undefined && (
             <ImageAnnotatorOverlay
-              key={sessionId}
+              key={nav !== undefined ? `${sessionId}:${snapshot.src}` : sessionId}
               imageRef={imageRef}
               dialogRef={viewRef}
               src={snapshot.src}
               fileName={snapshot.annotate.fileName ?? snapshot.alt}
               labels={snapshot.labels.annotator}
+              hasNavigation={nav !== undefined}
               onInsert={snapshot.annotate.onInsert}
               onReplace={snapshot.annotate.onReplace}
               onClose={() => {

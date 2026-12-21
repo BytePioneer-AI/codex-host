@@ -18,8 +18,8 @@ import { useCalendarDay } from "./use-calendar-day.ts";
 import css from "./MessageIconActions.module.css";
 
 export interface MessageIconActionsProps {
-  /** Plain text the copy action writes. */
-  text: string;
+  /** Plain text the copy action writes; omission hides the copy button. */
+  text?: string | undefined;
   /** Unix epoch ms for the clock label; omitted for transient messages. */
   time?: number | undefined;
   /** Clock before icons (user) or after (assistant). */
@@ -90,7 +90,7 @@ export function MessageIconActions({
     [],
   );
   const onCopy = useCallback(() => {
-    if (copied || copyPending.current) return;
+    if (text === undefined || copied || copyPending.current) return;
     const epoch = copyEpoch.current;
     copyPending.current = true;
     void writeClipboard(text).then((ok) => {
@@ -142,24 +142,26 @@ export function MessageIconActions({
       data-actions-busy={branchPending || undefined}
     >
       {clock === "start" ? clockEl : null}
-      <Tooltip label={copied ? t("copied") : t("copy")} side="bottom" portal>
-        <button
-          type="button"
-          className={css.action}
-          data-copied={copied || undefined}
-          aria-label={copied ? t("copied") : t("copy")}
-          onClick={onCopy}
-        >
-          <span className={css.glyphStack} aria-hidden="true">
-            <span className={css.primaryGlyph}>
-              <IconCopyOutlineMedium aria-hidden="true" />
+      {text !== undefined && (
+        <Tooltip label={copied ? t("copied") : t("copy")} side="bottom" portal>
+          <button
+            type="button"
+            className={css.action}
+            data-copied={copied || undefined}
+            aria-label={copied ? t("copied") : t("copy")}
+            onClick={onCopy}
+          >
+            <span className={css.glyphStack} aria-hidden="true">
+              <span className={css.primaryGlyph}>
+                <IconCopyOutlineMedium aria-hidden="true" />
+              </span>
+              <span className={css.secondaryGlyph}>
+                <IconCheckOutlineMedium aria-hidden="true" />
+              </span>
             </span>
-            <span className={css.secondaryGlyph}>
-              <IconCheckOutlineMedium aria-hidden="true" />
-            </span>
-          </span>
-        </button>
-      </Tooltip>
+          </button>
+        </Tooltip>
+      )}
       {onBringToMain !== undefined && (
         <Tooltip label={bringLabel} side="bottom" portal>
           <button

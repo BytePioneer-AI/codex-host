@@ -1,5 +1,5 @@
 /** Compact, immediate-save choice used by both permanent preference entrances. */
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type CSSProperties } from "react";
 import { preferenceRowStyles as rowCss } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceBrowserProps } from "./contract/slots.ts";
 import type { ThreadTreeCollapseStyle } from "./workspace-preferences.ts";
@@ -44,6 +44,11 @@ export function ThreadTreeStyleOptions({
 }: ThreadTreeStyleProps & { settings?: boolean }) {
   const name = useId();
   const { busy, failed, save } = useThreadTreeStyleSave(setStyle);
+  const selectedIndex = Math.max(0, THREAD_TREE_STYLES.indexOf(style));
+  const indicatorStyle = {
+    "--dsh-choice-count": String(THREAD_TREE_STYLES.length),
+    "--dsh-choice-index": String(selectedIndex),
+  } as CSSProperties;
   return (
     <div className={settings ? rowCss.row : css.options}>
       <div className={`${rowCss.rowText} ${settings ? css.settingsText : ""}`}>
@@ -57,7 +62,8 @@ export function ThreadTreeStyleOptions({
         )}
       </div>
       <div
-        className={rowCss.choices}
+        className={`${rowCss.choices} ${rowCss.choicesSliding}`}
+        style={indicatorStyle}
         role="radiogroup"
         aria-labelledby={name}
         aria-describedby={settings ? `${name}-description` : undefined}
@@ -86,6 +92,7 @@ export function ThreadTreeStyleOptions({
           buttons[next]?.click();
         }}
       >
+        <span aria-hidden="true" className={rowCss.choiceIndicator} />
         {THREAD_TREE_STYLES.map((value) => (
           <button
             key={value}

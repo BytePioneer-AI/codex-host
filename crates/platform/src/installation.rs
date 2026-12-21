@@ -138,6 +138,44 @@ fn windows_api_error(context: &str, error: windows::core::Error) -> PlatformErro
     PlatformError::Invalid(format!("{context}: {error}"))
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn select_windows_app_user_model_id(
+    app_user_model_ids: &[String],
+) -> Result<String, PlatformError> {
+    match app_user_model_ids {
+        [] => Err(PlatformError::Invalid(
+            "Codex AppX package exposed no application entries".into(),
+        )),
+        [single] => {
+            if single.trim().is_empty() {
+                Err(PlatformError::Invalid(
+                    "Codex AppX package exposed a blank AppUserModelId".into(),
+                ))
+            } else {
+                Ok(single.clone())
+            }
+        }
+        multiple => {
+            let mut primary_matches = multiple.iter().filter(|entry| {
+                entry.rsplit_once('!').is_some_and(|(prefix, app_id)| {
+                    !prefix.trim().is_empty() && app_id.eq_ignore_ascii_case("App")
+                })
+            });
+            match (primary_matches.next(), primary_matches.next()) {
+                (Some(selected), None) => Ok(selected.clone()),
+                (None, _) => Err(PlatformError::Invalid(format!(
+                    "Codex AppX package exposed multiple application entries without a !App entry: {}",
+                    multiple.join(", ")
+                ))),
+                (Some(_), Some(_)) => Err(PlatformError::Invalid(format!(
+                    "Codex AppX package exposed multiple !App application entries: {}",
+                    multiple.join(", ")
+                ))),
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn discover_installed_windows_package() -> Result<WindowsPackageDetails, PlatformError> {
     let manager = PackageManager::new()
@@ -177,20 +215,19 @@ fn discover_installed_windows_package() -> Result<WindowsPackageDetails, Platfor
         let app_entries = package.GetAppListEntries().map_err(|error| {
             windows_api_error("cannot enumerate Codex package applications", error)
         })?;
-        if app_entries
+        let entry_count = app_entries
             .Size()
-            .map_err(|error| windows_api_error("cannot count Codex package applications", error))?
-            != 1
-        {
-            return Err(PlatformError::Invalid(
-                "Codex AppX package must expose exactly one application entry".into(),
-            ));
-        }
-        let app_user_model_id = app_entries
-            .GetAt(0)
-            .and_then(|entry| entry.AppUserModelId())
-            .map_err(|error| windows_api_error("cannot read Codex AppUserModelId", error))?
-            .to_string_lossy();
+            .map_err(|error| windows_api_error("cannot count Codex package applications", error))?;
+        let app_user_model_ids = (0..entry_count)
+            .map(|index| {
+                app_entries
+                    .GetAt(index)
+                    .and_then(|entry| entry.AppUserModelId())
+                    .map_err(|error| windows_api_error("cannot read Codex AppUserModelId", error))
+                    .map(|value| value.to_string_lossy())
+            })
+            .collect::<Result<Vec<_>, PlatformError>>()?;
+        let app_user_model_id = select_windows_app_user_model_id(&app_user_model_ids)?;
         let install_root = package
             .InstalledLocation()
             .and_then(|folder| folder.Path())
@@ -1830,5 +1867,132 @@ mod windows_store_owl_tests {
         assert!(store_installation.is_windows_store_owl());
 
         fs::remove_dir_all(root).expect("remove owl fixture");
+    }
+}
+
+#[cfg(test)]
+mod windows_app_user_model_id_tests {
+    use super::select_windows_app_user_model_id;
+    use crate::PlatformError;
+
+    fn ids(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn selects_single_non_blank_entry() {
+        assert_eq!(
+            select_windows_app_user_model_id(&ids(&["OpenAI.Codex_2p2nqsd0c76g0!App"]))
+                .expect("select single !App entry"),
+            "OpenAI.Codex_2p2nqsd0c76g0!App"
+        );
+        assert_eq!(
+            select_windows_app_user_model_id(&ids(&["OpenAI.Codex_2p2nqsd0c76g0!Legacy"]))
+                .expect("select single custom entry"),
+            "OpenAI.Codex_2p2nqsd0c76g0!Legacy"
+        );
+    }
+
+    #[test]
+    fn selects_app_entry_when_skydive_is_also_present_in_either_order() {
+        let app_first = ids(&[
+            "OpenAI.Codex_2p2nqsd0c76g0!App",
+            "OpenAI.Codex_2p2nqsd0c76g0!Skydive",
+        ]);
+        assert_eq!(
+            select_windows_app_user_model_id(&app_first).expect("select !App when listed first"),
+            "OpenAI.Codex_2p2nqsd0c76g0!App"
+        );
+
+        let skydive_first = ids(&[
+            "OpenAI.Codex_2p2nqsd0c76g0!Skydive",
+            "OpenAI.Codex_2p2nqsd0c76g0!App",
+        ]);
+        assert_eq!(
+            select_windows_app_user_model_id(&skydive_first)
+                .expect("select !App when listed second"),
+            "OpenAI.Codex_2p2nqsd0c76g0!App"
+        );
+    }
+
+    #[test]
+    fn matches_app_entry_case_insensitively() {
+        let entries = ids(&[
+            "OpenAI.Codex_2p2nqsd0c76g0!Skydive",
+            "OpenAI.Codex_2p2nqsd0c76g0!app",
+        ]);
+        assert_eq!(
+            select_windows_app_user_model_id(&entries).expect("select lowercase !app entry"),
+            "OpenAI.Codex_2p2nqsd0c76g0!app"
+        );
+    }
+
+    #[test]
+    fn rejects_empty_list_and_blank_single_entry() {
+        assert!(matches!(
+            select_windows_app_user_model_id(&[]),
+            Err(PlatformError::Invalid(_))
+        ));
+        assert!(matches!(
+            select_windows_app_user_model_id(&ids(&[""])),
+            Err(PlatformError::Invalid(_))
+        ));
+        assert!(matches!(
+            select_windows_app_user_model_id(&ids(&["   "])),
+            Err(PlatformError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_ambiguous_multiple_entries_without_valid_app_match() {
+        let no_app = ids(&[
+            "OpenAI.Codex_2p2nqsd0c76g0!Skydive",
+            "OpenAI.Codex_2p2nqsd0c76g0!Helper",
+        ]);
+        let error = select_windows_app_user_model_id(&no_app)
+            .expect_err("reject multiple entries without !App");
+        assert!(matches!(
+            error,
+            PlatformError::Invalid(message)
+                if message.contains("OpenAI.Codex_2p2nqsd0c76g0!Skydive")
+                    && message.contains("OpenAI.Codex_2p2nqsd0c76g0!Helper")
+        ));
+
+        let empty_prefix = ids(&["!App", "OpenAI.Codex_2p2nqsd0c76g0!Skydive"]);
+        let error = select_windows_app_user_model_id(&empty_prefix)
+            .expect_err("reject !App entry with empty prefix");
+        assert!(matches!(
+            error,
+            PlatformError::Invalid(message)
+                if message.contains("!App")
+                    && message.contains("OpenAI.Codex_2p2nqsd0c76g0!Skydive")
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_app_entries() {
+        let case_conflict = ids(&[
+            "OpenAI.Codex_2p2nqsd0c76g0!App",
+            "OpenAI.Codex_2p2nqsd0c76g0!app",
+        ]);
+        let error = select_windows_app_user_model_id(&case_conflict)
+            .expect_err("reject duplicate !App entries with different case");
+        assert!(matches!(
+            error,
+            PlatformError::Invalid(message)
+                if message.contains("OpenAI.Codex_2p2nqsd0c76g0!App")
+                    && message.contains("OpenAI.Codex_2p2nqsd0c76g0!app")
+        ));
+
+        let exact_duplicate = ids(&[
+            "OpenAI.Codex_2p2nqsd0c76g0!App",
+            "OpenAI.Codex_2p2nqsd0c76g0!App",
+        ]);
+        let error = select_windows_app_user_model_id(&exact_duplicate)
+            .expect_err("reject exact duplicate !App entries");
+        assert!(matches!(
+            error,
+            PlatformError::Invalid(message) if message.contains("OpenAI.Codex_2p2nqsd0c76g0!App")
+        ));
     }
 }

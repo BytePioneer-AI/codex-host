@@ -1467,6 +1467,35 @@ setInterval(() => {{
         }
         // A service handoff leaves Host online until the Updater stops it.
         assert!(fixture.root.join("shared-host-ready.json").exists());
+        #[cfg(target_os = "macos")]
+        {
+            let snapshot =
+                codexhost_platform::process_snapshot(updater).expect("observe handed-off updater");
+            assert_eq!(
+                snapshot.parent_id, 1,
+                "macOS updater must be reparented to launchd"
+            );
+            assert_eq!(
+                snapshot.process_group_id, updater,
+                "macOS updater must lead its own process group"
+            );
+            let uid_output = Command::new("/usr/bin/id").arg("-u").output().unwrap();
+            assert!(uid_output.status.success());
+            let uid = String::from_utf8_lossy(&uid_output.stdout)
+                .trim()
+                .to_owned();
+            let domain = Command::new("/bin/launchctl")
+                .args(["print", &format!("gui/{uid}")])
+                .output()
+                .unwrap();
+            if domain.status.success() {
+                let listing = String::from_utf8_lossy(&domain.stdout);
+                assert!(
+                    !listing.contains("ai.bytepioneer.codexhost.updater."),
+                    "trampoline launchd job must be unloaded before handoff completes so loginwindow cannot attribute it to an app coalition"
+                );
+            }
+        }
         if attempt == 2 {
             let stopped = fixture.command("host", "stop").output().unwrap();
             assert!(

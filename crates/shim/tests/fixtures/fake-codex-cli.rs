@@ -366,6 +366,7 @@ fn main() {
 
     if env::var_os("FAKE_CODEX_PRINT_PROXY_ENV").is_some() {
         for name in [
+            "CODEXHOST_SYSTEM_HTTP_PROXY",
             "HTTP_PROXY",
             "http_proxy",
             "HTTPS_PROXY",

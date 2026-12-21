@@ -13,6 +13,15 @@ import type { JsonObject, JsonValue } from "./json-value.js";
 
 const reservedName = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/iu;
 export const HOST_EXTENSION_PAGE_API_VERSION = 1;
+/** Declaring this permission in `manifest.permissions` allows a backend to subscribe to
+ * `ctx.notifications`. Manifests without it cannot subscribe. */
+export const HOST_EXTENSION_NOTIFICATION_PERMISSION = "notifications:subscribe";
+const hostExtensionPermissionSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)*$/u, "Invalid extension permission");
 export const hostExtensionIdSchema = desktopExtensionIdSchema.refine(
   (id) => !reservedName.test(id),
   "Reserved extension ID",
@@ -91,6 +100,11 @@ export const hostExtensionManifestV2Schema = z
     ),
     categories: legacy.categories,
     settingsSchema: legacy.settingsSchema,
+    permissions: z
+      .array(hostExtensionPermissionSchema)
+      .max(16)
+      .refine((items) => new Set(items).size === items.length, "Duplicate permissions")
+      .optional(),
     slots: legacy.slots.removeDefault().optional(),
     page: z
       .strictObject({
@@ -138,6 +152,12 @@ export const hostExtensionManifestV2Schema = z
 export type HostExtensionManifestV2 = z.infer<typeof hostExtensionManifestV2Schema>;
 /** Both on-disk versions are exposed to consumers in canonical v2 form. */
 export type HostExtensionManifest = HostExtensionManifestV2;
+export function hostExtensionHasPermission(
+  manifest: Pick<HostExtensionManifest, "permissions">,
+  permission: string,
+): boolean {
+  return manifest.permissions?.includes(permission) === true;
+}
 export type HostExtensionLocalizedText = HostExtensionManifest["name"];
 export type HostExtensionCategory = NonNullable<HostExtensionManifest["categories"]>[number];
 export type HostExtensionSettingField = NonNullable<

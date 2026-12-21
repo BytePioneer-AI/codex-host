@@ -15,8 +15,6 @@ export interface RelaySettings {
   relayV2AccessKey?: string | undefined;
   relayV2Pin?: string | undefined;
   relayV2WebEntryUrl?: string | undefined;
-  relayV2NodeId?: string | undefined;
-  relayV2AllowCommunity?: boolean | undefined;
 }
 
 /** Infer legacy files from the control address without changing their saved assignment. */
@@ -40,8 +38,13 @@ export function relayV2Url(settings: RelaySettings): string | undefined {
 }
 
 export function relayV2WebEntryUrl(settings: RelaySettings): string {
+  // Pin official Relay v2 strictly to the official HTTPS entry URL so saved self-hosted
+  // overrides can never hijack official links or node directory requests.
+  if (relayKind(settings) === "official") {
+    return OFFICIAL_RELAY_V2_WEB_ENTRY_URL;
+  }
   if (settings.relayV2WebEntryUrl) return settings.relayV2WebEntryUrl;
-  if (relayKind(settings) === "self-hosted" && settings.relayV2Url) {
+  if (settings.relayV2Url) {
     return settings.relayV2Url
       .replace(/^wss:/i, "https:")
       .replace(/^ws:/i, "http:")

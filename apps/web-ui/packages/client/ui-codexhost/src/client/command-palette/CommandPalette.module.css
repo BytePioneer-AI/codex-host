@@ -152,84 +152,31 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
   min-width: 0;
-  padding: 7px 12px;
+  padding: 6px 12px;
   background: var(--dsw-specific-sidebar-fill);
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
 }
 
-.scopeBar::-webkit-scrollbar {
-  display: none;
+.scopeTabs {
+  width: 100%;
+  --dsh-st-h: 28px;
+  --dsh-st-px: 10px;
+  --dsh-st-pad: 1px;
+  --dsh-st-track: transparent;
+  --dsh-st-card: var(--dsw-alias-button-floating-fill);
+  --dsh-st-card-shadow: var(--dsw-control-shadow);
 }
 
-.scopeTab {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-  touch-action: manipulation;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy);
+.scopeTabs [role="tab"],
+.scopeTabs [role="tablist"] > [aria-hidden="true"] {
+  border-radius: var(--dsw-radius-pill);
 }
 
-.scopeTab:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
-.scopeTabActive {
-  background: var(--dsw-alias-button-floating-fill);
-  color: var(--dsw-alias-label-primary);
-  box-shadow: var(--dsw-control-shadow);
-}
-
-.scopeTabActive:hover {
-  background: var(--dsw-alias-button-floating-fill);
-}
-
-.scopeTab:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-.scopeCount {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 15px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--dsw-alias-label-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
-.scopeTabActive .scopeCount {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+/* Modal enters with scale(< 1); keep tab buttons at natural layout width so
+ * getBoundingClientRect() measurement mid-enter never clamps labels with ellipsis. */
+.scopeTabs [role="tab"] {
+  width: auto !important;
 }
 
 /* ==================== Results Body ==================== */
@@ -653,11 +600,6 @@
 }
 
 @media (pointer: coarse) {
-  .scopeTab {
-    min-height: 44px;
-    padding: 0 12px;
-  }
-
   .itemRow {
     min-height: 44px;
     padding: 8px 10px;
@@ -683,7 +625,6 @@
   .searchIcon,
   .itemRow,
   .itemIcon,
-  .scopeTab,
   .clearButton,
   .escBadge,
   .projectAction {

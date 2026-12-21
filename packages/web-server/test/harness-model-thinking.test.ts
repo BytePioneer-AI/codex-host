@@ -50,3 +50,82 @@ it("does not offer other Models' Thinking options for a complete catalog", () =>
     });
   }
 });
+
+it("does not smear activeModel Extra/xhigh onto Antigravity models capped at High or without thinking", () => {
+  const inspection = harnessInspectionSchema.parse({
+    status: "ready",
+    catalog: {
+      models: [
+        {
+          ref: { id: "gemini-4-neon" },
+          label: "Gemini Neon",
+          supportedThinkingOptionIds: ["low", "medium", "high", "xhigh"],
+        },
+        {
+          ref: { id: "gemini-4-carbon" },
+          label: "Gemini Carbon",
+          supportedThinkingOptionIds: ["low", "medium", "high"],
+        },
+        {
+          ref: { id: "gemini-pro-orchestrator-neon" },
+          label: "Orchestrator (Neon)",
+          supportedThinkingOptionIds: [],
+        },
+        {
+          ref: { id: "custom-proxy" },
+          label: "Custom Proxy",
+        },
+      ],
+      defaultModel: { id: "gemini-4-neon" },
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "XHigh" },
+      ],
+      defaultThinkingOptionId: "xhigh",
+      thinkingOptionsScope: "activeModel",
+    },
+    capabilities: {
+      configuration: {
+        selectModel: true,
+        selectThinkingOption: true,
+        selectPermissionMode: false,
+      },
+      history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+    },
+  });
+  assert.equal(inspection.status, "ready");
+  const group = groupOf("antigravity", "Antigravity", inspection);
+  const neon = group.models.find((m) => m.id === "gemini-4-neon");
+  const carbon = group.models.find((m) => m.id === "gemini-4-carbon");
+  const orchestrator = group.models.find((m) => m.id === "gemini-pro-orchestrator-neon");
+  const proxy = group.models.find((m) => m.id === "custom-proxy");
+
+  assert.deepEqual(neon?.reasoning, {
+    efforts: [
+      { id: "low", name: "Low" },
+      { id: "medium", name: "Medium" },
+      { id: "high", name: "High" },
+      { id: "xhigh", name: "XHigh" },
+    ],
+    defaultEffort: "xhigh",
+  });
+  assert.deepEqual(carbon?.reasoning, {
+    efforts: [
+      { id: "low", name: "Low" },
+      { id: "medium", name: "Medium" },
+      { id: "high", name: "High" },
+    ],
+  });
+  assert.equal(orchestrator?.reasoning, undefined);
+  assert.deepEqual(proxy?.reasoning, {
+    efforts: [
+      { id: "low", name: "Low" },
+      { id: "medium", name: "Medium" },
+      { id: "high", name: "High" },
+      { id: "xhigh", name: "XHigh" },
+    ],
+    defaultEffort: "xhigh",
+  });
+});

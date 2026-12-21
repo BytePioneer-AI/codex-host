@@ -24,27 +24,16 @@ import {
   type GitHubStarPromptActionParams,
   type GitHubStarPromptState,
   type GitHubStarState,
-  GROUPS_ADD_MEMBER_METHOD,
-  GROUPS_CANCEL_WAKE_METHOD,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUPS_CHANGED_EVENT,
-  GROUPS_CREATE_METHOD,
-  GROUPS_DELETE_METHOD,
-  GROUPS_GET_METHOD,
-  GROUPS_INSPECT_CWD_METHOD,
-  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
-  GROUPS_INSPECT_USAGE_METHOD,
-  GROUPS_COMPACT_MEMBER_METHOD,
-  GROUPS_LIST_METHOD,
-  GROUPS_POST_MESSAGE_METHOD,
-  GROUPS_READ_MEMORY_METHOD,
-  GROUPS_READ_MESSAGES_METHOD,
-  GROUPS_REMOVE_MEMBER_METHOD,
-  GROUPS_STOP_METHOD,
-  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
-  GROUPS_UPDATE_MEMBER_METHOD,
-  GROUPS_UPDATE_MEMORY_METHOD,
-  GROUPS_UPDATE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_RPC_METHODS,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
   HOST_EXTENSIONS_RPC,
+  THREAD_QUESTIONS_UPDATED_METHOD,
   ROLES_AVATAR_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_CHANGED_EVENT,
@@ -159,9 +148,13 @@ import {
   codexAccountListResultSchema,
   externalThreadForkParamsSchema,
   externalThreadForkResultSchema,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  threadHandoffCapabilitiesResultSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
+  type HostThreadId,
+  type ThreadHandoffCapabilitiesResult,
   type ThreadHandoffParams,
   type ThreadHandoffResult,
   harnessCommandCatalogSchema,
@@ -283,7 +276,7 @@ export const HARNESS_ACCOUNT_SOURCES_METHOD = "codexhost/harness/accounts/source
 export const HARNESS_ACCOUNT_INSPECT_METHOD = "codexhost/harness/accounts/inspect";
 export const HARNESS_WEB_UI_OPEN_METHOD = "codexhost/harness/web-ui/open";
 export const THREAD_FORK_METHOD = "codexhost/thread/fork";
-export { THREAD_HANDOFF_METHOD };
+export { THREAD_HANDOFF_CAPABILITIES_METHOD, THREAD_HANDOFF_METHOD };
 export const THREAD_INSPECT_METHOD = "codexhost/thread/inspect";
 export const HARNESS_COMMANDS_INSPECT_METHOD = "codexhost/harness/commands/inspect";
 export const THREAD_COMMANDS_INSPECT_METHOD = "codexhost/thread/commands/inspect";
@@ -446,6 +439,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   subscribeSkillsChanged?(listener: (params: SkillsChangedParams) => void): () => void;
   clientForHost?(hostId: string): RendererModelClient | null;
   forkThread(input: ExternalThreadForkParams): Promise<ExternalThreadForkResult>;
+  handoffCapabilities?(input: {
+    sourceThreadId: HostThreadId;
+  }): Promise<ThreadHandoffCapabilitiesResult>;
   handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult>;
   inspectHarness(
     input: HarnessInspectParams,
@@ -522,6 +518,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
     params?: Record<string, unknown>,
   ): Promise<T>;
   subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
+  subscribeInteractionsChanged?(listener: (params: { threadId?: string }) => void): () => void;
   subscribeRolesChanged?(listener: () => void): () => void;
   subscribeThreadTreeChanged?(listener: () => void): () => void;
 }
@@ -938,6 +935,24 @@ export function createRendererModelClient(
       const params = externalThreadForkParamsSchema.parse(input);
       const result = await manager.sendRequest(THREAD_FORK_METHOD, params);
       return externalThreadForkResultSchema.parse(result);
+    },
+    async handoffCapabilities(input: {
+      sourceThreadId: HostThreadId;
+    }): Promise<ThreadHandoffCapabilitiesResult> {
+      const sourceThreadId = hostThreadIdSchema.parse(input.sourceThreadId);
+      // Asked directly rather than through the remembering sender: a mixed local/shared
+      // Host or an updated remote Host can vary per Thread or after in-place upgrades.
+      try {
+        const result = await source.sendRequest(THREAD_HANDOFF_CAPABILITIES_METHOD, {
+          sourceThreadId,
+        });
+        return threadHandoffCapabilitiesResultSchema.parse(result);
+      } catch (error) {
+        if (isUnsupportedMethod(error, THREAD_HANDOFF_CAPABILITIES_METHOD)) {
+          return { watchRebindV1: false };
+        }
+        throw error;
+      }
     },
     async handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult> {
       const params = threadHandoffParamsSchema.parse(input);
@@ -1495,6 +1510,13 @@ export function createRendererModelClient(
       if (!ALLOWED_DESKTOP_SURFACE_METHODS.has(method)) {
         throw new Error(`Unsupported Desktop surface method: ${method}`);
       }
+      if (
+        method === GROUPS_UPLOAD_ATTACHMENT_METHOD &&
+        typeof params.dataBase64 === "string" &&
+        params.dataBase64.length > GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH
+      ) {
+        throw new Error("Group attachment payload exceeds the 10 MiB RPC limit");
+      }
       return (await manager.sendRequest(method, params)) as T;
     },
     subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
@@ -1506,6 +1528,29 @@ export function createRendererModelClient(
         const roomId = typeof params.roomId === "string" ? params.roomId : undefined;
         listener(roomId !== undefined ? { roomId } : {});
       });
+    },
+    subscribeInteractionsChanged(listener: (params: { threadId?: string }) => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      const methods = [
+        THREAD_QUESTIONS_UPDATED_METHOD,
+        "item/tool/requestUserInput",
+        "serverRequest/resolved",
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "mcpServer/elicitation/request",
+      ];
+      const unsubscribers = methods.map((method) =>
+        notifications.addNotificationCallback!(method, (notification) => {
+          if (!isRecord(notification) || notification.method !== method) return;
+          const params = isRecord(notification.params) ? notification.params : {};
+          const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+          listener(threadId !== undefined ? { threadId } : {});
+        }),
+      );
+      return () => {
+        for (const unsubscribe of unsubscribers) unsubscribe();
+      };
     },
     subscribeRolesChanged(listener: () => void): () => void {
       const notifications = notificationTarget(source);
@@ -1527,25 +1572,12 @@ export function createRendererModelClient(
 }
 
 const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
-  GROUPS_LIST_METHOD,
-  GROUPS_GET_METHOD,
-  GROUPS_CREATE_METHOD,
-  GROUPS_UPDATE_METHOD,
-  GROUPS_STOP_METHOD,
-  GROUPS_CANCEL_WAKE_METHOD,
-  GROUPS_DELETE_METHOD,
-  GROUPS_ADD_MEMBER_METHOD,
-  GROUPS_UPDATE_MEMBER_METHOD,
-  GROUPS_REMOVE_MEMBER_METHOD,
-  GROUPS_POST_MESSAGE_METHOD,
-  GROUPS_READ_MESSAGES_METHOD,
-  GROUPS_READ_MEMORY_METHOD,
-  GROUPS_UPDATE_MEMORY_METHOD,
-  GROUPS_INSPECT_CWD_METHOD,
-  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
-  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
-  GROUPS_INSPECT_USAGE_METHOD,
-  GROUPS_COMPACT_MEMBER_METHOD,
+  ...GROUPS_RPC_METHODS,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   HARNESS_INSPECT_METHOD,
   ROLES_LIST_METHOD,
   ROLES_GET_METHOD,
@@ -1556,6 +1588,9 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   ROLES_AVATAR_METHOD,
   "codexhost/thread/tree/read",
   "thread/list",
+  "thread/read",
+  "thread/turns/list",
+  "turn/interrupt",
   "model/list",
   "config/read",
 ]);

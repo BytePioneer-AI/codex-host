@@ -3,7 +3,7 @@ import type * as ChildProcess from "node:child_process";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ClientChannelDescriptor } from "@codexhost/shared-contracts";
 
@@ -245,6 +245,22 @@ it.each(["0", "1"])(
     expect(options.env.PATH).toBe(process.env.PATH);
   },
 );
+
+it("lets a cold Host discover its own system proxy without losing explicit settings", async () => {
+  const f = await fixture();
+  const url = "http://127.0.0.1:3128";
+  vi.stubEnv("HTTP_PROXY", url);
+  vi.stubEnv("CODEXHOST_SYSTEM_HTTP_PROXY", createHash("sha256").update(url).digest("hex"));
+  vi.stubEnv("HTTPS_PROXY", url);
+  native.mockImplementation((_file, _args, _options, callback) => {
+    void f.save(f.descriptor).then(() => callback(null, "", ""), callback);
+  });
+  await ensureHostService(f.launch);
+  const { env } = native.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
+  expect(env).not.toHaveProperty("HTTP_PROXY");
+  expect(env).not.toHaveProperty("CODEXHOST_SYSTEM_HTTP_PROXY");
+  expect(env.HTTPS_PROXY).toBe(url);
+});
 
 it("does not preserve relative npm installation paths", async () => {
   const f = await fixture();

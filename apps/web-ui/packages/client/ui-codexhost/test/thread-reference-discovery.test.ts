@@ -190,4 +190,99 @@ describe("registerThreadReferenceDiscovery caching and limits", () => {
     );
     expect(third.map((item) => item.label)).toEqual(["Fresh Thread"]);
   });
+
+  it("returns existing session candidates immediately without blocking on background refresh", async () => {
+    const rows = [makeRow(0), makeRow(1)];
+    let resolveRefresh: (() => void) | undefined;
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+    const sessionsList = createSnapshotStore({
+      ids: rows.map((row) => row.id),
+      byId,
+    });
+    const workspacesList = createSnapshotStore({
+      items: [{ title: "Workspace One", sessionIds: rows.map((row) => row.id) }],
+      archivedSessionIds: [] as SessionId[],
+    });
+    const refresh = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    let registered: InputTriggerSource | undefined;
+    registerThreadReferenceDiscovery({
+      locale: { bind: () => (key: string) => key },
+      sessions: { list: sessionsList, subagentAddress: () => undefined, refresh },
+      workspaces: { list: workspacesList },
+      inputTriggers: {
+        registerSource: (source: InputTriggerSource) => {
+          registered = source;
+          return () => {};
+        },
+      },
+      effect: (fn: () => void) => fn(),
+    } as unknown as Context);
+
+    const epoch = {};
+    const items = await registered!.candidates(
+      { sessionId: rows[0]!.id },
+      {
+        query: "",
+        quoted: false,
+        position: "inline",
+        drilled: false,
+        menuEpoch: epoch,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(items.map((item) => item.name)).toEqual(["session-1"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    resolveRefresh?.();
+  });
+
+  it("waits for refresh when no referencable session matches yet so newly loaded sessions appear", async () => {
+    const current = makeRow(0);
+    const loaded = makeRow(1, { title: "Newly Loaded" });
+    const sessionsList = createSnapshotStore({
+      ids: [current.id],
+      byId: { [current.id]: current } as Record<SessionId, MockSessionRow>,
+    });
+    const workspacesList = createSnapshotStore({
+      items: [{ title: "Workspace One", sessionIds: [current.id] }],
+      archivedSessionIds: [] as SessionId[],
+    });
+    const refresh = vi.fn(async () => {
+      sessionsList.set({
+        ids: [current.id, loaded.id],
+        byId: { [current.id]: current, [loaded.id]: loaded },
+      });
+    });
+    let registered: InputTriggerSource | undefined;
+    registerThreadReferenceDiscovery({
+      locale: { bind: () => (key: string) => key },
+      sessions: { list: sessionsList, subagentAddress: () => undefined, refresh },
+      workspaces: { list: workspacesList },
+      inputTriggers: {
+        registerSource: (source: InputTriggerSource) => {
+          registered = source;
+          return () => {};
+        },
+      },
+      effect: (fn: () => void) => fn(),
+    } as unknown as Context);
+
+    const items = await registered!.candidates(
+      { sessionId: current.id },
+      {
+        query: "",
+        quoted: false,
+        position: "inline",
+        drilled: false,
+        menuEpoch: {},
+        signal: new AbortController().signal,
+      },
+    );
+    expect(items.map((item) => item.label)).toEqual(["Newly Loaded"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
 });

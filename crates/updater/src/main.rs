@@ -21,11 +21,13 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use codexhost_platform::{process_executable_path, process_exists};
+use codexhost_platform::{process_executable_path, process_exists, same_observed_executable_with};
 
 use install::install;
 use request::UpdateRequest;
-use status::write_status;
+#[cfg(windows)]
+use status::Rollback;
+use status::{RecoveryOutcomes, ServiceRecovery, write_status};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 const UPDATER_LOG_FILE: &str = "updater.log";
@@ -41,13 +43,20 @@ fn same_executable(left: &Path, right: &Path) -> bool {
     normalize(left) == normalize(right)
 }
 
+fn matches_wait_executable(
+    expected: &Path,
+    observed: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> std::io::Result<bool> {
+    same_observed_executable_with(expected, observed, allow_linux_deleted_suffix)
+}
+
 fn wait_for_launcher_exit(request: &UpdateRequest) -> Result<(), Box<dyn Error>> {
     if !process_exists(request.wait_pid) {
         return Err("Launcher exited before the background Updater started".into());
     }
-    let expected = request.wait_executable.canonicalize()?;
-    let actual = process_executable_path(request.wait_pid)?.canonicalize()?;
-    if !same_executable(&expected, &actual) {
+    let actual = process_executable_path(request.wait_pid)?;
+    if !matches_wait_executable(&request.wait_executable, &actual, cfg!(target_os = "linux"))? {
         return Err(format!(
             "refusing update because PID {} is not the expected Launcher",
             request.wait_pid
@@ -56,7 +65,13 @@ fn wait_for_launcher_exit(request: &UpdateRequest) -> Result<(), Box<dyn Error>>
     }
     // This is the handoff acknowledgement: the owner must remain alive until
     // its identity has been checked, not merely until this process was spawned.
-    write_status(request, "waiting-for-exit", None, None)?;
+    write_status(
+        request,
+        "waiting-for-exit",
+        None,
+        None,
+        &RecoveryOutcomes::default(),
+    )?;
     if request.service_managed {
         return handoff::wait_for_ownership(&request.status_path, Duration::from_secs(10));
     }
@@ -126,7 +141,13 @@ fn apply_with_stop_timeout(
         stopping_started = true;
         service_stop_output = services::stop_with_timeout(&request, stop_timeout)?;
         eprintln!("codexhost updater: services stopped; starting installation");
-        write_status(&request, "installing", None, service_stop_output.as_deref())?;
+        write_status(
+            &request,
+            "installing",
+            None,
+            service_stop_output.as_deref(),
+            &RecoveryOutcomes::default(),
+        )?;
         #[cfg(windows)]
         if let Some(transaction) = &windows {
             transaction.backup()?;
@@ -139,14 +160,26 @@ fn apply_with_stop_timeout(
             installation_verified = true;
         }
         eprintln!("codexhost updater: installation completed; restarting services");
-        write_status(&request, "restarting", None, service_stop_output.as_deref())?;
+        write_status(
+            &request,
+            "restarting",
+            None,
+            service_stop_output.as_deref(),
+            &RecoveryOutcomes::default(),
+        )?;
         restart::restore(&request, Some(&request.version))?;
         services_restored = true;
         if request.restart_desktop_shell {
             eprintln!("codexhost updater: relaunching desktop shell");
             restart::relaunch_desktop_shell(&request, Some(&request.version), old_shell, false)?;
         }
-        write_status(&request, "succeeded", None, service_stop_output.as_deref())?;
+        write_status(
+            &request,
+            "succeeded",
+            None,
+            service_stop_output.as_deref(),
+            &RecoveryOutcomes::default(),
+        )?;
         eprintln!("codexhost updater: update succeeded");
         #[cfg(windows)]
         if let Some(transaction) = &windows {
@@ -155,6 +188,12 @@ fn apply_with_stop_timeout(
         Ok(())
     })();
     if let Err(error) = result {
+        let mut recovery_outcomes = RecoveryOutcomes {
+            rollback: error
+                .downcast_ref::<install::InstallationRollbackError>()
+                .map(|failure| failure.outcome),
+            service_recovery: None,
+        };
         let mut message = error.to_string();
         eprintln!("codexhost updater: update failed: {message}");
         let recover = stopping_started && !services_restored;
@@ -169,6 +208,7 @@ fn apply_with_stop_timeout(
             }
             Some(transaction) if installer_started => match transaction.rollback() {
                 Ok(()) => {
+                    recovery_outcomes.rollback = Some(Rollback::Restored);
                     message.push_str(&format!(
                         "; rolled back to {}",
                         transaction.previous_version
@@ -176,6 +216,7 @@ fn apply_with_stop_timeout(
                     recover
                 }
                 Err(rollback) => {
+                    recovery_outcomes.rollback = Some(Rollback::Failed);
                     message.push_str(&format!(
                         "; rollback failed: {rollback}; backup path: {}",
                         transaction.backup_path().display(),
@@ -189,6 +230,7 @@ fn apply_with_stop_timeout(
             eprintln!("codexhost updater: attempting service recovery");
             match restart::restore(&request, recovery_version.as_deref()) {
                 Ok(()) => {
+                    recovery_outcomes.service_recovery = Some(ServiceRecovery::Succeeded);
                     eprintln!("codexhost updater: service recovery succeeded");
                     message.push_str("; service recovery succeeded");
                     if request.restart_desktop_shell {
@@ -197,6 +239,7 @@ fn apply_with_stop_timeout(
                             "restarting",
                             None,
                             service_stop_output.as_deref(),
+                            &RecoveryOutcomes::default(),
                         );
                         if let Err(error) = restart::relaunch_desktop_shell(
                             &request,
@@ -212,6 +255,7 @@ fn apply_with_stop_timeout(
                     }
                 }
                 Err(recovery) => {
+                    recovery_outcomes.service_recovery = Some(ServiceRecovery::Failed);
                     eprintln!("codexhost updater: service recovery failed: {recovery}");
                     message.push_str(&format!("; service recovery failed: {recovery}"));
                 }
@@ -224,6 +268,7 @@ fn apply_with_stop_timeout(
             "failed",
             Some(&message),
             service_stop_output.as_deref(),
+            &recovery_outcomes,
         ) {
             eprintln!("codexhost updater: failed to write failed status: {status_error}");
         }
@@ -271,6 +316,44 @@ fn main() -> ExitCode {
 mod tests {
     use super::wait_for_launcher_exit;
     use crate::request::{Installation, NpmInstallation, UpdateRequest};
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_unlinked_linux_launcher_executable_and_rejects_spoofs() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::path::PathBuf;
+
+        use super::matches_wait_executable;
+
+        let directory = std::env::temp_dir().join(format!(
+            "codexhost-wait-executable-deleted-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let expected = directory.join("codexhost");
+        fs::write(&expected, b"new").unwrap();
+        let alias = directory.join("codexhost-link");
+        symlink(&expected, &alias).unwrap();
+
+        let deleted = PathBuf::from(format!("{} (deleted)", expected.display()));
+        assert!(matches_wait_executable(&expected, &deleted, true).unwrap());
+        assert!(matches_wait_executable(&alias, &deleted, true).unwrap());
+        assert!(!matches_wait_executable(&expected, &deleted, false).unwrap());
+
+        let other_deleted = directory.join("other-codexhost (deleted)");
+        assert!(!matches_wait_executable(&expected, &other_deleted, true).unwrap());
+
+        symlink(directory.join("missing"), &deleted).unwrap();
+        assert!(!matches_wait_executable(&expected, &deleted, true).unwrap());
+        fs::remove_file(&deleted).unwrap();
+
+        fs::write(&deleted, b"spoof").unwrap();
+        assert!(!matches_wait_executable(&expected, &deleted, true).unwrap());
+
+        fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn does_not_acknowledge_handoff_before_owner_identity_is_validated() {
@@ -559,6 +642,8 @@ esac
         let status: serde_json::Value =
             serde_json::from_slice(&fs::read(&status_path).unwrap()).unwrap();
         assert_eq!(status["phase"], "failed");
+        assert_eq!(status["serviceRecovery"], "succeeded");
+        assert!(status.get("rollback").is_none());
         assert_eq!(status["error"].as_str(), Some(error.as_str()));
         assert_eq!(order, "stop\nweb\napp\n");
 

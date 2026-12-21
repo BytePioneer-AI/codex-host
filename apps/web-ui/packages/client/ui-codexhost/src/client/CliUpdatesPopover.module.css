@@ -6,10 +6,7 @@
   width: min(308px, calc(100vw - 24px));
   overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 13px;
-  background: var(--dsw-specific-menu);
-  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
-  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  border-radius: var(--dsw-radius-lg);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   box-shadow: var(--dsw-elevation-prominent);
   color: var(--dsw-alias-label-primary);

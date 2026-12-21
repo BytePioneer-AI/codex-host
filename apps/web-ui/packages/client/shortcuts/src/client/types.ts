@@ -39,6 +39,8 @@ export interface ShortcutCommand {
    * Windows/macOS Desktop keyboard bindings take priority.
    */
   readonly modals: readonly string[];
+  /** When false, keyboard input passes through before modal filtering and menu invocation is ignored. */
+  readonly enabled?: () => boolean;
   resolve(context: ShortcutContext): ShortcutResolution;
 }
 /** JSON-compatible catalog row, shared by reference, tooltips, and controls. */

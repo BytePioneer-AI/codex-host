@@ -41,6 +41,7 @@ import type {
   SubmitOutcome,
 } from "./contract/input.ts";
 import type { InputSubmitMode } from "./contract/composer-submission.ts";
+import type { ConversationMessageRevealRequest } from "./contract/views.ts";
 import { isPreparablePhotoType, preparePhoto } from "./prepare-photo.ts";
 
 /** Minimal read-only summary of one visible split conversation pane. */
@@ -113,6 +114,15 @@ export interface IConversation {
    * Optional so minimal test fakes remain compatible.
    */
   focusSplitSession?(sessionId: SessionId): void;
+  /**
+   * Request the Chat view for `request.sessionId` to resolve, expand if folded,
+   * and scroll a target message into the mounted virtual window.
+   */
+  revealMessage?(request: Omit<ConversationMessageRevealRequest, "seq">): void;
+  /** Pending semantic message-reveal request observed by the active Chat view. */
+  readonly messageRevealRequest?: ObservableSnapshot<ConversationMessageRevealRequest | null>;
+  /** Acknowledge and clear a handled message-reveal request by sequence number. */
+  clearMessageRevealRequest?(seq: number): void;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -233,6 +243,12 @@ export class ConversationController extends Service implements IConversation {
   private readonly onOpenSessionInSplit?:
     ((sessionId: SessionId, side?: "split-left" | "split-right") => void) | undefined;
   private readonly onFocusSplitSession?: ((sessionId: SessionId) => void) | undefined;
+  private readonly onActivateChatView?: ((sessionId: SessionId) => void) | undefined;
+  private readonly messageRevealStore: SnapshotStore<ConversationMessageRevealRequest | null> =
+    createSnapshotStore<ConversationMessageRevealRequest | null>(null);
+  private messageRevealSeq = 0;
+  readonly messageRevealRequest: ObservableSnapshot<ConversationMessageRevealRequest | null> =
+    this.messageRevealStore;
 
   /**
    * @param ctx - owning root context (the plugin apply context; the service
@@ -252,6 +268,7 @@ export class ConversationController extends Service implements IConversation {
       splitMaxPanes?: ObservableSnapshot<number>;
       splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
       focusSplitSession?: (sessionId: SessionId) => void;
+      activateChatView?: (sessionId: SessionId) => void;
     },
   ) {
     super(ctx, "conversation");
@@ -263,6 +280,7 @@ export class ConversationController extends Service implements IConversation {
     this.splitMaxPanes = config.splitMaxPanes;
     this.splitWorkspace = config.splitWorkspace;
     this.onFocusSplitSession = config.focusSplitSession;
+    this.onActivateChatView = config.activateChatView;
     ctx.effect(() => {
       if (typeof document === "undefined") return;
       const retry = (): void => {
@@ -491,6 +509,32 @@ export class ConversationController extends Service implements IConversation {
       this.beginFileUpload(sessionId, attachment);
       return attachment;
     });
+  }
+
+  /**
+   * Stage and upload one replacement attachment outside the sendable draft until ready.
+   * Callers either atomically swap `draft.id` into the draft on success or release it.
+   */
+  async stageAndUploadReplacement(
+    sessionId: SessionId,
+    file: File,
+  ): Promise<
+    | { readonly ok: true; readonly draft: ComposerAttachment }
+    | { readonly ok: false; readonly message: string | undefined }
+  > {
+    const [draft] = this.createDrafts(sessionId, [file]);
+    if (draft === undefined) return { ok: false, message: undefined };
+    const operation = this.fileUploadOperations.get(draft.id);
+    if (operation !== undefined) {
+      await operation.done;
+    }
+    const upload = this.fileUploads.getSnapshot()[draft.id];
+    if (upload?.status === "ready") {
+      return { ok: true, draft };
+    }
+    const message = upload?.status === "error" ? upload.message : undefined;
+    this.releaseDraftAttachments([draft]);
+    return { ok: false, message };
   }
 
   /**
@@ -886,6 +930,24 @@ export class ConversationController extends Service implements IConversation {
 
   focusSplitSession(sessionId: SessionId): void {
     this.onFocusSplitSession?.(sessionId);
+  }
+
+  revealMessage(request: Omit<ConversationMessageRevealRequest, "seq">): void {
+    this.onActivateChatView?.(request.sessionId);
+    this.messageRevealSeq += 1;
+    this.messageRevealStore.set({
+      seq: this.messageRevealSeq,
+      sessionId: request.sessionId,
+      query: request.query,
+      snippet: request.snippet,
+      ...(request.messageId === undefined ? {} : { messageId: request.messageId }),
+    });
+  }
+
+  clearMessageRevealRequest(seq: number): void {
+    if (this.messageRevealStore.getSnapshot()?.seq === seq) {
+      this.messageRevealStore.set(null);
+    }
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

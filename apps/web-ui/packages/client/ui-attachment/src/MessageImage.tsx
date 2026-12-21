@@ -7,7 +7,7 @@ import {
   IconLoadingOutlineRegular,
   IconRefreshOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { ImageLightbox } from "@deepseek-ai/dsh-client-ui-primitives";
+import { ImageLightbox, routeAnnotatedFileToComposer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ImageLightboxLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import css from "./MessageImage.module.css";
 
@@ -430,14 +430,17 @@ export function MessageImage({
           />
         )}
       </button>
-      {open && src !== null && (
-        <ImageLightbox
-          src={preview !== undefined ? preview.url : (originalSrc ?? src)}
-          alt={label}
-          labels={labels.lightbox}
-          onClose={close}
-        />
-      )}
+      <ImageLightbox
+        open={open && src !== null}
+        src={src === null ? "" : preview !== undefined ? preview.url : (originalSrc ?? src)}
+        alt={label}
+        labels={labels.lightbox}
+        onClose={close}
+        annotate={{
+          fileName: label,
+          onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),
+        }}
+      />
     </>
   );
 }

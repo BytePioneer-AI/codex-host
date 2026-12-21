@@ -90,9 +90,16 @@ export function mountIdleReleaseControls(
     max: IDLE_RELEASE_TIMEOUT_MINUTES_MAX,
   });
   timeout.item.append(field);
-  timeout.item.id = preferenceId("idle-release-timeout");
-  enabled.setAttribute("aria-controls", timeout.item.id);
-  card.append(toggle.item, timeout.item);
+  const timeoutCollapse = document.createElement("div");
+  timeoutCollapse.id = preferenceId("idle-release-timeout");
+  timeoutCollapse.className = "settings-idle-timeout-row border-t border-settings-divider";
+  const timeoutInner = document.createElement("div");
+  timeoutInner.className = "settings-idle-timeout-row__inner";
+  timeout.item.className = timeout.item.className.replace("border-t border-settings-divider", "");
+  timeoutInner.append(timeout.item);
+  timeoutCollapse.append(timeoutInner);
+  enabled.setAttribute("aria-controls", timeoutCollapse.id);
+  card.append(toggle.item, timeoutCollapse);
   content.append(group);
   const disposeTable = mountLoadedSessionsTable(
     { ...context, content: card },
@@ -123,8 +130,10 @@ export function mountIdleReleaseControls(
   const sync = (): void => {
     const settings = readIdleReleasePreference(owner);
     enabled.checked = settings.enabled;
-    // The timeout only matters while release is enabled; hiding it discards an invalid draft.
-    timeout.item.hidden = !settings.enabled;
+    // The timeout only matters while release is enabled; collapsing it discards an invalid draft.
+    timeoutCollapse.dataset.open = String(settings.enabled);
+    timeoutCollapse.setAttribute("aria-hidden", String(!settings.enabled));
+    timeoutCollapse.inert = !settings.enabled;
     if (!settings.enabled && minutes.getAttribute("aria-invalid") === "true") setInvalid(false);
     // Otherwise keep an invalid draft visible until the user corrects it.
     if (minutes.getAttribute("aria-invalid") !== "true") {

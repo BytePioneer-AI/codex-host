@@ -13,7 +13,11 @@ import {
   type NotificationState,
 } from "./notifications.ts";
 import { refreshShellBadge, refreshShellBadgeSettings } from "./shell-badge.ts";
-import { getShellNotificationBridge, type ShellNotificationMode } from "./shell-notifications.ts";
+import {
+  getAndroidNotificationPort,
+  getShellNotificationBridge,
+  type ShellNotificationMode,
+} from "./shell-notifications.ts";
 import css from "./NotificationsRow.module.css";
 
 export type NotificationsRowProps = PropsRuntime<"settings.general.item"> &
@@ -28,7 +32,23 @@ const BADGE_PREVIEW_MS = 3000;
  * @param props - slot props with the locale seat.
  * @returns the row.
  */
-export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
+export function NotificationsRow(props: NotificationsRowProps): ReactNode {
+  const android = getAndroidNotificationPort();
+  if (!android) return <StandardNotificationsRow {...props} />;
+  return (
+    <div className={css.row}>
+      <div className={css.rowText}>
+        <div className={css.title}>{props.t("notifications.title")}</div>
+        <div className={css.desc}>{props.t("notifications.android.description")}</div>
+      </div>
+      <button type="button" className={css.button} onClick={() => android.postMessage("settings")}>
+        {props.t("notifications.android.manage")}
+      </button>
+    </div>
+  );
+}
+
+function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
   const [state, setState] = useState<NotificationState | null>(null);
   const [mode, setMode] = useState<ShellNotificationMode | undefined>(undefined);
   const [busy, setBusy] = useState(false);

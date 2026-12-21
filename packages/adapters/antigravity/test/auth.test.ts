@@ -1236,8 +1236,13 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       });
       keyring.items.delete(liveKey);
 
-      await new Promise((resolve) => setTimeout(resolve, 160));
-      expect(killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+      await vi.waitFor(
+        () => {
+          expect(killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+          expect(keyring.items.get(liveKey)).toBeDefined();
+        },
+        { timeout: 2_000 },
+      );
       expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(originalPayload);
 
       const status = await controller.handle({

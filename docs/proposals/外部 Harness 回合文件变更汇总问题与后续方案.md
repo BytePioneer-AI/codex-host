@@ -147,24 +147,16 @@ SDK 另有 `enableFileCheckpointing` 和 `rewindFiles(messageId, { dryRun: true 
 
 该结论不是对当前安装版所有私有接口的穷尽证明。本次没有完成 Desktop 私有代码全面审计，不建议依赖未公开的 Renderer 内部函数来规避后端累计逻辑。
 
-## 6. Paseo 参考：分离操作记录与工作区汇总
+## 6. 职责边界：分离操作记录与工作区汇总
 
-本地参考项目 `reference/paseo` 的相关实现采用不同数据源：
+合理的数据源分层应当将单次工具操作与工作区汇总拆开：
 
 1. 聊天中的 Edit/Write 作为独立工具详情展示，不在这条链路上承诺回合净变化。
 2. 工作区变更面板通过独立的 Git 查询获取文件列表、diff 和统计。
 3. 未提交模式比较工作区与 HEAD，另处理未跟踪文件；分支模式比较 merge-base 与 HEAD。
-4. Codex 通知处理明确指出 `turn/diff/updated` 是整个 Turn 的累计 diff，不是具体工具调用，并在该处理分支直接返回，不生成新的工具记录。
+4. `turn/diff/updated` 表示整个 Turn 的累计 diff，不是具体工具调用，应独立处理而不生成新的工具记录。
 
-参考源码：
-
-- `reference/paseo/packages/server/src/server/agent/providers/tool-call-detail-primitives.ts`：`toEditToolDetail()`、`toWriteToolDetail()`。
-- `reference/paseo/packages/app/src/components/tool-call-details.tsx`：单次工具详情展示。
-- `reference/paseo/packages/app/src/git/use-working-diff.ts`：工作区 diff 数据入口。
-- `reference/paseo/packages/server/src/utils/checkout-git.ts`：`resolveCheckoutDiffRefs()`、`getCheckoutDiff()`。
-- `reference/paseo/packages/server/src/server/agent/providers/codex-app-server-agent.ts`：`diff_updated` 处理。
-
-值得借鉴的是职责划分，不是一个现成的回合补丁合并算法。Git 工作区 diff 可能混入回合开始前、用户手动或其他 Harness 的修改，不能直接塞进本回合卡片；非 Git 目录也不适用。此次只读源码，没有运行 Paseo。
+这一职责划分并不构成现成的回合补丁合并算法。Git 工作区 diff 可能混入回合开始前、用户手动或其他 Harness 的修改，不能直接塞进本回合卡片；非 Git 目录也不适用。
 
 ## 7. 候选实现：保存基线与当前状态，再重新计算 diff
 
@@ -244,7 +236,7 @@ turn/diff/updated
 
 需要补足的是可信的回合累计能力，而不是简单去重或文案替换。优先比较文件基线与当前状态，复用现有 diff 库；有原生累计结果时直接使用，没有充分数据时明确受限。
 
-目前不实施生产代码，不新增全局文件监听／备份系统，不复制 Paseo 的工作区 Git diff 作为回合结果，也不声称 Desktop 已暴露外部 Harness 可调用的合并服务。后续以本记录为背景，在确认 Desktop 消费行为和原生数据来源后再确定公共契约与具体实现。
+目前不实施生产代码，不新增全局文件监听／备份系统，不以工作区 Git diff 冒充回合结果，也不声称 Desktop 已暴露外部 Harness 可调用的合并服务。后续以本记录为背景，在确认 Desktop 消费行为和原生数据来源后再确定公共契约与具体实现。
 
 ## 11. 当前实现：所有外部 Harness 共用文件汇总
 

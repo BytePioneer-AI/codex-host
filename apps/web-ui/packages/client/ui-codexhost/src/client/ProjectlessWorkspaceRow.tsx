@@ -1,5 +1,13 @@
 /** Host default for new conversations that do not select a project. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type TransitionEvent,
+} from "react";
 import { Button, IconFolderOpenOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -27,6 +35,11 @@ export function ProjectlessWorkspaceRow({
   const [settings, setSettings] = useState<ProjectlessWorkspaceSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [browsing, setBrowsing] = useState(false);
+  const [browserPhase, setBrowserPhase] = useState<"closed" | "entering" | "open" | "closing">(
+    "closed",
+  );
+  const browserWrapRef = useRef<HTMLDivElement>(null);
+  const prevBrowserOpenRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -90,6 +103,57 @@ export function ProjectlessWorkspaceRow({
 
   const effectiveRoot = settings === null ? "" : (settings.root ?? settings.defaultRoot);
   const usingDefault = settings !== null && settings.root === null;
+  const browserOpen = browsing && settings !== null;
+
+  useLayoutEffect(() => {
+    const wasOpen = prevBrowserOpenRef.current;
+    prevBrowserOpenRef.current = browserOpen;
+    if (browserOpen === wasOpen) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (browserOpen) {
+      setBrowserPhase(reduced ? "open" : "entering");
+    } else {
+      setBrowserPhase(reduced ? "closed" : "closing");
+    }
+  }, [browserOpen]);
+
+  useEffect(() => {
+    if (browserPhase === "entering") {
+      let inner = 0;
+      const outer = requestAnimationFrame(() => {
+        browserWrapRef.current?.getBoundingClientRect();
+        inner = requestAnimationFrame(() => {
+          setBrowserPhase("open");
+        });
+      });
+      return () => {
+        cancelAnimationFrame(outer);
+        cancelAnimationFrame(inner);
+      };
+    }
+    if (browserPhase === "closing") {
+      const timer = window.setTimeout(() => {
+        setBrowserPhase("closed");
+      }, 240);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+    return undefined;
+  }, [browserPhase]);
+
+  const handleBrowserTransitionEnd = (event: TransitionEvent<HTMLDivElement>): void => {
+    if (
+      browserPhase === "closing" &&
+      event.target === event.currentTarget &&
+      event.propertyName === "grid-template-rows"
+    ) {
+      setBrowserPhase("closed");
+    }
+  };
 
   return (
     <div className={css.wrapper}>
@@ -164,17 +228,27 @@ export function ProjectlessWorkspaceRow({
           )}
         </div>
       </div>
-      {browsing && settings !== null && (
-        <div className={css.browser}>
-          <WorkspaceDirectoryBrowser
-            hostKey="projectless-workspace-root"
-            initialPath={settings.root ?? undefined}
-            disabled={saving}
-            listDirs={listDirs}
-            createDir={createDir}
-            onConfirmFolder={save}
-            t={t}
-          />
+      {browserPhase !== "closed" && settings !== null && (
+        <div
+          ref={browserWrapRef}
+          className={css.browserWrap}
+          data-phase={browserPhase}
+          aria-hidden={browserPhase === "closing" || undefined}
+          onTransitionEnd={handleBrowserTransitionEnd}
+        >
+          <div className={css.browserInner}>
+            <div className={css.browser}>
+              <WorkspaceDirectoryBrowser
+                hostKey="projectless-workspace-root"
+                initialPath={settings.root ?? undefined}
+                disabled={saving || browserPhase === "closing"}
+                listDirs={listDirs}
+                createDir={createDir}
+                onConfirmFolder={save}
+                t={t}
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

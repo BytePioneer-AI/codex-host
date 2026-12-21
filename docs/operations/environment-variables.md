@@ -54,7 +54,7 @@
 | `CODEXHOST_DEFAULT_WORKSPACE` | 前台 `web-server` 默认工作区根目录。 | `~/codexhost-workspace` | CLI `--workspace` |
 | `CODEXHOST_HARNESSES` | 逗号分隔的前台 Web 启用 Harness 列表（`all` 表示全部）。 | 启用全部已打包会话 Harness | CLI `--harness` |
 | `CODEXHOST_IMPORT_RECENT` | 启动前台 `web-server` 时自动导入最近原生会话的条数上限。 | 未设置（不自动导入） | CLI `--import-recent` |
-| `CODEXHOST_BROWSER_EXECUTABLE` | 指定 Web 侧栏内置浏览器启动的 Chrome/Edge/Chromium 可执行文件路径。 | 自动依次查找 Chrome、Edge 与 Playwright Chromium | 无 |
+| `CODEXHOST_BROWSER_EXECUTABLE` | 指定 Web 侧栏内置浏览器启动的 Chrome/Edge/Chromium 可执行文件路径。 | 自动依次查找 Chrome、Edge、（Linux 上）系统 Chromium 与 Playwright Chromium | 无 |
 | `CODEXHOST_EXTERNAL_CLIENT_PORT` | 指定本机外部客户端 / 委派 HTTP 监听端口（绑定 `127.0.0.1`）。 | `4398` | 无 |
 | `CODEXHOST_CLIENT_TOKEN` | 外部 CLI / MCP 客户端连接本机 Host 监听端口时使用的 Bearer Token。 | 同用户本机 CLI 自动认证 | 优先使用 `CODEXHOST_CLIENT_TOKEN_FILE` |
 | `CODEXHOST_CLIENT_TOKEN_FILE` | 包含外部客户端 Bearer Token 的本地文件路径。 | 未设置 | 同用户本机 CLI 自动认证 |
@@ -71,7 +71,7 @@
 
 以下变量用于覆写对应外部 Harness 的 CLI、可执行文件或接入参数，未设置时由 `@codexhost/harness-discovery` 自动发现。
 
-标注“支持 UI 配置”的 5 个插件已在桌面设置页与 Console「连接」页提供路径配置项（持久化在 `<数据目录>/harness-launch-settings/<插件>.json`），**界面中保存的路径优先级高于环境变量**。
+标注“支持 UI 配置”的 6 个插件已在桌面设置页与 Console「连接」页提供路径配置项（持久化在 `<数据目录>/harness-launch-settings/<插件>.json`），**界面中保存的路径优先级高于环境变量**。
 
 | 变量名 | 对应 Harness | 用途 | UI 配置支持 |
 | --- | --- | --- | --- |
@@ -79,6 +79,7 @@
 | `CODEXHOST_CLAUDE_COMMAND` | Claude Code | 覆写 `claude` 可执行文件路径 | 否 |
 | `CODEXHOST_CLAUDE_CODE_ENTRYPOINT` | Claude Code | 设为 `cli` 时改用 `cli` 启动入口 | 否 |
 | `CODEXHOST_CODEBUDDY_COMMAND` | CodeBuddy | 覆写 `codebuddy` 可执行文件路径 | 否 |
+| `CODEXHOST_COMMAND_CODE_COMMAND` | Command Code | 覆写 `command-code` / `cmdc` CLI 路径或安装目录 | 支持 UI 配置（推荐） |
 | `CODEXHOST_COPILOT_COMMAND` | GitHub Copilot | 覆写 `copilot` 可执行文件路径 | 否 |
 | `CODEXHOST_CURSOR_COMMAND` | Cursor CLI | 覆写 `agent` / Cursor CLI 可执行文件路径 | 否 |
 | `CODEXHOST_DEEPSEEK_HARNESS_COMMAND` | DeepSeek Harness | 覆写 `dsh` 可执行文件路径 | 支持 UI 配置（推荐） |

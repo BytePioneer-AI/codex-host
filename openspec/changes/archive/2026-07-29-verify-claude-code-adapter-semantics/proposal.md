@@ -7,7 +7,7 @@ The next HarnessAdapter slices need a second real Harness to reveal Pi-shaped as
 - Add a Gate-only Claude Code capability probe based on the official Claude Agent SDK and a user-installed Claude Code executable.
 - Verify create/prewarm side effects, multi-Turn streaming, Tool lifecycle, reliable native file-change data, interrupt convergence, Question versus Approval correlation, Native Session identity, history, resume, and exact Fork semantics.
 - Record only reviewed, sanitized summaries and Fixtures; keep prompts, transcripts, credentials, complete native IDs, local paths, and raw captures in ignored local storage.
-- Compare the official SDK facts with Paseo's independently implemented Claude provider to identify reusable architecture ideas and reject Paseo-specific Timeline persistence or inferred Diff behavior.
+- Verify official SDK facts independently to identify reusable architecture ideas and reject persisted Timeline or inferred Diff behavior.
 - Produce an explicit recommendation for the later minimal `ClaudeCodeAdapter` contract slice, including unsupported or still-unverified capabilities.
 - Do not add Claude Code to Renderer Agent selection, Host routing, Mapping Store, release packaging, or public MVP support in this change.
 

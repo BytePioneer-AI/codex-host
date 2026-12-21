@@ -411,62 +411,18 @@
 }
 
 .tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-items: center;
-  gap: 2px;
   width: 100%;
-  box-sizing: border-box;
-  padding: 3px;
-  border-radius: 9px;
-  background: var(--ge-track-bg);
+  --dsh-st-h: 32px;
+  --dsh-st-px: 6px;
+  --dsh-st-pad: 3px;
+  --dsh-st-track: var(--ge-track-bg);
+  --dsh-st-card: var(--ge-card-bg);
 }
 
-.tab {
-  height: 26px;
-  padding: 0 6px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  font-family: inherit;
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease;
-}
-
-.tab:hover {
-  color: var(--dsw-alias-label-primary);
-}
-
-.tab:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
-  outline-offset: -1px;
-}
-
-.tabActive {
-  background: #ffffff;
-  color: var(--dsw-alias-label-primary);
-  font-weight: 580;
-  box-shadow:
-    0 1px 3px rgb(15 23 42 / 8%),
-    0 0 0 0.5px rgb(15 23 42 / 5%);
-}
-
-:global(body[data-ds-dark-theme]) .tabActive {
-  background: rgb(255 255 255 / 11%);
-  color: #f8fafc;
-  box-shadow:
-    0 1px 3px rgb(0 0 0 / 28%),
-    inset 0 1px 0 rgb(255 255 255 / 9%);
+@media (pointer: coarse) {
+  .pickerToolbar .tabs[data-variant="tray"][data-size] {
+    --dsh-st-h: 50px;
+  }
 }
 
 .searchBox {
@@ -863,6 +819,92 @@
   flex-direction: column;
   gap: 5px;
   padding: 2px 14px 6px;
+}
+
+.rosterManageScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 12px;
+}
+
+.rosterPendingHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 2px;
+}
+
+.rosterSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 4px;
+}
+
+.rosterSectionTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.worktreeNoticeInline {
+  margin: 0;
+}
+
+.rosterCurrentSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rosterCurrentSectionSeparated {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ge-hairline);
+}
+
+.rosterResetBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid var(--ge-card-hairline);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: var(--dsw-font-ui-weight);
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.rosterResetBtn:hover:not(:disabled) {
+  background: var(--ge-surface-soft-hover);
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.rosterResetBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rosterResetBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 .selectedCard {
@@ -1273,6 +1315,15 @@
   white-space: nowrap;
 }
 
+.draftDirectory {
+  padding-left: 32px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .worktreeControl {
   display: inline-flex;
   align-items: center;
@@ -1347,6 +1398,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.footerReview .footerNote {
+  display: block;
+  white-space: normal;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .footerActions {
@@ -1565,6 +1622,11 @@
     display: none;
   }
 
+  .footerReview {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
   .footerActions {
     width: 100%;
   }
@@ -1709,6 +1771,11 @@
   .hostChip {
     min-height: 44px;
   }
+
+  .rosterResetBtn {
+    min-height: 44px;
+    padding: 0 12px;
+  }
 }
 
 .hostChipDot {
@@ -1755,6 +1822,19 @@
 .remoteWorkspaceSelect {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.remoteWorkspaceNotice {
+  flex: 1 1 160px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 16px;
+}
+
+@media (pointer: coarse) {
+  .modal .remoteWorkspaceApply {
+    min-height: 44px;
+  }
 }
 
 .hostOfflineBanner {
@@ -1813,7 +1893,8 @@
     row-gap: 6px;
   }
 
-  .selectedMetaRow {
+  .selectedMetaRow,
+  .draftDirectory {
     padding-left: 0;
   }
 }
@@ -1821,7 +1902,6 @@
 @media (prefers-reduced-motion: reduce) {
   .closeButton,
   .textInput,
-  .tab,
   .searchInput,
   .pickerRow,
   .plusBtn,

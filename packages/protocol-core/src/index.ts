@@ -42,6 +42,7 @@ export type {
 export {
   decodeThreadForkRequest,
   decodeThreadRevertRequest,
+  decodeThreadRewindRequest,
   decodeThreadRollbackRequest,
   mapExternalThreadHarnessError,
   threadForkResult,

@@ -344,7 +344,9 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote("modelCatalog")
   modelCatalog(
-    request?: { sessionId: SessionId } | { readonly refresh: true; readonly harnessId?: string },
+    request?:
+      | { readonly sessionId: SessionId; readonly refresh?: true; readonly harnessId?: string }
+      | { readonly refresh: true; readonly harnessId?: string },
   ): Promise<ModelCatalog> {
     // Web gateways route remote Session catalogs and explicit local Host refreshes.
     void request;

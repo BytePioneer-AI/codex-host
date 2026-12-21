@@ -292,7 +292,7 @@
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-divider]) {
   visibility: var(--dsh-rightbar-phone-visibility);
   transition: none;
-  will-change: transform;
+  will-change: transform, opacity;
 }
 
 /* Collapsed content stays inert; its moving dock background can still be grabbed. */
@@ -357,6 +357,85 @@
   .panel[data-sidebar-right-panel="fullscreen"]
   :global([data-dockkit-pane-header][data-dockkit-column="0"]),
 :global([data-platform="darwin"][data-fullscreen])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="0"]) {
+  --dsh-dockkit-strip-inline-start: 10px;
+}
+
+/* Phone fullscreen iOS Navigation Push: slides over the receding .phoneStage
+   (z-index 20) at full viewport width while keeping floating panes (60) above
+   everything. Safe-area insets sit inside the opaque docked cells so the pushed
+   stage never peeks through around notches or home indicators. */
+:global([data-phone]) .panel,
+:global([data-phone]) .panel[data-sidebar-right-panel="fullscreen"] {
+  --dsh-dockkit-dock-layer: 40;
+  --dsh-dockkit-float-layer: 60;
+  padding: 0;
+}
+
+:global([data-phone]) .panel :global([data-dockkit-pane-header]) {
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+:global([data-phone]) .panel :global([data-dockkit-host="dock"]) > :global([data-dockkit-pane]) {
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+:global([data-phone]) .panel :global([data-dockkit-empty]) {
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+:global([data-phone]) .panel :global([data-dockkit-pane-header]),
+:global([data-phone]) .panel :global([data-dockkit-host="dock"]) > :global([data-dockkit-pane]),
+:global([data-phone]) .panel :global([data-dockkit-empty]) {
+  background: var(--dsw-alias-bg-base);
+  border-left: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:global([data-phone]) .panel :global([data-dockkit-pane-header]),
+:global([data-phone]) .panel :global([data-dockkit-host="dock"]),
+:global([data-phone]) .panel :global([data-dockkit-pane-frame]),
+:global([data-phone]) .panel :global([data-dockkit-empty]) {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:global([data-phone]) .panel :global([data-dockkit-pane-frame]),
+:global([data-phone]) .panel :global([data-dockkit-empty]) {
+  /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
+  box-shadow:
+    -8px 0 24px rgb(15 17 21 / 0.14),
+    -1px 0 0 rgb(15 17 21 / 0.06);
+}
+
+:global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
+:global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-empty]) {
+  /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
+  box-shadow:
+    -12px 0 32px rgb(0 0 0 / 0.45),
+    -1px 0 0 rgb(255 255 255 / 0.08);
+}
+
+:global([data-phone]) .panel :global([data-dockkit-pane-frame])::after,
+:global([data-phone]) .panel :global([data-dockkit-empty])::after {
+  display: none;
+}
+
+:global([data-platform="darwin"])
+  :global([data-phone])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-platform="darwin"])
+  :global([data-phone])
   .panel[data-sidebar-right-panel="fullscreen"]
   :global([data-dockkit-empty][data-dockkit-column="0"]) {
   --dsh-dockkit-strip-inline-start: 10px;

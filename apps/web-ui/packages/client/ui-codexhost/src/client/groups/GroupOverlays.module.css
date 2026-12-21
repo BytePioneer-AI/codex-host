@@ -1,0 +1,142 @@
+/* Styles for dissolve-group modal and member conversation archive controls. */
+
+.deleteBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dangerConfirmBtn {
+  background: var(--dsw-alias-state-error-primary);
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.archiveBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.archiveHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.archiveHeading {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.quickActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.quickActionBtn {
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.quickActionBtnPrimary {
+  color: var(--dsw-alias-brand-primary);
+}
+
+.candidateList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.candidateRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 5px 6px;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.candidateRowSelected {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, transparent);
+}
+
+.candidateLabel {
+  min-width: 0;
+  flex: 1 1 160px;
+  overflow: hidden;
+}
+
+.candidateBadges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.badgeNeutral {
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 14%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.badgeWarn {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.badgeDanger {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.remoteHint {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.archivingStatus {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.errorText {
+  font-size: 12px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (pointer: coarse) {
+  .quickActionBtn {
+    min-height: 44px;
+    min-width: 44px;
+    height: auto;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+}

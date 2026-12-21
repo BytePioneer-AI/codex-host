@@ -169,8 +169,6 @@ export interface WebRelaySetSettings {
   relayUrl?: string;
   accessKey?: string;
   pin?: string;
-  nodeId?: string;
-  allowCommunity?: boolean;
 }
 
 export function compactRelaySettings(settings?: WebRelaySetSettings): Record<string, unknown> {

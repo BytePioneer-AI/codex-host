@@ -781,6 +781,85 @@ it("tracks live Session estimatedBytes incrementally across events, tool outputs
   }
 });
 
+const makeStream = <Frame>(open: (signal: AbortSignal) => AsyncIterable<Frame>) => {
+  const controller = new AbortController();
+  return {
+    async *[Symbol.asyncIterator]() {
+      for await (const value of open(controller.signal)) {
+        yield { value, generation: 1, accept: () => {} };
+      }
+    },
+    dispose: vi.fn(async () => {
+      controller.abort();
+    }),
+  };
+};
+
+it("refreshes a cached writer conflict only when the conversation is opened in a view", async () => {
+  const ctx = new Context();
+  const id = SessionId("native-thread");
+  const message = "thread native-thread already has an active writer. 请先在另一端关闭此会话。";
+  let writerError: string | null = message;
+  const projections = vi.fn(async () => ({
+    ok: true as const,
+    value: {
+      asOfSeq: writerError === null ? 1 : 0,
+      values: { nativeInteractionError: writerError },
+    },
+  }));
+  const sessions = new ClientSessions(
+    ctx,
+    {
+      $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) =>
+        makeStream(open),
+      session: {
+        projections,
+        follow: async function* (_request: unknown, signal: AbortSignal) {
+          yield {
+            type: "snapshot",
+            epoch: "ep-1",
+            cursor: -1,
+            records: [],
+            hasMore: false,
+            assistantStream: { revision: 0, blocks: [] },
+          };
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+      },
+    } as unknown as SessionRemotes,
+    { tailCache: null },
+  );
+  try {
+    sessions.handleSessionAdded(row(id));
+    const cached = sessions.retain(id, { source: "backgroundWarm" });
+    await cached.ready;
+    const opened = cached.binding.session.getSnapshot();
+    expect(opened.openState, opened.openError?.message).toBe("open");
+    await sessions.refreshProjections(id);
+    writerError = null;
+
+    const warm = sessions.retain(id, { source: "backgroundWarm" });
+    await warm.ready;
+    warm.release();
+    expect(projections).toHaveBeenCalledTimes(1);
+    const reopened = sessions.retain(id, { source: "mainView" });
+    await reopened.ready;
+    expect(reopened.binding).toBe(cached.binding);
+    await vi.waitFor(() => {
+      expect(
+        sessions.list.getSnapshot().byId[id]?.projectionValues?.nativeInteractionError,
+      ).toBeNull();
+    });
+    expect(projections).toHaveBeenCalledTimes(2);
+    reopened.release();
+    cached.release();
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
 it("publishes buffered and fetched summaries before requestAnimationFrame fires on loadSummary and syncSummary", async () => {
   const buffered = SessionId("buffered-canonical");
   const fetched = SessionId("fetched-direct");
@@ -845,19 +924,6 @@ it("clones toolOutputs in captureView, clears cachedJournal after successful ope
     .mockResolvedValueOnce({ ok: true, value: { text: "first" } })
     .mockResolvedValueOnce({ ok: true, value: { text: "second" } });
   const view = makeView(200);
-  const makeStream = <Frame>(open: (signal: AbortSignal) => AsyncIterable<Frame>) => {
-    const controller = new AbortController();
-    return {
-      async *[Symbol.asyncIterator]() {
-        for await (const value of open(controller.signal)) {
-          yield { value, generation: 1, accept: () => {} };
-        }
-      },
-      dispose: vi.fn(async () => {
-        controller.abort();
-      }),
-    };
-  };
   const session = new Session(
     ordinary,
     {
@@ -1211,6 +1277,64 @@ it("preserves sidebar identity and tree display projections as cached across rec
     nextList.resolve(paged([row(sessionId)]));
     await vi.waitFor(() => expect(manager.getListSnapshot().state).toBe("idle"));
   } finally {
+    await manager.dispose();
+  }
+});
+
+it("advances updatedAt monotonically on handleSessionAdded even after sequenced sessionListMetadata is seeded", async () => {
+  const sessionId = SessionId("previously-opened");
+  const list = vi.fn(async () => ok([{ ...row(sessionId), updatedAt: 1000 }]));
+  const manager = new SessionManager({ session: { list } } as unknown as SessionRemotes);
+
+  await manager.refreshList();
+  // Opening the session seeds a sequenced sessionListMetadata projection, so later
+  // cached list blocks from api-session/added cannot overwrite it.
+  manager.handleControlFrame({
+    type: "baseline",
+    value: {
+      projections: {
+        [sessionId]: {
+          asOfSeq: 5,
+          values: {
+            sessionListMetadata: { blank: false, lastPromptAt: 1000 },
+          },
+        },
+      },
+    },
+  } as Parameters<SessionManager["handleControlFrame"]>[0]);
+
+  const notifications = vi.fn();
+  const unsubscribe = manager.subscribe(notifications);
+  const flushMicrotasks = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  try {
+    // Newer background catalog update must advance updatedAt and notify subscribers.
+    manager.handleSessionAdded({
+      ...row(sessionId),
+      updatedAt: 2500,
+      projections: {
+        kind: "cached",
+        asOfSeq: 0,
+        values: {
+          sessionListMetadata: { blank: false, lastPromptAt: 2500 },
+        },
+      },
+    });
+    await flushMicrotasks();
+    expect(notifications).toHaveBeenCalledTimes(1);
+    expect(manager.getListSnapshot().items[0]?.updatedAt).toBe(2500);
+
+    // Older out-of-order upsert must not regress updatedAt or fire redundant notifications.
+    notifications.mockClear();
+    manager.handleSessionAdded({ ...row(sessionId), updatedAt: 1500 });
+    await flushMicrotasks();
+    expect(notifications).not.toHaveBeenCalled();
+    expect(manager.getListSnapshot().items[0]?.updatedAt).toBe(2500);
+  } finally {
+    unsubscribe();
     await manager.dispose();
   }
 });

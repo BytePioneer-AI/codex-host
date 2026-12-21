@@ -5,8 +5,11 @@ import { usePortalContainer } from "./PortalContainer.tsx";
 import clsx from "clsx";
 import { IconCloseOutlineRegular } from "./icons/index.tsx";
 import { useModalLayer } from "./useModalLayer.ts";
+import { usePresenceExit } from "./usePresenceExit.ts";
 import { PhoneSidebarView, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 import css from "./Modal.module.css";
+
+const MODAL_EXIT_MS = 140;
 
 interface ModalBaseProps {
   /** Sidebar-owned flow: replace the current phone drawer view; desktop stays modal. */
@@ -75,10 +78,13 @@ export function Modal({
   wasOpen.current = open;
   const internal = phoneOrigin.current && sidebar !== null;
   const dialog = useRef<HTMLDivElement>(null);
-  useModalLayer(dialog, open && !internal, onClose);
+  const desktopOpen = open && !internal;
+  const { mounted, leaving } = usePresenceExit(desktopOpen, MODAL_EXIT_MS);
+  // Release Escape, focus return, and modal-layer lock immediately when `open` flips false.
+  useModalLayer(dialog, desktopOpen, onClose);
 
-  if (!open) return null;
-  if (internal)
+  if (internal) {
+    if (!open) return null;
     return (
       <PhoneSidebarView
         title={title}
@@ -97,14 +103,23 @@ export function Modal({
         {footer !== undefined && <div className={css.footer}>{footer}</div>}
       </PhoneSidebarView>
     );
+  }
+
+  if (!mounted) return null;
 
   return createPortal(
-    <div className={css.root} role="presentation" onKeyDownCapture={onKeyDownCapture}>
+    <div
+      className={css.root}
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
+      role="presentation"
+      onKeyDownCapture={leaving ? undefined : onKeyDownCapture}
+    >
       <div
         className={css.mask}
         style={backdropBlur ? undefined : { backdropFilter: "none" }}
         aria-hidden="true"
-        onClick={onClose}
+        onClick={leaving ? undefined : onClose}
       />
       <div
         ref={dialog}
@@ -121,7 +136,12 @@ export function Modal({
           <>
             <div className={css.header}>
               <h2 className={css.title}>{title}</h2>
-              <button type="button" className={css.close} aria-label={closeLabel} onClick={onClose}>
+              <button
+                type="button"
+                className={css.close}
+                aria-label={closeLabel}
+                onClick={leaving ? undefined : onClose}
+              >
                 <IconCloseOutlineRegular size={14} />
               </button>
             </div>

@@ -217,8 +217,8 @@ func ParseNodesDocument(raw []byte) (NodesDocument, error) {
 		if tier == "" {
 			tier = "official"
 		}
-		if tier != "official" && tier != "community" {
-			return NodesDocument{}, fmt.Errorf("node[%d] (%s): invalid tier %q", i, id, item.Tier)
+		if tier != "official" {
+			return NodesDocument{}, fmt.Errorf("node[%d] (%s): unsupported tier %q", i, id, item.Tier)
 		}
 
 		weight := DefaultNodeWeight
@@ -262,8 +262,8 @@ func normalizeCatalogNodeURL(raw string) (string, error) {
 		return "", fmt.Errorf("invalid url %q: %w", raw, err)
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return "", fmt.Errorf("unsupported url scheme %q", parsed.Scheme)
+	if scheme != "https" {
+		return "", fmt.Errorf("unsupported url scheme %q (https required)", parsed.Scheme)
 	}
 	if parsed.Host == "" || parsed.Hostname() == "" {
 		return "", fmt.Errorf("url %q missing host", raw)

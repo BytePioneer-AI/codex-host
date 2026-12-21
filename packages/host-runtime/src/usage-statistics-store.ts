@@ -127,159 +127,62 @@ const SELECT_SOURCE_ENTRY_IDS_SQL = `SELECT DISTINCT id FROM entries WHERE sourc
 const DELETE_CANONICAL_ID_SQL = `DELETE FROM canonical_entries WHERE id = ?`;
 const DELETE_CANONICAL_SOURCE_ORD_SQL = `DELETE FROM canonical_entries WHERE source_ord = ?`;
 
+// One column order for inserts, prefix comparisons and streaming reads (readPersistedRowInto).
+const ENTRY_FIELDS = [
+  "id",
+  "occurred_at_ms",
+  "model",
+  "input_tokens",
+  "cached_input_tokens",
+  "cache_write_input_tokens",
+  "cache_write_1h_input_tokens",
+  "output_tokens",
+  "reasoning_output_tokens",
+  "session_id",
+  "cwd",
+  "cost_usd",
+  "credits",
+  "tokens_unknown",
+  "session_title",
+] as const;
+
+function entryValues(entry: HarnessUsageEntry) {
+  return [
+    entry.id,
+    entry.occurredAtMs,
+    entry.model ?? null,
+    entry.inputTokens,
+    entry.cachedInputTokens ?? null,
+    entry.cacheWriteInputTokens ?? null,
+    entry.cacheWrite1hInputTokens ?? null,
+    entry.outputTokens,
+    entry.reasoningOutputTokens ?? null,
+    entry.sessionId ?? null,
+    entry.cwd ?? null,
+    entry.costUsd ?? null,
+    entry.credits ?? null,
+    entry.tokensUnknown === true ? 1 : 0,
+    entry.sessionTitle ?? null,
+  ] as const;
+}
+
+const ENTRY_COLUMNS = ENTRY_FIELDS.join(", ");
+const ENTRY_PARAMS = ENTRY_FIELDS.map(() => "?").join(", ");
+const CANONICAL_COLUMNS = `source_ord, entry_ord, ${ENTRY_COLUMNS}`;
+const ENTRY_ORDER = "ORDER BY source_ord ASC, entry_ord ASC";
 const REELECT_CANONICAL_ID_SQL = `
-  INSERT INTO canonical_entries (
-    source_ord,
-    entry_ord,
-    id,
-    occurred_at_ms,
-    model,
-    input_tokens,
-    cached_input_tokens,
-    cache_write_input_tokens,
-    cache_write_1h_input_tokens,
-    output_tokens,
-    reasoning_output_tokens,
-    session_id,
-    cwd,
-    cost_usd,
-    credits,
-    tokens_unknown,
-    session_title
-  )
-  SELECT
-    source_ord,
-    entry_ord,
-    id,
-    occurred_at_ms,
-    model,
-    input_tokens,
-    cached_input_tokens,
-    cache_write_input_tokens,
-    cache_write_1h_input_tokens,
-    output_tokens,
-    reasoning_output_tokens,
-    session_id,
-    cwd,
-    cost_usd,
-    credits,
-    tokens_unknown,
-    session_title
-  FROM entries
-  WHERE id = ?
-  ORDER BY source_ord ASC, entry_ord ASC
-  LIMIT 1
+  INSERT INTO canonical_entries (${CANONICAL_COLUMNS})
+  SELECT ${CANONICAL_COLUMNS} FROM entries WHERE id = ? ${ENTRY_ORDER} LIMIT 1
 `;
-
 const INSERT_ENTRY_SQL = `
-  INSERT INTO entries (
-    source_ord,
-    entry_ord,
-    source_id,
-    id,
-    occurred_at_ms,
-    model,
-    input_tokens,
-    cached_input_tokens,
-    cache_write_input_tokens,
-    cache_write_1h_input_tokens,
-    output_tokens,
-    reasoning_output_tokens,
-    session_id,
-    cwd,
-    cost_usd,
-    credits,
-    tokens_unknown,
-    session_title
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO entries (source_ord, entry_ord, source_id, ${ENTRY_COLUMNS})
+  VALUES (?, ?, ?, ${ENTRY_PARAMS})
 `;
-
 const INSERT_CANONICAL_OR_IGNORE_SQL = `
-  INSERT OR IGNORE INTO canonical_entries (
-    source_ord,
-    entry_ord,
-    id,
-    occurred_at_ms,
-    model,
-    input_tokens,
-    cached_input_tokens,
-    cache_write_input_tokens,
-    cache_write_1h_input_tokens,
-    output_tokens,
-    reasoning_output_tokens,
-    session_id,
-    cwd,
-    cost_usd,
-    credits,
-    tokens_unknown,
-    session_title
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  INSERT OR IGNORE INTO canonical_entries (${CANONICAL_COLUMNS}) VALUES (?, ?, ${ENTRY_PARAMS})
 `;
-
-const SELECT_ALL_CANONICAL_SQL = `
-  SELECT
-    id,
-    occurred_at_ms,
-    model,
-    input_tokens,
-    cached_input_tokens,
-    cache_write_input_tokens,
-    cache_write_1h_input_tokens,
-    output_tokens,
-    reasoning_output_tokens,
-    session_id,
-    cwd,
-    cost_usd,
-    credits,
-    tokens_unknown,
-    session_title
-  FROM canonical_entries
-  ORDER BY source_ord ASC, entry_ord ASC
-`;
-
-const SELECT_RANGE_CANONICAL_SQL = `
-  SELECT
-    id,
-    occurred_at_ms,
-    model,
-    input_tokens,
-    cached_input_tokens,
-    cache_write_input_tokens,
-    cache_write_1h_input_tokens,
-    output_tokens,
-    reasoning_output_tokens,
-    session_id,
-    cwd,
-    cost_usd,
-    credits,
-    tokens_unknown,
-    session_title
-  FROM canonical_entries
-  WHERE occurred_at_ms >= ? AND occurred_at_ms <= ?
-  ORDER BY source_ord ASC, entry_ord ASC
-`;
-
 const SELECT_ALL_ENTRIES_SQL = `
-  SELECT
-    source_ord,
-    source_id,
-    id,
-    occurred_at_ms,
-    model,
-    input_tokens,
-    cached_input_tokens,
-    cache_write_input_tokens,
-    cache_write_1h_input_tokens,
-    output_tokens,
-    reasoning_output_tokens,
-    session_id,
-    cwd,
-    cost_usd,
-    credits,
-    tokens_unknown,
-    session_title
-  FROM entries
-  ORDER BY source_ord ASC, entry_ord ASC
+  SELECT ${ENTRY_COLUMNS}, source_ord, source_id FROM entries ${ENTRY_ORDER}
 `;
 
 export interface StagedSource {
@@ -314,24 +217,31 @@ export interface UtcRangeBounds {
   readonly maxMs: number;
 }
 
-interface PersistedEntryRow {
-  source_ord?: number;
-  source_id?: string;
-  id: string;
-  occurred_at_ms: number;
-  model: string | null;
-  input_tokens: number;
-  cached_input_tokens: number | null;
-  cache_write_input_tokens: number | null;
-  cache_write_1h_input_tokens: number | null;
-  output_tokens: number;
-  reasoning_output_tokens: number | null;
-  session_id: string | null;
-  cwd: string | null;
-  cost_usd: number | null;
-  credits: number | null;
-  tokens_unknown: number;
-  session_title: string | null;
+// Raw source scans also need the source ID and the ordinal used by their ORDER BY.
+type PersistedEntryRow = readonly [
+  ...ReturnType<typeof entryValues>,
+  ordinal?: number,
+  sourceId?: string,
+];
+const ROW_ORDINAL = ENTRY_FIELDS.length;
+const ROW_SOURCE_ID = ROW_ORDINAL + 1;
+
+function entryRows(
+  statement: NodeSqlite.StatementSync,
+  ...args: NodeSqlite.SQLInputValue[]
+): IterableIterator<PersistedEntryRow> {
+  if (typeof statement.setReturnArrays !== "function") {
+    // Older SQLite bindings expose these unique, non-numeric columns in SELECT order.
+    return (function* () {
+      for (const row of statement.iterate(...args)) {
+        yield Object.values(row) as unknown as PersistedEntryRow;
+      }
+    })();
+  }
+  // Avoid creating a dictionary of named properties per request. The type declarations
+  // for node:sqlite still describe named rows even when array mode is enabled.
+  statement.setReturnArrays(true);
+  return statement.iterate(...args) as unknown as IterableIterator<PersistedEntryRow>;
 }
 
 export function createHarnessUsageCache(): HarnessUsageCache {
@@ -482,14 +392,28 @@ function readPersistedRowInto(
   reader: RowReader,
   target: MutableUsageEntryView,
 ): boolean {
-  const id = row.id;
+  const [
+    id,
+    occurredAtMs,
+    rawModel,
+    inputTokens,
+    rawCached,
+    rawWritten,
+    rawWritten1h,
+    outputTokens,
+    rawReasoning,
+    rawSessionId,
+    rawCwd,
+    rawCost,
+    rawCredits,
+    rawTokensUnknown,
+    rawTitle,
+  ] = row;
   if (typeof id !== "string" || id.length === 0 || id.length > 512) return false;
-  const occurredAtMs = row.occurred_at_ms;
   if (!isNonNegativeSafeInt(occurredAtMs) || occurredAtMs === 0 || occurredAtMs > MAX_DATE_MS) {
     return false;
   }
 
-  const rawModel = row.model;
   let model: string | undefined;
   if (rawModel !== null) {
     if (typeof rawModel !== "string" || rawModel.length === 0 || rawModel.length > 512) {
@@ -498,11 +422,8 @@ function readPersistedRowInto(
     model = internString(reader.models, rawModel);
   }
 
-  const inputTokens = row.input_tokens;
-  const outputTokens = row.output_tokens;
   if (!isNonNegativeSafeInt(inputTokens) || !isNonNegativeSafeInt(outputTokens)) return false;
 
-  const rawCached = row.cached_input_tokens;
   let cachedInputTokens: number | undefined;
   let cached = 0;
   if (rawCached !== null) {
@@ -511,7 +432,6 @@ function readPersistedRowInto(
     cached = rawCached;
   }
 
-  const rawWritten = row.cache_write_input_tokens;
   let cacheWriteInputTokens: number | undefined;
   let written = 0;
   if (rawWritten !== null) {
@@ -521,21 +441,18 @@ function readPersistedRowInto(
   }
   if (cached + written > inputTokens) return false;
 
-  const rawWritten1h = row.cache_write_1h_input_tokens;
   let cacheWrite1hInputTokens: number | undefined;
   if (rawWritten1h !== null) {
     if (!isNonNegativeSafeInt(rawWritten1h) || rawWritten1h > written) return false;
     cacheWrite1hInputTokens = rawWritten1h;
   }
 
-  const rawReasoning = row.reasoning_output_tokens;
   let reasoningOutputTokens: number | undefined;
   if (rawReasoning !== null) {
     if (!isNonNegativeSafeInt(rawReasoning) || rawReasoning > outputTokens) return false;
     reasoningOutputTokens = rawReasoning;
   }
 
-  const rawSessionId = row.session_id;
   let sessionId: string | undefined;
   if (rawSessionId !== null) {
     if (
@@ -548,7 +465,6 @@ function readPersistedRowInto(
     sessionId = internString(reader.sessionIds, rawSessionId);
   }
 
-  const rawCwd = row.cwd;
   let cwd: string | undefined;
   if (rawCwd !== null) {
     if (typeof rawCwd !== "string") return false;
@@ -557,7 +473,6 @@ function readPersistedRowInto(
     cwd = validCwd;
   }
 
-  const rawTitle = row.session_title;
   let sessionTitle: string | undefined;
   if (rawTitle !== null) {
     if (typeof rawTitle !== "string") return false;
@@ -566,14 +481,12 @@ function readPersistedRowInto(
     sessionTitle = validTitle;
   }
 
-  const rawCost = row.cost_usd;
   let costUsd: number | undefined;
   if (rawCost !== null) {
     if (typeof rawCost !== "number" || !Number.isFinite(rawCost) || rawCost < 0) return false;
     costUsd = rawCost;
   }
 
-  const rawCredits = row.credits;
   let credits: number | undefined;
   if (rawCredits !== null) {
     if (typeof rawCredits !== "number" || !Number.isFinite(rawCredits) || rawCredits < 0) {
@@ -582,7 +495,6 @@ function readPersistedRowInto(
     credits = rawCredits;
   }
 
-  const rawTokensUnknown = row.tokens_unknown;
   if (rawTokensUnknown !== 0 && rawTokensUnknown !== 1) return false;
 
   target.id = id;
@@ -826,6 +738,24 @@ export async function verifyPersistedHarnessCache(
   return true;
 }
 
+/** Only an exact, contiguous prefix can keep its original rows and canonical winners. */
+function persistedPrefixLength(
+  statement: NodeSqlite.StatementSync,
+  source: { id: string; ord: number; entries: readonly HarnessUsageEntry[] },
+): number {
+  let index = 0;
+  for (const row of entryRows(statement, source.ord)) {
+    const entry = source.entries[index];
+    if (!entry || row[ROW_SOURCE_ID] !== source.id || row[ROW_ORDINAL] !== index) return 0;
+    const values = entryValues(entry);
+    for (let i = 0; i < ENTRY_FIELDS.length; i++) {
+      if (row[i] !== values[i]) return 0;
+    }
+    index++;
+  }
+  return index;
+}
+
 function writeBatchToDatabase(
   db: DatabaseSync,
   upserts: ReadonlyArray<{
@@ -853,6 +783,11 @@ function writeBatchToDatabase(
   const selectSourceEntryIdsStmt = initializeSchema
     ? null
     : db.prepare(SELECT_SOURCE_ENTRY_IDS_SQL);
+  const persistedEntries = initializeSchema
+    ? null
+    : db.prepare(
+        `SELECT ${ENTRY_COLUMNS}, entry_ord, source_id FROM entries WHERE source_ord = ? ORDER BY entry_ord`,
+      );
   const deleteCanonicalStmt = initializeSchema ? null : db.prepare(DELETE_CANONICAL_ID_SQL);
   const deleteCanonicalSourceOrdStmt = initializeSchema
     ? null
@@ -868,103 +803,41 @@ function writeBatchToDatabase(
     }
 
     const affectedEntryIds = initializeSchema ? null : new Set<string>();
-    if (!initializeSchema && selectSourceEntryIdsStmt && affectedEntryIds) {
-      const collectExistingIds = (sourceId: string): void => {
-        const rows = selectSourceEntryIdsStmt.all(sourceId) as Array<{ id?: unknown }>;
-        for (const row of rows) {
+    const removeEntries = (sourceId: string): void => {
+      if (selectSourceEntryIdsStmt && affectedEntryIds) {
+        for (const row of selectSourceEntryIdsStmt.iterate(sourceId)) {
           if (typeof row.id === "string") affectedEntryIds.add(row.id);
         }
-      };
-      for (const id of deletes) collectExistingIds(id);
-      for (const item of upserts) collectExistingIds(item.id);
-    }
-
+      }
+      deleteEntriesStmt.run(sourceId);
+    };
     for (const id of deletes) {
-      deleteEntriesStmt.run(id);
+      removeEntries(id);
       deleteSourceStmt.run(id);
     }
     for (const item of upserts) {
-      if (!initializeSchema) {
-        deleteEntriesStmt.run(item.id);
+      const prefix = persistedEntries ? persistedPrefixLength(persistedEntries, item) : 0;
+      if (!initializeSchema && !prefix) {
+        removeEntries(item.id);
+        deleteCanonicalSourceOrdStmt?.run(item.ord);
       }
       insertSourceStmt.run(item.id, item.ord, item.fingerprint);
-      for (let i = 0; i < item.entries.length; i += 1) {
+      for (let i = prefix; i < item.entries.length; i += 1) {
         const entry = item.entries[i]!;
-        const model = entry.model ?? null;
-        const cached = entry.cachedInputTokens ?? null;
-        const written = entry.cacheWriteInputTokens ?? null;
-        const written1h = entry.cacheWrite1hInputTokens ?? null;
-        const reasoning = entry.reasoningOutputTokens ?? null;
-        const sessionId = entry.sessionId ?? null;
-        const cwd = entry.cwd ?? null;
-        const costUsd = entry.costUsd ?? null;
-        const credits = entry.credits ?? null;
-        const tokensUnknown = entry.tokensUnknown === true ? 1 : 0;
-        const sessionTitle = entry.sessionTitle ?? null;
-
-        insertEntryStmt.run(
-          item.ord,
-          i,
-          item.id,
-          entry.id,
-          entry.occurredAtMs,
-          model,
-          entry.inputTokens,
-          cached,
-          written,
-          written1h,
-          entry.outputTokens,
-          reasoning,
-          sessionId,
-          cwd,
-          costUsd,
-          credits,
-          tokensUnknown,
-          sessionTitle,
-        );
+        const values = entryValues(entry);
+        insertEntryStmt.run(item.ord, i, item.id, ...values);
         if (insertCanonicalInitialStmt) {
-          insertCanonicalInitialStmt.run(
-            item.ord,
-            i,
-            entry.id,
-            entry.occurredAtMs,
-            model,
-            entry.inputTokens,
-            cached,
-            written,
-            written1h,
-            entry.outputTokens,
-            reasoning,
-            sessionId,
-            cwd,
-            costUsd,
-            credits,
-            tokensUnknown,
-            sessionTitle,
-          );
+          insertCanonicalInitialStmt.run(item.ord, i, ...values);
         } else {
           affectedEntryIds?.add(entry.id);
         }
       }
     }
 
-    if (
-      affectedEntryIds &&
-      deleteCanonicalStmt &&
-      deleteCanonicalSourceOrdStmt &&
-      reelectCanonicalStmt
-    ) {
-      // Clear all affected canonical slots before re-electing so intra-source reordering
-      // (e.g. [a, b] -> [b, a]) never collides on PRIMARY KEY (source_ord, entry_ord).
-      for (const item of upserts) {
-        deleteCanonicalSourceOrdStmt.run(item.ord);
-      }
-      for (const entryId of affectedEntryIds) {
-        deleteCanonicalStmt.run(entryId);
-      }
-      for (const entryId of affectedEntryIds) {
-        reelectCanonicalStmt.run(entryId);
-      }
+    if (affectedEntryIds && deleteCanonicalStmt && reelectCanonicalStmt) {
+      // Clear all affected slots before re-election so reorderings never collide on the primary key.
+      for (const entryId of affectedEntryIds) deleteCanonicalStmt.run(entryId);
+      for (const entryId of affectedEntryIds) reelectCanonicalStmt.run(entryId);
     }
 
     db.exec("COMMIT");
@@ -1091,10 +964,56 @@ export function persistHarnessCache(
 
 export type HarnessScanStatus = "complete" | "busy" | "corrupt";
 
+interface UsageRowFilters {
+  model: string | null | undefined;
+  project: string | null | undefined;
+}
+
+function canonicalRows(
+  db: DatabaseSync,
+  bounds: UtcRangeBounds | null,
+  filters?: UsageRowFilters,
+): IterableIterator<PersistedEntryRow> {
+  const conditions: string[] = [];
+  const args: NodeSqlite.SQLInputValue[] = [];
+  if (bounds) {
+    // Keep both index probes and the cursor on one read snapshot. A range covering all
+    // history can stream in primary-key order without a temporary sort by source.
+    db.exec("BEGIN");
+    const outside = db
+      .prepare(
+        `
+      SELECT EXISTS(SELECT 1 FROM canonical_entries WHERE occurred_at_ms < ?)
+          OR EXISTS(SELECT 1 FROM canonical_entries WHERE occurred_at_ms > ?) AS found
+    `,
+      )
+      .get(bounds.minMs, bounds.maxMs);
+    if (outside?.found) {
+      conditions.push("occurred_at_ms BETWEEN ? AND ?");
+      args.push(bounds.minMs, bounds.maxMs);
+    }
+  }
+  if (filters?.model !== undefined) {
+    conditions.push("model IS ?");
+    args.push(filters.model);
+  }
+  if (filters?.project !== undefined) {
+    conditions.push("cwd IS ?");
+    args.push(filters.project);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  return entryRows(
+    db.prepare(`SELECT ${ENTRY_COLUMNS} FROM canonical_entries ${where} ${ENTRY_ORDER}`),
+    ...args,
+  );
+}
+
 /**
  * Visit globally deduplicated entries in deterministic `(source_ord, entry_ord)` order with
  * minimal allocations. Callers must consume `entry` synchronously and never retain a reference to
  * it across callback invocations because persisted rows reuse a scratch object.
+ * The optional SQL hints only prune canonical rows. The visitor still checks all filters because
+ * the staged path must choose the first copy of each request before filtering.
  *
  * Returns `"complete"` when all entries were scanned, `"busy"` when SQLite returned a transient
  * lock error (leaving disk fingerprints intact), or `"corrupt"` when SQLite failed otherwise
@@ -1105,6 +1024,7 @@ export function forEachDeduplicatedHarnessEntry(
   cache: HarnessUsageCache,
   utcBounds: UtcRangeBounds | null,
   visit: (entry: UsageEntryView) => void,
+  filterHints?: UsageRowFilters,
 ): HarnessScanStatus {
   const minMs = utcBounds?.minMs ?? -Infinity;
   const maxMs = utcBounds?.maxMs ?? Infinity;
@@ -1115,13 +1035,7 @@ export function forEachDeduplicatedHarnessEntry(
       let iterator: IterableIterator<PersistedEntryRow>;
       try {
         db = openUsageDatabase(filePath, true);
-        const stmt =
-          utcBounds === null
-            ? db.prepare(SELECT_ALL_CANONICAL_SQL)
-            : db.prepare(SELECT_RANGE_CANONICAL_SQL);
-        iterator = (
-          utcBounds === null ? stmt.iterate() : stmt.iterate(utcBounds.minMs, utcBounds.maxMs)
-        ) as IterableIterator<PersistedEntryRow>;
+        iterator = canonicalRows(db, utcBounds, filterHints);
       } catch (error) {
         if (isSqliteBusyError(error)) return "busy";
         dropUnstagedFingerprints(cache);
@@ -1184,7 +1098,7 @@ export function forEachDeduplicatedHarnessEntry(
       try {
         db = openUsageDatabase(filePath, true);
         const stmt = db.prepare(SELECT_ALL_ENTRIES_SQL);
-        iterator = stmt.iterate() as IterableIterator<PersistedEntryRow>;
+        iterator = entryRows(stmt);
       } catch (error) {
         if (isSqliteBusyError(error)) {
           status = "busy";
@@ -1211,14 +1125,16 @@ export function forEachDeduplicatedHarnessEntry(
           }
           if (step.done) break;
           const row = step.value;
-          const rowOrd = row.source_ord ?? 0;
+          const rowOrd = row[ROW_ORDINAL] ?? 0;
           while (stagedIdx < stagedItems.length && stagedItems[stagedIdx]!.ord < rowOrd) {
             emitSourceEntries(stagedItems[stagedIdx]!.entries);
             stagedIdx += 1;
           }
-          if (row.source_id !== undefined && overriddenIds.has(row.source_id)) continue;
-          if (seen.has(row.id)) continue;
-          seen.add(row.id);
+          const sourceId = row[ROW_SOURCE_ID];
+          if (typeof sourceId === "string" && overriddenIds.has(sourceId)) continue;
+          const [id] = row;
+          if (seen.has(id)) continue;
+          seen.add(id);
           if (
             readPersistedRowInto(row, reader, scratch) &&
             scratch.occurredAtMs >= minMs &&

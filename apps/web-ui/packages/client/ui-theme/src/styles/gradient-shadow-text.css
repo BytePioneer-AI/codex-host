@@ -18,16 +18,17 @@ body {
      最浅的 l1、输入框重绑 l2，输入框的 workspace-trigger 态置 transparent
      只保留柔光）。soft 供输入框：更大模糊、更低透明度的柔光。默认色只声明
      在 body 上，让表面的重绑沿继承传给真正消费投影的后代。 */
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
-  --dsw-elevation-highlight: inset 0 0.5px 0 0 rgba(255, 255, 255, 0.65);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  --dsw-elevation-highlight: inset 0 0 0 0 transparent;
   --dsw-elevation-panel-shadow:
-    0 3px 10px -1px rgba(15, 17, 21, 0.04), 0 1px 3px 0 rgba(15, 17, 21, 0.03),
-    0 0 16px 0 rgba(15, 17, 21, 0.02);
+    0 2px 8px 0 rgba(13, 13, 13, 0.04), 0 0 1px 0 rgba(13, 13, 13, 0.04);
   --dsw-elevation-prominent-shadow:
-    0 8px 24px -4px rgba(15, 17, 21, 0.09), 0 2px 6px -1px rgba(15, 17, 21, 0.04),
-    0 0 1px 0 rgba(15, 17, 21, 0.04);
+    0 6px 20px -4px rgba(13, 13, 13, 0.08), 0 2px 6px -1px rgba(13, 13, 13, 0.04);
   --dsw-elevation-soft-shadow:
-    0 4px 16px 0 rgba(15, 17, 21, 0.035), 0 1px 4px 0 rgba(15, 17, 21, 0.025);
+    0 1px 3px 0 rgba(13, 13, 13, 0.03), 0 4px 16px -2px rgba(13, 13, 13, 0.045),
+    0 0 12px 0 rgba(13, 13, 13, 0.025);
+  --dsw-elevation-composer-shadow:
+    0 2px 8px 0 rgba(0, 0, 0, 0.04), 0 4px 48px 4px rgba(0, 0, 0, 0.025);
   /* Blocking masks dim the page; menu backgrounds retain their blur. */
   --dsw-mask-blur: none;
   --dsw-menu-backdrop-filter: blur(40px) saturate(150%);
@@ -44,31 +45,39 @@ body[data-ds-dark-theme] [data-menu-material] {
 body,
 body * {
   --dsw-elevation-stroke: 0 0 0 0.5px var(--dsw-elevation-stroke-color);
+  --dsw-elevation-composer-stroke: 0 0 0 1px var(--dsw-elevation-stroke-color);
   --dsw-elevation-panel:
     var(--dsw-elevation-stroke), var(--dsw-elevation-highlight), var(--dsw-elevation-panel-shadow);
   --dsw-elevation-prominent:
     var(--dsw-elevation-stroke), var(--dsw-elevation-highlight),
     var(--dsw-elevation-prominent-shadow);
   --dsw-elevation-soft: var(--dsw-elevation-stroke), var(--dsw-elevation-soft-shadow);
+  --dsw-elevation-composer:
+    var(--dsw-elevation-composer-stroke), var(--dsw-elevation-composer-shadow);
+}
+
+body[data-ds-dark-theme],
+body[data-ds-dark-theme] * {
+  --dsw-elevation-stroke: 0 0 0 1px var(--dsw-elevation-stroke-color);
+  --dsw-elevation-composer-stroke: inset 0 0 0 0.5px var(--dsw-elevation-stroke-color);
 }
 
 body[data-ds-dark-theme] {
-  --dsw-linear-gradient-think: linear-gradient(180deg, #151517 20.19%, rgba(21, 21, 23, 0) 100%);
-  --dsw-linear-think-select: linear-gradient(180deg, #232325 20.19%, rgba(35, 35, 37, 0) 100%);
-  --dsw-shadow-lv1: 0 1px 2px 0 rgba(0, 0, 0, 0.28), 0 2px 6px 0 rgba(0, 0, 0, 0.16);
-  --dsw-shadow-lv2: 0 6px 16px -2px rgba(0, 0, 0, 0.32), 0 2px 6px 0 rgba(0, 0, 0, 0.22);
+  --dsw-linear-gradient-think: linear-gradient(180deg, #181818 20.19%, rgba(24, 24, 24, 0) 100%);
+  --dsw-linear-think-select: linear-gradient(180deg, #242424 20.19%, rgba(36, 36, 36, 0) 100%);
+  --dsw-shadow-lv1: 0 1px 2px 0 rgba(0, 0, 0, 0.16);
+  --dsw-shadow-lv2: 0 3px 10px 0 rgba(0, 0, 0, 0.2);
   --dsw-shadow-lv3:
-    0 0 0 0.5px rgba(255, 255, 255, 0.08), inset 0 0.5px 0 0 rgba(255, 255, 255, 0.07),
-    0 12px 32px -4px rgba(0, 0, 0, 0.48), 0 4px 12px 0 rgba(0, 0, 0, 0.28);
-  --dsw-control-shadow:
-    0 1px 3px 0 rgba(0, 0, 0, 0.34), inset 0 0.5px 0 0 rgba(255, 255, 255, 0.09);
-  --dsw-control-shadow-active:
-    0 0.5px 1px 0 rgba(0, 0, 0, 0.3), inset 0 0.5px 0 0 rgba(255, 255, 255, 0.06);
-  --dsw-elevation-highlight: inset 0 0.5px 0 0 rgba(255, 255, 255, 0.08);
-  --dsw-elevation-panel-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.32), 0 2px 6px 0 rgba(0, 0, 0, 0.2);
+    0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 8px 24px -4px rgba(0, 0, 0, 0.32),
+    0 2px 8px 0 rgba(0, 0, 0, 0.18);
+  --dsw-control-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.2);
+  --dsw-control-shadow-active: 0 0.5px 1px 0 rgba(0, 0, 0, 0.18);
+  --dsw-elevation-highlight: inset 0 0 0 0 transparent;
+  --dsw-elevation-panel-shadow: 0 3px 12px -2px rgba(0, 0, 0, 0.22);
   --dsw-elevation-prominent-shadow:
-    0 14px 36px -6px rgba(0, 0, 0, 0.5), 0 4px 12px -2px rgba(0, 0, 0, 0.3);
-  --dsw-elevation-soft-shadow: 0 6px 20px -2px rgba(0, 0, 0, 0.28), 0 2px 6px 0 rgba(0, 0, 0, 0.18);
+    0 8px 24px -4px rgba(0, 0, 0, 0.34), 0 2px 8px -1px rgba(0, 0, 0, 0.2);
+  --dsw-elevation-soft-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.32);
+  --dsw-elevation-composer-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.36);
 }
 
 /* ---------- 字体 ---------- */
@@ -88,89 +97,90 @@ body {
   );
   --dsh-content-font-delta-secondary: calc(var(--dsh-content-font-size-secondary) - 13px);
 
-  --dsw-font-markdown-h1: 700 calc(21px + var(--dsh-content-font-delta)) /
-    calc(30px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-h1: 600 calc(21px + var(--dsh-content-font-delta)) /
+    calc(28px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-h1-font-family: var(--dsw-font-family);
-  --dsw-font-markdown-h1-font-weight: 700;
-  --dsw-font-markdown-h1-line-height: calc(30px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-h1-font-weight: 600;
+  --dsw-font-markdown-h1-line-height: calc(28px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h1-font-size: calc(21px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h1-font-style: normal;
 
-  --dsw-font-markdown-h2: 700 calc(19px + var(--dsh-content-font-delta)) /
-    calc(28px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-h2: 600 calc(18px + var(--dsh-content-font-delta)) /
+    calc(25px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-h2-font-family: var(--dsw-font-family);
-  --dsw-font-markdown-h2-font-weight: 700;
-  --dsw-font-markdown-h2-line-height: calc(28px + var(--dsh-content-font-delta));
-  --dsw-font-markdown-h2-font-size: calc(19px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-h2-font-weight: 600;
+  --dsw-font-markdown-h2-line-height: calc(25px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-h2-font-size: calc(18px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h2-font-style: normal;
 
-  --dsw-font-markdown-h3: 700 calc(18px + var(--dsh-content-font-delta)) /
-    calc(26px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-h3: 600 calc(16px + var(--dsh-content-font-delta)) /
+    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-h3-font-family: var(--dsw-font-family);
-  --dsw-font-markdown-h3-font-weight: 700;
-  --dsw-font-markdown-h3-line-height: calc(26px + var(--dsh-content-font-delta));
-  --dsw-font-markdown-h3-font-size: calc(18px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-h3-font-weight: 600;
+  --dsw-font-markdown-h3-line-height: calc(24px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-h3-font-size: calc(16px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h3-font-style: normal;
 
   --dsw-font-markdown-h4: 600 var(--dsh-content-font-size, 14px) /
-    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+    calc(21px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-h4-font-family: var(--dsw-font-family);
   --dsw-font-markdown-h4-font-weight: 600;
-  --dsw-font-markdown-h4-line-height: calc(24px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-h4-line-height: calc(21px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h4-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-h4-font-style: normal;
 
-  --dsw-font-markdown-base: var(--dsh-content-font-size, 14px) /
-    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-base: var(--dsw-font-ui-weight, 430) var(--dsh-content-font-size, 14px) /
+    calc(23px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-base-font-family: var(--dsw-font-family);
-  --dsw-font-markdown-base-font-weight: 400;
-  --dsw-font-markdown-base-line-height: calc(24px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-base-font-weight: var(--dsw-font-ui-weight, 430);
+  --dsw-font-markdown-base-line-height: calc(23px + var(--dsh-content-font-delta));
   --dsw-font-markdown-base-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-base-font-style: normal;
 
   --dsw-font-markdown-base-strong: 600 var(--dsh-content-font-size, 14px) /
-    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+    calc(23px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-base-strong-font-family: var(--dsw-font-family);
   --dsw-font-markdown-base-strong-font-weight: 600;
-  --dsw-font-markdown-base-strong-line-height: calc(24px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-base-strong-line-height: calc(23px + var(--dsh-content-font-delta));
   --dsw-font-markdown-base-strong-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-base-strong-font-style: normal;
 
   --dsw-font-markdown-base-italic: italic var(--dsh-content-font-size, 14px) /
-    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+    calc(23px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-base-italic-font-family: var(--dsw-font-family);
-  --dsw-font-markdown-base-italic-font-weight: 400;
-  --dsw-font-markdown-base-italic-line-height: calc(24px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-base-italic-font-weight: var(--dsw-font-ui-weight, 430);
+  --dsw-font-markdown-base-italic-line-height: calc(23px + var(--dsh-content-font-delta));
   --dsw-font-markdown-base-italic-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-base-italic-font-style: italic;
 
   --dsw-font-markdown-base-strong-italic: italic 600 var(--dsh-content-font-size, 14px) /
-    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+    calc(23px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-base-strong-italic-font-family: var(--dsw-font-family);
   --dsw-font-markdown-base-strong-italic-font-weight: 600;
-  --dsw-font-markdown-base-strong-italic-line-height: calc(24px + var(--dsh-content-font-delta));
+  --dsw-font-markdown-base-strong-italic-line-height: calc(23px + var(--dsh-content-font-delta));
   --dsw-font-markdown-base-strong-italic-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-base-strong-italic-font-style: italic;
 
-  --dsw-font-markdown-table: var(--dsh-content-font-size-secondary, 13px)/calc(
-      22px + var(--dsh-content-font-delta-secondary, 0px)
+  --dsw-font-markdown-table: var(--dsw-font-ui-weight, 430)
+    var(--dsh-content-font-size-secondary, 13px)/calc(
+      20px + var(--dsh-content-font-delta-secondary, 0px)
     )
     var(--dsw-font-family);
   --dsw-font-markdown-table-font-family: var(--dsw-font-family);
-  --dsw-font-markdown-table-font-weight: 400;
-  --dsw-font-markdown-table-line-height: calc(22px + var(--dsh-content-font-delta-secondary, 0px));
+  --dsw-font-markdown-table-font-weight: var(--dsw-font-ui-weight, 430);
+  --dsw-font-markdown-table-line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
   --dsw-font-markdown-table-font-size: var(--dsh-content-font-size-secondary, 13px);
   --dsw-font-markdown-table-font-style: normal;
 
   --dsw-font-markdown-table-head: 500
     var(--dsh-content-font-size-secondary, 13px)/calc(
-      22px + var(--dsh-content-font-delta-secondary, 0px)
+      20px + var(--dsh-content-font-delta-secondary, 0px)
     )
     var(--dsw-font-family);
   --dsw-font-markdown-table-head-font-family: var(--dsw-font-family);
   --dsw-font-markdown-table-head-font-weight: 500;
   --dsw-font-markdown-table-head-line-height: calc(
-    22px + var(--dsh-content-font-delta-secondary, 0px)
+    20px + var(--dsh-content-font-delta-secondary, 0px)
   );
   --dsw-font-markdown-table-head-font-size: var(--dsh-content-font-size-secondary, 13px);
   --dsw-font-markdown-table-head-font-style: normal;
@@ -203,18 +213,18 @@ body {
   --dsw-font-markdown-small-strong-italic-font-size: 12px;
   --dsw-font-markdown-small-strong-italic-font-style: italic;
 
-  --dsw-font-markdown-code: 12px/19px var(--ds-font-family-code);
+  --dsw-font-markdown-code: 13px/20px var(--ds-font-family-code);
   --dsw-font-markdown-code-font-family: var(--ds-font-family-code);
   --dsw-font-markdown-code-font-weight: 400;
-  --dsw-font-markdown-code-line-height: 19px;
-  --dsw-font-markdown-code-font-size: 12px;
+  --dsw-font-markdown-code-line-height: 20px;
+  --dsw-font-markdown-code-font-size: 13px;
   --dsw-font-markdown-code-font-style: normal;
 
-  --dsw-font-markdown-code-block: 11px/19px var(--ds-font-family-code);
+  --dsw-font-markdown-code-block: 13px/20px var(--ds-font-family-code);
   --dsw-font-markdown-code-block-font-family: var(--ds-font-family-code);
   --dsw-font-markdown-code-block-font-weight: 400;
-  --dsw-font-markdown-code-block-line-height: 19px;
-  --dsw-font-markdown-code-block-font-size: 11px;
+  --dsw-font-markdown-code-block-line-height: 20px;
+  --dsw-font-markdown-code-block-font-size: 13px;
   --dsw-font-markdown-code-block-font-style: normal;
 
   /* 手工补充（非插件导出）：tool row 展开卡片内的小号 code 字体。 */

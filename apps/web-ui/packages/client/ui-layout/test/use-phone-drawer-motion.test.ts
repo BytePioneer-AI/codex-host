@@ -1,0 +1,589 @@
+// @vitest-environment jsdom
+
+import { act, createElement, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { usePhoneDrawerMotion } from "../src/client/use-phone-drawer-motion.ts";
+
+interface FakeAnimation {
+  keyframes: Keyframe[];
+  options: KeyframeAnimationOptions | undefined;
+  onfinish: (() => void) | null;
+  oncancel: (() => void) | null;
+  cancel: ReturnType<typeof vi.fn>;
+}
+
+function createAnimationSpy() {
+  const created: FakeAnimation[] = [];
+  const fn = vi.fn((keyframes: Keyframe[], options?: KeyframeAnimationOptions) => {
+    const anim: FakeAnimation = {
+      keyframes,
+      options,
+      onfinish: null,
+      oncancel: null,
+      cancel: vi.fn(),
+    };
+    created.push(anim);
+    return anim as unknown as Animation;
+  });
+  return { fn, created };
+}
+
+class MockResizeObserver {
+  observe() {}
+  disconnect() {}
+}
+
+class FakeDOMMatrixReadOnly {
+  m41: number;
+  constructor(transform: string) {
+    const match = /matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+)/.exec(transform);
+    this.m41 = match ? Number(match[1]) : 0;
+  }
+}
+
+function makePointerEvent(
+  type: "pointerdown" | "pointermove" | "pointerup" | "pointercancel",
+  clientX: number,
+  clientY: number,
+  timeStamp: number,
+  options: {
+    pointerId?: number;
+    pointerType?: string;
+    isPrimary?: boolean;
+    button?: number;
+  } = {},
+): PointerEvent {
+  const event = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
+  Object.defineProperty(event, "pointerId", {
+    configurable: true,
+    value: options.pointerId ?? 1,
+  });
+  Object.defineProperty(event, "pointerType", {
+    configurable: true,
+    value: options.pointerType ?? "touch",
+  });
+  Object.defineProperty(event, "isPrimary", {
+    configurable: true,
+    value: options.isPrimary ?? true,
+  });
+  Object.defineProperty(event, "button", {
+    configurable: true,
+    value: options.button ?? 0,
+  });
+  Object.defineProperty(event, "clientX", { configurable: true, value: clientX });
+  Object.defineProperty(event, "clientY", { configurable: true, value: clientY });
+  Object.defineProperty(event, "timeStamp", { configurable: true, value: timeStamp });
+  return event;
+}
+
+function withSyncRaf<T>(fn: () => T): T {
+  const rafOrig = globalThis.requestAnimationFrame;
+  const cafOrig = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+  try {
+    return fn();
+  } finally {
+    globalThis.requestAnimationFrame = rafOrig;
+    globalThis.cancelAnimationFrame = cafOrig;
+  }
+}
+
+describe("usePhoneDrawerMotion (push / reveal)", () => {
+  let reducedMotion = false;
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    reducedMotion = false;
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    (globalThis as Record<string, unknown>).ResizeObserver = MockResizeObserver;
+    (globalThis as Record<string, unknown>).DOMMatrixReadOnly = FakeDOMMatrixReadOnly;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query.includes("prefers-reduced-motion") ? reducedMotion : false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  function renderHarness(initialOpen: boolean, enabled = true) {
+    const onOpenChange = vi.fn();
+    let latestPresent = false;
+    let frameEl: HTMLDivElement | null = null;
+    let drawerEl: HTMLDivElement | null = null;
+    let edgeEl: HTMLDivElement | null = null;
+    let stageEl: HTMLDivElement | null = null;
+    let chatEl: HTMLDivElement | null = null;
+    let backdropEl: HTMLButtonElement | null = null;
+    const drawerAnimate = createAnimationSpy();
+    const stageAnimate = createAnimationSpy();
+    const backdropAnimate = createAnimationSpy();
+    const activeNonPassiveTouchMoves = new Set<EventListenerOrEventListenerObject>();
+    const totalNonPassiveTouchMoveAdds = { count: 0 };
+
+    function Harness({ open, isEnabled }: { open: boolean; isEnabled: boolean }) {
+      const frameRef = useRef<HTMLDivElement | null>(null);
+      const drawerRef = useRef<HTMLDivElement | null>(null);
+      const stageRef = useRef<HTMLDivElement | null>(null);
+      const backdropRef = useRef<HTMLButtonElement | null>(null);
+
+      latestPresent = usePhoneDrawerMotion(
+        frameRef,
+        drawerRef,
+        stageRef,
+        backdropRef,
+        isEnabled,
+        open,
+        onOpenChange,
+      );
+
+      return createElement(
+        "div",
+        {
+          ref: (node: HTMLDivElement | null) => {
+            if (node && node !== frameEl) {
+              const origAdd = node.addEventListener.bind(node);
+              const origRemove = node.removeEventListener.bind(node);
+              node.addEventListener = ((
+                type: string,
+                listener: EventListenerOrEventListenerObject | null,
+                options?: boolean | AddEventListenerOptions,
+              ) => {
+                if (
+                  type === "touchmove" &&
+                  listener !== null &&
+                  typeof options === "object" &&
+                  options.passive === false
+                ) {
+                  activeNonPassiveTouchMoves.add(listener);
+                  totalNonPassiveTouchMoveAdds.count += 1;
+                }
+                origAdd(type, listener, options);
+              }) as typeof node.addEventListener;
+              node.removeEventListener = ((
+                type: string,
+                listener: EventListenerOrEventListenerObject | null,
+                options?: boolean | EventListenerOptions,
+              ) => {
+                if (type === "touchmove" && listener !== null) {
+                  activeNonPassiveTouchMoves.delete(listener);
+                }
+                origRemove(type, listener, options);
+              }) as typeof node.removeEventListener;
+            }
+            frameRef.current = node;
+            frameEl = node;
+          },
+          "data-sidebar-collapsed": open ? undefined : "true",
+        },
+        createElement(
+          "div",
+          {
+            ref: (node: HTMLDivElement | null) => {
+              if (node) {
+                Object.defineProperty(node, "offsetWidth", {
+                  configurable: true,
+                  value: 316,
+                });
+                node.animate = drawerAnimate.fn as unknown as HTMLElement["animate"];
+              }
+              drawerRef.current = node;
+              drawerEl = node;
+            },
+            "data-phone-drawer": "",
+          },
+          createElement("div", {
+            ref: (node: HTMLDivElement | null) => {
+              edgeEl = node;
+            },
+            "data-phone-drawer-edge": "",
+          }),
+        ),
+        createElement(
+          "div",
+          {
+            ref: (node: HTMLDivElement | null) => {
+              if (node) {
+                node.animate = stageAnimate.fn as unknown as HTMLElement["animate"];
+              }
+              stageRef.current = node;
+              stageEl = node;
+            },
+            "data-phone-stage": "",
+          },
+          createElement("div", {
+            ref: (node: HTMLDivElement | null) => {
+              chatEl = node;
+            },
+            "data-test-chat": "",
+          }),
+          createElement("button", {
+            ref: (node: HTMLButtonElement | null) => {
+              if (node) {
+                node.animate = backdropAnimate.fn as unknown as HTMLButtonElement["animate"];
+              }
+              backdropRef.current = node;
+              backdropEl = node;
+            },
+            type: "button",
+          }),
+        ),
+      );
+    }
+
+    act(() => {
+      root.render(createElement(Harness, { open: initialOpen, isEnabled: enabled }));
+    });
+
+    return {
+      rerender(open: boolean, isEnabled = enabled) {
+        act(() => {
+          root.render(createElement(Harness, { open, isEnabled }));
+        });
+      },
+      get present() {
+        return latestPresent;
+      },
+      get frame() {
+        return frameEl!;
+      },
+      get drawer() {
+        return drawerEl!;
+      },
+      get edge() {
+        return edgeEl!;
+      },
+      get stage() {
+        return stageEl!;
+      },
+      get chat() {
+        return chatEl!;
+      },
+      get backdrop() {
+        return backdropEl!;
+      },
+      activeNonPassiveTouchMoves,
+      totalNonPassiveTouchMoveAdds,
+      drawerAnimate,
+      stageAnimate,
+      backdropAnimate,
+      onOpenChange,
+    };
+  }
+
+  it("clears stage transform and active attribute when settled closed", () => {
+    const h = renderHarness(false);
+
+    expect(h.present).toBe(false);
+    expect(h.stage.style.transform).toBe("");
+    expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+    expect(h.drawer.style.visibility).toBe("hidden");
+    expect(h.drawer.style.opacity).toBe("0");
+    expect(h.drawer.style.transform).toBe("translate3d(-110%, 0, 0)");
+    expect(h.drawer.inert).toBe(true);
+    expect(h.backdrop.style.visibility).toBe("hidden");
+  });
+
+  it("pushes stage, reveals drawer with parallax via WAAPI, and clears stage transform after close", () => {
+    const h = renderHarness(false);
+
+    h.rerender(true);
+    expect(h.present).toBe(true);
+    expect(h.stage.getAttribute("data-phone-stage-active")).toBe("left");
+    expect(h.stage.style.transform).toBe("translate3d(316px, 0, 0) scale(0.955)");
+    expect(h.drawer.style.transform).toBe("translate3d(0px, 0, 0) scale(1)");
+    expect(h.drawer.style.opacity).toBe("1");
+    expect(h.drawer.inert).toBe(false);
+    expect(h.stageAnimate.created).toHaveLength(1);
+    expect(h.drawerAnimate.created).toHaveLength(1);
+    expect(h.backdropAnimate.created).toHaveLength(1);
+
+    act(() => {
+      h.stageAnimate.created[0]!.onfinish?.();
+    });
+
+    // Closing immediately makes drawer inert and backdrop non-interactive while keeping stage chrome during slide.
+    h.rerender(false);
+    expect(h.drawer.inert).toBe(true);
+    expect(h.backdrop.style.pointerEvents).toBe("none");
+    expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(true);
+    expect(h.stageAnimate.created).toHaveLength(2);
+
+    // Once the close animation finishes, stage transform and active chrome clear completely.
+    act(() => {
+      h.stageAnimate.created[1]!.onfinish?.();
+    });
+    expect(h.present).toBe(false);
+    expect(h.stage.style.transform).toBe("");
+    expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+    expect(h.drawer.style.visibility).toBe("hidden");
+    expect(h.drawer.style.opacity).toBe("0");
+    expect(h.drawer.style.transform).toBe("translate3d(-110%, 0, 0)");
+    expect(h.backdrop.style.visibility).toBe("hidden");
+  });
+
+  it("respects prefers-reduced-motion without launching WAAPI animations", () => {
+    reducedMotion = true;
+    const h = renderHarness(false);
+
+    h.rerender(true);
+    expect(h.stageAnimate.created).toHaveLength(0);
+    expect(h.drawerAnimate.created).toHaveLength(0);
+    expect(h.stage.style.transform).toBe("translate3d(316px, 0, 0) scale(0.955)");
+    expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(true);
+
+    h.rerender(false);
+    expect(h.stage.style.transform).toBe("");
+    expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+  });
+
+  it("cleans up stage styles when disabled across phone breakpoint", () => {
+    const h = renderHarness(true);
+    expect(h.stage.getAttribute("data-phone-stage-active")).toBe("left");
+
+    h.rerender(true, false);
+    expect(h.present).toBe(false);
+    expect(h.stage.style.transform).toBe("");
+    expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+  });
+
+  it("never clears stage or backdrop while rightbar owns the stage", () => {
+    const h = renderHarness(false);
+    h.stage.setAttribute("data-phone-stage-active", "right");
+    h.stage.style.transform = "translate3d(-332px, 0, 0) scale(0.955)";
+    h.backdrop.style.visibility = "visible";
+    h.backdrop.style.opacity = "1";
+
+    h.rerender(false, false);
+    expect(h.stage.getAttribute("data-phone-stage-active")).toBe("right");
+    expect(h.stage.style.transform).toBe("translate3d(-332px, 0, 0) scale(0.955)");
+    expect(h.backdrop.style.visibility).toBe("visible");
+    expect(h.backdrop.style.opacity).toBe("1");
+  });
+
+  it("registers no resting non-passive touchmove listener on frame when closed or vertically scrolling", () => {
+    const h = renderHarness(false);
+    expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+    expect(h.totalNonPassiveTouchMoveAdds.count).toBe(0);
+
+    // Vertical scroll starts on chat and browser cancels pointer when native scroll takes over.
+    act(() => {
+      h.chat.dispatchEvent(makePointerEvent("pointerdown", 180, 300, 100));
+      h.chat.dispatchEvent(makePointerEvent("pointermove", 182, 314, 116));
+      h.chat.dispatchEvent(makePointerEvent("pointercancel", 182, 320, 124));
+    });
+
+    expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+    expect(h.totalNonPassiveTouchMoveAdds.count).toBe(0);
+    expect(h.onOpenChange).not.toHaveBeenCalled();
+    expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+  });
+
+  it("opens from mid-page horizontal swipe and tears down active touchmove lock on release", () => {
+    withSyncRaf(() => {
+      const h = renderHarness(false);
+
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointerdown", 160, 320, 100));
+        // Below 8px threshold: still unclaimed, zero touchmove listener.
+        h.chat.dispatchEvent(makePointerEvent("pointermove", 166, 321, 110));
+      });
+      expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+      expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+
+      act(() => {
+        // Horizontal dominance (>= 8px and |dx| >= dy * 1.5) claims drag and follows finger.
+        h.chat.dispatchEvent(makePointerEvent("pointermove", 260, 324, 130));
+      });
+      expect(h.stage.getAttribute("data-phone-stage-active")).toBe("left");
+      expect(h.stage.style.transform).toContain("translate3d(100px, 0, 0)");
+
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointerup", 350, 324, 160));
+      });
+      expect(h.onOpenChange).toHaveBeenCalledWith(true);
+      expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+    });
+  });
+
+  it("re-grabs mid-flight close animation, allows direction reversal, and keeps vertical scroll unblocked", () => {
+    withSyncRaf(() => {
+      const h = renderHarness(true);
+      h.rerender(false);
+      expect(h.stageAnimate.created).toHaveLength(1);
+
+      // Vertical scroll during close slide yields cleanly via pointercancel without cancelling the slide.
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointerdown", 180, 300, 100));
+        h.chat.dispatchEvent(makePointerEvent("pointercancel", 180, 320, 116));
+      });
+      expect(h.stageAnimate.created[0]!.cancel).not.toHaveBeenCalled();
+
+      // Re-grab horizontally while close animation is visually halfway open (158px).
+      const origGetComputedStyle = window.getComputedStyle;
+      vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element) => {
+        if (el === h.stage) {
+          return { transform: "matrix(1, 0, 0, 1, 158, 0)" } as CSSStyleDeclaration;
+        }
+        return origGetComputedStyle(el);
+      });
+
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointerdown", 100, 300, 200));
+        h.chat.dispatchEvent(makePointerEvent("pointermove", 112, 301, 215));
+      });
+      expect(h.stageAnimate.created[0]!.cancel).toHaveBeenCalledTimes(1);
+      // Captured halfway position (~158px) with zero jump back to closed.
+      expect(h.stage.style.transform).toContain("translate3d(158px, 0, 0)");
+
+      // Reverse direction back left past halfway and release -> settles closed.
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointermove", 42, 301, 250));
+        h.chat.dispatchEvent(makePointerEvent("pointerup", 22, 301, 280));
+      });
+      expect(h.onOpenChange).toHaveBeenCalledWith(false);
+      expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+    });
+  });
+
+  it("cancels drag cleanly on multi-touch pinch and ignores protected scrollable/selection targets", () => {
+    withSyncRaf(() => {
+      const h = renderHarness(false);
+
+      // Multi-touch cancels an active horizontal drag and snaps back closed without opening.
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointerdown", 120, 300, 100, { pointerId: 1 }));
+        h.chat.dispatchEvent(makePointerEvent("pointermove", 200, 302, 120, { pointerId: 1 }));
+      });
+      expect(h.stage.getAttribute("data-phone-stage-active")).toBe("left");
+
+      act(() => {
+        h.chat.dispatchEvent(
+          makePointerEvent("pointerdown", 240, 320, 130, { pointerId: 2, isPrimary: false }),
+        );
+      });
+      expect(h.onOpenChange).not.toHaveBeenCalled();
+      expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointerup", 200, 302, 140, { pointerId: 1 }));
+        h.chat.dispatchEvent(
+          makePointerEvent("pointerup", 240, 320, 145, { pointerId: 2, isPrimary: false }),
+        );
+      });
+      h.stageAnimate.created.at(-1)?.onfinish?.();
+      expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+
+      // Horizontally scrollable wide code block / table must not start drawer swipe.
+      const codeBlock = document.createElement("pre");
+      codeBlock.style.overflowX = "auto";
+      Object.defineProperty(codeBlock, "scrollWidth", { configurable: true, value: 800 });
+      Object.defineProperty(codeBlock, "clientWidth", { configurable: true, value: 320 });
+      h.chat.append(codeBlock);
+
+      act(() => {
+        codeBlock.dispatchEvent(makePointerEvent("pointerdown", 120, 300, 200));
+        codeBlock.dispatchEvent(makePointerEvent("pointermove", 260, 300, 230));
+        codeBlock.dispatchEvent(makePointerEvent("pointerup", 300, 300, 260));
+      });
+      expect(h.onOpenChange).not.toHaveBeenCalled();
+
+      // Active non-collapsed text selection must not start drawer swipe.
+      vi.spyOn(document, "getSelection").mockReturnValue({ isCollapsed: false } as Selection);
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointerdown", 120, 300, 300));
+        h.chat.dispatchEvent(makePointerEvent("pointermove", 260, 300, 330));
+        h.chat.dispatchEvent(makePointerEvent("pointerup", 300, 300, 360));
+      });
+      expect(h.onOpenChange).not.toHaveBeenCalled();
+    });
+  });
+
+  it("closes via backdrop drag and suppresses only the trailing click after a claimed drag", () => {
+    withSyncRaf(() => {
+      const h = renderHarness(true);
+      const backdropClicks = vi.fn();
+      h.backdrop.addEventListener("click", backdropClicks);
+
+      // Drag backdrop slightly left and back right so drawer stays open; trailing click is suppressed.
+      act(() => {
+        h.backdrop.dispatchEvent(makePointerEvent("pointerdown", 340, 300, 100));
+        h.backdrop.dispatchEvent(makePointerEvent("pointermove", 300, 301, 120));
+        h.backdrop.dispatchEvent(makePointerEvent("pointerup", 336, 301, 150));
+      });
+      expect(h.onOpenChange).toHaveBeenCalledWith(true);
+
+      const trailingClick = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+      });
+      h.backdrop.dispatchEvent(trailingClick);
+      expect(trailingClick.defaultPrevented).toBe(true);
+      expect(backdropClicks).not.toHaveBeenCalled();
+
+      // A fresh tap (no claimed drag) clears click suppression and allows backdrop click through.
+      act(() => {
+        h.backdrop.dispatchEvent(makePointerEvent("pointerdown", 340, 300, 200));
+        h.backdrop.dispatchEvent(makePointerEvent("pointerup", 340, 300, 220));
+      });
+      const freshClick = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+      });
+      h.backdrop.dispatchEvent(freshClick);
+      expect(freshClick.defaultPrevented).toBe(false);
+      expect(backdropClicks).toHaveBeenCalledTimes(1);
+
+      // Dragging backdrop left past halfway closes the drawer.
+      h.onOpenChange.mockClear();
+      act(() => {
+        h.backdrop.dispatchEvent(makePointerEvent("pointerdown", 340, 300, 300));
+        h.backdrop.dispatchEvent(makePointerEvent("pointermove", 160, 302, 330));
+        h.backdrop.dispatchEvent(makePointerEvent("pointerup", 80, 302, 360));
+      });
+      expect(h.onOpenChange).toHaveBeenCalledWith(false);
+      expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+    });
+  });
+
+  it("ignores bubbling lostpointercapture from a touched descendant when root claims pointer capture", () => {
+    withSyncRaf(() => {
+      const h = renderHarness(false);
+      act(() => {
+        h.chat.dispatchEvent(makePointerEvent("pointerdown", 90, 260, 100, { pointerId: 23 }));
+        h.chat.dispatchEvent(makePointerEvent("pointermove", 112, 261, 116, { pointerId: 23 }));
+        // Browser implicit touch capture on the descendant fires a bubbling lostpointercapture
+        // when root.setPointerCapture(23) transfers ownership to root.
+        h.chat.dispatchEvent(
+          makePointerEvent("lostpointercapture", 134, 261, 132, { pointerId: 23 }),
+        );
+        h.chat.dispatchEvent(makePointerEvent("pointermove", 260, 261, 160, { pointerId: 23 }));
+        h.chat.dispatchEvent(makePointerEvent("pointerup", 300, 261, 190, { pointerId: 23 }));
+      });
+      expect(h.onOpenChange).toHaveBeenCalledWith(true);
+      expect(h.activeNonPassiveTouchMoves.size).toBe(0);
+    });
+  });
+});

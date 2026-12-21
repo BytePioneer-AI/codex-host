@@ -13,15 +13,17 @@ Host 夹在 Codex Desktop 与官方 app-server 之间。官方协议的方法和
 
 只有确认归属后才做严格校验并返回 `-32602` 等错误。带 codexhost 前缀但格式非法的标记或游标直接报错，不回落官方。
 
-## macOS 原生 Browser MCP 的进程归属
+## Desktop 原生 Browser MCP 的进程归属
 
 Desktop 原生 Browser IPC 要求调用进程位于当前 Desktop 的进程树中。本地 macOS 前端识别 Desktop 下发的第一方 Browser `node_repl` MCP 配置，把这些工具服务启动在 Desktop 子进程中，并将其配置转换为经过能力令牌认证的本机 Streamable HTTP MCP。识别限定到所选运行时的真实 `node_repl` 可执行文件及带 Browser 服务的配置。未知配置和远程执行环境仍交给原生处理。
+
+Windows 沿用同一白名单思路：只信任所选 Host Node 旁的 `node_repl.exe`、Launcher 或运行时 `libexec` 下的 `codexhost-node-repl.exe`，以及配置 `NODE_REPL_NODE_PATH` 指向的 `cua_node/<hash>/bin/node_repl.exe`；扩展长度 `\\?\` 路径和大小写差异会归一化。配置声明继承全部三项 Browser Access 变量时也按 Browser 服务识别。`codex_app` 仅接受经插件缓存内 `realpathSync` 校验的 `launch_codex_app_tools_mcp` 或 Windows `cmd.exe` 启动形式与 `server.mjs` 入口。
 
 前端通过原生 CLI 的 `mcp list --json` 读取实际启用的本地及插件工具定义。仅为识别出的第一方服务生成临时 stdio 命令覆盖，经认证的 Desktop 上下文传给共享后端，启动记录保留原始参数。`thread/start`、`thread/resume`、`thread/fork` 的显式 MCP 覆盖沿用同一转换。保留请求其余字段、工具审批设置、超时和工具选择。MCP 消息及原生请求元数据按标准传输转发。每个标准 Streamable HTTP MCP 会话在当前 Desktop 进程树内通过轻量内联脚本启动真实 stdio 工具子进程；仅完成握手与能力列举、尚未发生有状态工具调用或服务端主动通知的子进程在空闲 2 分钟后自动休眠退出，HTTP 会话保持存活并在后续请求到达时透明拉起新子进程、在受限超时内重放已确认的 MCP 握手，一旦进入有状态调用则保持常驻直至会话结束。配置转换在 Desktop 前端发生，共享 Host 继续持有任务执行。
 
 ## Desktop 工具配置的生命周期
 
-共享 Host 使用最近接入且仍在线的 Desktop 提供的 Browser 授权、临时 MCP 覆盖与 app tools 管道。这些配置在连接断开时失效。共享 app-server 完成正在执行的官方任务，空闲后在下一次原生请求前按仍有效的配置重建。没有在线 Desktop 时，后端沿用已记录的原生启动参数，浏览器授权由官方工具按当前环境判定。
+共享 Host 使用最近接入且仍在线的 Desktop 提供的 Browser 授权、临时 MCP 覆盖与 app tools 管道。这些配置在连接断开时失效。共享 app-server 完成正在执行的官方任务，空闲后在下一次原生请求前按仍有效的配置重建。没有在线 Desktop 时，后端沿用已记录的原生启动参数，浏览器授权由官方工具按当前环境判定；官方浏览器工具报告宿主不可用时，Web 与独立桌面窗口的投影会提示从「设置 → 通用 → 打开官方 Codex Desktop」接入在线 Desktop。
 
 Windows 共享 Host 同时提供 Remote Control 监听时，原生进程沿用首次确认的可执行文件与启动参数。每个本地 Desktop 连接单独提供当前工具端点。断开最近的 Desktop 后，下一次空闲请求使用上一个仍在线的 Desktop 的端点。Remote Control 观察者可以在此过程中继续使用原有 Thread。
 

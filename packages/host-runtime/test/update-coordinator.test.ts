@@ -22,6 +22,11 @@ const discovery = vi.hoisted(() => ({
   cnb: vi.fn(async (): Promise<CodexhostLatestRelease> => {
     throw new Error("CNB mirror unavailable in default mock");
   }),
+  r2: vi.fn(
+    async (_options?: UpdateManager.R2ReleaseFetchOptions): Promise<CodexhostLatestRelease> => {
+      throw new Error("R2 mirror unavailable in default mock");
+    },
+  ),
 }));
 // The user's npm and its registry are external: every npm release is installable by default.
 const npmRegistry = vi.hoisted(() => ({
@@ -41,6 +46,12 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     fetchLatestGitHubRelease: discovery.http,
     fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
+    fetchLatestR2Release: discovery.r2,
+    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) =>
+      original.fetchLatestRelease({
+        fetchR2: (signal) => discovery.r2({ signal }),
+        ...fetchOptions,
+      }),
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -715,6 +726,8 @@ describe("Host update coordinator", () => {
       );
       await mkdir(operation, { recursive: true });
       const serviceStopOutput = "Shared Host stopped; interrupted 7 running task(s)\n";
+      const recovery =
+        phase === "failed" ? { rollback: "restored", serviceRecovery: "failed" } : {};
       await writeFile(
         path.join(operation, "status-v1.json"),
         JSON.stringify({
@@ -724,6 +737,7 @@ describe("Host update coordinator", () => {
           phase,
           updatedAt: Math.floor(Date.now() / 1000),
           serviceStopOutput,
+          ...recovery,
         }),
       );
       const coordinator = createHostUpdateCoordinator({
@@ -734,10 +748,10 @@ describe("Host update coordinator", () => {
         fetchLatest: async () => release(),
       });
       await expect(coordinator.check()).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       await expect(coordinator.status()).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_401_000);
       try {

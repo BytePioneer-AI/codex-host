@@ -101,6 +101,8 @@ function publicStatus(status: BackgroundUpdateStatus): UpdateStatus {
     ...(status.totalBytes === undefined ? {} : { totalBytes: status.totalBytes }),
     ...(status.npmDownload === undefined ? {} : { npmDownload: status.npmDownload }),
     error: status.error?.slice(0, ERROR_MAX_LENGTH) ?? null,
+    ...(status.rollback === undefined ? {} : { rollback: status.rollback }),
+    ...(status.serviceRecovery === undefined ? {} : { serviceRecovery: status.serviceRecovery }),
     ...(status.serviceStopOutput === undefined
       ? {}
       : { serviceStopOutput: status.serviceStopOutput }),

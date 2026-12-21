@@ -15,6 +15,7 @@ import {
   type HarnessInspectResult,
   type ThreadAnswerResult,
   type ThreadCancelResult,
+  type ThreadRenameResult,
   type ThreadSendMailboxResult,
   type ThreadSendResult,
   type ThreadUnwatchResult,
@@ -70,6 +71,9 @@ function watchOutput(watch: DelegationStartResult["watch"] | ThreadSendMailboxRe
       state: watch.state,
       notify: targetLink(watch.notifyThreadId),
       timeoutMs: watch.timeoutMs,
+      ...("skipQuestions" in watch && watch.skipQuestions?.length
+        ? { skipQuestions: watch.skipQuestions }
+        : {}),
       ...("pendingQuestions" in watch && watch.pendingQuestions?.length
         ? { pendingQuestions: watch.pendingQuestions }
         : {}),
@@ -240,6 +244,14 @@ export function compactDelegationOutput(
         cancelRequested: result.cancelled,
       };
     }
+    case "thread rename": {
+      const result = body as ThreadRenameResult;
+      return {
+        thread: threadLink(result.threadId),
+        harnessId: result.harnessId,
+        title: result.title,
+      };
+    }
     case "thread read":
     case "thread wait":
       return snapshotOutput(body as DelegationThreadSnapshot, view);
@@ -274,6 +286,7 @@ export function compactDelegationOutput(
         state: result.state,
         status: result.status,
         timeoutMs: result.timeoutMs,
+        ...(result.skipQuestions?.length ? { skipQuestions: result.skipQuestions } : {}),
         ...(result.pendingQuestions?.length ? { pendingQuestions: result.pendingQuestions } : {}),
       };
     }

@@ -5,6 +5,7 @@ import {
   decodeThreadListRequest,
   decodeThreadMetadataUpdateRequest,
   decodeThreadRevertRequest,
+  decodeThreadRewindRequest,
   decodeThreadRollbackRequest,
   decodeThreadSectionMoveRequest,
   type DecodedThreadForkRequest,
@@ -69,6 +70,7 @@ const EXPLICIT_EXTERNAL_THREAD_METHODS = new Set([
   "thread/read",
   "thread/resume",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/rollback",
   "thread/searchOccurrences",
   "thread/section/move",
@@ -176,6 +178,11 @@ export interface DesktopThreadRoutingHost {
     request: JsonRpcRequest,
     thread: ExternalThread,
     revert: DecodedThreadRevertRequest,
+  ): Promise<void>;
+  rewindExternalThread(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    rewind: DecodedThreadRevertRequest,
   ): Promise<void>;
   rollbackExternalThread(
     request: JsonRpcRequest,
@@ -587,6 +594,32 @@ export class DesktopThreadRouting {
           return true;
         }
         await this.#host.revertExternalThread(request, resolution.thread, revert);
+        return true;
+      }
+    }
+    if (request.method === "codexhost/thread/rewind") {
+      const params = isRecord(request.params) ? request.params : {};
+      const resolution =
+        typeof params.threadId === "string"
+          ? await this.#host.resolveExternalThread(params.threadId)
+          : ({ kind: "official" } as const);
+      if (resolution.kind === "error") {
+        await this.#host.writeJson(
+          rpcError(request, resolution.error.code, resolution.error.message),
+        );
+        return true;
+      }
+      if (resolution.kind === "external") {
+        let rewind: DecodedThreadRevertRequest;
+        try {
+          const decoded = decodeThreadRewindRequest(request);
+          if (!decoded) throw new Error("Expected codexhost/thread/rewind request");
+          rewind = decoded;
+        } catch (error) {
+          await this.#host.writeJson(rpcError(request, -32602, errorMessage(error)));
+          return true;
+        }
+        await this.#host.rewindExternalThread(request, resolution.thread, rewind);
         return true;
       }
     }

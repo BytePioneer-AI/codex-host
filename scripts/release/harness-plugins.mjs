@@ -54,7 +54,7 @@ export function isPreinstalledHarnessPluginSharedChunk(relative, prefix = "app/p
   return isSharedPluginChunkRelativePath(relative.slice(normalizedPrefix.length));
 }
 
-function relativeModuleSpecifiers(sourceText, filePath) {
+export function relativeModuleSpecifiers(sourceText, filePath) {
   const sourceFile = ts.createSourceFile(
     filePath,
     sourceText,

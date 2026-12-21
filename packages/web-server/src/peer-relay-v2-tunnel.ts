@@ -68,6 +68,8 @@ import {
 import { RpcError } from "./transport.ts";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
+const DEFAULT_FAILOVER_BUDGET_MS = 18_000;
+const DEFAULT_FALLBACK_CANDIDATE_TIMEOUT_MS = 6_000;
 const DEFAULT_RESUME_GRACE_MS = 25_000;
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 20_000;
 const DEFAULT_KEEPALIVE_TIMEOUT_MS = 8_000;
@@ -81,6 +83,7 @@ const MUX_ACK_BATCH_BYTES = 64 * 1024;
 const MUX_ACK_COALESCE_MS = 250;
 
 const CLOSE_UNAUTHORIZED = 4401;
+const CLOSE_FORBIDDEN = 4403;
 const CLOSE_OFFLINE = 4404;
 const CLOSE_TOO_MANY = 4429;
 
@@ -152,6 +155,7 @@ export interface PeerRelayV2TunnelOptions {
   readonly allowLoopback?: boolean | undefined;
   readonly dnsLookup?: PeerDnsLookup | undefined;
   readonly handshakeTimeoutMs?: number | undefined;
+  readonly failoverBudgetMs?: number | undefined;
   readonly resolveFallbackRelayUrls?:
     ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined;
   readonly onRelayUrlChanged?: ((nextRelayUrl: string) => void) | undefined;
@@ -192,6 +196,7 @@ export class PeerRelayV2Tunnel {
   private closed = false;
   private authRejected = false;
   private readonly handshakeTimeoutMs: number;
+  private readonly failoverBudgetMs: number;
   private readonly resumeGraceMs: number;
   private readonly keepaliveIntervalMs: number;
   private readonly keepaliveTimeoutMs: number;
@@ -199,6 +204,7 @@ export class PeerRelayV2Tunnel {
   constructor(private readonly options: PeerRelayV2TunnelOptions) {
     this.activeRelayUrl = options.relayUrl;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    this.failoverBudgetMs = Math.max(200, options.failoverBudgetMs ?? DEFAULT_FAILOVER_BUDGET_MS);
     this.resumeGraceMs = Math.max(0, options.resumeGraceMs ?? DEFAULT_RESUME_GRACE_MS);
     this.keepaliveIntervalMs = Math.max(
       0,
@@ -531,11 +537,16 @@ export class PeerRelayV2Tunnel {
   private async dialAndHandshake(): Promise<void> {
     const hasFallbackResolver = Boolean(this.options.resolveFallbackRelayUrls);
     let primaryReportedOffline = false;
+    let primaryFailoverEligible = true;
+    const roundStartedAt = Date.now();
     try {
       await this.dialSingleRelay(this.activeRelayUrl, {
         deferDropOnOffline: hasFallbackResolver,
         onOfflineClose: () => {
           primaryReportedOffline = true;
+        },
+        onFailoverEligibility: (eligible) => {
+          primaryFailoverEligible = eligible;
         },
       });
       return;
@@ -543,14 +554,45 @@ export class PeerRelayV2Tunnel {
       if (
         this.closed ||
         this.authRejected ||
+        !primaryFailoverEligible ||
         primaryErr instanceof PeerHostPolicyError ||
         !this.options.resolveFallbackRelayUrls
       ) {
+        if (primaryReportedOffline) {
+          this.clearResumeState();
+          this.failActiveStreams(
+            primaryErr instanceof Error ? primaryErr.message : "Remote peer is offline on Relay v2",
+          );
+        }
         throw primaryErr;
       }
+
+      const deadline = roundStartedAt + this.failoverBudgetMs;
+      const remainingBeforeResolve = deadline - Date.now();
+      if (remainingBeforeResolve <= 100) {
+        if (primaryReportedOffline) {
+          this.clearResumeState();
+          this.failActiveStreams(
+            primaryErr instanceof Error ? primaryErr.message : "Remote peer is offline on Relay v2",
+          );
+        }
+        throw primaryErr;
+      }
+
       let candidates: readonly string[];
       try {
-        candidates = await this.options.resolveFallbackRelayUrls(this.activeRelayUrl);
+        let resolveTimer: NodeJS.Timeout | undefined;
+        try {
+          candidates = await Promise.race([
+            this.options.resolveFallbackRelayUrls(this.activeRelayUrl),
+            new Promise<readonly string[]>((resolve) => {
+              resolveTimer = setTimeout(() => resolve([]), Math.min(3_000, remainingBeforeResolve));
+              resolveTimer.unref();
+            }),
+          ]);
+        } finally {
+          if (resolveTimer !== undefined) clearTimeout(resolveTimer);
+        }
       } catch {
         if (primaryReportedOffline) {
           this.clearResumeState();
@@ -560,11 +602,22 @@ export class PeerRelayV2Tunnel {
         }
         throw primaryErr;
       }
+
       for (const candidateUrl of candidates) {
         if (this.closed || this.authRejected) break;
         if (!candidateUrl || candidateUrl === this.activeRelayUrl) continue;
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 100) break;
+        const candidateTimeoutMs = Math.min(
+          this.handshakeTimeoutMs,
+          DEFAULT_FALLBACK_CANDIDATE_TIMEOUT_MS,
+          remainingMs,
+        );
         try {
-          await this.dialSingleRelay(candidateUrl, { isFallback: true });
+          await this.dialSingleRelay(candidateUrl, {
+            isFallback: true,
+            timeoutMs: candidateTimeoutMs,
+          });
           this.activeRelayUrl = candidateUrl;
           this.options.onRelayUrlChanged?.(candidateUrl);
           return;
@@ -587,10 +640,13 @@ export class PeerRelayV2Tunnel {
     dialOptions?: {
       isFallback?: boolean;
       deferDropOnOffline?: boolean;
+      timeoutMs?: number;
       onOfflineClose?: () => void;
+      onFailoverEligibility?: (eligible: boolean) => void;
     },
   ): Promise<void> {
     const isFallback = dialOptions?.isFallback === true;
+    const dialTimeoutMs = Math.max(100, dialOptions?.timeoutMs ?? this.handshakeTimeoutMs);
     await this.validateRelayHostPolicy(relayUrl);
     if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
 
@@ -622,7 +678,7 @@ export class PeerRelayV2Tunnel {
 
       const timer = setTimeout(() => {
         fail(new RpcError("remote/offline", "Relay v2 handshake timed out"));
-      }, this.handshakeTimeoutMs);
+      }, dialTimeoutMs);
       timer.unref();
 
       const cleanupListeners = () => {
@@ -632,6 +688,7 @@ export class PeerRelayV2Tunnel {
         }
         ws.off("message", onMessage);
         ws.off("close", onClose);
+        ws.off("unexpected-response", onUnexpectedResponse);
         // onError stays attached: ws.terminate() reports a CONNECTING socket's
         // failure as an "error" event on the next tick, and an unhandled one
         // crashes the process. It is a no-op once settled.
@@ -664,14 +721,80 @@ export class PeerRelayV2Tunnel {
         });
       };
 
-      const onClose = (code: number) => {
+      const onUnexpectedResponse = (_request: unknown, response: IncomingMessage) => {
+        const statusCode = response.statusCode ?? 0;
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const finishResponse = () => {
+          const body = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
+          if (statusCode === 401) {
+            this.authRejected = true;
+            dialOptions?.onFailoverEligibility?.(false);
+            fail(new RpcError("remote/auth-error", "Remote peer rejected the access token"), true);
+            return;
+          }
+          if (statusCode === 403) {
+            dialOptions?.onFailoverEligibility?.(false);
+            fail(new RpcError("remote/offline", "Remote peer is disabled on Relay v2"), true);
+            return;
+          }
+          if (statusCode === 429) {
+            const nonNodeLimit = body.includes("daily_quota_exceeded") || body.includes("too_many");
+            dialOptions?.onFailoverEligibility?.(!nonNodeLimit);
+            fail(
+              new RpcError(
+                "remote/offline",
+                nonNodeLimit
+                  ? "Remote peer reached Relay v2 quota or client limit"
+                  : "Relay v2 node monthly quota reached",
+              ),
+            );
+            return;
+          }
+          if (statusCode === 503 || statusCode >= 500) {
+            dialOptions?.onFailoverEligibility?.(true);
+            fail(
+              new RpcError(
+                "remote/offline",
+                `Relay v2 node unavailable (HTTP ${String(statusCode)})`,
+              ),
+            );
+            return;
+          }
+          dialOptions?.onFailoverEligibility?.(false);
+          fail(
+            new RpcError(
+              "remote/offline",
+              `Relay v2 handshake failed (HTTP ${String(statusCode)})`,
+            ),
+          );
+        };
+        response.on("data", (chunk: Buffer) => {
+          if (total >= 256) return;
+          const slice = chunk.subarray(0, 256 - total);
+          total += slice.length;
+          chunks.push(slice);
+        });
+        response.once("end", finishResponse);
+        response.once("error", finishResponse);
+      };
+
+      const onClose = (code: number, rawReason: Buffer) => {
+        const closeReason = rawReason ? rawReason.toString("utf8").trim().toLowerCase() : "";
         if (code === CLOSE_UNAUTHORIZED) {
           this.authRejected = true;
+          dialOptions?.onFailoverEligibility?.(false);
           fail(new RpcError("remote/auth-error", "Remote peer rejected the access token"), true);
+          return;
+        }
+        if (code === CLOSE_FORBIDDEN) {
+          dialOptions?.onFailoverEligibility?.(false);
+          fail(new RpcError("remote/offline", "Remote peer is disabled on Relay v2"), true);
           return;
         }
         if (code === CLOSE_OFFLINE) {
           dialOptions?.onOfflineClose?.();
+          dialOptions?.onFailoverEligibility?.(true);
           fail(
             new RpcError("remote/offline", "Remote peer is offline on Relay v2"),
             !dialOptions?.deferDropOnOffline,
@@ -679,9 +802,22 @@ export class PeerRelayV2Tunnel {
           return;
         }
         if (code === CLOSE_TOO_MANY) {
-          fail(new RpcError("remote/offline", "Remote peer reached Relay v2 client limit"));
+          const isNodeMonthlyQuota =
+            closeReason === "monthly_quota_draining" || closeReason === "monthly_quota_exceeded";
+          dialOptions?.onFailoverEligibility?.(isNodeMonthlyQuota);
+          fail(
+            new RpcError(
+              "remote/offline",
+              isNodeMonthlyQuota
+                ? `Relay v2 node monthly quota (${closeReason})`
+                : closeReason === "daily_quota_exceeded"
+                  ? "Remote peer reached daily Relay v2 traffic quota"
+                  : "Remote peer reached Relay v2 client limit",
+            ),
+          );
           return;
         }
+        dialOptions?.onFailoverEligibility?.(true);
         fail(new RpcError("remote/offline", `Relay v2 tunnel closed (${String(code)})`));
       };
 
@@ -895,6 +1031,7 @@ export class PeerRelayV2Tunnel {
 
       ws.on("message", onMessage);
       ws.once("close", onClose);
+      ws.once("unexpected-response", onUnexpectedResponse);
       ws.on("error", onError);
     });
 

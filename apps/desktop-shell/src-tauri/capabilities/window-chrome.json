@@ -1,10 +1,10 @@
 {
   "identifier": "window-chrome",
-  "description": "Window drag, caption, and zoom controls for the main desktop shell window on bundled pages and the local loopback Web UI.",
+  "description": "Window drag, caption, zoom, and host switching controls for the main desktop shell window on bundled pages, the local loopback Web UI, and registered remote peer origins (enforced in Rust against home_login and active_origin).",
   "webviews": ["main"],
   "local": true,
   "remote": {
-    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+    "urls": ["http://*:*/*", "https://*:*/*"]
   },
   "permissions": [
     "allow-window-start-dragging",
@@ -18,6 +18,9 @@
     "allow-window-zoom-get",
     "allow-window-zoom-step",
     "allow-window-zoom-set",
-    "allow-shortcut-recording-set"
+    "allow-shortcut-recording-set",
+    "allow-host-switch-state",
+    "allow-host-switch-navigate",
+    "allow-host-switch-return-home"
   ]
 }

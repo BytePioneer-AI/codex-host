@@ -11,7 +11,12 @@ import {
 import { createPortal } from "react-dom";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { useBackDismiss, useDismissOnOutsidePointer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { EyeOff } from "lucide-react";
+import {
+  useBackDismiss,
+  useDismissOnOutsidePointer,
+  usePresenceExit,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HarnessAccountInspectResult } from "@codexhost/shared-contracts";
 import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
@@ -315,6 +320,11 @@ export function QuotaFloatingOrb({
   const [refreshing, setRefreshing] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const { mounted: popoverMounted, leaving: popoverLeaving } = usePresenceExit(popoverOpen, 140);
+  const lastPopoverLayoutRef = useRef<{
+    style: CSSProperties;
+    side: "top" | "bottom" | "left" | "right";
+  } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [dragCenter, setDragCenter] = useState<{ readonly x: number; readonly y: number } | null>(
     null,
@@ -649,10 +659,20 @@ export function QuotaFloatingOrb({
     if (settingsOpen || event.button !== 0 || popoverOpen) return;
     dragCleanupRef.current?.();
     const rect = dockRef.current?.getBoundingClientRect();
-    const rawOffsetX = rect ? rect.left + rect.width / 2 - event.clientX : 0;
+    // Use the collapsed orb gauge for horizontal offset so dragging an expanded readout does not
+    // carry its readout width into the collapsed dragging position.
+    const gaugeRect = !isHorizontal
+      ? dockRef.current?.querySelector(`.${css.orbGauge}`)?.getBoundingClientRect()
+      : undefined;
+    const rawOffsetX = gaugeRect
+      ? gaugeRect.left + gaugeRect.width / 2 - event.clientX
+      : rect
+        ? rect.left + rect.width / 2 - event.clientX
+        : 0;
     const rawOffsetY = rect ? rect.top + rect.height / 2 - event.clientY : 0;
+    const maxOffsetY = rect ? Math.max(24, rect.height / 2) : 24;
     const offsetX = Math.max(-24, Math.min(24, rawOffsetX));
-    const offsetY = Math.max(-24, Math.min(24, rawOffsetY));
+    const offsetY = Math.max(-maxOffsetY, Math.min(maxOffsetY, rawOffsetY));
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
@@ -812,7 +832,10 @@ export function QuotaFloatingOrb({
   // the free-floating anchor so the whole rail (plus its `+N` row) stays on screen.
   const railCount = allHidden ? 1 : displayedOrbs.length;
   const railHeight = railHeightPx(railCount, showOverflow);
+  const overflowWidth = showOverflow ? 18 + (String(overflowCount).length + 1) * 7 : 0;
+  const horizontalRailWidth = railCount * 28 + Math.max(0, railCount - 1) * 6 + 10 + overflowWidth;
   const maxRailTop = Math.max(10, viewport.height - railHeight - 10);
+  const maxRailLeft = Math.max(10, viewport.width - horizontalRailWidth - 10);
   const anchorStyle: CSSProperties =
     dragging && dragCenter
       ? {
@@ -824,22 +847,29 @@ export function QuotaFloatingOrb({
             ? { right: "0px" }
             : anchor.edge === "left"
               ? { left: "0px" }
-              : anchor.alignX === "end"
+              : isHorizontal
                 ? {
-                    right: `${String(Math.max(10, Math.round(viewport.width - anchor.cx - halfOrb)))}px`,
+                    left: `${String(
+                      Math.min(
+                        Math.max(10, Math.round(anchor.cx - horizontalRailWidth / 2)),
+                        maxRailLeft,
+                      ),
+                    )}px`,
                   }
-                : { left: `${String(Math.max(10, Math.round(anchor.cx - halfOrb)))}px` }),
+                : anchor.alignX === "end"
+                  ? {
+                      right: `${String(Math.max(10, Math.round(viewport.width - anchor.cx - halfOrb)))}px`,
+                    }
+                  : { left: `${String(Math.max(10, Math.round(anchor.cx - halfOrb)))}px` }),
           ...(anchor.edge === "top"
             ? { top: "0px" }
             : anchor.edge === "bottom"
               ? { bottom: "0px" }
-              : anchor.alignY === "end"
-                ? {
-                    bottom: `${String(Math.min(Math.max(10, Math.round(viewport.height - anchor.cy - halfOrb)), maxRailTop))}px`,
-                  }
-                : {
-                    top: `${String(Math.min(Math.max(10, Math.round(anchor.cy - halfOrb)), maxRailTop))}px`,
-                  }),
+              : {
+                  top: `${String(
+                    Math.min(Math.max(10, Math.round(anchor.cy - railHeight / 2)), maxRailTop),
+                  )}px`,
+                }),
         };
 
   const snapPreviewEdge: QuotaOrbEdge | null =
@@ -864,11 +894,37 @@ export function QuotaFloatingOrb({
     viewport.height,
     isMobile,
   );
-  const popoverStyle: CSSProperties = {
+  const computedPopoverSide: "top" | "bottom" | "left" | "right" =
+    anchor.edge === "right"
+      ? "left"
+      : anchor.edge === "left"
+        ? "right"
+        : anchor.edge === "top"
+          ? "bottom"
+          : anchor.edge === "bottom"
+            ? "top"
+            : anchor.alignX === "end"
+              ? "left"
+              : "right";
+  const computedPopoverStyle: CSSProperties = {
     left: `${String(popoverLayout.left)}px`,
     top: `${String(popoverLayout.top)}px`,
     maxHeight: `${String(popoverLayout.maxHeight)}px`,
   };
+  if (popoverOpen) {
+    lastPopoverLayoutRef.current = {
+      style: computedPopoverStyle,
+      side: computedPopoverSide,
+    };
+  }
+  const activePopoverStyle =
+    popoverLeaving && lastPopoverLayoutRef.current
+      ? lastPopoverLayoutRef.current.style
+      : computedPopoverStyle;
+  const activePopoverSide =
+    popoverLeaving && lastPopoverLayoutRef.current
+      ? lastPopoverLayoutRef.current.side
+      : computedPopoverSide;
 
   return (
     <>
@@ -943,11 +999,12 @@ export function QuotaFloatingOrb({
                     <svg className={css.manageOrbRing} viewBox="0 0 28 28" aria-hidden="true">
                       <circle cx="14" cy="14" r="12.8" />
                     </svg>
-                    <svg className={css.manageOrbIcon} viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="M1.75 8S4.05 3.75 8 3.75 14.25 8 14.25 8 11.95 12.25 8 12.25 1.75 8 1.75 8Z" />
-                      <circle cx="8" cy="8" r="1.9" />
-                      <path d="M2.5 2.5l11 11" />
-                    </svg>
+                    <EyeOff
+                      size={14}
+                      strokeWidth={1.7}
+                      className={css.manageOrbIcon}
+                      aria-hidden="true"
+                    />
                   </span>
                 </button>
               ) : null}
@@ -967,11 +1024,13 @@ export function QuotaFloatingOrb({
           </div>
         </div>
 
-        {popoverOpen
+        {popoverMounted
           ? createPortal(
               <QuotaOrbPopover
                 t={t}
-                style={popoverStyle}
+                style={activePopoverStyle}
+                animateSide={activePopoverSide}
+                leaving={popoverLeaving}
                 popoverRef={popoverRef}
                 locale={locale}
                 nowMs={nowMs}

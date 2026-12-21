@@ -2,18 +2,30 @@
 import { memo, useCallback, useMemo, type ReactNode } from "react";
 import { REMOTE_PEER_FILE_PROXY_PATH } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
+import {
+  fileMediaUrl,
+  resolveWorkspacePath,
+  workspaceFileMediaUrl,
+} from "@deepseek-ai/dsh-util-workspace-path";
 import {
   classifyLinkPath,
   MarkdownDelegateProvider,
   MarkdownText,
+  type ImageLightboxLabels,
   type MarkdownFileMentions,
   type MarkdownLabels,
   type MarkdownLinkMenuTarget,
   type MarkdownPathImages,
   type MarkdownResponseAnnotations,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { isGroupAttachmentsEnabled } from "./api.ts";
+
+export interface GroupMarkdownImageLabels extends ImageLightboxLabels {
+  readonly open: string;
+  readonly loading: string;
+  readonly failed: string;
+}
+import { isGroupAttachmentsEnabled, hasCustomGroupRpcTransport } from "./api.ts";
+import { useGroupMarkdownRpcImages, type GroupAttachmentImageSource } from "./attachment-images.ts";
 
 export interface GroupOpenFileOptions {
   readonly line?: number | undefined;
@@ -33,6 +45,7 @@ export interface GroupLinkMenuState {
   readonly threadId: string | undefined;
   readonly cwd: string | undefined;
   readonly previewImageUrl?: string | undefined;
+  readonly previewImageSource?: GroupAttachmentImageSource | undefined;
   readonly downloadUrl?: string | undefined;
   readonly downloadName?: string | undefined;
 }
@@ -97,8 +110,13 @@ export function resolveGroupFileImageUrl(options: {
     }
     return remotePeerFileMediaUrl(baseUri, proxySessionId, rawPath);
   }
-  if (!(allowLocalFileMedia ?? isGroupAttachmentsEnabled())) {
+  if (allowLocalFileMedia === false) {
     return undefined;
+  }
+  if (allowLocalFileMedia === undefined) {
+    if (!isGroupAttachmentsEnabled() || hasCustomGroupRpcTransport()) {
+      return undefined;
+    }
   }
   const effectiveCwd = cwd || room.defaultCwd;
   const resolved = resolveWorkspacePath(effectiveCwd, rawPath);
@@ -109,6 +127,7 @@ export function resolveGroupFileImageUrl(options: {
 export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   content,
   streaming = false,
+  roomId,
   defaultCwd,
   isRemoteRoom,
   remoteFilePreview,
@@ -119,6 +138,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   hideLocalFileActions,
   mdLabels,
   imageLabels,
+  onInsertAnnotatedImage,
   responseAnnotations,
   expandCodeLabel,
   collapseCodeLabel,
@@ -128,6 +148,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
 }: {
   readonly content: string;
   readonly streaming?: boolean | undefined;
+  readonly roomId?: string | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
   readonly remoteFilePreview: boolean;
@@ -137,13 +158,8 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   readonly canOpenFiles: boolean;
   readonly hideLocalFileActions: boolean;
   readonly mdLabels: MarkdownLabels;
-  readonly imageLabels: {
-    readonly open: string;
-    readonly loading: string;
-    readonly failed: string;
-    readonly dialog: string;
-    readonly close: string;
-  };
+  readonly imageLabels: GroupMarkdownImageLabels;
+  readonly onInsertAnnotatedImage?: ((file: File) => boolean | void) | undefined;
   readonly responseAnnotations?: MarkdownResponseAnnotations | undefined;
   readonly expandCodeLabel: (count: number) => string;
   readonly collapseCodeLabel: string;
@@ -159,10 +175,18 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   ) => void;
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
 }): ReactNode {
+  const useRpcLocalImages = hasCustomGroupRpcTransport() && !isRemoteRoom && roomId !== undefined;
+  const resolveRpcLocalImage = useGroupMarkdownRpcImages(roomId, useRpcLocalImages);
   const fileImages = useMemo(
     () => ({
-      resolve: (rawPath: string) =>
-        resolveGroupFileImageUrl({
+      resolve: (rawPath: string) => {
+        if (useRpcLocalImages) {
+          if (!isInlinePreviewableImagePath(rawPath)) return undefined;
+          const resolved = resolveWorkspacePath(cwd || defaultCwd, rawPath);
+          if (!isSafeGroupFilePath(resolved)) return undefined;
+          return resolveRpcLocalImage(resolved);
+        }
+        return resolveGroupFileImageUrl({
           baseUri: typeof document === "undefined" ? undefined : document.baseURI,
           room: {
             defaultCwd,
@@ -181,10 +205,23 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
           remoteProxySessionId,
           cwd,
           rawPath,
-        }),
+        });
+      },
       labels: imageLabels,
+      onInsertAnnotatedImage: onInsertAnnotatedImage ?? null,
     }),
-    [defaultCwd, isRemoteRoom, remoteFilePreview, threadId, remoteProxySessionId, cwd, imageLabels],
+    [
+      useRpcLocalImages,
+      resolveRpcLocalImage,
+      defaultCwd,
+      isRemoteRoom,
+      remoteFilePreview,
+      threadId,
+      remoteProxySessionId,
+      cwd,
+      imageLabels,
+      onInsertAnnotatedImage,
+    ],
   );
   const pathImages = useMemo<MarkdownPathImages>(
     () => ({
@@ -199,6 +236,25 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
       },
     }),
     [fileImages],
+  );
+  const fileVideos = useMemo(
+    () => ({
+      resolve: (rawPath: string) => {
+        if (
+          typeof document === "undefined" ||
+          isRemoteRoom ||
+          !threadId ||
+          !isGroupAttachmentsEnabled() ||
+          hasCustomGroupRpcTransport() ||
+          !isSafeGroupFilePath(rawPath)
+        ) {
+          return undefined;
+        }
+        const path = resolveWorkspacePath(cwd || defaultCwd, rawPath);
+        return workspaceFileMediaUrl(document.baseURI, threadId, path);
+      },
+    }),
+    [cwd, defaultCwd, isRemoteRoom, threadId],
   );
   const openFile = useCallback(
     (path: string, options?: { line?: number; external?: boolean }) => {
@@ -244,6 +300,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
       expandCodeLabel={expandCodeLabel}
       collapseCodeLabel={collapseCodeLabel}
       fileImages={fileImages}
+      fileVideos={fileVideos}
       openFile={canOpenFiles ? openFile : undefined}
       openExternalLink={onOpenExternalLink}
       onLinkContextMenu={handleContextMenu}

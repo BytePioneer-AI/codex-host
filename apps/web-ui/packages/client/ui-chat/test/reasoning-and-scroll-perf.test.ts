@@ -3,7 +3,12 @@ import {
   latestCompletedParagraphFirstLine,
   ReasoningSummaryTracker,
 } from "../src/client/chat/ReasoningRow.tsx";
-import { ChatViewport } from "../src/client/chat/use-chat-viewport.ts";
+import { ProcessScrollController } from "../src/client/chat/use-process-scroll.ts";
+import {
+  logicalToRawScrollTop,
+  normalizeScrollPosition,
+  writeLogicalScrollTop,
+} from "../src/client/chat/scroll-metrics.ts";
 
 /** Reference full-scan regex implementation for equivalence verification. */
 function referenceLatestCompletedParagraphFirstLine(text: string): string {
@@ -22,6 +27,27 @@ function referenceLatestCompletedParagraphFirstLine(text: string): string {
     if (nextParagraph === null) return summary;
     paragraphStart = nextParagraph.index + nextParagraph[0].length;
   }
+}
+
+function createMockScrollElement(init: {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+}) {
+  const attrs = new Set<string>();
+  return {
+    scrollTop: init.scrollTop,
+    scrollHeight: init.scrollHeight,
+    clientHeight: init.clientHeight,
+    hasAttribute: (name: string) => attrs.has(name),
+    setAttribute: (name: string) => {
+      attrs.add(name);
+    },
+    removeAttribute: (name: string) => {
+      attrs.delete(name);
+    },
+    closest: () => null,
+  };
 }
 
 describe("ReasoningSummaryTracker O(1)-per-chunk collapsed reasoning preview", () => {
@@ -43,7 +69,6 @@ describe("ReasoningSummaryTracker O(1)-per-chunk collapsed reasoning preview", (
       const expected = referenceLatestCompletedParagraphFirstLine(sample);
       expect(latestCompletedParagraphFirstLine(sample)).toBe(expected);
 
-      // Feed incrementally 1-3 characters at a time (including splitting \r and \n).
       const tracker = new ReasoningSummaryTracker();
       for (let i = 1; i <= sample.length; i += 1) {
         const prefix = sample.slice(0, i);
@@ -51,14 +76,12 @@ describe("ReasoningSummaryTracker O(1)-per-chunk collapsed reasoning preview", (
       }
     }
 
-    // Replacing text with a shorter or edited string resets cleanly.
     const tracker = new ReasoningSummaryTracker();
     expect(tracker.update("Alpha\nbody\n\nBeta\nline")).toBe("Beta");
     expect(tracker.update("Gamma\nline")).toBe("Gamma");
   });
 
   it("handles a 100 KB incremental reasoning stream in O(N) without quadratic rescanning", () => {
-    // 1. Multi-paragraph 100 KB stream delivered in 50-byte chunks (~2,000 chunks).
     const paragraphs: string[] = [];
     for (let i = 0; i < 400; i += 1) {
       paragraphs.push(`**Step ${i}**: inspecting module boundary\n${"detail text ".repeat(18)}\n`);
@@ -77,11 +100,9 @@ describe("ReasoningSummaryTracker O(1)-per-chunk collapsed reasoning preview", (
     const elapsedMs = performance.now() - startMs;
 
     expect(lastSummary).toBe("**Step 399**: inspecting module boundary");
-    // Total scanned characters must be linear O(N), not O(N^2) (~100,000,000).
     expect(tracker.scannedChars).toBeLessThanOrEqual(fullText.length + 4_096);
     expect(elapsedMs).toBeLessThan(250);
 
-    // 2. Worst-case 100 KB single line with ZERO newlines until the very end.
     const singleLine = `${"a".repeat(100_000)}\n`;
     const singleLineTracker = new ReasoningSummaryTracker();
     for (let end = chunkSize; end < singleLine.length; end += chunkSize) {
@@ -92,86 +113,93 @@ describe("ReasoningSummaryTracker O(1)-per-chunk collapsed reasoning preview", (
   });
 });
 
-function createStyleMock() {
-  const properties = new Map<string, string>();
-  return {
-    getPropertyValue: (name: string) => properties.get(name) ?? "",
-    setProperty: (name: string, value: string) => {
-      properties.set(name, value);
-    },
-    removeProperty: (name: string) => {
-      properties.delete(name);
-    },
-  };
-}
+describe("Phase 1B reversed process-group scroller & coordinate normalization", () => {
+  it("normalizes negative column-reverse scrollTop, preserves WebKit bidirectional rubber-band, and handles running-bottom / history-top / off-bottom anti-drift", () => {
+    const atBottom = normalizeScrollPosition(0, 1000, 400, true);
+    expect(atBottom).toMatchObject({
+      top: 600,
+      floor: 600,
+      rawTop: 0,
+      reversed: true,
+      distanceFromTop: 600,
+      distanceFromBottom: 0,
+      overscrolledTop: false,
+      overscrolledBottom: false,
+    });
 
-function createElementMock(initialWidth: number) {
-  let width = initialWidth;
-  return {
-    get clientWidth() {
-      return width;
-    },
-    setWidth(next: number) {
-      width = next;
-    },
-    style: createStyleMock(),
-    closest: () => null,
-    querySelector: () => null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  };
-}
+    const atTop = normalizeScrollPosition(-600, 1000, 400, true);
+    expect(atTop).toMatchObject({
+      top: 0,
+      floor: 600,
+      rawTop: -600,
+      distanceFromTop: 0,
+      distanceFromBottom: 600,
+      overscrolledTop: false,
+      overscrolledBottom: false,
+    });
 
-describe("ChatViewport scoped wide-table viewport width publishing", () => {
-  it("publishes --dsh-chat-viewport-width only to registered wide tables across mount, resize, unregister, and detach", () => {
-    const originalResizeObserver = globalThis.ResizeObserver;
-    let resizeCallback: ResizeObserverCallback | null = null;
-    class FakeResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallback = callback;
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+    const topRubberBand = normalizeScrollPosition(-635, 1000, 400, true);
+    expect(topRubberBand.overscrolledTop).toBe(true);
+    expect(topRubberBand.top).toBe(0);
+    expect(topRubberBand.rawTop).toBe(-635);
 
-    try {
-      const list = createElementMock(1309);
-      const column = createElementMock(920);
-      const preMountedTable = createElementMock(0);
-      const lateMountedTable = createElementMock(0);
+    const bottomRubberBand = normalizeScrollPosition(28, 1000, 400, true);
+    expect(bottomRubberBand.overscrolledBottom).toBe(true);
+    expect(bottomRubberBand.top).toBe(600);
+    expect(bottomRubberBand.rawTop).toBe(28);
 
-      const viewport = new ChatViewport();
-      const unregisterPre = viewport.registerWideTable(preMountedTable as unknown as HTMLElement);
-      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
+    expect(logicalToRawScrollTop(600, 600, true)).toBe(0);
+    expect(logicalToRawScrollTop(0, 600, true)).toBe(-600);
+    expect(logicalToRawScrollTop(400, 600, true)).toBe(-200);
 
-      viewport.attach(list as unknown as HTMLElement, column as unknown as HTMLElement);
-      expect(list.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
-      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1309px");
+    const rubberEl = createMockScrollElement({
+      scrollTop: -635,
+      scrollHeight: 1000,
+      clientHeight: 400,
+    });
+    rubberEl.setAttribute("data-process-scroll-reversed");
+    writeLogicalScrollTop(rubberEl as unknown as HTMLElement, 0);
+    expect(rubberEl.scrollTop).toBe(-635);
 
-      const unregisterLate = viewport.registerWideTable(lateMountedTable as unknown as HTMLElement);
-      expect(lateMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1309px");
+    // Running group opens at bottom (rawTop = 0) and stays natively pinned on live growth.
+    const body = createMockScrollElement({
+      scrollTop: 0,
+      scrollHeight: 1000,
+      clientHeight: 400,
+    });
+    body.setAttribute("data-process-scroll-reversed");
+    const controller = new ProcessScrollController();
+    controller.initialize("bottom");
+    const openRunningEdges = controller.sync(body as unknown as HTMLElement, "resize");
+    expect(body.scrollTop).toBe(0);
+    expect(openRunningEdges).toEqual({ canScrollUp: true, canScrollDown: false });
 
-      list.setWidth(1269);
-      resizeCallback?.([], {} as ResizeObserver);
-      expect(list.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
-      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1269px");
-      expect(lateMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1269px");
+    body.scrollHeight = 1250;
+    const afterLiveGrowth = controller.sync(body as unknown as HTMLElement, "resize");
+    expect(body.scrollTop).toBe(0);
+    expect(afterLiveGrowth).toEqual({ canScrollUp: true, canScrollDown: false });
 
-      unregisterPre();
-      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
+    // Off-bottom reading anti-drift.
+    body.scrollTop = -450;
+    const midEdges = controller.sync(body as unknown as HTMLElement, "scroll");
+    expect(midEdges).toEqual({ canScrollUp: true, canScrollDown: true });
 
-      list.setWidth(1229);
-      resizeCallback?.([], {} as ResizeObserver);
-      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
-      expect(lateMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1229px");
+    body.scrollHeight = 1400;
+    const afterOffBottomGrowth = controller.sync(body as unknown as HTMLElement, "resize");
+    expect(body.scrollTop).toBe(-600);
+    expect(afterOffBottomGrowth).toEqual({ canScrollUp: true, canScrollDown: true });
 
-      viewport.detach();
-      expect(lateMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
-      unregisterLate();
-    } finally {
-      globalThis.ResizeObserver = originalResizeObserver;
-    }
+    // Closed historical group opens at logical top (rawTop = -floor).
+    const historyBody = createMockScrollElement({
+      scrollTop: 0,
+      scrollHeight: 900,
+      clientHeight: 400,
+    });
+    historyBody.setAttribute("data-process-scroll-reversed");
+    const historyController = new ProcessScrollController();
+    historyController.initialize("top");
+    const historyEdges = historyController.sync(historyBody as unknown as HTMLElement, "resize");
+    expect(historyBody.scrollTop).toBe(-500);
+    expect(historyEdges).toEqual({ canScrollUp: false, canScrollDown: true });
   });
 });

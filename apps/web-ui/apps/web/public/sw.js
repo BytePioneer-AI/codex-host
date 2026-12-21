@@ -22,6 +22,16 @@ function scopeBaseUrl() {
   return new URL(self.registration?.scope || "./", self.location?.href || "https://localhost/");
 }
 
+function isLoopbackOrigin(url) {
+  const host = (url?.hostname || "").toLowerCase();
+  return (
+    host === "localhost" ||
+    host === "[::1]" ||
+    host === "::1" ||
+    /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/u.test(host)
+  );
+}
+
 function enqueueShellCache(task) {
   const next = shellCacheQueue.then(task, task);
   shellCacheQueue = next.catch(() => undefined);
@@ -73,7 +83,10 @@ function clearShellCache() {
   return enqueueShellCache(async () => {
     const store = cachesStore();
     if (!store) return;
-    await store.delete(SHELL_CACHE).catch(() => false);
+    await Promise.all([
+      store.delete(SHELL_CACHE).catch(() => false),
+      store.delete(ASSET_CACHE).catch(() => false),
+    ]);
   });
 }
 
@@ -84,16 +97,29 @@ self.addEventListener("install", () => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
+      const loopback = isLoopbackOrigin(scopeBaseUrl());
+      if (loopback) {
+        invalidateShellInFlight();
+      }
       const store = cachesStore();
-      if (store && typeof store.keys === "function") {
-        const keys = await store.keys().catch(() => []);
-        await Promise.all(
-          keys
-            .filter(
-              (key) => key.startsWith("codexhost-") && key !== SHELL_CACHE && key !== ASSET_CACHE,
-            )
-            .map((key) => store.delete(key).catch(() => false)),
-        );
+      if (store) {
+        if (typeof store.keys === "function") {
+          const keys = await store.keys().catch(() => []);
+          await Promise.all(
+            keys
+              .filter(
+                (key) =>
+                  key.startsWith("codexhost-") &&
+                  (loopback || (key !== SHELL_CACHE && key !== ASSET_CACHE)),
+              )
+              .map((key) => store.delete(key).catch(() => false)),
+          );
+        } else if (loopback && typeof store.delete === "function") {
+          await Promise.all([
+            store.delete(SHELL_CACHE).catch(() => false),
+            store.delete(ASSET_CACHE).catch(() => false),
+          ]);
+        }
       }
       await self.clients.claim();
     })(),
@@ -111,6 +137,8 @@ self.addEventListener("fetch", (event) => {
   const method = request.method ?? "GET";
   const url = new URL(request.url);
   const scope = scopeBaseUrl();
+  // Local loopback accesses hit the on-disk web server directly without SW shell/asset caching.
+  if (isLoopbackOrigin(scope)) return;
   if (url.origin !== scope.origin) return;
   const apiPrefix = new URL("api/", scope).pathname;
   // Never intercept API navigations (such as file downloads) with the offline timeout wrapper.

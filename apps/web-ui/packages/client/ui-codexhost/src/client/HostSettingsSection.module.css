@@ -11,6 +11,106 @@
   line-height: 20px;
 }
 
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skeletonWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
+.skeletonHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skeletonCard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.skeletonRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.skeletonRowText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.skeletonBlock {
+  display: block;
+  border-radius: var(--dsw-radius-xs);
+  background: linear-gradient(
+    90deg,
+    var(--dsw-alias-bg-skeleton) 25%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent) 50%,
+    var(--dsw-alias-bg-skeleton) 75%
+  );
+  background-size: 200% 100%;
+  animation: hostSettingsShimmer 1.4s ease-in-out infinite;
+}
+
+.skeletonTitle {
+  width: min(180px, 48%);
+  height: 24px;
+}
+
+.skeletonDesc {
+  width: min(320px, 78%);
+  height: 14px;
+}
+
+.skeletonLine {
+  width: min(220px, 60%);
+  height: 14px;
+}
+
+.skeletonSubline {
+  width: min(140px, 40%);
+  height: 12px;
+}
+
+.skeletonPill {
+  flex: none;
+  width: 68px;
+  height: 28px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+@keyframes hostSettingsShimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
 .error {
   padding: 16px 0;
   color: var(--dsw-alias-state-error-primary);
@@ -24,10 +124,25 @@
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
+  .skeletonTitle {
+    display: none;
+  }
+
+  .skeletonCard {
+    padding: 14px;
+  }
+
   .error {
     padding: 14px;
     border: 0.5px solid var(--dsw-alias-border-l2);
     border-radius: 16px;
     background: var(--dsw-alias-bg-layer-2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeletonBlock {
+    animation: none;
+    background: var(--dsw-alias-bg-skeleton);
   }
 }

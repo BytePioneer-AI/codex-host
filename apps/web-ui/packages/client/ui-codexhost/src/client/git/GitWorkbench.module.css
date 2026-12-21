@@ -119,75 +119,20 @@
 .sectionTabs {
   display: flex;
   flex: 0 0 auto;
-  gap: 16px;
   padding: 2px 12px 0;
   border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 65%, transparent);
 }
 
-.sectionTab {
-  position: relative;
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  height: 30px;
-  padding: 0 2px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  font-weight: 500;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  transition: color 120ms ease;
+.sectionTabsControl {
+  --dsh-st-h: 24px;
+  --dsh-st-gap: 16px;
+  --dsh-st-text: var(--dsw-alias-label-tertiary);
+  --dsh-st-ink: var(--dsw-alias-label-primary);
+  box-shadow: none;
 }
 
-.sectionTab::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: -0.5px;
-  left: 0;
-  height: 1.5px;
-  border-radius: 1.5px 1.5px 0 0;
+.sectionTabsControl [role="tablist"] > [aria-hidden="true"] {
   background: var(--dsw-alias-state-business-primary);
-  opacity: 0;
-  transform: scaleX(0.5);
-  transition:
-    opacity 140ms ease,
-    transform 140ms ease;
-}
-
-.sectionTab:hover {
-  color: var(--dsw-alias-label-primary);
-}
-
-.sectionTabActive {
-  color: var(--dsw-alias-label-primary);
-  font-weight: 600;
-}
-
-.sectionTabActive::after {
-  opacity: 1;
-  transform: scaleX(1);
-}
-
-.tabBadge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 15px;
-  padding: 0 5px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
-  border-radius: 999px;
-}
-
-.sectionTabActive .tabBadge {
-  color: var(--dsw-alias-state-business-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
 }
 
 /* ── Flat Borderless Wide Diff Open-File Tab Strip ───────────────────────── */

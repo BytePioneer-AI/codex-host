@@ -446,6 +446,7 @@ export class ExternalTurnProjection {
       this.#host.signalActiveWorkChanged();
       const delegation = await this.#host.repository.getDelegationByChild(
         thread.record.hostThreadId,
+        { includeDetached: true },
       );
       if (delegation) {
         const status =

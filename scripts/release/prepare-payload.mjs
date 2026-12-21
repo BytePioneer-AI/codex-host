@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { isHostChunk, validateHostChunks } from "./host-chunks.mjs";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
   buildPreinstalledHarnessPlugins,
@@ -420,6 +421,7 @@ export async function validatePayload({ payloadRoot, target, root }) {
     (relative) =>
       !expected.includes(relative) &&
       !isWebResource(relative, target) &&
+      !isHostChunk(relative) &&
       !isPreinstalledHarnessPluginSharedChunk(relative),
   );
   if (missing.length > 0)
@@ -427,6 +429,7 @@ export async function validatePayload({ payloadRoot, target, root }) {
   if (extra.length > 0) {
     throw new Error(`release Payload contains non-allowlist files: ${extra.join(", ")}`);
   }
+  await validateHostChunks(payloadRoot, actual);
   await validatePreinstalledHarnessPluginSharedChunks({
     rootDirectory: payloadRoot,
     actualFiles: actual,

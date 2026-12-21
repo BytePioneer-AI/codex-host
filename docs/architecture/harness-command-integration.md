@@ -234,7 +234,11 @@ prompt/queue/Steer path; after Web attachment context is prepared, the existing 
 matching. File and image context therefore remains in the command arguments instead of
 hiding a plain slash token behind `# Files mentioned by the user`. Internal argument
 spaces, tabs and indentation are preserved; carrier separators follow the existing Host
-normalization. Copy and saved drafts retain the carrier, and undo/removal stays local.
+normalization. Official Codex native Skill carriers (`$skill`) are restored in place
+instead: every distinct mentioned Skill is resolved from one workspace `skills/list` call
+and appended as a native `type: "skill"` input, and the submission is rejected if any
+mentioned Skill is unavailable. Copy and saved drafts retain the carrier, and
+undo/removal stays local.
 Manual `/compact arguments` retains that ordinary submission behavior. Web neither registers
 native entries with the DSH interface command executor nor reads Skill bodies.
 

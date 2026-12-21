@@ -116,6 +116,11 @@ impl DownloadManager {
         Ok((cancel, stream))
     }
 
+    pub(crate) fn has_active_downloads(&self) -> bool {
+        !self.active.lock().unwrap().is_empty()
+            || !self.fallback_inflight.lock().unwrap().is_empty()
+    }
+
     fn remove_active(&self, id: &str) {
         self.active.lock().unwrap().remove(id);
     }
@@ -934,6 +939,20 @@ fn create_part_file(dir: &Path, id: &str) -> io::Result<(PathBuf, File)> {
     ))
 }
 
+fn should_emit_download_event(
+    page: &Page,
+    home_login: Option<&Url>,
+    current_url: Option<&Url>,
+) -> bool {
+    if !matches!(page, Page::Web) {
+        return false;
+    }
+    let (Some(home), Some(current)) = (home_login, current_url) else {
+        return false;
+    };
+    crate::navigation::is_live_web_document(current, home)
+}
+
 fn emit_download_event(app: &AppHandle, event: &NativeDownloadEvent) {
     let Ok(json) = serde_json::to_string(event) else {
         return;
@@ -941,7 +960,15 @@ fn emit_download_event(app: &AppHandle, event: &NativeDownloadEvent) {
     let script = format!("window.__codexhostDispatchDownloadEvent?.({json});");
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(webview) = app_handle.get_webview(MAIN) {
+        let Some(webview) = app_handle.get_webview(MAIN) else {
+            return;
+        };
+        let current_url = webview.url().ok();
+        let allowed = app_handle.try_state::<Shell>().is_some_and(|shell| {
+            let view = shell.view.lock().unwrap();
+            should_emit_download_event(&view.page, view.home_login.as_ref(), current_url.as_ref())
+        });
+        if allowed {
             let _ = webview.eval(&script);
         }
     });
@@ -1094,7 +1121,13 @@ fn target_path(webview: &Webview, url: &Url, destination: &Path) -> Option<PathB
     let current_url = webview.url().ok()?;
     let shell = app.state::<Shell>();
     let view = shell.view.lock().ok()?;
-    if !allows_download(&view.page, view.last_login.as_ref(), &current_url, url) {
+    if !allows_download(
+        &view.page,
+        view.home_login.as_ref(),
+        view.active_origin.as_ref(),
+        &current_url,
+        url,
+    ) {
         return None;
     }
     drop(view);
@@ -1329,23 +1362,45 @@ fn unique_path(dir: &Path, name: &str) -> Option<PathBuf> {
     }
 }
 
-/// A download may write to disk only when the window is on the live Web page
-/// and the download URL is that same origin, or an intentionally allowed
-/// same-origin `blob:` / `data:` URL.
+/// A download may write to disk only when the window is on a registered live
+/// Web page (local home or active paired remote computer) and the download URL
+/// belongs to that exact same origin, or an intentionally allowed same-origin
+/// `blob:` / `data:` URL.
 fn allows_download(
     page: &Page,
-    last_login: Option<&Url>,
+    home_login: Option<&Url>,
+    active_origin: Option<&Url>,
     current_url: &Url,
     download_url: &Url,
 ) -> bool {
-    is_live_web_page(page, last_login, current_url)
-        && last_login.is_some_and(|login| download_url_permitted(login, download_url))
+    let Some(document_origin) =
+        active_download_origin(page, home_login, active_origin, current_url)
+    else {
+        return false;
+    };
+    download_url_permitted(document_origin, download_url)
 }
 
-fn is_live_web_page(page: &Page, last_login: Option<&Url>, current_url: &Url) -> bool {
-    matches!(page, Page::Web)
-        && last_login
-            .is_some_and(|login| crate::navigation::is_live_web_document(current_url, login))
+fn active_download_origin<'a>(
+    page: &Page,
+    home_login: Option<&'a Url>,
+    active_origin: Option<&'a Url>,
+    current_url: &Url,
+) -> Option<&'a Url> {
+    if !matches!(page, Page::Web) {
+        return None;
+    }
+    if let Some(active) = active_origin
+        && crate::navigation::is_live_web_document(current_url, active)
+    {
+        return Some(active);
+    }
+    if let Some(home) = home_login
+        && crate::navigation::is_live_web_document(current_url, home)
+    {
+        return Some(home);
+    }
+    None
 }
 
 fn download_url_permitted(login: &Url, download_url: &Url) -> bool {
@@ -1496,21 +1551,140 @@ mod tests {
         assert!(allows_download(
             &Page::Web,
             Some(&login),
+            None,
             &current,
             &url("http://127.0.0.1:4400/api/workspace-file/download?id=1"),
         ));
         assert!(allows_download(
             &Page::Web,
             Some(&login),
+            None,
             &current,
             &url("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
         ));
         assert!(allows_download(
             &Page::Web,
             Some(&login),
+            None,
             &current,
             &url("data:image/png;base64,abcd"),
         ));
+    }
+
+    #[test]
+    fn allows_same_origin_downloads_from_registered_remote_computer_and_blocks_cross_origin() {
+        let home = login();
+        for (remote_origin, current_page, same_download, same_blob) in [
+            (
+                "https://mac.example.com/",
+                "https://mac.example.com/?session=1",
+                "https://mac.example.com/api/workspace-file/download?id=1",
+                "blob:https://mac.example.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            ),
+            (
+                "http://192.168.1.50:4400/",
+                "http://192.168.1.50:4400/",
+                "http://192.168.1.50:4400/api/workspace-file/download?id=2",
+                "blob:http://192.168.1.50:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            ),
+            (
+                "http://127.0.0.1:54321/",
+                "http://127.0.0.1:54321/",
+                "http://127.0.0.1:54321/api/workspace-file/download?id=3",
+                "blob:http://127.0.0.1:54321/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            ),
+            (
+                "https://app.chost.dev/",
+                "https://app.chost.dev/",
+                "https://app.chost.dev/api/workspace-file/download?id=4",
+                "blob:https://app.chost.dev/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            ),
+        ] {
+            let active = url(remote_origin);
+            let current = url(current_page);
+            assert!(
+                allows_download(
+                    &Page::Web,
+                    Some(&home),
+                    Some(&active),
+                    &current,
+                    &url(same_download)
+                ),
+                "{remote_origin} http download"
+            );
+            assert!(
+                allows_download(
+                    &Page::Web,
+                    Some(&home),
+                    Some(&active),
+                    &current,
+                    &url(same_blob)
+                ),
+                "{remote_origin} blob download"
+            );
+            assert!(
+                allows_download(
+                    &Page::Web,
+                    Some(&home),
+                    Some(&active),
+                    &current,
+                    &url("data:image/png;base64,abcd")
+                ),
+                "{remote_origin} data download"
+            );
+            // Remote page must never trigger downloads from local home or third-party origins.
+            assert!(
+                !allows_download(
+                    &Page::Web,
+                    Some(&home),
+                    Some(&active),
+                    &current,
+                    &url("http://127.0.0.1:4400/api/workspace-file/download?id=home")
+                ),
+                "{remote_origin} must not download from home"
+            );
+            assert!(
+                !allows_download(
+                    &Page::Web,
+                    Some(&home),
+                    Some(&active),
+                    &current,
+                    &url("https://evil.example.com/file.bin")
+                ),
+                "{remote_origin} must not download from third-party"
+            );
+            // Unregistered remote page (active_origin cleared) must be rejected.
+            assert!(
+                !allows_download(&Page::Web, Some(&home), None, &current, &url(same_download)),
+                "{remote_origin} must require active_origin registration"
+            );
+        }
+    }
+
+    #[test]
+    fn emits_local_download_events_only_to_the_local_home_document() {
+        let home = login();
+        assert!(should_emit_download_event(
+            &Page::Web,
+            Some(&home),
+            Some(&url("http://127.0.0.1:4400/?session=1"))
+        ));
+        assert!(!should_emit_download_event(
+            &Page::Web,
+            Some(&home),
+            Some(&url("http://127.0.0.1:54321/"))
+        ));
+        assert!(!should_emit_download_event(
+            &Page::Web,
+            Some(&home),
+            Some(&url("https://mac.example.com/"))
+        ));
+        assert!(!should_emit_download_event(
+            &Page::Loading(Status::Starting, None),
+            Some(&home),
+            Some(&url("http://127.0.0.1:4400/"))
+        ));
+        assert!(!should_emit_download_event(&Page::Web, Some(&home), None));
     }
 
     #[test]
@@ -1521,43 +1695,56 @@ mod tests {
         assert!(!allows_download(
             &Page::Onboarding,
             Some(&login),
+            None,
             &current,
             &download
         ));
         assert!(!allows_download(
             &Page::Dormant,
             Some(&login),
+            None,
             &current,
             &download
         ));
         assert!(!allows_download(
             &Page::Loading(Status::Starting, None),
             Some(&login),
+            None,
             &current,
             &download
         ));
-        assert!(!allows_download(&Page::Web, None, &current, &download));
+        assert!(!allows_download(
+            &Page::Web,
+            None,
+            None,
+            &current,
+            &download
+        ));
         assert!(!allows_download(
             &Page::Web,
             Some(&login),
+            None,
             &url("http://127.0.0.1:4401/workspace"),
             &download
         ));
         assert!(!allows_download(
             &Page::Web,
             Some(&login),
+            None,
             &url("tauri://localhost/loading.html"),
             &download
         ));
         assert!(!allows_download(
             &Page::Web,
             Some(&login),
+            None,
             &url("http://user@127.0.0.1:4400/workspace"),
             &download
         ));
         assert!(!allows_download(
             &Page::Web,
             Some(&login),
+            None,
             &url("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
             &download
         ));
@@ -1578,7 +1765,7 @@ mod tests {
             "http://user@127.0.0.1:4400/file.bin",
         ] {
             assert!(
-                !allows_download(&Page::Web, Some(&login), &current, &url(download)),
+                !allows_download(&Page::Web, Some(&login), None, &current, &url(download)),
                 "{download}"
             );
         }
@@ -1772,6 +1959,7 @@ mod tests {
             LoopbackEndpoint::from_login_url(&url(&format!("http://127.0.0.1:{port}/?token=tok")))
                 .unwrap();
         let (cancel, slot) = downloads.register_active("dl-cancel").unwrap();
+        assert!(downloads.has_active_downloads());
         let cancel_trigger = downloads.clone();
         let canceller = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
@@ -1791,6 +1979,7 @@ mod tests {
             &|_| {},
         );
         downloads.remove_active("dl-cancel");
+        assert!(!downloads.has_active_downloads());
         canceller.join().unwrap();
         assert_eq!(result.err(), Some(DownloadFailure::Cancelled));
         // Zero leftover `.part` or final files on disk.

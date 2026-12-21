@@ -40,6 +40,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   openFile,
   forkAt,
   handoffAt,
+  bringToMain,
   loadTurnDiffs,
   renderSlot,
   t,
@@ -91,6 +92,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
     readOnly === true || messageId === undefined
       ? null
       : renderSlot("conversation.chat.assistant-actions", { messageId });
+  const replyText = assistantText(closing.blocks);
   return (
     <div
       className={css.root}
@@ -107,9 +109,14 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
       />
       {tail}
       <MessageIconActions
-        text={assistantText(closing.blocks)}
+        text={replyText}
         time={time}
         clock="end"
+        onBringToMain={
+          bringToMain !== undefined && messageId !== undefined && replyText.trim().length > 0
+            ? () => bringToMain(replyText)
+            : undefined
+        }
         // The branch action owns boundary resolution: it sends the real
         // turn/end seq it already has, and the Host cuts exactly there.
         onBranch={

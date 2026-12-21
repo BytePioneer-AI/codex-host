@@ -1,3 +1,4 @@
+import { ArrowLeftRight } from "lucide-react";
 import {
   harnessIconSources,
   IconDataOutlineRegular,
@@ -43,27 +44,8 @@ function sanitizeHandoffModelLabel(
 }
 
 /** Opposing horizontal arrows glyph (`⇄`) used for context handoff controls and dividers. */
-export function HandoffSwapIcon({ size = 16, className }: { size?: number; className?: string }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={className}
-      aria-hidden="true"
-      stroke="currentColor"
-      strokeWidth="1.35"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M2.5 5.25H13.25" />
-      <path d="M10.5 2.75L13.25 5.25L10.5 7.75" />
-      <path d="M13.5 10.75H2.75" />
-      <path d="M5.5 8.25L2.75 10.75L5.5 13.25" />
-    </svg>
-  );
+export function HandoffSwapIcon({ size = 15, className }: { size?: number; className?: string }) {
+  return <ArrowLeftRight size={size} strokeWidth={1.7} className={className} aria-hidden="true" />;
 }
 
 /** Harness icon rendered from local/remote plugin assets with native Codex handling. */

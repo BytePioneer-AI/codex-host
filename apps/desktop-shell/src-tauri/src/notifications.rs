@@ -539,14 +539,6 @@ pub(crate) fn set_badge_count(app: &AppHandle, count: u64) {
     let _ = window.set_badge_count((count > 0).then_some(i64::from(count)));
 }
 
-pub(crate) fn click_dispatch_script(payload: &NotificationClickPayload) -> String {
-    let json = serde_json::to_string(payload)
-        .unwrap_or_else(|_| "{}".to_owned())
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    format!("window.__codexhostDispatchNotificationClick?.({json});")
-}
-
 pub(crate) fn sanitize_click_session_id(raw: Option<&str>) -> Option<String> {
     raw.map(|value| truncate_chars(value, MAX_SESSION_ID_CHARS))
         .filter(|value| !value.is_empty())
@@ -568,9 +560,15 @@ pub(crate) fn dispatch_notification_click(
     };
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        crate::set_visible(&handle, true);
-        if let Some(webview) = handle.get_webview(crate::MAIN) {
-            let _ = webview.eval(click_dispatch_script(&payload));
+        let shell = handle.state::<crate::Shell>();
+        shell.view.lock().unwrap().pending_notification = Some(payload);
+        crate::show_main(&handle, None);
+        // Never inject identifiers into a loading or outgoing document. A fresh
+        // bridge also pulls the latest click when its first listener subscribes.
+        if matches!(shell.view.lock().unwrap().page, crate::Page::Web)
+            && let Some(webview) = handle.get_webview(crate::MAIN)
+        {
+            let _ = webview.eval("window.__codexhostTakeNotificationClick?.();");
         }
     });
 }
@@ -725,12 +723,17 @@ mod tests {
     }
 
     #[test]
-    fn declares_badge_command_permissions() {
+    fn declares_background_command_permissions() {
         let capability: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/desktop-notifications.json"))
                 .unwrap();
         let permissions = capability["permissions"].as_array().unwrap();
-        for command in ["notification_set_mode", "notification_set_badge_count"] {
+        for command in [
+            "notification_set_mode",
+            "notification_set_badge_count",
+            "notification_take_click",
+            "window_set_memory_draft",
+        ] {
             let permission = format!("allow-{}", command.replace('_', "-"));
             assert!(
                 permissions
@@ -823,34 +826,14 @@ mod tests {
     }
 
     #[test]
-    fn formats_click_dispatch_script_safely() {
+    fn serializes_click_targets_for_the_web_bridge() {
+        let payload = NotificationClickPayload {
+            session_id: Some("session-1".into()),
+            room_id: Some("remote:room\"1".into()),
+        };
         assert_eq!(
-            click_dispatch_script(&NotificationClickPayload {
-                session_id: Some("web-remote:abc\"def".into()),
-                room_id: None,
-            }),
-            r#"window.__codexhostDispatchNotificationClick?.({"sessionId":"web-remote:abc\"def"});"#
-        );
-        assert_eq!(
-            click_dispatch_script(&NotificationClickPayload {
-                session_id: Some("session-1".into()),
-                room_id: Some("remote:room\"1".into()),
-            }),
-            r#"window.__codexhostDispatchNotificationClick?.({"sessionId":"session-1","roomId":"remote:room\"1"});"#
-        );
-        assert_eq!(
-            click_dispatch_script(&NotificationClickPayload {
-                session_id: None,
-                room_id: Some("room-9".into()),
-            }),
-            r#"window.__codexhostDispatchNotificationClick?.({"roomId":"room-9"});"#
-        );
-        assert_eq!(
-            click_dispatch_script(&NotificationClickPayload {
-                session_id: None,
-                room_id: None,
-            }),
-            r#"window.__codexhostDispatchNotificationClick?.({});"#
+            serde_json::to_value(payload).unwrap(),
+            serde_json::json!({"sessionId": "session-1", "roomId": "remote:room\"1"})
         );
     }
 

@@ -40,10 +40,11 @@
 
 .button {
   flex: none;
-  min-height: 44px;
+  min-height: 36px;
+  height: 36px;
   padding: 0 14px;
   border: none;
-  border-radius: var(--dsw-radius-md, 10px);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-module-platform);
   font: inherit;
   font-size: 14px;
@@ -52,14 +53,18 @@
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .button:active:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale));
 }
 
 .button:focus-visible {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
 
@@ -87,6 +92,7 @@
   }
 
   .styleControl {
+    width: 100%;
     grid-auto-columns: minmax(0, 1fr);
   }
 
@@ -104,5 +110,11 @@
 @media (pointer: coarse) {
   .styleControl > button {
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
   }
 }

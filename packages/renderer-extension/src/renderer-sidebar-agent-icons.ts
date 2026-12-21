@@ -1,5 +1,6 @@
 import {
   NATIVE_SCHEDULE_SIDEBAR_ROW_SELECTOR,
+  committedReactAncestors,
   readNativeScheduleSidebarThread,
 } from "@codexhost/desktop-control/renderer-bindings";
 import {
@@ -83,8 +84,7 @@ export function threadIdFromSidebarRowElement(element: HTMLElement): string | nu
   if (!isRecord(firstFiber)) return null;
 
   const candidates = new Set<string>();
-  let fiber: Record<string, unknown> | null = firstFiber;
-  for (let depth = 0; fiber && depth < 12; depth += 1) {
+  for (const fiber of committedReactAncestors(firstFiber)) {
     const props = fiber.memoizedProps;
     if (isRecord(props) && isRecord(props.dataAttributes)) {
       const dataAttributes = props.dataAttributes;
@@ -98,7 +98,6 @@ export function threadIdFromSidebarRowElement(element: HTMLElement): string | nu
         candidates.add(threadId.data);
       }
     }
-    fiber = isRecord(fiber.return) ? fiber.return : null;
   }
   return candidates.size === 1 ? (candidates.values().next().value ?? null) : null;
 }

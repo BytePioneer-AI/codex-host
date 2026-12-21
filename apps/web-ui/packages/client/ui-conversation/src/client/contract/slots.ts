@@ -129,8 +129,18 @@ export interface ComposerAttachmentsOwnerProps {
    * Add one dropped batch through the composer's validation path.
    * @param files - dropped, pasted, or picked browser files in source order.
    * @param directories - members of `files` the drop source identified as directories.
+   * @returns whether the composer accepted the batch (or a promise settling to that result).
    */
-  onAddFiles: (files: readonly File[], directories?: DroppedDirectories) => void;
+  onAddFiles: (
+    files: readonly File[],
+    directories?: DroppedDirectories,
+  ) => boolean | Promise<boolean> | void;
+  /**
+   * Atomically validate and replace one staged draft attachment with a new file.
+   * Preserves the existing attachment whenever validation or admission rejects the replacement.
+   */
+  onReplaceAttachment?:
+    ((id: DraftAttachmentId, file: File) => boolean | Promise<boolean>) | undefined;
   /** Remove one draft attachment through the Conversation service. */
   onRemoveAttachment: (id: DraftAttachmentId) => void;
   /** Current per-draft upload states for all attachments. */
@@ -577,7 +587,7 @@ export interface ComposerFileIntakeTarget {
   /** Whether this composer currently accepts pasted files. */
   accepts(): boolean;
   /** Deliver pasted files through the composer's normal intake and validation path. */
-  add(files: readonly File[], directories?: DroppedDirectories): void;
+  add(files: readonly File[], directories?: DroppedDirectories): boolean | Promise<boolean> | void;
 }
 
 /** Register one mounted composer with the plugin's document-level file-paste router. */
@@ -607,6 +617,21 @@ export interface ComposerBarInjected {
       ) => string | null | Promise<string | null | undefined>)
     | undefined;
   removeAttachment: ((id: DraftAttachmentId) => void) | undefined;
+  /**
+   * Stage and upload a replacement image outside the sendable draft, then atomically swap it
+   * in place of `id` once ready. Resolves to `null` on success or an error string on failure.
+   */
+  replaceAttachment?:
+    | ((
+        id: DraftAttachmentId,
+        file: File,
+        limits?: {
+          readonly maxImagesPerMessage: number;
+          readonly maxImageBytes: number;
+          readonly maxMessageImageBytes: number;
+        },
+      ) => Promise<string | null>)
+    | undefined;
   resolveDraftAttachments:
     ((ids: readonly DraftAttachmentId[]) => readonly ComposerAttachment[]) | undefined;
   /** Restart one failed file upload; absent without a session. */

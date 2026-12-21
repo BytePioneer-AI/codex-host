@@ -1,21 +1,17 @@
 /** Unified detail modal for installed Host extensions and Marketplace catalog entries. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import {
   Button,
   IconCheckCircleFillRegular,
-  IconChevronLeftOutlineRegular,
-  IconChevronRightOutlineRegular,
   IconCloseOutlineRegular,
   IconDownloadOutlineRegular,
   IconRightUpOutlineRegular,
   IconShieldOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningTriangleOutlineRegular,
+  ImageLightbox,
   Modal,
   Switch,
-  useBackDismiss,
-  usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   EXTENSION_LIKES_MAX_PER_EXTENSION,
@@ -114,123 +110,6 @@ const MARKDOWN_CLASSES = {
   quote: css.mdQuote,
   link: css.mdLink,
 } as const;
-
-function deepActiveElement(doc: Document): Element | null {
-  let active: Element | null = doc.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
-  return active;
-}
-
-function ScreenshotLightbox({
-  screenshots,
-  activeIndex,
-  displayName,
-  t,
-  onSelect,
-  onImageError,
-  onClose,
-}: {
-  readonly screenshots: readonly string[];
-  readonly activeIndex: number;
-  readonly displayName: string;
-  readonly t: Translate;
-  readonly onSelect: (index: number) => void;
-  readonly onImageError?: ((index: number) => void) | undefined;
-  readonly onClose: () => void;
-}): ReactNode {
-  const portalContainer = usePortalContainer();
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const total = screenshots.length;
-  const src = screenshots[activeIndex];
-  const multi = total > 1;
-  useBackDismiss(rootRef, src !== undefined, onClose);
-
-  useEffect(() => {
-    const active = deepActiveElement(document);
-    const previous = active instanceof HTMLElement ? active : null;
-    rootRef.current?.focus();
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      } else if (event.key === "ArrowLeft" && total > 1) {
-        event.preventDefault();
-        event.stopPropagation();
-        onSelect((activeIndex - 1 + total) % total);
-      } else if (event.key === "ArrowRight" && total > 1) {
-        event.preventDefault();
-        event.stopPropagation();
-        onSelect((activeIndex + 1) % total);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      if (previous?.isConnected) previous.focus();
-    };
-  }, [activeIndex, onClose, onSelect, total]);
-
-  if (src === undefined) return null;
-
-  return createPortal(
-    <div
-      ref={rootRef}
-      tabIndex={-1}
-      className={css.lightbox}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("extensions.screenshotsTitle")}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <img
-        src={src}
-        alt={t("extensions.screenshotAlt", { name: displayName, index: String(activeIndex + 1) })}
-        className={css.lightboxImage}
-        onError={() => onImageError?.(activeIndex)}
-      />
-      <button
-        type="button"
-        className={`${css.lightboxBtn} ${css.lightboxClose}`}
-        aria-label={t("extensions.closePreview")}
-        title={t("extensions.closePreview")}
-        onClick={onClose}
-      >
-        <IconCloseOutlineRegular size={16} />
-      </button>
-      {multi && (
-        <>
-          <button
-            type="button"
-            className={`${css.lightboxBtn} ${css.lightboxNav} ${css.lightboxPrev}`}
-            aria-label={t("extensions.previousScreenshot")}
-            title={t("extensions.previousScreenshot")}
-            onClick={() => onSelect((activeIndex - 1 + total) % total)}
-          >
-            <IconChevronLeftOutlineRegular size={18} />
-          </button>
-          <button
-            type="button"
-            className={`${css.lightboxBtn} ${css.lightboxNav} ${css.lightboxNext}`}
-            aria-label={t("extensions.nextScreenshot")}
-            title={t("extensions.nextScreenshot")}
-            onClick={() => onSelect((activeIndex + 1) % total)}
-          >
-            <IconChevronRightOutlineRegular size={18} />
-          </button>
-          <span className={css.lightboxCount}>
-            {activeIndex + 1} / {total}
-          </span>
-        </>
-      )}
-    </div>,
-    portalContainer,
-  );
-}
 
 type DetailViewTab = "overview" | "changelog";
 
@@ -1070,17 +949,46 @@ export function WebExtensionDetailModal({
         </div>
       </div>
 
-      {clampedScreenshotIndex !== null && (
-        <ScreenshotLightbox
-          screenshots={screenshots}
-          activeIndex={clampedScreenshotIndex}
-          displayName={displayName}
-          t={t}
-          onSelect={(idx) => setActiveScreenshotKey(resolvedScreenshotEntries[idx]?.key ?? null)}
-          onImageError={handleScreenshotError}
-          onClose={() => setActiveScreenshotKey(null)}
-        />
-      )}
+      <ImageLightbox
+        open={clampedScreenshotIndex !== null}
+        src={clampedScreenshotIndex !== null ? (screenshots[clampedScreenshotIndex] ?? "") : ""}
+        alt={
+          clampedScreenshotIndex !== null
+            ? t("extensions.screenshotAlt", {
+                name: displayName,
+                index: String(clampedScreenshotIndex + 1),
+              })
+            : ""
+        }
+        labels={{
+          dialog: t("extensions.screenshotsTitle"),
+          close: t("extensions.closePreview"),
+        }}
+        navigation={
+          clampedScreenshotIndex !== null && screenshots.length > 1
+            ? {
+                previousLabel: t("extensions.previousScreenshot"),
+                nextLabel: t("extensions.nextScreenshot"),
+                counter: `${clampedScreenshotIndex + 1} / ${screenshots.length}`,
+                onPrevious: () => {
+                  const prevIdx =
+                    (clampedScreenshotIndex - 1 + screenshots.length) % screenshots.length;
+                  setActiveScreenshotKey(resolvedScreenshotEntries[prevIdx]?.key ?? null);
+                },
+                onNext: () => {
+                  const nextIdx = (clampedScreenshotIndex + 1) % screenshots.length;
+                  setActiveScreenshotKey(resolvedScreenshotEntries[nextIdx]?.key ?? null);
+                },
+              }
+            : undefined
+        }
+        onImageError={
+          clampedScreenshotIndex !== null
+            ? () => handleScreenshotError(clampedScreenshotIndex)
+            : undefined
+        }
+        onClose={() => setActiveScreenshotKey(null)}
+      />
     </Modal>
   );
 }

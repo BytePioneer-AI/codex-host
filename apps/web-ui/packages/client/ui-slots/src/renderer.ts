@@ -124,6 +124,7 @@ export interface RootStandardSourceContribution {
 export interface RenderOpts {
   entryKey?: string;
   only?: string;
+  exclude?: string;
   fallback?: ReactNode;
   /** Opaque occurrence context consumed only by function-valued injected Hooks. */
   hookContext?: unknown;

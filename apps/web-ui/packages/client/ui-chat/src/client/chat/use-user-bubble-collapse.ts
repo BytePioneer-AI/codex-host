@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
+import { applyMarkedReflowScroll } from "./scroll-metrics.ts";
+import { useChatVirtualState } from "./virtual-state-context.tsx";
 
 /** Maximum visible height (px) of a collapsed user message bubble body (~10 lines). */
 export const USER_BUBBLE_COLLAPSED_MAX_HEIGHT = 220;
@@ -39,7 +41,7 @@ function findScrollContainer(element: HTMLElement): HTMLElement | null {
 
 interface SharedBubbleResizeCoordinator {
   readonly observer: ResizeObserver;
-  readonly listeners: WeakMap<Element, () => void>;
+  readonly listeners: WeakMap<Element, (entry: ResizeObserverEntry) => void>;
 }
 
 const bubbleResizeCoordinators = new WeakMap<Document, SharedBubbleResizeCoordinator>();
@@ -47,10 +49,11 @@ const bubbleResizeCoordinators = new WeakMap<Document, SharedBubbleResizeCoordin
 function sharedBubbleResizeCoordinator(doc: Document): SharedBubbleResizeCoordinator {
   const existing = bubbleResizeCoordinators.get(doc);
   if (existing !== undefined) return existing;
-  const listeners = new WeakMap<Element, () => void>();
+  const listeners = new WeakMap<Element, (entry: ResizeObserverEntry) => void>();
   const observer = new ResizeObserver((entries) => {
     for (const entry of entries) {
-      listeners.get(entry.target)?.();
+      if (!entry.target.isConnected) continue;
+      listeners.get(entry.target)?.(entry);
     }
   });
   const created: SharedBubbleResizeCoordinator = { observer, listeners };
@@ -69,33 +72,53 @@ export interface UserBubbleCollapseState {
 
 /**
  * Measure a user message bubble body and manage its collapsed/expanded state.
- * Preserves manual expansion across resizes and prevents abrupt viewport jumps
- * when collapsing a tall bubble whose top edge has scrolled above the viewport.
- *
- * The body stays capped until its first measurement so a tall bubble never
- * lays out expanded before collapsing. Scroll anchoring for the settled size
- * is left to native `overflow-anchor` and `ChatViewport`.
+ * Preserves manual expansion across resizes and virtual row unmount/remount,
+ * and prevents abrupt viewport jumps when collapsing a tall bubble whose top
+ * edge has scrolled above the viewport.
  */
 export function useUserBubbleCollapse(
   enabled: boolean,
   contentKey: string,
+  bubbleKey?: string | undefined,
 ): UserBubbleCollapseState {
+  const virtualState = useChatVirtualState();
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const restoreTopOnCollapseRef = useRef(false);
   // null until the first measurement decides.
   const [collapsible, setCollapsible] = useState<boolean | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(() =>
+    bubbleKey !== undefined && virtualState !== null
+      ? virtualState.isBubbleExpanded(bubbleKey)
+      : false,
+  );
+  const measuredRef = useRef<{ key: string; width: number; height: number } | null>(null);
 
   useEffect(() => {
     if (!enabled) {
+      measuredRef.current = null;
       setCollapsible(false);
       return;
     }
     const contentEl = contentRef.current;
     if (contentEl === null) return;
 
-    const measure = () => {
+    const measure = (entry?: ResizeObserverEntry) => {
+      if (entry !== undefined) {
+        const inlineSize = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+        const blockSize = entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+        if (inlineSize <= 0 && blockSize <= 0) return;
+        const prev = measuredRef.current;
+        if (
+          prev !== null &&
+          prev.key === contentKey &&
+          Math.abs(inlineSize - prev.width) < 0.5 &&
+          Math.abs(blockSize - prev.height) < 0.5
+        ) {
+          return;
+        }
+        measuredRef.current = { key: contentKey, width: inlineSize, height: blockSize };
+      }
       const height = contentEl.scrollHeight;
       setCollapsible((current) => {
         const next = nextUserBubbleCollapsible(height, current === true);
@@ -127,12 +150,16 @@ export function useUserBubbleCollapse(
     const bubbleTop = bubbleEl.getBoundingClientRect().top;
     if (bubbleTop < scrollerTop + COLLAPSE_SCROLL_TOP_OFFSET) {
       const delta = bubbleTop - (scrollerTop + COLLAPSE_SCROLL_TOP_OFFSET);
-      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+      applyMarkedReflowScroll(scroller, Math.max(0, scroller.scrollTop + delta));
     }
   }, [expanded]);
 
   const toggle = useCallback(() => {
     setExpanded((current) => {
+      const next = !current;
+      if (bubbleKey !== undefined && virtualState !== null) {
+        virtualState.setBubbleExpanded(bubbleKey, next);
+      }
       if (current) {
         const bubbleEl = bubbleRef.current;
         const scroller = bubbleEl === null ? null : findScrollContainer(bubbleEl);
@@ -144,9 +171,9 @@ export function useUserBubbleCollapse(
       } else {
         restoreTopOnCollapseRef.current = false;
       }
-      return !current;
+      return next;
     });
-  }, []);
+  }, [bubbleKey, virtualState]);
 
   return {
     bubbleRef,

@@ -86,20 +86,7 @@
 
 @media (max-width: 640px) {
   .heading {
-    margin-bottom: 16px;
-    padding: 0 4px;
-  }
-
-  .title {
-    font-size: 19px;
-    line-height: 26px;
-    letter-spacing: -0.02em;
-  }
-
-  .description {
-    margin-top: 3px;
-    font-size: 13px;
-    line-height: 19px;
+    display: none;
   }
 
   .group + .group {
@@ -118,16 +105,15 @@
     margin: 0 0 8px;
     padding: 0 12px;
     color: var(--dsw-alias-label-secondary);
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 16px;
-    letter-spacing: 0.02em;
+    font-size: var(--dsw-font-xxs-12-font-size);
+    font-weight: 500;
+    line-height: var(--dsw-font-xxs-12-line-height);
   }
 
   .card {
-    border: 0.5px solid var(--dsw-alias-border-l2);
-    border-radius: 16px;
-    background: var(--dsw-alias-bg-layer-2);
+    border: 0;
+    border-radius: var(--dsw-radius-lg);
+    background: var(--dsh-settings-mobile-surface, var(--dsw-alias-bg-layer-2));
     overflow: hidden;
   }
 

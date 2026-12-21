@@ -368,6 +368,10 @@ export interface InputState {
   readonly draft: string;
   /** Ordered runtime-only attachment ids; browser objects stay in ConversationController. */
   readonly attachmentIds: readonly DraftAttachmentId[];
+  /** Draft attachment ids currently undergoing an in-place replacement upload. */
+  readonly replacingAttachmentIds?: readonly DraftAttachmentId[];
+  /** Draft attachments whose replacement failed; keeps send blocked until retried or removed. */
+  readonly failedReplacementAttachments?: Readonly<Record<string, string>>;
   /** Selected passages attached to the next message, in attachment order. */
   readonly responseAnnotations: readonly DraftResponseAnnotation[];
   /** Attached annotation currently hovered in the tray or transcript margin. */

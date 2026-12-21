@@ -2,13 +2,8 @@
 // live, optional branch wiring, and an optional date-aware clock.
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import {
-  IconBranchOutlineRegular,
-  IconCheckOutlineRegular,
-  IconCopyOutlineRegular,
-  Tooltip,
-  writeClipboard,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { Check, Copy, CornerDownLeft, Split } from "lucide-react";
+import { Tooltip, writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import { formatMessageClock } from "./message-chrome.ts";
 import { HandoffSwapIcon } from "./handoff-utils.tsx";
@@ -30,6 +25,8 @@ export interface MessageIconActionsProps {
   onHandoff?: (() => void) | undefined;
   /** The message is not a completed transcript tail, so handoff stays visible but unavailable. */
   handoffUnavailable?: boolean | undefined;
+  /** Append this completed reply into the parent main session draft; omission hides the action. */
+  onBringToMain?: (() => boolean) | undefined;
   /** Parent layout class composed onto the actions row. */
   className?: string | undefined;
   /**
@@ -54,6 +51,7 @@ export function MessageIconActions({
   branchUnavailable = false,
   onHandoff,
   handoffUnavailable = false,
+  onBringToMain,
   className,
   extraActions,
   t,
@@ -67,11 +65,14 @@ export function MessageIconActions({
   const copyPending = useRef(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyEpoch = useRef(0);
+  const [bringState, setBringState] = useState<"idle" | "added" | "failed">("idle");
+  const bringTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
       copyEpoch.current += 1;
       copyPending.current = false;
       if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+      if (bringTimer.current !== null) clearTimeout(bringTimer.current);
     },
     [],
   );
@@ -90,6 +91,22 @@ export function MessageIconActions({
       }, 1000);
     });
   }, [copied, text]);
+  const handleBringToMain = useCallback(() => {
+    if (onBringToMain === undefined || bringState === "added") return;
+    const ok = onBringToMain();
+    setBringState(ok ? "added" : "failed");
+    if (bringTimer.current !== null) clearTimeout(bringTimer.current);
+    bringTimer.current = window.setTimeout(() => {
+      bringTimer.current = null;
+      setBringState("idle");
+    }, 1000);
+  }, [bringState, onBringToMain]);
+  const bringLabel =
+    bringState === "added"
+      ? t("message.bringToMainAdded")
+      : bringState === "failed"
+        ? t("message.bringToMainFailed")
+        : t("message.bringToMain");
   const clockEl =
     time === undefined ? null : (
       <span className={clock === "start" ? css.timeStart : css.timeEnd}>
@@ -112,14 +129,35 @@ export function MessageIconActions({
         >
           <span className={css.copyGlyphStack} aria-hidden="true">
             <span className={css.copyGlyph}>
-              <IconCopyOutlineRegular />
+              <Copy strokeWidth={1.7} aria-hidden="true" />
             </span>
             <span className={css.checkGlyph}>
-              <IconCheckOutlineRegular />
+              <Check strokeWidth={1.85} aria-hidden="true" />
             </span>
           </span>
         </button>
       </Tooltip>
+      {onBringToMain !== undefined && (
+        <Tooltip label={bringLabel} side="bottom" portal>
+          <button
+            type="button"
+            className={css.action}
+            data-copied={bringState === "added" || undefined}
+            data-action-bring-to-main=""
+            aria-label={bringLabel}
+            onClick={handleBringToMain}
+          >
+            <span className={css.copyGlyphStack} aria-hidden="true">
+              <span className={css.copyGlyph}>
+                <CornerDownLeft strokeWidth={1.7} aria-hidden="true" />
+              </span>
+              <span className={css.checkGlyph}>
+                <Check strokeWidth={1.85} aria-hidden="true" />
+              </span>
+            </span>
+          </button>
+        </Tooltip>
+      )}
       {extraActions}
       {onBranch !== undefined && (
         <Tooltip
@@ -137,7 +175,7 @@ export function MessageIconActions({
             data-unavailable={branchUnavailable || undefined}
             onClick={branchUnavailable ? undefined : onBranch}
           >
-            <IconBranchOutlineRegular />
+            <Split className={css.branchGlyph} strokeWidth={1.7} aria-hidden="true" />
           </button>
         </Tooltip>
       )}

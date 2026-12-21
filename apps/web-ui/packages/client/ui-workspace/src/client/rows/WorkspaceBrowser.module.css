@@ -1,6 +1,6 @@
 .root {
   --dsh-session-list-edge-inset: var(--dsh-sidebar-inline-padding);
-  --dsh-session-list-scrollbar-width: 5px;
+  --dsh-session-list-scrollbar-width: 4px;
   --dsh-session-list-scrollbar-offset: 2px;
   flex: 1;
   min-height: 0;
@@ -30,16 +30,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border: none;
   border-radius: 50%;
   corner-shape: round;
   padding: 0;
   background: transparent;
   cursor: pointer;
-  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
-  transition: color 140ms ease;
+  color: var(--ch-sidebar-tool-muted, var(--dsw-alias-label-tertiary));
+  opacity: 0.56;
+  transition:
+    color 140ms ease,
+    opacity 140ms ease;
 }
 
 .iconButton::before,
@@ -48,8 +51,8 @@
   position: absolute;
   inset: 0;
   margin: auto;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   corner-shape: round;
   background: transparent;
@@ -68,8 +71,10 @@
   outline-offset: -2px;
 }
 
-.iconButton:hover {
+.iconButton:hover,
+.iconButton:focus-visible {
   color: var(--dsw-alias-label-primary);
+  opacity: 1;
 }
 
 .iconButton:hover::before {
@@ -82,6 +87,7 @@
 
 .activityButtonActive {
   color: var(--dsw-alias-state-business-primary);
+  opacity: 1;
 }
 
 .activityButtonActive::before {
@@ -101,16 +107,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .activityDot {
   position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 5.5px;
-  height: 5.5px;
+  top: -1.5px;
+  right: -1.5px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--dsw-alias-state-business-primary);
   box-shadow: 0 0 0 1.5px var(--dsw-specific-sidebar-fill);
@@ -124,7 +130,7 @@
 /* View-options dropdown card: labels are short, so a content-sized card reads
    cramped and its width shifts with the locale — hold a stable floor. */
 .viewOptionsMenu {
-  min-width: 200px;
+  min-width: 224px;
 }
 
 /* Section header: title, an inline search control, and the two trailing
@@ -134,10 +140,10 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
-  height: 36px;
-  padding-left: 4px;
-  margin-bottom: 6px;
+  gap: 2px;
+  height: 28px;
+  padding-left: 8px;
+  margin-bottom: 4px;
   box-sizing: border-box;
   border-radius: 6px;
   overflow: hidden;
@@ -145,20 +151,32 @@
 }
 
 .root:not(.rail) .sectionHeader {
-  margin-top: 2px;
+  margin-top: 0;
   margin-right: -4px;
   margin-bottom: 4px;
 }
 
+.sectionHeader:hover .iconButton,
+.sectionHeader:hover .searchButton {
+  opacity: 0.85;
+}
+
+.sectionHeader:hover .iconButton:hover,
+.sectionHeader:hover .searchButton:hover {
+  opacity: 1;
+}
+
 .sectionLabel {
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
-  flex: none;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
+  flex: 0 1 auto;
+  text-overflow: ellipsis;
   max-width: 45%;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  line-height: 21px;
+  line-height: 20px;
   opacity: 1;
   visibility: visible;
   transition:
@@ -183,7 +201,7 @@
   display: flex;
   align-items: center;
   margin-left: auto;
-  max-width: 28px;
+  max-width: 26px;
   overflow: hidden;
   opacity: 1;
   visibility: visible;
@@ -198,7 +216,7 @@
 .activitySlotHidden {
   max-width: 0;
   margin-left: 0;
-  margin-right: -4px;
+  margin-right: -2px;
   opacity: 0;
   transform: translateX(-4px);
   visibility: hidden;
@@ -208,8 +226,8 @@
 
 .searchSlot {
   flex: 1;
-  max-width: 28px;
-  min-width: 0;
+  max-width: 26px;
+  min-width: 26px;
   display: flex;
   align-items: center;
   padding-left: 0;
@@ -228,8 +246,8 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
-  max-width: 96px;
+  gap: 2px;
+  max-width: 90px;
   opacity: 1;
   overflow: hidden;
   visibility: visible;
@@ -276,7 +294,7 @@
 
 .searchExpanded {
   width: calc(100% + 4px);
-  height: 30px;
+  height: 28px;
   margin-inline: -2px;
   padding: 0 4px 0 0;
   border: 0.5px solid var(--dsw-alias-border-l4);
@@ -292,25 +310,31 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border: none;
   border-radius: 50%;
   corner-shape: round;
   padding: 0;
   background: transparent;
   cursor: pointer;
-  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
-  transition: color 140ms ease;
+  color: var(--ch-sidebar-tool-muted, var(--dsw-alias-label-tertiary));
+  opacity: 0.56;
+  transition:
+    color 140ms ease,
+    opacity 140ms ease;
 }
 
 .searchExpanded .searchButton {
   width: 28px;
-  height: 30px;
+  height: 28px;
+  opacity: 0.9;
 }
 
-.searchButton:hover {
+.searchButton:hover,
+.searchButton:focus-visible {
   color: var(--dsw-alias-label-primary);
+  opacity: 1;
 }
 
 .searchButton:hover::before {
@@ -370,6 +394,7 @@
    circles matching the shell's rail rhythm. Both use the rail's shared base
    left anchor so the outer shell can translate the whole region uniformly. */
 .rail .sectionHeader {
+  height: 36px;
   gap: 0;
   padding-left: 0;
   margin-bottom: 12px;
@@ -518,9 +543,9 @@
 }
 
 /* List: the only scrolling region. Block children keep their design heights
-   under content overflow. The 2px edge offset, stable 5px themed scrollbar,
+   under content overflow. The 2px edge offset, stable 4px subtle scrollbar,
    and remaining padding equal the shell's right inset, with or without
-   overflow, so moving the bar does not move the rows. */
+   overflow, so revealing the bar on hover or scroll never reflows rows. */
 .list {
   position: relative;
   isolation: isolate;
@@ -535,6 +560,8 @@
   scroll-padding-block: 8px;
   --dsh-scrollbar-width: var(--dsh-session-list-scrollbar-width);
   --dsh-scrollbar-track-margin: 6px;
+  --dsh-scrollbar-thumb: transparent;
+  --dsh-scrollbar-thumb-hover: transparent;
   margin-left: -4px;
   margin-right: var(--dsh-session-list-scrollbar-offset);
   padding-left: 4px;
@@ -548,13 +575,17 @@
   scrollbar-gutter: stable;
 }
 
+.list:hover,
+.list[data-scrolling="true"] {
+  --dsh-scrollbar-thumb: var(--ch-sidebar-scrollbar-thumb, rgba(13, 13, 13, 0.14));
+  --dsh-scrollbar-thumb-hover: var(--ch-sidebar-scrollbar-thumb-hover, rgba(13, 13, 13, 0.26));
+}
+
 .flatList > * + *,
-.flatUnsectioned > * + *,
-.flatRows > * + *,
 .searchTree > [role="treeitem"] + [role="treeitem"],
 .groupSection > * + *,
 .groupSessions > * + * {
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .unsectionedZone {
@@ -658,7 +689,7 @@
 }
 
 .groupSection + .groupSection {
-  margin-top: 4px;
+  margin-top: 1px;
 }
 
 .listTopDropIndicator,
@@ -714,7 +745,7 @@
   position: relative;
   z-index: 1;
   width: 100%;
-  height: 32px;
+  height: 30px;
   border: none;
   border-radius: 6px;
   padding: 0 12px 0 calc(32px + var(--dsh-workspace-indent, 0px));
@@ -741,11 +772,13 @@
 }
 
 @media (hover: hover) {
-  :global([role="tree"]:not([data-glide-active="true"])) .sessionOverflowButton:hover {
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .sessionOverflowButton[data-row-key][data-hovered="true"] {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .sessionOverflowButton:hover {
+  .sessionOverflowButton[data-row-key][data-hovered="true"],
+  .sessionOverflowButton:not([data-row-key]):hover {
     color: var(--dsw-alias-label-secondary);
   }
 }
@@ -770,13 +803,6 @@
     height: 36px;
     min-width: 36px;
     min-height: 36px;
-  }
-  .root:not(.rail) .sectionNewSessionButton,
-  .rail .sectionNewSessionButton {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    min-height: 44px;
   }
   .root:not(.rail) .activitySlot:not(.activitySlotHidden) {
     max-width: 36px;
@@ -812,14 +838,6 @@
   height: 36px;
   min-width: 36px;
   min-height: 36px;
-}
-
-:global([data-phone-drawer]) .root:not(.rail) .sectionNewSessionButton,
-:global([data-phone-drawer]) .rail .sectionNewSessionButton {
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  min-height: 44px;
 }
 
 :global([data-phone-drawer]) .root:not(.rail) .activitySlot:not(.activitySlotHidden) {

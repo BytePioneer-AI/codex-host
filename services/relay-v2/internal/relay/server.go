@@ -642,19 +642,26 @@ func wantsJSONHealthz(r *http.Request) bool {
 	return false
 }
 
+func (s *Server) effectiveSoftMaxConns() int64 {
+	if s.cfg.SoftMaxConns > 0 {
+		return int64(s.cfg.SoftMaxConns)
+	}
+	if s.cfg.MaxConns > 0 {
+		return int64(math.Ceil(float64(s.cfg.MaxConns) * 0.85))
+	}
+	return 0
+}
+
 func (s *Server) healthStatus() HealthzResponse {
 	activeConns := s.activeConns.Load()
 	draining := s.isDraining()
 	quotaDraining := s.isMonthlyQuotaDraining()
 	quotaExceeded := s.isMonthlyQuotaExceeded()
 
+	capacity := s.effectiveSoftMaxConns()
 	var connsRatio float64
-	connsCap := s.cfg.SoftMaxConns
-	if connsCap <= 0 {
-		connsCap = s.cfg.MaxConns
-	}
-	if connsCap > 0 {
-		connsRatio = float64(activeConns) / float64(connsCap)
+	if capacity > 0 {
+		connsRatio = float64(activeConns) / float64(capacity)
 	}
 
 	var bwRatio float64
@@ -675,15 +682,27 @@ func (s *Server) healthStatus() HealthzResponse {
 	}
 	load = math.Round(load*1000) / 1000
 
-	accepting := !draining && !quotaDraining && !quotaExceeded
-	if accepting && s.cfg.MaxConns > 0 && activeConns >= int64(s.cfg.MaxConns) {
+	accepting := true
+	reason := ""
+	switch {
+	case draining:
 		accepting = false
-	}
-	if accepting && s.cfg.SoftMaxConns > 0 && activeConns >= int64(s.cfg.SoftMaxConns) {
+		reason = "draining"
+	case quotaExceeded:
 		accepting = false
-	}
-	if accepting && s.cfg.SoftBandwidthBps > 0 && curBps >= s.cfg.SoftBandwidthBps {
+		reason = "quota_exceeded"
+	case quotaDraining:
 		accepting = false
+		reason = "quota_draining"
+	case s.cfg.MaxConns > 0 && activeConns >= int64(s.cfg.MaxConns):
+		accepting = false
+		reason = "soft_full"
+	case capacity > 0 && activeConns >= capacity:
+		accepting = false
+		reason = "soft_full"
+	case s.cfg.SoftBandwidthBps > 0 && curBps >= s.cfg.SoftBandwidthBps:
+		accepting = false
+		reason = "soft_full"
 	}
 
 	return HealthzResponse{
@@ -691,6 +710,8 @@ func (s *Server) healthStatus() HealthzResponse {
 		Accepting:   accepting,
 		Load:        load,
 		ActiveConns: activeConns,
+		Capacity:    capacity,
+		Reason:      reason,
 	}
 }
 

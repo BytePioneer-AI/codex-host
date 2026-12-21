@@ -18,6 +18,50 @@ function isNavigableRow(row: HTMLElement): boolean {
   return true;
 }
 
+const pendingTabStopTrees = new WeakSet<HTMLElement>();
+
+function hasValidSidebarTabStop(tree: HTMLElement): boolean {
+  const current = tree.querySelector<HTMLElement>(`${rowSelector}[tabindex="0"]`);
+  return current !== null && isNavigableRow(current);
+}
+
+/**
+ * Coalesce non-urgent tab-stop refreshes into a post-paint macrotask to avoid mid-frame style recalcs.
+ * When the tree currently has no valid navigable tab stop (initial mount, search results mount,
+ * or after the active entry row was removed), sync synchronously so Tab never skips the tree.
+ */
+export function scheduleSidebarTabStop(tree: HTMLElement | null): void {
+  if (!tree) return;
+  if (typeof requestAnimationFrame !== "function" || !hasValidSidebarTabStop(tree)) {
+    syncSidebarTabStop(tree);
+    return;
+  }
+  if (pendingTabStopTrees.has(tree)) return;
+  pendingTabStopTrees.add(tree);
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      pendingTabStopTrees.delete(tree);
+      if (tree.isConnected) syncSidebarTabStop(tree);
+    }, 120);
+  });
+}
+
+/** Move an initialized tree's Tab entry without checking visibility on unrelated rows. */
+export function focusSidebarTabStop(tree: HTMLElement | null, target: EventTarget | null): void {
+  if (!tree) return;
+  const row = target instanceof Element ? target.closest<HTMLElement>(rowSelector) : null;
+  if (row && tree.contains(row) && row.hasAttribute("tabindex") && isNavigableRow(row)) {
+    const entries = tree.querySelectorAll<HTMLElement>(`${rowSelector}[tabindex="0"]`);
+    if (entries.length === 1) {
+      const previous = entries[0]!;
+      if (previous !== row) previous.tabIndex = -1;
+      if (row.tabIndex !== 0) row.tabIndex = 0;
+      return;
+    }
+  }
+  syncSidebarTabStop(tree);
+}
+
 /** One Tab entry per tree. Tab within a focused row still reaches its actions. */
 export function syncSidebarTabStop(tree: HTMLElement | null): void {
   if (!tree) return;

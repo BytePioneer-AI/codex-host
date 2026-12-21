@@ -3,19 +3,19 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { Check, Copy, ExternalLink, Globe, Info, SlidersHorizontal } from "lucide-react";
 import {
   Button,
-  IconChevronRightOutlineRegular,
-  IconGlobeOutlineRegular,
-  IconInfoOutlineRegular,
-  IconRightUpOutlineRegular,
+  DisclosureRow,
   Modal,
   relativeTime,
-  SegmentedTabs,
+  SlidingTabs,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebAccessState } from "@codexhost/shared-contracts";
@@ -141,6 +141,7 @@ function ShareThisComputerPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const restored = useCallback((data: WebAccessState) => setView({ kind: "ready", data }), []);
   const restart = useDirectRestart(restored, t("connectDevices.restartTimeout"));
   const working = busy || restart.target !== null;
@@ -248,8 +249,8 @@ function ShareThisComputerPanel({
   const enable = (method: "direct" | "https") => {
     void run(async () => {
       if (method === "direct") {
-        const { changed } = await adapter.accessToken.lan(true);
-        if (changed) restart.start(true);
+        const { changed, restarting } = await adapter.accessToken.lan(true);
+        if (changed && restarting !== false) restart.start(true);
         else await refresh();
       } else {
         const result = await adapter.accessToken.serve(true);
@@ -276,14 +277,35 @@ function ShareThisComputerPanel({
     }
     if (data.tailscale.status === "error") throw new Error(data.tailscale.message);
     if (data.background?.lan) {
-      const { changed } = await adapter.accessToken.lan(false);
-      if (changed) restart.start(false);
+      const { changed, restarting } = await adapter.accessToken.lan(false);
+      if (changed && restarting !== false) restart.start(false);
       else await refresh();
     }
     setConfirming(null);
   };
 
-  if (view.kind === "loading") return <p className={css.meta}>{t("connectDevices.loading")}</p>;
+  if (view.kind === "loading")
+    return (
+      <div role="status" aria-busy="true" className={css.skeletonStack}>
+        <span className={css.srOnly}>{t("connectDevices.loading")}</span>
+        <div className={css.skeletonCard} aria-hidden="true">
+          <div className={css.skeletonGrid}>
+            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
+          </div>
+          <div className={css.skeletonRow}>
+            <span className={`${css.skeletonBlock} ${css.skeletonLine}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+          </div>
+        </div>
+        <div className={css.skeletonCard} aria-hidden="true">
+          <div className={css.skeletonRow}>
+            <span className={`${css.skeletonBlock} ${css.skeletonSubline}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+          </div>
+        </div>
+      </div>
+    );
   if (view.kind === "disabled")
     return (
       <p className={css.notice} data-connect-notice="disabled">
@@ -325,28 +347,23 @@ function ShareThisComputerPanel({
           : t("connectDevices.relay.v2Upgrade.peersOfflineOnly", {
               offline: peerMigrationCounts.offline,
             });
+  const statusActive = active && restart.target === null;
+  const statusLabel = t(
+    restart.target !== null
+      ? "connectDevices.preparing"
+      : active
+        ? "connectDevices.accessEnabled"
+        : "connectDevices.localAccess",
+  );
   return (
     <div className={css.shareContent}>
       <RelayMigrationBanner variant="inline" accessState={data} t={t} />
-      <header className={css.header}>
-        <div className={css.headerText}>
-          <h3 className={css.subTitle}>{t("connectDevices.title")}</h3>
-          <p className={css.description}>{t("connectDevices.subtitle")}</p>
-        </div>
-        <span className={css.status} data-active={active && restart.target === null}>
-          {t(
-            restart.target !== null
-              ? "connectDevices.preparing"
-              : active
-                ? "connectDevices.accessEnabled"
-                : "connectDevices.localAccess",
-          )}
-        </span>
-      </header>
       <ConnectionCard
         data={data}
         busy={working}
         restarting={restart.target !== null}
+        statusActive={statusActive}
+        statusLabel={statusLabel}
         onEnable={enable}
         onRelay={(enabled, registration) => {
           void run(async () => {
@@ -359,6 +376,14 @@ function ShareThisComputerPanel({
             await refresh();
           });
         }}
+        onProbeRelayNodes={
+          adapter.accessToken.probeRelayNodes !== undefined
+            ? async () => {
+                await adapter.accessToken.probeRelayNodes?.();
+                await refresh();
+              }
+            : undefined
+        }
         onOpenV2Migration={
           adapter.accessToken.migrateToV2 !== undefined
             ? () => {
@@ -394,6 +419,7 @@ function ShareThisComputerPanel({
           <div className={css.manageActions}>
             <Button
               variant="outline"
+              className={css.iconActionButton}
               disabled={working}
               onClick={() => {
                 setError(null);
@@ -403,7 +429,18 @@ function ShareThisComputerPanel({
                 );
               }}
             >
-              {t(tokenCopied ? "connectDevices.copied" : "connectDevices.copyToken")}
+              <span
+                key={tokenCopied ? "check" : "copy"}
+                className={css.copyIconPop}
+                aria-hidden="true"
+              >
+                {tokenCopied ? (
+                  <Check size={14} strokeWidth={1.7} />
+                ) : (
+                  <Copy size={14} strokeWidth={1.7} />
+                )}
+              </span>
+              <span>{t(tokenCopied ? "connectDevices.copied" : "connectDevices.copyToken")}</span>
             </Button>
             <Button
               variant="outline"
@@ -462,43 +499,47 @@ function ShareThisComputerPanel({
           </div>
         )}
       </section>
-      <details className={css.other} data-remote-options>
-        <summary className={css.otherSummary}>
-          <IconChevronRightOutlineRegular
-            size={13}
-            className={css.otherChevron}
-            aria-hidden="true"
-          />
-          <span>{t("connectDevices.help")}</span>
-        </summary>
-        <div className={css.remoteList}>
-          <p className={css.notice}>{t("connectDevices.keepAwake")}</p>
-          <div className={css.routeText}>
-            <span className={css.routeTitle}>Tailscale</span>
-            <span className={css.meta}>{t("connectDevices.remote.tailscale")}</span>
-            <a
-              className={css.link}
-              href="https://tailscale.com/download"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t("connectDevices.remote.tailscaleLink")}
-            </a>
+      <section className={css.disclosureCard} data-remote-options>
+        <DisclosureRow
+          icon={<SlidersHorizontal size={15} strokeWidth={1.7} />}
+          title={t("connectDevices.help")}
+          open={helpOpen}
+          expandable
+          expandOnRowClick
+          onToggle={() => setHelpOpen((open) => !open)}
+          rowClassName={css.disclosureHeader}
+          contentClassName={css.disclosureHeaderContent}
+          titleClassName={css.disclosureTitle}
+        >
+          <div className={css.remoteList}>
+            <p className={css.notice}>{t("connectDevices.keepAwake")}</p>
+            <div className={css.routeText}>
+              <span className={css.routeTitle}>Tailscale</span>
+              <span className={css.meta}>{t("connectDevices.remote.tailscale")}</span>
+              <a
+                className={css.link}
+                href="https://tailscale.com/download"
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t("connectDevices.remote.tailscaleLink")}
+              </a>
+            </div>
+            <div className={css.routeText}>
+              <span className={css.routeTitle}>{t("connectDevices.remote.tunnelTitle")}</span>
+              <span className={css.meta}>{t("connectDevices.remote.tunnel")}</span>
+              <a
+                className={css.link}
+                href="https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/web-remote-access.md"
+                target="_blank"
+                rel="noreferrer"
+              >
+                {t("connectDevices.remote.tunnelLink")}
+              </a>
+            </div>
           </div>
-          <div className={css.routeText}>
-            <span className={css.routeTitle}>{t("connectDevices.remote.tunnelTitle")}</span>
-            <span className={css.meta}>{t("connectDevices.remote.tunnel")}</span>
-            <a
-              className={css.link}
-              href="https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/web-remote-access.md"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t("connectDevices.remote.tunnelLink")}
-            </a>
-          </div>
-        </div>
-      </details>
+        </DisclosureRow>
+      </section>
       {data.relay !== undefined && (
         <RelayMigrationModal
           open={v2MigrationOpen}
@@ -566,10 +607,23 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
   const adapter = useConnectDevicesAdapter();
   const activeTab = useSyncExternalStore(subscribeConnectDevicesTab, getConnectDevicesTab);
   const tabIdPrefix = useId();
-  const shareTabId = `${tabIdPrefix}-share-tab`;
-  const peersTabId = `${tabIdPrefix}-peers-tab`;
   const sharePanelId = `${tabIdPrefix}-share-panel`;
   const peersPanelId = `${tabIdPrefix}-peers-panel`;
+  const topTabOptions = useMemo<readonly SlidingTabOption<ConnectDevicesTab>[]>(
+    () => [
+      {
+        value: "share",
+        label: t("connectDevices.tabShare"),
+        controls: sharePanelId,
+      },
+      {
+        value: "peers",
+        label: t("connectDevices.tabPeers"),
+        controls: peersPanelId,
+      },
+    ],
+    [peersPanelId, sharePanelId, t],
+  );
   const [webNotRunning, setWebNotRunning] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [startingWeb, setStartingWeb] = useState(false);
@@ -639,7 +693,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
                     : "connectDevices.openInBrowser",
                 )}
               </span>
-              <IconRightUpOutlineRegular size={13} />
+              <ExternalLink size={13} strokeWidth={1.7} />
             </Button>
           )}
         </div>
@@ -653,7 +707,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
       {webNotRunning ? (
         <section className={css.webStoppedCard} data-connect-web-not-running="">
           <div className={css.webStoppedIcon} aria-hidden="true">
-            <IconGlobeOutlineRegular size={22} />
+            <Globe size={20} strokeWidth={1.7} />
           </div>
           <div className={css.webStoppedCopy}>
             <h3 className={css.subTitle}>{t("connectDevices.webNotRunningTitle")}</h3>
@@ -688,7 +742,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
                       : "connectDevices.openInBrowser",
                   )}
                 </span>
-                <IconRightUpOutlineRegular size={13} />
+                <ExternalLink size={13} strokeWidth={1.7} />
               </Button>
             )}
           </div>
@@ -701,47 +755,41 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
       ) : (
         <>
           <div className={css.tabBar}>
-            <SegmentedTabs
-              label={t("connectDevices.tabsLabel")}
+            <SlidingTabs<ConnectDevicesTab>
+              aria-label={t("connectDevices.tabsLabel")}
+              variant="tray"
+              size="md"
+              kind="tabs"
+              fullWidth
               value={activeTab}
               onChange={setConnectDevicesTab}
               className={css.tabs}
-              items={[
-                {
-                  value: "share",
-                  label: t("connectDevices.tabShare"),
-                  id: shareTabId,
-                  panelId: sharePanelId,
-                },
-                {
-                  value: "peers",
-                  label: t("connectDevices.tabPeers"),
-                  id: peersTabId,
-                  panelId: peersPanelId,
-                },
-              ]}
+              options={topTabOptions}
             />
           </div>
           {activeTab === "share" ? (
             <div
+              key="share"
               id={sharePanelId}
               role="tabpanel"
-              aria-labelledby={shareTabId}
+              aria-label={t("connectDevices.tabShare")}
               className={css.tabPanel}
             >
               <ShareThisComputerPanel key={reloadKey} t={t} onWebNotRunning={handleWebNotRunning} />
             </div>
           ) : (
             <div
+              key="peers"
               id={peersPanelId}
               role="tabpanel"
-              aria-labelledby={peersTabId}
+              aria-label={t("connectDevices.tabPeers")}
               className={css.tabPanel}
             >
               {adapter.host === "desktop" && (
                 <p className={css.desktopPeersHint} role="note" data-desktop-peers-scope-hint="">
-                  <IconInfoOutlineRegular
+                  <Info
                     size={14}
+                    strokeWidth={1.7}
                     className={css.desktopPeersHintIcon}
                     aria-hidden="true"
                   />

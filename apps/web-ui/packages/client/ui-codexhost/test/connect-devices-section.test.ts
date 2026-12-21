@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RelayControl } from "../src/client/RelayControl.tsx";
+import { RelayControl, parseRelayHealthHistory } from "../src/client/RelayControl.tsx";
+import { en, zh } from "../src/client/locales.ts";
 import {
   buildRelayV2AccessLink,
   decodeCompactRelayV2Fragment,
@@ -204,16 +205,172 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     });
   });
 
-  it("hides the official node selector for single-node catalogs and renders SelectField + community toggle for multi-node catalogs", async () => {
-    const onChange = vi.fn();
+  it("renders specific Relay v2 connection failure hints for each errorCode and has bilingual locales", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
 
-    const t = ((key: string, vars?: Record<string, unknown>) =>
-      vars ? `${key}:${JSON.stringify(vars)}` : key) as Parameters<typeof RelayControl>[0]["t"];
+    const cases: Array<{
+      state: Parameters<typeof RelayControl>[0]["relay"]["state"];
+      expectedKey: string;
+      expectedText: string;
+    }> = [
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "timeout",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.timeout",
+        expectedText: "connectDevices.relay.connectionFailed.timeout",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "refused",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.refused",
+        expectedText: "connectDevices.relay.connectionFailed.refused",
+      },
+      {
+        state: { status: "connecting", protocol: "v2", reason: "unreachable", errorCode: "dns" },
+        expectedKey: "connectDevices.relay.connectionFailed.dns",
+        expectedText: "connectDevices.relay.connectionFailed.dns",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "tls-pin",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.tlsPin",
+        expectedText: "connectDevices.relay.connectionFailed.tlsPin",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "tls-cert",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.tlsCert",
+        expectedText: "connectDevices.relay.connectionFailed.tlsCert",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "http-status",
+          httpStatus: 502,
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.httpStatus",
+        expectedText: "connectDevices.relay.connectionFailed.httpStatus|502",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "http-status",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.httpStatusGeneric",
+        expectedText: "connectDevices.relay.connectionFailed.httpStatusGeneric",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "network",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed",
+        expectedText: "connectDevices.relay.connectionFailed",
+      },
+      {
+        state: { status: "connecting", protocol: "v2", reason: "unreachable" },
+        expectedKey: "connectDevices.relay.connectionFailed",
+        expectedText: "connectDevices.relay.connectionFailed",
+      },
+      {
+        state: { status: "connecting", protocol: "v2", reason: "draining" },
+        expectedKey: "connectDevices.relay.draining",
+        expectedText: "connectDevices.relay.draining",
+      },
+      {
+        state: { status: "connecting", protocol: "v2", reason: "quota-draining" },
+        expectedKey: "connectDevices.relay.quotaDraining",
+        expectedText: "connectDevices.relay.quotaDraining",
+      },
+    ];
 
-    // Single-node catalog -> selector stays hidden to keep single-node UI minimal.
+    for (const { state, expectedKey, expectedText } of cases) {
+      expect(en[expectedKey as keyof typeof en]).toBeTruthy();
+      expect(zh[expectedKey as keyof typeof zh]).toBeTruthy();
+
+      act(() => {
+        root!.render(
+          createElement(RelayControl, {
+            kind: "self-hosted",
+            protocol: "v2",
+            onProtocolChange: () => {},
+            busy: false,
+            onChange: () => {},
+            onRefresh: () => {},
+            relay: {
+              state,
+              enabled: true,
+              kind: "self-hosted",
+              protocol: "v2",
+              officialHost: "relay.chost.dev",
+              v2OfficialUrl: "https://ws.chost.dev",
+              v2OfficialWebEntryUrl: "https://app.chost.dev",
+              v2CustomUrl: "https://203.0.113.10:18443",
+            },
+            t: ((key: string, params?: Record<string, string>) =>
+              params?.status ? `${key}|${params.status}` : key) as Parameters<
+              typeof RelayControl
+            >[0]["t"],
+          }),
+        );
+      });
+
+      const statusEl = container.querySelector('[role="status"]');
+      expect(statusEl?.textContent).toBe(expectedText);
+    }
+  });
+
+  it("hides multi-node UI for single-node catalogs and renders two-layer read-only status with on-demand 24h health history", async () => {
+    const onProbeNodes = vi.fn().mockResolvedValue(undefined);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        nodes: {
+          "hk-1": { buckets: Array(24).fill("ok") },
+          "us-1": { buckets: [...Array(22).fill("ok"), "degraded", "ok"] },
+        },
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string, vars?: Record<string, unknown>) => {
+      const template = zh[key as keyof typeof zh] ?? key;
+      if (!vars) return template;
+      return Object.entries(vars).reduce(
+        (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
+        template,
+      );
+    }) as Parameters<typeof RelayControl>[0]["t"];
+
+    // Single-node catalog -> renders nothing extra.
     act(() => {
       root!.render(
         createElement(RelayControl, {
@@ -221,45 +378,12 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
           protocol: "v2",
           onProtocolChange: () => {},
           busy: false,
-          onChange,
+          onChange: () => {},
           onRefresh: () => {},
+          onProbeNodes,
           relay: {
             state: { status: "off" },
             enabled: false,
-            kind: "official",
-            protocol: "v2",
-            officialHost: "relay.chost.dev",
-            v2OfficialUrl: "https://ws.chost.dev",
-            v2OfficialWebEntryUrl: "https://app.chost.dev",
-            v2Nodes: [{ id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true }],
-          },
-          t,
-        }),
-      );
-    });
-    expect(container.querySelector("[data-relay-v2-nodes]")).toBeNull();
-
-    // Multi-node catalog (official + community) -> renders selector + community checkbox.
-    act(() => {
-      root!.render(
-        createElement(RelayControl, {
-          kind: "official",
-          protocol: "v2",
-          onProtocolChange: () => {},
-          busy: false,
-          onChange,
-          onRefresh: () => {},
-          relay: {
-            state: {
-              status: "connected",
-              protocol: "v2",
-              url: "https://app.chost.dev/#v=2&host=aaaaaaaaaaaaaaaaaaaaaaaaaa",
-              hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
-              relayUrl: "https://ws.chost.dev",
-              nodeId: "us-1",
-              nodeLabel: "US West",
-            },
-            enabled: true,
             kind: "official",
             protocol: "v2",
             officialHost: "relay.chost.dev",
@@ -269,29 +393,70 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
               {
                 id: "us-1",
                 url: "https://ws.chost.dev",
-                region: "us-west",
-                label: "US West",
+                label: "美西",
                 tier: "official",
                 healthy: true,
+                status: "healthy",
                 rttMs: 148,
               },
+            ],
+          },
+          t,
+        }),
+      );
+    });
+    expect(container.querySelector("[data-relay-v2-nodes]")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Multi-node official catalog -> Layer 1 summary shown, no select/checkbox, no health fetch before expand.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          onProtocolChange: () => {},
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: {
+            state: {
+              status: "connected",
+              protocol: "v2",
+              url: "https://app.chost.dev/#v=2&host=aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              relayUrl: "https://hk-1.n.chost.dev",
+              nodeId: "hk-1",
+              nodeLabel: "香港",
+            },
+            enabled: true,
+            kind: "official",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+            v2Nodes: [
               {
                 id: "hk-1",
                 url: "https://hk-1.n.chost.dev",
                 region: "hk",
-                label: "Hong Kong",
+                label: "香港",
                 tier: "official",
                 healthy: true,
+                accepting: true,
+                status: "healthy",
                 rttMs: 42,
               },
               {
-                id: "jp-c",
-                url: "https://jp-c.n.chost.dev",
-                region: "jp",
-                label: "Tokyo",
-                tier: "community",
+                id: "us-1",
+                url: "https://ws.chost.dev",
+                region: "us-west",
+                label: "美西",
+                tier: "official",
                 healthy: true,
-                rttMs: 65,
+                accepting: false,
+                status: "busy",
+                rttMs: 158,
               },
             ],
           },
@@ -300,22 +465,52 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       );
     });
 
-    const nodeBlock = container.querySelector("[data-relay-v2-nodes]");
-    expect(nodeBlock).not.toBeNull();
-    expect(nodeBlock!.textContent).toContain("US West");
-    const checkbox = nodeBlock!.querySelector("input[type='checkbox']") as HTMLInputElement;
-    expect(checkbox).not.toBeNull();
-    expect(checkbox.checked).toBe(false);
+    const summaryBtn = container.querySelector(
+      "[data-relay-v2-nodes-summary]",
+    ) as HTMLButtonElement;
+    expect(summaryBtn).not.toBeNull();
+    expect(summaryBtn.textContent).toContain("自动优选 · 香港 42 ms · 共 2 个节点");
+    expect(container.querySelector("[data-relay-v2-nodes-panel]")).toBeNull();
+    expect(container.querySelector("select")).toBeNull();
+    expect(container.querySelector("input[type='checkbox']")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
 
+    // Expand Layer 2 -> triggers on-demand 24h health fetch and renders read-only rows + Re-test button.
     await act(async () => {
-      checkbox.click();
+      summaryBtn.click();
+      await Promise.resolve();
       await Promise.resolve();
     });
-    expect(onChange).toHaveBeenCalledWith(true, {
-      kind: "official",
-      protocol: "v2",
-      nodeId: "auto",
-      allowCommunity: true,
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://ext-stats.chost.dev/v1/relay/health.json",
+    );
+    const panel = container.querySelector("[data-relay-v2-nodes-panel]");
+    expect(panel).not.toBeNull();
+    expect(
+      panel!.querySelector('[data-relay-v2-node-row="hk-1"]')?.getAttribute("data-current"),
+    ).toBe("true");
+    expect(panel!.querySelector('[data-relay-v2-health-bar="hk-1"]')?.children.length).toBe(24);
+    expect(panel!.textContent).toContain("香港");
+    expect(panel!.textContent).toContain("42 ms");
+    expect(panel!.textContent).toContain("美西");
+    expect(panel!.textContent).toContain("繁忙");
+    expect(panel!.textContent).toContain("系统自动选择最优节点，故障时自动切换。");
+
+    const retestBtn = panel!.querySelector("[data-relay-v2-retest]") as HTMLButtonElement;
+    expect(retestBtn).not.toBeNull();
+    await act(async () => {
+      retestBtn.click();
+      await Promise.resolve();
     });
+    expect(onProbeNodes).toHaveBeenCalledTimes(1);
+
+    // Health parser tolerates array/object shapes and pads short histories cleanly.
+    const parsed = parseRelayHealthHistory({
+      nodes: [{ id: "sg-1", buckets: ["ok", "down", "bad-val"] }],
+    });
+    expect(parsed.get("sg-1")?.length).toBe(24);
+    expect(parsed.get("sg-1")?.slice(-3)).toEqual(["ok", "down", "unknown"]);
   });
 });

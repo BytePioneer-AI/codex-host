@@ -12,8 +12,6 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -46,6 +44,7 @@ internal class HostSwitcherSheet(
     )
     private val hostList: RecyclerView = contentView.findViewById(R.id.sheetHostList)
     private val adapter = HostRows()
+    private var lastHostCount = -1
     private val dialog = BottomSheetDialog(activity).apply {
         setContentView(contentView)
         window?.setBackgroundDrawableResource(android.R.color.transparent)
@@ -93,8 +92,7 @@ internal class HostSwitcherSheet(
     }
 
     fun show() {
-        WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-            .hide(WindowInsetsCompat.Type.ime())
+        activity.hideImeIfVisible()
         refresh()
         if (!dialog.isShowing && !activity.isFinishing && !activity.isDestroyed) {
             dialog.show()
@@ -103,14 +101,26 @@ internal class HostSwitcherSheet(
 
     fun refresh() {
         val hosts = runCatching { loadHosts() }.getOrNull() ?: return
-        if (hostList.layoutParams.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
-            hostList.layoutParams = hostList.layoutParams.apply {
-                height = ViewGroup.LayoutParams.WRAP_CONTENT
-            }
-            hostList.requestLayout()
+        val currentId = activeHostId()
+        val currentStatusColorRes = statusColorRes()
+        val items = hosts.map { profile ->
+            val active = profile.id == currentId
+            HostRowItem(
+                profile = profile,
+                isActive = active,
+                statusColorRes = if (active) currentStatusColorRes else 0,
+            )
         }
-        adapter.submitList(hosts)
-        adapter.notifyDataSetChanged()
+        if (hosts.size != lastHostCount) {
+            lastHostCount = hosts.size
+            if (hostList.layoutParams.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                hostList.layoutParams = hostList.layoutParams.apply {
+                    height = ViewGroup.LayoutParams.WRAP_CONTENT
+                }
+                hostList.requestLayout()
+            }
+        }
+        adapter.submitList(items)
     }
 
     fun dismiss() {
@@ -121,9 +131,15 @@ internal class HostSwitcherSheet(
 
     private fun dp(value: Int) = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
 
-    private inner class HostRows : ListAdapter<HostProfile, HostRow>(object : DiffUtil.ItemCallback<HostProfile>() {
-        override fun areItemsTheSame(oldItem: HostProfile, newItem: HostProfile) = oldItem.id == newItem.id
-        override fun areContentsTheSame(oldItem: HostProfile, newItem: HostProfile) = oldItem == newItem
+    private data class HostRowItem(
+        val profile: HostProfile,
+        val isActive: Boolean,
+        val statusColorRes: Int,
+    )
+
+    private inner class HostRows : ListAdapter<HostRowItem, HostRow>(object : DiffUtil.ItemCallback<HostRowItem>() {
+        override fun areItemsTheSame(oldItem: HostRowItem, newItem: HostRowItem) = oldItem.profile.id == newItem.profile.id
+        override fun areContentsTheSame(oldItem: HostRowItem, newItem: HostRowItem) = oldItem == newItem
     }) {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): HostRow {
             val view = LayoutInflater.from(parent.context).inflate(R.layout.item_drawer_host, parent, false)
@@ -172,9 +188,10 @@ internal class HostSwitcherSheet(
             }
         }
 
-        fun bind(value: HostProfile) {
+        fun bind(item: HostRowItem) {
+            val value = item.profile
             profile = value
-            val isActive = value.id == activeHostId()
+            val isActive = item.isActive
             hostName.text = value.name
             hostAddress.text = value.displayAddress
             activeBadge.isVisible = isActive
@@ -186,9 +203,9 @@ internal class HostSwitcherSheet(
             )
 
             statusDot.isVisible = isActive
-            if (isActive) {
+            if (isActive && item.statusColorRes != 0) {
                 statusDot.backgroundTintList = ColorStateList.valueOf(
-                    ContextCompat.getColor(activity, statusColorRes()),
+                    ContextCompat.getColor(activity, item.statusColorRes),
                 )
             }
 

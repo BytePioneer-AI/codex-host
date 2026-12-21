@@ -2,6 +2,11 @@
   position: relative;
 }
 
+/* Give major sidebar sections uniform 12px vertical rhythm so blocks breathe evenly. */
+.block:not(:empty) + .block:not(:empty) {
+  margin-top: 12px;
+}
+
 .block[data-sidebar-order-dragging] {
   opacity: 0.55;
 }

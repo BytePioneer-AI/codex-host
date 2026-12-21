@@ -54,7 +54,19 @@ export function useGitSummaryStatus(options: {
         .catch(() => undefined);
       return;
     }
-    void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (): void => {
+      timer = setTimeout(() => {
+        void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+      }, 180);
+    };
+    const frame =
+      typeof requestAnimationFrame === "function" ? requestAnimationFrame(schedule) : null;
+    if (frame === null) schedule();
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, [enabled, gitStore, sessionId, refreshToken]);
 
   useEffect(() => {

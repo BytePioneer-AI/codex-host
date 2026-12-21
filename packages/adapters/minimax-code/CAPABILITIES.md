@@ -70,7 +70,7 @@ MiniMax Code `0.7.1` 可能在提问 Turn 完成前把答复留在原生队列�
 
 | 层次 | 命令或方式 | 结果 |
 | --- | --- | --- |
-| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code` | 覆盖 ACP 版本与配置、可用性缓存、进程关闭、SQLite WAL、历史身份、命令与 Skill、用量及子会话只读历史 |
+| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code` | 覆盖 ACP 版本与配置、可用性缓存、进程关闭、SQLite WAL、历史身份、命令与 Skill、用量及子会话只读历史、Turn 空闲超时与进展续时 |
 | 首个输出前失败 | macOS arm64，官方 `0.8.4`，隔离数据根、打包插件、本地 HTTP 429 服务 | 两次连续失败均保留原生用量限制消息并返回不同的原生 Turn ref；历史恰为两个失败 Turn，关闭后恢复的 Ref 与实时一致。Host 回归测试验证历史刷新保留实时错误，优先于原生历史中的通用错误 |
 | 类型及边界 | `npx tsc -b packages/adapters/minimax-code`、`node tools/check-boundaries.mjs` | 均通过 |
 | 预装构建与加载 | `npm run build:typescript`、`npx vitest run --config tests/vitest.config.js packages/host-runtime/test/installed-harness-plugins.test.ts` | 构建预装插件并验证 Host 加载 |

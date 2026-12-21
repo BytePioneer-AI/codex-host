@@ -13,7 +13,6 @@ import {
   webRelayPinSchema,
   webRelayProtocolSchema,
   webRelayUrlSchema,
-  webRelayV2NodeIdSchema,
 } from "@codexhost/shared-contracts";
 import { peerManagerForRpc, type PeerHostManager } from "../peer-host-manager.ts";
 import { runRelayV2Migration, type RelayV2MigrationRunOptions } from "./migration.ts";
@@ -70,8 +69,6 @@ export function registerRelayRpc(
         accessKey: z.string().max(1024).optional(),
         pin: z.union([webRelayPinSchema, z.literal("")]).optional(),
         webEntryUrl: webRelayUrlSchema.optional(),
-        nodeId: z.union([webRelayV2NodeIdSchema, z.literal("")]).optional(),
-        allowCommunity: z.boolean().optional(),
       })
       .strict()
       .refine((value) => value.host === undefined || value.kind === "self-hosted", {
@@ -101,9 +98,7 @@ export function registerRelayRpc(
       parsed.link !== undefined ||
       parsed.accessKey !== undefined ||
       parsed.pin !== undefined ||
-      parsed.webEntryUrl !== undefined ||
-      parsed.nodeId !== undefined ||
-      parsed.allowCommunity !== undefined;
+      parsed.webEntryUrl !== undefined;
     const v2 = resolveRelayV2Inputs(parsed);
     const effectiveProtocol = parsed.protocol ?? (hasV2Inputs ? "v2" : undefined);
     const effectiveKind = parsed.kind ?? (v2.relayUrl !== undefined ? "self-hosted" : undefined);
@@ -121,11 +116,14 @@ export function registerRelayRpc(
         accessKey: v2.accessKey,
         pin: v2.pin,
         webEntryUrl: parsed.webEntryUrl,
-        nodeId: parsed.nodeId,
-        allowCommunity: parsed.allowCommunity,
       },
     );
     return relay.state;
+  });
+
+  rpc.register("codexhost/relayProbeV2Nodes", async () => {
+    managedAccessTokens(tokens);
+    return relay.probeV2Nodes();
   });
 
   rpc.register(RELAY_MIGRATE_TO_V2_METHOD, async (args, context) => {

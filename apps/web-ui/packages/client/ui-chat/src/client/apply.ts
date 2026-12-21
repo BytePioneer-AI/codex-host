@@ -6,7 +6,10 @@ import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionBinding } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { GroupKey } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {
+  ConversationMessageRevealRequest,
+  GroupKey,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
@@ -37,7 +40,12 @@ import type { ChatSnapshot } from "./contract/snapshot.ts";
 import { EMPTY_CHAT_SNAPSHOT } from "./contract/snapshot.ts";
 import { ApprovalCommand } from "./chat/ApprovalCommand.tsx";
 import { ChatView } from "./chat/ChatView.tsx";
-import { ReadOnlyChatView, type ReadOnlyChatInjected } from "./chat/ReadOnlyChatView.tsx";
+import {
+  ReadOnlyChatView,
+  ReadOnlySessionPreview,
+  type ReadOnlyChatInjected,
+  type SessionPreviewInjected,
+} from "./chat/ReadOnlyChatView.tsx";
 import { registerChatNodeRenderers } from "./chat/register-node-renderers.ts";
 import { registerConversationNodes } from "./conversation-nodes/register.ts";
 import { QuotaNoticeHost } from "./chat/QuotaNoticeHost.tsx";
@@ -177,6 +185,11 @@ export function apply(ctx: Context): void {
     getSnapshot: () => ctx.get("sidebarRightTabs")?.get("browser") !== undefined,
     subscribe: (listener) => ctx.get("sidebarRightTabs")?.subscribe(listener) ?? (() => {}),
   };
+  const messageRevealRequest: ObservableSnapshot<ConversationMessageRevealRequest | null> = {
+    getSnapshot: () => ctx.get("conversation")?.messageRevealRequest?.getSnapshot() ?? null,
+    subscribe: (listener) =>
+      ctx.get("conversation")?.messageRevealRequest?.subscribe(listener) ?? (() => {}),
+  };
   const openLinkInSidebar = (url: string): boolean => {
     if (!browserAvailable.getSnapshot()) return false;
     ctx.sidebarRight.openTab("browser", { params: { url } });
@@ -232,6 +245,19 @@ export function apply(ctx: Context): void {
     ),
   );
 
+  const sessionImages = (sessionId: SessionId) =>
+    Object.assign(
+      (attachment: ImageAttachmentRef) => ctx.uiConversation.imageUrl(sessionId, attachment),
+      {
+        peek: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.peekImageUrl(sessionId, attachment),
+        dimensions: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.peekImageDimensions(sessionId, attachment),
+        loadOriginal: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.originalImageUrl(sessionId, attachment),
+      },
+    );
+
   ctx.slots.inject("conversation.view", () => {
     const disposeView = ctx.slots.register(
       {
@@ -253,12 +279,18 @@ export function apply(ctx: Context): void {
           const chat = chatSource(binding);
           const conversation = ctx.uiConversation.binding(binding);
           const messageEditing = ctx.get("chatMessageEditing");
+          const messageRewind = ctx.get("chatMessageRewind");
+          const composerRestore = ctx.get("chatComposerRestore");
           const turnDiffs = ctx.get("chatTurnDiffs");
           const chatHandoff = ctx.get("chatHandoff");
           const isRemoteSession =
             String(sessionId).startsWith("web-remote:") ||
             ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost != null;
           const canFork = !isRemoteSession;
+          const canRewind =
+            messageRewind !== undefined &&
+            !isRemoteSession &&
+            ctx.sessions.subagentAddress(sessionId) === undefined;
           const saveAs = ctx.get("chatLinks")?.saveAs;
           const canHandoff =
             chatHandoff !== undefined &&
@@ -269,7 +301,7 @@ export function apply(ctx: Context): void {
           };
           return {
             connection: ctx.get("connection") as ConnectionHandle,
-            hooks: { presentation, browserAvailable, handoffRequest },
+            hooks: { presentation, browserAvailable, handoffRequest, messageRevealRequest },
             keyedHooks: {
               chatNode: (key) => chat.getSnapshot().nodes.source(key),
               chatNodeProcess: (key) => chat.getSnapshot().nodes.processSource(key),
@@ -331,18 +363,7 @@ export function apply(ctx: Context): void {
               void session.loadOlder();
             },
             loadThrough: (seq) => session.loadThrough(seq),
-            loadImage: Object.assign(
-              (attachment: ImageAttachmentRef) =>
-                ctx.uiConversation.imageUrl(sessionId, attachment),
-              {
-                peek: (attachment: ImageAttachmentRef) =>
-                  ctx.uiConversation.peekImageUrl(sessionId, attachment),
-                dimensions: (attachment: ImageAttachmentRef) =>
-                  ctx.uiConversation.peekImageDimensions(sessionId, attachment),
-                loadOriginal: (attachment: ImageAttachmentRef) =>
-                  ctx.uiConversation.originalImageUrl(sessionId, attachment),
-              },
-            ),
+            loadImage: sessionImages(sessionId),
             chatScroll: {
               save: (position) => {
                 if (position === null) chatScrollPositions.delete(sessionId);
@@ -356,6 +377,11 @@ export function apply(ctx: Context): void {
             editMessage: messageEditing
               ? (seq, text) => messageEditing.send(sessionId, seq, text)
               : undefined,
+            rewindMessage: canRewind ? (seq) => messageRewind.rewind(sessionId, seq) : undefined,
+            restoreRewoundPrompt:
+              canRewind && composerRestore !== undefined
+                ? (input) => composerRestore.restoreRewoundPrompt(sessionId, input)
+                : undefined,
             forkAt: canFork
               ? (seq) => {
                   const turn = [...chat.getSnapshot().timeline.turns.values()].find(
@@ -385,6 +411,9 @@ export function apply(ctx: Context): void {
             handoffHistory: isRemoteSession ? undefined : chatHandoff?.history,
             clearHandoffRequest: (seq) => {
               if (handoffRequest.getSnapshot()?.seq === seq) handoffRequest.set(null);
+            },
+            clearMessageRevealRequest: (seq) => {
+              ctx.get("conversation")?.clearMessageRevealRequest?.(seq);
             },
             loadModelCatalog: canHandoff
               ? async () => {
@@ -416,6 +445,8 @@ export function apply(ctx: Context): void {
                   targetThinkingOptionId,
                   targetRoleSlug,
                   rebindGroupMembers,
+                  rebindWatches,
+                  expectedGroupMember,
                 }) => {
                   const result = await chatHandoff.handoff({
                     sessionId,
@@ -425,6 +456,8 @@ export function apply(ctx: Context): void {
                     ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
                     ...(targetRoleSlug === undefined ? {} : { targetRoleSlug }),
                     ...(rebindGroupMembers === undefined ? {} : { rebindGroupMembers }),
+                    ...(rebindWatches === undefined ? {} : { rebindWatches }),
+                    ...(expectedGroupMember === undefined ? {} : { expectedGroupMember }),
                   });
                   chatHandoff.onHandoffCompleted?.(sessionId, result);
                   const targetId = result.sessionId as SessionId;
@@ -463,6 +496,28 @@ export function apply(ctx: Context): void {
         inject: injectReadOnlyChat,
       },
       ReadOnlyChatView,
+    ),
+  );
+
+  ctx.slots.inject("conversation.chat.preview", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.chat.preview",
+        locale: NS,
+        inject: (sessionId: SessionId): SessionPreviewInjected => {
+          const binding = ctx.sessions.binding(sessionId);
+          if (!binding) throw new Error("ui-chat: preview session is no longer available");
+          const diffs = ctx.get("chatTurnDiffs");
+          return {
+            ...injectReadOnlyChat(),
+            source: binding.eventSource,
+            loadImage: sessionImages(sessionId),
+            loadOlder: () => binding.session.loadOlder(),
+            ...(diffs ? { loadTurnDiffs: (turn, path) => diffs.read(sessionId, turn, path) } : {}),
+          };
+        },
+      },
+      ReadOnlySessionPreview,
     ),
   );
 

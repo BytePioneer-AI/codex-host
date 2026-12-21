@@ -779,6 +779,7 @@ export function extractKimiUsageFromWireLog(
   let outputTokens = 0;
   let cachedInputTokens = 0;
   let cacheWriteInputTokens = 0;
+  let lastPromptTokens: number | undefined = undefined;
   let contextUsedTokens: number | undefined = undefined;
   let hasUsage = false;
 
@@ -786,10 +787,16 @@ export function extractKimiUsageFromWireLog(
     const type = record.type;
     if (type === "usage.record" && typeof record.usage === "object" && record.usage !== null) {
       const u = record.usage as Record<string, unknown>;
-      if (typeof u.inputOther === "number") inputTokens += u.inputOther;
-      if (typeof u.output === "number") outputTokens += u.output;
-      if (typeof u.inputCacheRead === "number") cachedInputTokens += u.inputCacheRead;
-      if (typeof u.inputCacheCreation === "number") cacheWriteInputTokens += u.inputCacheCreation;
+      const recordInput = typeof u.inputOther === "number" ? u.inputOther : 0;
+      const recordOutput = typeof u.output === "number" ? u.output : 0;
+      const recordCacheRead = typeof u.inputCacheRead === "number" ? u.inputCacheRead : 0;
+      const recordCacheWrite = typeof u.inputCacheCreation === "number" ? u.inputCacheCreation : 0;
+      inputTokens += recordInput;
+      outputTokens += recordOutput;
+      cachedInputTokens += recordCacheRead;
+      cacheWriteInputTokens += recordCacheWrite;
+      const recordPromptTokens = recordInput + recordCacheRead + recordCacheWrite;
+      if (recordPromptTokens > 0) lastPromptTokens = recordPromptTokens;
       hasUsage = true;
     }
     if (
@@ -810,7 +817,7 @@ export function extractKimiUsageFromWireLog(
   const windowTokens =
     contextWindowTokens && contextWindowTokens > 0 ? contextWindowTokens : 200_000;
 
-  const effectiveUsedTokens = contextUsedTokens ?? (promptTokens > 0 ? promptTokens : undefined);
+  const effectiveUsedTokens = contextUsedTokens ?? lastPromptTokens;
   const contextUsagePercent =
     windowTokens && effectiveUsedTokens !== undefined && windowTokens > 0
       ? (effectiveUsedTokens / windowTokens) * 100

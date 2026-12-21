@@ -33,9 +33,15 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 #[tauri::command]
-pub(crate) fn show_page_menu(webview: tauri::Webview, x: f64, y: f64) -> Result<(), String> {
+pub(crate) fn show_page_menu(
+    webview: tauri::Webview,
+    shell: tauri::State<'_, crate::Shell>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    crate::require_window_chrome_window(&webview, &shell)?;
     let menu = webview.state::<PageMenu>();
-    let scale = webview.state::<crate::Shell>().zoom.lock().unwrap().scale();
+    let scale = shell.zoom.lock().unwrap().scale();
     webview
         .window()
         .popup_menu_at(&menu.0, LogicalPosition::new(x * scale, y * scale))

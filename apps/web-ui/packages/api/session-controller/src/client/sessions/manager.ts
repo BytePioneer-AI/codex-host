@@ -478,14 +478,15 @@ export class SessionManager {
   }
 
   /**
-   * Load a complete projection baseline once per connection; retry unsuccessful reads.
+   * Load a complete projection baseline once per connection unless a fresh read is requested.
    * @param sessionId - Session to inspect without opening its conversation.
+   * @param force - bypass a previously loaded baseline.
    * @returns completion of the current or newly started read.
    */
-  refreshProjections(sessionId: SessionId): Promise<void> {
+  refreshProjections(sessionId: SessionId, force = false): Promise<void> {
     const existing = this.projectionInflight.get(sessionId);
     if (existing !== undefined) return existing.promise;
-    if (this.projectionLoads.get(sessionId)?.state === "ready") return Promise.resolve();
+    if (!force && this.projectionLoads.get(sessionId)?.state === "ready") return Promise.resolve();
     const controller = new AbortController();
     const store = this.projectionStore(sessionId);
     const initialRevision = store.revision;
@@ -1310,6 +1311,10 @@ function applyMutation(
       );
       if (index === -1) return [mutation.summary, ...summaries];
       const existing = summaries[index]!;
+      const nextUpdatedAt =
+        mutation.kind === "upsert" && mutation.summary.updatedAt > existing.updatedAt
+          ? mutation.summary.updatedAt
+          : existing.updatedAt;
       const filled: SessionSummary = {
         ...existing,
         // Blank only lowers: a stale true (session-added racing the local
@@ -1319,6 +1324,7 @@ function applyMutation(
           ? {
               agentAvailable: mutation.summary.agentAvailable,
               running: mutation.summary.running,
+              updatedAt: nextUpdatedAt,
             }
           : {}),
         ...(existing.cwd === undefined && mutation.summary.cwd !== undefined
@@ -1337,7 +1343,8 @@ function applyMutation(
         filled.origin === existing.origin &&
         filled.blank === existing.blank &&
         filled.agentAvailable === existing.agentAvailable &&
-        filled.running === existing.running
+        filled.running === existing.running &&
+        filled.updatedAt === existing.updatedAt
       )
         return summaries as SessionSummary[];
       const next = [...summaries];

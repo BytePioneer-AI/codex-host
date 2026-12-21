@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -10,10 +11,11 @@ import {
 import type { AgentRole, GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { HostObservable, PropsLocale, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { Button, Checkbox, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
+import overlayCss from "./GroupOverlays.module.css";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore, GroupStoreState } from "./store.ts";
 
@@ -21,9 +23,160 @@ interface GroupOverlaySnapshot {
   readonly createModalOpen: boolean;
   readonly renameRoom: GroupRoom | undefined;
   readonly deleteRoom: GroupRoom | undefined;
+  readonly rooms: readonly GroupRoom[];
   readonly hideToastSeq: number | null;
   readonly noticeToast: GroupStoreState["noticeToast"];
 }
+
+export interface DissolveArchiveCandidate {
+  readonly threadId: SessionId;
+  readonly memberName: string;
+  readonly threadTitle: string;
+  readonly createdByRoom: boolean;
+  readonly isFormer: boolean;
+  readonly sharedWithOtherRoom: boolean;
+  readonly statusKnown: boolean;
+  readonly running: boolean;
+  readonly defaultSelected: boolean;
+}
+
+export interface DissolveArchiveCandidatesResult {
+  readonly candidates: readonly DissolveArchiveCandidate[];
+  readonly remoteExcludedCount: number;
+}
+
+function isRemoteProjectedThreadId(threadId: string): boolean {
+  return threadId.startsWith("web-remote:");
+}
+
+/**
+ * Resolve local, unarchived member threads eligible for archival when dissolving
+ * a group room. Only current room-created threads whose summary confirms they are
+ * idle and not shared with another active room are checked by default; pre-existing
+ * threads, historical reset threads (whose per-thread origin is not stored on the
+ * seat), and threads whose running status has not loaded yet remain unchecked.
+ */
+export function collectDissolveArchiveCandidates(
+  room: GroupRoom,
+  allRooms: readonly GroupRoom[],
+  archivedSessionIds: readonly SessionId[],
+  sessionsById: SessionListState["byId"],
+): DissolveArchiveCandidatesResult {
+  const archivedSet = new Set<string>(archivedSessionIds);
+  const sharedThreadIds = new Set<string>();
+  for (const other of allRooms) {
+    if (other.roomId === room.roomId) continue;
+    for (const member of other.members) {
+      if (member.status === "removed") continue;
+      sharedThreadIds.add(member.threadId);
+    }
+  }
+
+  const roomIsRemote = room.remote !== undefined;
+  const seen = new Set<string>();
+  const candidates: DissolveArchiveCandidate[] = [];
+  let remoteExcludedCount = 0;
+
+  for (const member of room.members) {
+    const isRemote =
+      roomIsRemote ||
+      member.hostId !== undefined ||
+      member.remote !== undefined ||
+      isRemoteProjectedThreadId(member.threadId);
+    if (isRemote) {
+      if (member.status !== "removed") remoteExcludedCount += 1;
+      continue;
+    }
+
+    const pushCandidate = (threadId: string, isFormer: boolean): void => {
+      if (
+        !threadId ||
+        isRemoteProjectedThreadId(threadId) ||
+        seen.has(threadId) ||
+        archivedSet.has(threadId)
+      ) {
+        return;
+      }
+      seen.add(threadId);
+      const sid = threadId as SessionId;
+      const summary = sessionsById[sid];
+      const statusKnown = summary !== undefined;
+      const running = summary?.running === true;
+      const sharedWithOtherRoom = sharedThreadIds.has(threadId);
+      // `member.threadCreatedByRoom` only describes the seat's current thread; never apply it
+      // to `formerThreadIds`, which may contain a pre-existing standalone thread before a reset.
+      const createdByRoom = !isFormer && member.threadCreatedByRoom === true;
+      const rawTitle = summary?.displayTitle?.trim();
+      const threadTitle = rawTitle && rawTitle.length > 0 ? rawTitle : member.displayName;
+      candidates.push({
+        threadId: sid,
+        memberName: member.displayName,
+        threadTitle,
+        createdByRoom,
+        isFormer,
+        sharedWithOtherRoom,
+        statusKnown,
+        running,
+        defaultSelected: createdByRoom && statusKnown && !running && !sharedWithOtherRoom,
+      });
+    };
+
+    pushCandidate(member.threadId, false);
+    for (const formerId of member.formerThreadIds ?? []) {
+      pushCandidate(formerId, true);
+    }
+  }
+
+  return { candidates, remoteExcludedCount };
+}
+
+export interface DissolveArchiveOutcome {
+  readonly archivedCount: number;
+  readonly deletedCount: number;
+  readonly failedNames: readonly string[];
+}
+
+export function formatDissolveArchiveNotice(
+  outcome: DissolveArchiveOutcome,
+  t: TranslateNS<"codexhostGroups">,
+): string | null {
+  const { archivedCount, deletedCount, failedNames } = outcome;
+  if (failedNames.length > 0) {
+    const names = failedNames.join(", ");
+    if (deletedCount > 0) {
+      return t("delete.noticePartialFailedWithDeleted", {
+        archived: archivedCount,
+        deleted: deletedCount,
+        failed: failedNames.length,
+        names,
+      });
+    }
+    return t("delete.noticePartialFailed", {
+      archived: archivedCount,
+      failed: failedNames.length,
+      names,
+    });
+  }
+  if (archivedCount > 0 && deletedCount > 0) {
+    return t("delete.noticeArchivedAndDeleted", {
+      archived: archivedCount,
+      deleted: deletedCount,
+    });
+  }
+  if (archivedCount > 0) {
+    return t("delete.noticeArchived", { count: archivedCount });
+  }
+  if (deletedCount > 0) {
+    return t("delete.noticeDeleted", { count: deletedCount });
+  }
+  return null;
+}
+
+const PARTIAL_FAILURE_NOTICE_HOLD_MS = 8000;
+const EMPTY_ARCHIVE_INFO: DissolveArchiveCandidatesResult = {
+  candidates: [],
+  remoteExcludedCount: 0,
+};
 
 export interface GroupOverlaysFace {
   readonly groupStore: GroupStore;
@@ -41,6 +194,9 @@ export interface GroupOverlaysFace {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
+  readonly archiveSession?:
+    | ((sessionId: SessionId, options?: { readonly stopActivity?: boolean }) => Promise<void>)
+    | undefined;
 }
 
 export function GroupOverlays({
@@ -53,12 +209,23 @@ export function GroupOverlays({
   searchSessions,
   loadSessionSummary,
   loadMoreSessions,
+  archiveSession,
   t,
 }: GroupOverlaysFace & PropsLocale<"codexhostGroups">): ReactNode {
   const subscribeGroupStore = useCallback(
     (fn: () => void) => groupStore.store.subscribe(fn),
     [groupStore],
   );
+  const subscribeWorkspaces = useCallback(
+    (fn: () => void) => workspacesList.subscribe(fn),
+    [workspacesList],
+  );
+  const getWorkspacesSnapshot = useCallback(() => workspacesList.getSnapshot(), [workspacesList]);
+  const subscribeSessions = useCallback(
+    (fn: () => void) => sessionsList.subscribe(fn),
+    [sessionsList],
+  );
+  const getSessionsSnapshot = useCallback(() => sessionsList.getSnapshot(), [sessionsList]);
   const overlaySnapshotRef = useRef<GroupOverlaySnapshot | null>(null);
   const getOverlaySnapshot = useCallback((): GroupOverlaySnapshot => {
     const raw = groupStore.store.getSnapshot();
@@ -72,6 +239,7 @@ export function GroupOverlays({
       prev.createModalOpen === raw.createModalOpen &&
       prev.renameRoom === renameRoom &&
       prev.deleteRoom === deleteRoom &&
+      prev.rooms === raw.rooms &&
       prev.hideToastSeq === raw.hideToastSeq &&
       prev.noticeToast === raw.noticeToast
     ) {
@@ -81,6 +249,7 @@ export function GroupOverlays({
       createModalOpen: raw.createModalOpen,
       renameRoom,
       deleteRoom,
+      rooms: raw.rooms,
       hideToastSeq: raw.hideToastSeq,
       noticeToast: raw.noticeToast,
     };
@@ -89,14 +258,53 @@ export function GroupOverlays({
   }, [groupStore]);
 
   const state = useSyncExternalStore(subscribeGroupStore, getOverlaySnapshot, getOverlaySnapshot);
+  const workspacesSnapshot = useSyncExternalStore(
+    subscribeWorkspaces,
+    getWorkspacesSnapshot,
+    getWorkspacesSnapshot,
+  );
+  const sessionsSnapshot = useSyncExternalStore(
+    subscribeSessions,
+    getSessionsSnapshot,
+    getSessionsSnapshot,
+  );
   const { renameRoom, deleteRoom } = state;
 
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deletePhase, setDeletePhase] = useState<"idle" | "dissolving" | "archiving">("idle");
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pendingDeleteRoom, setPendingDeleteRoom] = useState<GroupRoom | null>(null);
+  const [pendingArchiveSnapshot, setPendingArchiveSnapshot] =
+    useState<DissolveArchiveCandidatesResult | null>(null);
+  const [selectedArchiveIds, setSelectedArchiveIds] = useState<ReadonlySet<SessionId>>(
+    () => new Set(),
+  );
+  const deleteAttemptRef = useRef(0);
   const renameIme = useImeGuard(renameRoom?.roomId ?? null);
+
+  const activeDeleteRoom = deleteRoom ?? pendingDeleteRoom ?? undefined;
+
+  const dissolveArchiveInfo = useMemo<DissolveArchiveCandidatesResult>(() => {
+    if (!deleteRoom || archiveSession === undefined) {
+      return pendingArchiveSnapshot ?? EMPTY_ARCHIVE_INFO;
+    }
+    return collectDissolveArchiveCandidates(
+      deleteRoom,
+      state.rooms,
+      workspacesSnapshot.archivedSessionIds,
+      sessionsSnapshot.byId,
+    );
+  }, [
+    deleteRoom,
+    archiveSession,
+    pendingArchiveSnapshot,
+    state.rooms,
+    workspacesSnapshot.archivedSessionIds,
+    sessionsSnapshot.byId,
+  ]);
 
   useEffect(() => {
     if (renameRoom) {
@@ -108,10 +316,63 @@ export function GroupOverlays({
 
   useEffect(() => {
     if (deleteRoom) {
+      deleteAttemptRef.current += 1;
+      setPendingDeleteRoom(null);
+      setPendingArchiveSnapshot(null);
       setDeleteError(null);
       setDeleting(false);
+      setDeletePhase("idle");
+      if (archiveSession !== undefined) {
+        const initial = collectDissolveArchiveCandidates(
+          deleteRoom,
+          groupStore.store.getSnapshot().rooms,
+          workspacesList.getSnapshot().archivedSessionIds,
+          sessionsList.getSnapshot().byId,
+        );
+        setSelectedArchiveIds(
+          new Set(
+            initial.candidates
+              .filter((candidate) => candidate.defaultSelected)
+              .map((candidate) => candidate.threadId),
+          ),
+        );
+        if (loadSessionSummary !== undefined) {
+          const missingIds = initial.candidates
+            .filter((candidate) => !candidate.statusKnown)
+            .map((candidate) => candidate.threadId);
+          if (missingIds.length > 0) {
+            void Promise.allSettled(missingIds.map((id) => loadSessionSummary(id)));
+          }
+        }
+      } else {
+        setSelectedArchiveIds(new Set());
+      }
     }
-  }, [deleteRoom?.roomId]);
+  }, [
+    deleteRoom?.roomId,
+    archiveSession,
+    loadSessionSummary,
+    groupStore,
+    workspacesList,
+    sessionsList,
+  ]);
+
+  const activeSelectedCandidates = useMemo(
+    () =>
+      dissolveArchiveInfo.candidates.filter((candidate) =>
+        selectedArchiveIds.has(candidate.threadId),
+      ),
+    [dissolveArchiveInfo.candidates, selectedArchiveIds],
+  );
+
+  const toggleArchiveId = (threadId: SessionId): void => {
+    setSelectedArchiveIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(threadId)) next.delete(threadId);
+      else next.add(threadId);
+      return next;
+    });
+  };
 
   const confirmRename = async (): Promise<void> => {
     if (!renameRoom || renaming) return;
@@ -131,19 +392,96 @@ export function GroupOverlays({
     }
   };
 
+  useEffect(() => {
+    return () => {
+      groupStore.setDeleteArchiving(false);
+    };
+  }, [groupStore]);
+
   const confirmDelete = async (): Promise<void> => {
     if (!deleteRoom || deleting) return;
+    const room = deleteRoom;
+    const roomId = room.roomId;
+    const attempt = ++deleteAttemptRef.current;
+    const targets = archiveSession !== undefined ? [...activeSelectedCandidates] : [];
+    const archiveSnapshot = dissolveArchiveInfo;
+    setPendingDeleteRoom(room);
+    setPendingArchiveSnapshot(archiveSnapshot);
+    if (targets.length > 0) {
+      groupStore.setDeleteArchiving(true);
+    }
     setDeleting(true);
+    setDeletePhase("dissolving");
     setDeleteError(null);
     try {
-      await groupStore.deleteRoom(deleteRoom.roomId);
-      groupStore.closeDeleteModal();
+      await groupStore.deleteRoom(roomId);
+      let archivedCount = 0;
+      let deletedCount = 0;
+      const failedNames: string[] = [];
+      if (archiveSession !== undefined && targets.length > 0) {
+        const alreadyArchived = new Set<string>(workspacesList.getSnapshot().archivedSessionIds);
+        const pendingTargets = targets.filter(
+          (candidate) => !alreadyArchived.has(candidate.threadId),
+        );
+        if (pendingTargets.length > 0) {
+          if (deleteAttemptRef.current === attempt) setDeletePhase("archiving");
+          const results = await Promise.allSettled(
+            pendingTargets.map(async (candidate) => {
+              const latestSummary = sessionsList.getSnapshot().byId[candidate.threadId];
+              await archiveSession(candidate.threadId, {
+                stopActivity:
+                  candidate.running ||
+                  latestSummary === undefined ||
+                  latestSummary.running === true,
+              });
+              const wasArchived = workspacesList
+                .getSnapshot()
+                .archivedSessionIds.includes(candidate.threadId);
+              return wasArchived ? ("archived" as const) : ("deleted" as const);
+            }),
+          );
+          results.forEach((result, index) => {
+            const candidate = pendingTargets[index]!;
+            if (result.status === "fulfilled") {
+              if (result.value === "archived") archivedCount += 1;
+              else deletedCount += 1;
+            } else {
+              const label =
+                candidate.threadTitle !== candidate.memberName
+                  ? `${candidate.memberName} (${candidate.threadTitle})`
+                  : candidate.memberName;
+              failedNames.push(label);
+            }
+          });
+        }
+      }
+      if (groupStore.store.getSnapshot().deleteRoomId === roomId) {
+        groupStore.closeDeleteModal();
+      }
+      const notice = formatDissolveArchiveNotice({ archivedCount, deletedCount, failedNames }, t);
+      if (notice !== null) {
+        groupStore.showNotice(
+          notice,
+          failedNames.length > 0 ? { holdMs: PARTIAL_FAILURE_NOTICE_HOLD_MS } : undefined,
+        );
+      }
     } catch (err: unknown) {
-      setDeleteError(
-        t("delete.failed", { message: err instanceof Error ? err.message : String(err) }),
-      );
+      if (
+        deleteAttemptRef.current === attempt &&
+        groupStore.store.getSnapshot().deleteRoomId === roomId
+      ) {
+        setDeleteError(
+          t("delete.failed", { message: err instanceof Error ? err.message : String(err) }),
+        );
+      }
     } finally {
-      setDeleting(false);
+      if (deleteAttemptRef.current === attempt) {
+        groupStore.setDeleteArchiving(false);
+        setPendingDeleteRoom(null);
+        setPendingArchiveSnapshot(null);
+        setDeleting(false);
+        setDeletePhase("idle");
+      }
     }
   };
 
@@ -238,11 +576,11 @@ export function GroupOverlays({
       </Modal>
 
       <Modal
-        open={deleteRoom !== undefined}
+        open={activeDeleteRoom !== undefined}
         onClose={() => {
           if (!deleting) groupStore.closeDeleteModal();
         }}
-        title={deleteRoom ? t("delete.title", { title: deleteRoom.title }) : ""}
+        title={activeDeleteRoom ? t("delete.title", { title: activeDeleteRoom.title }) : ""}
         description={t("delete.description")}
         closeLabel={t("close")}
         footer={
@@ -259,22 +597,150 @@ export function GroupOverlays({
               variant="primary"
               size="sm"
               disabled={deleting}
-              style={{
-                background: "var(--dsw-alias-state-error-primary)",
-                borderColor: "var(--dsw-alias-state-error-primary)",
-              }}
+              className={overlayCss.dangerConfirmBtn}
               onClick={() => void confirmDelete()}
             >
-              {deleting ? t("delete.pending") : t("delete.confirm")}
+              {deleting
+                ? deletePhase === "archiving"
+                  ? t("delete.archiving")
+                  : t("delete.pending")
+                : activeSelectedCandidates.length > 0
+                  ? t("delete.confirmWithArchive", { count: activeSelectedCandidates.length })
+                  : t("delete.confirm")}
             </Button>
           </>
         }
       >
-        {deleteError !== null && (
-          <div style={{ fontSize: 12, color: "var(--dsw-alias-state-error-primary)" }} role="alert">
-            {deleteError}
-          </div>
-        )}
+        <div className={overlayCss.deleteBody}>
+          {archiveSession !== undefined && dissolveArchiveInfo.candidates.length > 0 && (
+            <div className={overlayCss.archiveBox}>
+              <div className={overlayCss.archiveHeader}>
+                <span className={overlayCss.archiveHeading}>
+                  {t("delete.archiveHeading", {
+                    selected: activeSelectedCandidates.length,
+                    total: dissolveArchiveInfo.candidates.length,
+                  })}
+                </span>
+                <div className={overlayCss.quickActions}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={deleting}
+                    onClick={() =>
+                      setSelectedArchiveIds(
+                        new Set(dissolveArchiveInfo.candidates.map((c) => c.threadId)),
+                      )
+                    }
+                    className={`${overlayCss.quickActionBtn} ${overlayCss.quickActionBtnPrimary}`}
+                  >
+                    {t("delete.archiveSelectAll")}
+                  </Button>
+                  {dissolveArchiveInfo.candidates.some((c) => c.defaultSelected) && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={deleting}
+                      onClick={() =>
+                        setSelectedArchiveIds(
+                          new Set(
+                            dissolveArchiveInfo.candidates
+                              .filter((c) => c.defaultSelected)
+                              .map((c) => c.threadId),
+                          ),
+                        )
+                      }
+                      className={overlayCss.quickActionBtn}
+                    >
+                      {t("delete.archiveSelectRoomCreated")}
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={deleting}
+                    onClick={() => setSelectedArchiveIds(new Set())}
+                    className={overlayCss.quickActionBtn}
+                  >
+                    {t("delete.archiveClear")}
+                  </Button>
+                </div>
+              </div>
+              <div className={overlayCss.candidateList}>
+                {dissolveArchiveInfo.candidates.map((candidate) => {
+                  const checked = selectedArchiveIds.has(candidate.threadId);
+                  const rowLabel =
+                    candidate.threadTitle !== candidate.memberName
+                      ? `${candidate.memberName} · ${candidate.threadTitle}`
+                      : candidate.memberName;
+                  return (
+                    <div
+                      key={candidate.threadId}
+                      className={
+                        checked
+                          ? `${overlayCss.candidateRow} ${overlayCss.candidateRowSelected}`
+                          : overlayCss.candidateRow
+                      }
+                    >
+                      <div className={overlayCss.candidateLabel}>
+                        <Checkbox
+                          checked={checked}
+                          disabled={deleting}
+                          onChange={() => toggleArchiveId(candidate.threadId)}
+                          label={rowLabel}
+                          title={rowLabel}
+                        />
+                      </div>
+                      <div className={overlayCss.candidateBadges}>
+                        <span
+                          className={`${overlayCss.badge} ${
+                            candidate.createdByRoom ? overlayCss.badgeNeutral : overlayCss.badgeWarn
+                          }`}
+                        >
+                          {candidate.isFormer
+                            ? t("delete.badgeFormer")
+                            : candidate.createdByRoom
+                              ? t("delete.badgeRoomCreated")
+                              : t("delete.badgePreExisting")}
+                        </span>
+                        {candidate.sharedWithOtherRoom && (
+                          <span className={`${overlayCss.badge} ${overlayCss.badgeWarn}`}>
+                            {t("delete.badgeShared")}
+                          </span>
+                        )}
+                        {candidate.running ? (
+                          <span className={`${overlayCss.badge} ${overlayCss.badgeDanger}`}>
+                            {t("delete.badgeRunning")}
+                          </span>
+                        ) : (
+                          !candidate.statusKnown && (
+                            <span className={`${overlayCss.badge} ${overlayCss.badgeWarn}`}>
+                              {t("delete.badgeStatusUnknown")}
+                            </span>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {archiveSession !== undefined && dissolveArchiveInfo.remoteExcludedCount > 0 && (
+            <div className={overlayCss.remoteHint}>
+              {t("delete.remoteExcluded", { count: dissolveArchiveInfo.remoteExcludedCount })}
+            </div>
+          )}
+          {deleting && deletePhase === "archiving" && (
+            <div className={overlayCss.archivingStatus} role="status" aria-live="polite">
+              {t("delete.archiving")}
+            </div>
+          )}
+          {deleteError !== null && (
+            <div className={overlayCss.errorText} role="alert">
+              {deleteError}
+            </div>
+          )}
+        </div>
       </Modal>
       {state.hideToastSeq !== null && (
         <Toast
@@ -294,6 +760,7 @@ export function GroupOverlays({
         <Toast
           key={`notice-${String(state.noticeToast.seq)}`}
           text={state.noticeToast.text}
+          holdMs={state.noticeToast.holdMs}
           onDone={() => groupStore.clearNotice(state.noticeToast?.seq)}
         />
       )}

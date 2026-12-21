@@ -76,7 +76,8 @@ TypeScript 类型与 Zod 校验以 [`packages/shared-contracts/src/host-extensio
   "backend": {
     "apiVersion": 1,
     "entry": "backend/index.mjs"
-  }
+  },
+  "permissions": ["notifications:subscribe"]
 }
 ```
 
@@ -88,6 +89,7 @@ TypeScript 类型与 Zod 校验以 [`packages/shared-contracts/src/host-extensio
   - `desktop`：`{ apiVersion: 1, script: "*.js", style?: "*.css" }`；可配合可选 `slots`（`sidebar.thread-badge`、`sidebar.thread-layout`、`appearance.theme`）声明 Desktop 独占槽位。
   - `web`：`{ apiVersion: 1, entry?: "*.mjs", style?: "*.css" }`（至少声明 `entry` 或 `style` 之一）。
   - `backend`：`{ apiVersion: 1, entry: "*.mjs" }`。
+- **`permissions`**：可选权限列表（默认空；未声明的权限一律拒绝）。当前仅定义 `notifications:subscribe`，用于允许后端调用 `ctx.notifications.subscribe()`。兼容性分两个方向：① 不含 `permissions` 的 v2 清单无需改动，在识别该字段的宿主上正常加载，并默认拒绝 `notifications:subscribe`；② 声明了 `permissions` 的清单要求宿主支持该字段——旧宿主按严格对象校验 v2 清单，会把未知字段 `permissions` 判为无效清单，扩展无法安装，而不是降级为「不可订阅」。同一扩展包若还要在旧宿主上安装，不要在清单中声明 `permissions`，或按宿主版本分别分发。
 - **能力与目标推导**：`hostExtensionCapabilities(manifest)` 推导 `{ hasPage, hasWidget, hasDesktop, hasWeb, hasBackend }`；`hostExtensionTargets(manifest)` 推导适用端（含 `page`、`widget` 或仅 `backend` 时为 `["desktop", "web"]`，否则按声明的 `desktop` / `web` 推导）。
 - **展示元数据**：`author`、`repository`（HTTP(S)）、`categories`（`appearance` / `interface` / `workflow` / `analytics` / `integrations` / `tools`）、`icon`（≤ 128 KiB PNG/JPEG/WebP）、`screenshots`（最多 4 张，单张 ≤ 512 KiB，合计 ≤ 2 MiB）。
 - **兼容解析**：`parseHostExtensionManifest` 同时支持将 `manifestVersion: 1` 清单规范化解析为 v2 形态；高于 v2 的清单标记为 `incompatible`。
@@ -154,6 +156,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - **入口与顶栏按钮**：`showInGuide`（默认 `true`）在右侧栏「开始」页渲染原生入口卡片（排在内置入口之后）；`pinInStrip: true` 在右侧栏顶栏快捷区渲染常驻切换按钮，快捷区带最大宽度与横向滚动约束，窄分栏与移动端下始终保证内置分栏/全屏/收起按钮可达；支持通过 `openTab` / `toggleTab` 传入 `params` 并自动展开折叠中的右侧栏。
   - **上下文、样式与图标白名单**：`render(container, context)` 接收独立子容器（提供 `--cx-page-*` 语义主题变量）与 `context`（挂载级 `signal`、`tabId`、`sessionId`、`session`、`onSessionChange`、`params`、`onParamsChange`、`setTitle`、`close`）；`spec.icon` 仅接受当前页面真实 `origin` 下本扩展激活代次的 `api.assets.url(...)` 资产路径或 ≤ 256 KiB 的 `data:image/(png|jpeg|webp|svg+xml)`，并通过 `<img>` 渲染（拒绝外链、`javascript:` 与路径穿越）。
   - **生命周期与兜底**：调用返回 disposer 或扩展禁用、卸载、热更新时，宿主中止所有挂载 `signal`、执行清理、释放动态标题覆盖、关闭所有已采纳会话中打开的对应标签并移除快捷按钮；若跨刷新持久化布局中残留未启用或已卸载扩展的标签记录，宿主优雅回退至原生不可用占位并允许关闭，不影响其余内置标签。
+- **读取宿主菜单 / 列表 DOM 时须跳过 `aria-hidden="true"` 的装饰节点**：`SlidingListHighlight`（`apps/web-ui/packages/client/ui-primitives`）会在菜单/列表容器首位渲染一个 `<span aria-hidden="true">` 滑动高亮指示条，它不是可交互条目。需要解析宿主菜单结构的 Web 扩展（例如接管输入框的模型与推理等级菜单）应跳过 `aria-hidden="true"` 的子节点，再按语义选择器读取条目：模型列表中的 `[role="none"]` 只是行包装节点，既没有 `aria-checked` 也不绑定选择操作，选中状态与点击都必须落在它内部的 `[role="menuitemradio"]` 按钮上；把包装节点当条目读取或调用 `click()` 选不到模型。按 `children[i]` 固定下标取值、或要求容器内每个子节点都是条目的写法，在装饰节点出现后会直接失效。无法识别结构时应回退宿主原生界面，而不是阻断宿主菜单；宿主私有 DOM 不承诺跨版本兼容。
 
 ## 单实例 Node 后端（`backend`）
 
@@ -164,11 +167,12 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 
 ### 通用宿主后端能力：任务活动摘要、Harness 展示元数据与托管原生浮窗
 
-支持这些能力的宿主会在 `HostExtensionBackendContext`（定义于 [`packages/shared-contracts/src/extension-services.ts`](../../packages/shared-contracts/src/extension-services.ts)）上提供可选的 `ctx.activity`、`ctx.harnesses` 与 `ctx.windows`。扩展应对这些属性做存在性检查，并在旧宿主、SSH 远程托管或未安装独立 Desktop Shell 时优雅降级。
+支持这些能力的宿主会在 `HostExtensionBackendContext`（定义于 [`packages/shared-contracts/src/extension-services.ts`](../../packages/shared-contracts/src/extension-services.ts)）上提供可选的 `ctx.activity`、`ctx.notifications`、`ctx.harnesses` 与 `ctx.windows`。扩展应对这些属性做存在性检查，并在旧宿主、SSH 远程托管或未安装独立 Desktop Shell 时优雅降级。`ctx.notifications` 可选只表示运行时宿主是否提供通知服务，与清单权限、宿主是否识别 `permissions` 字段无关（后者见上文清单兼容性）。
 
 | 接口 | 契约与行为 |
 | --- | --- |
-| `ctx.activity.read()` | 返回 `ExtensionActivitySnapshot`（`{ epoch, revision, running, waiting, sessions, notifications }`）。`sessions` 最多 32 条，按 `waiting > running > failed > completed/idle` 与更新时间排序，仅包含 `threadId`、`title`、`project`、可选 `harness: { id, name }`、`state` 与 `updatedAt`；`notifications` 最多 256 条，包含 `threadId`、`key`、`kind`（`completed` / `failed` / `approval` / `question`）与递增 `revision`。**不暴露**提示词、工具输出或对话 Transcript。 |
+| `ctx.activity.read()` | 返回 `ExtensionActivitySnapshot`（`{ epoch, revision, running, waiting, sessions, notifications }`）。`sessions` 最多 32 条，按 `waiting > running > failed > completed/idle` 与更新时间排序，仅包含 `threadId`、`title`、`project`、可选 `harness: { id, name }`、`state` 与 `updatedAt`，以及原生子智能体在可靠来源存在时的可选 `parentThreadId`、`agentNickname` 与 `agentRole`（显式名称为空或为通用工具名时，`title` 按 `agentNickname` / `agentRole` / `agentPath` 解析显示名，来源未知时保持原默认值）；`notifications` 最多 256 条，包含 `threadId`、`key`、`kind`（`completed` / `failed` / `approval` / `question`）与递增 `revision`。**不暴露**提示词、工具输出或对话 Transcript。 |
+| `ctx.notifications.subscribe(listener)` | 订阅宿主通知事件流；须在 `manifest.permissions` 声明 `notifications:subscribe`，否则 `subscribe()` 抛出权限错误，宿主也不会为未获准的后端建立通知订阅（后端绕过 SDK 直接发送订阅 IPC 请求同样被拒绝，取消订阅不受影响）。事件仅含 `epoch`、`threadId`、`kind`（`completed` / `failed` / `approval` / `question`）、稳定去重 `key`、`revision`、`timestamp`，以及可选的 `roomId`、`turnId`、`requestId`；**不包含**会话标题、提示词、回复、命令/工具参数、本地路径或凭据。会话标题可能由首条提示词派生，因此不随事件下发；需要展示文案的扩展按 `kind` 生成固定状态文案。直接复用宿主活动管线的通知产生、按轮次/请求的去重与过滤：同一轮次或交互请求只派发一次；首次补种读取只建立活动快照与去重基线，订阅前已有的通知不重放，补种期间到达的实时事件照常派发；手动停止/取消/插话中断不通知；委派、子会话与群聊抑制规则及静默群聊沿用宿主判定，被抑制的完成不会在子会话结束后补发；同一轮次先被群聊挂起、随后收到可见的最终裁决时，最终裁决生效；订阅不改变 `ctx.activity.read()` 的快照语义。返回函数或停用后端会释放订阅；单个 `listener` 同步抛错或其返回的 Promise 被拒绝，都会被隔离并回收该订阅，不影响其他订阅者、宿主通知和后端进程。事件只由 Host 侧校验后经 IPC 推送。 |
 | `ctx.activity.watchUnread?.(threadIds, callback)` | 只读订阅 0–256 个本地原生 Thread 的权威已读状态，覆盖父 Thread 与派发子 Thread。订阅时先推送全 `null` 的暂定快照；官方读取完成后推送以 Thread id 为键、值为 `true`（未读）/ `false`（已读）/ `null`（权威状态不可用）的完整快照，`null` 不等于已读。官方 `thread/readState/changed` 会触发跨入口刷新；读取前不打开 Thread、不写已读，也不占用或推进 activity 的 `epoch` / `revision` 及通知确认语义。外部 Harness Thread 或旧协议未返回 `readState` 时为 `null`。返回函数或停用后端会释放订阅；旧宿主可能没有此方法，扩展应检查可用性。 |
 | `ctx.harnesses.describe(id)` | 按需读取已安装 Harness 的 `ExtensionHarnessPresentation`（`id`、`name`、可选 `icon` 与受限 `iconStyle`），未找到时返回 `null`。官方会话使用保留标识 `codex`。与通用设置（上限 4）、活动摘要（上限 4）、窗口导航（上限 4）使用**独立 IPC 并发配额**（Harness 元数据上限 16），避免并发拉取图标时挤占设置或误报缺失。 |
 | `ctx.windows.available` | 宿主是否在当前安装布局中找到独立 CodexHost Desktop Shell 可执行文件（`CODEXHOST_DESKTOP_SHELL_PATH`）。 |
@@ -179,7 +183,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 
 #### 活动摘要生命周期与状态语义
 
-- **按需订阅与释放**：SSH 远程托管禁用扩展时不创建活动跟踪器；常规模式下仅在启用后端首次调用 `ctx.activity.read()` 或 `ctx.activity.watchUnread()` 时订阅 `ClientChannelEvents`，并在最后一个消费活动摘要的扩展后端停止/失败或 Host 退出时自动退订并清空状态。首次读取会从宿主内存补种当前宿主可读取的运行中或等待交互会话（原生 Codex 会话仅在启用 `NativeClientChannel` 的共享宿主路径下参与补种），不扫描冷历史；最多等待首轮快照 250ms，后续读取可获取迟到或重试成功的状态，补种本身不产生完成/失败通知。
+- **按需订阅与释放**：SSH 远程托管禁用扩展时不创建活动跟踪器；常规模式下仅在启用后端首次调用 `ctx.activity.read()`、`ctx.activity.watchUnread()` 或 `ctx.notifications.subscribe()` 时订阅 `ClientChannelEvents`，并在最后一个消费活动摘要的扩展后端停止/失败或 Host 退出时自动退订并清空状态。首次读取会从宿主内存补种当前宿主可读取的运行中或等待交互会话（原生 Codex 会话仅在启用 `NativeClientChannel` 的共享宿主路径下参与补种），不扫描冷历史；最多等待首轮快照 250ms，后续读取可获取迟到或重试成功的状态，补种本身不产生完成/失败通知。
 - **Web 本地提醒不是原生已读状态**：Web 侧栏当前的完成提醒和手动标未读保存在浏览器运行时，打开会话只清除该本地提醒；`watchUnread` 不把这些本地 Set 当作官方 `readState`，本改动也不新增 Web 写原生已读状态的权限或调用。只有 Host 实际产生 `thread/readState/changed` 或 `thread/read.readState` 变化时，订阅才会更新；否则保持原权威值或返回 `null`。
 - **部分派发子会话没有权威值**：官方只对 eligible 的持久化用户 Thread 提供 read state；部分原生 SubAgent、Internal、ephemeral 等来源会被官方排除。对这些 Thread 返回 `null`，扩展必须保留“未知”展示，不能按已读隐藏，也不能据此推断父/子整组已读。
 - **不唤醒冷会话**：改名或元数据变更事件（`thread/name/*`、`thread/metadata/*`）仅刷新已跟踪会话的轻量元数据，不触发会读取冷历史或恢复外部 Session 的 `clientSnapshot()` 路径；冷外部会话活动读取同样直接消费已持久化元数据与子 Agent 运行态。

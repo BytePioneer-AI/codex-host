@@ -39,6 +39,8 @@ import {
   type ThreadAnswerResult,
   type ThreadCancelInput,
   type ThreadCancelResult,
+  type ThreadRenameInput,
+  type ThreadRenameResult,
   type DelegationThreadListItem,
   type ThreadListInput,
   type ThreadReadInput,
@@ -846,6 +848,20 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#watchService.cancel(local.threadId, async () =>
       (await this.#registrationForThread(local.threadId)).cancel(local),
     );
+  }
+
+  async rename(input: ThreadRenameInput): Promise<ThreadRenameResult> {
+    if (typeof input.threadId !== "string" || !input.threadId.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
+    }
+    if (typeof input.title !== "string" || !input.title.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Title must not be empty");
+    }
+    const registration = await this.#registrationForThread(input.threadId);
+    if (!registration.rename) {
+      throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
+    }
+    return registration.rename({ threadId: input.threadId, title: input.title.trim() });
   }
 
   async read(input: ThreadReadInput) {

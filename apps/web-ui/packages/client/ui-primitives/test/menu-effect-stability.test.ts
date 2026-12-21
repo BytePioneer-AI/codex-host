@@ -123,4 +123,79 @@ describe("Menu effect stability", () => {
 
     expect(host.querySelector("[data-tick]")?.getAttribute("data-tick")).toBe("71");
   });
+
+  it("renders directional submenu presence exit and keeps submenu rows isolated from main sliding highlight", async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+
+    try {
+      const onSelect = vi.fn();
+      await act(async () => {
+        root.render(
+          createElement(Menu, {
+            open: true,
+            onClose: vi.fn(),
+            onSelect,
+            items: [
+              { type: "label", id: "grp", text: "Group" },
+              {
+                id: "more",
+                label: "More",
+                submenu: [
+                  { id: "sub-1", label: "Sub One" },
+                  { id: "sub-2", label: "Sub Two", danger: true },
+                ],
+              },
+              { type: "separator", id: "sep" },
+              { id: "plain", label: "Plain" },
+            ],
+            anchor: createElement("button", { type: "button" }, "Open"),
+          }),
+        );
+      });
+
+      const parentBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+      expect(parentBtn).not.toBeNull();
+
+      await act(async () => {
+        parentBtn?.focus();
+      });
+
+      const submenu = host.querySelector<HTMLElement>('[role="menu"] [role="menu"]');
+      expect(submenu).not.toBeNull();
+      expect(submenu?.getAttribute("data-animate-side")).toBe("right");
+      expect(submenu?.getAttribute("data-leaving")).toBeNull();
+      expect(submenu?.querySelectorAll("button[data-menu-submenu-item]").length).toBe(2);
+
+      // Focusing another top-level item triggers the 120ms submenu presence exit.
+      const plainBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent === "Plain",
+      );
+      await act(async () => {
+        plainBtn?.focus();
+      });
+
+      const leavingSubmenu = host.querySelector<HTMLElement>('[role="menu"] [role="menu"]');
+      expect(leavingSubmenu?.getAttribute("data-leaving")).toBe("true");
+
+      await act(async () => {
+        vi.advanceTimersByTime(130);
+      });
+
+      expect(host.querySelector('[role="menu"] [role="menu"]')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
+  });
 });

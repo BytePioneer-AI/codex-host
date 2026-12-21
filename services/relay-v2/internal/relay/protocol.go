@@ -52,6 +52,8 @@ type HealthzResponse struct {
 	Accepting   bool    `json:"accepting"`
 	Load        float64 `json:"load"`
 	ActiveConns int64   `json:"activeConns"`
+	Capacity    int64   `json:"capacity"`
+	Reason      string  `json:"reason,omitempty"`
 }
 
 // ChallengeMessage is sent by the relay on /v2/host immediately after upgrade.
@@ -77,6 +79,8 @@ type RegisteredMessage struct {
 	HostID              string `json:"hostId"`
 	HeartbeatIntervalMs int64  `json:"heartbeatIntervalMs"`
 	StandbyPoolSize     int    `json:"standbyPoolSize,omitempty"`
+	QuotaDraining       bool   `json:"quotaDraining,omitempty"`
+	QuotaExceeded       bool   `json:"quotaExceeded,omitempty"`
 }
 
 // StandbyAuthMessage authenticates a pre-warmed standby socket on /v2/standby/{hostId}.

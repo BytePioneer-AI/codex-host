@@ -67,7 +67,7 @@ func TestNodesFileHotReloadAndErrorResilience(t *testing.T) {
 		"updated": "2026-12-13T00:00:00Z",
 		"nodes": [
 			{ "id": "us-la-1", "url": "https://ws.chost.dev/", "region": "us-west", "label": "US West" },
-			{ "id": "hk-1", "url": "https://hk-1.n.chost.dev", "region": "hk", "label": "Hong Kong", "tier": "community", "weight": 80 },
+			{ "id": "hk-1", "url": "https://hk-1.n.chost.dev", "region": "hk", "label": "Hong Kong", "tier": "official", "weight": 80 },
 			{ "id": "sg-down", "url": "https://sg-1.n.chost.dev", "region": "sg", "healthy": false }
 		]
 	}`
@@ -111,7 +111,7 @@ func TestNodesFileHotReloadAndErrorResilience(t *testing.T) {
 	if doc.Nodes[0].URL != "https://ws.chost.dev" || doc.Nodes[0].Tier != "official" || doc.Nodes[0].Weight != DefaultNodeWeight || !doc.Nodes[0].Healthy {
 		t.Fatalf("unexpected normalized node[0]: %+v", doc.Nodes[0])
 	}
-	if doc.Nodes[1].Tier != "community" || doc.Nodes[1].Weight != 80 {
+	if doc.Nodes[1].Tier != "official" || doc.Nodes[1].Weight != 80 {
 		t.Fatalf("unexpected node[1]: %+v", doc.Nodes[1])
 	}
 	if doc.Nodes[2].Healthy {
@@ -185,8 +185,10 @@ func TestParseNodesDocumentRejectsInvalid(t *testing.T) {
 	}{
 		{"duplicate id", `[{"id":"a","url":"https://a.example.com"},{"id":"a","url":"https://b.example.com"}]`},
 		{"bad id", `[{"id":"bad id!","url":"https://a.example.com"}]`},
-		{"bad scheme", `[{"id":"a","url":"ws://a.example.com"}]`},
+		{"bad scheme ws", `[{"id":"a","url":"ws://a.example.com"}]`},
+		{"plaintext http", `[{"id":"a","url":"http://a.example.com"}]`},
 		{"bad tier", `[{"id":"a","url":"https://a.example.com","tier":"partner"}]`},
+		{"community tier rejected", `[{"id":"a","url":"https://a.example.com","tier":"community"}]`},
 		{"credentials in url", `[{"id":"a","url":"https://u:p@a.example.com"}]`},
 		{"missing hostname", `[{"id":"a","url":"https://:8443"}]`},
 		{"invalid port", `[{"id":"a","url":"https://203.0.113.10:70000"}]`},
@@ -328,9 +330,9 @@ func TestHealthzSoftCapacityAndBackwardCompatibility(t *testing.T) {
 		t.Fatalf("plain /healthz = (%d, %q), want (200, \"ok\")", plainResp.StatusCode, plainBuf.String())
 	}
 
-	// Empty server with Accept: application/json reports accepting=true, load=0.
+	// Empty server with Accept: application/json reports accepting=true, load=0, capacity=2.
 	h0 := getHealthzJSON(t, ts.URL+"/healthz", true)
-	if !h0.OK || !h0.Accepting || h0.Load != 0 || h0.ActiveConns != 0 {
+	if !h0.OK || !h0.Accepting || h0.Load != 0 || h0.ActiveConns != 0 || h0.Capacity != 2 || h0.Reason != "" {
 		t.Fatalf("unexpected initial healthz: %+v", h0)
 	}
 
@@ -339,17 +341,17 @@ func TestHealthzSoftCapacityAndBackwardCompatibility(t *testing.T) {
 		t.Fatalf("beginConn 1 failed")
 	}
 	h1 := getHealthzJSON(t, ts.URL+"/healthz?format=json", false)
-	if !h1.OK || !h1.Accepting || h1.Load != 0.5 || h1.ActiveConns != 1 {
+	if !h1.OK || !h1.Accepting || h1.Load != 0.5 || h1.ActiveConns != 1 || h1.Capacity != 2 || h1.Reason != "" {
 		t.Fatalf("unexpected 1-conn healthz: %+v", h1)
 	}
 
-	// 2 active connections reaches SoftMaxConns -> accepting = false, load = 1,
+	// 2 active connections reaches SoftMaxConns -> accepting = false, reason = soft_full, load = 1,
 	// yet a 3rd connection is still allowed up to hard MaxConns (soft cap never kicks).
 	if ok, _ := srv.beginConn(); !ok {
 		t.Fatalf("beginConn 2 failed")
 	}
 	h2 := getHealthzJSON(t, ts.URL+"/healthz", true)
-	if !h2.OK || h2.Accepting || h2.Load != 1 || h2.ActiveConns != 2 {
+	if !h2.OK || h2.Accepting || h2.Load != 1 || h2.ActiveConns != 2 || h2.Capacity != 2 || h2.Reason != "soft_full" {
 		t.Fatalf("unexpected soft-capped healthz: %+v", h2)
 	}
 	if ok, _ := srv.beginConn(); !ok {
@@ -387,13 +389,89 @@ func TestHealthzSoftCapacityAndBackwardCompatibility(t *testing.T) {
 		t.Fatalf("unexpected recovered healthz: %+v", hBwRecovered)
 	}
 
-	// Monthly quota >= 90% soft drain marks accepting=false even with 0 active conns & 0 bps.
+	// Monthly quota >= 90% soft drain marks accepting=false with reason=quota_draining.
 	srv.stats.RecordRelayBytes("host-a", 90_000_000, 0, false)
 	mu.Lock()
 	now = now.Add(11 * time.Second)
 	mu.Unlock()
 	hQuota := getHealthzJSON(t, ts.URL+"/healthz", true)
-	if !hQuota.OK || hQuota.Accepting || hQuota.Load != 0 {
+	if !hQuota.OK || hQuota.Accepting || hQuota.Load != 0 || hQuota.Reason != "quota_draining" {
 		t.Fatalf("unexpected monthly-quota-draining healthz: %+v", hQuota)
+	}
+
+	// Monthly quota >= 100% marks accepting=false with reason=quota_exceeded.
+	srv.stats.RecordRelayBytes("host-a", 10_000_000, 0, false)
+	hQuotaExceeded := getHealthzJSON(t, ts.URL+"/healthz", true)
+	if !hQuotaExceeded.OK || hQuotaExceeded.Accepting || hQuotaExceeded.Reason != "quota_exceeded" {
+		t.Fatalf("unexpected monthly-quota-exceeded healthz: %+v", hQuotaExceeded)
+	}
+}
+
+func TestHealthzDefault85PercentSoftCapacity(t *testing.T) {
+	// SoftMaxConns == 0 defaults to ceil(MaxConns * 0.85): ceil(10 * 0.85) = 9.
+	srv, err := NewServer(Config{
+		Open:     true,
+		MaxConns: 10,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	h0 := getHealthzJSON(t, ts.URL+"/healthz", true)
+	if !h0.Accepting || h0.Capacity != 9 || h0.Reason != "" {
+		t.Fatalf("expected default 85%% capacity=9, got %+v", h0)
+	}
+
+	for range 8 {
+		if ok, _ := srv.beginConn(); !ok {
+			t.Fatalf("beginConn failed")
+		}
+	}
+	h8 := getHealthzJSON(t, ts.URL+"/healthz", true)
+	if !h8.Accepting || h8.ActiveConns != 8 || h8.Capacity != 9 || h8.Reason != "" {
+		t.Fatalf("expected accepting at 8/9, got %+v", h8)
+	}
+
+	// 9th conn hits default 85% soft capacity -> accepting=false, reason=soft_full,
+	// while 10th conn is still accepted under hard MaxConns.
+	if ok, _ := srv.beginConn(); !ok {
+		t.Fatalf("beginConn 9 failed")
+	}
+	h9 := getHealthzJSON(t, ts.URL+"/healthz", true)
+	if h9.Accepting || h9.ActiveConns != 9 || h9.Capacity != 9 || h9.Reason != "soft_full" {
+		t.Fatalf("expected soft_full at 9/9, got %+v", h9)
+	}
+	if ok, _ := srv.beginConn(); !ok {
+		t.Fatalf("beginConn 10 should succeed under hard MaxConns=10")
+	}
+	for range 10 {
+		srv.endConn()
+	}
+}
+
+func TestHostRegisterDuringMonthlyQuotaDrainingGetsSyncFeedback(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:              true,
+		MonthlyQuotaBytes: 1000,
+	})
+	// Put node into 92% monthly quota draining before host registers.
+	env.srv.stats.RecordRelayBytes("other-host", 920, 0, false)
+
+	id := newTestHostIdentity(t)
+	ws, registered := registerHost(t, env, id, "")
+	defer ws.Close()
+
+	if registered.Type != "registered" || !registered.QuotaDraining || registered.QuotaExceeded {
+		t.Fatalf("expected registered with quotaDraining=true, got %+v", registered)
+	}
+
+	var warning QuotaWarningMessage
+	if err := ws.ReadJSON(&warning); err != nil {
+		t.Fatalf("read immediate quota_warning: %v", err)
+	}
+	if warning.Type != "quota_warning" || warning.Reason != "monthly_quota_draining" {
+		t.Fatalf("expected immediate monthly_quota_draining warning, got %+v", warning)
 	}
 }

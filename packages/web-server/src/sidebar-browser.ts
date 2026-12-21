@@ -26,6 +26,7 @@ import type { AccessAuth } from "./auth.ts";
 import type { RequestTrust } from "./request-trust.ts";
 import type { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
 import { SidebarBrowserFrameTotals } from "./sidebar-browser-frame-totals.ts";
+import { sidebarBrowserCandidates } from "./sidebar-browser-candidates.ts";
 
 const MAX_TABS = 12;
 /** A tab without viewers keeps its page this long, so reloads and network switches reattach. */
@@ -199,7 +200,8 @@ export class SidebarBrowser {
 
 /**
  * Launch headless Chrome with a persistent profile: `CODEXHOST_BROWSER_EXECUTABLE`, else the
- * installed Chrome or Edge, else a Playwright-managed Chromium. Nothing is downloaded on demand.
+ * installed Chrome or Edge (then system Chromium on Linux), else a Playwright-managed Chromium.
+ * Nothing is downloaded on demand.
  *
  * A person drives this browser, so it presents as ordinary Chrome: sites such as Google answer the
  * headless user agent or `navigator.webdriver` with a bot check. The user agent carries the running
@@ -211,11 +213,7 @@ async function launch(
   knownUserAgent: string | undefined,
 ): Promise<{ context: BrowserContext; userAgent: string | undefined }> {
   const { chromium } = await import("playwright-core");
-  const executable = process.env.CODEXHOST_BROWSER_EXECUTABLE;
-  const candidates: Array<{ channel?: string; executablePath?: string }> =
-    executable === undefined || executable === ""
-      ? [{ channel: "chrome" }, { channel: "msedge" }, {}]
-      : [{ executablePath: executable }];
+  const candidates = sidebarBrowserCandidates();
   let failure: unknown;
   for (const candidate of candidates) {
     const open = (userAgent: string | undefined) =>
@@ -245,7 +243,7 @@ async function launch(
     }
   }
   throw new Error(
-    `No usable browser on the CodexHost machine: install Chrome or Edge, or set CODEXHOST_BROWSER_EXECUTABLE. (${
+    `No usable browser on the CodexHost machine: install Chrome, Chromium or Edge, or set CODEXHOST_BROWSER_EXECUTABLE. (${
       failure instanceof Error ? (failure.message.split("\n")[0] ?? "") : String(failure)
     })`,
   );

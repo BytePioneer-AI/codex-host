@@ -115,6 +115,59 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.composerRootDragActive .inputShell {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 68%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 20%, transparent),
+    var(--dsw-shadow-lv2);
+}
+
+.imageList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.imageItem {
+  position: relative;
+  width: 64px;
+  height: 64px;
+}
+
+.imageThumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-interactive-bg-hover);
+  object-fit: cover;
+  box-sizing: border-box;
+}
+
+.imageRemove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--dsw-alias-button-contrast-fill);
+  color: var(--dsw-alias-label-primary-inverted);
+  cursor: pointer;
+}
+
+.imageRemove:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .pasteSuggestionRow {
   display: flex;
   align-items: center;
@@ -528,9 +581,15 @@
   .sendButton,
   .stopButton,
   .errorDismiss,
-  .quoteChipRemove {
+  .quoteChipRemove,
+  .imageRemove {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  .imageItem {
+    width: 80px;
+    height: 80px;
   }
 }
 

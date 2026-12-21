@@ -26,4 +26,4 @@ codexhost 需要先证明一个最小且真实的事实：用户在 Codex UI 为
 - 收敛 `tools/gate-b/`：保留最小 CDP、Renderer 注入、Request 观察和真实验证，删除或简化多草稿注册表、synthetic cwd 归属、复杂 Capture 审批和五场景报告逻辑。
 - Gate A Shim 仍只在显式 Gate B 的 app-server 调用中进入 Observer，其他官方 CLI 调用保持透明。
 - `packages/shared-contracts` 不由本 change 修改；正式 Host 垂直链路根据真实调用方再定义最小公共契约。
-- Paseo 仅提供“发送时读取当前选择”的行为参考；CodexPlusPlus 仅提供 direct CDP、动态模块加载和 Renderer 请求包装的行为参考，不复制其 AGPL 代码。
+- 发送时读取当前选择，并通过 direct CDP、动态模块加载和 Renderer 请求包装独立实现，不复制第三方 AGPL 代码。

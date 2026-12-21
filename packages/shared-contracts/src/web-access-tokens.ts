@@ -71,12 +71,22 @@ export type WebRelayCertificate = z.infer<typeof webRelayCertificateSchema>;
 export const webRelayProtocolSchema = z.enum(["v1", "v2"]);
 export type WebRelayProtocol = z.infer<typeof webRelayProtocolSchema>;
 
-export const webRelayV2NodeTierSchema = z.enum(["official", "community"]);
+export const webRelayConnectionErrorCodeSchema = z.enum([
+  "timeout",
+  "refused",
+  "dns",
+  "tls-cert",
+  "tls-pin",
+  "http-status",
+  "network",
+]);
+export type WebRelayConnectionErrorCode = z.infer<typeof webRelayConnectionErrorCodeSchema>;
+
+export const webRelayV2NodeTierSchema = z.enum(["official"]);
 export type WebRelayV2NodeTier = z.infer<typeof webRelayV2NodeTierSchema>;
 
-export const webRelayV2NodeIdSchema = z
-  .string()
-  .regex(/^(?:auto|[a-z0-9][a-z0-9_-]{0,63})$/, "Invalid Relay v2 node ID");
+export const webRelayV2NodeStatusSchema = z.enum(["healthy", "busy", "unavailable"]);
+export type WebRelayV2NodeStatus = z.infer<typeof webRelayV2NodeStatusSchema>;
 
 export const webRelayV2NodeSchema = z.object({
   id: z.string().min(1).max(64),
@@ -85,6 +95,8 @@ export const webRelayV2NodeSchema = z.object({
   label: z.string().max(128).optional(),
   tier: webRelayV2NodeTierSchema.optional(),
   healthy: z.boolean().optional(),
+  accepting: z.boolean().optional(),
+  status: webRelayV2NodeStatusSchema.optional(),
   rttMs: z.number().nonnegative().optional(),
 });
 export type WebRelayV2Node = z.infer<typeof webRelayV2NodeSchema>;
@@ -99,7 +111,9 @@ export const webRelayStateSchema = z
     z.object({
       status: z.literal("connecting"),
       protocol: webRelayProtocolSchema.optional(),
-      reason: z.enum(["full", "unreachable", "draining"]).optional(),
+      reason: z.enum(["full", "unreachable", "draining", "quota-draining"]).optional(),
+      errorCode: webRelayConnectionErrorCodeSchema.optional(),
+      httpStatus: z.number().int().min(100).max(599).optional(),
     }),
     z.object({
       status: z.literal("connected"),
@@ -200,8 +214,6 @@ export const webAccessStateSchema = z
         v2CustomUrl: z.string().optional(),
         v2CustomPin: z.string().optional(),
         v2AccessKeyConfigured: z.boolean().optional(),
-        v2NodeId: z.string().optional(),
-        v2AllowCommunity: z.boolean().optional(),
         v2Nodes: z.array(webRelayV2NodeSchema).optional(),
         quotaUntil: z.string().optional(),
       })

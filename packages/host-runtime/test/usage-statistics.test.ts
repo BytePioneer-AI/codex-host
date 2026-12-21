@@ -264,9 +264,18 @@ describe("UsageStatistics", () => {
     vi.spyOn(storage, "listSources").mockReturnValueOnce(pending.promise);
     now += 11_000;
     expect((await stats.get("all")).reading.complete).toBe(false);
-    pending.resolve([]);
-    await stats.settled();
-    expect((await stats.get("all")).reading.complete).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const progress = stats.get({ range: "all", waitForRefresh: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await progress).reading.complete).toBe(false);
+    vi.useRealTimers();
+    storage.sources.set("new", { fingerprint: "1", entries: [entry("new")] });
+    const followUp = stats.get({ range: "all", waitForRefresh: true });
+    pending.resolve(await storage.listSources());
+    expect(await followUp).toMatchObject({
+      reading: { complete: true, read: 1, sources: 1 },
+      totals: { requests: 1 },
+    });
     stats.close();
   });
 
@@ -708,6 +717,32 @@ describe("UsageStatistics", () => {
       expect(persistedCanonicalIds(cacheFile)).toEqual(["shared-req", "parent-only", "fork-new"]);
       expect((await stats.get("7d")).totals.requests).toBe(2);
       expect((await stats.get("all")).totals.requests).toBe(3);
+
+      // A newly appended earlier copy wins, even when the fork is already canonical.
+      now += 11_000;
+      sourceMap.set("parent", {
+        fingerprint: "fp-2",
+        entries: [
+          entry("shared-req", { occurredAtMs: NOW - 45 * DAY }),
+          entry("parent-only"),
+          entry("fork-new", { occurredAtMs: NOW - 45 * DAY }),
+        ],
+      });
+      expect((await settledGet(stats, "7d")).totals.requests).toBe(1);
+      expect(persistedCanonicalIds(cacheFile)).toEqual(["shared-req", "parent-only", "fork-new"]);
+
+      // Identical IDs are not enough to reuse a prefix. A rewrite can also truncate the tail.
+      now += 11_000;
+      sourceMap.set("parent", {
+        fingerprint: "fp-3",
+        entries: [
+          entry("shared-req", { occurredAtMs: NOW - 45 * DAY }),
+          entry("parent-only", { credits: 0.5 }),
+        ],
+      });
+      const rewritten = await settledGet(stats, "7d");
+      expect(rewritten.totals.requests).toBe(2);
+      expect(rewritten.credits).toMatchObject([{ credits: 0.5 }]);
 
       // Source deletion within 60s also flushes at batch end and re-elects fork's shared-req as canonical.
       now += 11_000;
@@ -1576,12 +1611,26 @@ describe("UsageStatistics queries", () => {
   it("narrows to one day while the daily series keeps the whole range", async () => {
     const stats = await seeded([
       entry("today", { occurredAtMs: NOW }),
-      entry("yesterday", { occurredAtMs: NOW - DAY }),
+      entry("yesterday", { occurredAtMs: NOW - DAY, model: "older-model", cwd: "/older" }),
       entry("before", { occurredAtMs: NOW - 2 * DAY }),
     ]);
+    const week = await stats.get("7d");
+    const today = await stats.get("today");
+    const current = await stats.get({ range: "7d", date: "2026-10-05" });
+    expect(current).toEqual({
+      ...today,
+      range: "7d",
+      from: week.from,
+      filters: { ...week.filters, date: week.to },
+      daily: week.daily,
+      options: week.options,
+      modelLabels: week.modelLabels,
+    });
     const result = await stats.get({ range: "7d", date: "2026-10-04" });
     expect(result.filters.date).toBe("2026-10-04");
     expect(result.totals.requests).toBe(1);
+    expect(result.byModel.map((row) => row.model)).toEqual(["older-model"]);
+    expect(result.options).toEqual(week.options);
     expect(result.daily.map((row) => row.date)).toEqual(["2026-10-03", "2026-10-04", "2026-10-05"]);
     // A date outside the range is ignored rather than returning nothing.
     expect((await stats.get({ range: "today", date: "2026-10-01" })).filters.date).toBeNull();
@@ -2147,6 +2196,7 @@ describe("UsageStatistics queries", () => {
         lockDb = new DatabaseSync(piFile);
         lockDb.exec("BEGIN EXCLUSIVE");
         const duringBusy = await cold.get("7d");
+        expect(duringBusy.reading.complete).toBe(false);
         expect(duringBusy.totals.requests).toBe(1);
         expect(duringBusy.options.harnesses).toEqual(["codex"]);
         expect(duringBusy.daily.map((row) => row.harness)).toEqual(["codex"]);
@@ -2157,6 +2207,7 @@ describe("UsageStatistics queries", () => {
 
         // Immediately re-query with identical disk signature & fingerprints: full totals, options, and daily must recover.
         const recovered = await cold.get("7d");
+        expect(recovered.reading.complete).toBe(true);
         expect(recovered.totals.requests).toBe(2);
         expect(recovered.options.harnesses).toEqual(["codex", "pi"]);
         expect(recovered.daily.map((row) => row.harness).sort()).toEqual(["codex", "pi"]);

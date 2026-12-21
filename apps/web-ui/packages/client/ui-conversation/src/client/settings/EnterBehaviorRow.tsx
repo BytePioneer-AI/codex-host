@@ -70,7 +70,7 @@ export function EnterBehaviorRow({ useBusyEnter, setBusyEnter, t }: EnterBehavio
             }}
           >
             {t(selectedLabel)}
-            <IconChevronDownOutlineRegular className={css.chevron} />
+            <IconChevronDownOutlineRegular className={open ? css.chevronOpen : css.chevron} />
           </button>
         }
       />

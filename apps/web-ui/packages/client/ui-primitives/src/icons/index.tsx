@@ -3090,3 +3090,36 @@ export const IconMicrophoneOutlineRegular = (props: IconProps) => (
 export const IconMicrophoneOutlineMedium = (props: IconProps) => (
   <IconMicrophoneOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
 );
+
+const IconCornerDownLeftOutlineArtwork = ({
+  size = 16,
+  className,
+  strokeWidth,
+}: WeightedIconProps) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 16 16"
+    className={className}
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    stroke="currentColor"
+    strokeWidth={strokeWidth}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M13.5 2.75v5.5a2 2 0 0 1-2 2h-9" />
+    <path d="M6 6.75l-3.5 3.5 3.5 3.5" />
+  </svg>
+);
+
+/** Return-arrow glyph used to bring a reply back into the main conversation. */
+export const IconCornerDownLeftOutlineRegular = (props: IconProps) => (
+  <IconCornerDownLeftOutlineArtwork {...props} strokeWidth={ICON_REGULAR_STROKE} />
+);
+
+/** Medium return-arrow glyph with uniform 1.4px strokes. */
+export const IconCornerDownLeftOutlineMedium = (props: IconProps) => (
+  <IconCornerDownLeftOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
+);

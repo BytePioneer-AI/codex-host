@@ -1,7 +1,7 @@
 /**
  * Unified Plugins workspace backed by the shared Host (`codexhost/extensions/*`).
  *
- * Designed with Kettu-inspired clarity: centered reading column, title row with direct Create and
+ * Designed for clarity: centered reading column, title row with direct Create and
  * Import actions, single sticky navigation bar (All / Installed | business categories + compact
  * search + Filter popover + More menu), Featured 3-column showcase cards, borderless 2-column
  * community rows, cross-mount snapshot caching, SWR catalog hydration, and non-blank fading icons.
@@ -17,8 +17,13 @@ import {
   IconRefreshOutlineRegular,
   IconSearchOutlineRegular,
   IconSparkleRegular,
+  MenuSurface,
   Modal,
+  SlidingListHighlight,
+  SlidingTabs,
   Switch,
+  type SlidingTabOption,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -113,6 +118,7 @@ type SelectedRef =
 type Feedback = ExtensionsFeedback;
 
 const INSTALL_STAR_PRECHECK_TIMEOUT_MS = 3_500;
+const DROPDOWN_EXIT_MS = 140;
 /** Waits after each failed attempt to record the installed-plugins Star prompt as shown. */
 const STAR_BACKFILL_SHOWN_RETRY_MS = [1_000, 3_000, 0] as const;
 
@@ -1576,6 +1582,43 @@ export function WebExtensionsSection({
     }
   };
   const supportsOpenPage = Boolean(adapter.openPage || selectPage);
+  const sortPresence = usePresenceExit(
+    sortMenuOpen && !isInstalledView && listView.kind !== "disabled",
+    DROPDOWN_EXIT_MS,
+  );
+  const filterPresence = usePresenceExit(
+    filterMenuOpen && listView.kind !== "disabled",
+    DROPDOWN_EXIT_MS,
+  );
+  const morePresence = usePresenceExit(
+    moreMenuOpen && listView.kind !== "disabled",
+    DROPDOWN_EXIT_MS,
+  );
+  const installedCount = listView.kind === "ready" ? extensions.length : null;
+  const navTabOptions = useMemo<SlidingTabOption<NavView>[]>(
+    () => [
+      { value: "all", label: t("extensions.tabAll") },
+      {
+        value: "installed",
+        label: (
+          <span className={css.navTabInstalled}>
+            <span>
+              {installedCount !== null
+                ? t("extensions.tabInstalled", { count: String(installedCount) })
+                : t("extensions.installed")}
+            </span>
+            {hasInstalledUpdates && <span className={css.tabUpdateDot} aria-hidden="true" />}
+          </span>
+        ),
+        title: hasInstalledUpdates ? t("extensions.installedUpdatesAvailable") : undefined,
+      },
+      ...availableCategories.map((cat) => ({
+        value: cat,
+        label: categoryLabelForLocale(cat, contentLocale),
+      })),
+    ],
+    [availableCategories, contentLocale, hasInstalledUpdates, installedCount, t],
+  );
 
   if (selectedPage !== null && renderStandalonePage) {
     return (
@@ -1973,49 +2016,20 @@ export function WebExtensionsSection({
       {/* Single sticky bar: All + Installed | categories on left; Search + Filter + More on right */}
       {listView.kind !== "disabled" && (
         <div className={css.stickyBar}>
-          <nav className={css.navTabs} role="tablist" aria-label={t("extensions.tabListLabel")}>
-            <button
-              type="button"
-              role="tab"
-              className={css.navTab}
-              aria-selected={activeView === "all"}
-              onClick={() => setActiveView("all")}
-            >
-              {t("extensions.tabAll")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              className={`${css.navTab} ${css.navTabInstalled}`}
-              aria-selected={activeView === "installed"}
-              aria-description={
-                hasInstalledUpdates ? t("extensions.installedUpdatesAvailable") : undefined
-              }
-              onClick={() => setActiveView("installed")}
-            >
-              <span>
-                {listView.kind === "ready"
-                  ? t("extensions.tabInstalled", { count: String(extensions.length) })
-                  : t("extensions.installed")}
-              </span>
-              {hasInstalledUpdates && <span className={css.tabUpdateDot} aria-hidden="true" />}
-            </button>
-            {availableCategories.length > 0 && (
-              <span className={css.navDivider} aria-hidden="true" />
-            )}
-            {availableCategories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                role="tab"
-                className={css.navTab}
-                aria-selected={activeView === cat}
-                onClick={() => setActiveView(cat)}
-              >
-                {categoryLabelForLocale(cat, contentLocale)}
-              </button>
-            ))}
-          </nav>
+          <SlidingTabs
+            className={
+              availableCategories.length > 0
+                ? `${css.navTabs} ${css.navTabsWithDivider}`
+                : css.navTabs
+            }
+            variant="ghost"
+            size="md"
+            kind="tabs"
+            aria-label={t("extensions.tabListLabel")}
+            value={activeView}
+            options={navTabOptions}
+            onChange={setActiveView}
+          />
 
           <div className={css.barActions}>
             <div className={css.searchBox}>
@@ -2068,43 +2082,55 @@ export function WebExtensionsSection({
                   <IconChevronDownOutlineRegular size={11} />
                 </button>
 
-                {sortMenuOpen && (
-                  <div
+                {sortPresence.mounted && (
+                  <MenuSurface
+                    compact
+                    animateSide="bottom"
+                    animateAlign="end"
+                    leaving={sortPresence.leaving}
                     className={`${css.menu} ${css.menuCompact}`}
                     role="menu"
                     aria-label={t("extensions.sort.label")}
                     data-sort-options
                   >
-                    {SORT_MODE_ORDER.map((mode) => {
-                      const selected = sortMode === mode;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={selected}
-                          data-sort-option={mode}
-                          className={`${css.menuItem} ${css.menuItemRadio}`}
-                          onClick={() => {
-                            setSortMode(mode);
-                            setMarket((prev) =>
-                              prev.rankingLikes === prev.likes
-                                ? prev
-                                : { ...prev, rankingLikes: prev.likes },
-                            );
-                            setSortMenuOpen(false);
-                          }}
-                        >
-                          <span>{sortModeLabel(mode, t)}</span>
-                          {selected && (
-                            <span className={css.menuCheck} aria-hidden="true">
-                              <IconCheckOutlineRegular size={13} />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                    <SlidingListHighlight
+                      className={css.menuList}
+                      role="presentation"
+                      itemSelector='[role="menuitem"], [role="menuitemradio"]'
+                      disabled={sortPresence.leaving}
+                    >
+                      {SORT_MODE_ORDER.map((mode) => {
+                        const selected = sortMode === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            data-sort-option={mode}
+                            className={`${css.menuItem} ${css.menuItemRadio}`}
+                            onClick={() => {
+                              if (sortPresence.leaving) return;
+                              setSortMode(mode);
+                              setMarket((prev) =>
+                                prev.rankingLikes === prev.likes
+                                  ? prev
+                                  : { ...prev, rankingLikes: prev.likes },
+                              );
+                              setSortMenuOpen(false);
+                            }}
+                          >
+                            <span>{sortModeLabel(mode, t)}</span>
+                            {selected && (
+                              <span className={css.menuCheck} aria-hidden="true">
+                                <IconCheckOutlineRegular size={13} />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </SlidingListHighlight>
+                  </MenuSurface>
                 )}
               </div>
             )}
@@ -2135,38 +2161,50 @@ export function WebExtensionsSection({
                 <IconChevronDownOutlineRegular size={11} />
               </button>
 
-              {filterMenuOpen && (
-                <div
+              {filterPresence.mounted && (
+                <MenuSurface
+                  compact
+                  animateSide="bottom"
+                  animateAlign="end"
+                  leaving={filterPresence.leaving}
                   className={`${css.menu} ${css.menuCompact}`}
                   role="menu"
                   aria-label={t("extensions.filter.label")}
                   data-capability-filters
                 >
-                  {CAPABILITY_FILTER_ORDER.map((filter) => {
-                    const selected = capabilityFilter === filter;
-                    return (
-                      <button
-                        key={filter}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        data-capability-filter={filter}
-                        className={`${css.menuItem} ${css.menuItemRadio}`}
-                        onClick={() => {
-                          setCapabilityFilter(filter);
-                          setFilterMenuOpen(false);
-                        }}
-                      >
-                        <span>{capabilityFilterLabel(filter, t)}</span>
-                        {selected && (
-                          <span className={css.menuCheck} aria-hidden="true">
-                            <IconCheckOutlineRegular size={13} />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <SlidingListHighlight
+                    className={css.menuList}
+                    role="presentation"
+                    itemSelector='[role="menuitem"], [role="menuitemradio"]'
+                    disabled={filterPresence.leaving}
+                  >
+                    {CAPABILITY_FILTER_ORDER.map((filter) => {
+                      const selected = capabilityFilter === filter;
+                      return (
+                        <button
+                          key={filter}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          data-capability-filter={filter}
+                          className={`${css.menuItem} ${css.menuItemRadio}`}
+                          onClick={() => {
+                            if (filterPresence.leaving) return;
+                            setCapabilityFilter(filter);
+                            setFilterMenuOpen(false);
+                          }}
+                        >
+                          <span>{capabilityFilterLabel(filter, t)}</span>
+                          {selected && (
+                            <span className={css.menuCheck} aria-hidden="true">
+                              <IconCheckOutlineRegular size={13} />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </SlidingListHighlight>
+                </MenuSurface>
               )}
             </div>
 
@@ -2190,119 +2228,141 @@ export function WebExtensionsSection({
                 <IconEllipsisOutlineRegular size={16} />
               </button>
 
-              {moreMenuOpen && (
-                <div className={css.menu} role="menu" aria-label={t("extensions.moreActions")}>
-                  <div className={css.menuHeading}>{t("extensions.languageMenuLabel")}</div>
-                  {(
-                    [
-                      ["system", t("extensions.contentLocaleFollowSystem")],
-                      ["zh-CN", t("extensions.contentLocaleZh")],
-                      ["en", t("extensions.contentLocaleEn")],
-                    ] as const
-                  ).map(([value, label]) => {
-                    const selected = contentLocalePref === value;
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        className={`${css.menuItem} ${css.menuItemRadio}`}
-                        onClick={() => {
-                          selectContentLocale(value);
-                          setMoreMenuOpen(false);
-                        }}
-                      >
-                        <span>{label}</span>
-                        {selected && (
-                          <span className={css.menuCheck} aria-hidden="true">
-                            <IconCheckOutlineRegular size={13} />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                  <div className={css.menuDivider} role="separator" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={css.menuItem}
-                    disabled={recovering || market.loading}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      handleRefreshAll();
-                    }}
+              {morePresence.mounted && (
+                <MenuSurface
+                  compact
+                  animateSide="bottom"
+                  animateAlign="end"
+                  leaving={morePresence.leaving}
+                  className={css.menu}
+                  role="menu"
+                  aria-label={t("extensions.moreActions")}
+                >
+                  <SlidingListHighlight
+                    className={css.menuList}
+                    role="presentation"
+                    itemSelector='[role="menuitem"], [role="menuitemradio"]'
+                    disabled={morePresence.leaving}
                   >
-                    <IconRefreshOutlineRegular size={13} />
-                    <span>{t("extensions.refreshMarket")}</span>
-                  </button>
-                  {canMutate && (
-                    <>
-                      <div className={css.menuDivider} role="separator" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={`${css.menuItem} ${css.menuItemDanger}`}
-                        disabled={hasPendingTasks}
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          setRecoverOpen(true);
-                        }}
-                      >
-                        {t("extensions.recover.action")}
-                      </button>
-                    </>
-                  )}
-                  {(adapter.extraMenuActions ?? []).map((extra) => (
-                    <div key={extra.id}>
-                      {extra.dividerBefore && <div className={css.menuDivider} role="separator" />}
-                      {extra.kind === "link" ? (
-                        <a
-                          className={css.menuItem}
-                          role="menuitem"
-                          href={extra.href}
-                          onClick={() => setMoreMenuOpen(false)}
+                    <div className={css.menuHeading}>{t("extensions.languageMenuLabel")}</div>
+                    {(
+                      [
+                        ["system", t("extensions.contentLocaleFollowSystem")],
+                        ["zh-CN", t("extensions.contentLocaleZh")],
+                        ["en", t("extensions.contentLocaleEn")],
+                      ] as const
+                    ).map(([value, label]) => {
+                      const selected = contentLocalePref === value;
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          className={`${css.menuItem} ${css.menuItemRadio}`}
+                          onClick={() => {
+                            if (morePresence.leaving) return;
+                            selectContentLocale(value);
+                            setMoreMenuOpen(false);
+                          }}
                         >
-                          {extra.sublabel ? (
-                            <span className={css.menuItemCopy}>
-                              <span>{extra.label}</span>
-                              <code className={css.menuItemSub}>{extra.sublabel}</code>
+                          <span>{label}</span>
+                          {selected && (
+                            <span className={css.menuCheck} aria-hidden="true">
+                              <IconCheckOutlineRegular size={13} />
                             </span>
-                          ) : (
-                            extra.label
                           )}
-                        </a>
-                      ) : (
+                        </button>
+                      );
+                    })}
+                    <div className={css.menuDivider} role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={css.menuItem}
+                      disabled={recovering || market.loading}
+                      onClick={() => {
+                        if (morePresence.leaving) return;
+                        setMoreMenuOpen(false);
+                        handleRefreshAll();
+                      }}
+                    >
+                      <IconRefreshOutlineRegular size={13} />
+                      <span>{t("extensions.refreshMarket")}</span>
+                    </button>
+                    {canMutate && (
+                      <>
+                        <div className={css.menuDivider} role="separator" />
                         <button
                           type="button"
                           role="menuitem"
-                          className={css.menuItem}
-                          data-extra-menu-action={extra.id}
+                          data-danger=""
+                          className={`${css.menuItem} ${css.menuItemDanger}`}
+                          disabled={hasPendingTasks}
                           onClick={() => {
+                            if (morePresence.leaving) return;
                             setMoreMenuOpen(false);
-                            void Promise.resolve(extra.onSelect()).then(
-                              (result) => {
-                                if (result && mountedRef.current) setFeedback(result);
-                              },
-                              () => {
-                                // Action callback handles its own failure feedback.
-                              },
-                            );
+                            setRecoverOpen(true);
                           }}
                         >
-                          {extra.sublabel ? (
-                            <span className={css.menuItemCopy}>
-                              <span>{extra.label}</span>
-                              <code className={css.menuItemSub}>{extra.sublabel}</code>
-                            </span>
-                          ) : (
-                            extra.label
-                          )}
+                          {t("extensions.recover.action")}
                         </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                      </>
+                    )}
+                    {(adapter.extraMenuActions ?? []).map((extra) => (
+                      <div key={extra.id}>
+                        {extra.dividerBefore && (
+                          <div className={css.menuDivider} role="separator" />
+                        )}
+                        {extra.kind === "link" ? (
+                          <a
+                            className={css.menuItem}
+                            role="menuitem"
+                            href={extra.href}
+                            onClick={() => setMoreMenuOpen(false)}
+                          >
+                            {extra.sublabel ? (
+                              <span className={css.menuItemCopy}>
+                                <span>{extra.label}</span>
+                                <code className={css.menuItemSub}>{extra.sublabel}</code>
+                              </span>
+                            ) : (
+                              extra.label
+                            )}
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={css.menuItem}
+                            data-extra-menu-action={extra.id}
+                            onClick={() => {
+                              if (morePresence.leaving) return;
+                              setMoreMenuOpen(false);
+                              void Promise.resolve(extra.onSelect()).then(
+                                (result) => {
+                                  if (result && mountedRef.current) setFeedback(result);
+                                },
+                                () => {
+                                  // Action callback handles its own failure feedback.
+                                },
+                              );
+                            }}
+                          >
+                            {extra.sublabel ? (
+                              <span className={css.menuItemCopy}>
+                                <span>{extra.label}</span>
+                                <code className={css.menuItemSub}>{extra.sublabel}</code>
+                              </span>
+                            ) : (
+                              extra.label
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </SlidingListHighlight>
+                </MenuSurface>
               )}
             </div>
           </div>

@@ -363,24 +363,26 @@ describe("delegation role filtering", () => {
     },
   ];
 
-  it("matches roles by name, slug, description, and Harness label with prefix priority", () => {
+  it("matches roles only by name or slug with prefix priority, ignoring description and Harness", () => {
     expect(filterDelegationRoles(roles, "").map(({ slug }) => slug)).toEqual([
       "reviewer",
       "frontend-designer",
       "custom-otter",
     ]);
-    // Prefix on slug (`reviewer`) ranks ahead of description substring (`review`).
-    expect(filterDelegationRoles(roles, "rev").map(({ slug }) => slug)).toEqual([
-      "reviewer",
-      "frontend-designer",
-    ]);
+    // Prefix on slug (`reviewer`) matches, while description (`UI review`) is ignored.
+    expect(filterDelegationRoles(roles, "rev").map(({ slug }) => slug)).toEqual(["reviewer"]);
     expect(filterDelegationRoles(roles, "前端").map(({ slug }) => slug)).toEqual([
       "frontend-designer",
     ]);
-    expect(filterDelegationRoles(roles, "误报").map(({ slug }) => slug)).toEqual(["reviewer"]);
-    expect(filterDelegationRoles(roles, "antigravity").map(({ slug }) => slug)).toEqual([
+    // Substring on name/slug still matches, ranked behind prefix matches.
+    expect(filterDelegationRoles(roles, "designer").map(({ slug }) => slug)).toEqual([
       "frontend-designer",
     ]);
+    // Description and underlying Harness ID/label are never matched.
+    expect(filterDelegationRoles(roles, "误报")).toEqual([]);
+    expect(filterDelegationRoles(roles, "antigravity")).toEqual([]);
+    expect(filterDelegationRoles(roles, "codex")).toEqual([]);
+    expect(filterDelegationRoles(roles, "pi")).toEqual([]);
     expect(filterDelegationRoles(roles, "not-found")).toEqual([]);
   });
 });

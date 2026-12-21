@@ -38,14 +38,15 @@ export const DEFAULT_RECONNECT_GRACE_MS = 4_500;
 export const DEFAULT_FAST_RECONNECT_DELAY_MS = 200;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
-/** Only retry thread creation after a native rejection that confirms the start was never accepted. */
+/**
+ * Detects a legacy Peer rejecting a projectless thread start, confirming no Thread was created.
+ * Classification relies on the error text: other `-32602` failures (for example an unsupported
+ * `permissions`, `model`, or `config` field) keep their original error.
+ */
 export function peerRejectedProjectlessStart(error: unknown): boolean {
   if (!(error instanceof RpcError)) return false;
   const hostCode = "hostCode" in error.details ? error.details.hostCode : undefined;
-  return (
-    hostCode === -32602 &&
-    /\bcwd\b|projectless|invalid params|working directory/iu.test(error.message)
-  );
+  return hostCode === -32602 && /\bcwd\b|projectless|working directory/iu.test(error.message);
 }
 
 export type PeerFetchPath =

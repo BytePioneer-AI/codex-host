@@ -43,6 +43,7 @@ test("background settings default to loopback and preserve saved values on inval
   assert.equal(saveServiceOptions(data, options), false);
   const bytes = readFileSync(data.path("service.json"), "utf8");
   for (const invalid of [
+    { host: "   " },
     { port: "invalid" },
     { port: "65536" },
     { "public-url": "https://web.example/path" },

@@ -166,6 +166,69 @@ it("retries a failed follow registration on the next reconciliation", async (t) 
   assert.ok(retry.frames.some((frame) => (frame as { type: string }).type === "snapshot"));
 });
 
+it("clears a native writer conflict on a fresh projection read after the CLI releases it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-native-writer-"));
+  const host = nativeCodex(new FakeChChannel());
+  const row = host.add("native-writer", root);
+  row.modelProvider = "openai";
+  const message = `thread ${row.id} already has an active writer. 请先在另一端关闭此会话。`;
+  let occupied = true;
+  const snapshot = host.snapshot.bind(host);
+  host.snapshot = async (id, options) => {
+    const value = await snapshot(id, options);
+    if (occupied) value.thread.nativeSendError = message;
+    return value;
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const streams = new Streams();
+  const control = sink();
+  const follower = sink();
+  t.after(async () => {
+    follower.sink.end();
+    control.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, streams);
+  await defined(streams.endpoints.get("session/control"))({}, control.sink);
+  await defined(streams.endpoints.get("session/follow"))(
+    { request: { address: { sessionId: row.id } } },
+    follower.sink,
+  );
+  const writerErrors = () =>
+    control.frames
+      .map((frame) => frame as { sessionId?: string; key?: string; value?: unknown })
+      .filter((frame) => frame.sessionId === row.id && frame.key === "nativeInteractionError")
+      .map((frame) => frame.value);
+  assert.deepEqual(writerErrors(), [message]);
+  assert.ok(follower.frames.some((frame) => (frame as { type: string }).type === "snapshot"));
+  const read = () =>
+    rpc.dispatch("session/projections", { args: { request: { sessionId: row.id } } });
+  assert.ok((await read()).ok);
+  assert.deepEqual(writerErrors(), [message]);
+  host.pending = [
+    {
+      requestId: "question",
+      threadId: row.id,
+      kind: "question",
+      interaction: {
+        type: "question",
+        questions: [{ id: "question", type: "text", prompt: "Continue?" }],
+      },
+      request: { method: "request_user_input_async", params: {} },
+    },
+  ];
+  occupied = false;
+  assert.ok((await read()).ok);
+  assert.deepEqual(writerErrors(), [message, null]);
+  assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
+});
+
 it("projects native goals on open, mutation, notification and reconnect without stale-read rollback", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-goal-projection-"));
   const host = nativeCodex(new FakeChChannel());

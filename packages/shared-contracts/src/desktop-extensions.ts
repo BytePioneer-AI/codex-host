@@ -361,6 +361,7 @@ export interface DesktopExtensionBackendContext {
   writeSettings(values: Record<string, unknown>): Promise<Record<string, unknown>>;
   handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>): void;
   readonly activity?: ExtensionBackendServices["activity"];
+  readonly notifications?: ExtensionBackendServices["notifications"];
   readonly harnesses?: ExtensionBackendServices["harnesses"];
   readonly windows?: ExtensionBackendServices["windows"];
 }

@@ -53,7 +53,10 @@ export interface GroupMemberManagementProps {
   readonly effectiveLeaderMemberId?: string | undefined;
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
-  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly workspacesSnapshot?:
+    | (Pick<WorkspaceSnapshot, "items"> &
+        Partial<Pick<WorkspaceSnapshot, "pinnedSessionIds" | "archivedSessionIds">>)
+    | undefined;
   readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly reconnectingPeerIds?: ReadonlySet<string> | undefined;
   readonly onReconnectPeer?: ((peerId: string) => Promise<void>) | undefined;
@@ -65,6 +68,7 @@ export interface GroupMemberManagementProps {
   readonly canAddMembers: boolean;
   readonly addMemberDisabled?: boolean | undefined;
   readonly addMemberDisabledReason?: string | undefined;
+  readonly actionsDisabled?: boolean | undefined;
   readonly onOpenAddMember: () => void;
   readonly onJumpMemberThread: (member: GroupMember) => void;
   readonly onRequestRemoveMember: (member: GroupMember) => void;
@@ -212,6 +216,17 @@ export function resolveThinkingOptionsForSnapshot(
   return catalog.thinkingOptionsScope === "activeModel" ? catalog.thinkingOptions : [];
 }
 
+export function resolveMemberSidebarVisibilityTooltipKey(
+  visibleInSidebar: boolean,
+  pinnedInSidebar: boolean,
+):
+  | "member.sidebarVisibleTooltip"
+  | "member.sidebarHiddenTooltip"
+  | "member.sidebarHiddenPinnedTooltip" {
+  if (visibleInSidebar) return "member.sidebarVisibleTooltip";
+  return pinnedInSidebar ? "member.sidebarHiddenPinnedTooltip" : "member.sidebarHiddenTooltip";
+}
+
 function normalizePathCompare(p: string | undefined): string {
   return (p ?? "").replace(/^\/private(\/(?:tmp|var)\/)/u, "$1").replace(/[\\/]+$/u, "");
 }
@@ -234,18 +249,24 @@ export function GroupMemberManagement({
   canAddMembers,
   addMemberDisabled = false,
   addMemberDisabledReason,
+  actionsDisabled = false,
   onOpenAddMember,
   onJumpMemberThread,
   onRequestRemoveMember,
   t,
 }: GroupMemberManagementProps): ReactNode {
   const memberConfigCache = getRoomMemberConfigCache(groupStore);
+  const pinnedSessionIds = useMemo(
+    () => new Set<string>(workspacesSnapshot?.pinnedSessionIds ?? []),
+    [workspacesSnapshot?.pinnedSessionIds],
+  );
+  const archivedSessionIds = useMemo(
+    () => new Set<string>(workspacesSnapshot?.archivedSessionIds ?? []),
+    [workspacesSnapshot?.archivedSessionIds],
+  );
   const [editingNameId, setEditingNameId] = useState<string | null>(null);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [savingNameId, setSavingNameId] = useState<string | null>(null);
-  const [togglingVisibilityIds, setTogglingVisibilityIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   const [configsByMemberId, setConfigsByMemberId] = useState<
     Readonly<Record<string, GroupMemberConfigSnapshot>>
   >(() => memberConfigCache.getSnapshot(room.roomId).snapshots);
@@ -260,6 +281,7 @@ export function GroupMemberManagement({
   const [memberErrors, setMemberErrors] = useState<Record<string, string>>({});
 
   const inspectSeqRef = useRef(0);
+  const visibilityToggleSeqRef = useRef<Map<string, number>>(new Map());
   const savedTimersRef = useRef<Map<string, number>>(new Map());
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
@@ -381,7 +403,7 @@ export function GroupMemberManagement({
       cancelInlineEdit(member.memberId);
       return;
     }
-    if (savingNameId !== null || togglingVisibilityIds.has(member.memberId)) {
+    if (savingNameId !== null) {
       return;
     }
     setSavingNameId(member.memberId);
@@ -406,34 +428,42 @@ export function GroupMemberManagement({
   };
 
   const toggleMemberSidebarVisibility = async (member: GroupMember): Promise<void> => {
-    if (
-      !memberSidebarVisibilitySupported ||
-      savingNameId === member.memberId ||
-      togglingVisibilityIds.has(member.memberId)
-    ) {
+    if (!memberSidebarVisibilitySupported || savingNameId === member.memberId) {
       return;
     }
-    setTogglingVisibilityIds((prev) => new Set(prev).add(member.memberId));
+    const targetRoomId = room.roomId;
+    const seq = (visibilityToggleSeqRef.current.get(member.memberId) ?? 0) + 1;
+    visibilityToggleSeqRef.current.set(member.memberId, seq);
     setMemberErrors((prev) => {
       const { [member.memberId]: _cleared, ...rest } = prev;
       return rest;
     });
     try {
       await groupStore.updateMember({
-        roomId: room.roomId,
+        roomId: targetRoomId,
         memberId: member.memberId,
         showInSidebar: !isGroupMemberVisibleInSidebar(member),
       });
+      if (
+        activeRoomIdRef.current !== targetRoomId ||
+        visibilityToggleSeqRef.current.get(member.memberId) !== seq
+      ) {
+        return;
+      }
+      setMemberErrors((prev) => {
+        if (!(member.memberId in prev)) return prev;
+        const { [member.memberId]: _cleared, ...rest } = prev;
+        return rest;
+      });
     } catch (err: unknown) {
+      if (
+        activeRoomIdRef.current !== targetRoomId ||
+        visibilityToggleSeqRef.current.get(member.memberId) !== seq
+      ) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setMemberErrors((prev) => ({ ...prev, [member.memberId]: message }));
-    } finally {
-      setTogglingVisibilityIds((prev) => {
-        if (!prev.has(member.memberId)) return prev;
-        const next = new Set(prev);
-        next.delete(member.memberId);
-        return next;
-      });
     }
   };
 
@@ -563,14 +593,15 @@ export function GroupMemberManagement({
               runtime.status === "running" ||
               runtime.status === "needs-you" ||
               snapshot?.running === true;
-            const nameBusy =
-              savingNameId === member.memberId || togglingVisibilityIds.has(member.memberId);
+            const nameBusy = savingNameId === member.memberId;
             const configBusy = savingConfigByMember.has(member.memberId);
             const configDisabled = isBusy || configBusy || isMemberOffline;
             const justSaved = savedMemberIds.has(member.memberId);
             const visibleInSidebar = isGroupMemberVisibleInSidebar(member);
+            const pinnedInSidebar =
+              !archivedSessionIds.has(member.threadId) && pinnedSessionIds.has(member.threadId);
             const visibilityLabel = t(
-              visibleInSidebar ? "member.sidebarVisibleTooltip" : "member.sidebarHiddenTooltip",
+              resolveMemberSidebarVisibilityTooltipKey(visibleInSidebar, pinnedInSidebar),
             );
             const isLeader = effectiveLeaderMemberId === member.memberId;
             const memberCwd =
@@ -836,7 +867,11 @@ export function GroupMemberManagement({
                         className={css.actionIconBtn}
                         aria-label={t("member.openThread")}
                         data-member-open-thread={member.memberId}
-                        onClick={() => onJumpMemberThread(member)}
+                        disabled={actionsDisabled}
+                        onClick={() => {
+                          if (actionsDisabled) return;
+                          onJumpMemberThread(member);
+                        }}
                       >
                         <OpenThreadIcon />
                       </button>

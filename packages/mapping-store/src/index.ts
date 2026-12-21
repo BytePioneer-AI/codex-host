@@ -28,6 +28,7 @@ export type {
   RebindSubagentSessionInput,
   ReplaceReadySessionAfterLastTurnInput,
   ReplaceReadySessionInput,
+  ReplaceReadySessionPrefixInput,
   StoredDelegationRecordV1,
   StoredThreadMetadataV1,
   StoredThreadRecordV1,

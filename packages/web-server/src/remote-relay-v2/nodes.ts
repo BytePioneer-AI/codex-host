@@ -1,29 +1,33 @@
 /**
- * Relay v2 multi-node directory discovery, health/latency probing, ranking, and tier-aware
- * sibling resolution for automatic failover without central session state.
+ * Relay v2 multi-node directory discovery, health/latency probing, zero-tuning capacity ranking,
+ * and official-only sibling resolution for automatic failover without central session state.
  */
+import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { WebRelayV2Node, WebRelayV2NodeTier } from "@codexhost/shared-contracts";
+import type { WebRelayV2Node, WebRelayV2NodeStatus } from "@codexhost/shared-contracts";
 import { normalizeRelayV2BaseUrl, OFFICIAL_RELAY_V2_URL } from "./links.ts";
 
 const DEFAULT_NODES_TIMEOUT_MS = 3_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_500;
 const DEFAULT_PROBE_COUNT = 2;
 const DEFAULT_PROBE_CONCURRENCY = 6;
+const DEFAULT_RANK_TOTAL_BUDGET_MS = 6_000;
+const DEFAULT_SPEED_TIER_MS = 30;
 const PARTIAL_LOSS_PENALTY_MS = 600;
-const LOAD_PENALTY_MAX_MS = 200;
-const DEFAULT_STICKINESS_BONUS_MS = 50;
+const UNKNOWN_UTILIZATION = 0.5;
 const MAX_HEALTHZ_BODY_BYTES = 4 * 1024;
 const NODE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX = ".n.chost.dev";
+
+export type RelayV2HealthzReason = "soft_full" | "quota_draining" | "quota_exceeded" | "draining";
 
 export interface RelayV2DirectoryNode {
   readonly id: string;
   readonly url: string;
   readonly region?: string | undefined;
   readonly label?: string | undefined;
-  readonly tier: WebRelayV2NodeTier;
-  readonly weight: number;
+  readonly tier: "official";
   readonly healthy: boolean;
 }
 
@@ -32,6 +36,9 @@ export interface RelayV2NodeProbeResult {
   readonly rttMs?: number | undefined;
   readonly accepting?: boolean | undefined;
   readonly load?: number | undefined;
+  readonly activeConns?: number | undefined;
+  readonly capacity?: number | undefined;
+  readonly reason?: string | undefined;
   readonly successCount: number;
   readonly totalCount: number;
   readonly score: number;
@@ -45,23 +52,38 @@ export interface RelayV2RankedNode extends RelayV2DirectoryNode {
   readonly probe?: RelayV2NodeProbeResult | undefined;
 }
 
-export type RelayV2NodeFetcher = (webEntryUrl: string) => Promise<readonly RelayV2DirectoryNode[]>;
-export type RelayV2NodeProber = (url: string) => Promise<RelayV2NodeProbeInput>;
+export interface RelayV2NodesFetchResult {
+  readonly ok: boolean;
+  readonly nodes: readonly RelayV2DirectoryNode[];
+}
+
+export type RelayV2NodeFetcher = (
+  webEntryUrl: string,
+) => Promise<readonly RelayV2DirectoryNode[] | RelayV2NodesFetchResult>;
+export type RelayV2NodeProber = (
+  url: string,
+  options?: { readonly timeoutMs?: number | undefined },
+) => Promise<RelayV2NodeProbeInput>;
 
 export const DEFAULT_OFFICIAL_NODE: RelayV2DirectoryNode = Object.freeze({
   id: "default",
   url: OFFICIAL_RELAY_V2_URL,
   tier: "official",
-  weight: 100,
   healthy: true,
 });
 
-function toHttpOriginBase(rawUrl: string): string | undefined {
+function toHttpOriginBase(
+  rawUrl: string,
+  options?: { readonly allowInsecureHttp?: boolean | undefined },
+): string | undefined {
   try {
     const normalized = normalizeRelayV2BaseUrl(rawUrl);
     const parsed = new URL(normalized);
     if (parsed.protocol === "wss:") parsed.protocol = "https:";
     else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+    if (parsed.protocol === "http:" && options?.allowInsecureHttp !== true) {
+      return undefined;
+    }
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
     parsed.search = "";
     parsed.hash = "";
@@ -72,19 +94,49 @@ function toHttpOriginBase(rawUrl: string): string | undefined {
   }
 }
 
-export function normalizeRelayV2NodeUrl(rawUrl: string): string | undefined {
-  return toHttpOriginBase(rawUrl);
+export function normalizeRelayV2NodeUrl(
+  rawUrl: string,
+  options?: { readonly allowInsecureHttp?: boolean | undefined },
+): string | undefined {
+  return toHttpOriginBase(rawUrl, options);
 }
 
-export function buildRelayV2NodesUrl(webEntryUrl: string): string {
-  const base = toHttpOriginBase(webEntryUrl);
+export function isKnownOfficialRelayV2Url(
+  rawUrl: string,
+  catalog?: readonly RelayV2DirectoryNode[],
+): boolean {
+  const normalized = toHttpOriginBase(rawUrl, { allowInsecureHttp: true })?.toLowerCase();
+  if (!normalized) return false;
+  if (normalized === OFFICIAL_RELAY_V2_URL.toLowerCase()) return true;
+  try {
+    const hostname = new URL(normalized).hostname.toLowerCase();
+    if (hostname.endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX)) return true;
+  } catch {
+    return false;
+  }
+  if (catalog && catalog.length > 0) {
+    return catalog.some(
+      (node) => node.tier === "official" && node.url.toLowerCase() === normalized,
+    );
+  }
+  return false;
+}
+
+export function buildRelayV2NodesUrl(
+  webEntryUrl: string,
+  options?: { readonly allowInsecureHttp?: boolean | undefined },
+): string {
+  const base = toHttpOriginBase(webEntryUrl, options);
   if (!base) {
     throw new Error(`Invalid Relay v2 entry URL: ${webEntryUrl}`);
   }
   return `${base}/v2/nodes.json`;
 }
 
-export function parseRelayV2NodesPayload(raw: unknown): RelayV2DirectoryNode[] {
+export function parseRelayV2NodesPayload(
+  raw: unknown,
+  options?: { readonly allowInsecureHttp?: boolean | undefined },
+): RelayV2DirectoryNode[] {
   const list = Array.isArray(raw)
     ? raw
     : raw && typeof raw === "object" && Array.isArray((raw as { nodes?: unknown }).nodes)
@@ -100,19 +152,16 @@ export function parseRelayV2NodesPayload(raw: unknown): RelayV2DirectoryNode[] {
     if (!NODE_ID_PATTERN.test(rawId) || seen.has(rawId)) continue;
 
     const rawUrl = typeof rec.url === "string" ? rec.url.trim() : "";
-    const normalizedUrl = toHttpOriginBase(rawUrl);
+    const normalizedUrl = toHttpOriginBase(rawUrl, options);
     if (!normalizedUrl) continue;
 
-    const rawTier = typeof rec.tier === "string" ? rec.tier.trim().toLowerCase() : "official";
-    if (rawTier !== "official" && rawTier !== "community") continue;
+    const rawTier =
+      typeof rec.tier === "string" && rec.tier.trim().length > 0
+        ? rec.tier.trim().toLowerCase()
+        : "official";
+    // First release: official tier only; reject unknown and non-official tiers.
+    if (rawTier !== "official") continue;
 
-    const weight =
-      typeof rec.weight === "number" &&
-      Number.isFinite(rec.weight) &&
-      rec.weight >= 0 &&
-      rec.weight <= 10_000
-        ? Math.floor(rec.weight)
-        : 100;
     const healthy = typeof rec.healthy === "boolean" ? rec.healthy : true;
     const region =
       typeof rec.region === "string" && rec.region.trim().length > 0
@@ -129,8 +178,7 @@ export function parseRelayV2NodesPayload(raw: unknown): RelayV2DirectoryNode[] {
       url: normalizedUrl,
       ...(region ? { region } : {}),
       ...(label ? { label } : {}),
-      tier: rawTier,
-      weight,
+      tier: "official",
       healthy,
     });
   }
@@ -138,28 +186,33 @@ export function parseRelayV2NodesPayload(raw: unknown): RelayV2DirectoryNode[] {
 }
 
 /**
- * Best-effort GET `<webEntryUrl>/v2/nodes.json`. Returns `[]` on any network or parse failure
- * so callers always fall back smoothly to the built-in official relay.
+ * Fetches `<webEntryUrl>/v2/nodes.json` and distinguishes a transport/parse failure (`ok: false`)
+ * from a legitimate empty directory (`ok: true, nodes: []`).
  */
-export function fetchRelayV2Nodes(
+export function fetchRelayV2NodesResult(
   webEntryUrl: string,
-  options: { timeoutMs?: number | undefined } = {},
-): Promise<RelayV2DirectoryNode[]> {
+  options: {
+    readonly timeoutMs?: number | undefined;
+    readonly allowInsecureHttp?: boolean | undefined;
+  } = {},
+): Promise<RelayV2NodesFetchResult> {
   let targetUrl: URL;
   try {
-    targetUrl = new URL(buildRelayV2NodesUrl(webEntryUrl));
+    targetUrl = new URL(
+      buildRelayV2NodesUrl(webEntryUrl, { allowInsecureHttp: options.allowInsecureHttp }),
+    );
   } catch {
-    return Promise.resolve([]);
+    return Promise.resolve({ ok: false, nodes: [] });
   }
   const timeoutMs = options.timeoutMs ?? DEFAULT_NODES_TIMEOUT_MS;
 
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (nodes: RelayV2DirectoryNode[]): void => {
+    const finish = (result: RelayV2NodesFetchResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(nodes);
+      resolve(result);
     };
 
     const req =
@@ -169,15 +222,15 @@ export function fetchRelayV2Nodes(
 
     const timer = setTimeout(() => {
       req.destroy();
-      finish([]);
+      finish({ ok: false, nodes: [] });
     }, timeoutMs);
     timer.unref();
 
-    req.on("error", () => finish([]));
+    req.on("error", () => finish({ ok: false, nodes: [] }));
     req.on("response", (res) => {
       if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
         res.resume();
-        finish([]);
+        finish({ ok: false, nodes: [] });
         return;
       }
       const chunks: Buffer[] = [];
@@ -186,7 +239,7 @@ export function fetchRelayV2Nodes(
         total += chunk.length;
         if (total > 128 * 1024) {
           res.destroy();
-          finish([]);
+          finish({ ok: false, nodes: [] });
           return;
         }
         chunks.push(chunk);
@@ -194,76 +247,142 @@ export function fetchRelayV2Nodes(
       res.on("end", () => {
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-          finish(parseRelayV2NodesPayload(parsed));
+          if (
+            !Array.isArray(parsed) &&
+            !(
+              parsed &&
+              typeof parsed === "object" &&
+              Array.isArray((parsed as { nodes?: unknown }).nodes)
+            )
+          ) {
+            finish({ ok: false, nodes: [] });
+            return;
+          }
+          finish({
+            ok: true,
+            nodes: parseRelayV2NodesPayload(parsed, {
+              allowInsecureHttp: options.allowInsecureHttp,
+            }),
+          });
         } catch {
-          finish([]);
+          finish({ ok: false, nodes: [] });
         }
       });
-      res.on("error", () => finish([]));
+      res.on("error", () => finish({ ok: false, nodes: [] }));
     });
     req.end();
   });
 }
 
+/**
+ * Best-effort GET `<webEntryUrl>/v2/nodes.json`. Returns `[]` on any network or parse failure
+ * so callers fall back smoothly.
+ */
+export async function fetchRelayV2Nodes(
+  webEntryUrl: string,
+  options: {
+    readonly timeoutMs?: number | undefined;
+    readonly allowInsecureHttp?: boolean | undefined;
+  } = {},
+): Promise<RelayV2DirectoryNode[]> {
+  const result = await fetchRelayV2NodesResult(webEntryUrl, options);
+  return [...result.nodes];
+}
+
+/**
+ * Filters a directory snapshot to healthy official nodes.
+ * - When the directory is empty, falls back to `[DEFAULT_OFFICIAL_NODE]`.
+ * - When the directory explicitly marks `DEFAULT_OFFICIAL_NODE` (`https://ws.chost.dev`) as
+ *   `healthy: false` and no other healthy official node exists, returns `[]` so an explicitly
+ *   unhealthy default node is never unconditionally re-injected.
+ */
 export function filterRelayV2CandidateNodes(
   nodes: readonly RelayV2DirectoryNode[],
-  options: { allowCommunity?: boolean | undefined } = {},
 ): RelayV2DirectoryNode[] {
-  const allowCommunity = options.allowCommunity === true;
-  const filtered = nodes.filter(
-    (node) => node.healthy && (node.tier === "official" || allowCommunity),
-  );
+  const filtered = nodes.filter((node) => node.tier === "official" && node.healthy);
   if (filtered.length > 0) return filtered;
+
+  const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
+  const defaultEntry = nodes.find(
+    (node) => node.tier === "official" && node.url.toLowerCase() === officialDefaultLower,
+  );
+  if (defaultEntry && !defaultEntry.healthy) {
+    return [];
+  }
+  const hasAnyOfficialEntry = nodes.some((node) => node.tier === "official");
+  if (hasAnyOfficialEntry) {
+    // Every advertised official node is explicitly marked unhealthy -> do not silently invent one.
+    return [];
+  }
   return [DEFAULT_OFFICIAL_NODE];
+}
+
+export function isRelayV2ProbeUnusableReason(reason?: string): boolean {
+  return reason === "quota_draining" || reason === "quota_exceeded" || reason === "draining";
 }
 
 interface SingleHealthzSample {
   readonly rttMs: number;
   readonly accepting: boolean;
-  readonly load: number;
+  readonly load?: number | undefined;
+  readonly activeConns?: number | undefined;
+  readonly capacity?: number | undefined;
+  readonly reason?: string | undefined;
 }
 
-function clampLoad(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+function parseOptionalClampedLoad(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   return Math.min(1, Math.max(0, value));
 }
 
-function parseHealthzMeta(rawBody: string): { accepting: boolean; load: number } {
+function parseOptionalNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.floor(value);
+}
+
+function parseHealthzMeta(rawBody: string): Omit<SingleHealthzSample, "rttMs"> {
   const trimmed = rawBody.trim();
+  // Legacy plain-text "ok" does not report load/capacity -> leave them undefined (unknown).
   if (!trimmed.startsWith("{")) {
-    return { accepting: true, load: 0 };
+    return { accepting: true };
   }
   try {
     const parsed = JSON.parse(trimmed) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object") {
-      return { accepting: true, load: 0 };
+      return { accepting: true };
     }
+    const load = parseOptionalClampedLoad(parsed.load);
+    const activeConns = parseOptionalNonNegativeInt(parsed.activeConns);
+    const capacity = parseOptionalNonNegativeInt(parsed.capacity);
+    const reason =
+      typeof parsed.reason === "string" && parsed.reason.trim().length > 0
+        ? parsed.reason.trim()
+        : undefined;
     return {
       accepting: typeof parsed.accepting === "boolean" ? parsed.accepting : true,
-      load: clampLoad(parsed.load),
+      ...(load !== undefined ? { load } : {}),
+      ...(activeConns !== undefined ? { activeConns } : {}),
+      ...(capacity !== undefined ? { capacity } : {}),
+      ...(reason !== undefined ? { reason } : {}),
     };
   } catch {
-    return { accepting: true, load: 0 };
+    return { accepting: true };
   }
 }
 
 export function computeRelayV2NodeScore(params: {
   rttMs: number;
   lostCount?: number | undefined;
-  load?: number | undefined;
 }): number {
   const lostCount = Math.max(0, params.lostCount ?? 0);
-  const load = clampLoad(params.load);
-  return (
-    params.rttMs + lostCount * PARTIAL_LOSS_PENALTY_MS + Math.round(load * LOAD_PENALTY_MAX_MS)
-  );
+  return params.rttMs + lostCount * PARTIAL_LOSS_PENALTY_MS;
 }
 
 function singleHealthzProbe(
   url: string,
   timeoutMs: number,
 ): Promise<SingleHealthzSample | undefined> {
-  const base = toHttpOriginBase(url);
+  const base = toHttpOriginBase(url, { allowInsecureHttp: true });
   if (!base) return Promise.resolve(undefined);
   let targetUrl: URL;
   try {
@@ -296,10 +415,13 @@ function singleHealthzProbe(
             headers,
           });
 
-    const timer = setTimeout(() => {
-      req.destroy();
-      finish(undefined);
-    }, timeoutMs);
+    const timer = setTimeout(
+      () => {
+        req.destroy();
+        finish(undefined);
+      },
+      Math.max(50, timeoutMs),
+    );
     timer.unref();
 
     req.on("error", () => finish(undefined));
@@ -327,12 +449,11 @@ function singleHealthzProbe(
       res.on("end", () => {
         const rttMs = Math.max(1, Math.round(performance.now() - startedAt));
         const meta = truncated
-          ? { accepting: true, load: 0 }
+          ? { accepting: true }
           : parseHealthzMeta(Buffer.concat(chunks).toString("utf8"));
         finish({
           rttMs,
-          accepting: meta.accepting,
-          load: meta.load,
+          ...meta,
         });
       });
       res.on("error", () => finish(undefined));
@@ -343,7 +464,7 @@ function singleHealthzProbe(
 
 /**
  * Probes a candidate relay node's `/healthz` endpoint multiple times to measure RTT,
- * short-term packet loss / connect instability, and optional JSON load/accepting metadata.
+ * short-term connect instability, and optional JSON capacity/accepting/reason metadata.
  */
 export async function probeRelayV2Node(
   url: string,
@@ -352,15 +473,14 @@ export async function probeRelayV2Node(
   const totalCount = Math.max(1, options.probes ?? DEFAULT_PROBE_COUNT);
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const rttSamples: number[] = [];
-  let accepting = true;
-  let load = 0;
+  let lastMeta: Omit<SingleHealthzSample, "rttMs"> = { accepting: true };
 
   for (let i = 0; i < totalCount; i += 1) {
     const sample = await singleHealthzProbe(url, timeoutMs);
     if (sample !== undefined) {
       rttSamples.push(sample.rttMs);
-      accepting = sample.accepting;
-      load = sample.load;
+      const { rttMs: _rtt, ...meta } = sample;
+      lastMeta = meta;
     }
   }
 
@@ -376,12 +496,11 @@ export async function probeRelayV2Node(
   rttSamples.sort((a, b) => a - b);
   const medianRtt = rttSamples[Math.floor(rttSamples.length / 2)]!;
   const lostCount = totalCount - rttSamples.length;
-  const score = computeRelayV2NodeScore({ rttMs: medianRtt, lostCount, load });
+  const score = computeRelayV2NodeScore({ rttMs: medianRtt, lostCount });
   return {
     reachable: true,
     rttMs: medianRtt,
-    accepting,
-    load,
+    ...lastMeta,
     successCount: rttSamples.length,
     totalCount,
     score,
@@ -398,46 +517,98 @@ function normalizeProbeResult(raw: RelayV2NodeProbeInput): RelayV2NodeProbeResul
     };
   }
   const accepting = raw.accepting !== false;
-  const load = clampLoad(raw.load);
+  const load = parseOptionalClampedLoad(raw.load);
+  const activeConns = parseOptionalNonNegativeInt(raw.activeConns);
+  const capacity = parseOptionalNonNegativeInt(raw.capacity);
+  const reason =
+    typeof raw.reason === "string" && raw.reason.trim().length > 0 ? raw.reason.trim() : undefined;
   const lostCount = Math.max(0, raw.totalCount - raw.successCount);
   const score =
     raw.score !== undefined && Number.isFinite(raw.score)
       ? raw.score
-      : computeRelayV2NodeScore({ rttMs: raw.rttMs ?? 0, lostCount, load });
+      : computeRelayV2NodeScore({ rttMs: raw.rttMs ?? 0, lostCount });
   return {
     reachable: true,
     ...(raw.rttMs !== undefined ? { rttMs: raw.rttMs } : {}),
     accepting,
-    load,
+    ...(load !== undefined ? { load } : {}),
+    ...(activeConns !== undefined ? { activeConns } : {}),
+    ...(capacity !== undefined ? { capacity } : {}),
+    ...(reason !== undefined ? { reason } : {}),
     successCount: raw.successCount,
     totalCount: raw.totalCount,
     score,
   };
 }
 
+function probeUtilization(probe: RelayV2NodeProbeResult | undefined): number {
+  if (!probe || !probe.reachable) return Number.POSITIVE_INFINITY;
+  if (probe.capacity !== undefined && probe.capacity > 0 && probe.activeConns !== undefined) {
+    return probe.activeConns / probe.capacity;
+  }
+  if (probe.load !== undefined) {
+    return probe.load;
+  }
+  // Plain-text "ok" has unknown load/capacity -> never assume guaranteed empty (0).
+  return UNKNOWN_UTILIZATION;
+}
+
+export function stableRelayV2NodeTieHash(hostId: string, nodeId: string): number {
+  const digest = createHash("sha256").update(`${hostId}\0${nodeId}`).digest();
+  return digest.readUInt32BE(0);
+}
+
+async function runBoundedProbe(
+  url: string,
+  probeFn: RelayV2NodeProber,
+  remainingMs: number,
+): Promise<RelayV2NodeProbeResult> {
+  const capMs = Math.max(50, Math.min(DEFAULT_PROBE_TIMEOUT_MS * DEFAULT_PROBE_COUNT, remainingMs));
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const raw = await Promise.race<RelayV2NodeProbeInput | undefined>([
+      probeFn(url, { timeoutMs: Math.min(DEFAULT_PROBE_TIMEOUT_MS, capMs) }),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), capMs);
+        timer.unref();
+      }),
+    ]);
+    if (!raw) {
+      return {
+        reachable: false,
+        successCount: 0,
+        totalCount: DEFAULT_PROBE_COUNT,
+        score: Number.POSITIVE_INFINITY,
+      };
+    }
+    return normalizeProbeResult(raw);
+  } catch {
+    return {
+      reachable: false,
+      successCount: 0,
+      totalCount: DEFAULT_PROBE_COUNT,
+      score: Number.POSITIVE_INFINITY,
+    };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
- * Concurrently probes candidate nodes and orders them by reachability, soft-capacity acceptance,
- * load-aware latency+loss score (`rttMs + lossPenalty + round(load * 200)`), optional stickiness
- * for an already-connected healthy node, tier preference (official ahead of community on equal
- * score), and weight.
- *
- * Nodes reporting `accepting: false` are excluded whenever at least one reachable node is
- * accepting; if all reachable nodes report `accepting: false`, they are kept and ranked by
- * lowest load+RTT score so users are never stranded.
+ * Concurrently probes all given nodes within a bounded total budget and returns each node
+ * paired with its probe result (preserving catalog order).
  */
-export async function rankRelayV2Nodes(
+export async function probeRelayV2Nodes(
   candidates: readonly RelayV2DirectoryNode[],
   probeFn: RelayV2NodeProber = probeRelayV2Node,
   options: {
-    concurrency?: number | undefined;
-    currentNodeUrl?: string | undefined;
-    stickinessBonusMs?: number | undefined;
+    readonly concurrency?: number | undefined;
+    readonly totalBudgetMs?: number | undefined;
   } = {},
 ): Promise<RelayV2RankedNode[]> {
-  if (candidates.length <= 1) {
-    return candidates.map((node) => ({ ...node }));
-  }
-
+  if (candidates.length === 0) return [];
+  const totalBudgetMs = Math.max(100, options.totalBudgetMs ?? DEFAULT_RANK_TOTAL_BUDGET_MS);
+  const deadline = Date.now() + totalBudgetMs;
   const concurrency = Math.max(
     1,
     Math.min(candidates.length, options.concurrency ?? DEFAULT_PROBE_CONCURRENCY),
@@ -450,120 +621,215 @@ export async function rankRelayV2Nodes(
       const idx = cursor;
       cursor += 1;
       const node = candidates[idx]!;
-      let probe: RelayV2NodeProbeResult;
-      try {
-        probe = normalizeProbeResult(await probeFn(node.url));
-      } catch {
-        probe = {
-          reachable: false,
-          successCount: 0,
-          totalCount: DEFAULT_PROBE_COUNT,
-          score: Number.POSITIVE_INFINITY,
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        results[idx] = {
+          ...node,
+          probe: {
+            reachable: false,
+            successCount: 0,
+            totalCount: DEFAULT_PROBE_COUNT,
+            score: Number.POSITIVE_INFINITY,
+          },
         };
+        continue;
       }
+      const probe = await runBoundedProbe(node.url, probeFn, remainingMs);
       results[idx] = { ...node, probe };
     }
   });
 
   await Promise.all(workers);
+  return results;
+}
 
-  const hasAcceptingReachable = results.some(
-    (item) => item.probe?.reachable && item.probe.accepting !== false,
-  );
-  const pool = hasAcceptingReachable
-    ? results.filter((item) => !(item.probe?.reachable && item.probe.accepting === false))
-    : results;
-
-  const currentUrlLower = options.currentNodeUrl
-    ? toHttpOriginBase(options.currentNodeUrl)?.toLowerCase()
+/**
+ * Ranks pre-probed or freshly-probed official candidate nodes using zero-tuning capacity
+ * scheduling:
+ * 1. Exclude unreachable and non-accepting quota/draining nodes (`quota_draining`,
+ *    `quota_exceeded`, `draining`).
+ * 2. Prefer `accepting: true` nodes; fall back to `soft_full` nodes only when all reachable
+ *    usable nodes are `soft_full`. If all nodes are quota-draining/exceeded/draining/unreachable,
+ *    return `[]` so the Host backs off cleanly instead of false-online registration.
+ * 3. Compute the 30ms speed tier (`bestScore + 30ms`) from the fastest reliable node.
+ * 4. Inside the 30ms speed tier, sort by `activeConns / capacity` ascending (unknown legacy
+ *    plain-text `"ok"` treated as 0.5, not 0). Break ties deterministically via hash of
+ *    `(hostId, nodeId)` so simultaneous restarts spread across equal nodes.
+ */
+export function sortProbedRelayV2Nodes(
+  probed: readonly RelayV2RankedNode[],
+  options: {
+    readonly hostId?: string | undefined;
+    readonly speedTierMs?: number | undefined;
+    readonly excludeUrls?: ReadonlySet<string> | undefined;
+  } = {},
+): RelayV2RankedNode[] {
+  const excluded = options.excludeUrls
+    ? new Set(
+        [...options.excludeUrls]
+          .map((u) => toHttpOriginBase(u, { allowInsecureHttp: true })?.toLowerCase())
+          .filter((u): u is string => Boolean(u)),
+      )
     : undefined;
-  const stickinessBonusMs = Math.max(0, options.stickinessBonusMs ?? DEFAULT_STICKINESS_BONUS_MS);
-  const effectiveScore = (item: RelayV2RankedNode): number => {
-    const base = item.probe?.score ?? Number.POSITIVE_INFINITY;
-    if (!Number.isFinite(base)) return base;
-    if (
-      currentUrlLower !== undefined &&
-      item.url.toLowerCase() === currentUrlLower &&
-      item.probe?.reachable &&
-      item.probe.accepting !== false
-    ) {
-      return base - stickinessBonusMs;
+
+  const eligible = probed.filter((item) => {
+    if (!item.healthy || item.tier !== "official") return false;
+    if (excluded?.has(item.url.toLowerCase())) return false;
+    return true;
+  });
+
+  const acceptingPool = eligible.filter(
+    (item) =>
+      item.probe?.reachable === true &&
+      item.probe.accepting !== false &&
+      !isRelayV2ProbeUnusableReason(item.probe.reason),
+  );
+  const softFullPool = eligible.filter(
+    (item) =>
+      item.probe?.reachable === true &&
+      item.probe.accepting === false &&
+      !isRelayV2ProbeUnusableReason(item.probe.reason),
+  );
+
+  const pool = acceptingPool.length > 0 ? acceptingPool : softFullPool;
+  if (pool.length === 0) return [];
+
+  const speedTierMs = Math.max(0, options.speedTierMs ?? DEFAULT_SPEED_TIER_MS);
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const item of pool) {
+    const score = item.probe?.score ?? Number.POSITIVE_INFINITY;
+    if (score < bestScore) bestScore = score;
+  }
+  const tierCutoff = Number.isFinite(bestScore) ? bestScore + speedTierMs : bestScore;
+  const hostId = options.hostId ?? "";
+
+  const compareTieBreak = (a: RelayV2RankedNode, b: RelayV2RankedNode): number => {
+    if (hostId) {
+      const ha = stableRelayV2NodeTieHash(hostId, a.id);
+      const hb = stableRelayV2NodeTieHash(hostId, b.id);
+      if (ha !== hb) return ha - hb;
     }
-    return base;
+    return a.id.localeCompare(b.id);
   };
 
-  return pool.sort((a, b) => {
-    const aReachable = a.probe?.reachable ? 1 : 0;
-    const bReachable = b.probe?.reachable ? 1 : 0;
-    if (aReachable !== bReachable) return bReachable - aReachable;
+  return [...pool].sort((a, b) => {
+    const aScore = a.probe?.score ?? Number.POSITIVE_INFINITY;
+    const bScore = b.probe?.score ?? Number.POSITIVE_INFINITY;
+    const aInTier = aScore <= tierCutoff;
+    const bInTier = bScore <= tierCutoff;
+    if (aInTier !== bInTier) return aInTier ? -1 : 1;
 
-    const aScore = effectiveScore(a);
-    const bScore = effectiveScore(b);
+    if (aInTier && bInTier) {
+      const aUtil = probeUtilization(a.probe);
+      const bUtil = probeUtilization(b.probe);
+      if (aUtil !== bUtil) return aUtil - bUtil;
+      return compareTieBreak(a, b);
+    }
+
     if (aScore !== bScore) return aScore - bScore;
-
-    const aLoad = a.probe?.load ?? 0;
-    const bLoad = b.probe?.load ?? 0;
-    if (aLoad !== bLoad) return aLoad - bLoad;
-
-    if (a.tier !== b.tier) return a.tier === "official" ? -1 : 1;
-    if (a.weight !== b.weight) return b.weight - a.weight;
-    return a.id.localeCompare(b.id);
+    const aUtil = probeUtilization(a.probe);
+    const bUtil = probeUtilization(b.probe);
+    if (aUtil !== bUtil) return aUtil - bUtil;
+    return compareTieBreak(a, b);
   });
+}
+
+export async function rankRelayV2Nodes(
+  candidates: readonly RelayV2DirectoryNode[],
+  probeFn: RelayV2NodeProber = probeRelayV2Node,
+  options: {
+    readonly concurrency?: number | undefined;
+    readonly totalBudgetMs?: number | undefined;
+    readonly hostId?: string | undefined;
+    readonly speedTierMs?: number | undefined;
+    readonly excludeUrls?: ReadonlySet<string> | undefined;
+  } = {},
+): Promise<RelayV2RankedNode[]> {
+  const probed = await probeRelayV2Nodes(candidates, probeFn, {
+    concurrency: options.concurrency,
+    totalBudgetMs: options.totalBudgetMs,
+  });
+  return sortProbedRelayV2Nodes(probed, {
+    hostId: options.hostId,
+    speedTierMs: options.speedTierMs,
+    excludeUrls: options.excludeUrls,
+  });
+}
+
+function deriveNodeStatus(
+  node: RelayV2DirectoryNode,
+  probe?: RelayV2NodeProbeResult,
+): WebRelayV2NodeStatus {
+  if (!node.healthy) return "unavailable";
+  if (!probe) return "healthy";
+  if (!probe.reachable || isRelayV2ProbeUnusableReason(probe.reason)) return "unavailable";
+  if (probe.accepting === false) return "busy";
+  return "healthy";
 }
 
 export function toWebRelayV2Nodes(
   nodes: readonly RelayV2DirectoryNode[],
-  rttByUrl?: ReadonlyMap<string, number>,
+  probeByUrl?: ReadonlyMap<string, RelayV2NodeProbeResult>,
 ): WebRelayV2Node[] {
-  return nodes.map((node) => {
-    const rttMs = rttByUrl?.get(node.url);
-    return {
-      id: node.id,
-      url: node.url,
-      ...(node.region ? { region: node.region } : {}),
-      ...(node.label ? { label: node.label } : {}),
-      tier: node.tier,
-      healthy: node.healthy,
-      ...(rttMs !== undefined ? { rttMs } : {}),
-    };
-  });
+  return nodes
+    .filter((node) => node.tier === "official")
+    .map((node) => {
+      const probe = probeByUrl?.get(node.url);
+      const status = deriveNodeStatus(node, probe);
+      return {
+        id: node.id,
+        url: node.url,
+        ...(node.region ? { region: node.region } : {}),
+        ...(node.label ? { label: node.label } : {}),
+        tier: "official",
+        healthy: node.healthy,
+        ...(probe?.accepting !== undefined ? { accepting: probe.accepting } : {}),
+        status,
+        ...(probe?.rttMs !== undefined ? { rttMs: probe.rttMs } : {}),
+      };
+    });
 }
 
 /**
- * Resolves privacy-preserving failover sibling node URLs for a failed Relay v2 URL:
- * - Official directory nodes (including built-in `ws.chost.dev`) only fail over to healthy official nodes.
- * - Community directory nodes may fail over to healthy official and community nodes.
- * - Private/self-hosted URLs not in the directory return `[]` so private hosts never probe public relays.
+ * Resolves privacy-preserving official failover sibling node URLs for a failed Relay v2 URL:
+ * - Recognizes official directory nodes (including retired `healthy: false` official nodes and
+ *   built-in `ws.chost.dev`), and only returns healthy official siblings.
+ * - Never re-injects `ws.chost.dev` when the catalog explicitly marks it `healthy: false`.
+ * - Private/self-hosted URLs not in the official directory return `[]`.
  */
 export function findSiblingRelayV2Nodes(
   failedRelayUrl: string,
   catalog: readonly RelayV2DirectoryNode[],
 ): string[] {
-  const normalizedFailed = toHttpOriginBase(failedRelayUrl)?.toLowerCase();
+  const normalizedFailed = toHttpOriginBase(failedRelayUrl, {
+    allowInsecureHttp: true,
+  })?.toLowerCase();
   if (!normalizedFailed) return [];
 
   const officialDefaultLower = OFFICIAL_RELAY_V2_URL.toLowerCase();
-  const matched = catalog.find((node) => node.url.toLowerCase() === normalizedFailed);
+  const matched = catalog.find(
+    (node) => node.tier === "official" && node.url.toLowerCase() === normalizedFailed,
+  );
   const isOfficialDefault = normalizedFailed === officialDefaultLower;
   if (!matched && !isOfficialDefault) {
     return [];
   }
 
-  const allowCommunity = matched?.tier === "community";
   const siblings: string[] = [];
   const seen = new Set<string>([normalizedFailed]);
 
   for (const node of catalog) {
-    if (!node.healthy) continue;
-    if (node.tier === "community" && !allowCommunity) continue;
+    if (node.tier !== "official" || !node.healthy) continue;
     const key = node.url.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     siblings.push(node.url);
   }
 
-  // Always include the built-in official relay as final fallback if absent from catalog.
-  if (!seen.has(officialDefaultLower)) {
+  const defaultInCatalog = catalog.find(
+    (node) => node.tier === "official" && node.url.toLowerCase() === officialDefaultLower,
+  );
+  if (!seen.has(officialDefaultLower) && defaultInCatalog === undefined) {
     siblings.push(OFFICIAL_RELAY_V2_URL);
   }
 

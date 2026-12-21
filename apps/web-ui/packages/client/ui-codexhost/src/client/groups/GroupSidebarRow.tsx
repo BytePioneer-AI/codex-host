@@ -186,7 +186,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       }}
     >
       <span className={css.avatarSlot}>
-        <GroupAvatarStack members={room.members} size="xs" />
+        <GroupAvatarStack members={room.members} avatar={room.avatar} size="xs" />
       </span>
       <span
         className={css.title}

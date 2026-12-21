@@ -148,6 +148,66 @@ describe("TextPreview native selection formatting and delivery", () => {
     ).toBeUndefined();
   });
 
+  it("routes file quotes and notes to the owning panel without falling through on rejection or navigation", () => {
+    const add = vi.fn(() => true);
+    const addResponseAnnotation = vi.fn();
+    const dispatchEvent = vi.fn(() => false);
+    let room: string | null | undefined = "review";
+    const params = {
+      filePath: "src/payment.ts",
+      range: { startLine: 7, endLine: 8 },
+      inputActions: { addResponseAnnotation },
+      dispatchEvent,
+      destination: {
+        owner: room,
+        sessionId: "member",
+        composer: { getSnapshot: () => room, subscribe: () => () => {}, add },
+      },
+    };
+    const draft = {
+      text: "  const key = id;  ",
+      anchor: { answerKey: "preview-document", start: 0, end: 15 },
+    };
+    expect(deliverPreviewSelection({ ...params, draft })).toBe(true);
+    expect(
+      deliverPreviewSelection({ ...params, draft: { ...draft, annotation: "  retry? " } }),
+    ).toBe(true);
+    const text = "src/payment.ts:L7-L8\nconst key = id;";
+    expect(add.mock.calls).toEqual([
+      ["review", "member", { text }],
+      ["review", "member", { text, annotation: "retry?" }],
+    ]);
+    add.mockReturnValue(false);
+    expect(deliverPreviewSelection({ ...params, draft })).toBe(false);
+    room = "release";
+    expect(deliverPreviewSelection({ ...params, draft })).toBe(false);
+    room = null;
+    expect(deliverPreviewSelection({ ...params, draft })).toBe(false);
+    room = undefined;
+    expect(
+      deliverPreviewSelection({
+        ...params,
+        draft,
+        destination: { ...params.destination, owner: undefined },
+      }),
+    ).toBe(false);
+    expect(add).toHaveBeenCalledTimes(3);
+    expect(dispatchEvent).not.toHaveBeenCalled();
+    expect(addResponseAnnotation).not.toHaveBeenCalled();
+
+    // The same retained file tab can be used in a regular conversation again.
+    room = null;
+    expect(
+      deliverPreviewSelection({
+        ...params,
+        draft,
+        destination: { ...params.destination, owner: null },
+      }),
+    ).toBe(true);
+    expect(dispatchEvent).toHaveBeenCalledOnce();
+    expect(addResponseAnnotation).not.toHaveBeenCalled();
+  });
+
   it("hands off to fullscreen floating chat when preview-quote-ask is defaultPrevented", () => {
     const addResponseAnnotation = vi.fn(() => "response-annotation-1");
     let capturedDetail: PreviewQuoteAskDetail | undefined;

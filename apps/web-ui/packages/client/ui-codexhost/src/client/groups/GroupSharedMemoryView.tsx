@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { Maximize2, Minimize2 } from "lucide-react";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_BYTES,
@@ -135,34 +136,10 @@ function isMacLikePlatform(): boolean {
 }
 
 function ExpandToggleIcon({ expanded }: { readonly expanded: boolean }): ReactNode {
-  return (
-    <svg
-      width={14}
-      height={14}
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.4}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {expanded ? (
-        <>
-          <path d="M6 2.5V6H2.5" />
-          <path d="M10 13.5V10H13.5" />
-          <path d="M2.5 2.5L6 6" />
-          <path d="M13.5 13.5L10 10" />
-        </>
-      ) : (
-        <>
-          <path d="M9.5 2.5H13.5V6.5" />
-          <path d="M6.5 13.5H2.5V9.5" />
-          <path d="M13.5 2.5L9.25 6.75" />
-          <path d="M2.5 13.5L6.75 9.25" />
-        </>
-      )}
-    </svg>
+  return expanded ? (
+    <Minimize2 size={14} strokeWidth={1.75} aria-hidden="true" />
+  ) : (
+    <Maximize2 size={14} strokeWidth={1.75} aria-hidden="true" />
   );
 }
 

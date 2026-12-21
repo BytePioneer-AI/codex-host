@@ -137,6 +137,11 @@ export interface ISessions {
    */
   syncSummary?(sessionId: SessionId): boolean;
   /**
+   * Synchronously project every processed list change (including removals) into `list` before the next frame flush.
+   * @returns the latest `list` state.
+   */
+  syncList?(): SessionListState;
+  /**
    * Set this browser's archive query scope and refresh when it changes.
    * Reconnects and automatic refreshes reuse the choice; no Host-global setting is written.
    * @param includeArchived - whether list queries should include archived summaries.

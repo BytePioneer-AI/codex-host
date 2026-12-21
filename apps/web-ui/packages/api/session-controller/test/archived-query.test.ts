@@ -906,6 +906,43 @@ it("publishes buffered and fetched summaries before requestAnimationFrame fires 
   }
 });
 
+it("publishes a processed Session removal before requestAnimationFrame fires on syncList", async () => {
+  const removed = SessionId("removed-before-frame");
+  const kept = SessionId("kept-sibling");
+  const frames: FrameRequestCallback[] = [];
+  const originalRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  }) as typeof globalThis.requestAnimationFrame;
+
+  const ctx = new Context();
+  const sessions = new ClientSessions(ctx, {
+    session: { list: async () => ok([]) },
+  } as unknown as SessionRemotes);
+
+  try {
+    sessions.handleSessionAdded(row(removed));
+    sessions.handleSessionAdded(row(kept));
+    expect(sessions.syncList?.().byId[removed]?.id).toBe(removed);
+
+    // The removal stays buffered, so the published list still carries the row until the frame flush.
+    sessions.handleSessionRemoved(removed);
+    expect(sessions.list.getSnapshot().byId[removed]?.id).toBe(removed);
+    expect(sessions.syncList?.().byId[removed]).toBeUndefined();
+    expect(sessions.syncList?.().byId[kept]?.id).toBe(kept);
+    expect(sessions.list.getSnapshot().byId[removed]).toBeUndefined();
+
+    // The frame flush publishes the same state.
+    for (const frame of frames.splice(0)) frame(16);
+    expect(sessions.list.getSnapshot().byId[removed]).toBeUndefined();
+    expect(sessions.list.getSnapshot().byId[kept]?.id).toBe(kept);
+  } finally {
+    globalThis.requestAnimationFrame = originalRaf;
+    await ctx.fiber.dispose();
+  }
+});
+
 it("clones toolOutputs in captureView, clears cachedJournal after successful open while keeping it on failure, and avoids caching depth-truncated frozen sub-objects", async () => {
   // 1. Depth-truncated frozen sub-object must not pollute immutableObjectBytes cache.
   const deepPayload = Object.freeze({ text: "z".repeat(1_000) });

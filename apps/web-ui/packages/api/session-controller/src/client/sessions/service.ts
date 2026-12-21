@@ -567,6 +567,12 @@ export class ClientSessions implements ISessions {
     return this.list.getSnapshot().byId[sessionId] !== undefined;
   }
 
+  /** Synchronously project the latest processed list state before the next frame flush. */
+  syncList(): SessionListState {
+    if (!this.closed) this.projectList();
+    return this.list.getSnapshot();
+  }
+
   loadMore(workspaceId?: WorkspaceId): Promise<void> {
     return this.manager.loadMore(workspaceId);
   }

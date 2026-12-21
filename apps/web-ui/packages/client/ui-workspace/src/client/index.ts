@@ -556,14 +556,15 @@ export function apply(ctx: Context): void {
     }
     // A partial response confirms the parent even before the archive push updates the snapshot.
     // Without a confirmed outcome, an unarchived parent is restored while it is still listed
-    // and deleted once it has left the Session list.
+    // and deleted once it has left the Session list. The list is read through its latest
+    // processed state, because a removal is published to `list` only on the next frame.
     notify(
       archiveCompletionNotice(
         sessionId,
         archiveParentOutcome(
           partialError,
           sessionId,
-          sessions.list.getSnapshot(),
+          sessions.syncList?.() ?? sessions.list.getSnapshot(),
           workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
         ),
         { stopActivity, failedChildren },

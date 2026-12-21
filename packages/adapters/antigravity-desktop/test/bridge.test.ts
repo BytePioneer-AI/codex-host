@@ -116,7 +116,8 @@ function startSidecar(
             ],
           },
         };
-      if (method === "SendUserCascadeMessage" && send) return send(method, body);
+      if ((method === "SendUserCascadeMessage" || method === "CancelCascadeInvocation") && send)
+        return send(method, body);
       requests.push({ method, body });
       if (method === "StartCascade") await onCreate?.();
       return method === "StartCascade" ? body : {};
@@ -312,6 +313,124 @@ it("publishes live tool names only for the pending request before Stop", async (
     await finish();
     await pending;
   }
+});
+
+it("cancels a bound request through the Hub and resumes after its Stop without replaying it", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(6000);
+  const input = { cwd: home, text: "test", model: "flash_lite" };
+  const first = await client.start(input, signal);
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const user = { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0] };
+  const task = {
+    step_index: 1,
+    type: "SYSTEM_MESSAGE",
+    source: "SYSTEM",
+    status: "DONE",
+    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T00:00:00Z sender=${app}/task-1 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 30s: example\n</SYSTEM_MESSAGE>`,
+  };
+  await writeFile(file, [user, task].map((row) => JSON.stringify(row)).join("\n"));
+  await client.cancel(first.requestId, signal);
+  expect(requests).toEqual([{ method: "CancelCascadeInvocation", body: { cascadeId: app } }]);
+  await expect(client.history(app, home)).rejects.toMatchObject({ code: "sessionBusy" });
+  await handleStop(home, {
+    conversationId: app,
+    rootConversationId: app,
+    transcriptPath: file,
+    hookEventName: "Stop",
+    terminationReason: "USER_CANCELED",
+  });
+  const follow = { ...input, conversationId: app };
+  const next = await client.start(follow, signal);
+  // The old Bridge wait still holds the first ID, but the Sidecar has moved on.
+  await expect(client.cancel(first.requestId, signal)).rejects.toMatchObject({
+    code: "invalidState",
+  });
+  expect((await client.wait(first.requestId, signal)).status).toBe("cancelled");
+  await finish();
+  expect((await client.wait(next.requestId, signal)).reply).toBe("answer 1");
+  expect(requests).toEqual([{ method: "CancelCascadeInvocation", body: { cascadeId: app } }]);
+  expect(prompts).toHaveLength(2);
+});
+
+it("refuses to interrupt a manual native input that superseded the Host request", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(5000);
+  const first = await client.start({ cwd: home, text: "test", model: "flash_lite" }, signal);
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const user = { type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0] };
+  for (const content of ["manual", "quoting the previous turn\n" + prompts[0]]) {
+    await writeFile(
+      file,
+      [user, { ...user, content }]
+        .map((row, step_index) => JSON.stringify({ ...row, step_index }))
+        .join("\n"),
+    );
+    await expect(client.cancel(first.requestId, signal)).rejects.toMatchObject({
+      code: "invalidState",
+    });
+  }
+  expect(requests).toEqual([]);
+  expect(await readdir(join(dataRoot(home), "completed"))).toEqual([]);
+});
+
+it("keeps the request pending when cancellation fails and allows a retry", async () => {
+  await close();
+  let refused = true;
+  close = await startSidecar(undefined, undefined, async (method) => {
+    if (method !== "CancelCascadeInvocation" || refused) throw new Error("private failure");
+    return {};
+  });
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(3000);
+  const first = await client.start({ cwd: home, text: "test", model: "flash_lite" }, signal);
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(
+    file,
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      content: prompts[0],
+    }),
+  );
+  await expect(client.cancel(first.requestId, signal)).rejects.toMatchObject({
+    code: "nativeFailure",
+  });
+  await expect(client.history(app, home)).rejects.toMatchObject({ code: "sessionBusy" });
+  refused = false;
+  await client.cancel(first.requestId, signal);
+  await finish();
+  expect(await client.wait(first.requestId, signal)).toMatchObject({
+    status: "succeeded",
+    reply: "answer 0",
+  });
+});
+
+it("handles an interrupt before the native writer flushes the first input", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(3000);
+  const first = await client.start({ cwd: home, text: "test", model: "flash_lite" }, signal);
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  await Promise.all([
+    client.cancel(first.requestId, signal),
+    new Promise<void>((resolve) => setTimeout(resolve, 100)).then(() =>
+      writeFile(
+        file,
+        JSON.stringify({
+          step_index: 0,
+          type: "USER_INPUT",
+          source: "USER_EXPLICIT",
+          content: prompts[0],
+        }),
+      ),
+    ),
+  ]);
+  expect(requests).toEqual([{ method: "CancelCascadeInvocation", body: { cascadeId: app } }]);
 });
 
 it("rejects a pipe request without the per-launch secret", async () => {

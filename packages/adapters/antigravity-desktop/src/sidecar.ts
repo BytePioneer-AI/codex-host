@@ -18,7 +18,7 @@ import {
 import { localHub, orchestrate, readMenu, type HubCall } from "./desktop-hub.js";
 import { discardAbandonedPreparations, publish, submission } from "./submission.js";
 import { executorBoundary } from "./cancel.js";
-import { finishBinding, recheckStop } from "./stop.js";
+import { canCancel, finishBinding, recheckStop } from "./stop.js";
 import { result } from "./receipt.js";
 import { findSource } from "./native-import.js";
 import { dataRoot, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
@@ -286,8 +286,39 @@ export async function serve(
     }
   }
 
-  // An unpredictable, per-process named pipe keeps this local. No TCP listener
-  // or generic agentapi proxy; callers may only start a managed text request.
+  async function cancel(
+    { conversationId, requestId, cwd }: Receipt & { cwd: string },
+    closed: () => boolean,
+  ) {
+    if (!isId(conversationId) || !isId(requestId) || typeof cwd !== "string" || !isAbsolute(cwd))
+      throw failure("invalidRequest");
+    // Serialize with follow-ups until the Hub has answered. An old interrupt
+    // must never overtake the next submission on the same conversation.
+    if (sending.has(conversationId)) throw failure("sessionBusy");
+    sending.add(conversationId);
+    try {
+      const session = await conversation(home, conversationId, cwd);
+      if (session.turns.at(-1)?.requestId !== requestId) throw failure("invalidState");
+      const receipt = { conversationId, requestId };
+      await recheckStop(home, receipt);
+      const call = hub ?? (await localHub(home));
+      if (!(await canCancel(home, receipt)) || closed()) throw failure("invalidState");
+      // Match the Desktop interrupt command. Do not force-stop the tree or kill background tasks.
+      const response = await call("CancelCascadeInvocation", { cascadeId: conversationId });
+      if (
+        !response ||
+        typeof response !== "object" ||
+        Array.isArray(response) ||
+        "error" in response
+      )
+        throw failure("protocolError");
+      return receipt;
+    } finally {
+      sending.delete(conversationId);
+    }
+  }
+
+  // The authenticated pipe exposes only managed operations, never arbitrary Hub calls.
   const key = randomUUID();
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -296,7 +327,7 @@ export async function serve(
       return;
     }
     try {
-      if (req.method !== "POST" || !["/ping", "/start"].includes(req.url ?? ""))
+      if (req.method !== "POST" || !["/ping", "/start", "/cancel"].includes(req.url ?? ""))
         throw failure("invalidRequest");
       let raw = "";
       for await (const chunk of req.setEncoding("utf8")) {
@@ -317,8 +348,10 @@ export async function serve(
         throw failure("configurationRequired");
       const output =
         req.url === "/ping"
-          ? { version: 4, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
-          : await submit(data, projectId);
+          ? { version: 5, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
+          : req.url === "/cancel"
+            ? await cancel(data, () => res.destroyed)
+            : await submit(data, projectId);
       res.end(JSON.stringify(output));
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -331,6 +364,7 @@ export async function serve(
               "sessionBusy",
               "sessionNotFound",
               "invalidRequest",
+              "invalidState",
               "configurationRequired",
               "protocolError",
             ].includes(code)

@@ -39,6 +39,7 @@ export interface Bridge {
   ping(): Promise<Menu>;
   recoverThread?(): Promise<Receipt | undefined>;
   start(input: Start, signal: AbortSignal, turnId?: string): Promise<Receipt>;
+  cancel(requestId: string, signal: AbortSignal): Promise<void>;
   wait(
     requestId: string,
     signal: AbortSignal,
@@ -89,7 +90,7 @@ export async function conversation(
   return { cwd: data.cwd, turns: data.turns };
 }
 
-// Only start and availability cross the pipe. Replies are durable even after the
+// Only control requests cross the pipe. Replies are durable even after the
 // native process exits, and reading a snapshot never sends a prompt to the App.
 async function call(
   root: string,
@@ -132,7 +133,7 @@ async function call(
         });
       },
     );
-    req.setTimeout(path === "/ping" ? 3000 : submissionTimeout, () =>
+    req.setTimeout(path === "/start" ? submissionTimeout : path === "/cancel" ? 8000 : 3000, () =>
       req.destroy(new Error("Sidecar timeout")),
     );
     req.on("error", () => reject(failure("unavailable")));
@@ -205,7 +206,7 @@ export async function connect(
   threadId?: string,
 ): Promise<Bridge> {
   const root = dataRoot(home);
-  const live = new Map<string, { conversationId: string; text: string }>();
+  const live = new Map<string, { conversationId: string; text: string; cwd: string }>();
   return {
     async recoverThread() {
       if (!threadId || !cwd || importedId) return;
@@ -216,7 +217,7 @@ export async function connect(
     async ping() {
       const response = await call(root, "/ping", { cwd, importedId });
       const ping = response as { version?: number; menu?: Menu };
-      if (ping?.version !== 4 || !ping.menu?.rows?.length) throw failure("protocolError");
+      if (ping?.version !== 5 || !ping.menu?.rows?.length) throw failure("protocolError");
       return ping.menu;
     },
     async start(input, signal, turnId: string = randomUUID()) {
@@ -250,8 +251,25 @@ export async function connect(
       ) {
         throw failure("protocolError");
       }
-      live.set(receipt.requestId, { conversationId: receipt.conversationId, text: input.text });
+      live.set(receipt.requestId, {
+        conversationId: receipt.conversationId,
+        text: input.text,
+        cwd: input.cwd,
+      });
       return receipt;
+    },
+    async cancel(requestId, signal) {
+      const active = live.get(requestId);
+      if (!active) throw failure("invalidState");
+      const { conversationId, cwd } = active;
+      const ack = (await call(
+        root,
+        "/cancel",
+        { conversationId, requestId, cwd },
+        signal,
+      )) as Partial<Receipt>;
+      if (ack?.requestId !== requestId || ack.conversationId !== conversationId)
+        throw failure("protocolError");
     },
     async wait(requestId, signal, onTool) {
       const active = live.get(requestId);

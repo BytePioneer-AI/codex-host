@@ -156,6 +156,24 @@ async function findPending(
   }
 }
 
+// Background tasks send system notifications between the prompt and Stop.
+// Only a task belonging to this same conversation can continue its request.
+function taskNotification(step: Record<string, unknown>, id: string) {
+  if (
+    step.type !== "SYSTEM_MESSAGE" ||
+    step.source !== "SYSTEM" ||
+    step.status !== "DONE" ||
+    typeof step.content !== "string" ||
+    step.content.includes("[codexhost:")
+  )
+    return false;
+  const message =
+    /(?:^|<SYSTEM_MESSAGE>\r?\n)\[Message\] timestamp=\S+ sender=(\S+)\/task-\d+ priority=MESSAGE_PRIORITY_HIGH content=/u.exec(
+      step.content,
+    );
+  return message?.[1] === id;
+}
+
 async function readTurn(path: string, pending: Pending) {
   if (relative(path, await realpath(path))) return;
   const input = createReadStream(path, { encoding: "utf8" });
@@ -179,10 +197,18 @@ async function readTurn(path: string, pending: Pending) {
       )
         continue;
       if (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE") {
+        if (matched) {
+          if (!taskNotification(step, pending.conversationId)) return;
+          reply = "";
+          terminal = undefined;
+          continue;
+        }
         matched =
           ((step.type === "USER_INPUT" && step.source === "USER_EXPLICIT") ||
             (step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM")) &&
           typeof step.content === "string" &&
+          (step.type !== "SYSTEM_MESSAGE" || !/(?:^|\n)\[Message\] /u.test(step.content)) &&
+          step.content.split("[codexhost:").length === 2 &&
           step.content.split(/\r?\n/u).some((line) => line.trim() === pending.marker);
         reply = "";
         terminal = undefined;
@@ -203,6 +229,28 @@ async function readTurn(path: string, pending: Pending) {
     input.destroy();
   }
   if (matched) return { reply, terminal, inputStep };
+}
+
+// The Hub targets an entire conversation. Require the request's own native
+// input after the saved boundary, and reject a turn that has already settled.
+export async function canCancel(home: string, receipt: Receipt) {
+  const { conversationId, requestId } = receipt;
+  if (!isId(conversationId) || !isId(requestId)) return false;
+  const root = dataRoot(home);
+  const path = join(root, "pending", requestId + ".json");
+  // An immediate click can race the first input write. Retry the read, never the RPC.
+  for (const pause of [0, 75, 175, 350]) {
+    if (pause) await delay(pause);
+    const pending = await binding(path, requestId);
+    if (pending?.conversationId !== conversationId) return false;
+    const turn = await readTurn(transcriptPath(home, conversationId), pending).catch(
+      () => undefined,
+    );
+    if (!turn) continue;
+    if (turn.terminal === "CANCELED" || turn.terminal === "ERROR") return false;
+    return !(await result(root, receipt, ""));
+  }
+  return false;
 }
 
 async function publish(root: string, pending: Pending, value: object) {

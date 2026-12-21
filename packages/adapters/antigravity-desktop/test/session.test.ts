@@ -82,6 +82,7 @@ function desktop(home = cwd) {
       submissions.push(input);
       return { conversationId, requestId: randomUUID() };
     },
+    async cancel() {},
     async wait(requestId, signal) {
       const result = await pending.promise;
       signal.throwIfAborted();
@@ -169,9 +170,12 @@ describe("Antigravity Desktop public session", () => {
     const first = session.execute(prompt);
     expect(await session.execute(prompt)).toMatchObject({ error: { code: "sessionBusy" } });
     expect(accepted(await first).turnId).toBe(prompt.turnId);
-    expect(await session.execute({ type: "turn.cancel", turnId: prompt.turnId })).toMatchObject({
-      error: { code: "unsupported" },
-    });
+    // The natural final answer can win the race with an accepted cancellation.
+    expect(accepted(await session.execute({ type: "turn.cancel", turnId: prompt.turnId }))).toEqual(
+      {
+        cancellationRequested: true,
+      },
+    );
     pending.resolve({ status: "succeeded", reply: "Hi" });
     const live = await events(output);
     const snapshot = accepted(await session.readSnapshot());
@@ -342,6 +346,35 @@ describe("Antigravity Desktop public session", () => {
     await adapter.close();
     expect(await session.outputs[Symbol.asyncIterator]().next()).toMatchObject({ done: true });
     expect(submissions).toEqual([]);
+  });
+
+  it("targets only the active turn, retries a refused cancel and waits for native confirmation", async () => {
+    const { adapter, bridge, pending } = desktop();
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    const out = session.outputs[Symbol.asyncIterator]();
+    const cancel = { type: "turn.cancel", turnId: prompt.turnId } as const;
+    const sent: string[] = [];
+    bridge.cancel = async (id) => {
+      sent.push(id);
+      if (sent.length === 1) throw new Error("cancel refused");
+    };
+    accepted(await session.execute(prompt));
+    expect(
+      await session.execute({ ...cancel, turnId: hostTurnIdSchema.parse("stale") }),
+    ).toMatchObject({ error: { code: "invalidState" } });
+    expect(await session.execute(cancel)).toMatchObject({ error: { code: "nativeFailure" } });
+    const both = await Promise.all([session.execute(cancel), session.execute(cancel)]);
+    for (const result of both) expect(accepted(result)).toEqual({ cancellationRequested: true });
+    accepted(await session.execute(cancel));
+    expect(await session.execute(prompt)).toMatchObject({ error: { code: "sessionBusy" } });
+    pending.resolve({ status: "cancelled", reply: "" });
+    const turn = await events(out);
+    expect(turn.at(-1)).toMatchObject({ outcome: { status: "cancelled" } });
+    const key = accepted(await session.readSnapshot()).turns[0]!.nativeTurnRef.nativeTurnKey;
+    expect(sent).toEqual([key, key]);
+    expect(await session.execute(cancel)).toMatchObject({ error: { code: "invalidState" } });
+    await adapter.close();
+    expect(await out.next()).toMatchObject({ done: true });
   });
 
   it("preserves native cancellation and ends a failed wait with a redacted diagnostic", async () => {

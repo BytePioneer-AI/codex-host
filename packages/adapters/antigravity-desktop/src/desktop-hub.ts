@@ -24,7 +24,11 @@ type Config = {
   orchestratorModelRoles?: Roles;
 };
 type Method =
-  "GetCascadeModelConfigData" | "GetMendelFlags" | "StartCascade" | "SendUserCascadeMessage";
+  | "GetCascadeModelConfigData"
+  | "GetMendelFlags"
+  | "StartCascade"
+  | "SendUserCascadeMessage"
+  | "CancelCascadeInvocation";
 export type HubCall = (method: Method, body?: object) => Promise<unknown>;
 
 // An HTTP error alone cannot tell us whether the Hub already started work.
@@ -102,8 +106,9 @@ export async function localHub(home: string): Promise<HubCall> {
           },
         );
         req.on("error", fail);
-        req.setTimeout(method.startsWith("Get") ? 1200 : 15000, () =>
-          req.destroy(new Error("Timeout")),
+        req.setTimeout(
+          method.startsWith("Get") ? 1200 : method === "CancelCascadeInvocation" ? 5000 : 15000,
+          () => req.destroy(new Error("Timeout")),
         );
         req.end(JSON.stringify(body));
       });

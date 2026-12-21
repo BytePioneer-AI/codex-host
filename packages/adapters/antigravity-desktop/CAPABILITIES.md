@@ -9,7 +9,7 @@
 | 已验证的原生版本 | Windows App 2.41.1 的 agentapi 收发，2.42.0 的 Desktop Hub 目录 |
 | 交付范围 | 独立用户插件，受限后端 |
 | 参考插件 | Pi 的工厂和输出流、DSH 的终态上报、Antigravity CLI 的身份隔离 |
-| 最后验证 | 2026-12-21，Windows，插件 0.1.9 离线回归与隔离 Host 验收。此前用 Desktop Hub 2.42.0 核对目录 |
+| 最后验证 | 2026-12-21，Windows，插件 0.1.10 离线回归与隔离 Host 验收。此前用 Desktop Hub 2.42.0 核对目录 |
 
 ## 能力
 
@@ -20,7 +20,7 @@
 | A3 | 检查 | 必做 | P0 | 受限 | src/plugin.ts | 检查本机 Sidecar 和 Hook，登录由 App 校验 | |
 | A4 | 创建 Session | 必做 | P0 | 受限 | src/plugin.ts | 新建使用 App 为 Sidecar 分配的专属项目 | |
 | A5 | 执行 Turn | 必做 | P0 | 受限 | src/session.ts | agentapi 文本和 Stop 终态 | |
-| A6 | 取消 | 必做 | P0 | 受限 | src/session.ts | agentapi 没有取消命令，明确拒绝并提示在 App 中停止 | |
+| A6 | 取消 | 必做 | P0 | 受限 | src/session.ts | Desktop Hub 的 `CancelCascadeInvocation` 仅针对当前已绑定的请求，Stop 确认终态 | |
 | A7 | 只读快照 | 必做 | P0 | 受限 | src/session.ts | 插件回执或导入会话的可见文本 | |
 | A8 | 持久身份 + resume | 必做 | P0 | 受限 | src/session.ts | 按原生对话 ID 和本地记录恢复 | |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | src/session.ts | 同一会话串行 | |
@@ -58,7 +58,7 @@
 ## 受限与已知缺口
 
 - A3–A5、B1　目前限本机 Windows 默认安装。检查确认 Sidecar、Hook 配置和授权目录，App 校验模型登录与额度。专用项目由 App 创建，工作目录仅限定来源。仅收发文本。按当前型号和档位传递原生 ID。
-- A6　Host 主动取消返回 `unsupported`。Hook 按 `USER_CANCELED` 报告。续聊事件缺少标记时，需有本轮可见终态或该对话的原生执行记录佐证。来自 App 的取消和错误只用隔离事件验证。
+- A6　Host 通过 Sidecar 请求中断当前轮次，Hub 按原生对话 ID 执行。插件核对本轮绑定和最新输入，不强停后台任务。Hook 按 `USER_CANCELED` 报告。续聊事件缺少标记时，需有本轮可见终态或该对话的原生执行记录佐证。来自 App 的取消和错误只用隔离事件验证。
 - A7–A8　导入和普通会话均从原生日志恢复可见文本，两种会话均优先采用已配对的回执，工具执行前的进度文本不并入最终回答。插件以原生对话 ID 和保存在本机的请求 ID 恢复对应关系。首轮和续聊均先登记再提交，确认记录可用于恢复过期的会话索引。启动时回收已退出进程的未派发登记。进程创建失败或 Hub 明确拒绝时允许重试，接收状态不明时保留原请求。关闭时等候提交确认，App 继续运行。Hook 丢失时保留未决状态，阻止对同一会话重复下发。
 - B4、B15–B16　接受普通 `thread send`，复用 Host 的一次性 watch。App 不提供受管子进程身份和无人值守全权限确认。现有 `delegate start` 因执行策略受限，插件直接拒绝。Gemini 主动委派和实际 GPT 父线程唤醒不在已验收范围内。
 - C3　只读 Windows 应用版本。最新版本由用户在 App 核对，插件提供手动下载入口。
@@ -73,13 +73,14 @@
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
-| 公开会话契约 | `test/session.test.ts` | 7 项通过，包含重读时用量去重、用量缺失、模型与档位切换、首次提交、续聊、互斥、关闭、取消与权限拒绝 |
-| 原生边界 | `test/stop.test.ts` 和 `test/bridge.test.ts` | 52 项通过，含延迟取消和失败、无正文终态、Orchestrator 候选记录、agentapi 启动失败、派发前退出、Hub 拒绝与接收不明、延迟回写、实时工具去重、首轮与续聊提交恢复、过期索引、无标记取消、早到与过期的 Stop、残留绑定、Orchestrator 参数、多工作区、App 追加、工具名、编号重置、非目标过滤、终态、工具内容过滤、并发回执、断线、禁用 Hook、管道鉴权与目录校验 |
+| 公开会话契约 | `test/session.test.ts` | 8 项通过，含取消幂等与拒绝重试、重读时用量去重、用量缺失、模型与档位切换、首次提交、续聊、互斥、关闭、取消与权限拒绝 |
+| 原生边界 | `test/stop.test.ts` 和 `test/bridge.test.ts` | 56 项通过，含取消后续聊、原生插话、输入延迟、取消失败重试、延迟取消和失败、无正文终态、Orchestrator 候选记录、agentapi 启动失败、派发前退出、Hub 拒绝与接收不明、延迟回写、实时工具去重、首轮与续聊提交恢复、过期索引、无标记取消、早到与过期的 Stop、残留绑定、Orchestrator 参数、多工作区、App 追加、工具名、编号重置、非目标过滤、终态、工具内容过滤、并发回执、断线、禁用 Hook、管道鉴权与目录校验 |
 | 导入历史 | `test/native-import.test.ts` | 4 项通过，含导入目录核对、回执前后的轮次 ID、流式工具去重、终态计量、仅有标记的系统输入、错配过滤、取消、无回执的工具步骤、重复编号和用量恢复 |
 | 原生提交确认 | `test/native-acceptance.test.ts` | 2 项通过，覆盖同名冲突、项目隔离、日志位置及路径校验 |
 | 模型目录 | `test/model-catalog.test.ts` | 4 项通过，覆盖多个协调器、High 的两种后缀和默认档位回退 |
 | 构建 | 当前工作区 `tsc -b` 和 `node build.mjs` | 通过，产出独立 ESM 插件、Sidecar 和 Stop Hook |
 | 插件加载 | 临时根、真实 Shared Host Loader 和 CLI | 无 Sidecar 时 unavailable，启用后 ready。安装接口读取 App 2.41.1.0 |
+| 隔离取消 | 0.1.10 打包插件、真实 Shared Host、CLI、Sidecar 和 Stop Hook，模拟 agentapi 与本机 HTTP Hub | `turn/interrupt` 和 `thread cancel` 各中断一轮，确认受理与终态分离，拒绝过期取消，重连后第三轮完成 |
 | 隔离收发 | 0.1.9 打包插件、真实 Shared Host 和 Sidecar，模拟 agentapi 与 Hub | 新建对话并续聊两次，第三轮前重连。三轮均完成，原生对话与历史轮次 ID 稳定，待处理记录清空 |
 | Host 集成 | 仅含测试插件的隔离 Host，通过原生客户端通道创建普通线程，CLI 两轮 send、watch、wait、read | 两轮状态 completed，回复与通知分别匹配，每轮一个客户端完成事件，工作目录保持为空 |
 | 原版 App | 2026-12-16，Windows 本机，已登录 App 2.41.1，默认模型，保留原生权限 | 同一原生对话完成两轮，新插件实例恢复并完成第三轮，三轮历史一致 |

@@ -15,9 +15,9 @@
 4. 在插件根目录 `enabled.json` 的 `enabled` 数组中追加 `antigravity-desktop`，保留其他已启用 ID。Host 在下一次启动时加载插件。请等当前任务结束再安排重启。实测 App 可以热加载 Sidecar 和 Hook。
 5. 在允许的目录验证 `codexhost harness inspect antigravity-desktop --cwd "$PWD" --refresh true`。预期 `ready`。这一步检查连接、项目和 Hook 配置，模型登录及额度由首次发送验证。缺少 Sidecar、项目未就绪、目录不符或 Hook 被禁用时，检查会报告不可用。
 
-升级时请一起更新插件、Sidecar 和 Stop Hook。提交与恢复使用本机管道协议 v4，旧 Sidecar 需要重新加载。
+升级时请一起更新插件、Sidecar 和 Stop Hook。提交、取消与恢复使用本机管道协议 v5，旧 Sidecar 需要重新加载。
 
-**目录与权限**　配置里的工作目录用于核对 Host 请求。App 的专用项目有自己的资源和权限。配置 Host 目录不会把仓库挂载给 Gemini，也不会授权文件操作。请先用纯文本任务验收。在 App 内管理工具、审批、提问和停止。当前版本仅支持本机 Windows，使用 `%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe agentapi`，直接传递参数。
+**目录与权限**　配置里的工作目录用于核对 Host 请求。App 的专用项目有自己的资源和权限。配置 Host 目录不会把仓库挂载给 Gemini，也不会授权文件操作。请先用纯文本任务验收。在 App 内管理工具、审批和提问。当前版本仅支持本机 Windows，使用 `%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe agentapi`，直接传递参数。
 
 ## 模型目录
 
@@ -42,7 +42,8 @@ codexhost thread read <thread-id> --view messages --format json
 
 - `delegate start` 对外部 Harness 固定请求无人值守全权限。App 无法确认这项权限，插件会明确拒绝。先建普通线程，再使用 `thread send`。
 - 仅传递文本。每轮提交时使用当前选择的模型。每条提示末尾会附上一行可见的随机请求标记。每轮最多 24,000 个 UTF-16 码元，保留 `[codexhost:` 前缀。回执包含最终文本。活动轮次与导入历史按步骤和调用 ID 去重显示工具名。缺少 ID 时按同一步骤内的位置和名称匹配。同一步骤只上报本次读取到的最终用量，忽略运行中的临时计数。重读历史时合并 App 中直接追加的消息，按请求去重并同步用量。等待失败或关闭活动轮次后，用量统计会标记为不完整。重读历史补齐缺失的计数后可恢复完整状态。Host 只记录每个请求的首次计数。后续计数有变化时，插件保留原值并标记统计不完整，避免重复累计。
-- 开始后无需保持 Host 界面聚焦。请让 App 和 Sidecar 保持运行，避免同时在原生对话里插话。遇到用户取消或失败，按 Stop 事件报告。关闭插件或等待超时只结束本地等待。原生没有远程取消命令。
+- 可用 CodexHost 的停止按钮或 `codexhost thread cancel <thread-id>` 请求中断当前轮次。插件核对活动轮次、工作目录、最新请求、待处理记录和原生日志后，调用 Desktop Hub 的 `CancelCascadeInvocation`。重复点击会复用同一次请求。Hub 受理后继续等待 Stop 确认结果，若原生回复先完成则保留该回复。
+- 请让 App 和 Sidecar 保持运行。Hub 按原生对话 ID 定位，请避免同时在原版对话中插话。无法核对本轮输入或取消请求失败时，请在 App 内核对并停止。普通停止保留原会话，后台任务和子代理可能继续运行。关闭插件或等待超时只结束本地等待。
 - 在设置的聊天记录导入页选择 Antigravity Desktop，可按标题查找本机原生主对话。恢复导入的会话前会核对原生工作目录和活动状态。带有效请求标记的用户输入在回执到达前后沿用同一轮次 ID。导入恢复用户输入和最终回答，工具调用前的进度文本不计入回答。已有回执的轮次沿用 Stop 记录的正文与终态，续聊写回选中的原生对话。没有工作目录的聊天归入 Sidecar 的第一个配置目录。已保存的本机历史支持离线读取。它可以把新线程或已有插件线程加入 CodexHost 群聊，按成员 @ 参与接力。主动向其他 Harness 派活、工具流、跨目录、模型切换及历史分支等能力见 [能力清单](CAPABILITIES.md)。
 
 ## 加入群聊

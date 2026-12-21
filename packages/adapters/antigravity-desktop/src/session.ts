@@ -18,6 +18,8 @@ import {
   type HostUsageRequest,
   type ThinkingSelectCommand,
   type ThinkingSelectCompleted,
+  type TurnCancelAccepted,
+  type TurnCancelCommand,
   type TurnStartAccepted,
   type TurnStartCommand,
 } from "@codexhost/harness-adapter";
@@ -129,7 +131,7 @@ export class DesktopSession implements HarnessSession {
   readonly #meteredRequests = new Map<string, HostUsageRequest>();
   readonly #observedTurns = new Set<string>();
   #usageComplete = true;
-  #active: { turnId: HostTurnId; requestId: string } | undefined;
+  #active: { turnId: HostTurnId; requestId: string; cancellation?: Promise<void> } | undefined;
   #ref: NativeSessionRef | undefined;
 
   constructor(
@@ -181,24 +183,34 @@ export class DesktopSession implements HarnessSession {
   }
 
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>;
+  execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>;
   execute(command: ModelSelectCommand): Promise<HarnessResult<ModelSelectCompleted>>;
   execute(command: ThinkingSelectCommand): Promise<HarnessResult<ThinkingSelectCompleted>>;
   execute(
-    command: Exclude<HostCommand, TurnStartCommand | ModelSelectCommand | ThinkingSelectCommand>,
+    command: Exclude<
+      HostCommand,
+      TurnStartCommand | TurnCancelCommand | ModelSelectCommand | ThinkingSelectCommand
+    >,
   ): Promise<HarnessResult<never>>;
   async execute(
     command: HostCommand,
-  ): Promise<HarnessResult<TurnStartAccepted | ModelSelectCompleted>> {
+  ): Promise<HarnessResult<TurnStartAccepted | TurnCancelAccepted | ModelSelectCompleted>> {
     const { signal } = this.#lifetime;
     if (signal.aborted || this.#closing)
       return failure("invalidState", "Desktop session is closed.");
     if (command.type === "turn.cancel") {
-      if (this.#active?.turnId !== command.turnId)
+      const active = this.#active;
+      if (!active || active.turnId !== command.turnId)
         return failure("invalidState", "No matching active Turn.");
-      return failure(
-        "unsupported",
-        "Stop this Turn in Antigravity Desktop. agentapi cannot cancel it.",
-      );
+      // The Hub acknowledges a request. Only the native Stop completes this turn.
+      try {
+        active.cancellation ??= this.bridge.cancel(active.requestId, signal);
+        await active.cancellation;
+        return { ok: true, value: { cancellationRequested: true } };
+      } catch (cause) {
+        delete active.cancellation;
+        return { ok: false, error: bridgeError(cause) };
+      }
     }
     if (command.type === "turn.steer") return unsupportedSteer("Antigravity Desktop");
     if (command.type === "model.select" || command.type === "thinking.select") {

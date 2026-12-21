@@ -6684,6 +6684,43 @@ describe("ModernHarnessSession native confirmedSteer", () => {
       type: "turn.completed",
       turnId: activeTurnId,
     });
+    // Durable echo still confirms even if an interaction arrives between submit and echo.
+    const lateInteraction = await startActiveTurn([
+      () => ({ ok: true, value: { accepted: true } }),
+    ]);
+    const lateSteer = lateInteraction.test.session.execute({
+      type: "turn.steer",
+      turnId: lateInteraction.activeTurnId,
+      input: [{ type: "text", text: "steer before interaction" }],
+    });
+    await vi.waitFor(() => expect(lateInteraction.test.remote.calls).toHaveLength(2));
+    lateInteraction.test.session.onDelivery(
+      questionDelivery(
+        "event-steer-late-interaction",
+        {
+          questions: [{ id: "q-late", question: "Proceed?" }],
+        },
+        vi.fn(async () => undefined),
+        vi.fn(async () => undefined),
+      ),
+    );
+    lateInteraction.test.feed.push(userMessage(4, "steer before interaction", "req-steer-1"));
+    await expect(lateSteer).resolves.toEqual({ ok: true, value: { accepted: true } });
+    await lateInteraction.test.session.close();
+
+    // Unsettled steer RPC must also unblock immediately when turn/end arrives before RPC returns.
+    const pendingRpc = await startActiveTurn([() => new Promise(() => {})]);
+    const hangingSteer = pendingRpc.test.session.execute({
+      type: "turn.steer",
+      turnId: pendingRpc.activeTurnId,
+      input: [{ type: "text", text: "rpc still hanging at turn end" }],
+    });
+    await vi.waitFor(() => expect(pendingRpc.test.remote.calls).toHaveLength(2));
+    pendingRpc.test.feed.push(event(4, "step/end", { turn: 1, step: 1 }));
+    pendingRpc.test.feed.push(event(5, "turn/end", { turn: 1, reason: { kind: "completed" } }));
+    await expect(hangingSteer).rejects.toThrow(/Turn ended before steer confirmation/u);
+    await pendingRpc.test.session.close();
+
     await test.session.close();
   });
 

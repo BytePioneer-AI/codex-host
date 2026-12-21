@@ -1636,21 +1636,20 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#pendingSteersByRequestId.set(requestId, pendingSteer);
     this.#operationControllers.add(abort);
     try {
-      const response = await callAbortable(
-        this.#remote.call<unknown>(
-          "session/prompt",
-          {
-            request: {
-              requestId,
-              sessionId: this.#sessionId,
-              mode: "steer",
-              content: command.input.map(({ text }) => ({ type: "text", text })),
-            },
+      const rpcPromise = this.#remote.call<unknown>(
+        "session/prompt",
+        {
+          request: {
+            requestId,
+            sessionId: this.#sessionId,
+            mode: "steer",
+            content: command.input.map(({ text }) => ({ type: "text", text })),
           },
-          abort.signal,
-        ),
+        },
         abort.signal,
       );
+      void rpcPromise.catch(() => undefined);
+      const response = await callAbortable(rpcPromise, abort.signal);
       if (!response.ok) {
         if (pendingSteer.confirmed) {
           return { ok: true, value: { accepted: true } };
@@ -1683,7 +1682,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
         return { ok: true, value: { accepted: true } };
       }
       if (pendingSteer.settled) {
-        throw error;
+        const outcome = await pendingSteer.promise;
+        if (outcome.kind === "confirmed") {
+          return { ok: true, value: { accepted: true } };
+        }
+        throw new Error(outcome.message);
       }
       if (this.#closed || this.#closing || this.#faulted || this.#active !== active) {
         const message =
@@ -1742,6 +1745,9 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       this.#pendingSteersByRequestId.delete(pendingSteer.requestId);
     }
     pendingSteer.resolve(outcome);
+    if (!pendingSteer.abort.signal.aborted) {
+      pendingSteer.abort.abort();
+    }
   }
 
   #settlePendingSteersForTurn(nativeTurn: number, message: string): void {
@@ -2517,7 +2523,6 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
               !active.cancelPromise &&
               !buffer.compacting &&
               !active.compaction &&
-              active.interactions.size === 0 &&
               isDeepStrictEqual(observedTexts, pendingSteer.expectedTexts)
             ) {
               pendingSteer.admissionObserved = true;

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -22,8 +23,14 @@ const (
 	// DefaultNodeWeight is assigned when a catalog entry omits weight.
 	DefaultNodeWeight = 100
 
+	// MaxNodesCatalogEntries caps the maximum number of nodes in a catalog.
+	MaxNodesCatalogEntries = 64
+
 	nodesReloadMinInterval = 2 * time.Second
 )
+
+// ErrNodesFileNotConfigured is returned when attempting to persist catalog updates without --nodes-file.
+var ErrNodesFileNotConfigured = errors.New("nodes file is not configured (--nodes-file)")
 
 var nodeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
@@ -103,6 +110,82 @@ func NewNodeCatalog(path string, now func() time.Time, onError func(contextMsg s
 		return nil, err
 	}
 	return c, nil
+}
+
+// Configured reports whether the catalog is backed by a configured --nodes-file path.
+func (c *NodeCatalog) Configured() bool {
+	return c != nil && c.path != ""
+}
+
+// Document returns a defensive copy of the current NodesDocument.
+func (c *NodeCatalog) Document() NodesDocument {
+	if c == nil {
+		return NodesDocument{
+			Version: NodesCatalogVersion,
+			Nodes:   []NodeEntry{},
+		}
+	}
+	if c.path != "" {
+		c.maybeReload()
+	}
+	c.mu.RLock()
+	doc := c.snap.doc
+	c.mu.RUnlock()
+
+	nodesCopy := make([]NodeEntry, len(doc.Nodes))
+	copy(nodesCopy, doc.Nodes)
+	doc.Nodes = nodesCopy
+	return doc
+}
+
+// Replace atomically writes a validated node list to the configured nodes file
+// and immediately refreshes the in-memory snapshot without waiting for reload cooldown.
+func (c *NodeCatalog) Replace(nodes []NodeEntry) (NodesDocument, error) {
+	if c == nil || c.path == "" {
+		return NodesDocument{}, ErrNodesFileNotConfigured
+	}
+
+	nodesCopy := make([]NodeEntry, len(nodes))
+	copy(nodesCopy, nodes)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	now := c.now().UTC()
+	doc := NodesDocument{
+		Version: NodesCatalogVersion,
+		Updated: now.Format(time.RFC3339),
+		Nodes:   nodesCopy,
+	}
+
+	formatted, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return NodesDocument{}, err
+	}
+	formatted = append(formatted, '\n')
+
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(c.path); err == nil {
+		if existingPerm := info.Mode().Perm(); existingPerm != 0 {
+			perm = existingPerm
+		}
+	}
+
+	if err := writeFileAtomic(c.path, formatted, perm); err != nil {
+		return NodesDocument{}, err
+	}
+
+	c.snap = buildNodeCatalogSnapshot(doc)
+	if info, err := os.Stat(c.path); err == nil {
+		c.modTime = info.ModTime()
+		c.fileSize = info.Size()
+	}
+	c.lastCheck = now
+
+	outNodes := make([]NodeEntry, len(doc.Nodes))
+	copy(outNodes, doc.Nodes)
+	doc.Nodes = outNodes
+	return doc, nil
 }
 
 // Snapshot returns the current serialized /v2/nodes.json payload, ETag, and healthy regions.
@@ -196,21 +279,38 @@ func ParseNodesDocument(raw []byte) (NodesDocument, error) {
 		}
 	}
 
-	nodes := make([]NodeEntry, 0, len(doc.Nodes))
-	seenIDs := make(map[string]struct{}, len(doc.Nodes))
-	for i, item := range doc.Nodes {
+	nodes, err := normalizeNodeEntries(doc.Nodes)
+	if err != nil {
+		return NodesDocument{}, err
+	}
+
+	return NodesDocument{
+		Version: NodesCatalogVersion,
+		Updated: strings.TrimSpace(doc.Updated),
+		Nodes:   nodes,
+	}, nil
+}
+
+func normalizeNodeEntries(rawNodes []rawNodeEntry) ([]NodeEntry, error) {
+	if len(rawNodes) > MaxNodesCatalogEntries {
+		return nil, fmt.Errorf("too many nodes (%d > max %d)", len(rawNodes), MaxNodesCatalogEntries)
+	}
+
+	nodes := make([]NodeEntry, 0, len(rawNodes))
+	seenIDs := make(map[string]struct{}, len(rawNodes))
+	for i, item := range rawNodes {
 		id := strings.ToLower(strings.TrimSpace(item.ID))
 		if !nodeIDPattern.MatchString(id) {
-			return NodesDocument{}, fmt.Errorf("node[%d]: invalid id %q", i, item.ID)
+			return nil, fmt.Errorf("node[%d]: invalid id %q", i, item.ID)
 		}
 		if _, dup := seenIDs[id]; dup {
-			return NodesDocument{}, fmt.Errorf("node[%d]: duplicate id %q", i, id)
+			return nil, fmt.Errorf("node[%d]: duplicate id %q", i, id)
 		}
 		seenIDs[id] = struct{}{}
 
 		normalizedURL, err := normalizeCatalogNodeURL(item.URL)
 		if err != nil {
-			return NodesDocument{}, fmt.Errorf("node[%d] (%s): %w", i, id, err)
+			return nil, fmt.Errorf("node[%d] (%s): %w", i, id, err)
 		}
 
 		tier := strings.ToLower(strings.TrimSpace(item.Tier))
@@ -218,13 +318,13 @@ func ParseNodesDocument(raw []byte) (NodesDocument, error) {
 			tier = "official"
 		}
 		if tier != "official" {
-			return NodesDocument{}, fmt.Errorf("node[%d] (%s): unsupported tier %q", i, id, item.Tier)
+			return nil, fmt.Errorf("node[%d] (%s): unsupported tier %q", i, id, item.Tier)
 		}
 
 		weight := DefaultNodeWeight
 		if item.Weight != nil {
 			if *item.Weight < 0 || *item.Weight > 10000 {
-				return NodesDocument{}, fmt.Errorf("node[%d] (%s): weight %d out of range", i, id, *item.Weight)
+				return nil, fmt.Errorf("node[%d] (%s): weight %d out of range", i, id, *item.Weight)
 			}
 			weight = *item.Weight
 		}
@@ -244,12 +344,7 @@ func ParseNodesDocument(raw []byte) (NodesDocument, error) {
 			Healthy: healthy,
 		})
 	}
-
-	return NodesDocument{
-		Version: NodesCatalogVersion,
-		Updated: strings.TrimSpace(doc.Updated),
-		Nodes:   nodes,
-	}, nil
+	return nodes, nil
 }
 
 func normalizeCatalogNodeURL(raw string) (string, error) {

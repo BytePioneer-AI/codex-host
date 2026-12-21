@@ -926,13 +926,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let _ = window.set_focus();
         #[cfg(target_os = "windows")]
         if shown {
-            let badge_count = app
-                .state::<Shell>()
-                .notifications
-                .lock()
-                .unwrap()
-                .effective_badge_count();
-            notifications::set_badge_count(app, badge_count);
+            let _ = notifications::sync_badge(app);
         }
         app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
@@ -1936,7 +1930,7 @@ async fn notification_set_enabled(
     if changed {
         schedule_notification_persist(&shell);
         if !enabled {
-            notifications::set_badge_count(&app, 0);
+            let _ = notifications::sync_badge(&app);
         }
         #[cfg(target_os = "macos")]
         sync_dock_policy_with_notification_mode(&app);
@@ -1956,7 +1950,7 @@ async fn notification_set_mode(
     if changed {
         schedule_notification_persist(&shell);
         if mode == NotificationMode::Banner {
-            notifications::set_badge_count(&app, 0);
+            let _ = notifications::sync_badge(&app);
         }
         #[cfg(target_os = "macos")]
         sync_dock_policy_with_notification_mode(&app);
@@ -1974,13 +1968,13 @@ async fn notification_set_badge_count(
     count: u64,
 ) -> Result<bool, String> {
     require_live_web_window(&webview, &shell)?;
-    let (active, effective_count) = {
+    let active = {
         let mut controller = shell.notifications.lock().unwrap();
         let active = controller.badge_enabled();
-        let effective = controller.set_badge_count(count);
-        (active, effective)
+        controller.set_badge_count(count);
+        active
     };
-    notifications::set_badge_count(&app, effective_count);
+    let _ = notifications::sync_badge(&app);
     Ok(active)
 }
 
@@ -2023,10 +2017,11 @@ async fn notification_send(
         .await
         .map_err(|error| format!("Notification delivery task failed: {error}"))??;
     }
+    let mut badge_applied = false;
     if preview_badge {
-        notifications::set_badge_count(&app, 1);
+        badge_applied = notifications::set_badge_count(&app, 1);
     }
-    Ok(true)
+    Ok(allowed || badge_applied)
 }
 
 #[tauri::command]

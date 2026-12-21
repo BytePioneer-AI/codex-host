@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -547,26 +548,65 @@ pub(crate) fn show_native(
     }
 }
 
-/// Shows `count` on the application icon; `0` clears it. Platforms without badge
-/// support ignore the call.
-pub(crate) fn set_badge_count(app: &AppHandle, count: u64) {
+static BADGE_PUBLISH_LOCK: Mutex<()> = Mutex::new(());
+
+/// Shows `count` on the application icon; `0` clears it. Returns `true` when at least
+/// one native indicator surface (dock/taskbar or system tray) accepted the update.
+pub(crate) fn set_badge_count(app: &AppHandle, count: u64) -> bool {
     if !BADGE_SUPPORTED {
-        return;
+        return false;
     }
-    // A window that hosts child webviews is no longer resolved as a single
-    // webview window; the window itself keeps owning the application icon.
-    let Some(window) = app.get_window(crate::MAIN) else {
-        return;
-    };
+    let _publish_guard = BADGE_PUBLISH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    apply_badge_count_locked(app, count)
+}
+
+/// Publishes the controller's latest effective badge count while serialized against
+/// concurrent mode/enable/restore updates so a stale non-zero snapshot can never
+/// overwrite a newer clear (`0`).
+pub(crate) fn sync_badge(app: &AppHandle) -> bool {
+    if !BADGE_SUPPORTED {
+        return false;
+    }
+    let _publish_guard = BADGE_PUBLISH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let count = app
+        .state::<crate::Shell>()
+        .notifications
+        .lock()
+        .unwrap()
+        .effective_badge_count();
+    apply_badge_count_locked(app, count)
+}
+
+fn apply_badge_count_locked(app: &AppHandle, count: u64) -> bool {
     #[cfg(target_os = "macos")]
     {
+        // A window that hosts child webviews is no longer resolved as a single
+        // webview window; the window itself keeps owning the application icon.
+        let Some(window) = app.get_window(crate::MAIN) else {
+            return false;
+        };
         let count = u32::try_from(count).unwrap_or(u32::MAX);
-        let _ = window.set_badge_count((count > 0).then_some(i64::from(count)));
+        let badge = (count > 0).then_some(i64::from(count));
+        window.set_badge_count(badge).is_ok()
     }
     #[cfg(target_os = "windows")]
     {
-        let icon = crate::windows_badge::render_overlay_icon(count);
-        let _ = window.set_overlay_icon(icon);
+        // Always update the tray icon + tooltip so badge-only reminders stay visible
+        // even after the main window is closed/hidden to the Windows system tray.
+        let tray_ok = crate::windows_badge::apply_tray_badge(app, count);
+        let overlay_ok = app
+            .get_window(crate::MAIN)
+            .map(|window| {
+                let icon = crate::windows_badge::render_overlay_icon(count);
+                window.set_overlay_icon(icon).is_ok()
+            })
+            .unwrap_or(false);
+        overlay_ok || tray_ok
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, count);
+        false
     }
 }
 

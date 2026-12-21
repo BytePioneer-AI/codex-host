@@ -89,6 +89,95 @@ pub(crate) fn render_badge_rgba(count: u64) -> Option<Vec<u8>> {
     Some(rgba)
 }
 
+/// Formats the tray icon tooltip so hidden-to-tray Windows users also see the unread count.
+pub(crate) fn format_tray_tooltip(count: u64) -> String {
+    match format_badge_label(count) {
+        Some(label) => format!("CodexHost ({label})"),
+        None => "CodexHost".to_owned(),
+    }
+}
+
+/// Composites the numeric badge onto the bottom-right corner of a tray icon's RGBA buffer.
+/// Returns `None` when `count == 0` or the base buffer dimensions are invalid.
+pub(crate) fn render_badged_tray_icon_rgba(
+    base_rgba: &[u8],
+    base_w: u32,
+    base_h: u32,
+    count: u64,
+) -> Option<Vec<u8>> {
+    let badge = render_badge_rgba(count)?;
+    let expected = (base_w as usize)
+        .checked_mul(base_h as usize)?
+        .checked_mul(4)?;
+    if base_w == 0 || base_h == 0 || base_rgba.len() != expected {
+        return None;
+    }
+
+    let mut out = base_rgba.to_vec();
+    let badge_w = ((base_w as f32) * 0.66).round().clamp(1.0, base_w as f32) as u32;
+    let badge_h = ((base_h as f32) * 0.66).round().clamp(1.0, base_h as f32) as u32;
+    let off_x = base_w - badge_w;
+    let off_y = base_h - badge_h;
+    let src_size = BADGE_ICON_SIZE as usize;
+
+    for dy in 0..badge_h {
+        let sy0 = ((dy as f32) * (src_size as f32) / (badge_h as f32)) as usize;
+        let sy1 = ((((dy + 1) as f32) * (src_size as f32) / (badge_h as f32)).ceil() as usize)
+            .clamp(sy0 + 1, src_size);
+        for dx in 0..badge_w {
+            let sx0 = ((dx as f32) * (src_size as f32) / (badge_w as f32)) as usize;
+            let sx1 = ((((dx + 1) as f32) * (src_size as f32) / (badge_w as f32)).ceil() as usize)
+                .clamp(sx0 + 1, src_size);
+
+            let mut acc_r = 0.0f32;
+            let mut acc_g = 0.0f32;
+            let mut acc_b = 0.0f32;
+            let mut acc_a = 0.0f32;
+            let mut samples = 0.0f32;
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let sidx = (sy * src_size + sx) * 4;
+                    let sa = badge[sidx + 3] as f32 / 255.0;
+                    acc_r += (badge[sidx] as f32) * sa;
+                    acc_g += (badge[sidx + 1] as f32) * sa;
+                    acc_b += (badge[sidx + 2] as f32) * sa;
+                    acc_a += sa;
+                    samples += 1.0;
+                }
+            }
+            if samples == 0.0 || acc_a <= 0.0 {
+                continue;
+            }
+            let src_a = (acc_a / samples).clamp(0.0, 1.0);
+            let src_r = acc_r / acc_a;
+            let src_g = acc_g / acc_a;
+            let src_b = acc_b / acc_a;
+
+            let didx = (((off_y + dy) * base_w + (off_x + dx)) as usize) * 4;
+            let dst_a = out[didx + 3] as f32 / 255.0;
+            let out_a = src_a + dst_a * (1.0 - src_a);
+            if out_a <= 0.0 {
+                continue;
+            }
+            let inv_out_a = 1.0 / out_a;
+            out[didx] = ((src_r * src_a + (out[didx] as f32) * dst_a * (1.0 - src_a)) * inv_out_a)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[didx + 1] = ((src_g * src_a + (out[didx + 1] as f32) * dst_a * (1.0 - src_a))
+                * inv_out_a)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[didx + 2] = ((src_b * src_a + (out[didx + 2] as f32) * dst_a * (1.0 - src_a))
+                * inv_out_a)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[didx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    Some(out)
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn render_overlay_icon(count: u64) -> Option<tauri::image::Image<'static>> {
     let rgba = render_badge_rgba(count)?;
@@ -97,6 +186,28 @@ pub(crate) fn render_overlay_icon(count: u64) -> Option<tauri::image::Image<'sta
         BADGE_ICON_SIZE,
         BADGE_ICON_SIZE,
     ))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn apply_tray_badge(app: &tauri::AppHandle, count: u64) -> bool {
+    let Some(tray) = app.tray_by_id("codexhost") else {
+        return false;
+    };
+    let Ok(base) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")) else {
+        return false;
+    };
+    let icon = if count == 0 {
+        base.to_owned()
+    } else if let Some(rgba) =
+        render_badged_tray_icon_rgba(base.rgba(), base.width(), base.height(), count)
+    {
+        tauri::image::Image::new_owned(rgba, base.width(), base.height())
+    } else {
+        base.to_owned()
+    };
+    let icon_ok = tray.set_icon(Some(icon)).is_ok();
+    let _ = tray.set_tooltip(Some(format_tray_tooltip(count)));
+    icon_ok
 }
 
 fn background_sdf(x: f32, y: f32, is_pill: bool) -> f32 {
@@ -432,5 +543,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn formats_tray_tooltip_and_composites_badged_tray_icon() {
+        assert_eq!(format_tray_tooltip(0), "CodexHost");
+        assert_eq!(format_tray_tooltip(5), "CodexHost (5)");
+        assert_eq!(format_tray_tooltip(120), "CodexHost (99+)");
+
+        let mut base = vec![0u8; 32 * 32 * 4];
+        // Mark top-left pixel blue so we verify the base icon stays intact outside the badge.
+        base[0] = 20;
+        base[1] = 40;
+        base[2] = 220;
+        base[3] = 255;
+
+        assert!(render_badged_tray_icon_rgba(&base, 32, 32, 0).is_none());
+        let badged = render_badged_tray_icon_rgba(&base, 32, 32, 7).expect("badged tray icon");
+        assert_eq!(&badged[0..4], &[20, 40, 220, 255]);
+        let has_red_in_corner = badged
+            .chunks_exact(4)
+            .enumerate()
+            .any(|(idx, p)| (idx % 32) >= 12 && (idx / 32) >= 12 && p[3] > 200 && p[0] > 200);
+        assert!(
+            has_red_in_corner,
+            "badged tray icon must draw visible red badge in bottom-right corner"
+        );
     }
 }

@@ -287,6 +287,54 @@ describe("Grok account discovery", () => {
     }
   });
 
+  it.each(["pending", "completed", "failed", "switched"])(
+    "uses only the latest same-login quota when a later Composer refresh is %s",
+    async (state) => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "grok overlap "));
+      try {
+        const fixture = await unifiedFixture(home, "console.log(process.env.USAGE);");
+        const options = { ...fixture, unifiedCache: {} };
+        const environment = (usedPercent: number) => ({
+          ...fixture.environment,
+          USAGE: JSON.stringify({
+            status: "ok",
+            period: "weekly",
+            usedPercent,
+            resetsAt: zeroUsageConfig.currentPeriod.end,
+            plan: "Premium",
+          }),
+        });
+        let composer: ReturnType<typeof fetchGrokCredits> | undefined;
+        let reads = 0;
+        const account = await fetchGrokAccount({
+          ...options,
+          environment: environment(21),
+          async readAuthFile(file) {
+            const raw = await readFile(file, "utf8");
+            // Start Composer after the first CLI succeeds, before its login check returns.
+            if (++reads === 2) {
+              composer = fetchGrokCredits({
+                ...options,
+                environment: environment(state === "failed" ? -1 : 42),
+              });
+              if (state !== "pending") await composer;
+              if (state === "switched") await writeFile(file, raw.replace("fixture-only", "other"));
+            }
+            return raw;
+          },
+        });
+        expect((await composer)?.usedPercent).toBe(state === "failed" ? undefined : 42);
+        if (state === "failed" || state === "switched") expect(account).toBeNull();
+        else expect(account).toMatchObject({ plan: "Premium", credits: { usedPercent: 42 } });
+        expect(await fetchGrokAccount({ ...options, allowCredentialRefresh: false })).toEqual(
+          account,
+        );
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("does not resurrect a previous quota after a failed active refresh", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "grok refresh "));
     try {

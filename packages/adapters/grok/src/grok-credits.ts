@@ -429,12 +429,20 @@ export async function fetchGrokAccount(
       if (!account) return null;
       // An external CLI login change bypasses the Adapter's auth generation.
       const version = cache ? authVersion(authPath) : null;
-      if (
-        (await readAuth()) !== raw ||
-        input.signal?.aborted ||
-        cache?.refresh !== refresh?.promise
-      )
-        return null;
+      if ((await readAuth()) !== raw || input.signal?.aborted) return null;
+      if (cache && cache.refresh !== refresh?.promise) {
+        // Composer reads the shared snapshot itself. An account caller needs the
+        // winning result, but must never commit its own superseded reading.
+        if (input.includePlan === false) return null;
+        while (cache.refresh && !input.signal?.aborted) await cache.refresh;
+        const latest = cache.entry?.unified;
+        return !input.signal?.aborted &&
+          latest?.login === login &&
+          latest.until > (input.now?.getTime() ?? Date.now()) &&
+          latest.isCurrent()
+          ? structuredClone(latest.account)
+          : null;
+      }
       if (cache && account.credits?.resetsAt) {
         const snapshot = creditsSnapshot(account.credits, now);
         if (!snapshot) return null;

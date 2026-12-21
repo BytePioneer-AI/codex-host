@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import http from "node:http";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -77,6 +78,11 @@ const zipSource = (data: object, files: Record<string, string | Buffer>) => ({
 });
 
 import { downloadExtensionBytes, ExtensionHttpError } from "../src/desktop-extension-download.js";
+import {
+  downloadProxyUrlFor,
+  resolveDownloadProxySlots,
+  type ProxyEnvLookup,
+} from "../src/download-proxy.js";
 import { readExtensionZip } from "../src/extension-zip.js";
 
 it("rejects invalid ZIP entries even outside the selected subtree", async () => {
@@ -1485,4 +1491,150 @@ it("isolates catalog memory cache and monotonic baseline across distinct dataDir
     };
     expect(raw.extensions[0]?.id).toBe("custom-ext");
   });
+});
+
+it("routes extension downloads through the injected proxy environment", async () => {
+  const originPayload = Buffer.from("origin-bytes");
+  const proxyPayload = Buffer.from("proxied-bytes");
+  let originHits = 0;
+  const origin = http.createServer((_request, response) => {
+    originHits += 1;
+    response.setHeader("content-type", "application/octet-stream");
+    response.end(originPayload);
+  });
+  const seenProxyUrls: string[] = [];
+  const proxy = http.createServer((request, response) => {
+    seenProxyUrls.push(request.url ?? "");
+    response.setHeader("content-type", "application/octet-stream");
+    response.end(proxyPayload);
+  });
+  const listening = (server: http.Server) =>
+    new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const close = (server: http.Server) =>
+    new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  await Promise.all([listening(origin), listening(proxy)]);
+  const originPort = (origin.address() as { port: number }).port;
+  const proxyPort = (proxy.address() as { port: number }).port;
+
+  let proxyEnvVars: Record<string, string> = {};
+  const proxyEnv: ProxyEnvLookup = {
+    get: (name) => (name in proxyEnvVars ? { value: proxyEnvVars[name]! } : undefined),
+  };
+  const download = (url: string) =>
+    downloadExtensionBytes(url, 1024, undefined, { allowUrl: () => true, proxyEnv });
+
+  try {
+    // Uppercase-only proxy variables route the download through the proxy stub, which receives
+    // the absolute-form URL of the real target instead of any direct connection.
+    proxyEnvVars = { HTTP_PROXY: `http://127.0.0.1:${proxyPort}` };
+    const proxied = await download("http://catalog.example.test/asset.zip");
+    expect(proxied.equals(proxyPayload)).toBe(true);
+    expect(seenProxyUrls).toEqual(["http://catalog.example.test/asset.zip"]);
+    expect(originHits).toBe(0);
+
+    // Loopback targets stay direct even with a proxy configured.
+    const loopback = await download(`http://127.0.0.1:${originPort}/asset.zip`);
+    expect(loopback.equals(originPayload)).toBe(true);
+    expect(originHits).toBe(1);
+    expect(seenProxyUrls).toHaveLength(1);
+
+    // Without proxy variables the download keeps the previous direct behavior.
+    proxyEnvVars = {};
+    const direct = await download(`http://127.0.0.1:${originPort}/asset.zip`);
+    expect(direct.equals(originPayload)).toBe(true);
+    expect(originHits).toBe(2);
+    expect(seenProxyUrls).toHaveLength(1);
+  } finally {
+    origin.closeAllConnections();
+    proxy.closeAllConnections();
+    await Promise.all([close(origin), close(proxy)]);
+  }
+});
+
+it("resolves proxy slots with undici precedence and bypasses NO_PROXY and loopback hosts", () => {
+  const env = (vars: Record<string, string>): ProxyEnvLookup => ({
+    get: (name) => (name in vars ? { value: vars[name]! } : undefined),
+  });
+  const proxyFor = (url: string, vars: Record<string, string>) =>
+    downloadProxyUrlFor(new URL(url), resolveDownloadProxySlots(env(vars)));
+
+  // Lowercase wins over uppercase; a blank value counts as unset.
+  expect(
+    proxyFor("http://a.example.test/x", {
+      http_proxy: "http://lower:1",
+      HTTP_PROXY: "http://upper:2",
+    }),
+  ).toBe("http://lower:1");
+  expect(
+    proxyFor("http://a.example.test/x", { http_proxy: "   ", HTTP_PROXY: "http://upper:2" }),
+  ).toBe("http://upper:2");
+
+  // HTTPS falls back to ALL_PROXY and then to the HTTP proxy.
+  expect(proxyFor("https://a.example.test/x", { HTTP_PROXY: "http://http:1" })).toBe(
+    "http://http:1",
+  );
+  expect(
+    proxyFor("https://a.example.test/x", {
+      ALL_PROXY: "http://all:1",
+      HTTP_PROXY: "http://http:1",
+    }),
+  ).toBe("http://all:1");
+  expect(
+    proxyFor("http://a.example.test/x", {
+      ALL_PROXY: "http://all:1",
+      HTTPS_PROXY: "http://https:1",
+    }),
+  ).toBe("http://all:1");
+
+  // A rejected slot keeps its scheme direct and reports a diagnostic naming the variable.
+  const socks = resolveDownloadProxySlots(env({ ALL_PROXY: "socks5://ring:1080" }));
+  expect(socks.httpProxy).toBeUndefined();
+  expect(socks.diagnostics).toEqual([expect.stringContaining("ALL_PROXY")]);
+
+  // A rejected own slot does not fall back to ALL_PROXY.
+  const ownRejected = resolveDownloadProxySlots(
+    env({ HTTPS_PROXY: "socks5://ring:1080", ALL_PROXY: "http://all:1" }),
+  );
+  expect(ownRejected.httpsProxy).toBeUndefined();
+  expect(ownRejected.diagnostics[0]).toContain("HTTPS_PROXY");
+  expect(
+    proxyFor("https://a.example.test/x", {
+      HTTPS_PROXY: "socks5://ring:1080",
+      ALL_PROXY: "http://all:1",
+    }),
+  ).toBeUndefined();
+
+  // NO_PROXY matches hosts, subdomains, optional ports, and the * wildcard.
+  const routed = "http://catalog.example.test/x";
+  expect(proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "example.test" })).toBeUndefined();
+  expect(proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: ".example.test" })).toBeUndefined();
+  expect(
+    proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "*.example.test" }),
+  ).toBeUndefined();
+  expect(
+    proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "other.test, catalog.example.test" }),
+  ).toBeUndefined();
+  expect(
+    proxyFor("http://catalog.example.test:8443/x", {
+      HTTP_PROXY: "http://p:1",
+      NO_PROXY: "catalog.example.test:8443",
+    }),
+  ).toBeUndefined();
+  expect(
+    proxyFor("http://catalog.example.test:8443/x", {
+      HTTP_PROXY: "http://p:1",
+      NO_PROXY: "catalog.example.test:80",
+    }),
+  ).toBe("http://p:1");
+  expect(proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "catalog.example" })).toBe(
+    "http://p:1",
+  );
+  expect(proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "*" })).toBeUndefined();
+
+  // Loopback hosts are always direct.
+  expect(proxyFor("http://127.0.0.1:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
+  expect(proxyFor("http://localhost:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
+  expect(proxyFor("http://[::1]:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
 });

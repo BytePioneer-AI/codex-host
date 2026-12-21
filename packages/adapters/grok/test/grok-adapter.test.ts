@@ -2555,6 +2555,33 @@ describe("Grok Adapter ACP projection", () => {
     }
   });
 
+  it("clears Composer quota when the native Grok login changes between turns", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "grok-login-"));
+    const fixture = await unifiedFixture(
+      root,
+      `console.log(JSON.stringify({
+      status: "ok", period: "weekly", usedPercent: 21, resetsAt: "2099-09-08T00:00:00Z"
+    }));`,
+    );
+    const adapter = new GrokAdapter(fixture, {
+      createTransport: () => new FakeGrokTransport(),
+      randomUUID: () => "login-test",
+    });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: root });
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect((await adapter.refreshCredits())?.usedPercent).toBe(21);
+      const iterator = opened.value.outputs[Symbol.asyncIterator]();
+      const changed = nextEvent(iterator);
+      await writeFile(path.join(root, "auth.json"), "{}");
+      expect((await changed).type).toBe("session.accountCredits.changed");
+      expect(adapter.credits()).toBeNull();
+    } finally {
+      await adapter.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(["expiry", "overlap", "overlap failure"])(
     "notifies after post-Turn quota %s",
     async (mode) => {

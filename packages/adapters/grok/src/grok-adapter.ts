@@ -143,7 +143,9 @@ import {
   type GrokModelState,
 } from "./grok-models.js";
 import {
+  authVersion,
   fetchGrokAccount,
+  resolveGrokHome,
   type GrokCreditsSnapshot,
   type UnifiedQuotaCache,
 } from "./grok-credits.js";
@@ -784,6 +786,10 @@ class GrokHarnessSession implements HarnessSession {
 
   get hasActiveTurn(): boolean {
     return this.#active !== null;
+  }
+
+  notifyCreditsChanged(): void {
+    if (this.#phase === "open") this.#event({ type: "session.accountCredits.changed" });
   }
 
   close(): Promise<void> {
@@ -1491,8 +1497,7 @@ class GrokHarnessSession implements HarnessSession {
     this.#finish(active, checkpoint ? { ...outcome, checkpoint } : outcome, usage, nativeTurnRef);
     void this.#refreshCredits()
       .then((changed) => {
-        if (changed && this.#phase === "open")
-          this.#event({ type: "session.accountCredits.changed" });
+        if (changed) this.notifyCreditsChanged();
       })
       .catch(() => undefined);
   }
@@ -1670,6 +1675,7 @@ export class GrokAdapter implements HarnessAdapter {
   readonly #accountAbort = new AbortController();
   readonly #quotaCommand: string | undefined;
   #unifiedQuota: UnifiedQuotaCache = {};
+  #loginCheck: NodeJS.Timeout | undefined;
 
   constructor(options: GrokAdapterOptions = {}, dependencies?: GrokAdapterDependencies) {
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
@@ -1731,11 +1737,33 @@ export class GrokAdapter implements HarnessAdapter {
   }
 
   #invalidateAfterAuthMutation(): void {
+    clearInterval(this.#loginCheck);
+    this.#loginCheck = undefined;
     this.#unifiedQuota = {};
     this.#creditsRefresh = null;
     this.#creditsGeneration++;
     this.#inspectionCache.clear();
     this.#inspectionGeneration++;
+  }
+
+  accountCacheVersion(): string | null {
+    return authVersion(path.join(resolveGrokHome(this.#environment), "auth.json"));
+  }
+
+  #watchUnifiedLogin(): void {
+    const login = this.#unifiedQuota.entry?.unified;
+    if (!login || !this.#sessions.size || this.#closePromise || this.#loginCheck) return;
+    // Native CLI login bypasses the Host's auth mutation events. Only monitor
+    // metadata while an open Composer can be displaying this subscription.
+    this.#loginCheck = setInterval(() => {
+      if (this.#sessions.size && login.isCurrent()) return;
+      clearInterval(this.#loginCheck);
+      this.#loginCheck = undefined;
+      if (!this.#sessions.size) return;
+      this.credits();
+      for (const session of this.#sessions) session.notifyCreditsChanged();
+      this.#watchUnifiedLogin();
+    }, 1_000).unref();
   }
 
   async inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
@@ -1752,6 +1780,7 @@ export class GrokAdapter implements HarnessAdapter {
     });
     // A login change or close also invalidates the result for the waiting caller.
     if (generation !== this.#creditsGeneration) return null;
+    this.#watchUnifiedLogin();
     // The account overview reports the shared plan cap. Product breakdowns
     // remain available through credits(), not a Renderer Harness-ID filter.
     if (!account?.credits) return account;
@@ -1815,6 +1844,7 @@ export class GrokAdapter implements HarnessAdapter {
       // Optional telemetry cannot fail a Turn.
     }
     if (generation !== this.#creditsGeneration || this.#closePromise) return null;
+    this.#watchUnifiedLogin();
     return this.credits();
   }
 
@@ -2179,6 +2209,7 @@ export class GrokAdapter implements HarnessAdapter {
   close(): Promise<void> {
     if (!this.#closePromise) {
       this.#accountAbort.abort();
+      clearInterval(this.#loginCheck);
       this.#unifiedQuota = {};
       this.#creditsRefresh = null;
       this.#creditsGeneration++;

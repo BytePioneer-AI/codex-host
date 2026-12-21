@@ -55,6 +55,46 @@ describe("Grok account discovery", () => {
     return { ...(await createQuotaFixture(home, source)), now };
   }
 
+  it("stops a usage descendant holding stdout after its wrapper exits", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "grok orphan "));
+    const controller = new AbortController();
+    try {
+      const fixture = await unifiedFixture(
+        home,
+        `
+        const child = require("node:child_process").spawn(process.execPath, ["-e",
+          'setTimeout(() => process.exit(1), 10000)'], { stdio: "inherit", detached: process.platform === "win32", windowsHide: true });
+        const fs = require("node:fs"), path = require("node:path");
+        const file = path.join(process.env.GROK_HOME, "pid");
+        fs.writeFileSync(file, String(child.pid));
+        const gate = setInterval(() => {
+          if (fs.existsSync(file + ".release")) clearInterval(gate);
+        }, 10);
+        setTimeout(() => process.exit(1), 10000).unref();
+        child.unref();
+      `,
+      );
+      const result = fetchGrokAccount({ ...fixture, signal: controller.signal });
+      const pid = await vi.waitFor(
+        async () => {
+          const value = Number(await readFile(path.join(home, "pid"), "utf8"));
+          expect(value).toBeGreaterThan(0);
+          return value;
+        },
+        { timeout: 3000 },
+      );
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      await writeFile(path.join(home, "pid.release"), "");
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      controller.abort();
+      expect(await result).toBeNull();
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 4000 });
+    } finally {
+      controller.abort();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.each(["abort", "deadline", "overflow"])(
     "stops the wrapped usage process on %s",
     async (reason) => {
@@ -93,8 +133,7 @@ describe("Grok account discovery", () => {
           vi.useRealTimers();
         }
         expect(await result).toBeNull();
-        // Windows may need both bounded tree cleanup attempts. The fixture
-        // stays alive for 10s, so natural exit cannot satisfy this assertion.
+        // The fixture stays alive for 10s, so natural exit cannot satisfy this assertion.
         await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 4_000 });
       } finally {
         vi.useRealTimers();
@@ -234,8 +273,11 @@ describe("Grok account discovery", () => {
     try {
       const original = await readFile(file);
       expect((await adapter.refreshCredits())?.usedPercent).toBe(21);
+      const version = adapter.accountCacheVersion();
+      expect(version).not.toBeNull();
       await writeFile(path.join(home, "switch"), "1");
       expect(await adapter.inspectAccount()).toBeNull();
+      expect(adapter.accountCacheVersion()).not.toBe(version);
       expect(adapter.credits()).toBeNull();
       await writeFile(file, original);
       expect(await adapter.refreshCredits()).toBeNull();
@@ -283,6 +325,31 @@ describe("Grok account discovery", () => {
       expect(await readFile(file + ".runs", "utf8")).toBe("1111");
     } finally {
       await adapter.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("shares a running usage command across account and Composer reads for one login", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "grok shared command "));
+    try {
+      const fixture = await unifiedFixture(
+        home,
+        `
+        const fs = require("node:fs"), path = require("node:path");
+        fs.appendFileSync(path.join(process.env.GROK_HOME, "runs"), "1");
+        setTimeout(() => console.log(JSON.stringify({ status: "ok", period: "weekly",
+          usedPercent: 21, resetsAt: "2099-09-08T00:00:00Z" })), 300);
+      `,
+      );
+      const options = { ...fixture, unifiedCache: {} };
+      const account = fetchGrokAccount(options);
+      const runs = path.join(home, "runs");
+      await vi.waitFor(async () => expect(await readFile(runs, "utf8")).toBe("1"));
+      const credits = fetchGrokCredits(options);
+      expect((await account)?.credits?.usedPercent).toBe(21);
+      expect((await credits)?.usedPercent).toBe(21);
+      expect(await readFile(runs, "utf8")).toBe("1");
+    } finally {
       await rm(home, { recursive: true, force: true });
     }
   });

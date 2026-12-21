@@ -16,6 +16,33 @@ const snapshot: HarnessAccountSnapshot = {
 const adapter = (id: string) => new FakeHarnessAdapter(harnessIdSchema.parse(id));
 
 describe("read-only Harness accounts", () => {
+  it("drops both account caches and pending reads when the native login changes", async () => {
+    const pending = Promise.withResolvers<HarnessAccountSnapshot | null>();
+    let version = "first";
+    const inspectAccount = vi.fn(async () => (version === "first" ? snapshot : null));
+    const native = Object.assign(adapter("grok"), {
+      inspectAccount,
+      accountCacheVersion: () => version,
+    });
+    const cache = new HarnessAccountInspectionCache();
+    const silent = { allowCredentialRefresh: false };
+    expect((await cache.inspect(native, [], true)).account).toEqual(snapshot);
+    expect((await cache.inspect(native, [], false, silent)).account).toEqual(snapshot);
+    inspectAccount.mockReturnValueOnce(pending.promise);
+    const previous = cache.inspect(native, [], true);
+    version = "second";
+    expect((await cache.inspect(native, [], false, silent)).account).toBeNull();
+    expect((await cache.inspect(native, [])).account).toBeNull();
+    pending.resolve(snapshot);
+    expect((await previous).account).toBeNull();
+    expect((await cache.inspect(native, [])).account).toBeNull();
+    native.accountCacheVersion = () => {
+      throw new Error("unavailable login metadata");
+    };
+    inspectAccount.mockResolvedValue(snapshot);
+    expect((await cache.inspect(native, [])).account).toBeNull();
+  });
+
   it("lists only progressive account sources with their plugin display names", () => {
     const ready = Object.assign(adapter("sample-agent"), {
       inspectAccount: vi.fn(async () => snapshot),

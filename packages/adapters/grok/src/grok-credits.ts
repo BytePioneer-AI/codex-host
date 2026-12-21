@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -13,7 +13,7 @@ export const GROK_CREDITS_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/billing
 /** The native CLI reads the subscription name from here (`subscription_tier_display`). */
 export const GROK_SETTINGS_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/settings";
 const REQUEST_TIMEOUT_MS = 15_000;
-// Leave room for two bounded Windows cleanup attempts inside the Host's 12s inspection.
+// Leave room for process cleanup inside the Host's 12s inspection.
 const USAGE_TIMEOUT_MS = 8_000;
 // A silent notification can arrive after the Host cache expires, between orb polls.
 const ORB_REFRESH_MS = 12 * 60_000;
@@ -46,6 +46,12 @@ export interface FetchGrokCreditsInput {
 
 export interface UnifiedQuotaCache {
   refresh?: Promise<void>;
+  cleanup?: Promise<void>;
+  usage?: {
+    login: string;
+    signal: AbortSignal | undefined;
+    result: Promise<HarnessAccountSnapshot | null>;
+  };
   entry?: {
     snapshot: GrokCreditsSnapshot;
     unified?: {
@@ -58,7 +64,7 @@ export interface UnifiedQuotaCache {
 }
 
 // credits() is synchronous. Check only metadata there, never reload credentials or run a CLI.
-function authVersion(file: string): string | null {
+export function authVersion(file: string): string | null {
   try {
     const info = statSync(file, { bigint: true });
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
@@ -224,70 +230,60 @@ function selectAccessToken(
   return null;
 }
 
-// The configured executable may be a wrapper. Bound the wait independently of
-// child exit and pipe closure, and stop the whole usage tree on failure.
-function stopUsageTree(child: ChildProcess): void {
-  const pid = child.pid;
-  if (!pid) return;
-  const running = () => child.exitCode === null && child.signalCode === null;
-  if (process.platform === "win32") {
-    if (!running()) return;
-    const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
-    const cwd = path.join(systemRoot, "System32");
-    const options = {
-      cwd,
-      env: { SystemRoot: systemRoot, PATH: process.env.PATH },
-      windowsHide: true,
-      timeout: 1_500,
-    };
-    execFile(
-      path.join(cwd, "taskkill.exe"),
-      ["/PID", String(pid), "/T", "/F"],
-      options,
-      (error) => {
-        if (!error || !running()) return;
-        // Some restricted Windows accounts cannot use taskkill. PowerShell 7 can
-        // still terminate our child tree through .NET without a WMI connection.
-        execFile(
-          "pwsh.exe",
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            `[System.Diagnostics.Process]::GetProcessById(${pid}).Kill($true)`,
-          ],
-          options,
-          (failure) => {
-            if (failure && running()) child.kill("SIGKILL");
-          },
-        );
-      },
-    );
-    return;
-  }
-  try {
-    // The group can still own stdout after its leader has exited.
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    if (running()) child.kill("SIGKILL");
-  }
-}
+// The supervisor owns a private kill-on-close Job before it starts the CLI.
+// A .cmd shim can exit while descendants still hold its output pipes. Use only
+// the supervisor handle for cancellation, never a possibly recycled PID.
+const windowsUsageJob = `
+$ErrorActionPreference = "Stop"
+Add-Type -Name Job -Namespace Grok -MemberDefinition '
+[DllImport("kernel32.dll")] public static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
+[DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int kind, byte[] info, int size);
+[DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);'
+$job = [Grok.Job]::CreateJobObjectW(0, 0)
+# JOBOBJECT_EXTENDED_LIMIT_INFORMATION, LimitFlags at byte 16, KILL_ON_JOB_CLOSE (0x2000).
+$limits = New-Object byte[] 144
+$limits[17] = 32
+if (![Grok.Job]::SetInformationJobObject($job, 9, $limits, $limits.Length)) { exit 1 }
+if (![Grok.Job]::AssignProcessToJobObject($job, [Diagnostics.Process]::GetCurrentProcess().Handle)) { exit 1 }
+$info = New-Object Diagnostics.ProcessStartInfo
+$info.UseShellExecute = $false
+$info.FileName = $env:CODEXHOST_USAGE_COMMAND
+$info.Arguments = $env:CODEXHOST_USAGE_ARGUMENTS
+$env:CODEXHOST_USAGE_COMMAND = $env:CODEXHOST_USAGE_ARGUMENTS = $null
+$p = [Diagnostics.Process]::Start($info)
+$p.WaitForExit()
+exit $p.ExitCode
+`;
 
 function readUsage(
   executable: string,
   env: NodeJS.ProcessEnv,
-  signal?: AbortSignal,
+  { signal, unifiedCache }: FetchGrokAccountInput,
 ): Promise<string | null> {
   const invocation = commandInvocation(executable, ["usage", "--json"], env);
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve(null);
-    const child = spawn(invocation.command, invocation.arguments, {
+    let { command, arguments: args } = invocation;
+    if (process.platform === "win32") {
+      const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+      env = {
+        SystemRoot: systemRoot,
+        TEMP: os.tmpdir(),
+        TMP: os.tmpdir(),
+        ...env,
+        CODEXHOST_USAGE_COMMAND:
+          command === "cmd.exe" ? path.join(systemRoot, "System32", command) : command,
+        CODEXHOST_USAGE_ARGUMENTS: args.join(" "),
+      };
+      command = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsUsageJob];
+    }
+    const child = spawn(command, args, {
       cwd: os.homedir(),
       env,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
-      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -298,13 +294,33 @@ function readUsage(
       done = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
-      resolve(output);
       if (output === null) {
-        stopUsageTree(child);
+        if (process.platform === "win32") {
+          if (child.pid && child.exitCode === null && child.signalCode === null) {
+            // A deadline answers the caller immediately. Do not start a second
+            // command until Windows closes the previous supervisor and its pipes.
+            if (unifiedCache) {
+              unifiedCache.cleanup = new Promise<void>((released) => {
+                child.once("close", () => {
+                  delete unifiedCache.cleanup;
+                  released();
+                });
+              });
+            }
+            child.kill();
+          }
+        } else if (child.pid) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            child.kill("SIGKILL");
+          }
+        }
         child.stdout.destroy();
         child.stderr.destroy();
         child.unref();
       }
+      resolve(output);
     }
     function stop() {
       finish(null);
@@ -367,7 +383,23 @@ async function unifiedAccount(
   for (const name of Object.keys(env)) {
     if (/^CODEXHOST_(CLIENT|RUNTIME)_/iu.test(name)) delete env[name];
   }
-  const output = await readUsage(executable, env, input.signal);
+  // A stuck supervisor must never carry the next call beyond the Host deadline.
+  if (input.unifiedCache?.cleanup) {
+    const cleanup = input.unifiedCache.cleanup;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const released = await Promise.race([
+        cleanup.then(() => true),
+        new Promise<boolean>((done) => {
+          timer = setTimeout(() => done(false), 1_000);
+        }),
+      ]);
+      if (!released) return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const output = await readUsage(executable, env, input);
   if (output === null) return null;
   const usage: unknown = JSON.parse(output);
   if (!isRecord(usage) || usage.status !== "ok" || usage.partialFailure != null) return null;
@@ -387,6 +419,25 @@ async function unifiedAccount(
     credits: { usedPercent, periodType: period, resetsAt },
     ...(plan ? { plan } : {}),
   };
+}
+
+// Share only the command that's still running. Each reader rechecks the login
+// before committing, and a refresh after command completion gets a new sample.
+function readUnifiedQuota(
+  login: string,
+  auth: unknown,
+  environment: NodeJS.ProcessEnv,
+  input: FetchGrokAccountInput,
+) {
+  const cache = input.unifiedCache;
+  if (!cache) return unifiedAccount(auth, environment, input);
+  const active = cache.usage;
+  if (active?.login === login && active.signal === input.signal) return active.result;
+  const result = unifiedAccount(auth, environment, input).finally(() => {
+    if (cache.usage?.result === result) delete cache.usage;
+  });
+  cache.usage = { login, signal: input.signal, result };
+  return result;
 }
 
 export async function fetchGrokAccount(
@@ -425,7 +476,7 @@ export async function fetchGrokAccount(
           ? structuredClone(entry.account)
           : null;
       }
-      const account = await unifiedAccount(auth, environment, input);
+      const account = await readUnifiedQuota(login, auth, environment, input);
       if (!account) return null;
       // An external CLI login change bypasses the Adapter's auth generation.
       const version = cache ? authVersion(authPath) : null;

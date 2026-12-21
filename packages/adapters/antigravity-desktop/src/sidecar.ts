@@ -17,7 +17,8 @@ import {
 } from "./bridge.js";
 import { localHub, orchestrate, readMenu, type HubCall } from "./desktop-hub.js";
 import { publish, submission } from "./submission.js";
-import { finishBinding } from "./stop.js";
+import { executorBoundary } from "./cancel.js";
+import { finishBinding, recheckCancellation } from "./stop.js";
 import { result } from "./receipt.js";
 import { findSource } from "./native-import.js";
 import { dataRoot, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
@@ -61,7 +62,8 @@ async function nativeApi(): Promise<NativeApi> {
       timeout: 15000,
     });
     const response = JSON.parse(stdout);
-    if (response.error || !response.response) throw failure("nativeFailure");
+    if (response.error) throw failure("nativeRejected");
+    if (!response.response) throw failure("nativeFailure");
     return response.response;
   };
 }
@@ -144,7 +146,10 @@ export async function serve(
     await mkdir(join(root, child), { recursive: true, mode: 0o700 });
   const sending = new Set<string>();
 
-  async function submit(input: Start & { turnId?: string }, projectId: string): Promise<Receipt> {
+  async function submit(
+    input: Start & { turnId?: string; threadId?: string },
+    projectId: string,
+  ): Promise<Receipt> {
     const { text, conversationId } = input;
     const imported =
       input.imported && conversationId ? await findSource(home, conversationId) : null;
@@ -169,29 +174,31 @@ export async function serve(
       (conversationId !== undefined && !isId(conversationId))
     )
       throw failure("invalidRequest");
-    if (!conversationId && (typeof input.turnId !== "string" || !input.turnId))
+    if (
+      typeof input.turnId !== "string" ||
+      !input.turnId ||
+      (input.threadId !== undefined && typeof input.threadId !== "string")
+    )
       throw failure("invalidRequest");
-    const first = conversationId ? undefined : submission(root, input, input.turnId!);
+    const entry = submission(home, input, input.turnId, input.threadId);
     const requestId = randomUUID();
     const marker = "[codexhost:" + requestId + "]";
     const prompt = text + "\n\n" + marker;
     if (conversationId && sending.has(conversationId)) throw failure("sessionBusy");
     if (conversationId) sending.add(conversationId);
     const pending = join(root, "pending", requestId + ".json");
-    let reserved = false;
-    let accepted = false;
+    let record: Awaited<ReturnType<typeof entry.reserve>> | undefined;
+    let dispatched = false;
     try {
       let session: Conversation = { cwd: targetCwd, turns: [] };
       let boundary = { afterStep: -1, afterLines: 0 };
       if (conversationId) {
-        if (
-          !imported ||
-          (await stat(join(root, "sessions", conversationId + ".json")).catch(() => null))
-        ) {
-          session = await conversation(root, conversationId, targetCwd);
-          const last = session.turns.at(-1)!;
-          if (!(await result(root, { conversationId, requestId: last.requestId }, last.text)))
-            throw failure("sessionBusy");
+        session = await conversation(home, conversationId, targetCwd, !!imported);
+        const last = session.turns.at(-1);
+        if (last) {
+          const receipt = { conversationId, requestId: last.requestId };
+          await recheckCancellation(home, receipt);
+          if (!(await result(root, receipt, last.text))) throw failure("sessionBusy");
         }
         const meta = (await api(["get-conversation-metadata", conversationId])) as {
           conversationMetadata?: { metadata?: { projectId?: string } };
@@ -200,19 +207,24 @@ export async function serve(
           throw failure("sessionNotFound");
         boundary = await lastStep(transcriptPath(home, conversationId));
       }
-      if (first) {
-        await first.reserve(requestId);
-        reserved = true;
-      }
+      const before = conversationId ? await executorBoundary(home, conversationId) : undefined;
+      record = await entry.reserve(
+        requestId,
+        imported?.projectId ?? projectId,
+        boundary.afterLines,
+        session.turns.length,
+      );
       const bind = {
+        executorBoundary: before,
         submittedAt: Date.now(),
         requestId,
         marker,
         ...boundary,
         conversationId,
-        startKey: first?.key,
+        startKey: entry.key,
       };
       await publish(pending, JSON.stringify(bind));
+      dispatched = !input.planner;
       const response = input.planner
         ? await orchestrate(
             hub ?? (await localHub(home)),
@@ -221,6 +233,10 @@ export async function serve(
             projectId,
             prompt,
             conversationId,
+            record.expectedId,
+            () => {
+              dispatched = true;
+            },
           )
         : await api(
             conversationId
@@ -234,18 +250,21 @@ export async function serve(
                 ],
           );
       const id = conversationId ?? createdId(response);
-      await first?.commit({ requestId, conversationId: id });
-      accepted = true;
-      if (first) await finishBinding(home, requestId, id);
+      await record.commit(id);
+      if (!conversationId) await finishBinding(home, requestId, id);
       session.turns.push({ text, requestId });
       await publish(join(root, "sessions", id + ".json"), JSON.stringify(session));
       return { conversationId: id, requestId };
-    } finally {
-      if (!accepted) {
-        if (first && reserved) await first.unconfirmed(requestId);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (record && (!dispatched || code === "nativeRejected")) {
+        await record.release();
         await unlink(pending).catch(() => {});
-        if (!conversationId) await finishBinding(home, requestId);
+      } else if (record) {
+        await record.unconfirmed();
       }
+      throw error;
+    } finally {
       if (conversationId) sending.delete(conversationId);
     }
   }
@@ -281,7 +300,7 @@ export async function serve(
         throw failure("configurationRequired");
       const output =
         req.url === "/ping"
-          ? { version: 3, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
+          ? { version: 4, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
           : await submit(data, projectId);
       res.end(JSON.stringify(output));
     } catch (err) {

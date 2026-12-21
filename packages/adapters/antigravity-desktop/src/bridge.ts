@@ -5,8 +5,8 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { finishBinding } from "./stop.js";
-import { firstSession, submission, submissionTimeout } from "./submission.js";
+import { finishBinding, recheckCancellation } from "./stop.js";
+import { storedSession, recoverThread, submission, submissionTimeout } from "./submission.js";
 import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
 import { visibleHistory } from "./native-import.js";
@@ -36,6 +36,7 @@ export type Conversation = { cwd: string; turns: Pick<DesktopTurn, "requestId" |
 
 export interface Bridge {
   ping(): Promise<Menu>;
+  recoverThread?(): Promise<Receipt | undefined>;
   start(input: Start, signal: AbortSignal, turnId?: string): Promise<Receipt>;
   wait(
     requestId: string,
@@ -67,19 +68,16 @@ export function sameDirectory(a: string, b: string) {
   );
 }
 
-export async function conversation(root: string, id: string, cwd: string): Promise<Conversation> {
-  if (!isId(id)) throw failure("sessionNotFound");
-  const file = join(root, "sessions", id + ".json");
-  const data: Conversation = JSON.parse(
-    await readFile(file, "utf8").catch(async (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" || error.code === "EISDIR") {
-        const fallback = await firstSession(root, id);
-        if (fallback) return fallback;
-      }
-      throw failure("sessionNotFound");
-    }),
-  );
+export async function conversation(
+  home: string,
+  id: string,
+  cwd: string,
+  imported = false,
+): Promise<Conversation> {
+  const data = await storedSession(home, id);
+  if (!data && imported) return { cwd, turns: [] };
   if (
+    !data ||
     !sameDirectory(data.cwd, cwd) ||
     !Array.isArray(data.turns) ||
     !data.turns.length ||
@@ -199,35 +197,48 @@ function toolProgress(path: string, id: string, notify: (name: string) => void) 
   };
 }
 
-export async function connect(home: string, cwd?: string, importedId?: string): Promise<Bridge> {
+export async function connect(
+  home: string,
+  cwd?: string,
+  importedId?: string,
+  threadId?: string,
+): Promise<Bridge> {
   const root = dataRoot(home);
   const live = new Map<string, { conversationId: string; text: string }>();
   return {
+    async recoverThread() {
+      if (!threadId || !cwd || importedId) return;
+      const found = await recoverThread(home, cwd, threadId);
+      if (found) await finishBinding(home, found.requestId, found.conversationId);
+      return found;
+    },
     async ping() {
       const response = await call(root, "/ping", { cwd, importedId });
       const ping = response as { version?: number; menu?: Menu };
-      if (ping?.version !== 3 || !ping.menu?.rows?.length) throw failure("protocolError");
+      if (ping?.version !== 4 || !ping.menu?.rows?.length) throw failure("protocolError");
       return ping.menu;
     },
     async start(input, signal, turnId: string = randomUUID()) {
-      const first = input.conversationId ? undefined : submission(root, input, turnId);
-      const recover = async (disconnected = false) => {
-        const found = await first?.recover(signal, disconnected);
-        if (found) await finishBinding(home, found.requestId, found.conversationId);
+      const entry = submission(home, input, turnId, threadId);
+      const recover = async () => {
+        const found = await entry.recover(signal);
+        if (found && !input.conversationId)
+          await finishBinding(home, found.requestId, found.conversationId);
         return found;
       };
       let receipt = await recover();
       if (!receipt) {
-        const payload = first
-          ? { ...input, turnId }
-          : importedId && importedId === input.conversationId
-            ? { ...input, imported: true }
-            : input;
+        const payload = {
+          ...input,
+          turnId,
+          threadId,
+          ...(importedId && importedId === input.conversationId ? { imported: true } : {}),
+        };
         try {
           receipt = (await call(root, "/start", payload, signal)) as Receipt;
         } catch (cause) {
-          if (!first || signal.aborted) throw cause;
-          receipt = await recover(true);
+          if (signal.aborted) throw cause;
+          receipt = await recover();
           if (!receipt) throw cause;
         }
       }
@@ -251,6 +262,7 @@ export async function connect(home: string, cwd?: string, importedId?: string): 
         const end = Date.now() + 30 * 60_000;
         while (Date.now() < end) {
           signal.throwIfAborted();
+          await recheckCancellation(home, { requestId, conversationId: active.conversationId });
           const turn = await result(
             root,
             { requestId, conversationId: active.conversationId },
@@ -271,9 +283,10 @@ export async function connect(home: string, cwd?: string, importedId?: string): 
     },
     async history(conversationId, workspace) {
       if (importedId === conversationId) return visibleHistory(home, conversationId);
-      const data = await conversation(root, conversationId, workspace);
+      const data = await conversation(home, conversationId, workspace);
       const history: DesktopTurn[] = [];
       for (const turn of data.turns) {
+        await recheckCancellation(home, { conversationId, requestId: turn.requestId });
         const done = await result(root, { conversationId, requestId: turn.requestId }, turn.text);
         if (!done) throw failure("sessionBusy");
         history.push(done);

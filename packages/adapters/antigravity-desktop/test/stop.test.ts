@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { executorBoundary } from "../src/cancel.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
-import { handleStop } from "../src/stop.js";
+import { handleStop, recheckCancellation } from "../src/stop.js";
 
 const conversationId = randomUUID();
 const requestId = randomUUID();
@@ -192,6 +194,73 @@ it("keeps the next turn active when a delayed, unmarked Stop sees only its input
   await stop();
   expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
 });
+
+it.each(["before", "after"])(
+  "confirms a markerless cancellation recorded %s Stop",
+  async (when) => {
+    const dir = join(home, ".gemini", "antigravity", "conversations");
+    await mkdir(dir);
+    const db = new DatabaseSync(join(dir, conversationId + ".db"));
+    try {
+      db.exec(`
+      CREATE TABLE trajectory_meta(cascade_id TEXT);
+      CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_payload BLOB);
+    `);
+      db.prepare("INSERT INTO trajectory_meta VALUES (?)").run(conversationId);
+      expect(await executorBoundary(home, conversationId)).toBe(-1);
+      const put = db.prepare("INSERT OR REPLACE INTO executor_metadata VALUES (?,?)");
+      // Step indices restarted. The previous executor also ended in a cancellation.
+      put.run(0, Buffer.from([8, 2, 24, 55]));
+      const save = db.prepare("INSERT OR REPLACE INTO steps VALUES (1,?)");
+      save.run(Buffer.from(marker));
+      const boundary = await executorBoundary(home, conversationId);
+      expect(boundary).toBe(0);
+      await bind({ afterLines: 1, afterStep: 55, executorBoundary: boundary });
+      await steps({ ...model, step_index: 55 }, input);
+      if (when === "before") {
+        put.run(1, Buffer.from([8, 2, 24, 1]));
+        await stop({ terminationReason: "USER_CANCELED", lastUserInput: "truncated" });
+        expect(await result()).toMatchObject({ status: "cancelled", reply: "" });
+        return;
+      }
+      await stop({ terminationReason: "USER_CANCELED" });
+      expect(await readdir(completed)).toEqual([]);
+      const recheck = () => recheckCancellation(home, { requestId, conversationId });
+      for (const data of [
+        [8, 4, 24, 1], // normal completion
+        [8, 2, 24, 0], // ends before this input
+        [8, 2, 24, 55], // points beyond the current trajectory
+        [8, 2, 24, 1, 16, 128], // truncated varint
+        [8, 2, 24, 1, 42, 127], // truncated payload
+        [8, 2, 24, 1, 8, 4], // conflicting reasons
+      ]) {
+        put.run(1, Buffer.from(data));
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+      }
+      // A quoted cancellation in another field is not the executor's own result.
+      put.run(1, Buffer.from([42, 4, 8, 2, 24, 1]));
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+      // Native metadata can be persisted after the Hook exits. Verify the actual input identity.
+      put.run(1, Buffer.from([24, 1, 42, 2, 8, 4, 8, 2]));
+      save.run(Buffer.from("another request"));
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+      save.run(Buffer.from(marker));
+      db.prepare("UPDATE trajectory_meta SET cascade_id=?").run(randomUUID());
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+      db.prepare("UPDATE trajectory_meta SET cascade_id=?").run(conversationId);
+      await recheck();
+      expect(await result()).toEqual({ requestId, conversationId, status: "cancelled", reply: "" });
+      expect(await readdir(dirname(pending))).toEqual([]);
+    } finally {
+      db.close();
+    }
+  },
+);
 
 it("does not attach an old callback to a newer submission even when its text has arrived", async () => {
   const received = Date.now();

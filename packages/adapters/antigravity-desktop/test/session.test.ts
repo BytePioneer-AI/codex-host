@@ -248,6 +248,55 @@ describe("Antigravity Desktop public session", () => {
     await adapter.close();
   });
 
+  it("meters only new requests on snapshot refresh and reconciles missing native usage", async () => {
+    const { adapter, bridge, ref } = desktop();
+    const metered = (requestId: string): DesktopTurn => ({
+      requestId,
+      text: "hello",
+      status: "succeeded",
+      reply: "ok",
+      requests: [{ requestId: requestId + "/0", inputTokens: 10, outputTokens: 3 }],
+    });
+    const previous = metered("previous");
+    const history = [previous];
+    bridge.history = async () => history;
+    bridge.wait = async (requestId) => {
+      const turn = metered(requestId);
+      history.push(turn);
+      return turn;
+    };
+    const session = accepted(await adapter.open({ kind: "resume", nativeRef: ref, cwd }));
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    accepted(await session.execute(prompt));
+    await events(iterator);
+    const native = metered("native");
+    history.push(native);
+    expect(accepted(await session.readSnapshot()).turns).toHaveLength(3);
+    accepted(await session.readSnapshot());
+    history.push({ requestId: "late", text: "new", status: "succeeded", reply: "ok" });
+    accepted(await session.readSnapshot());
+    history[3] = metered("late");
+    accepted(await session.readSnapshot());
+    history.shift();
+    accepted(await session.readSnapshot());
+    await session.close();
+    const usage: HostEvent[] = [];
+    for (;;) {
+      const entry = await iterator.next();
+      if (entry.done) break;
+      if (entry.value.kind === "event") usage.push(entry.value.event);
+    }
+    expect(usage).toMatchObject([
+      { type: "usage.request", request: { requestId: "native/0", historical: true } },
+      { type: "usage.history", complete: true },
+      { type: "usage.history", complete: false },
+      { type: "usage.request", request: { requestId: "late/0", historical: true } },
+      { type: "usage.history", complete: true },
+      { type: "usage.history", complete: false },
+    ]);
+    await adapter.close();
+  });
+
   it("rejects unsupported operations, malformed input and unrelated identities before submission", async () => {
     const { adapter, ref, submissions } = desktop();
     const create = { kind: "create", cwd } as const;

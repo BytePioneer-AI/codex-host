@@ -109,7 +109,12 @@ export class DesktopAdapter implements HarnessAdapter {
       return failure("configurationRequired", "Set USERPROFILE for Antigravity Desktop.");
     }
     try {
-      const bridge = await this.connectBridge(home, cwd, importedId);
+      const bridge = await this.connectBridge(
+        home,
+        cwd,
+        importedId,
+        environment?.CODEXHOST_THREAD_ID,
+      );
       const models = new DesktopModels(await bridge.ping());
       if (this.#closed) return failure("invalidState", "Antigravity Desktop adapter is closed.");
       return { ok: true, value: { bridge, models } };
@@ -181,7 +186,7 @@ export class DesktopAdapter implements HarnessAdapter {
     if (input.permissionModeId) {
       return failure("unsupported", "Manage model and permission settings in Antigravity Desktop.");
     }
-    const ref = input.kind === "resume" ? input.nativeRef : undefined;
+    let ref = input.kind === "resume" ? input.nativeRef : undefined;
     if (
       input.kind === "resume" &&
       (!nativeSessionRefSchema.safeParse(ref).success ||
@@ -201,11 +206,17 @@ export class DesktopAdapter implements HarnessAdapter {
     const selection = models.resolve(input.model, input.thinkingOptionId);
     if (!selection) return failure("unsupported", "Unknown Desktop model or effort.");
     let turns: DesktopTurn[] = [];
-    if (input.kind === "resume") {
-      try {
-        turns = await bridge.history(input.nativeRef.nativeSessionId, input.cwd);
+    try {
+      if (input.kind === "create") {
+        const restored = await bridge.recoverThread?.();
+        if (restored)
+          ref = { harnessId, formatVersion: 1, nativeSessionId: restored.conversationId };
+      }
+      if (ref) {
+        turns = await bridge.history(ref.nativeSessionId, input.cwd);
         const keys = new Set(turns.map((turn) => turn.requestId));
         if (
+          input.kind === "resume" &&
           input.knownTurnRefs?.some(
             (turn) =>
               turn.harnessId !== harnessId ||
@@ -215,9 +226,9 @@ export class DesktopAdapter implements HarnessAdapter {
         ) {
           return failure("protocolError", "Desktop history is missing a mapped Turn.");
         }
-      } catch (cause) {
-        return { ok: false, error: bridgeError(cause) };
       }
+    } catch (cause) {
+      return { ok: false, error: bridgeError(cause) };
     }
     if (this.#closed) return failure("invalidState", "Antigravity Desktop adapter is closed.");
     const session = new DesktopSession(

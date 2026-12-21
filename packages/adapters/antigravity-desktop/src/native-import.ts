@@ -13,6 +13,7 @@ import {
 import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
+import { savedPrompt } from "./submission.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -136,6 +137,10 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
     const occurrences = new Map<string, number>();
+    // A streamed planner step may be logged more than once. Reserve its ordinal
+    // even before tokens arrive so a later read keeps all other request IDs stable.
+    const plannerSteps = new Map<number, number>();
+    const meteredSteps = new Set<number>();
     try {
       for await (const line of lines) {
         if (!line.trim()) continue;
@@ -167,9 +172,14 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
           const base = receipt?.requestId ?? "step-" + s.step_index;
           const count = (occurrences.get(base) ?? 0) + 1;
           occurrences.set(base, count);
-          const text = marker && isId(key) ? content.slice(0, marker.index) : content;
+          let text = marker && isId(key) ? content.slice(0, marker.index) : content;
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
+          if (system && hasReceipt && !text.trim()) {
+            text = (await savedPrompt(dataRoot(home), id, base)) ?? text;
+          }
+          plannerSteps.clear();
+          meteredSteps.clear();
           turn = {
             reply: "",
             status: "failed",
@@ -185,21 +195,26 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
                 (turn.tools ??= []).push(call.name);
             }
           }
+          const ordinal = plannerSteps.get(s.step_index) ?? plannerSteps.size;
+          plannerSteps.set(s.step_index, ordinal);
           const cached = s.cache_read_tokens ?? 0;
           if (
+            !meteredSteps.has(s.step_index) &&
             [s.input_tokens, cached, s.output_tokens, s.input_tokens + cached].every(
               (n) => Number.isSafeInteger(n) && n >= 0,
             )
           ) {
-            const requests = (turn.requests ??= []);
-            requests.push({
-              requestId: turn.requestId + "/" + requests.length,
+            meteredSteps.add(s.step_index);
+            (turn.requests ??= []).push({
+              requestId: turn.requestId + "/" + ordinal,
               inputTokens: s.input_tokens + cached,
               outputTokens: s.output_tokens,
               ...(s.cache_read_tokens != null ? { cachedInputTokens: cached } : {}),
               ...(typeof s.model === "string" && s.model.trim() ? { model: s.model } : {}),
             });
-          } else if (
+          }
+          if (meteredSteps.size === plannerSteps.size) delete turn.incompleteUsage;
+          else if (
             turn.requests?.length ||
             s.input_tokens !== undefined ||
             s.output_tokens !== undefined

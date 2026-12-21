@@ -5,9 +5,11 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
+import type { Receipt } from "./bridge.js";
+import { executorCancelled } from "./cancel.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
-import { submissionTimeout } from "./submission.js";
+import { recoverStop, submissionTimeout } from "./submission.js";
 
 type Pending = {
   submittedAt: number;
@@ -16,13 +18,18 @@ type Pending = {
   marker: string;
   afterStep: number;
   afterLines?: number;
+  executorBoundary?: number;
 };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function binding(path: string, id: string): Promise<Pending | undefined> {
+async function binding(
+  path: string,
+  id: string,
+  event?: { home: string; conversationId: string },
+): Promise<Pending | undefined> {
   const value: unknown = await readFile(path, "utf8")
     .then((raw) => JSON.parse(raw))
     .catch(() => undefined);
@@ -51,7 +58,11 @@ async function binding(path: string, id: string): Promise<Pending | undefined> {
       .catch(() => undefined);
     if (!record(start) || start.requestId !== id) return;
     if (isId(start.conversationId)) conversationId = start.conversationId;
-    else if (typeof start.deadline !== "number" || start.deadline < Date.now()) return;
+    else if (typeof start.deadline !== "number" || start.deadline < Date.now()) {
+      if (!event) return;
+      conversationId = await recoverStop(event.home, value.startKey, id, event.conversationId);
+      if (!conversationId) return;
+    }
   }
   const submittedAt = typeof value.submittedAt === "number" ? value.submittedAt : 0;
   if (!conversationId) {
@@ -64,6 +75,11 @@ async function binding(path: string, id: string): Promise<Pending | undefined> {
     conversationId: conversationId ?? "",
     marker: value.marker,
     afterStep: value.afterStep,
+    ...(typeof value.executorBoundary === "number" &&
+    Number.isSafeInteger(value.executorBoundary) &&
+    value.executorBoundary >= -1
+      ? { executorBoundary: value.executorBoundary }
+      : {}),
     ...(typeof value.afterLines === "number" &&
     Number.isSafeInteger(value.afterLines) &&
     value.afterLines >= 0
@@ -99,12 +115,13 @@ export async function finishBinding(home: string, requestId: string, conversatio
 }
 
 async function findPending(
-  root: string,
+  home: string,
   conversationId: string,
   reason: Reason,
   input: unknown,
   received: number,
 ) {
+  const root = dataRoot(home);
   const dir = join(root, "pending");
   const marked = typeof input === "string" && input.includes("[codexhost:");
   const files = await readdir(dir).catch(() => []);
@@ -112,7 +129,7 @@ async function findPending(
     const id = name.slice(0, -5);
     if (!name.endsWith(".json") || !isId(id)) continue;
     const path = join(dir, name);
-    let pending = await binding(path, id);
+    let pending = await binding(path, id, { home, conversationId });
     if (!pending || pending.submittedAt > received || (marked && !input.includes(pending.marker)))
       continue;
     if (!pending.conversationId) {
@@ -141,6 +158,7 @@ async function readTurn(path: string, pending: Pending) {
   const lines = createInterface({ input, crlfDelay: Infinity });
   let position = 0;
   let matched = false;
+  let inputStep = -1;
   let reply = "";
   let terminal: unknown;
   try {
@@ -163,6 +181,7 @@ async function readTurn(path: string, pending: Pending) {
           step.content.split(/\r?\n/u).some((line) => line.trim() === pending.marker);
         reply = "";
         terminal = undefined;
+        inputStep = step.step_index;
       } else if (matched) {
         terminal = step.status;
         // A planner message followed by a tool step is progress, not the final reply.
@@ -180,7 +199,7 @@ async function readTurn(path: string, pending: Pending) {
     lines.close();
     input.destroy();
   }
-  if (matched) return { reply, terminal };
+  if (matched) return { reply, terminal, inputStep };
 }
 
 async function publish(root: string, pending: Pending, value: object) {
@@ -206,6 +225,10 @@ async function publish(root: string, pending: Pending, value: object) {
     await unlink(join(root, "pending", name)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
+    if (pending.executorBoundary !== undefined)
+      await unlink(notice(join(root, "pending"), requestId, conversationId, "cancelled")).catch(
+        () => {},
+      );
   } finally {
     await unlink(temp);
   }
@@ -233,14 +256,23 @@ export async function handleStop(
   const normal = !event.error && ["NO_TOOL_CALL", "TERMINAL_STEP_TYPE"].includes(terminationReason);
   if (normal && event.fullyIdle !== true) return;
   const reason = cancelled ? "cancelled" : normal ? "normal" : "failed";
-  const match = await findPending(
-    dataRoot(home),
-    conversationId,
-    reason,
-    event.lastUserInput,
-    received,
-  );
+  const match = await findPending(home, conversationId, reason, event.lastUserInput, received);
   if (match) await complete(home, match.pending, reason, match.marked);
+}
+
+// The executor may commit after the Stop hook exits. Ignore old notices and
+// re-check only the same pending request when the Bridge or Sidecar needs its receipt.
+export async function recheckCancellation(home: string, receipt: Receipt): Promise<void> {
+  const { conversationId, requestId } = receipt;
+  if (!isId(conversationId) || !isId(requestId)) return;
+  const dir = join(dataRoot(home), "pending");
+  const file = notice(dir, requestId, conversationId, "cancelled");
+  if (!(await stat(file).catch(() => undefined))?.isFile()) return;
+  const pending = await binding(join(dir, requestId + ".json"), requestId);
+  if (pending?.conversationId !== conversationId || pending.executorBoundary === undefined) return;
+  const turn = await readTurn(transcriptPath(home, conversationId), pending).catch(() => undefined);
+  if (turn && (await executorCancelled(home, pending, turn.inputStep)))
+    await publish(dataRoot(home), pending, { status: "cancelled", reply: "" });
 }
 
 async function complete(home: string, pending: Pending, reason: Reason, marked: boolean) {
@@ -260,7 +292,10 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     if (
       needsEvidence &&
       !(reason === "normal" && turn.reply.trim()) &&
-      !(reason === "cancelled" && turn.terminal === "CANCELED") &&
+      !(
+        reason === "cancelled" &&
+        (turn.terminal === "CANCELED" || (await executorCancelled(home, pending, turn.inputStep)))
+      ) &&
       !(reason === "failed" && turn.terminal === "ERROR")
     )
       continue;
@@ -274,6 +309,12 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     }
     if (turn.reply.trim())
       return publish(root, pending, { status: "succeeded", reply: turn.reply });
+  }
+  if (needsEvidence && reason === "cancelled" && pending.executorBoundary !== undefined) {
+    const dir = join(root, "pending");
+    const file = notice(dir, pending.requestId, pending.conversationId, reason);
+    await writeFile(file, "", { flag: "a", mode: 0o600 });
+    if (await result(root, pending, "")) await unlink(file).catch(() => {});
   }
   if (matched && !needsEvidence) {
     await publish(root, pending, {

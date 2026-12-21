@@ -122,9 +122,12 @@ export class DesktopSession implements HarnessSession {
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#channel.outputs;
   readonly #lifetime = new AbortController();
-  #starting = false;
+  #starting: Promise<void> | undefined;
+  #closing: Promise<void> | undefined;
+  readonly #meteredRequests = new Set<string>();
+  readonly #observedTurns = new Set<string>();
   #usageComplete = true;
-  #active: HostTurnId | undefined;
+  #active: { turnId: HostTurnId; requestId: string } | undefined;
   #ref: NativeSessionRef | undefined;
 
   constructor(
@@ -137,8 +140,7 @@ export class DesktopSession implements HarnessSession {
     previous: DesktopTurn[] = [],
   ) {
     this.#ref = ref;
-    for (const turn of previous) this.#meter(turn, true);
-    if (previous.length) this.#emit({ type: "usage.history", complete: this.#usageComplete });
+    this.#meter(previous, true);
     this.initialState = this.#state();
   }
   #state(): HarnessSessionState {
@@ -160,10 +162,14 @@ export class DesktopSession implements HarnessSession {
     if (!ref) return { ok: true, value: { turns: [] } };
     try {
       const history = await this.bridge.history(ref.nativeSessionId, this.cwd);
+      if (this.#lifetime.signal.aborted)
+        return failure("invalidState", "Desktop session is closed.");
+      const turns = history.map((turn) => projectTurn(ref, turn));
+      this.#meter(history, true);
       return {
         ok: true,
         value: {
-          turns: history.map((turn) => projectTurn(ref, turn)),
+          turns,
           state: this.#state(),
         },
       };
@@ -182,9 +188,10 @@ export class DesktopSession implements HarnessSession {
     command: HostCommand,
   ): Promise<HarnessResult<TurnStartAccepted | ModelSelectCompleted>> {
     const { signal } = this.#lifetime;
-    if (signal.aborted) return failure("invalidState", "Desktop session is closed.");
+    if (signal.aborted || this.#closing)
+      return failure("invalidState", "Desktop session is closed.");
     if (command.type === "turn.cancel") {
-      if (this.#active !== command.turnId)
+      if (this.#active?.turnId !== command.turnId)
         return failure("invalidState", "No matching active Turn.");
       return failure(
         "unsupported",
@@ -219,7 +226,8 @@ export class DesktopSession implements HarnessSession {
     }
     const text = input.map((part) => part.text).join("\n");
     if (!text.trim() || text.includes("\0")) return failure("invalidRequest", "Invalid prompt.");
-    this.#starting = true;
+    const admission = Promise.withResolvers<void>();
+    this.#starting = admission.promise;
     try {
       const target = this.#ref?.nativeSessionId;
       const { conversationId, requestId } = await this.bridge.start(
@@ -238,7 +246,7 @@ export class DesktopSession implements HarnessSession {
       if (!isId(conversationId) || !isId(requestId) || (target && conversationId !== target)) {
         return failure("protocolError", "Unexpected Antigravity Desktop submission identity.");
       }
-      this.#active = turnId;
+      this.#active = { turnId, requestId };
       this.#emit({ type: "turn.started", turnId });
       if (!this.#ref) {
         this.#ref = { harnessId, formatVersion: 1, nativeSessionId: conversationId };
@@ -252,17 +260,38 @@ export class DesktopSession implements HarnessSession {
     } catch (cause) {
       return { ok: false, error: bridgeError(cause) };
     } finally {
-      this.#starting = false;
+      this.#starting = undefined;
+      admission.resolve();
     }
   }
 
-  #meter(turn: DesktopTurn, historical: boolean) {
-    this.#usageComplete &&= !!turn.requests?.length && !turn.incompleteUsage;
-    for (const request of turn.requests ?? [])
-      this.#emit({
-        type: "usage.request",
-        request: { ...request, ...(historical ? { historical: true } : {}) },
-      });
+  #meter(turns: DesktopTurn[], historical: boolean) {
+    let complete = historical || this.#usageComplete;
+    let changed = !historical;
+    let requests = 0;
+    for (const turn of turns) {
+      this.#observedTurns.add(turn.requestId);
+      complete &&= !!turn.requests?.length && !turn.incompleteUsage;
+      for (const request of turn.requests ?? []) {
+        requests++;
+        if (this.#meteredRequests.has(request.requestId)) continue;
+        this.#meteredRequests.add(request.requestId);
+        this.#emit({
+          type: "usage.request",
+          request: { ...request, ...(historical ? { historical: true } : {}) },
+        });
+        changed = true;
+      }
+    }
+    // A fresh read can supply missing usage, but a truncated log cannot undo
+    // requests already recorded by the Host for this session.
+    if (historical) {
+      complete &&=
+        turns.length === this.#observedTurns.size && requests === this.#meteredRequests.size;
+    }
+    if (changed || complete !== this.#usageComplete)
+      this.#emit({ type: "usage.history", complete });
+    this.#usageComplete = complete;
   }
 
   async #finish(turnId: HostTurnId, ref: NativeSessionRef, requestId: string): Promise<void> {
@@ -282,8 +311,7 @@ export class DesktopSession implements HarnessSession {
       if (this.#lifetime.signal.aborted) return;
       if (turn.requestId !== requestId) throw new Error("Unexpected Antigravity Desktop response.");
       const { items, nativeTurnRef, outcome } = projectTurn(ref, turn);
-      this.#meter(turn, false);
-      this.#emit({ type: "usage.history", complete: this.#usageComplete });
+      this.#meter([turn], false);
       for (const snapshot of items) {
         const { item } = snapshot;
         if (item.type !== "agentMessage" || published.has(item.itemId)) continue;
@@ -314,13 +342,25 @@ export class DesktopSession implements HarnessSession {
     this.#channel.emit({ kind: "event", event });
   }
 
-  async close(): Promise<void> {
-    if (this.#lifetime.signal.aborted) return;
+  close(): Promise<void> {
+    return (this.#closing ??= this.#close());
+  }
+
+  async #close(): Promise<void> {
+    // Once sent, the App can accept even if the caller goes away. Keep the
+    // output channel alive for the bounded admission, never for model work.
+    if (this.#starting) await this.#starting;
     this.#lifetime.abort();
-    if (this.#active) {
+    if (this.#active && this.#ref) {
       this.#emit({
         type: "turn.completed",
-        turnId: this.#active,
+        turnId: this.#active.turnId,
+        nativeTurnRef: {
+          harnessId,
+          formatVersion: 1,
+          nativeSessionId: this.#ref.nativeSessionId,
+          nativeTurnKey: this.#active.requestId,
+        },
         outcome: {
           status: "failed",
           error: {

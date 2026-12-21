@@ -5,7 +5,7 @@ import { request } from "node:http";
 import { isModelId } from "./paths.js";
 
 export type Row = { base: string; label: string; id: string; level?: string; effort?: string };
-export type Menu = { rows: Row[]; selected?: string };
+export type Menu = { rows: Row[]; selected?: string; defaultPlanner?: string };
 type Roles = { orchestrators: string[]; executors: string[] };
 type Config = {
   clientModelConfigs: {
@@ -102,6 +102,19 @@ async function rolesOf(config: Config, call: HubCall): Promise<Roles | undefined
   if (value) return JSON.parse(value);
 }
 
+function isCoordinator(id: string) {
+  return /^gemini-pro-(?:coordinator|orchestrator)(?:-|$)/u.test(id);
+}
+
+// Desktop prefers High in the first available role family, then its highest available effort.
+function preferredRole(rows: Row[]) {
+  for (const level of ["high", "max", "xhigh", "medium", "low", "none"]) {
+    const row = rows.find((r) => r.base === rows[0]?.base && r.level === level);
+    if (row) return row;
+  }
+  return rows[0];
+}
+
 export async function readMenu(home: string, call: HubCall) {
   const data = (await call("GetCascadeModelConfigData")) as Config;
   const byLabel = new Map(
@@ -128,13 +141,12 @@ export async function readMenu(home: string, call: HubCall) {
   }
   const rows: Row[] = [];
   const seen = new Set<string>();
-  const coordinator = configs.find((c) =>
-    /^gemini-pro-(?:coordinator|orchestrator)(?:-|$)/u.test(c.modelId),
-  );
+  const coordinator = configs.find((c) => isCoordinator(c.modelId));
   let executor: string | undefined;
+  let defaultPlanner: string | undefined;
   const planners = new Map<string, string>();
   for (const { modelId: id, label } of configs) {
-    if (coordinator && /^gemini-pro-(?:coordinator|orchestrator)(?:-|$)/u.test(id)) {
+    if (coordinator && isCoordinator(id)) {
       if (id !== coordinator.modelId) continue;
       const roles = await rolesOf(data, call);
       const families = [...new Set(grouped.values())];
@@ -144,11 +156,10 @@ export async function readMenu(home: string, call: HubCall) {
           .filter((x) => models.get(x.id));
       const candidates = choices(roles?.orchestrators ?? []);
       const executors = choices(roles?.executors ?? []);
-      const preferred = (list: Row[]) =>
-        list.find((x) => x.base === list[0]?.base && x.level === "high") ?? list[0];
-      executor = models.get(preferred(executors)?.id ?? "");
-      const first = preferred(candidates);
+      executor = models.get(preferredRole(executors)?.id ?? "");
+      const first = preferredRole(candidates);
       if (executor && first) {
+        defaultPlanner = first.id;
         for (const row of candidates) {
           planners.set(row.id, models.get(row.id)!);
           rows.push({
@@ -180,8 +191,9 @@ export async function readMenu(home: string, call: HubCall) {
   const selected = last ? configs.find((c) => c.modelOrAlias?.model === last)?.modelId : undefined;
   const menu: Menu = {
     rows,
+    ...(defaultPlanner ? { defaultPlanner } : {}),
     ...(selected
-      ? { selected: selected === coordinator?.modelId && planners.size ? "orchestrator" : selected }
+      ? { selected: isCoordinator(selected) && defaultPlanner ? "orchestrator" : selected }
       : {}),
   };
   return { menu, executor, planners, requestedModel: coordinator?.modelOrAlias?.model };
@@ -195,12 +207,13 @@ export async function orchestrate(
   projectId: string,
   prompt: string,
   conversationId?: string,
+  cascadeId: string = conversationId ?? randomUUID(),
+  onSend?: () => void,
 ) {
   const { executor, planners, requestedModel } = await readMenu(home, call);
   const planModel = planners.get(planner);
   if (!executor || !planModel || !requestedModel)
     throw new Error("Unavailable Orchestrator selection.");
-  const cascadeId = conversationId ?? randomUUID();
   if (!conversationId) {
     const response = (await call("StartCascade", {
       cascadeId,
@@ -211,6 +224,7 @@ export async function orchestrate(
     if (response.cascadeId !== cascadeId) throw new Error("Desktop conversation mismatch.");
   }
   const separate = planModel !== executor;
+  onSend?.();
   await call("SendUserCascadeMessage", {
     cascadeId,
     items: [{ text: prompt }],

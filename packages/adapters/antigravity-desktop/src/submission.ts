@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { link, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Receipt, Start } from "./bridge.js";
-import { isId } from "./paths.js";
+import type { Conversation, Start } from "./bridge.js";
+import { nativeAcceptance } from "./native-acceptance.js";
+import { dataRoot, isId } from "./paths.js";
 
 export const submissionTimeout = 40_000;
 
@@ -18,70 +19,203 @@ export async function publish(file: string, body: string, exclusive = false) {
   }
 }
 
-// The Host knows the turn key before sending. The Sidecar reserves it before
-// calling the App, then commits the native ID before updating the session index.
-export function submission(root: string, input: Start, turnId: string) {
-  const key = createHash("sha256")
-    .update(JSON.stringify([input.cwd, turnId]))
-    .digest("hex");
-  const file = join(root, "starts", key + ".json");
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify([input.cwd, input.text, input.model, input.planner]))
-    .digest("hex");
+type Entry = Conversation & {
+  requestId: string;
+  fingerprint: string;
+  turnKey?: string;
+  position: number;
+  projectId: string;
+  afterLines: number;
+  expectedId?: string;
+  conversationId?: string;
+  deadline?: number;
+};
+
+async function read<T>(file: string): Promise<T | undefined> {
+  try {
+    return JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function digest(parts: unknown[]) {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+// The first call can outlive the Host turn that submitted it. Use the stable
+// Host thread identity when available, even if the next call has a new turn ID.
+function initialKey(cwd: string, threadId: string) {
+  return digest([cwd, "thread", threadId]);
+}
+
+async function confirm(file: string, row: Entry, conversationId: string) {
+  if (!isId(conversationId) || (row.expectedId && row.expectedId !== conversationId))
+    throw new Error("Desktop conversation mismatch.");
+  await publish(file, JSON.stringify({ ...row, deadline: undefined, conversationId }));
+  return { requestId: row.requestId, conversationId };
+}
+
+// Resolve an interrupted native acknowledgement from the App's own input.
+// Never infer acceptance just from a matching title or an allocated ID.
+async function accepted(home: string, file: string, row: Entry) {
+  if (!isId(row.requestId)) throw new Error("Invalid Desktop request ID.");
+  if (isId(row.conversationId))
+    return { requestId: row.requestId, conversationId: row.conversationId };
+  if (!isId(row.projectId)) return;
+  const id = await nativeAcceptance(home, row);
+  if (id) return confirm(file, row, id);
+}
+
+// A late Stop can supply the last piece of evidence after a failed pipe
+// call. Limit native lookups to this pending record and the event's own ID.
+export async function recoverStop(home: string, key: string, requestId: string, eventId: string) {
+  if (!/^[a-f0-9]{64}$/u.test(key)) return;
+  const file = join(dataRoot(home), "starts", key + ".json");
+  const row = await read<Entry>(file);
+  if (row?.requestId !== requestId || (row.expectedId && row.expectedId !== eventId)) return;
+  if (row.conversationId) return row.conversationId;
+  if (!isId(row.projectId)) return;
+  const id = await nativeAcceptance(home, row, eventId);
+  if (id === eventId) return (await confirm(file, row, id)).conversationId;
+}
+
+async function recover(home: string, file: string, signal: AbortSignal, fingerprint?: string) {
+  const end = Date.now() + submissionTimeout;
+  for (;;) {
+    signal.throwIfAborted();
+    const row = await read<Entry>(file);
+    if (!row) return;
+    if (fingerprint && row.fingerprint !== fingerprint)
+      throw Object.assign(new Error("Desktop turn identity mismatch."), { code: "invalidRequest" });
+    const receipt = await accepted(home, file, row);
+    if (receipt) return receipt;
+    if (!row.deadline || Date.now() >= Math.min(row.deadline, end))
+      throw new Error("Desktop submission unconfirmed. Check the App before resending.");
+    await delay(150, undefined, { signal });
+  }
+}
+
+export function recoverThread(home: string, cwd: string, threadId: string) {
+  const file = join(dataRoot(home), "starts", initialKey(cwd, threadId) + ".json");
+  return recover(home, file, AbortSignal.timeout(submissionTimeout));
+}
+
+export function submission(home: string, input: Start, turnId: string, threadId?: string) {
+  const id = input.conversationId;
+  if (id !== undefined && !isId(id)) throw new Error("Invalid Desktop conversation ID.");
+  const turnKey = digest([input.cwd, turnId]);
+  const key = id ? id + "." + turnKey : threadId ? initialKey(input.cwd, threadId) : turnKey;
+  const file = join(dataRoot(home), "starts", key + ".json");
+  const fingerprint = digest([input.cwd, input.text, input.model, input.planner]);
   return {
     key,
-    reserve: (requestId: string) =>
-      publish(
-        file,
-        JSON.stringify({ requestId, fingerprint, deadline: Date.now() + submissionTimeout }),
-        true,
-      ),
-    unconfirmed: (requestId: string) =>
-      publish(file, JSON.stringify({ requestId, fingerprint, deadline: 0 })),
-    commit: (receipt: Receipt) =>
-      publish(
-        file,
-        JSON.stringify({
-          ...receipt,
-          fingerprint,
-          cwd: input.cwd,
-          turns: [{ requestId: receipt.requestId, text: input.text }],
-        }),
-      ),
-    async recover(signal: AbortSignal, waitForWriter = false): Promise<Receipt | undefined> {
-      const end = Date.now() + submissionTimeout;
-      for (;;) {
-        signal.throwIfAborted();
-        const raw = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-        if (raw === undefined) {
-          if (!waitForWriter) return;
-          waitForWriter = false;
-        } else {
-          const { requestId, conversationId, fingerprint: saved, deadline } = JSON.parse(raw);
-          if (saved !== fingerprint || !isId(requestId)) {
-            throw Object.assign(new Error("Desktop turn identity mismatch."), {
-              code: "invalidRequest",
-            });
-          }
-          if (isId(conversationId)) return { requestId, conversationId };
-          if (!Number.isFinite(deadline) || Date.now() >= Math.min(deadline, end))
-            throw new Error("Desktop submission unconfirmed. Check the App before resending.");
-        }
-        await delay(100, undefined, { signal });
+    async recover(signal: AbortSignal) {
+      if (id && threadId) {
+        const first = join(dataRoot(home), "starts", initialKey(input.cwd, threadId) + ".json");
+        const row = await read<Entry>(first);
+        if (row?.turnKey === turnKey && row.conversationId === id)
+          return recover(home, first, signal, fingerprint);
       }
+      return recover(home, file, signal, fingerprint);
+    },
+    async reserve(requestId: string, projectId: string, afterLines: number, position: number) {
+      const expectedId = id ?? (input.planner ? randomUUID() : undefined);
+      const row: Entry = {
+        requestId,
+        fingerprint,
+        ...(!id && threadId ? { turnKey } : {}),
+        cwd: input.cwd,
+        turns: [{ requestId, text: input.text }],
+        position,
+        projectId,
+        afterLines,
+        ...(expectedId ? { expectedId } : {}),
+        deadline: Date.now() + submissionTimeout,
+      };
+      await publish(file, JSON.stringify(row), true);
+      return {
+        expectedId,
+        commit: (conversationId: string) => confirm(file, row, conversationId),
+        release: () => unlink(file),
+        async unconfirmed() {
+          const current = await read<Entry>(file);
+          if (!current || (await accepted(home, file, current))) return;
+          await publish(file, JSON.stringify({ ...row, deadline: 0 }));
+        },
+      };
     },
   };
 }
 
-// Only needed when the secondary index couldn't be written. A subsequent
-// successful follow-up writes the complete session back to the ordinary index.
-export async function firstSession(root: string, conversationId: string) {
+// A sessions file is a cache. Reconcile accepted follow-ups by their saved
+// position even when a prior index replacement left the old file intact.
+export async function storedSession(home: string, id: string): Promise<Conversation | undefined> {
+  if (!isId(id)) return;
+  const root = dataRoot(home);
   const dir = join(root, "starts");
-  for (const name of await readdir(dir).catch(() => [])) {
+  const files = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  let session = await read<Conversation>(join(root, "sessions", id + ".json")).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EISDIR") throw error;
+      return undefined;
+    },
+  );
+  const records: Entry[] = [];
+  for (const name of files) {
+    const followUp = name.startsWith(id + ".") && /^[a-f0-9]{64}\.json$/u.test(name.slice(37));
+    if (!followUp && (session || !/^[a-f0-9]{64}\.json$/u.test(name))) continue;
+    const file = join(dir, name);
+    const row = await read<Entry>(file);
+    if (!row) continue;
+    if (!followUp) {
+      if (row.conversationId === id) session = { cwd: row.cwd, turns: row.turns };
+      continue;
+    }
+    const receipt = await accepted(home, file, row);
+    if (!receipt)
+      throw Object.assign(new Error("Unconfirmed Desktop follow-up."), { code: "sessionBusy" });
+    if (receipt.conversationId !== id) throw new Error("Mismatched Desktop follow-up.");
+    records.push(row);
+  }
+  for (const row of records.sort((a, b) => a.position - b.position)) {
+    session ??= { cwd: row.cwd, turns: [] };
+    const turn = row.turns[0];
+    if (
+      !turn ||
+      turn.requestId !== row.requestId ||
+      !Number.isSafeInteger(row.position) ||
+      row.position < 0 ||
+      row.position > session.turns.length ||
+      (row.position < session.turns.length &&
+        session.turns[row.position]?.requestId !== row.requestId)
+    )
+      throw new Error("Inconsistent Desktop history.");
+    if (row.position === session.turns.length) session.turns.push(turn);
+  }
+  return session;
+}
+
+export async function savedPrompt(root: string, conversationId: string, requestId: string) {
+  if (!isId(conversationId) || !isId(requestId)) return;
+  const indexed = await read<Conversation>(join(root, "sessions", conversationId + ".json")).catch(
+    () => undefined,
+  );
+  const text = indexed?.turns?.find((t) => t.requestId === requestId)?.text;
+  if (typeof text === "string" && text.trim()) return text;
+  const dir = join(root, "starts");
+  for (const file of await readdir(dir).catch(() => [])) {
+    const name = file.startsWith(conversationId + ".") ? file.slice(37) : file;
     if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
-    const raw = await readFile(join(dir, name), "utf8");
-    if (JSON.parse(raw).conversationId === conversationId) return raw;
+    const row = await read<Entry>(join(dir, file)).catch(() => undefined);
+    if (
+      row?.conversationId === conversationId &&
+      row.requestId === requestId &&
+      row.turns[0]?.requestId === requestId
+    )
+      return row.turns[0].text;
   }
 }

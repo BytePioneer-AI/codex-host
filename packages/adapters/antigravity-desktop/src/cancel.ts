@@ -1,0 +1,107 @@
+import { realpath, stat } from "node:fs/promises";
+import { join, relative } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { isId } from "./paths.js";
+
+// The visible transcript may end at the user input when Desktop cancels a turn.
+// Consult only the database of the bound conversation and only for that turn.
+async function withConversation<T>(
+  home: string,
+  id: string,
+  read: (db: DatabaseSync) => T,
+): Promise<T | undefined> {
+  if (!isId(id)) return;
+  const path = join(home, ".gemini", "antigravity", "conversations", id + ".db");
+  try {
+    if (relative(path, await realpath(path)) || !(await stat(path)).isFile()) return;
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      const owners = db.prepare("SELECT cascade_id FROM trajectory_meta LIMIT 2").all();
+      if (owners.length !== 1 || owners[0]?.cascade_id !== id) return;
+      return read(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    // A missing, busy or incompatible native store is not evidence of cancellation.
+    return;
+  }
+}
+
+export function executorBoundary(home: string, conversationId: string) {
+  return withConversation(home, conversationId, (db) => {
+    const index = db
+      .prepare("SELECT coalesce(max(idx), -1) AS last FROM executor_metadata")
+      .get()?.last;
+    return typeof index === "number" && Number.isSafeInteger(index) && index >= -1
+      ? index
+      : undefined;
+  });
+}
+
+// Desktop ExecutorMetadata is a protobuf. Read only termination_reason (1) and
+// last_step_idx (3), skipping nested messages even if they contain the same tags.
+function cancellationStep(data: Uint8Array): number | undefined {
+  let offset = 0;
+  function integer() {
+    let value = 0;
+    for (let shift = 0; shift < 53; shift += 7) {
+      const byte = data[offset++];
+      if (byte === undefined) break;
+      value += (byte & 127) * 2 ** shift;
+      if (byte < 128 && Number.isSafeInteger(value)) return value;
+    }
+    throw new Error("Invalid executor metadata");
+  }
+  let reason: number | undefined;
+  let lastStep: number | undefined;
+  while (offset < data.length) {
+    const tag = integer();
+    if (tag < 8 || tag > 0xffffffff) return;
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 1 || field === 3) {
+      if (wire !== 0) return;
+      if (field === 1) {
+        if (reason !== undefined) return;
+        reason = integer();
+      } else {
+        if (lastStep !== undefined) return;
+        lastStep = integer();
+      }
+    } else if (wire === 0) integer();
+    else if (wire === 1) offset += 8;
+    else if (wire === 2) {
+      const length = integer();
+      offset += length;
+    } else if (wire === 5) offset += 4;
+    else return;
+    if (offset > data.length) return;
+  }
+  // EXECUTOR_TERMINATION_REASON_USER_CANCELED
+  return reason === 2 ? lastStep : undefined;
+}
+
+export async function executorCancelled(
+  home: string,
+  pending: { conversationId: string; marker: string; executorBoundary?: number },
+  inputStep: number,
+): Promise<boolean> {
+  const { executorBoundary: before, conversationId, marker } = pending;
+  if (before === undefined || !Number.isSafeInteger(inputStep) || inputStep < 0) return false;
+  const confirmed = await withConversation(home, conversationId, (db) => {
+    const row = db
+      .prepare(
+        "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data, " +
+          "(SELECT max(idx) FROM steps) AS lastStep FROM executor_metadata " +
+          "WHERE idx > ? AND EXISTS (SELECT 1 FROM steps WHERE idx = ? AND instr(step_payload, ?) > 0) " +
+          "ORDER BY idx DESC LIMIT 1",
+      )
+      .get(before, inputStep, Buffer.from(marker));
+    if (!(row?.data instanceof Uint8Array) || typeof row.lastStep !== "number") return false;
+    const last = cancellationStep(row.data);
+    return last !== undefined && last >= inputStep && last <= row.lastStep;
+  });
+  return confirmed === true;
+}

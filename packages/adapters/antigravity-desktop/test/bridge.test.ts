@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, rename, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
+import { DesktopAdapter } from "../src/plugin.js";
+import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { connect, pipeName } from "../src/bridge.js";
 import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
 import { serve } from "../src/sidecar.js";
@@ -41,7 +44,7 @@ beforeEach(async () => {
 });
 
 const requests: object[] = [];
-function startSidecar(onCreate?: () => Promise<void>) {
+function startSidecar(onCreate?: () => Promise<void>, onFollow?: () => Promise<void>) {
   requests.length = 0;
   return serve(
     home,
@@ -57,6 +60,7 @@ function startSidecar(onCreate?: () => Promise<void>) {
       }
       if (args[0] === "send-message" && args[1] === "--as-user" && args.at(-2) === app) {
         prompts.push(args.at(-1)!);
+        await onFollow?.();
         return { sendMessage: { recipientId: app } };
       }
       throw Error("Unexpected agentapi command");
@@ -129,7 +133,7 @@ async function finish() {
 }
 
 it("filters the planner menu and sends Desktop's plan and execution models in one turn", async () => {
-  const client = await connect(home, home);
+  const client = await connect(home, home, undefined, randomUUID());
   const { rows } = await client.ping();
   expect(rows.map((r) => [r.base, r.level])).toEqual([
     ["helium", "high"],
@@ -388,6 +392,24 @@ it("allows correcting a rejected request and reserves a concurrent first turn on
   expect(prompts).toHaveLength(1);
 });
 
+function indexNativeConversation() {
+  const title = nativeCommands
+    .at(-1)!
+    .find((arg) => arg.startsWith("--title="))!
+    .slice(8);
+  const db = new DatabaseSync(join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  try {
+    db.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT, project_id TEXT, title TEXT, parent_conversation_id TEXT, killed INTEGER)",
+    );
+    const insert = db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,NULL,0)");
+    insert.run(app, projectId, title);
+    insert.run(randomUUID(), randomUUID(), title);
+  } finally {
+    db.close();
+  }
+}
+
 it("reports an unconfirmed submission without replaying or waiting on a stopped writer", async () => {
   await close();
   close = await startSidecar(async () => {
@@ -399,6 +421,14 @@ it("reports an unconfirmed submission without replaying or waiting on a stopped 
   const input = { cwd: home, text: "may have arrived" };
   await expect(client.start(input, signal, turnId)).rejects.toThrow(/unconfirmed/iu);
   await expect(client.start(input, signal, turnId)).rejects.toThrow(/unconfirmed/iu);
+  expect(prompts).toHaveLength(1);
+  // The App writes its index and sends Stop after both callers have left.
+  indexNativeConversation();
+  await finish();
+  const reopened = await connect(home, home);
+  expect(await reopened.history(app, home)).toMatchObject([
+    { text: input.text, status: "succeeded", reply: "answer 0" },
+  ]);
   expect(prompts).toHaveLength(1);
 });
 
@@ -427,4 +457,172 @@ it("consumes an early Stop on recovery if the Sidecar exited at the acceptance b
     { requestId: receipt.requestId, reply: "answer 0" },
   ]);
   expect(prompts).toHaveLength(1);
+});
+
+it("keeps the original Host identity when the session closes during native acceptance", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await close();
+  close = await startSidecar(async () => {
+    started.resolve();
+    await release.promise;
+  });
+  const adapter = new DesktopAdapter({
+    environment: { USERPROFILE: home },
+    platform: "win32",
+    managedRemoteHost: false,
+  });
+  const opened = await adapter.open({
+    kind: "create",
+    cwd: home,
+    environment: { CODEXHOST_THREAD_ID: randomUUID() },
+  });
+  if (!opened.ok) throw Error(opened.error.message);
+  const session = opened.value;
+  const turnId = hostTurnIdSchema.parse(randomUUID());
+  const task = session.execute({
+    type: "turn.start",
+    turnId,
+    input: [{ type: "text", text: "during close" }],
+  });
+  await started.promise;
+  const closing = session.close();
+  release.resolve();
+  const sent = await task;
+  await closing;
+  expect(sent).toMatchObject({ ok: true, value: { turnId } });
+  const events = [];
+  for await (const out of session.outputs) if (out.kind === "event") events.push(out.event);
+  const nativeRef = { nativeSessionId: app, harnessId: "antigravity-desktop", formatVersion: 1 };
+  expect(events).toMatchObject([
+    { type: "turn.started", turnId },
+    { type: "session.state.changed", state: { nativeRef } },
+    {
+      type: "turn.completed",
+      turnId,
+      nativeTurnRef: { nativeSessionId: app, nativeTurnKey: expect.any(String) },
+    },
+  ]);
+  await finish();
+  const snapshot = await adapter.readSnapshot({
+    nativeRef: { ...nativeRef, harnessId: adapter.harnessId, formatVersion: 1 },
+    cwd: home,
+  });
+  expect(snapshot).toMatchObject({
+    ok: true,
+    value: { turns: [{ input: [{ text: "during close" }], outcome: { status: "succeeded" } }] },
+  });
+  expect(prompts).toHaveLength(1);
+  await adapter.close();
+});
+
+it("recovers native acceptance before the ID commit using only a unique project and marker", async () => {
+  await close();
+  close = await startSidecar(async () => {
+    await finish();
+    indexNativeConversation();
+    throw Error("accepted but acknowledgement lost");
+  });
+  const signal = AbortSignal.timeout(3000);
+  const input = { cwd: home, text: "recover me" };
+  const turnId = randomUUID();
+  const client = await connect(home, home);
+  const result = await client.start(input, signal, turnId);
+  expect(result.conversationId).toBe(app);
+  expect(await client.wait(result.requestId, signal)).toMatchObject({ reply: "answer 0" });
+  expect(await client.start(input, signal, turnId)).toEqual(result);
+  expect(prompts).toHaveLength(1);
+});
+
+it("keeps accepted follow-ups authoritative over a stale session index after restart", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(4000);
+  await client.start({ cwd: home, text: "first" }, signal);
+  await finish();
+  await close();
+  const index = join(dataRoot(home), "sessions", app + ".json");
+  close = await startSidecar(undefined, async () => {
+    await rename(index, index + ".saved");
+    await mkdir(index);
+  });
+  const input = { conversationId: app, cwd: home, text: "second" };
+  const turnId = randomUUID();
+  const second = await client.start(input, signal, turnId);
+  await close();
+  await rm(index, { recursive: true });
+  await rename(index + ".saved", index);
+  close = await startSidecar();
+  const resumed = await connect(home, home);
+  expect(await resumed.start(input, signal, turnId)).toEqual(second);
+  await expect(resumed.start({ ...input, text: "overlap" }, signal)).rejects.toMatchObject({
+    code: "sessionBusy",
+  });
+  await expect(resumed.history(app, home)).rejects.toMatchObject({ code: "sessionBusy" });
+  await finish();
+  expect(await resumed.wait(second.requestId, signal)).toMatchObject({ reply: "answer 1" });
+  await resumed.start({ ...input, text: "third" }, signal);
+  await finish();
+  expect(prompts).toHaveLength(3);
+  await rm(transcriptPath(home, app));
+  expect((await resumed.history(app, home)).map((t) => t.text)).toEqual([
+    "first",
+    "second",
+    "third",
+  ]);
+});
+
+it("reattaches the same Host thread after restart without reusing a failed turn ID", async () => {
+  const adapter = new DesktopAdapter({
+    environment: { USERPROFILE: home },
+    platform: "win32",
+    managedRemoteHost: false,
+  });
+  const environment = { CODEXHOST_THREAD_ID: randomUUID() };
+  const options = { kind: "create" as const, cwd: home, environment, model: { id: "helium" } };
+  const client = await connect(home, home, undefined, environment.CODEXHOST_THREAD_ID);
+  const input = { cwd: home, text: "original", model: "helium-high" };
+  const originalTurn = randomUUID();
+  const controller = new AbortController();
+  await close();
+  close = await startSidecar(async () => controller.abort());
+  await expect(client.start(input, controller.signal, originalTurn)).rejects.toThrow();
+  await close();
+  close = await startSidecar();
+  await finish();
+  const opened = await adapter.open(options);
+  if (!opened.ok) throw Error(opened.error.message);
+  expect(opened.value.initialState.nativeRef?.nativeSessionId).toBe(app);
+  expect(await opened.value.readSnapshot()).toMatchObject({
+    ok: true,
+    value: { turns: [{ input: [{ text: "original" }] }] },
+  });
+  const retry = await opened.value.execute({
+    type: "turn.start",
+    turnId: hostTurnIdSchema.parse(originalTurn),
+    input: [{ type: "text", text: input.text }],
+  });
+  expect(retry.ok).toBe(true);
+  const another = await adapter.open({
+    ...options,
+    environment: { CODEXHOST_THREAD_ID: randomUUID() },
+  });
+  if (!another.ok) throw Error(another.error.message);
+  expect(another.value.initialState.nativeRef).toBeUndefined();
+  expect(prompts).toHaveLength(1);
+  await adapter.close();
+});
+
+it("allows another message after a planner is rejected before any native follow-up", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(3000);
+  await client.start({ cwd: home, text: "first" }, signal);
+  await finish();
+  const next = { cwd: home, conversationId: app, text: "another" };
+  await expect(
+    client.start({ ...next, model: "orchestrator", planner: "obsolete" }, signal),
+  ).rejects.toThrow();
+  const receipt = await client.start(next, signal);
+  await finish();
+  expect(await client.wait(receipt.requestId, signal)).toMatchObject({ reply: "answer 1" });
+  expect(prompts).toHaveLength(2);
 });

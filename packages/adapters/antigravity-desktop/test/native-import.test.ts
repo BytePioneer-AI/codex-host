@@ -66,6 +66,23 @@ it("restores wrapped system prompts only with a matching Stop receipt", async ()
         requests: [{ requestId: second + "/0", inputTokens: 8, outputTokens: 3 }],
       },
     ]);
+    const sessions = join(dataRoot(home), "sessions");
+    await mkdir(sessions, { recursive: true });
+    await writeFile(
+      join(sessions, id + ".json"),
+      JSON.stringify({
+        cwd: home,
+        turns: [
+          { requestId: foreign, text: "unrelated" },
+          { requestId: first, text: "original prompt" },
+        ],
+      }),
+    );
+    expect((await imported.history(id, home)).map((turn) => turn.text)).toEqual([
+      "before",
+      "original prompt",
+      "ask",
+    ]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -99,6 +116,13 @@ it("restores visible messages and preserves the live turn key on a fresh read", 
         tool_calls: [{ name: "search" }],
       },
       { step_index: 2, type: "TOOL_RESULT", content: "private" },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "RUNNING",
+        content: "answer in progress",
+      },
       {
         step_index: 3,
         type: "PLANNER_RESPONSE",
@@ -158,9 +182,10 @@ it("restores visible messages and preserves the live turn key on a fresh read", 
         reply: "answer",
         status: "succeeded",
         tools: ["search"],
+        incompleteUsage: true,
         requests: [
           {
-            requestId: key + "/0",
+            requestId: key + "/1",
             model: "native-model",
             inputTokens: 17,
             cachedInputTokens: 7,
@@ -176,6 +201,14 @@ it("restores visible messages and preserves the live turn key on a fresh read", 
         status: "succeeded",
       },
       { requestId: "step-0-2", text: "third", reply: "third answer", status: "succeeded" },
+    ]);
+    Object.assign(rows[1]!, { input_tokens: 3, output_tokens: 1 });
+    await writeFile(file, rows.map((s) => JSON.stringify(s)).join("\n"));
+    const [refreshed] = await imported.history(id, home);
+    expect(refreshed?.incompleteUsage).toBeFalsy();
+    expect(refreshed?.requests).toMatchObject([
+      { requestId: key + "/0", inputTokens: 3, outputTokens: 1 },
+      { requestId: key + "/1", inputTokens: 17, outputTokens: 5 },
     ]);
     await writeFile(
       join(completed, key + ".json"),

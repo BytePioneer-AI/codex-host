@@ -50,7 +50,11 @@ export class DesktopModels {
 
   #preferred(group: Row[]) {
     if (group[0]?.base === "orchestrator")
-      return group.find((r) => r.level?.endsWith("-high")) ?? group[0]!;
+      return (
+        group.find((r) => r.level === this.menu.defaultPlanner) ??
+        group.find((r) => r.level && /-high(?:-effort)?$/u.test(r.level)) ??
+        group[0]!
+      );
     return (
       group.find((r) => r.id === this.menu.selected) ??
       group.find((r) => r.level === "medium") ??

@@ -43,7 +43,10 @@ import type {
   ExternalThreadResolution,
   ExternalThreadRuntime,
 } from "./external-thread-runtime.js";
-import { nativeInheritedPermissionSettings } from "./codex-runtime/native-permission-presets.js";
+import {
+  hasCompleteNativePermissionSettings,
+  nativeInheritedPermissionSettings,
+} from "./codex-runtime/native-permission-presets.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { roleInstructions, roleSnapshot as buildRoleSnapshot } from "./role-threads.js";
 import { buildThreadHandoffPackage, type BuildThreadHandoffInput } from "./thread-handoff.js";
@@ -358,11 +361,8 @@ export async function executeThreadHandoff(
       ? thread.turns.filter((turn): turn is JsonObject => isRecord(turn))
       : [];
     if (targetHarnessId === "codex") {
-      let inherited = nativeInheritedPermissionSettings(result ?? {});
-      if (Object.keys(inherited).length === 0) {
-        inherited = nativeInheritedPermissionSettings(thread);
-      }
-      if (Object.keys(inherited).length === 0) {
+      let mergedSource: JsonObject = { ...thread, ...(result ?? {}) };
+      if (!hasCompleteNativePermissionSettings(mergedSource)) {
         const resumed = await input
           .requestOfficial("thread/resume", {
             threadId: params.sourceThreadId,
@@ -370,9 +370,10 @@ export async function executeThreadHandoff(
           })
           .catch(() => null);
         if (resumed && isRecord(resumed.result) && !isRecord(resumed.error)) {
-          inherited = nativeInheritedPermissionSettings(resumed.result);
+          mergedSource = { ...mergedSource, ...resumed.result };
         }
       }
+      const inherited = nativeInheritedPermissionSettings(mergedSource);
       if (Object.keys(inherited).length > 0) {
         inheritedOfficialPermissions = inherited;
       }

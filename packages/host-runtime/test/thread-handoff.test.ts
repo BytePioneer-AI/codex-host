@@ -1094,6 +1094,36 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       approvalPolicy: "never",
       approvalsReviewer: "user",
     });
+
+    // Structured granular approvalPolicy is preserved intact (never overwritten with "never"),
+    // even when thread/read already contains a partial sandbox field.
+    const granularPolicy = {
+      granular: { sandbox_approval: true, rules: true, mcp_elicitations: true },
+    };
+    officialState.threads.set("official-granular", {
+      ...officialState.threads.get("official-source")!,
+      id: "official-granular",
+      sandbox: { type: "dangerFullAccess" },
+    });
+    officialState.resumeSettings.set("official-granular", {
+      thread: officialState.threads.get("official-granular")!,
+      activePermissionProfile: { id: ":danger-full-access" },
+      approvalPolicy: granularPolicy,
+      approvalsReviewer: "user",
+    });
+    const codexGranular = await callDesktop(fixture, 55, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-granular",
+      targetHarnessId: "codex",
+    });
+    expect(threadHandoffResultSchema.parse(codexGranular.result).threadId).toBe(
+      "official-handoff-3",
+    );
+    expect(officialState.startedParams[2]).toMatchObject({
+      cwd: "/official-workspace",
+      permissions: ":danger-full-access",
+      approvalPolicy: granularPolicy,
+      approvalsReviewer: "user",
+    });
     expect(officialState.renamed).toContainEqual({
       threadId: "official-handoff-2",
       name: "Official Plan Thread",

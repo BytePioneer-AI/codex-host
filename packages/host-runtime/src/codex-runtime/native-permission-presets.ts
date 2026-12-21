@@ -28,6 +28,13 @@ function nonEmptyText(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }
 
+function explicitApprovalPolicy(value: unknown): string | JsonObject | undefined {
+  const text = nonEmptyText(value);
+  if (text !== undefined) return text;
+  if (record(value) && Object.keys(value).length > 0) return structuredClone(value);
+  return undefined;
+}
+
 function profileIdFromSandbox(settings: JsonObject): string | undefined {
   const sandbox = settings.sandboxPolicy ?? settings.sandbox;
   if (!record(sandbox) || typeof sandbox.type !== "string") return undefined;
@@ -35,6 +42,14 @@ function profileIdFromSandbox(settings: JsonObject): string | undefined {
   if (sandbox.type === "readOnly") return CODEX_READ_ONLY_PROFILE;
   if (sandbox.type === "workspaceWrite") return CODEX_WORKSPACE_PROFILE;
   return undefined;
+}
+
+export function hasCompleteNativePermissionSettings(source: JsonObject): boolean {
+  const profile = source.activePermissionProfile;
+  const hasProfile =
+    (record(profile) && nonEmptyText(profile.id) !== undefined) ||
+    profileIdFromSandbox(source) !== undefined;
+  return hasProfile && explicitApprovalPolicy(source.approvalPolicy) !== undefined;
 }
 
 /**
@@ -49,12 +64,12 @@ export function nativeInheritedPermissionSettings(source: JsonObject): JsonObjec
   const profileId =
     (record(profile) ? nonEmptyText(profile.id) : undefined) ?? profileIdFromSandbox(source);
   const approvalPolicy =
-    nonEmptyText(source.approvalPolicy) ??
+    explicitApprovalPolicy(source.approvalPolicy) ??
     (profileId === CODEX_DANGER_FULL_ACCESS_PROFILE ? "never" : undefined);
   const approvalsReviewer = nonEmptyText(source.approvalsReviewer);
   return {
     ...(profileId ? { permissions: profileId } : {}),
-    ...(approvalPolicy ? { approvalPolicy } : {}),
+    ...(approvalPolicy !== undefined ? { approvalPolicy } : {}),
     ...(approvalsReviewer ? { approvalsReviewer } : {}),
   };
 }

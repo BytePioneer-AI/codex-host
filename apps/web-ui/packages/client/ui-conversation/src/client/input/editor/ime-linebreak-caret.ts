@@ -146,10 +146,6 @@ export function registerLineBreakCompositionCaret(editor: LexicalEditor): () => 
     clearPostCommitGuard();
   };
 
-  const onInput = (): void => {
-    pointerEndedComposition = false;
-  };
-
   const onBeforeInput = (): void => {
     clearPostCommitGuard();
   };
@@ -167,7 +163,6 @@ export function registerLineBreakCompositionCaret(editor: LexicalEditor): () => 
     boundRoot.removeEventListener("touchstart", onPointerGesture, true);
     boundRoot.removeEventListener("keydown", onKeyDown, true);
     boundRoot.removeEventListener("compositionstart", onCompositionStart, true);
-    boundRoot.removeEventListener("input", onInput, true);
     boundRoot.removeEventListener("beforeinput", onBeforeInput, true);
     boundRoot.removeEventListener("blur", onBlur, true);
     boundRoot = null;
@@ -186,7 +181,6 @@ export function registerLineBreakCompositionCaret(editor: LexicalEditor): () => 
       root.addEventListener("touchstart", onPointerGesture, true);
       root.addEventListener("keydown", onKeyDown, true);
       root.addEventListener("compositionstart", onCompositionStart, true);
-      root.addEventListener("input", onInput, true);
       root.addEventListener("beforeinput", onBeforeInput, true);
       root.addEventListener("blur", onBlur, true);
     }),
@@ -218,14 +212,24 @@ export function registerLineBreakCompositionCaret(editor: LexicalEditor): () => 
           return false;
         }
 
+        const resolveCommittedText = (): string => {
+          const domEl = editor.getElementByKey(composedNode.getKey());
+          const cleanDomText = domEl?.textContent?.replaceAll(ZERO_WIDTH_SPACE, "") ?? "";
+          const cleanModelText = composedNode.getTextContent().replaceAll(ZERO_WIDTH_SPACE, "");
+          return cleanDomText.length > 0
+            ? cleanDomText
+            : cleanModelText.length > 0
+              ? cleanModelText
+              : data;
+        };
+
         // If the user ended composition by clicking elsewhere, never pull the caret back;
-        // still clean any synthetic zero-width composition placeholder left in composedNode.
+        // still reconcile committed text from DOM/event.data and strip any `\u200b` placeholder
+        // so `$updateSelectedTextFromDOM` reading the clicked target cannot silently drop it.
         if (endedByPointer) {
-          const current = composedNode.getTextContent();
-          if (current.includes(ZERO_WIDTH_SPACE)) {
-            const cleaned = current.replaceAll(ZERO_WIDTH_SPACE, "");
-            if (cleaned.length > 0) composedNode.setTextContent(cleaned);
-            else composedNode.remove();
+          const nextText = resolveCommittedText();
+          if (composedNode.getTextContent() !== nextText) {
+            composedNode.setTextContent(nextText);
           }
           return false;
         }
@@ -251,15 +255,7 @@ export function registerLineBreakCompositionCaret(editor: LexicalEditor): () => 
           }
         }
         if (lexicalDrifted || domDrifted) {
-          const domEl = editor.getElementByKey(composedNode.getKey());
-          const cleanDomText = domEl?.textContent?.replaceAll(ZERO_WIDTH_SPACE, "") ?? "";
-          const cleanModelText = composedNode.getTextContent().replaceAll(ZERO_WIDTH_SPACE, "");
-          const nextText =
-            cleanDomText.length > 0
-              ? cleanDomText
-              : cleanModelText.length > 0
-                ? cleanModelText
-                : data;
+          const nextText = resolveCommittedText();
 
           if (composedNode.getTextContent() !== nextText) {
             composedNode.setTextContent(nextText);

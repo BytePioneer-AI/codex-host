@@ -277,6 +277,50 @@ describe("IME caret preservation before LineBreakNode (#2677)", () => {
     }
   });
 
+  it("preserves pointer-click exemption across mousedown -> input(insertCompositionText) -> compositionend and recovers text when model only holds placeholder", () => {
+    const { runtime, root, cleanup } = mountRuntime();
+    try {
+      // Case 1: Chromium/WebView2 dispatches input(insertCompositionText) between mousedown and compositionend.
+      seedMiddleBlankLine(runtime);
+      const { composedSpan, nextLineText } = composeOnBlankLine(root, "你");
+      const composedText = composedSpan.firstChild as Text;
+      const domSel = document.getSelection()!;
+
+      root.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      composedText.nodeValue = "\u200b你好";
+      root.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertCompositionText",
+          data: "你好",
+          isComposing: true,
+        }),
+      );
+      domSel.setBaseAndExtent(nextLineText, 0, nextLineText, 0);
+      root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "你好" }));
+
+      expect(runtime.projection.detectText).toBe("A\nB\n你好\nC");
+      expect(runtime.projection.caret).toBe(7);
+
+      // Case 2: mousedown -> compositionend when model still holds only "\u200b" while event.data carries committed text.
+      seedMiddleBlankLine(runtime);
+      const p = root.querySelector("p")!;
+      const brs = p.querySelectorAll("br");
+      const nextSpan = brs[2]!.nextSibling as HTMLElement;
+      const nextText2 = nextSpan.firstChild as Text;
+      domSel.setBaseAndExtent(p, 4, p, 4);
+      root.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      root.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      domSel.setBaseAndExtent(nextText2, 0, nextText2, 0);
+      root.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "世界" }));
+
+      expect(runtime.projection.detectText).toBe("A\nB\n世界\nC");
+      expect(runtime.projection.caret).toBe(7);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("preserves caret across cross-task input -> compositionend when (<br>, 0) is resolved by Lexical selection", async () => {
     const { runtime, root, cleanup } = mountRuntime();
     try {

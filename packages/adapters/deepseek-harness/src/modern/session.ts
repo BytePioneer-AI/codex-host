@@ -9,7 +9,6 @@ import { isDeepStrictEqual } from "node:util";
 import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 
 import {
-  unsupportedSteer,
   HarnessOutputChannel,
   validateHostInteractionResponse,
   type HarnessCommandAccepted,
@@ -147,6 +146,7 @@ const CANCELLED_ASSISTANT_ATTEMPT_SUFFIX = "\n\n[生成尝试已取消 / Generat
 
 export const MODERN_PROMPT_CORRELATION_GRACE_MS = 5_000;
 export const MODERN_ACCEPTED_CORRELATION_TIMEOUT_MS = 300_000;
+export const MODERN_STEER_CONFIRMATION_TIMEOUT_MS = 15_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const DSH_COMPACT_BUSY =
   "Compaction is unavailable because this process has an active compaction, or the agent is not idle.";
@@ -164,6 +164,7 @@ export function modernSessionCapabilities(
     },
     history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
     autonomousTurns: { observe: true },
+    confirmedSteer: "text",
   };
 }
 
@@ -197,6 +198,23 @@ type PromptGraceResolution =
   | { readonly kind: "closed" }
   | { readonly kind: "fault"; readonly error: HarnessError }
   | { readonly kind: "timeout"; readonly error: HarnessError };
+
+type SteerWaitOutcome =
+  { readonly kind: "confirmed" } | { readonly kind: "unknown"; readonly message: string };
+
+interface PendingSteer {
+  readonly requestId: string;
+  readonly turnId: HostTurnId;
+  readonly nativeTurn: number;
+  readonly expectedTexts: readonly string[];
+  readonly abort: AbortController;
+  admissionObserved: boolean;
+  confirmed: boolean;
+  settled: boolean;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  readonly resolve: (outcome: SteerWaitOutcome) => void;
+  readonly promise: Promise<SteerWaitOutcome>;
+}
 
 interface PromptCorrelationGrace {
   readonly promise: Promise<PromptGraceResolution>;
@@ -334,6 +352,7 @@ export interface ModernHarnessSessionOptions {
   readonly recoveryOpenTimeoutMs?: number;
   readonly promptCorrelationGraceMs?: number;
   readonly acceptedCorrelationTimeoutMs?: number;
+  readonly steerConfirmationTimeoutMs?: number;
   readonly onClosed?: () => void | Promise<void>;
   readonly flushSession?: () => Promise<void>;
   /**
@@ -382,6 +401,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   readonly #recoveryOpenTimeoutMs: number;
   readonly #promptCorrelationGraceMs: number;
   readonly #acceptedCorrelationTimeoutMs: number;
+  readonly #steerConfirmationTimeoutMs: number;
   readonly #onClosed: () => void | Promise<void>;
   readonly #flushSession: (() => Promise<void>) | undefined;
   readonly #managedProcessStop: (() => Promise<void> | undefined) | undefined;
@@ -395,6 +415,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #publishedTitle: string | undefined;
   readonly #journalLifetime = new AbortController();
   readonly #pendingByRequestId = new Map<string, PendingPrompt>();
+  readonly #pendingSteersByRequestId = new Map<string, PendingSteer>();
   readonly #boundRequestIds = new Set<string>();
   readonly #operationControllers = new Set<AbortController>();
   readonly #removeControlSubscriptions: (() => void)[];
@@ -478,6 +499,10 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       options.acceptedCorrelationTimeoutMs ?? MODERN_ACCEPTED_CORRELATION_TIMEOUT_MS,
       "acceptedCorrelationTimeoutMs",
     );
+    this.#steerConfirmationTimeoutMs = safeTimerDelay(
+      options.steerConfirmationTimeoutMs ?? MODERN_STEER_CONFIRMATION_TIMEOUT_MS,
+      "steerConfirmationTimeoutMs",
+    );
     this.#onClosed = options.onClosed ?? (() => undefined);
     this.#flushSession = options.flushSession;
     this.#managedProcessStop = options.managedProcessStop;
@@ -516,10 +541,13 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#usage = this.initialUsage;
     this.#fallbackModel = configuration.state.effectiveModel as HarnessModelRef;
     this.#fallbackThinkingOptionId = configuration.state.effectiveThinkingOptionId;
-    this.capabilities = {
-      ...modernSessionCapabilities(this.#permissionModes),
+    this.capabilities = ((session) => ({
+      ...modernSessionCapabilities(session.#permissionModes),
       nativeAutoTitle: true,
-    };
+      get steer(): boolean {
+        return session.#canSteerActiveTurn();
+      },
+    }))(this);
     this.outputs = this.#channel.outputs;
     // A fork's inherited journal can contain the parent Session's title.
     const latestTitle = this.#events.findLast(
@@ -618,6 +646,14 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     }
   }
 
+  readCapabilities(): Promise<HarnessSessionCapabilities> {
+    return Promise.resolve({
+      ...modernSessionCapabilities(this.#permissionModes),
+      nativeAutoTitle: true,
+      steer: this.#canSteerActiveTurn(),
+    });
+  }
+
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>;
   execute(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>>;
   execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>;
@@ -645,7 +681,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       case "turn.start":
         return this.#start(command);
       case "turn.steer":
-        return Promise.resolve(unsupportedSteer("DeepSeek Harness"));
+        return this.#steer(command);
       case "turn.cancel":
         return this.#cancel(command);
       case "interaction.respond":
@@ -1388,6 +1424,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     if (
       !requestId ||
       this.#pendingByRequestId.has(requestId) ||
+      this.#pendingSteersByRequestId.has(requestId) ||
       this.#boundRequestIds.has(requestId)
     ) {
       return {
@@ -1492,6 +1529,233 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#scheduleBoundTurn(pending);
     this.#armAcceptedPromptCorrelation(pending);
     return { ok: true, value: { turnId: pending.command.turnId } };
+  }
+
+  #canSteerActiveTurn(turnId?: HostTurnId): boolean {
+    if (this.#closed || this.#closing || this.#faulted) return false;
+    const active = this.#active;
+    if (!active || active.terminal) return false;
+    if (turnId !== undefined && active.turnId !== turnId) return false;
+    if (active.cancelAcknowledged || active.cancelPromise) return false;
+    if (active.interactions.size > 0) return false;
+    if (active.compaction || this.#buffer?.compacting) return false;
+    if (this.#activeCommand || this.#commandAdmission) return false;
+    return true;
+  }
+
+  async #steer(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>> {
+    if (this.#closed || this.#closing) return { ok: false, error: closedError() };
+    if (command.imagePaths?.length) {
+      return {
+        ok: false,
+        error: invalidState("DeepSeek Harness native steer does not support image attachments"),
+      };
+    }
+    if (
+      !Array.isArray(command.input) ||
+      command.input.length === 0 ||
+      command.input.some((part) => part.type !== "text" || typeof part.text !== "string") ||
+      !command.input.some(({ text }) => text.trim().length > 0)
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: "invalidRequest",
+          message: "DeepSeek Harness steer input must contain text",
+          retryable: false,
+        },
+      };
+    }
+    const active = this.#active;
+    if (!active || active.terminal || active.turnId !== command.turnId) {
+      return {
+        ok: false,
+        error: invalidState("DeepSeek Harness steer target is not the active Turn"),
+      };
+    }
+    if (active.cancelAcknowledged || active.cancelPromise) {
+      return {
+        ok: false,
+        error: invalidState("DeepSeek Harness steer target is being cancelled"),
+      };
+    }
+    if (active.interactions.size > 0) {
+      return {
+        ok: false,
+        error: invalidState("DeepSeek Harness steer target has pending interactions"),
+      };
+    }
+    if (active.compaction || this.#buffer?.compacting) {
+      return {
+        ok: false,
+        error: invalidState("DeepSeek Harness steer target is compacting"),
+      };
+    }
+    if (this.#activeCommand || this.#commandAdmission) {
+      return {
+        ok: false,
+        error: invalidState("DeepSeek Harness has an active command"),
+      };
+    }
+
+    const requestId = this.#randomUUID();
+    if (
+      !requestId ||
+      this.#pendingByRequestId.has(requestId) ||
+      this.#pendingSteersByRequestId.has(requestId) ||
+      this.#boundRequestIds.has(requestId)
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: "internalError",
+          message: "DeepSeek Harness request identity generation failed",
+          retryable: false,
+        },
+      };
+    }
+
+    let resolve!: (outcome: SteerWaitOutcome) => void;
+    const promise = new Promise<SteerWaitOutcome>((settle) => {
+      resolve = settle;
+    });
+    const abort = new AbortController();
+    const pendingSteer: PendingSteer = {
+      requestId,
+      turnId: active.turnId,
+      nativeTurn: active.nativeTurn,
+      expectedTexts: command.input.map(({ text }) => text),
+      abort,
+      admissionObserved: false,
+      confirmed: false,
+      settled: false,
+      timer: undefined,
+      resolve,
+      promise,
+    };
+    this.#pendingSteersByRequestId.set(requestId, pendingSteer);
+    this.#operationControllers.add(abort);
+    try {
+      const response = await callAbortable(
+        this.#remote.call<unknown>(
+          "session/prompt",
+          {
+            request: {
+              requestId,
+              sessionId: this.#sessionId,
+              mode: "steer",
+              content: command.input.map(({ text }) => ({ type: "text", text })),
+            },
+          },
+          abort.signal,
+        ),
+        abort.signal,
+      );
+      if (!response.ok) {
+        if (pendingSteer.confirmed) {
+          return { ok: true, value: { accepted: true } };
+        }
+        if (pendingSteer.admissionObserved) {
+          this.#settlePendingSteer(pendingSteer, {
+            kind: "unknown",
+            message: "DeepSeek Harness session/prompt steer rejected after admission was observed",
+          });
+          throw new Error(
+            "DeepSeek Harness session/prompt steer rejected after admission was observed",
+          );
+        }
+        this.#settlePendingSteer(pendingSteer, {
+          kind: "unknown",
+          message: "DeepSeek Harness session/prompt steer was rejected",
+        });
+        return { ok: false, error: remoteFailure("session/prompt", response.error) };
+      }
+      if (!acceptedValue(response.value)) {
+        if (pendingSteer.confirmed) {
+          return { ok: true, value: { accepted: true } };
+        }
+        const message = "DeepSeek Harness session/prompt steer returned an invalid receipt";
+        this.#settlePendingSteer(pendingSteer, { kind: "unknown", message });
+        throw new Error(message);
+      }
+    } catch (error) {
+      if (pendingSteer.confirmed) {
+        return { ok: true, value: { accepted: true } };
+      }
+      if (pendingSteer.settled) {
+        throw error;
+      }
+      if (this.#closed || this.#closing || this.#faulted || this.#active !== active) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "DeepSeek Harness steer outcome remained unknown";
+        this.#settlePendingSteer(pendingSteer, { kind: "unknown", message });
+        throw new Error(message);
+      }
+      // The request may already have reached the gateway; wait for same-Turn durable echo
+      // within the confirmation window before declaring the outcome unknown.
+      const outcome = await this.#awaitSteerConfirmation(pendingSteer);
+      if (outcome.kind === "confirmed") {
+        return { ok: true, value: { accepted: true } };
+      }
+      throw new Error(outcome.message);
+    } finally {
+      this.#operationControllers.delete(abort);
+    }
+
+    // RPC ack only confirms gateway admission; require a matching durable user/message
+    // event in the same nativeTurn before confirming insertion.
+    if (pendingSteer.confirmed) {
+      return { ok: true, value: { accepted: true } };
+    }
+    const outcome = await this.#awaitSteerConfirmation(pendingSteer);
+    if (outcome.kind === "confirmed") {
+      return { ok: true, value: { accepted: true } };
+    }
+    throw new Error(outcome.message);
+  }
+
+  #awaitSteerConfirmation(pendingSteer: PendingSteer): Promise<SteerWaitOutcome> {
+    if (!pendingSteer.settled && pendingSteer.timer === undefined) {
+      const timer = setTimeout(() => {
+        if (pendingSteer.timer !== timer) return;
+        this.#settlePendingSteer(pendingSteer, {
+          kind: "unknown",
+          message:
+            "DeepSeek Harness steer was admitted but not confirmed in the active Turn before timeout",
+        });
+      }, this.#steerConfirmationTimeoutMs);
+      pendingSteer.timer = timer;
+    }
+    return pendingSteer.promise;
+  }
+
+  #settlePendingSteer(pendingSteer: PendingSteer, outcome: SteerWaitOutcome): void {
+    if (pendingSteer.settled) return;
+    pendingSteer.settled = true;
+    if (pendingSteer.timer !== undefined) {
+      clearTimeout(pendingSteer.timer);
+      pendingSteer.timer = undefined;
+    }
+    if (this.#pendingSteersByRequestId.get(pendingSteer.requestId) === pendingSteer) {
+      this.#pendingSteersByRequestId.delete(pendingSteer.requestId);
+    }
+    pendingSteer.resolve(outcome);
+  }
+
+  #settlePendingSteersForTurn(nativeTurn: number, message: string): void {
+    for (const pendingSteer of [...this.#pendingSteersByRequestId.values()]) {
+      if (pendingSteer.nativeTurn === nativeTurn) {
+        this.#settlePendingSteer(pendingSteer, { kind: "unknown", message });
+      }
+    }
+  }
+
+  #settleAllPendingSteers(message: string): void {
+    for (const pendingSteer of [...this.#pendingSteersByRequestId.values()]) {
+      this.#settlePendingSteer(pendingSteer, { kind: "unknown", message });
+    }
   }
 
   #armAcceptedPromptCorrelation(pending: PendingPrompt): void {
@@ -2240,6 +2504,35 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       if (source?.kind === "user") {
         buffer.input.push(...textInputs(event.data.content));
         if (allowBinding && typeof source.rpcId === "string") {
+          const pendingSteer = this.#pendingSteersByRequestId.get(source.rpcId);
+          if (pendingSteer) {
+            const observedTexts = textInputs(event.data.content).map(({ text }) => text);
+            const active = buffer.active;
+            if (
+              buffer.nativeTurn === pendingSteer.nativeTurn &&
+              active !== undefined &&
+              active.turnId === pendingSteer.turnId &&
+              !active.terminal &&
+              !active.cancelAcknowledged &&
+              !active.cancelPromise &&
+              !buffer.compacting &&
+              !active.compaction &&
+              active.interactions.size === 0 &&
+              isDeepStrictEqual(observedTexts, pendingSteer.expectedTexts)
+            ) {
+              pendingSteer.admissionObserved = true;
+              pendingSteer.confirmed = true;
+              this.#boundRequestIds.add(source.rpcId);
+              this.#settlePendingSteer(pendingSteer, { kind: "confirmed" });
+            } else {
+              this.#settlePendingSteer(pendingSteer, {
+                kind: "unknown",
+                message:
+                  "DeepSeek Harness steer echo did not satisfy active-Turn confirmation invariants",
+              });
+            }
+            return;
+          }
           if (this.#boundRequestIds.has(source.rpcId)) {
             throw new ModernHistoryError(
               "protocolError",
@@ -2297,6 +2590,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       }
       const rpcId = message.source.rpcId;
       if (typeof rpcId !== "string") continue;
+      const pendingSteer = this.#pendingSteersByRequestId.get(rpcId);
+      if (pendingSteer) {
+        pendingSteer.admissionObserved = true;
+        continue;
+      }
       const pending = this.#pendingByRequestId.get(rpcId);
       if (!pending) continue;
       pending.admissionObserved = true;
@@ -2833,6 +3131,10 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#completeOpenItems(active, itemOutcome);
     active.terminal = true;
     if (buffer.pending) buffer.pending.terminal = true;
+    this.#settlePendingSteersForTurn(
+      active.nativeTurn,
+      "DeepSeek Harness Turn ended before steer confirmation arrived",
+    );
     this.#nativeCloseTerminal?.();
     const checkpoint = modernCheckpointRef(this.harnessId, this.#sessionId, seq, this.#profile);
     this.#emit({
@@ -2941,12 +3243,14 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#faultMayHaveNativeWork = Boolean(
       (this.#active && !this.#active.terminal) ||
       this.#pendingByRequestId.size > 0 ||
+      this.#pendingSteersByRequestId.size > 0 ||
       this.#buffer ||
       this.#commandAdmission ||
       this.#activeCommand,
     );
     this.#faulted = failure;
     this.#closed = true;
+    this.#settleAllPendingSteers(failure.message);
     this.#journalLifetime.abort(new Error("DeepSeek Harness Session faulted"));
     this.#unsubscribeControl();
     const admission = this.#commandAdmission;
@@ -3030,6 +3334,9 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
 
   async #performClose(): Promise<void> {
     this.#closing = true;
+    this.#settleAllPendingSteers(
+      "DeepSeek Harness Session closed before steer confirmation arrived",
+    );
     let stopFailure: unknown;
     const activeAtClose = this.#active;
     const pendingAtClose = new Set(this.#pendingByRequestId.values());

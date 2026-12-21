@@ -46,7 +46,15 @@ export interface FetchGrokCreditsInput {
 
 export interface UnifiedQuotaCache {
   refresh?: symbol;
-  entry?: { login: string; until: number; account: HarnessAccountSnapshot; isCurrent(): boolean };
+  entry?: {
+    snapshot: GrokCreditsSnapshot;
+    unified?: {
+      login: string;
+      until: number;
+      account: HarnessAccountSnapshot;
+      isCurrent(): boolean;
+    };
+  };
 }
 
 // credits() is synchronous. Check only metadata there, never reload credentials or run a CLI.
@@ -373,10 +381,8 @@ async function unifiedAccount(
     !validReset(resetsAt, input.now?.getTime() ?? Date.now())
   )
     return null;
-  const plan =
-    input.includePlan === false
-      ? undefined
-      : parseGrokPlan({ subscription_tier_display: usage.plan });
+  // This plan is already in the CLI reply, unlike the separate legacy settings request.
+  const plan = parseGrokPlan({ subscription_tier_display: usage.plan });
   return {
     credits: { usedPercent, periodType: period, resetsAt },
     ...(plan ? { plan } : {}),
@@ -410,7 +416,7 @@ export async function fetchGrokAccount(
         ? createHash("sha256").update(authPath).update("\0").update(raw).digest("hex")
         : "";
       if (input.allowCredentialRefresh === false) {
-        const entry = cache?.entry;
+        const entry = cache?.entry?.unified;
         return !input.signal?.aborted && entry?.login === login && entry.until > now.getTime()
           ? structuredClone(entry.account)
           : null;
@@ -419,17 +425,25 @@ export async function fetchGrokAccount(
       if (!account) return null;
       // An external CLI login change bypasses the Adapter's auth generation.
       const version = cache ? authVersion(authPath) : null;
-      if ((await readAuth()) !== raw || input.signal?.aborted) return null;
+      if ((await readAuth()) !== raw || input.signal?.aborted || cache?.refresh !== refresh)
+        return null;
       if (cache && account.credits?.resetsAt) {
+        const snapshot = creditsSnapshot(account.credits, now);
+        if (!snapshot) return null;
         next = {
-          login,
-          until: Math.min(Date.parse(account.credits.resetsAt), now.getTime() + ORB_REFRESH_MS),
-          account: structuredClone(account),
-          isCurrent: () => version !== null && authVersion(authPath) === version,
+          snapshot,
+          unified: {
+            login,
+            until: Math.min(Date.parse(account.credits.resetsAt), now.getTime() + ORB_REFRESH_MS),
+            account: structuredClone(account),
+            isCurrent: () => version !== null && authVersion(authPath) === version,
+          },
         };
       }
-      return account;
+      return input.includePlan === false ? { credits: account.credits } : account;
     }
+    // A transient legacy billing error may retain legacy credits, never a CLI reading.
+    if (!cache?.entry?.unified) next = cache?.entry;
     const fetchImpl = input.fetch ?? fetch;
     const request = (url: string, timeoutMs: number): Promise<Response> =>
       fetchImpl(url, {
@@ -458,6 +472,7 @@ export async function fetchGrokAccount(
     const snapshot = parseGrokCreditsResponse(await response.json(), now.toISOString());
     if (!snapshot) return null;
     const planName = await plan;
+    next = { snapshot };
     return {
       credits: {
         usedPercent: snapshot.usedPercent,
@@ -472,7 +487,7 @@ export async function fetchGrokAccount(
   } catch {
     return null;
   } finally {
-    // Only the latest active request may replace or invalidate the silent snapshot.
+    // Account inspection and Composer refreshes share a single ordered commit point.
     if (cache && refresh && cache.refresh === refresh) {
       delete cache.refresh;
       if (next) cache.entry = next;
@@ -485,15 +500,21 @@ export async function fetchGrokCredits(
   input: FetchGrokCreditsInput = {},
 ): Promise<GrokCreditsSnapshot | null> {
   const account = await fetchGrokAccount({ ...input, includePlan: false });
-  const credits = account?.credits;
-  if (!credits || credits.usedPercent === undefined) return null;
+  return creditsSnapshot(account?.credits, input.now ?? new Date());
+}
+
+function creditsSnapshot(
+  credits: HarnessAccountSnapshot["credits"],
+  now: Date,
+): GrokCreditsSnapshot | null {
+  if (credits?.usedPercent === undefined) return null;
   return {
     usedPercent: credits.usedPercent,
     periodType:
       credits.periodType === "weekly" || credits.periodType === "monthly"
         ? credits.periodType
         : "unknown",
-    fetchedAt: (input.now ?? new Date()).toISOString(),
+    fetchedAt: now.toISOString(),
     ...(credits.resetsAt ? { resetsAt: credits.resetsAt } : {}),
     ...(credits.productUsage ? { productUsage: credits.productUsage } : {}),
   };

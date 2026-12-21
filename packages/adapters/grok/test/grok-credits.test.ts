@@ -261,6 +261,47 @@ describe("Grok account discovery", () => {
     }
   });
 
+  it("shares successful and failed refreshes between account and Composer reads", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "grok shared "));
+    const file = path.join(home, "usage");
+    const fixture = await unifiedFixture(
+      home,
+      `
+      const fs = require("node:fs"), path = require("node:path");
+      const file = path.join(process.env.GROK_HOME, "usage");
+      fs.appendFileSync(file + ".runs", "1");
+      console.log(fs.readFileSync(file, "utf8"));
+    `,
+    );
+    const adapter = new GrokAdapter({ command: fixture.command, environment: fixture.environment });
+    const silent = () => adapter.inspectAccount({ allowCredentialRefresh: false });
+    const valid = JSON.stringify({
+      status: "ok",
+      usedPercent: 21,
+      period: "weekly",
+      plan: "Premium",
+      resetsAt: "2099-09-08T00:00:00Z",
+    });
+    try {
+      await writeFile(file, valid);
+      expect((await adapter.refreshCredits())?.usedPercent).toBe(21);
+      expect(await silent()).toMatchObject({ plan: "Premium", credits: { usedPercent: 21 } });
+      await writeFile(file, "invalid");
+      expect(await adapter.inspectAccount()).toBeNull();
+      expect(adapter.credits()).toBeNull();
+      await writeFile(file, valid);
+      expect((await adapter.inspectAccount())?.credits?.usedPercent).toBe(21);
+      expect(adapter.credits()?.usedPercent).toBe(21);
+      await writeFile(file, "invalid");
+      expect(await adapter.refreshCredits()).toBeNull();
+      expect(await silent()).toBeNull();
+      expect(await readFile(file + ".runs", "utf8")).toBe("1111");
+    } finally {
+      await adapter.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("does not resurrect a previous quota after a failed active refresh", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "grok refresh "));
     try {

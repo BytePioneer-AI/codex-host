@@ -2545,7 +2545,8 @@ describe("Grok Adapter ACP projection", () => {
       }
       await vi.waitFor(() => expect(fetches).toBeGreaterThan(fetchesAfterOpen));
       pending.resolve();
-      await vi.waitFor(() => expect(adapter.credits()?.usedPercent).toBe(fetches * 10));
+      expect((await nextEvent(iterator)).type).toBe("session.accountCredits.changed");
+      expect(adapter.credits()?.usedPercent).toBe(fetches * 10);
     } finally {
       pending.resolve();
       await adapter.close();

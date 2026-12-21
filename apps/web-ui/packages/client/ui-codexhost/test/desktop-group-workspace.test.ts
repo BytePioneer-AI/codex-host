@@ -45,6 +45,14 @@ const ROOT_ENTRIES = [
 ];
 const DOCS_ENTRIES = [{ name: "plan.md", type: "file", size: 10 } as const];
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function createAdapter() {
   const rpc = vi.fn(async (method: string, params: Record<string, unknown>) => {
     if (method === "codexhost/roles/list") return { roles: [] };
@@ -58,7 +66,9 @@ function createAdapter() {
     if (method === GROUPS_READ_WORKSPACE_FILE_METHOD) {
       return {
         roomId: params.roomId,
-        absolutePath: `/workspace/default/${String(params.path)}`,
+        absolutePath: String(params.path).startsWith("/")
+          ? String(params.path)
+          : `/workspace/default/${String(params.path)}`,
         kind: "text",
         size: 10,
         mimeType: "text/markdown",
@@ -172,6 +182,127 @@ describe("workspace drawer controller", () => {
     expect(drawer.store.getSnapshot().directory).toBe("");
   });
 
+  it("leaves the preview for the file list or a directory link and drops the stale read", async () => {
+    const list = vi.fn(async (params: { roomId: string; path?: string }) => ({
+      roomId: params.roomId,
+      path: params.path ?? "",
+      entries: params.path === "docs" ? DOCS_ENTRIES : ROOT_ENTRIES,
+    }));
+    const pendingRead = deferred<{
+      roomId: string;
+      absolutePath: string;
+      kind: "text";
+      text: string;
+    }>();
+    const read = vi.fn(async (params: { roomId: string; path: string }) =>
+      params.path === "notes.md"
+        ? pendingRead.promise
+        : {
+            roomId: params.roomId,
+            absolutePath: `/workspace/default/${params.path}`,
+            kind: "text" as const,
+            text: "# Plan",
+          },
+    );
+    const drawer = createWorkspaceDrawerController({ list, read });
+
+    const opening = drawer.openPath(ROOM_ID, "notes.md");
+    // The folder lookup settles first; the file read then stays pending.
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(drawer.store.getSnapshot().preview).toMatchObject({
+      path: "notes.md",
+      status: "loading",
+    });
+
+    // Opening the file list while that read is pending must not be undone by its late reply.
+    await drawer.openFiles(ROOM_ID);
+    pendingRead.resolve({
+      roomId: ROOM_ID,
+      absolutePath: "/workspace/default/notes.md",
+      kind: "text",
+      text: "late",
+    });
+    await opening;
+    expect(drawer.store.getSnapshot()).toMatchObject({
+      preview: null,
+      directory: "",
+      listing: "ready",
+    });
+
+    await drawer.openPath(ROOM_ID, "docs/plan.md");
+    expect(drawer.store.getSnapshot().preview).toMatchObject({
+      path: "docs/plan.md",
+      status: "ready",
+    });
+    await drawer.openPath(ROOM_ID, "docs");
+    expect(drawer.store.getSnapshot()).toMatchObject({
+      preview: null,
+      directory: "docs",
+      listing: "ready",
+    });
+  });
+
+  it("previews a file whose folder cannot be listed and surfaces read failures", async () => {
+    const list = vi.fn(async (params: { roomId: string; path?: string }) => {
+      if (params.path === "link") throw new Error("Path is outside the Group Chat workspace.");
+      return { roomId: params.roomId, path: params.path ?? "", entries: ROOT_ENTRIES };
+    });
+    const read = vi.fn(async (params: { roomId: string; path: string }) => {
+      if (params.path.endsWith("missing.txt")) throw new Error("Target local file does not exist.");
+      return {
+        roomId: params.roomId,
+        absolutePath: `/workspace/default/${params.path}`,
+        kind: "text" as const,
+        text: "# Plan",
+      };
+    });
+    const drawer = createWorkspaceDrawerController({ list, read });
+    await drawer.openFiles(ROOM_ID);
+    expect(drawer.store.getSnapshot().listing).toBe("ready");
+
+    await drawer.openPath(ROOM_ID, "link/notes.txt");
+    expect(list).toHaveBeenLastCalledWith({ roomId: ROOM_ID, path: "link" });
+    expect(read).toHaveBeenCalledWith({ roomId: ROOM_ID, path: "link/notes.txt" });
+    expect(drawer.store.getSnapshot().preview).toMatchObject({
+      path: "link/notes.txt",
+      status: "ready",
+    });
+    // The last listable folder stays behind the preview so "Back to files" returns to it.
+    expect(drawer.store.getSnapshot()).toMatchObject({ directory: "", listing: "ready" });
+
+    await drawer.openPath(ROOM_ID, "link/missing.txt");
+    expect(drawer.store.getSnapshot().preview).toMatchObject({
+      path: "link/missing.txt",
+      status: "error",
+      message: "Target local file does not exist.",
+    });
+  });
+
+  it("previews an absolute path outside the workspace without listing", async () => {
+    const list = vi.fn(async (params: { roomId: string }) => ({
+      roomId: params.roomId,
+      path: "",
+      entries: ROOT_ENTRIES,
+    }));
+    const read = vi.fn(async (params: { roomId: string; path: string }) => ({
+      roomId: params.roomId,
+      absolutePath: params.path,
+      kind: "text" as const,
+      text: "export {};",
+    }));
+    const drawer = createWorkspaceDrawerController({ list, read });
+
+    await drawer.openPath(ROOM_ID, "/workspace/member-wt/src/app.ts");
+    expect(list).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledWith({ roomId: ROOM_ID, path: "/workspace/member-wt/src/app.ts" });
+    expect(drawer.store.getSnapshot()).toMatchObject({
+      directory: "",
+      listing: "ready",
+      preview: { path: "/workspace/member-wt/src/app.ts", status: "ready" },
+    });
+    expect(workspaceBaseName("/workspace/member-wt/src/app.ts")).toBe("app.ts");
+  });
+
   it("closes on toggle and resets when the active room changes", async () => {
     const list = vi.fn(async (params: { roomId: string }) => ({
       roomId: params.roomId,
@@ -229,7 +360,7 @@ describe("Desktop openFile routing", () => {
       });
       expect(rpc).not.toHaveBeenCalledWith(GROUPS_OPEN_LOCAL_FILE_METHOD, expect.anything());
 
-      // Reveal, explicit external open and paths outside the workspace keep the system opener.
+      // Reveal and explicit external open keep the system opener.
       await stores.openFile("docs/plan.md", { reveal: true });
       expect(rpc).toHaveBeenLastCalledWith(GROUPS_OPEN_LOCAL_FILE_METHOD, {
         roomId: ROOM_ID,
@@ -242,12 +373,21 @@ describe("Desktop openFile routing", () => {
         path: "/workspace/default/docs/plan.md",
         mode: "open",
       });
+
+      // A local member's own cwd previews too: resolved from the member Thread and as a link.
       await stores.openFile("src/app.ts", { threadId: "thread-member-1", line: 42 });
-      expect(rpc).toHaveBeenLastCalledWith(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+      expect(rpc).toHaveBeenLastCalledWith(GROUPS_READ_WORKSPACE_FILE_METHOD, {
         roomId: ROOM_ID,
         path: "/workspace/member-wt/src/app.ts",
-        mode: "open",
-        line: 42,
+      });
+      await stores.openFile("/workspace/member-wt/notes.md");
+      expect(rpc).toHaveBeenLastCalledWith(GROUPS_READ_WORKSPACE_FILE_METHOD, {
+        roomId: ROOM_ID,
+        path: "/workspace/member-wt/notes.md",
+      });
+      expect(stores.workspaceDrawer.store.getSnapshot().preview).toMatchObject({
+        path: "/workspace/member-wt/notes.md",
+        status: "ready",
       });
     } finally {
       stores.dispose();

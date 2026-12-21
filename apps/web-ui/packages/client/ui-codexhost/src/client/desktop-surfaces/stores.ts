@@ -1106,16 +1106,14 @@ export function createDesktopStores(
       openOptions.line > 0
         ? openOptions.line
         : undefined;
-    // Files below the room workspace preview in the right-side drawer; reveal, explicit
-    // external-open and paths outside the workspace keep using the system application.
-    const workspaceRelativePath = relativeWorkspacePath(room.defaultCwd, absolutePath);
-    if (
-      openOptions?.reveal !== true &&
-      openOptions?.external !== true &&
-      workspaceRelativePath !== undefined &&
-      workspaceRelativePath !== ""
-    ) {
-      await workspaceDrawer.openPath(room.roomId, workspaceRelativePath);
+    // Local file links preview in the right-side drawer; the Host decides what the room may read,
+    // so a local member's own cwd previews too. Reveal and explicit external-open keep using the
+    // system application.
+    if (openOptions?.reveal !== true && openOptions?.external !== true) {
+      await workspaceDrawer.openPath(
+        room.roomId,
+        relativeWorkspacePath(room.defaultCwd, absolutePath) ?? absolutePath,
+      );
       return;
     }
     await groupsApi.openLocalFile({

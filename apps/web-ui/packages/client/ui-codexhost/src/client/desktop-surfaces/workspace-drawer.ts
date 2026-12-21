@@ -41,8 +41,11 @@ export interface WorkspaceDrawerController {
   setRoom(roomId: string | null): void;
   toggle(roomId: string): Promise<void>;
   openFiles(roomId: string): Promise<void>;
-  /** Show a file below the workspace root, listing its folder first. */
-  openPath(roomId: string, relativePath: string): Promise<void>;
+  /**
+   * Show a file or directory. A workspace-relative target lists its folder first; an absolute
+   * target (for example below a local member's own `cwd`) goes straight to preview.
+   */
+  openPath(roomId: string, target: string): Promise<void>;
   close(): void;
   enterDirectory(relativePath: string): Promise<void>;
   openEntry(entry: GroupWorkspaceFileEntry): Promise<void>;
@@ -95,6 +98,11 @@ export function relativeWorkspacePath(root: string, target: string): string | un
   return relative.split("/").includes("..") ? undefined : relative;
 }
 
+/** The Host `read` call takes workspace-relative or absolute paths; absolute ones skip listing. */
+export function isAbsolutePreviewPath(targetPath: string): boolean {
+  return targetPath.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(targetPath);
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
@@ -117,6 +125,21 @@ export function createWorkspaceDrawerController(
     expanded.set(false);
   };
 
+  const fetchList = (roomId: string, directory: string) =>
+    rpc.list(directory === "" ? { roomId } : { roomId, path: directory });
+
+  /** Apply a successful listing unless a newer list request superseded it. */
+  const showListing = (request: number, result: GroupsListWorkspaceFilesResult): boolean => {
+    if (request !== listSeq) return false;
+    patch({
+      directory: result.path,
+      entries: result.entries,
+      listing: "ready",
+      listError: null,
+    });
+    return true;
+  };
+
   const list = async (
     roomId: string,
     directory: string,
@@ -124,10 +147,8 @@ export function createWorkspaceDrawerController(
     const request = ++listSeq;
     patch({ roomId, directory, entries: [], listing: "loading", listError: null });
     try {
-      const result = await rpc.list(directory === "" ? { roomId } : { roomId, path: directory });
-      if (request !== listSeq) return undefined;
-      patch({ directory: result.path, entries: result.entries, listing: "ready" });
-      return result.entries;
+      const result = await fetchList(roomId, directory);
+      return showListing(request, result) ? result.entries : undefined;
     } catch (error) {
       if (request !== listSeq) return undefined;
       patch({ listing: "error", listError: errorMessage(error) });
@@ -180,26 +201,35 @@ export function createWorkspaceDrawerController(
         return;
       }
       open(roomId);
-      await list(roomId, store.getSnapshot().directory);
+      await enterDirectory(store.getSnapshot().directory);
     },
     async openFiles(roomId) {
       open(roomId);
-      await list(roomId, "");
+      await enterDirectory("");
     },
-    async openPath(roomId, relativePath) {
+    async openPath(roomId, target) {
       open(roomId);
-      if (relativePath === "") {
-        await list(roomId, "");
+      if (target === "") {
+        await enterDirectory("");
         return;
       }
-      const name = workspaceBaseName(relativePath);
-      const entries = await list(roomId, parentWorkspacePath(relativePath) ?? "");
-      if (entries === undefined) return;
-      if (entries.some((entry) => entry.name === name && entry.type === "directory")) {
-        await list(roomId, relativePath);
-        return;
+      if (!isAbsolutePreviewPath(target)) {
+        const name = workspaceBaseName(target);
+        const request = ++listSeq;
+        try {
+          const result = await fetchList(roomId, parentWorkspacePath(target) ?? "");
+          if (
+            showListing(request, result) &&
+            result.entries.some((entry) => entry.name === name && entry.type === "directory")
+          ) {
+            await enterDirectory(target);
+            return;
+          }
+        } catch {
+          // A folder that cannot be listed must not block a file the Host allows this room to read.
+        }
       }
-      await preview(roomId, relativePath);
+      await preview(roomId, target);
     },
     enterDirectory,
     async openEntry(entry) {

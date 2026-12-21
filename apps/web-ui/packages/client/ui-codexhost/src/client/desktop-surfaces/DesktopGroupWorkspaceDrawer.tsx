@@ -1,6 +1,7 @@
 /** Right-side workspace file browser and in-app preview for Desktop Group Chats. */
 import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { GroupRoom, GroupsReadWorkspaceFileResult } from "@codexhost/shared-contracts";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { GroupOpenFileHandler } from "../groups/GroupMessageMarkdown.tsx";
 import type { WorkspaceDrawerController, WorkspaceDrawerState } from "./workspace-drawer.ts";
 import {
@@ -9,8 +10,6 @@ import {
   workspacePathSegments,
 } from "./workspace-drawer.ts";
 import css from "./DesktopSurfaces.module.css";
-
-type DrawerText = (key: `workspaceDrawer.${string}`) => string;
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${String(bytes)} B`;
@@ -25,7 +24,7 @@ function FileList({
 }: {
   readonly state: WorkspaceDrawerState;
   readonly drawer: WorkspaceDrawerController;
-  readonly t: DrawerText;
+  readonly t: TranslateNS<"codexhostGroups">;
 }): ReactNode {
   const segments = workspacePathSegments(state.directory);
   return (
@@ -114,7 +113,7 @@ function Preview({
   readonly drawer: WorkspaceDrawerController;
   readonly room: GroupRoom;
   readonly openWithSystem: GroupOpenFileHandler;
-  readonly t: DrawerText;
+  readonly t: TranslateNS<"codexhostGroups">;
 }): ReactNode {
   const preview = state.preview;
   const [openError, setOpenError] = useState<string | null>(null);
@@ -189,8 +188,8 @@ function Preview({
 }
 
 /**
- * Lists and previews files of the room's `defaultCwd` inside the injected surface's own React
- * tree; it never reaches into Codex Desktop's private DOM.
+ * Lists the room's `defaultCwd` and previews files the room may read, inside the injected
+ * surface's own React tree; it never reaches into Codex Desktop's private DOM.
  */
 export function DesktopGroupWorkspaceDrawer({
   drawer,
@@ -201,7 +200,7 @@ export function DesktopGroupWorkspaceDrawer({
   readonly drawer: WorkspaceDrawerController;
   readonly room: GroupRoom;
   readonly openWithSystem: GroupOpenFileHandler;
-  readonly t: DrawerText;
+  readonly t: TranslateNS<"codexhostGroups">;
 }): ReactNode {
   const subscribe = useCallback((fn: () => void) => drawer.store.subscribe(fn), [drawer]);
   const getSnapshot = useCallback(() => drawer.store.getSnapshot(), [drawer]);

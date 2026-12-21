@@ -88,6 +88,16 @@ In the supported native Projects view, including pinned projects, the mounted gr
 
 The Renderer projects the official sidebar's mounted project page scope and its rendered group summary. The page scope excludes hidden Threads before native pagination. The group summary removes reintroduced local project rows (including pinned and ChatGPT-linked local projects), ungrouped local Chats rows, their project-expansion lookup entries, and their navigation targets after the native catalog merges open Threads. Search, archives, independent recent views and the source catalog retain their native paths. The binding applies only to recognized native readers. If the project summary cannot be matched, the original lists are restored while the group tree remains available.
 
+### Workspace file drawer
+
+The injected Desktop Group Chat main pane can open a right-side workspace drawer. It belongs to the Renderer extension's own React tree and styles and does not bind to Codex Desktop's private DOM or React state, so the room stays on screen. It serves local rooms only and closes when the active room changes.
+
+- **Browse (`codexhost/groups/workspace/list`)**: lists one directory below the room's `defaultCwd` (workspace-relative `path`, sorted by name, up to 500 entries). Absolute paths, `..`, control characters and symlinks that resolve outside `defaultCwd` are rejected.
+- **Preview (`codexhost/groups/workspace/read`)**: reads one regular file inside the room's allowed directories (`defaultCwd`, projectless directories, local member `cwd`s, attachments). UTF-8 text without NUL is capped at 512 KiB; PNG, JPEG, GIF and WebP at 10 MiB. Other files return `binary` or `too-large` without content, and the drawer offers to open them with the system application.
+- **Message links**: a local file link in a local room previews in the drawer, and the Host decides whether the path is readable, so files below a local member's own `cwd` preview too. `reveal` links and explicit external-open requests keep using `codexhost/groups/file/open`. Directory browsing stays limited to `defaultCwd`.
+
+Both RPCs reject remote rooms. The CH Web UI keeps its own workspace sidebar and does not call these methods.
+
 ## CH Web UI
 
 - **Sidebar integration**: A dedicated collapsible **Group Chats** (`群聊`) section sits between **Pinned** (`置顶`) and **Workspaces** (`工作区`) with a `+` New Group button. Pinned groups also appear in **Pinned**, and active groups appear in **Recent** sorted by `updatedAt` with stacked circular otter/harness avatars (`GroupAvatarStack`).

@@ -243,6 +243,48 @@ function checkNative(row, pending) {
   return hash(log);
 }
 
+// An agentapi first turn has no preallocated ID. A crash may leave a native file before
+// its summary row exists. Check metadata only, excluding known conversations of other projects.
+function checkNativeFiles(index, projectId, submittedAt) {
+  const db = new DatabaseSync(regular(index), { readOnly: true });
+  const unrelated = new Set();
+  try {
+    const ids = db.prepare(
+      "SELECT conversation_id FROM conversation_summaries WHERE project_id<>? AND project_id<>''",
+    );
+    for (const row of ids.iterate(projectId)) unrelated.add(row.conversation_id);
+  } finally {
+    db.close();
+  }
+  const before = submittedAt - 2000; // Allow for coarse filesystem timestamps.
+  function unchanged(path, directory = false) {
+    const info = lstatSync(path);
+    check(
+      (directory ? info.isDirectory() : info.isFile()) &&
+        !relative(path, realpathSync.native(path)) &&
+        info.mtimeMs > 0 &&
+        info.birthtimeMs > 0 &&
+        Math.max(info.mtimeMs, info.birthtimeMs) < before,
+      "Recent or unverifiable Desktop files may belong to this submission",
+    );
+  }
+  const files = join(app, "conversations");
+  for (const name of readdirSync(files)) {
+    const id = name.slice(0, 36);
+    if (uuid.test(id) && !unrelated.has(id) && /^\.db(?:-wal|-journal)?$/u.test(name.slice(36)))
+      unchanged(join(files, name));
+  }
+  const brain = join(app, "brain");
+  for (const id of readdirSync(brain)) {
+    if (!uuid.test(id) || unrelated.has(id)) continue;
+    unchanged(join(brain, id), true);
+    for (const name of ["transcript.jsonl", "transcript_full.jsonl"]) {
+      const log = join(brain, id, ".system_generated", "logs", name);
+      if (exists(log)) unchanged(log);
+    }
+  }
+}
+
 function checkFirst(row, pending) {
   const project = JSON.parse(read(join(app, "..", "config", "projects", row.projectId + ".json")));
   check(project.id === row.projectId && project.sidecar?.sidecarId === "codexhost-desktop");
@@ -273,7 +315,7 @@ function checkFirst(row, pending) {
     Math.floor(pending.submittedAt / 1000),
   );
   check(conflicts.n === 0, "Check the App for a matching conversation or later activity");
-  if (!candidate) return;
+  if (!candidate) return checkNativeFiles(index, row.projectId, pending.submittedAt);
   // The Hub creates an empty conversation before sending a Skill or Orchestrator prompt.
   const receipt = JSON.parse(read(join(root, "unpaired", candidate + ".json")));
   check(

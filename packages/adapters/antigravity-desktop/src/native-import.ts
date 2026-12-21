@@ -153,14 +153,19 @@ async function importedReceipt(home: string, conversationId: string, requestId: 
 
 // Live metering may need partial steps. Host snapshots can only represent settled turns.
 export function visibleHistory(home: string, id: string) {
-  return readHistory(home, id, false);
+  return readHistory(home, id, "live");
 }
 
-export function snapshotHistory(home: string, id: string) {
-  return readHistory(home, id, true);
+export function snapshotHistory(home: string, id: string, mode: "settled" | "align" = "settled") {
+  return readHistory(home, id, mode);
 }
 
-async function readHistory(home: string, id: string, snapshot: boolean): Promise<DesktopTurn[]> {
+async function readHistory(
+  home: string,
+  id: string,
+  mode: "live" | "settled" | "align",
+): Promise<DesktopTurn[]> {
+  const snapshot = mode !== "live";
   const path = transcriptPath(home, id);
   if (relative(path, await realpath(path))) throw new Error("Unexpected transcript path");
   return readStableFiles([path], async () => {
@@ -170,6 +175,7 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
     let pending: "input" | "active" | undefined;
+    let wasTerminal = false;
     let earlierSteps = 0;
     const turnSteps = new Set<number>();
     const occurrences = new Map<string, number>();
@@ -240,6 +246,7 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
           pending = hasReceipt ? undefined : "input";
+          wasTerminal = false;
           // Native skill items can expand to a different string in the App log.
           if (hasReceipt) {
             prompts ??= await savedPrompts(dataRoot(home), id);
@@ -293,6 +300,7 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
           turn.status = "failed";
           turn.reply = "";
         }
+        if (turn && !pending) wasTerminal = true;
       }
     } finally {
       lines.close();
@@ -306,6 +314,10 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
       if (row && running(row)) pending = "active";
     }
     if (snapshot && pending) {
+      // A previous snapshot may already have mapped this turn. Aligning a
+      // shorter prefix would discard its Host ID until the planner settles.
+      if (mode === "align" && wasTerminal)
+        throw Object.assign(new Error("A Desktop Turn is still active."), { code: "sessionBusy" });
       // An idle, up-to-date summary can confirm a historical input with no model output.
       // A stable file alone is also possible while Desktop waits on tools or approval.
       if (pending === "input") {

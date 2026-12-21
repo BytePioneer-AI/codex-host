@@ -3,7 +3,6 @@ import { join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isId } from "./paths.js";
 
-// The visible transcript may end at the user input when Desktop cancels a turn.
 // Consult only the database of the bound conversation and only for that turn.
 async function withConversation<T>(
   home: string,
@@ -24,7 +23,7 @@ async function withConversation<T>(
       db.close();
     }
   } catch {
-    // A missing, busy or incompatible native store is not evidence of cancellation.
+    // A missing, busy or incompatible native store is not evidence of completion.
     return;
   }
 }
@@ -42,7 +41,7 @@ export function executorBoundary(home: string, conversationId: string) {
 
 // Desktop ExecutorMetadata is a protobuf. Read only termination_reason (1) and
 // last_step_idx (3), skipping nested messages even if they contain the same tags.
-function cancellationStep(data: Uint8Array): number | undefined {
+function termination(data: Uint8Array) {
   let offset = 0;
   function integer() {
     let value = 0;
@@ -79,29 +78,75 @@ function cancellationStep(data: Uint8Array): number | undefined {
     else return;
     if (offset > data.length) return;
   }
-  // EXECUTOR_TERMINATION_REASON_USER_CANCELED
-  return reason === 2 ? lastStep : undefined;
+  if (reason !== undefined && lastStep !== undefined) return { reason, lastStep };
 }
 
-export async function executorCancelled(
-  home: string,
-  pending: { conversationId: string; marker: string; executorBoundary?: number },
-  inputStep: number,
-): Promise<boolean> {
-  const { executorBoundary: before, conversationId, marker } = pending;
-  if (before === undefined || !Number.isSafeInteger(inputStep) || inputStep < 0) return false;
-  const confirmed = await withConversation(home, conversationId, (db) => {
+async function idleAt(home: string, id: string, step: number) {
+  const path = join(home, ".gemini", "antigravity", "conversation_summaries.db");
+  if (relative(path, await realpath(path)) || !(await stat(path)).isFile()) return false;
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
     const row = db
       .prepare(
-        "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data, " +
-          "(SELECT max(idx) FROM steps) AS lastStep FROM executor_metadata " +
-          "WHERE idx > ? AND EXISTS (SELECT 1 FROM steps WHERE idx = ? AND instr(step_payload, ?) > 0) " +
-          "ORDER BY idx DESC LIMIT 1",
+        "SELECT status, not_fully_idle, step_count FROM conversation_summaries WHERE conversation_id = ?",
       )
-      .get(before, inputStep, Buffer.from(marker));
-    if (!(row?.data instanceof Uint8Array) || typeof row.lastStep !== "number") return false;
-    const last = cancellationStep(row.data);
-    return last !== undefined && last >= inputStep && last <= row.lastStep;
+      .get(id);
+    return (
+      row?.status === "CASCADE_RUN_STATUS_IDLE" &&
+      row.not_fully_idle === 0 &&
+      row.step_count === step + 1
+    );
+  } finally {
+    db.close();
+  }
+}
+
+export async function executorConfirms(
+  home: string,
+  pending: { conversationId: string; marker: string; executorBoundary?: number },
+  turn: { inputStep: number; nextInput?: number; replyStep?: number | undefined },
+  reason: "cancelled" | "normal",
+): Promise<boolean> {
+  const { executorBoundary: before, conversationId, marker } = pending;
+  const { inputStep, nextInput, replyStep } = turn;
+  if (before === undefined || !Number.isSafeInteger(inputStep) || inputStep < 0) return false;
+  if (nextInput !== undefined && (!Number.isSafeInteger(nextInput) || nextInput <= inputStep))
+    return false;
+  if (reason === "normal" && (replyStep === undefined || nextInput !== undefined)) return false;
+  const confirmed = await withConversation(home, conversationId, (db) => {
+    // Desktop stores numeric step types: USER_INPUT (14), SYSTEM_MESSAGE
+    // (101), PLANNER_RESPONSE (15). The database can lead the visible log.
+    const rows = db
+      .prepare(
+        "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data, " +
+          "(SELECT max(idx) FROM steps) AS lastStep, " +
+          "(SELECT min(idx) FROM steps WHERE idx > ? AND step_type = 14) AS nextUser, " +
+          "EXISTS (SELECT 1 FROM steps WHERE idx = ? AND step_type = 15 AND status = 3) AS plannerDone " +
+          "FROM executor_metadata WHERE idx > ? AND EXISTS " +
+          "(SELECT 1 FROM steps WHERE idx = ? AND step_type IN (14,101) AND instr(step_payload, ?) > 0) " +
+          "ORDER BY idx DESC",
+      )
+      .iterate(inputStep, replyStep ?? null, before, inputStep, Buffer.from(marker));
+    for (const row of rows) {
+      if (!(row.data instanceof Uint8Array) || typeof row.lastStep !== "number") return false;
+      const end = termination(row.data);
+      if (!end || end.lastStep > row.lastStep || end.lastStep < inputStep) return false;
+      // The latest executor inside the matched input's slice is authoritative.
+      if (nextInput !== undefined && end.lastStep >= nextInput) continue;
+      if (typeof row.nextUser === "number" && end.lastStep >= row.nextUser) continue;
+      if (reason === "cancelled") return end.reason === 2; // USER_CANCELED
+      // NO_TOOL_CALL or TERMINAL_STEP_TYPE, with the exact final planner step.
+      return (
+        row.plannerDone === 1 &&
+        (end.reason === 4 || end.reason === 8) &&
+        end.lastStep === replyStep &&
+        end.lastStep === row.lastStep
+      );
+    }
+    return false;
   });
-  return confirmed === true;
+  if (!confirmed) return false;
+  if (reason === "cancelled") return true;
+  return replyStep !== undefined && idleAt(home, conversationId, replyStep).catch(() => false);
 }

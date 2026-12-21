@@ -46,7 +46,7 @@ export interface Bridge {
     signal: AbortSignal,
     onTool?: (name: string) => void,
   ): Promise<DesktopTurn>;
-  history(conversationId: string, cwd: string): Promise<DesktopTurn[]>;
+  history(conversationId: string, cwd: string, mode?: "align"): Promise<DesktopTurn[]>;
 }
 
 export function failure(code: string) {
@@ -306,8 +306,8 @@ export async function connect(
         live.delete(requestId);
       }
     },
-    async history(conversationId, workspace) {
-      if (importedId === conversationId) return snapshotHistory(home, conversationId);
+    async history(conversationId, workspace, mode) {
+      if (importedId === conversationId) return snapshotHistory(home, conversationId, mode);
       const data = await conversation(home, conversationId, workspace);
       const history: DesktopTurn[] = [];
       for (const turn of data.turns) {
@@ -317,7 +317,7 @@ export async function connect(
         history.push(done);
       }
       // A Sidecar-only profile can read receipts without access to the App log.
-      const visible = await snapshotHistory(home, conversationId).catch(
+      const visible = await snapshotHistory(home, conversationId, mode).catch(
         (err: NodeJS.ErrnoException) => {
           if (err.code === "ENOENT") return [];
           throw err;

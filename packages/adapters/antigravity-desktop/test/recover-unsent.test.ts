@@ -347,6 +347,27 @@ it.each([false, true])("releases only a verified unsent first turn (Hub %s)", as
     writeFileSync(notice, "marked");
     expect(confirm().status).toBe(1);
     rmSync(notice);
+    // Desktop can persist input before the summary row is available after a crash.
+    const orphan = join(dirname(native), other + ".db");
+    withDatabase(orphan, (db) => {
+      db.exec("CREATE TABLE steps(step_payload)");
+      db.prepare("INSERT INTO steps VALUES(?)").run(Buffer.from("[codexhost:" + id + "]"));
+    });
+    expect(confirm().status).toBe(1);
+    rmSync(orphan);
+    writeFileSync(orphan + "-wal", "uncheckpointed input");
+    expect(firstRun().status).toBe(1);
+    rmSync(orphan + "-wal");
+    const transcript = transcriptPath(home, other);
+    mkdirSync(dirname(transcript), { recursive: true });
+    writeFileSync(
+      transcript,
+      JSON.stringify({ type: "USER_INPUT", content: "[codexhost:" + id + "]" }),
+    );
+    expect(firstRun().status).toBe(1);
+    expect(confirm().status).toBe(1);
+    expect(existsSync(bind) && existsSync(journal)).toBe(true);
+    rmSync(join(home, ".gemini", "antigravity", "brain", other), { recursive: true });
   }
   const bridge = await connect(home, home, undefined, thread);
   await expect(bridge.recoverThread?.()).rejects.toThrow(/unconfirmed/iu);

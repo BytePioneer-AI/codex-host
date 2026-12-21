@@ -62,6 +62,13 @@ it("keeps the latest terminal usage and projects each streamed tool call once", 
 
 it("withholds an unfinished App turn from both imported and Sidecar snapshots", async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
+  const adapter = new DesktopAdapter(
+    { platform: "win32", environment: { USERPROFILE: home }, managedRemoteHost: false },
+    async (...args) => ({
+      ...(await connect(...args)),
+      ping: async () => ({ rows: [{ id: "flash_lite", base: "flash_lite", label: "Lite" }] }),
+    }),
+  );
   try {
     const id = randomUUID();
     const requestId = randomUUID();
@@ -110,8 +117,30 @@ it("withholds an unfinished App turn from both imported and Sidecar snapshots", 
     for (const client of clients) {
       expect(await client.history(id, home)).toMatchObject([first, { reply: "intermediate" }]);
     }
-    rows.push(notice(id));
-    await save();
+    const resume = {
+      kind: "resume",
+      nativeRef: { harnessId: adapter.harnessId, nativeSessionId: id, formatVersion: 1 },
+      cwd: home,
+    } as const;
+    const opened = await adapter.open(resume);
+    if (!opened.ok) throw new Error("Could not resume session");
+    const initial = await opened.value.readSnapshot();
+    if (!initial.ok) throw new Error("Missing initial snapshot");
+    const knownTurnRefs = initial.value.turns.map((turn) => turn.nativeTurnRef);
+    expect(knownTurnRefs).toHaveLength(2);
+    const busy = { ok: false, error: { code: "sessionBusy", retryable: true } };
+    const tail = rows.length;
+    for (const step of [
+      { ...model, status: "RUNNING" },
+      { type: "TOOL_RESULT", status: "DONE" },
+      notice(id),
+    ]) {
+      rows[tail] = step;
+      await save();
+      expect(await opened.value.readSnapshot()).toMatchObject(busy);
+      expect(await adapter.readSnapshot(resume)).toMatchObject(busy);
+    }
+    expect(await adapter.open({ ...resume, knownTurnRefs })).toMatchObject(busy);
     for (const client of clients) expect(await client.history(id, home)).toMatchObject([first]);
     rows.push(
       { ...model, status: "DONE", content: "finished" },
@@ -129,7 +158,15 @@ it("withholds an unfinished App turn from both imported and Sidecar snapshots", 
         { status: "failed", text: "errored" },
       ]);
     }
+    for (const result of [await opened.value.readSnapshot(), await adapter.readSnapshot(resume)]) {
+      if (!result.ok) throw new Error("Missing settled snapshot");
+      expect(result.value.turns.slice(0, 2).map((turn) => turn.nativeTurnRef)).toEqual(
+        knownTurnRefs,
+      );
+      expect(result.value.turns[1]?.items.at(-1)).toMatchObject({ item: { text: "finished" } });
+    }
   } finally {
+    await adapter.close();
     await rm(home, { recursive: true, force: true });
   }
 });
@@ -353,6 +390,9 @@ it("matches idle summaries to logical steps across streamed updates and numberin
           status === "IDLE" ? 1 : 0,
         );
         expect(await client.history(id, home)).toEqual([]);
+        await expect(client.history(id, home, "align")).rejects.toMatchObject({
+          code: "sessionBusy",
+        });
       }
       const completed = join(dataRoot(home), "completed");
       await mkdir(completed, { recursive: true });

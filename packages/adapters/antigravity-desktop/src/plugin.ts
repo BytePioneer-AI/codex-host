@@ -181,7 +181,7 @@ export class DesktopAdapter implements HarnessAdapter {
         cwd,
         imported ? ref.nativeSessionId : undefined,
       );
-      const history = await bridge.history(ref.nativeSessionId, cwd);
+      const history = await bridge.history(ref.nativeSessionId, cwd, "align");
       return {
         ok: true,
         value: { turns: history.map((turn) => projectTurn(ref, turn)), state: { nativeRef: ref } },
@@ -229,7 +229,8 @@ export class DesktopAdapter implements HarnessAdapter {
           ref = { harnessId, formatVersion: 1, nativeSessionId: restored.conversationId };
       }
       if (ref) {
-        turns = await bridge.history(ref.nativeSessionId, input.cwd);
+        const mode = input.kind === "resume" && input.knownTurnRefs?.length ? "align" : undefined;
+        turns = await bridge.history(ref.nativeSessionId, input.cwd, mode);
         const keys = new Set(turns.map((turn) => turn.requestId));
         if (
           input.kind === "resume" &&

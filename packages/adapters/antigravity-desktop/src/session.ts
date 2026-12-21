@@ -172,7 +172,7 @@ export class DesktopSession implements HarnessSession {
     const ref = this.#ref;
     if (!ref) return { ok: true, value: { turns: [] } };
     try {
-      const history = await this.bridge.history(ref.nativeSessionId, this.cwd);
+      const history = await this.bridge.history(ref.nativeSessionId, this.cwd, "align");
       if (this.#lifetime.signal.aborted)
         return failure("invalidState", "Desktop session is closed.");
       const turns = history.map((turn) => projectTurn(ref, turn));

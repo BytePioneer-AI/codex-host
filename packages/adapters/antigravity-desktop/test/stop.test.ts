@@ -393,8 +393,8 @@ it("keeps the next turn active when a delayed, unmarked Stop sees only its input
   expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
 });
 
-it.each(["before", "after"])(
-  "confirms a markerless cancellation recorded %s Stop",
+it.each(["before", "after", "before a later App input", "delayed normal reply"])(
+  "correlates an unmarked Stop with its own executor (%s)",
   async (when) => {
     const dir = join(home, ".gemini", "antigravity", "conversations");
     await mkdir(dir);
@@ -403,19 +403,63 @@ it.each(["before", "after"])(
       db.exec(`
       CREATE TABLE trajectory_meta(cascade_id TEXT);
       CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY, data BLOB);
-      CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_payload BLOB);
+      CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_payload BLOB, step_type INTEGER, status INTEGER);
     `);
       db.prepare("INSERT INTO trajectory_meta VALUES (?)").run(conversationId);
       expect(await executorBoundary(home, conversationId)).toBe(-1);
       const put = db.prepare("INSERT OR REPLACE INTO executor_metadata VALUES (?,?)");
       // Step indices restarted. The previous executor also ended in a cancellation.
       put.run(0, Buffer.from([8, 2, 24, 55]));
-      const save = db.prepare("INSERT OR REPLACE INTO steps VALUES (1,?)");
+      const save = db.prepare("INSERT OR REPLACE INTO steps VALUES (1,?,14,3)");
       save.run(Buffer.from(marker));
       const boundary = await executorBoundary(home, conversationId);
       expect(boundary).toBe(0);
       await bind({ afterLines: 1, afterStep: 55, executorBoundary: boundary });
       await steps({ ...model, step_index: 55 }, input);
+      if (when === "delayed normal reply") {
+        await stop();
+        await steps(model, input, model);
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        const index = new DatabaseSync(join(dirname(dir), "conversation_summaries.db"));
+        try {
+          index.exec(
+            "CREATE TABLE conversation_summaries(conversation_id TEXT, status TEXT, not_fully_idle INTEGER, step_count INTEGER)",
+          );
+          index
+            .prepare(
+              "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 1, 3)",
+            )
+            .run(conversationId);
+          db.exec("INSERT INTO steps VALUES(2,'answer',15,3)");
+          put.run(1, Buffer.from([8, 4, 24, 2]));
+          await recheck();
+          expect(await readdir(completed)).toEqual([]);
+          index.exec("UPDATE conversation_summaries SET not_fully_idle=0");
+          for (const data of [
+            [8, 4, 24, 1],
+            [8, 2, 24, 2],
+          ]) {
+            put.run(1, Buffer.from(data));
+            await recheck();
+            expect(await readdir(completed)).toEqual([]);
+          }
+          put.run(1, Buffer.from([8, 4, 24, 2]));
+          save.run(Buffer.from("another request"));
+          await recheck();
+          expect(await readdir(completed)).toEqual([]);
+          save.run(Buffer.from(marker));
+          db.exec("UPDATE steps SET status=2 WHERE idx=2");
+          await recheck();
+          expect(await readdir(completed)).toEqual([]);
+          db.exec("UPDATE steps SET status=3 WHERE idx=2");
+          await recheck();
+          expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
+        } finally {
+          index.close();
+        }
+        return;
+      }
       if (when === "before") {
         put.run(1, Buffer.from([8, 2, 24, 1]));
         await stop({ terminationReason: "USER_CANCELED", lastUserInput: "truncated" });
@@ -424,6 +468,28 @@ it.each(["before", "after"])(
       }
       await stop({ terminationReason: "USER_CANCELED" });
       expect(await readdir(completed)).toEqual([]);
+      if (when === "before a later App input") {
+        const later = { ...input, content: "manual" };
+        const previous = { ...model, step_index: 55 };
+        db.exec("INSERT INTO steps VALUES(2,'manual',14,3), (3,'new answer',15,3)");
+        put.run(1, Buffer.from([8, 2, 24, 2]));
+        // The database alone already shows that a new input owns this executor.
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        await steps(previous, input, later, model);
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        put.run(1, Buffer.from([8, 2, 24, 1]));
+        await steps(previous, input, { ...later, step_index: 0 }, model);
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        // A newer executor must not hide the old cancellation or be applied to it.
+        put.run(2, Buffer.from([8, 4, 24, 3]));
+        await steps(previous, input, later, model);
+        await recheck();
+        expect(await result()).toMatchObject({ requestId, status: "cancelled", reply: "" });
+        return;
+      }
       for (const data of [
         [8, 4, 24, 1], // normal completion
         [8, 2, 24, 0], // ends before this input

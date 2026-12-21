@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type { Receipt } from "./bridge.js";
-import { executorCancelled } from "./cancel.js";
+import { executorConfirms } from "./cancel.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { recoverStop, submissionTimeout } from "./submission.js";
@@ -177,6 +177,7 @@ async function readTurn(path: string, pending: Pending) {
   let position = 0;
   let matched = false;
   let inputStep = -1;
+  let replyStep: number | undefined;
   // Only a completed planner without tools can produce a reply, including empty text.
   let reply: string | undefined;
   let terminal: unknown;
@@ -199,12 +200,8 @@ async function readTurn(path: string, pending: Pending) {
           if (!taskNotification(step, pending.conversationId)) {
             // A later App input closes the previous transcript slice. It must
             // never make the new request a target for the old interrupt.
-            if (
-              step.type === "USER_INPUT" &&
-              step.source === "USER_EXPLICIT" &&
-              (terminal === "DONE" || terminal === "ERROR" || terminal === "CANCELED")
-            )
-              return { reply, terminal, inputStep, superseded: true };
+            if (step.type === "USER_INPUT" && step.source === "USER_EXPLICIT")
+              return { reply, terminal, inputStep, nextInput: step.step_index };
             return;
           }
           reply = undefined;
@@ -223,15 +220,18 @@ async function readTurn(path: string, pending: Pending) {
           awaitingToolReply = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
         terminal = awaitingToolReply && step.status === "DONE" ? undefined : step.status;
         reply = undefined;
-        if (planner && terminal === "DONE")
+        if (planner && terminal === "DONE") {
           reply = typeof step.content === "string" ? step.content : "";
+          replyStep = step.step_index;
+        }
       }
     }
   } finally {
     lines.close();
     input.destroy();
   }
-  if (matched) return { reply, terminal, inputStep };
+  if (matched)
+    return { reply, terminal, inputStep, replyStep: reply === undefined ? undefined : replyStep };
 }
 
 // The Hub targets an entire conversation. Require the request's own native
@@ -250,7 +250,8 @@ export async function canCancel(home: string, receipt: Receipt) {
       () => undefined,
     );
     if (!turn) continue;
-    if (turn.superseded || turn.terminal === "CANCELED" || turn.terminal === "ERROR") return false;
+    if (turn.nextInput !== undefined || turn.terminal === "CANCELED" || turn.terminal === "ERROR")
+      return false;
     return !(await result(root, receipt, ""));
   }
   return false;
@@ -332,17 +333,15 @@ async function outcome(
 ) {
   // An uncorrelated callback may belong to the newly appended input.
   if (
-    turn.superseded &&
-    ((reason === "normal" && needsEvidence) ||
-      (reason === "cancelled" && turn.terminal !== "CANCELED") ||
-      (reason === "failed" && turn.terminal !== "ERROR"))
+    turn.nextInput !== undefined &&
+    ((reason === "normal" && needsEvidence) || (reason === "failed" && turn.terminal !== "ERROR"))
   )
     return;
   if (reason === "cancelled") {
     if (
-      !needsEvidence ||
+      (!needsEvidence && turn.nextInput === undefined) ||
       turn.terminal === "CANCELED" ||
-      (await executorCancelled(home, pending, turn.inputStep))
+      (await executorConfirms(home, pending, turn, "cancelled"))
     )
       return { status: "cancelled", reply: "" };
     return;
@@ -374,7 +373,8 @@ async function outcome(
 // A tool result or cancellation in the newer slice cannot settle this request.
 function deferredTerminal(pending: Pending, turn: VisibleTurn, reason: Reason) {
   if (reason === "failed") return turn.terminal === "ERROR";
-  if (reason === "cancelled") return turn.terminal === "CANCELED";
+  if (reason === "cancelled")
+    return turn.terminal === "CANCELED" || pending.executorBoundary !== undefined;
   return !followUp(pending) && turn.reply !== undefined;
 }
 
@@ -399,11 +399,21 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
   if (!turn) return;
   for (const event of notices) {
     if (!event) continue;
-    if (turn.superseded && !event.marked && !deferredTerminal(pending, turn, event.reason))
+    if (
+      turn.nextInput !== undefined &&
+      !event.marked &&
+      !deferredTerminal(pending, turn, event.reason)
+    )
       continue;
-    // Older normal notices have no tag. Unmarked follow-up errors and
-    // cancellations still require independent evidence from the same turn.
-    const needsEvidence = event.reason !== "normal" && followUp(pending) && !event.marked;
+    const needsEvidence = followUp(pending) && !event.marked;
+    // A delayed unmarked Stop may be stale. Require independent completion
+    // of this exact planner step and an up-to-date, fully idle App summary.
+    if (
+      event.reason === "normal" &&
+      needsEvidence &&
+      !(await executorConfirms(home, pending, turn, "normal"))
+    )
+      continue;
     const value = await outcome(home, pending, turn, event.reason, needsEvidence, true);
     if (value) return publish(root, pending, value);
   }
@@ -420,7 +430,11 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     if (pause) await delay(pause);
     const turn = await readTurn(path, pending).catch(() => undefined);
     if (!turn) continue;
-    if (turn.superseded && !marked && !(sawInput && deferredTerminal(pending, turn, reason)))
+    if (
+      turn.nextInput !== undefined &&
+      !marked &&
+      !(sawInput && deferredTerminal(pending, turn, reason))
+    )
       return;
     sawInput = true;
     const value = await outcome(
@@ -434,7 +448,7 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     if (value) return publish(root, pending, value);
   }
   // A later answer alone cannot identify an unmarked normal Stop.
-  if (reason === "normal" && needsEvidence) return;
+  if (reason === "normal" && needsEvidence && pending.executorBoundary === undefined) return;
   const file = notice(join(root, "pending"), pending.requestId, pending.conversationId, reason);
   // Do not downgrade an already matched notice when a stale callback also arrives.
   await writeFile(file, marked ? "marked" : "", { flag: marked ? "w" : "a", mode: 0o600 });

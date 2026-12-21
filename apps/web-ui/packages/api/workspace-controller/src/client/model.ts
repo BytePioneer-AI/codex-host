@@ -278,6 +278,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       observed: boolean;
       scope: "single" | "tree";
       stopActivity: boolean;
+      detachedByRestore?: boolean;
       promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
     } = {
       observed: false,
@@ -313,7 +314,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
               const current =
                 this.baselineArchiveSeq > requestSeq ? this.completeArchivedSessionIds : undefined;
               let nextArchived = this.archivedSessionIds;
-              if (!confirmed.includes(sessionId) && !request.observed) {
+              if (!detachedTree && !confirmed.includes(sessionId) && !request.observed) {
                 nextArchived = nextArchived.filter((id) => id !== sessionId);
               }
               const mergeable = confirmed.filter(

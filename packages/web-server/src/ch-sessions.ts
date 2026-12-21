@@ -4808,6 +4808,7 @@ export class ChSessions {
         if (scope !== undefined && scope !== "single" && scope !== "tree")
           throw new RpcError("session/archive-invalid", "Invalid archive scope.");
         this.archiveOperations.delete(id);
+        let partialError: RpcError | undefined;
         try {
           if (scope === "single") {
             const outcome = await this.setArchived(id, archived);
@@ -4820,22 +4821,43 @@ export class ChSessions {
                 "The requested archive state was not confirmed.",
               );
           } else {
-            await this.tree.archive(
-              id,
-              archived,
-              new Set(this.workspaces.localArchivedSessionIds()),
-              (member) => this.setArchived(member, archived, archived && member !== id),
-              this.archiveForkParents(),
-              // A restore or newer root operation can supersede the root outcome while
-              // descendants are still running; omit it so the client falls back to its snapshot.
-              (outcome) =>
-                outcome === "deleted" ||
-                (this.workspaces.localArchivedSessionIds().includes(id) &&
-                  !this.archiveOperations.has(id)),
-            );
+            try {
+              await this.tree.archive(
+                id,
+                archived,
+                new Set(this.workspaces.localArchivedSessionIds()),
+                (member) => this.setArchived(member, archived, archived && member !== id),
+                this.archiveForkParents(),
+                // A restore or newer root operation can supersede the root outcome while
+                // descendants are still running; omit it so the client falls back to its snapshot.
+                (outcome) =>
+                  outcome === "deleted" ||
+                  (this.workspaces.localArchivedSessionIds().includes(id) &&
+                    !this.archiveOperations.has(id)),
+              );
+            } catch (error) {
+              if (!(error instanceof RpcError) || error.code !== "session/archive-partial")
+                throw error;
+              partialError = error;
+            }
           }
         } finally {
           await this.refresh().catch(() => undefined);
+        }
+        if (partialError !== undefined) {
+          const details = partialError.details as Record<string, unknown>;
+          if (
+            details.parentArchived === true &&
+            !(
+              this.workspaces.localArchivedSessionIds().includes(id) &&
+              !this.archiveOperations.has(id)
+            )
+          ) {
+            const rest = { ...details };
+            delete rest.parentArchived;
+            throw new RpcError(partialError.code, partialError.message, rest);
+          }
+          throw partialError;
         }
         return method.startsWith("workspace/")
           ? { archivedSessionIds: this.workspaces.archivedSessionIds() }

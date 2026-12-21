@@ -70,7 +70,7 @@ Pi 当前 Model 同时具备 Codex OAuth、Codex API 和本地 `priority` 元数
 
 ## Antigravity Desktop 独立插件
 
-可选插件 [`antigravity-desktop`](../../packages/adapters/antigravity-desktop/README.md) 使用本地 Windows App 分配的 Sidecar 项目。Host 目录是请求来源限制，App 项目保留自己的文件、模型和权限。插件创建文本对话，按原生 ID 续聊，用 Stop Hook 对齐本轮可见回复和终态。重连时按各轮提交记录恢复，无法确认原生接收或上一轮终态时暂停发送。可在设置中导入本机主对话。普通线程重读时合并 App 追加的消息。支持已配置的目录和 App 已登记的本地工作区，工作目录不会自动授予文件权限。模型选择随每轮发送，日志中可用的模型请求提供用量和工具名称。普通 Thread 支持 `thread send` 和完成监听。群聊支持新建成员、添加已有插件线程、定向 @、跨 Harness 接力、静音、恢复及移出。群消息按 Host 的接力规则唤醒普通线程。需要无人值守全权限的 `delegate start` 会被拒绝，停止、工具审批及交互留在 App。该插件按需安装，已有 `antigravity` 继续使用下述 ACP 能力。
+可选插件 [`antigravity-desktop`](../../packages/adapters/antigravity-desktop/README.md) 使用本地 Windows App 分配的 Sidecar 项目。Host 目录是请求来源限制，App 项目保留自己的文件、模型和权限。插件创建文本对话，按原生 ID 续聊，用 Stop Hook 对齐本轮可见回复和终态。重连时按各轮提交记录恢复。确认未发送或原生明确拒绝时可重试，接收状态不明时暂停发送。正常 Stop 早于正文时可按本轮标记再次核对日志。可在设置中导入本机主对话。普通线程重读时合并 App 追加的消息。支持已配置的目录和 App 已登记的本地工作区，工作目录不会自动授予文件权限。模型选择随每轮发送，日志中可用的模型请求提供用量和工具名称。普通 Thread 支持 `thread send` 和完成监听。群聊支持新建成员、添加已有插件线程、定向 @、跨 Harness 接力、静音、恢复及移出。群消息按 Host 的接力规则唤醒普通线程。需要无人值守全权限的 `delegate start` 会被拒绝，停止、工具审批及交互留在 App。该插件按需安装，已有 `antigravity` 继续使用下述 ACP 能力。
 
 ## Antigravity ACP 审批、派生、压缩与空闲唤醒
 

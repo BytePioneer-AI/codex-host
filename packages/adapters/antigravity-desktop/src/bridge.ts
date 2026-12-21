@@ -5,10 +5,11 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { finishBinding, recheckCancellation } from "./stop.js";
+import { finishBinding, recheckStop } from "./stop.js";
 import { storedSession, recoverThread, submission, submissionTimeout } from "./submission.js";
 import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
+import { toolNames } from "./tool-calls.js";
 import { visibleHistory } from "./native-import.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 
@@ -142,6 +143,7 @@ async function call(
 // Stop owns completion. Observe only tool names after this request's unique marker.
 // A partial last line is retried on the next append. Skip very large old histories.
 function toolProgress(path: string, id: string, notify: (name: string) => void) {
+  const freshTools = toolNames();
   let offset = 0;
   let matched = false;
   const marker = "[codexhost:" + id + "]";
@@ -187,8 +189,7 @@ function toolProgress(path: string, id: string, notify: (name: string) => void) 
           step.source === "MODEL" &&
           Array.isArray(step.tool_calls)
         ) {
-          for (const call of step.tool_calls)
-            if (typeof call?.name === "string" && call.name.trim()) notify(call.name);
+          for (const name of freshTools(step.step_index, step.tool_calls)) notify(name);
         }
       }
     } finally {
@@ -262,7 +263,7 @@ export async function connect(
         const end = Date.now() + 30 * 60_000;
         while (Date.now() < end) {
           signal.throwIfAborted();
-          await recheckCancellation(home, { requestId, conversationId: active.conversationId });
+          await recheckStop(home, { requestId, conversationId: active.conversationId });
           const turn = await result(
             root,
             { requestId, conversationId: active.conversationId },
@@ -286,7 +287,7 @@ export async function connect(
       const data = await conversation(home, conversationId, workspace);
       const history: DesktopTurn[] = [];
       for (const turn of data.turns) {
-        await recheckCancellation(home, { conversationId, requestId: turn.requestId });
+        await recheckStop(home, { conversationId, requestId: turn.requestId });
         const done = await result(root, { conversationId, requestId: turn.requestId }, turn.text);
         if (!done) throw failure("sessionBusy");
         history.push(done);

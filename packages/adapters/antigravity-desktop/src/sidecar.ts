@@ -16,9 +16,9 @@ import {
   type Start,
 } from "./bridge.js";
 import { localHub, orchestrate, readMenu, type HubCall } from "./desktop-hub.js";
-import { publish, submission } from "./submission.js";
+import { discardAbandonedPreparations, publish, submission } from "./submission.js";
 import { executorBoundary } from "./cancel.js";
-import { finishBinding, recheckCancellation } from "./stop.js";
+import { finishBinding, recheckStop } from "./stop.js";
 import { result } from "./receipt.js";
 import { findSource } from "./native-import.js";
 import { dataRoot, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
@@ -43,7 +43,7 @@ function createdId(value: unknown) {
 
 // The App is the only process that supplies agentapi's connection. Never copy
 // shell credentials into the App or execute user text through cmd.exe.
-async function nativeApi(): Promise<NativeApi> {
+export async function nativeApi(): Promise<NativeApi> {
   const dir = process.env.LOCALAPPDATA;
   if (!dir || !process.env.ANTIGRAVITY_LS_ADDRESS) throw failure("unavailable");
   const executable = join(
@@ -56,10 +56,20 @@ async function nativeApi(): Promise<NativeApi> {
   );
   await access(executable);
   return async (args) => {
-    const { stdout } = await execute(executable, ["agentapi", ...args], {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 15000,
+    let command;
+    try {
+      command = execute(executable, ["agentapi", ...args], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 15000,
+      });
+    } catch {
+      throw failure("nativeRejected");
+    }
+    // Failure after spawn (including timeout or unreadable stdout) does not rule
+    // out delivery. A spawn failure with no PID never reached agentapi.
+    const { stdout } = await command.catch(() => {
+      throw failure(command.child.pid === undefined ? "nativeRejected" : "nativeFailure");
     });
     const response = JSON.parse(stdout);
     if (response.error) throw failure("nativeRejected");
@@ -144,6 +154,8 @@ export async function serve(
   const root = dataRoot(home);
   for (const child of ["sessions", "pending", "completed", "starts"])
     await mkdir(join(root, child), { recursive: true, mode: 0o700 });
+  for (const requestId of await discardAbandonedPreparations(root))
+    await finishBinding(home, requestId);
   const sending = new Set<string>();
 
   async function submit(
@@ -197,7 +209,7 @@ export async function serve(
         const last = session.turns.at(-1);
         if (last) {
           const receipt = { conversationId, requestId: last.requestId };
-          await recheckCancellation(home, receipt);
+          await recheckStop(home, receipt);
           if (!(await result(root, receipt, last.text))) throw failure("sessionBusy");
         }
         const meta = (await api(["get-conversation-metadata", conversationId])) as {
@@ -224,7 +236,12 @@ export async function serve(
         startKey: entry.key,
       };
       await publish(pending, JSON.stringify(bind));
-      dispatched = !input.planner;
+      const reserved = record;
+      const dispatch = async () => {
+        await reserved.dispatch();
+        dispatched = true;
+      };
+      if (!input.planner) await dispatch();
       const response = input.planner
         ? await orchestrate(
             hub ?? (await localHub(home)),
@@ -234,9 +251,7 @@ export async function serve(
             prompt,
             conversationId,
             record.expectedId,
-            () => {
-              dispatched = true;
-            },
+            dispatch,
           )
         : await api(
             conversationId
@@ -258,8 +273,10 @@ export async function serve(
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (record && (!dispatched || code === "nativeRejected")) {
-        await record.release();
-        await unlink(pending).catch(() => {});
+        if (await record.release()) {
+          await unlink(pending).catch(() => {});
+          await finishBinding(home, requestId);
+        }
       } else if (record) {
         await record.unconfirmed();
       }

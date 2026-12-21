@@ -29,6 +29,7 @@ type Entry = Conversation & {
   expectedId?: string;
   conversationId?: string;
   deadline?: number;
+  preparing?: number;
 };
 
 async function read<T>(file: string): Promise<T | undefined> {
@@ -133,11 +134,20 @@ export function submission(home: string, input: Start, turnId: string, threadId?
         ...(expectedId ? { expectedId } : {}),
         deadline: Date.now() + submissionTimeout,
       };
-      await publish(file, JSON.stringify(row), true);
+      // Only this phase is safe to discard if the writer dies. Older files without
+      // a preparing PID may already have reached the App.
+      await publish(file, JSON.stringify({ ...row, preparing: process.pid }), true);
       return {
         expectedId,
+        dispatch: () => publish(file, JSON.stringify(row)),
         commit: (conversationId: string) => confirm(file, row, conversationId),
-        release: () => unlink(file),
+        async release() {
+          const current = await read<Entry>(file);
+          if (current?.requestId !== requestId || (await accepted(home, file, current)))
+            return false;
+          await unlink(file);
+          return true;
+        },
         async unconfirmed() {
           const current = await read<Entry>(file);
           if (!current || (await accepted(home, file, current))) return;
@@ -146,6 +156,46 @@ export function submission(home: string, input: Start, turnId: string, threadId?
       };
     },
   };
+}
+
+// Check this once before publishing the new pipe. A deadline expiring does not
+// prove that a running Sidecar has stopped preparing its request.
+export async function discardAbandonedPreparations(root: string) {
+  const discarded: string[] = [];
+  const dir = join(root, "starts");
+  for (const name of await readdir(dir)) {
+    if (!/^(?:[0-9a-f-]{36}\.)?[a-f0-9]{64}\.json$/u.test(name)) continue;
+    const file = join(dir, name);
+    const row = await read<Entry>(file).catch(() => undefined);
+    const pid = row?.preparing;
+    if (
+      !row ||
+      !isId(row.requestId) ||
+      row.conversationId ||
+      !pid ||
+      !Number.isSafeInteger(pid) ||
+      pid < 1
+    )
+      continue;
+    try {
+      process.kill(pid, 0);
+      continue;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ESRCH") continue;
+    }
+    // The writer may have dispatched between our first read and its exit.
+    const current = await read<Entry>(file);
+    if (current?.requestId !== row.requestId || current.preparing !== pid || current.conversationId)
+      continue;
+    await unlink(join(root, "pending", row.requestId + ".json")).catch(
+      (err: NodeJS.ErrnoException) => {
+        if (err.code !== "ENOENT") throw err;
+      },
+    );
+    await unlink(file);
+    discarded.push(row.requestId);
+  }
+  return discarded;
 }
 
 // A sessions file is a cache. Reconcile accepted follow-ups by their saved

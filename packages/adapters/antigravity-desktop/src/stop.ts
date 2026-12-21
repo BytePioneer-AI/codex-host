@@ -90,8 +90,7 @@ async function binding(
 
 type Reason = "cancelled" | "normal" | "failed";
 
-// Keep only an event's identity and disposition during new-conversation. A
-// global hook must not persist arbitrary input or open unrelated transcripts.
+// Preserve only the event identity and disposition across binding and late log writes.
 function notice(dir: string, id: string, conversationId: string, reason: Reason) {
   return join(dir, id + "." + conversationId + "." + reason + ".stop");
 }
@@ -108,7 +107,11 @@ export async function finishBinding(home: string, requestId: string, conversatio
       (reason === "normal" || reason === "cancelled" || reason === "failed")
     ) {
       const pending = await binding(join(dir, requestId + ".json"), requestId);
-      if (pending?.conversationId === id) await complete(home, pending, reason, false);
+      if (pending?.conversationId === id) {
+        await complete(home, pending, reason, false);
+        // A normal notice can outlive binding until the transcript writer catches up.
+        if (reason === "normal") continue;
+      }
     }
     await unlink(join(dir, name)).catch(() => {});
   }
@@ -161,6 +164,7 @@ async function readTurn(path: string, pending: Pending) {
   let inputStep = -1;
   let reply = "";
   let terminal: unknown;
+  let awaitingToolReply = false;
   try {
     for await (const line of lines) {
       if (!line.trim()) continue;
@@ -181,18 +185,16 @@ async function readTurn(path: string, pending: Pending) {
           step.content.split(/\r?\n/u).some((line) => line.trim() === pending.marker);
         reply = "";
         terminal = undefined;
+        awaitingToolReply = false;
         inputStep = step.step_index;
       } else if (matched) {
-        terminal = step.status;
-        // A planner message followed by a tool step is progress, not the final reply.
+        const planner = step.type === "PLANNER_RESPONSE" && step.source === "MODEL";
+        // DONE can close a tool request before the planner has written its final text.
+        if (planner)
+          awaitingToolReply = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
+        terminal = awaitingToolReply && step.status === "DONE" ? undefined : step.status;
         reply =
-          step.type === "PLANNER_RESPONSE" &&
-          step.source === "MODEL" &&
-          step.status === "DONE" &&
-          !(Array.isArray(step.tool_calls) && step.tool_calls.length) &&
-          typeof step.content === "string"
-            ? step.content
-            : "";
+          planner && terminal === "DONE" && typeof step.content === "string" ? step.content : "";
       }
     }
   } finally {
@@ -225,8 +227,8 @@ async function publish(root: string, pending: Pending, value: object) {
     await unlink(join(root, "pending", name)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (pending.executorBoundary !== undefined)
-      await unlink(notice(join(root, "pending"), requestId, conversationId, "cancelled")).catch(
+    for (const reason of ["normal", "cancelled"] as const)
+      await unlink(notice(join(root, "pending"), requestId, conversationId, reason)).catch(
         () => {},
       );
   } finally {
@@ -260,19 +262,26 @@ export async function handleStop(
   if (match) await complete(home, match.pending, reason, match.marked);
 }
 
-// The executor may commit after the Stop hook exits. Ignore old notices and
-// re-check only the same pending request when the Bridge or Sidecar needs its receipt.
-export async function recheckCancellation(home: string, receipt: Receipt): Promise<void> {
+// Read the transcript once per poll and only after a Stop for this request.
+export async function recheckStop(home: string, receipt: Receipt): Promise<void> {
   const { conversationId, requestId } = receipt;
   if (!isId(conversationId) || !isId(requestId)) return;
   const dir = join(dataRoot(home), "pending");
-  const file = notice(dir, requestId, conversationId, "cancelled");
-  if (!(await stat(file).catch(() => undefined))?.isFile()) return;
+  const present = (reason: Reason) =>
+    stat(notice(dir, requestId, conversationId, reason)).then(
+      (s) => s.isFile(),
+      () => false,
+    );
+  const [normal, cancelled] = await Promise.all([present("normal"), present("cancelled")]);
+  if (!normal && !cancelled) return;
   const pending = await binding(join(dir, requestId + ".json"), requestId);
-  if (pending?.conversationId !== conversationId || pending.executorBoundary === undefined) return;
+  if (pending?.conversationId !== conversationId) return;
   const turn = await readTurn(transcriptPath(home, conversationId), pending).catch(() => undefined);
-  if (turn && (await executorCancelled(home, pending, turn.inputStep)))
+  if (!turn) return;
+  if (cancelled && (await executorCancelled(home, pending, turn.inputStep)))
     await publish(dataRoot(home), pending, { status: "cancelled", reply: "" });
+  else if (normal && turn.reply.trim())
+    await publish(dataRoot(home), pending, { status: "succeeded", reply: turn.reply });
 }
 
 async function complete(home: string, pending: Pending, reason: Reason, marked: boolean) {
@@ -283,11 +292,12 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
   const followUp = pending.afterStep >= 0 || (pending.afterLines ?? 0) > 0;
   const needsEvidence = followUp && !marked;
   // The native transcript writer can flush just after the Stop event.
-  let matched = false;
+  let finished = false;
   for (const pause of [0, 50, 150, 300]) {
     if (pause) await delay(pause);
     const turn = await readTurn(path, pending).catch(() => undefined);
-    matched = !!turn;
+    finished =
+      turn?.terminal === "DONE" || turn?.terminal === "ERROR" || turn?.terminal === "CANCELED";
     if (!turn) continue;
     if (
       needsEvidence &&
@@ -310,13 +320,18 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     if (turn.reply.trim())
       return publish(root, pending, { status: "succeeded", reply: turn.reply });
   }
-  if (needsEvidence && reason === "cancelled" && pending.executorBoundary !== undefined) {
+  // An unmarked follow-up could be a stale callback. Never defer it as a normal
+  // Stop that a future reply could satisfy without a new event.
+  if (
+    (reason === "normal" && !needsEvidence && !finished) ||
+    (needsEvidence && reason === "cancelled" && pending.executorBoundary !== undefined)
+  ) {
     const dir = join(root, "pending");
     const file = notice(dir, pending.requestId, pending.conversationId, reason);
     await writeFile(file, "", { flag: "a", mode: 0o600 });
     if (await result(root, pending, "")) await unlink(file).catch(() => {});
   }
-  if (matched && !needsEvidence) {
+  if (finished && !needsEvidence) {
     await publish(root, pending, {
       status: "failed",
       reply: "",

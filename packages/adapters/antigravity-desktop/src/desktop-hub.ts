@@ -28,6 +28,19 @@ type Method =
   "GetCascadeModelConfigData" | "GetMendelFlags" | "StartCascade" | "SendUserCascadeMessage";
 export type HubCall = (method: Method, body?: object) => Promise<unknown>;
 
+// An HTTP error alone cannot tell us whether the Hub already started work.
+// Only release refusals at the request boundary or explicit Connect validation errors.
+function refused(status: number | undefined, raw: string) {
+  if (status === 401 || status === 403 || status === 405 || status === 415) return true;
+  if (status !== 400) return false;
+  try {
+    const code = JSON.parse(raw)?.code;
+    return code === "invalid_argument" || code === "failed_precondition";
+  } catch {
+    return false;
+  }
+}
+
 // The Sidecar is a child of the Desktop hub. Ignore stale discovery files and CLI hubs.
 export async function localHub(home: string): Promise<HubCall> {
   const dir = join(home, ".gemini", "antigravity", "daemon");
@@ -68,7 +81,19 @@ export async function localHub(home: string): Promise<HubCall> {
             });
             res.on("error", fail);
             res.on("end", () => {
-              if (res.statusCode !== 200) return fail();
+              if (res.statusCode !== 200) {
+                if (
+                  method === "SendUserCascadeMessage" &&
+                  res.complete &&
+                  refused(res.statusCode, raw)
+                )
+                  return reject(
+                    Object.assign(new Error("Desktop refused the message."), {
+                      code: "nativeRejected",
+                    }),
+                  );
+                return fail();
+              }
               try {
                 resolve(JSON.parse(raw));
               } catch {
@@ -208,7 +233,7 @@ export async function orchestrate(
   prompt: string,
   conversationId?: string,
   cascadeId: string = conversationId ?? randomUUID(),
-  onSend?: () => void,
+  onSend?: () => Promise<void>,
 ) {
   const { executor, planners, requestedModel } = await readMenu(home, call);
   const planModel = planners.get(planner);
@@ -224,7 +249,7 @@ export async function orchestrate(
     if (response.cascadeId !== cascadeId) throw new Error("Desktop conversation mismatch.");
   }
   const separate = planModel !== executor;
-  onSend?.();
+  await onSend?.();
   await call("SendUserCascadeMessage", {
     cascadeId,
     items: [{ text: prompt }],

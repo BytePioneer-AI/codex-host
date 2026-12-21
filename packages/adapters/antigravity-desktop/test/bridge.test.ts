@@ -1,17 +1,31 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, rename, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  copyFile,
+  mkdir,
+  rename,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { DesktopAdapter } from "../src/plugin.js";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { connect, pipeName } from "../src/bridge.js";
 import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
-import { serve } from "../src/sidecar.js";
+import { nativeApi, serve } from "../src/sidecar.js";
+import { localHub } from "../src/desktop-hub.js";
+import { submission } from "../src/submission.js";
 import { handleStop } from "../src/stop.js";
 
 let home: string;
@@ -44,7 +58,11 @@ beforeEach(async () => {
 });
 
 const requests: object[] = [];
-function startSidecar(onCreate?: () => Promise<void>, onFollow?: () => Promise<void>) {
+function startSidecar(
+  onCreate?: () => Promise<void>,
+  onFollow?: () => Promise<void>,
+  send?: Awaited<ReturnType<typeof localHub>>,
+) {
   requests.length = 0;
   return serve(
     home,
@@ -98,6 +116,7 @@ function startSidecar(onCreate?: () => Promise<void>, onFollow?: () => Promise<v
             ],
           },
         };
+      if (method === "SendUserCascadeMessage" && send) return send(method, body);
       requests.push({ method, body });
       return method === "StartCascade" ? body : {};
     },
@@ -267,7 +286,17 @@ it("publishes live tool names only for the pending request before Stop", async (
         source: "MODEL",
         status: "DONE",
         thinking: "private",
-        tool_calls: [{ name: "search", args: { query: "private" } }],
+        tool_calls: [{ id: "one", name: "search", args: { query: "private" } }],
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        tool_calls: [
+          { id: "one", name: "search" },
+          { id: "two", name: "search" },
+        ],
       },
     ]
       .map((x) => JSON.stringify(x))
@@ -276,7 +305,7 @@ it("publishes live tool names only for the pending request before Stop", async (
   const names: string[] = [];
   const pending = bridge.wait(receipt.requestId, signal, (name) => names.push(name));
   try {
-    await expect.poll(() => names, { timeout: 1500 }).toEqual(["search"]);
+    await expect.poll(() => names, { timeout: 1500 }).toEqual(["search", "search"]);
   } finally {
     await finish();
     await pending;
@@ -625,4 +654,198 @@ it("allows another message after a planner is rejected before any native follow-
   await finish();
   expect(await client.wait(receipt.requestId, signal)).toMatchObject({ reply: "answer 1" });
   expect(prompts).toHaveLength(2);
+});
+
+it("allows a retry in the same thread when agentapi cannot start", async () => {
+  const exe = join(home, "Programs", "antigravity", "resources", "bin", "language_server.exe");
+  await mkdir(dirname(exe), { recursive: true });
+  await writeFile(exe, "");
+  vi.stubEnv("LOCALAPPDATA", home);
+  vi.stubEnv("ANTIGRAVITY_LS_ADDRESS", "test-only");
+  const api = await nativeApi().finally(() => vi.unstubAllEnvs());
+  await rm(exe);
+  const client = await connect(home, home, undefined, randomUUID());
+  const signal = AbortSignal.timeout(4500);
+  for (const conversationId of [undefined, app]) {
+    await close();
+    close = await serve(home, home, async (args) =>
+      args[0] === "get-conversation-metadata"
+        ? { conversationMetadata: { metadata: { projectId } } }
+        : api(args),
+    );
+    const input = { cwd: home, text: "retry", ...(conversationId ? { conversationId } : {}) };
+    const turnId = randomUUID();
+    await expect(client.start(input, signal, turnId)).rejects.toMatchObject({
+      code: "nativeFailure",
+    });
+    expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+    await close();
+    close = await startSidecar();
+    const sent = await client.start(input, signal, turnId);
+    await finish();
+    expect((await client.wait(sent.requestId, signal)).status).toBe("succeeded");
+  }
+  expect(prompts).toHaveLength(2);
+  // The same command now spawns a process, but exits without an acknowledgement.
+  await close();
+  await copyFile(process.execPath, exe);
+  close = await serve(home, home, api);
+  const other = await connect(home, home, undefined, randomUUID());
+  const uncertain = { cwd: home, text: "unknown delivery" };
+  await expect(other.start(uncertain, signal)).rejects.toThrow(/unconfirmed/iu);
+  await close();
+  close = await startSidecar();
+  await expect(other.start(uncertain, signal)).rejects.toThrow(/unconfirmed/iu);
+  expect(prompts).toHaveLength(2);
+});
+
+it("recovers only a dead Sidecar's pre-dispatch reservation on restart", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(4000);
+  await client.start({ cwd: home, text: "first" }, signal);
+  await finish();
+  await close();
+  const input = { cwd: home, conversationId: app, text: "follow up" };
+  const turnId = randomUUID();
+  const requestId = randomUUID();
+  const entry = submission(home, input, turnId);
+  await entry.reserve(requestId, projectId, 2, 1);
+  const file = join(dataRoot(home), "starts", entry.key + ".json");
+  const row = JSON.parse(await readFile(file, "utf8"));
+  expect(row.preparing).toBe(process.pid);
+  const pending = join(dataRoot(home), "pending", requestId + ".json");
+  await writeFile(
+    pending,
+    JSON.stringify({
+      requestId,
+      startKey: entry.key,
+      conversationId: app,
+      afterStep: 1,
+      marker: "[codexhost:" + requestId + "]",
+    }),
+  );
+  // Keep the dead writer's exact on-disk state, without killing a test worker.
+  close = await startSidecar();
+  await expect(client.history(app, home)).rejects.toMatchObject({ code: "sessionBusy" });
+  await close();
+  const child = spawnSync(process.execPath, ["-e", ""], { windowsHide: true });
+  expect(child.status).toBe(0);
+  await writeFile(file, JSON.stringify({ ...row, preparing: child.pid }));
+  const orphan = join(dirname(pending), requestId + "." + app + ".normal.stop");
+  await writeFile(orphan, "");
+  close = await startSidecar();
+  expect((await client.history(app, home)).map((t) => t.text)).toEqual(["first"]);
+  const second = await client.start(input, signal, turnId);
+  await finish();
+  expect((await client.wait(second.requestId, signal)).reply).toBe("answer 1");
+  expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+  expect(prompts).toHaveLength(2);
+});
+
+it.each(["wait", "import"])(
+  "recovers a normal Stop after the first read window via %s without resending",
+  async (via) => {
+    const client = await connect(home, home);
+    const signal = AbortSignal.timeout(3000);
+    const first = await client.start({ cwd: home, text: "late" }, signal);
+    const file = transcriptPath(home, app);
+    await mkdir(dirname(file), { recursive: true });
+    const input = {
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      content: prompts[0],
+    };
+    await writeFile(file, JSON.stringify(input));
+    await handleStop(home, {
+      conversationId: app,
+      rootConversationId: app,
+      transcriptPath: file,
+      hookEventName: "Stop",
+      fullyIdle: true,
+      terminationReason: "NO_TOOL_CALL",
+    });
+    await writeFile(
+      file,
+      "\n" +
+        JSON.stringify({
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          source: "MODEL",
+          status: "DONE",
+          content: "late answer",
+        }),
+      { flag: "a" },
+    );
+    if (via === "import") {
+      const imported = await connect(home, home, app);
+      expect(await imported.history(app, home)).toMatchObject([
+        { requestId: first.requestId, reply: "late answer", status: "succeeded" },
+      ]);
+    }
+    expect(await client.wait(first.requestId, signal)).toMatchObject({
+      reply: "late answer",
+      status: "succeeded",
+    });
+    expect(prompts).toHaveLength(1);
+  },
+);
+
+it("releases only definite refusals when the Hub declines a message", async () => {
+  const daemon = join(home, ".gemini", "antigravity", "daemon");
+  await mkdir(daemon, { recursive: true });
+  let status = 403,
+    code = "permission_denied";
+  const server = createServer((req, res) => {
+    req.resume();
+    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ code }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("Missing fixture address");
+    await writeFile(
+      join(daemon, "hub_" + address.port + ".json"),
+      JSON.stringify({
+        pid: process.ppid,
+        httpPort: address.port,
+        csrfToken: "test",
+        subclientType: "hub",
+      }),
+    );
+    await close();
+    close = await startSidecar(undefined, undefined, await localHub(home));
+    const signal = AbortSignal.timeout(4000);
+    const input = { cwd: home, text: "test", model: "orchestrator", planner: "opus-low" };
+    const client = await connect(home, home, undefined, randomUUID());
+    for (const pair of [
+      [403, "permission_denied"],
+      [400, "invalid_argument"],
+      [400, "failed_precondition"],
+      [401, "unauthenticated"],
+      [405, "unimplemented"],
+      [415, "unknown"],
+    ] as const) {
+      [status, code] = pair;
+      await expect(client.start(input, signal)).rejects.toMatchObject({ code: "nativeFailure" });
+      expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+    }
+    for (const pair of [
+      [500, "internal"],
+      [400, "unknown"],
+      [503, "unavailable"],
+    ] as const) {
+      [status, code] = pair;
+      const other = await connect(home, home, undefined, randomUUID());
+      await expect(other.start(input, signal)).rejects.toThrow(/unconfirmed/iu);
+      await expect(other.start(input, signal)).rejects.toThrow(/unconfirmed/iu);
+    }
+    await close();
+    close = await startSidecar();
+    const sent = await client.start({ cwd: home, text: "corrected", model: "flash_lite" }, signal);
+    await finish();
+    expect((await client.wait(sent.requestId, signal)).reply).toBe("answer 0");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

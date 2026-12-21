@@ -3,6 +3,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { join, isAbsolute, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { HostUsageRequest } from "@codexhost/harness-adapter";
 import {
   SessionImportScope,
   optionalLstat,
@@ -13,7 +14,9 @@ import {
 import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
+import { recheckStop } from "./stop.js";
 import { savedPrompt } from "./submission.js";
+import { toolNames } from "./tool-calls.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -125,6 +128,20 @@ export class DesktopImport {
   }
 }
 
+async function importedReceipt(home: string, conversationId: string, requestId: string) {
+  const root = dataRoot(home);
+  const receipt = { conversationId, requestId };
+  try {
+    const saved = await result(root, receipt, "");
+    if (saved) return saved;
+    // A reconnect can read imported history before the previous Bridge polls again.
+    await recheckStop(home, receipt);
+    return await result(root, receipt, "");
+  } catch {
+    return undefined;
+  }
+}
+
 // The visible log contains separate fields for model reasoning and tool data.
 // Read only the user input and the planner's visible response content.
 export async function visibleHistory(home: string, id: string): Promise<DesktopTurn[]> {
@@ -137,10 +154,22 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
     const occurrences = new Map<string, number>();
-    // A streamed planner step may be logged more than once. Reserve its ordinal
-    // even before tokens arrive so a later read keeps all other request IDs stable.
-    const plannerSteps = new Map<number, number>();
-    const meteredSteps = new Set<number>();
+    let freshTools = toolNames();
+    // Replacing a streamed step preserves its insertion order. Missing usage
+    // still reserves an ordinal, keeping request IDs stable across rereads.
+    const usage = new Map<number, Omit<HostUsageRequest, "requestId"> | undefined>();
+    function finishUsage() {
+      if (!turn) return;
+      let ordinal = 0;
+      for (const request of usage.values()) {
+        if (request)
+          (turn.requests ??= []).push({ requestId: turn.requestId + "/" + ordinal, ...request });
+        ordinal++;
+      }
+      if (turn.requests?.length === usage.size) delete turn.incompleteUsage;
+      else if (turn.requests?.length) turn.incompleteUsage = true;
+      usage.clear();
+    }
     try {
       for await (const line of lines) {
         if (!line.trim()) continue;
@@ -158,16 +187,16 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
             ? /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content)
             : /(?:\r?\n){2}\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
           const key = marker?.[1];
-          const receipt = isId(key)
-            ? await result(dataRoot(home), { conversationId: id, requestId: key }, "").catch(
-                () => undefined,
-              )
-            : undefined;
+          const receipt = isId(key) ? await importedReceipt(home, id, key) : undefined;
           if (system && !receipt) {
             // An unpaired request's output must not be attributed to the previous turn.
-            if (isId(key)) turn = undefined;
+            if (isId(key)) {
+              finishUsage();
+              turn = undefined;
+            }
             continue;
           }
+          finishUsage();
           // A new trajectory may reuse step indices. Keep previous single-step keys stable.
           const base = receipt?.requestId ?? "step-" + s.step_index;
           const count = (occurrences.get(base) ?? 0) + 1;
@@ -178,8 +207,7 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
           if (system && hasReceipt && !text.trim()) {
             text = (await savedPrompt(dataRoot(home), id, base)) ?? text;
           }
-          plannerSteps.clear();
-          meteredSteps.clear();
+          freshTools = toolNames();
           turn = {
             reply: "",
             status: "failed",
@@ -189,37 +217,25 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
           };
           turns.push(turn);
         } else if (turn && s.type === "PLANNER_RESPONSE" && s.source === "MODEL") {
-          if (Array.isArray(s.tool_calls)) {
-            for (const call of s.tool_calls) {
-              if (typeof call?.name === "string" && call.name.trim())
-                (turn.tools ??= []).push(call.name);
-            }
-          }
-          const ordinal = plannerSteps.get(s.step_index) ?? plannerSteps.size;
-          plannerSteps.set(s.step_index, ordinal);
+          for (const name of freshTools(s.step_index, s.tool_calls)) (turn.tools ??= []).push(name);
           const cached = s.cache_read_tokens ?? 0;
           if (
-            !meteredSteps.has(s.step_index) &&
+            (s.status === "DONE" || s.status === "CANCELED" || s.status === "ERROR") &&
             [s.input_tokens, cached, s.output_tokens, s.input_tokens + cached].every(
               (n) => Number.isSafeInteger(n) && n >= 0,
             )
           ) {
-            meteredSteps.add(s.step_index);
-            (turn.requests ??= []).push({
-              requestId: turn.requestId + "/" + ordinal,
+            usage.set(s.step_index, {
               inputTokens: s.input_tokens + cached,
               outputTokens: s.output_tokens,
               ...(s.cache_read_tokens != null ? { cachedInputTokens: cached } : {}),
               ...(typeof s.model === "string" && s.model.trim() ? { model: s.model } : {}),
             });
+          } else {
+            usage.set(s.step_index, undefined);
+            if (s.input_tokens !== undefined || s.output_tokens !== undefined)
+              turn.incompleteUsage = true;
           }
-          if (meteredSteps.size === plannerSteps.size) delete turn.incompleteUsage;
-          else if (
-            turn.requests?.length ||
-            s.input_tokens !== undefined ||
-            s.output_tokens !== undefined
-          )
-            turn.incompleteUsage = true;
           if (hasReceipt) continue;
           // A planner message before a tool result is progress, not a final answer.
           turn.reply = s.status === "DONE" && !s.tool_calls?.length ? raw : "";
@@ -237,6 +253,7 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
       lines.close();
       stream.destroy();
     }
+    finishUsage();
     return turns;
   });
 }

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { executorBoundary } from "../src/cancel.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
-import { handleStop, recheckCancellation } from "../src/stop.js";
+import { finishBinding, handleStop, recheckStop } from "../src/stop.js";
 
 const conversationId = randomUUID();
 const requestId = randomUUID();
@@ -70,6 +70,37 @@ function stop(overrides = {}) {
 async function result() {
   return JSON.parse(await readFile(join(completed, requestId + ".json"), "utf8"));
 }
+
+function recheck() {
+  return recheckStop(home, { requestId, conversationId });
+}
+
+it.each(["early", "first", "follow-up", "running", "tool"])(
+  "recovers a delayed final reply after the %s Stop has exited",
+  async (when) => {
+    const prior = when === "follow-up" ? [model] : [];
+    if (when === "early") await bind({ conversationId: undefined });
+    else {
+      await bind({ afterLines: prior.length });
+      if (when === "running") await steps(input, { ...model, status: "RUNNING" });
+      else if (when === "tool") await steps(input, { ...model, tool_calls: [{ name: "search" }] });
+      else await steps(...prior, input);
+    }
+    await stop(when === "follow-up" ? { lastUserInput: input.content } : {});
+    if (when === "early") {
+      await bind();
+      await finishBinding(home, requestId, conversationId);
+    }
+    expect(await readdir(completed)).toEqual([]);
+    await steps(...prior, input, { ...model, tool_calls: [{ name: "search" }] });
+    await recheck();
+    expect(await readdir(completed)).toEqual([]);
+    await steps(...prior, input, { ...model, tool_calls: [{ name: "search" }] }, model);
+    await recheck();
+    expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
+    expect(await readdir(dirname(pending))).toEqual([]);
+  },
+);
 
 it("publishes only the final visible reply once, including simultaneous Stop calls", async () => {
   await steps(
@@ -191,6 +222,8 @@ it("keeps the next turn active when a delayed, unmarked Stop sees only its input
   await stop({ lastUserInput: "truncated", terminationReason: "USER_CANCELED" });
   expect(await readdir(completed)).toEqual([]);
   await steps(model, input, model);
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
   await stop();
   expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
 });
@@ -226,7 +259,6 @@ it.each(["before", "after"])(
       }
       await stop({ terminationReason: "USER_CANCELED" });
       expect(await readdir(completed)).toEqual([]);
-      const recheck = () => recheckCancellation(home, { requestId, conversationId });
       for (const data of [
         [8, 4, 24, 1], // normal completion
         [8, 2, 24, 0], // ends before this input

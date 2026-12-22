@@ -323,14 +323,21 @@ describe("delegation mention carrier", () => {
       { ref: "provider-c/m3", label: "Unique Model" },
     ]);
 
-    // Adversarial refs whose sanitized forms still collide fall back to ordinal suffixes.
+    // Adversarial refs whose sanitized forms still collide fall back to ordinal suffixes
+    // without colliding with another entry that already uses `#2`.
     const adversarial = disambiguateDelegationModelLabels([
       { ref: "p/a(1)", label: "Same" },
       { ref: "p/a[1]", label: "Same" },
+      { ref: "z", label: "Same · p/a 1 #2" },
+    ]);
+    expect(adversarial).toEqual([
+      { ref: "p/a(1)", label: "Same · p/a(1)" },
+      { ref: "p/a[1]", label: "Same · p/a[1] #3" },
+      { ref: "z", label: "Same · p/a 1 #2" },
     ]);
     expect(
-      new Set(adversarial.map((item) => sanitizeDelegationMentionLabel(item.label, item.ref))).size,
-    ).toBe(2);
+      new Set(adversarial.map((item) => sanitizeDelegationMentionLabel(item.label))).size,
+    ).toBe(3);
 
     // Valid vs invalid `/m/...` `/t/...` suffixes.
     expect(isValidDelegationMentionConfigSuffix("")).toBe(true);

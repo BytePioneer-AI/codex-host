@@ -936,7 +936,7 @@ describe("delegation mention roles section and selection", () => {
 
     const menu = installRendererDelegationMention(document, {
       readTargets: () => [{ agent: "claude-code" as const, label: "Claude Code" }],
-      inspectTarget,
+      inspectTarget: inspectTarget as never,
       readTargetScopeKey: () => currentScope,
       isComposerEditor: () => true,
       readLocale: () => "en",

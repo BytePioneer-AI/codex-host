@@ -184,8 +184,8 @@ export class HarnessModelCatalogCache {
         message: error instanceof Error ? error.message : String(error),
       }))
       .then((result) => {
-        if (this.generation === gen) {
-          if (this.inFlight.get(key) === request) this.inFlight.delete(key);
+        if (this.generation === gen && this.inFlight.get(key) === request) {
+          this.inFlight.delete(key);
           this.data.set(key, result);
         }
         return result;

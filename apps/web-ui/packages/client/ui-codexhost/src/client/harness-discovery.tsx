@@ -215,7 +215,6 @@ export function registerHarnessDiscovery(ctx: Context): void {
   };
   const modelCatalogCache = new HarnessModelCatalogCache();
   const drilledAgent = new Map<SessionId, AgentDrillState>();
-  const lastAgentQuery = new Map<SessionId, string>();
   const sessionCwdOf = (id: SessionId): string | undefined => {
     const cwd = ctx.sessions.list.getSnapshot().byId[id]?.cwd;
     return typeof cwd === "string" && cwd.trim().length > 0 ? cwd : undefined;
@@ -506,7 +505,6 @@ export function registerHarnessDiscovery(ctx: Context): void {
         subscribeCandidates: subscribe,
         onClose: ({ sessionId }) => {
           drilledAgent.delete(sessionId);
-          lastAgentQuery.delete(sessionId);
         },
         header: ({ sessionId }): readonly InputTriggerCrumb[] | undefined => {
           const state = drilledAgent.get(sessionId);
@@ -524,7 +522,6 @@ export function registerHarnessDiscovery(ctx: Context): void {
           ];
         },
         candidates: async ({ sessionId }, req) => {
-          lastAgentQuery.set(sessionId, req.query);
           if (!supportsDelegation(sessionId)) {
             drilledAgent.delete(sessionId);
             return [];
@@ -583,10 +580,8 @@ export function registerHarnessDiscovery(ctx: Context): void {
           const { sessionId } = pick.session;
           const value = pick.candidate.value ?? "";
           const trigger = pick.trigger === "#" ? "#" : "@";
-          const hasTypedQuery =
-            pick.span.end - pick.span.start > 1 || (lastAgentQuery.get(sessionId) ?? "").length > 0;
           const drillTransition = () =>
-            hasTypedQuery && pick.span.end - pick.span.start > 1
+            pick.span.end - pick.span.start > 1
               ? ({ text: trigger, continue: true } as const)
               : ("refresh" as const);
 

@@ -1450,3 +1450,59 @@ it("drills from Remote Hosts through Agent, Model, and Thinking without leaking 
     },
   });
 });
+
+it("prevents an older failed Retry refresh from overwriting a newer ready model catalog", async () => {
+  const { HarnessModelCatalogCache } = await import("../src/client/harness-model-drill.ts");
+  const resolvers: Array<(res: Response) => void> = [];
+  vi.stubGlobal(
+    "fetch",
+    () =>
+      new Promise<Response>((resolve) => {
+        resolvers.push(resolve);
+      }),
+  );
+
+  const cache = new HarnessModelCatalogCache();
+  const target = { hostId: "local", harnessId: "claude-code", cwd: "/repo/app" };
+
+  // Start retry #1 (slow, will fail later) and immediately start retry #2 (will succeed first).
+  const firstRetry = cache.load(target, { refresh: true });
+  const secondRetry = cache.load(target, { refresh: true });
+  expect(resolvers).toHaveLength(2);
+
+  resolvers[1]!(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          harnessId: "claude-code",
+          status: "ready",
+          capabilities: { configuration: { selectModel: true, selectThinkingOption: false } },
+          catalog: {
+            models: [{ ref: { id: "claude-opus-4-6" }, label: "Opus 5.5" }],
+          },
+        },
+      },
+    }),
+  );
+  const secondResult = await secondRetry;
+  expect(secondResult.status).toBe("ready");
+  expect(cache.peek(target)?.status).toBe("ready");
+
+  // Now the older retry #1 settles with an error; it must NOT clobber the cached ready catalog.
+  resolvers[0]!(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          harnessId: "claude-code",
+          status: "error",
+          error: { code: "unavailable", message: "stale retry timeout", retryable: true },
+        },
+      },
+    }),
+  );
+  const firstResult = await firstRetry;
+  expect(firstResult.status).toBe("error");
+  expect(cache.peek(target)).toEqual(secondResult);
+});

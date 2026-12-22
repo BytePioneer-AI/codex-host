@@ -192,13 +192,37 @@ export function disambiguateDelegationModelLabels<
     if ((counts.get(key) ?? 0) <= 1) return model;
     return { ...model, label: `${model.label} · ${model.ref}` };
   });
-  // Guard against adversarial refs that collide again after label sanitization (e.g. `a(1)` vs `a[1]`).
-  const seen = new Map<string, number>();
+  // Pre-reserve unique post-ref labels so ordinal fallbacks never collide with
+  // a non-colliding entry's existing display label (e.g. a label literally ending in `#2`).
+  const postCounts = new Map<string, number>();
+  for (const model of withRef) {
+    const key = sanitizeDelegationMentionLabel(model.label);
+    postCounts.set(key, (postCounts.get(key) ?? 0) + 1);
+  }
+  const used = new Set<string>();
+  for (const [key, count] of postCounts) {
+    if (count === 1) used.add(key);
+  }
+  const nextOrdinal = new Map<string, number>();
   return withRef.map((model) => {
     const key = sanitizeDelegationMentionLabel(model.label);
-    const ordinal = (seen.get(key) ?? 0) + 1;
-    seen.set(key, ordinal);
-    return ordinal === 1 ? model : { ...model, label: `${model.label} #${ordinal}` };
+    if ((postCounts.get(key) ?? 0) === 1) return model;
+    if (!used.has(key)) {
+      used.add(key);
+      nextOrdinal.set(key, 2);
+      return model;
+    }
+    let ordinal = nextOrdinal.get(key) ?? 2;
+    let candidate = `${model.label} #${ordinal}`;
+    let candidateKey = sanitizeDelegationMentionLabel(candidate);
+    while (used.has(candidateKey)) {
+      ordinal += 1;
+      candidate = `${model.label} #${ordinal}`;
+      candidateKey = sanitizeDelegationMentionLabel(candidate);
+    }
+    nextOrdinal.set(key, ordinal + 1);
+    used.add(candidateKey);
+    return { ...model, label: candidate };
   });
 }
 

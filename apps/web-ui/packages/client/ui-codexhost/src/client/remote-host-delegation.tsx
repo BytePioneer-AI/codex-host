@@ -102,7 +102,6 @@ export function registerRemoteHostDelegation(ctx: Context, deps: RemoteHostDeleg
   const harnessesData = new Map<string, DelegationHostHarnessOption[]>();
   const modelCatalogCache = new HarnessModelCatalogCache();
   const drillState = new Map<SessionId, RemoteDrillState>();
-  const lastQuery = new Map<SessionId, string>();
 
   const invalidate = () => {
     hostsInFlight.clear();
@@ -234,7 +233,6 @@ export function registerRemoteHostDelegation(ctx: Context, deps: RemoteHostDeleg
         },
         onClose: ({ sessionId }) => {
           drillState.delete(sessionId);
-          lastQuery.delete(sessionId);
         },
         header: ({ sessionId }): readonly InputTriggerCrumb[] | undefined => {
           const active = drillState.get(sessionId);
@@ -260,7 +258,6 @@ export function registerRemoteHostDelegation(ctx: Context, deps: RemoteHostDeleg
           ];
         },
         candidates: async ({ sessionId }, req) => {
-          lastQuery.set(sessionId, req.query);
           if (!deps.supportsDelegation(sessionId)) {
             drillState.delete(sessionId);
             return [];
@@ -374,10 +371,8 @@ export function registerRemoteHostDelegation(ctx: Context, deps: RemoteHostDeleg
           const { sessionId } = pick.session;
           const value = pick.candidate.value ?? "";
           const trigger = pick.trigger === "#" ? "#" : "@";
-          const hasTypedQuery =
-            pick.span.end - pick.span.start > 1 || (lastQuery.get(sessionId) ?? "").length > 0;
           const drillTransition = () =>
-            hasTypedQuery && pick.span.end - pick.span.start > 1
+            pick.span.end - pick.span.start > 1
               ? ({ text: trigger, continue: true } as const)
               : ("refresh" as const);
 

@@ -1,4 +1,8 @@
-import { harnessCommandReferences } from "@codexhost/shared-contracts/mentions";
+import {
+  harnessCommandReferences,
+  isValidDelegationModel,
+  isValidDelegationThinking,
+} from "@codexhost/shared-contracts/mentions";
 import { skillReferences } from "@codexhost/shared-contracts/skill-reference";
 import type { Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -106,9 +110,40 @@ function isEscaped(text: string, index: number, floor: number): boolean {
   return backslashes % 2 === 1;
 }
 
+function scanDelegationConfigSuffix(text: string, start: number): number {
+  let cursor = start;
+  if (text.startsWith("/m/", cursor)) {
+    const modelStart = cursor + 3;
+    let end = modelStart;
+    while (end < text.length && /^[A-Za-z0-9._~%-]$/u.test(text[end]!)) end++;
+    if (end === modelStart) return -1;
+    try {
+      const decoded = decodeURIComponent(text.slice(modelStart, end));
+      if (!isValidDelegationModel(decoded)) return -1;
+    } catch {
+      return -1;
+    }
+    cursor = end;
+  }
+  if (text.startsWith("/t/", cursor)) {
+    const thinkingStart = cursor + 3;
+    let end = thinkingStart;
+    while (end < text.length && /^[A-Za-z0-9._~%-]$/u.test(text[end]!)) end++;
+    if (end === thinkingStart) return -1;
+    try {
+      const decoded = decodeURIComponent(text.slice(thinkingStart, end));
+      if (!isValidDelegationThinking(decoded)) return -1;
+    } catch {
+      return -1;
+    }
+    cursor = end;
+  }
+  return cursor;
+}
+
 /**
  * Anchor-based linear scanner for explicit Harness delegation links
- * `[@Label](subagent://codexhost.<id>)` (or angle-bracketed URI).
+ * `[@Label](subagent://codexhost.<id>[/m/<enc>][/t/<enc>])` (or angle-bracketed URI).
  */
 function scanHarnessMentions(text: string): RankedRange[] {
   if (!text.includes(HARNESS_URI_PREFIX)) return [];
@@ -141,14 +176,15 @@ function scanHarnessMentions(text: string): RankedRange[] {
       cursor++;
       while (cursor < text.length && /^[a-z0-9-]$/u.test(text[cursor]!)) cursor++;
     }
+    const afterSuffix = cursor > idStart ? scanDelegationConfigSuffix(text, cursor) : -1;
     const end =
-      cursor > idStart
+      afterSuffix !== -1
         ? angleWrapped
-          ? text[cursor] === ">" && text[cursor + 1] === ")"
-            ? cursor + 2
+          ? text[afterSuffix] === ">" && text[afterSuffix + 1] === ")"
+            ? afterSuffix + 2
             : -1
-          : text[cursor] === ")"
-            ? cursor + 1
+          : text[afterSuffix] === ")"
+            ? afterSuffix + 1
             : -1
         : -1;
     if (end === -1) {
@@ -373,6 +409,11 @@ function scanRemoteMentions(text: string): RankedRange[] {
       cursor = harnessStart;
       while (cursor < text.length && /^[a-z0-9-]$/u.test(text[cursor]!)) cursor++;
       validTarget = HARNESS_ID_RE.test(text.slice(harnessStart, cursor));
+      if (validTarget) {
+        const afterSuffix = scanDelegationConfigSuffix(text, cursor);
+        if (afterSuffix === -1) validTarget = false;
+        else cursor = afterSuffix;
+      }
     }
     const end = validTarget
       ? angleWrapped

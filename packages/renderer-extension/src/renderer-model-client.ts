@@ -360,6 +360,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readDesktopThreadRoute?(
     id: string,
   ): Promise<{ exists: boolean; attachedToThreadId?: string | null }>;
+  /** Reads the workspace cwd of an existing Thread via metadata-only `thread/read`. */
+  readThreadCwd?(threadId: HostThreadId): Promise<string | null>;
   getHarnessPreferences?(scope?: string): Promise<HarnessPreferenceSnapshot>;
   patchHarnessPreferences?(input: HarnessPreferencePatch): Promise<HarnessPreferenceSnapshot>;
   subscribeHarnessPreferences?(listener: () => void): () => void;
@@ -812,6 +814,18 @@ export function createRendererModelClient(
         exists: true,
         ...(attachedToThreadId ? { attachedToThreadId } : {}),
       };
+    },
+    async readThreadCwd(threadId: HostThreadId): Promise<string | null> {
+      const parsedId = hostThreadIdSchema.parse(threadId);
+      const result = await manager.sendRequest("thread/read", {
+        threadId: parsedId,
+        includeTurns: false,
+      });
+      if (!isRecord(result) || !isRecord(result.thread) || result.thread.id !== parsedId) {
+        return null;
+      }
+      const { cwd } = result.thread;
+      return typeof cwd === "string" && cwd.trim().length > 0 ? cwd : null;
     },
     subscribeHarnessPreferences(listener: () => void) {
       return (

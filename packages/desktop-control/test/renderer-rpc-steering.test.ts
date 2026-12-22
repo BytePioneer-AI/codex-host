@@ -231,6 +231,101 @@ describe("native RPC steering owner discovery", () => {
       logged.mockRestore();
     }
   });
+  it("restores the budget after installation even if a later evaluation fails", async () => {
+    const f = fixture();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let evaluationUnavailable = false;
+    const client = {
+      command: f.command,
+      async evaluate<T>(expression: string): Promise<T> {
+        if (evaluationUnavailable) throw new Error("CDP unavailable");
+        return f.client.evaluate<T>(expression);
+      },
+    };
+    f.install
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(false)
+      .mockImplementationOnce(() => {
+        f.window.__codexhostRpcSteeringV1 = {
+          controller: f.controller,
+          forHost: f.controller.forHost,
+          release: () => delete f.window.__codexhostRpcSteeringV1,
+        };
+        evaluationUnavailable = true;
+        return true;
+      });
+    let now = 1_000;
+    try {
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(false);
+      now += 5_000;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(false);
+      now += 10_000;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(true);
+      evaluationUnavailable = false;
+      f.controller.forHost = () => undefined;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(true);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+  it("does not install a discovery from a previous page into a new realm", async () => {
+    const f = fixture();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const client = {
+      evaluate: f.client.evaluate,
+      async command(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+        if (
+          method === "Runtime.callFunctionOn" &&
+          String(params.functionDeclaration).includes("__codexhostInstallRpcSteeringV1")
+        )
+          f.navigate();
+        return f.command(method, params);
+      },
+    };
+    try {
+      await expect(installRendererRpcSteeringDirect(client)).resolves.toBe(false);
+      expect(f.install).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+    }
+  });
+  it("keeps a newer attempt's backoff when an expired discovery finishes", async () => {
+    const f = fixture();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let startQuery!: () => void;
+    let finishQuery!: () => void;
+    const started = new Promise<void>((resolve) => (startQuery = resolve));
+    const blocked = new Promise<void>((resolve) => (finishQuery = resolve));
+    let firstQuery = true;
+    const client = {
+      evaluate: f.client.evaluate,
+      async command(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+        if (method === "Runtime.queryObjects" && firstQuery) {
+          firstQuery = false;
+          startQuery();
+          await blocked;
+        }
+        return f.command(method, params);
+      },
+    };
+    let now = 1_000;
+    try {
+      const first = installRendererRpcSteeringDirect(client, () => now);
+      await started;
+      now += 60_000;
+      f.install.mockReturnValueOnce(false);
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(false);
+      finishQuery();
+      await expect(first).resolves.toBe(false);
+      now += 5_000;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(false);
+      now += 5_000;
+      await expect(installRendererRpcSteeringDirect(client, () => now)).resolves.toBe(true);
+    } finally {
+      finishQuery();
+      logged.mockRestore();
+    }
+  });
   it("keeps a wrapper that still owns forHost and reinstalls one a later install displaced", async () => {
     const f = fixture();
     const release = vi.fn(() => delete f.window.__codexhostRpcSteeringV1);

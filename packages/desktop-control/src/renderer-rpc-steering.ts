@@ -49,28 +49,26 @@ export async function installRendererRpcSteeringDirect(
       return attempts;
     })()`);
     if (!attempt) return false;
-    let installed = false;
     try {
-      await discoverAndInstall(client);
-      installed = true;
+      await discoverAndInstall(client, token);
+      return true;
     } catch (error) {
       console.error(
         `codexhost native steering discovery failed (attempt ${attempt}):`,
         error instanceof Error ? error.message : String(error),
       );
-    } finally {
       const delay = RETRY_BASE_MS * 2 ** (attempt - 1);
       await client
         .evaluate(
           `(() => {
         const discovery = window.__codexhostRpcSteeringDiscoveryV1;
         if (discovery?.token !== ${JSON.stringify(token)}) return;
-        ${installed ? "delete window.__codexhostRpcSteeringDiscoveryV1;" : `discovery.nextAt = ${now() + delay};`}
+        discovery.nextAt = ${now() + delay};
       })()`,
         )
         .catch(() => undefined);
+      return false;
     }
-    return installed;
   } catch {
     return false;
   }
@@ -78,7 +76,7 @@ export async function installRendererRpcSteeringDirect(
 
 /** Locate the already-owned UI Controller through its snapshot closure. This
  * works across ES-module and bundler layouts without importing native code. */
-async function discoverAndInstall(client: Client): Promise<void> {
+async function discoverAndInstall(client: Client, token: string): Promise<void> {
   const group = `codexhost-rpc-steering-${crypto.randomUUID()}`;
   const command = <T>(method: string, params: Record<string, unknown>): Promise<T> =>
     client.command(method, params) as Promise<T>;
@@ -109,7 +107,15 @@ async function discoverAndInstall(client: Client): Promise<void> {
     if (controllers.length !== 1) throw new Error("Native RPC Controller is missing or ambiguous");
     const result = await call(
       controllers[0] as string,
-      "function(){return window.__codexhostInstallRpcSteeringV1?.(this) === true}",
+      `function(){
+        const token = ${JSON.stringify(token)};
+        if (window.__codexhostRpcSteeringDiscoveryV1?.token !== token) return false;
+        if (window.__codexhostInstallRpcSteeringV1?.(this) !== true) return false;
+        // Clear the budget in the same evaluation as installation, even if CDP later fails.
+        if (window.__codexhostRpcSteeringDiscoveryV1?.token === token)
+          delete window.__codexhostRpcSteeringDiscoveryV1;
+        return true;
+      }`,
     );
     if (result.exceptionDetails || result.result.value !== true)
       throw new Error("Native RPC steering installation failed");

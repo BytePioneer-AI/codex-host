@@ -375,6 +375,139 @@ it("keeps a restored root view when a stale tree archive partial failure reports
   }
 });
 
+it("keeps the open root view while a newer tree archive still protects it", async () => {
+  const root = SessionId("root");
+  const replies: Array<{ resolve: () => void; reject: (reason: unknown) => void }> = [];
+  let h!: ReturnType<typeof createHarness>;
+  h = createHarness({
+    initialSessions: {
+      [root]: {
+        id: root,
+        displayTitle: root,
+        running: false,
+        blank: false,
+        updatedAt: 1,
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+    archiveSession: () => {
+      h.workspacesStore.update((draft) => {
+        draft.archivedSessionIds = [root];
+      });
+      return new Promise<void>((resolve, reject) => {
+        replies.push({ resolve, reject });
+      });
+    },
+    unarchiveSession: async () => {
+      h.workspacesStore.update((draft) => {
+        draft.archivedSessionIds = [];
+      });
+    },
+  });
+  try {
+    await flushMicrotasks();
+    h.service.openSession(root);
+    assert.deepEqual(h.retainedMain, [root]);
+
+    // A restore between two tree archives leaves both in flight.
+    const older = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    await h.service.unarchiveSession(root);
+    const newer = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    assert.deepEqual(h.releasedMain, []);
+
+    // The older failure must not mistake the newer optimistic archive for a confirmed one.
+    replies[0]?.reject(new Error("tree archive transport failed"));
+    await assert.rejects(older);
+    assert.deepEqual(h.releasedMain, []);
+
+    // The newer failure rolls the archive set back.
+    h.workspacesStore.update((draft) => {
+      draft.archivedSessionIds = [];
+    });
+    replies[1]?.reject(new Error("tree archive transport failed"));
+    await assert.rejects(newer);
+    assert.deepEqual(h.releasedMain, []);
+
+    // An older success also leaves the view to the newer request.
+    const settled = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    await h.service.unarchiveSession(root);
+    const pending = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    replies[2]?.resolve();
+    await settled;
+    assert.deepEqual(h.releasedMain, []);
+
+    // The last request to settle reconciles the view with the archive set.
+    replies[3]?.resolve();
+    await pending;
+    assert.deepEqual(h.releasedMain, [root]);
+  } finally {
+    await flushMicrotasks();
+  }
+});
+
+it("keeps the open root view when an older partial failure settles during a newer tree archive", async () => {
+  const root = SessionId("root");
+  const child = SessionId("child");
+  const partialArchived = Object.assign(new Error("partial"), {
+    name: "WorkspaceArchiveError",
+    rpcError: {
+      code: "session/archive-partial",
+      details: { failedSessionIds: [child], parentArchived: true },
+    },
+  });
+  const replies: Array<(reason: unknown) => void> = [];
+  let h!: ReturnType<typeof createHarness>;
+  h = createHarness({
+    initialSessions: {
+      [root]: {
+        id: root,
+        displayTitle: root,
+        running: false,
+        blank: false,
+        updatedAt: 1,
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+    archiveSession: () => {
+      h.workspacesStore.update((draft) => {
+        draft.archivedSessionIds = [root];
+      });
+      return new Promise((_resolve, reject) => {
+        replies.push(reject);
+      });
+    },
+  });
+  try {
+    await flushMicrotasks();
+    h.service.openSession(root);
+    assert.deepEqual(h.retainedMain, [root]);
+
+    const older = h.service.archiveSession(root, { scope: "tree" });
+    const newer = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+
+    replies[0]?.(partialArchived);
+    await assert.rejects(older, (error) => error === partialArchived);
+    assert.deepEqual(h.releasedMain, []);
+
+    // The last request to settle still closes the view before the archive push lands.
+    h.workspacesStore.update((draft) => {
+      draft.archivedSessionIds = [];
+    });
+    replies[1]?.(partialArchived);
+    await assert.rejects(newer, (error) => error === partialArchived);
+    assert.deepEqual(h.releasedMain, [root]);
+  } finally {
+    await flushMicrotasks();
+  }
+});
+
 it("keeps the open root view while a tree archive optimistic overlay is pending", async () => {
   const root = SessionId("root");
   const child = SessionId("child");

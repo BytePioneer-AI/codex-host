@@ -307,8 +307,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   );
   private mainReference: SessionReference | undefined;
   private mainIsRemote = false;
-  /** Tree archives whose optimistic root overlay must not close the open root view. */
-  private readonly pendingTreeArchives = new Set<SessionId>();
+  /**
+   * Tree archive calls in flight per root. While any is pending, the optimistic root
+   * overlay must not close the open root view.
+   */
+  private readonly pendingTreeArchives = new Map<SessionId, number>();
   /** Restore sequence when each Session was last restored by an explicit unarchive. */
   private restoreRequestSeq = 0;
   private readonly restoredSessionSeq = new Map<SessionId, number>();
@@ -1260,13 +1263,14 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   ): Promise<void> {
     const tree = options.scope === "tree";
     const restoreSeq = this.restoreRequestSeq;
-    if (tree) this.pendingTreeArchives.add(sessionId);
+    if (tree) this.holdTreeArchive(sessionId);
     try {
       await this.workspaces.archiveSession(sessionId, options);
     } catch (reason: unknown) {
       // A tree cascade can confirm the parent while some descendants fail; the
       // parent is still archived, so its open view clears before the partial error surfaces.
-      // That confirmation is stale once the parent was restored after this write began.
+      // That confirmation is stale once the parent was restored after this write began, and
+      // a newer tree archive still protecting the root owns its view.
       if (
         this.mainReference?.sessionId === sessionId &&
         reason instanceof Error &&
@@ -1278,7 +1282,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           sessionId,
           this.sessions.syncList?.() ?? this.sessions.list.getSnapshot(),
           this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
-        ) !== "restored"
+        ) !== "restored" &&
+        this.pendingTreeArchives.get(sessionId) === 1
       ) {
         // The partial response confirms the parent before the archive push lands, so
         // leaving the unavailable view replaces the entry instead of adding one.
@@ -1288,23 +1293,39 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       }
       throw reason;
     } finally {
-      if (tree) {
-        this.pendingTreeArchives.delete(sessionId);
-        this.clearArchivedCurrent();
-      }
+      if (tree) this.releaseTreeArchive(sessionId);
     }
+    // A tree archive that settled while a newer one still protects the root leaves
+    // the view to that newer request.
     if (
       this.mainReference?.sessionId === sessionId &&
       (!tree ||
-        archiveParentOutcome(
+        (archiveParentOutcome(
           undefined,
           sessionId,
           this.sessions.syncList?.() ?? this.sessions.list.getSnapshot(),
           this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
-        ) !== "restored")
+        ) !== "restored" &&
+          !this.pendingTreeArchives.has(sessionId)))
     ) {
       this.clearMain();
     }
+  }
+
+  /** Count one in-flight tree archive that protects the open view of `sessionId`. */
+  private holdTreeArchive(sessionId: SessionId): void {
+    this.pendingTreeArchives.set(sessionId, (this.pendingTreeArchives.get(sessionId) ?? 0) + 1);
+  }
+
+  /** Drop one in-flight tree archive; the last to settle reconciles the open view. */
+  private releaseTreeArchive(sessionId: SessionId): void {
+    const remaining = (this.pendingTreeArchives.get(sessionId) ?? 0) - 1;
+    if (remaining > 0) {
+      this.pendingTreeArchives.set(sessionId, remaining);
+      return;
+    }
+    this.pendingTreeArchives.delete(sessionId);
+    this.clearArchivedCurrent();
   }
 
   async unarchiveSession(sessionId: SessionId): Promise<void> {

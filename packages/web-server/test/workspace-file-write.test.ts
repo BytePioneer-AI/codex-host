@@ -155,6 +155,30 @@ test("rejects paths outside workspace, directory traversal, and symlink escapes"
       { code: "workspace-file/not-regular-file" },
     );
 
+    // Replacing a previously validated parent must not redirect a pending save outside the workspace.
+    const fsPromises = await import("node:fs/promises");
+    const directory = join(root, "docs");
+    await mkdir(directory);
+    await writeFile(join(directory, "secret.txt"), "local\n");
+    await assert.rejects(
+      writeConfinedWorkspaceFile({
+        workspaceRoot: root,
+        path: "docs/secret.txt",
+        content: "pwnd",
+        force: true,
+        fsOps: {
+          ...fsPromises,
+          platform: process.platform,
+          beforeWrite: async () => {
+            await fsPromises.rename(directory, join(root, "parked"));
+            await symlink(outside, directory, "dir");
+          },
+        },
+      }),
+      { code: "workspace-file/outside-workspace" },
+    );
+    assert.equal(await readFile(join(root, "parked", "secret.txt"), "utf8"), "local\n");
+
     // Ensure neither outside file nor inside file was modified.
     assert.equal(await readFile(outsideFile, "utf8"), "do not touch\n");
     assert.equal(await readFile(insideFile, "utf8"), "inside\n");
@@ -244,6 +268,21 @@ test("detects external modifications, returns latest disk snapshot on conflict, 
     assert.equal(forced.ok, true);
     assert.equal(forced.sha256, sha256("# User Draft Forced\n"));
     assert.equal(await readFile(filePath, "utf8"), "# User Draft Forced\n");
+
+    const fsPromises = await import("node:fs/promises");
+    const raced = await writeConfinedWorkspaceFile({
+      workspaceRoot: root,
+      path: "plan.md",
+      content: "# User Draft\n",
+      fsOps: {
+        ...fsPromises,
+        platform: process.platform,
+        beforeWrite: async (realPath) => writeFile(realPath, "# External during save\n"),
+      },
+    });
+    assert.equal(raced.ok, false);
+    assert.equal(raced.currentContent, "# External during save\n");
+    assert.equal(await readFile(filePath, "utf8"), "# External during save\n");
   } finally {
     await cleanup();
   }
@@ -295,6 +334,129 @@ test("RPC handler rejects remote sessions with remote/write-unsupported and serv
     await cleanup();
   }
 });
+
+test(
+  "concurrent RPC saves share the real file version across sessions and path forms",
+  { timeout: 10_000 },
+  async () => {
+    const { root, cleanup } = await createTempWorkspace();
+    try {
+      const fsPromises = await import("node:fs/promises");
+      const directory = join(root, "docs");
+      await mkdir(directory);
+      const filePath = join(directory, "notes.md");
+      for (const withExpectedVersion of [true, false]) {
+        await writeFile(filePath, "initial\n");
+        const expectedVersion = workspaceFileVersionOf(await lstat(filePath, { bigint: true }));
+        const ready = Promise.withResolvers<void>();
+        let arrivals = 0;
+        const rpc = new RpcRegistry();
+        registerWorkspaceFileWrite(rpc, (id) => (id.endsWith("0") ? directory : root), {
+          ...fsPromises,
+          platform: process.platform,
+          beforeWrite: async () => {
+            if (++arrivals === 6) ready.resolve();
+            await ready.promise;
+          },
+        });
+        const results = await Promise.all(
+          Array.from({ length: 6 }, async (_, index) => {
+            const response = await rpc.dispatch(WORKSPACE_FILE_WRITE_METHOD, {
+              args: {
+                sessionId: `local-session-${index}`,
+                path: index % 2 === 0 ? filePath : "./docs/notes.md",
+                content: `save ${index}\n`,
+                ...(withExpectedVersion
+                  ? { expectedVersion, expectedSha256: sha256("initial\n") }
+                  : {}),
+              },
+            });
+            assert.equal(response.ok, true);
+            return response.value as WorkspaceFileWriteResult;
+          }),
+        );
+        const successes = results.filter((result) => result.ok);
+        assert.equal(successes.length, 1);
+        const [winner] = successes;
+        assert.ok(winner);
+        const currentContent = await readFile(filePath, "utf8");
+        assert.equal(winner.sha256, sha256(currentContent));
+        assert.equal(
+          winner.version,
+          workspaceFileVersionOf(await lstat(filePath, { bigint: true })),
+        );
+        for (const result of results) {
+          if (result.ok) continue;
+          assert.deepEqual(result, {
+            ok: false,
+            conflict: true,
+            currentVersion: winner.version,
+            currentSha256: winner.sha256,
+            currentContent,
+            bytes: winner.bytes,
+            mtimeMs: winner.mtimeMs,
+          });
+        }
+      }
+    } finally {
+      await cleanup();
+    }
+  },
+);
+
+test(
+  "a failed save releases its file for later writes while other files and cancellation proceed",
+  { timeout: 10_000 },
+  async () => {
+    const { root, cleanup } = await createTempWorkspace();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      const fsPromises = await import("node:fs/promises");
+      const filePath = join(root, "notes.md");
+      await writeFile(filePath, "original\n");
+      await writeFile(join(root, "other.md"), "other\n");
+      const input = { workspaceRoot: root, path: filePath, content: "updated\n" };
+      const failed = assert.rejects(
+        writeConfinedWorkspaceFile({
+          ...input,
+          fsOps: {
+            ...fsPromises,
+            platform: process.platform,
+            rename: async () => {
+              entered.resolve();
+              await release.promise;
+              throw Object.assign(new Error("I/O failure"), { code: "EIO" });
+            },
+          },
+        }),
+        { code: "EIO" },
+      );
+      await entered.promise;
+
+      const controller = new AbortController();
+      const cancelled = assert.rejects(
+        writeConfinedWorkspaceFile({ ...input, content: "cancelled\n", signal: controller.signal }),
+        { code: "gateway/cancelled" },
+      );
+      const next = writeConfinedWorkspaceFile({ ...input, force: true });
+      const other = await writeConfinedWorkspaceFile({ ...input, path: "other.md" });
+      assert.equal(other.ok, true);
+      assert.equal(await readFile(filePath, "utf8"), "original\n");
+      controller.abort();
+      release.resolve();
+
+      await Promise.all([failed, cancelled]);
+      const saved = await next;
+      assert.equal(saved.ok, true);
+      assert.equal(await readFile(filePath, "utf8"), input.content);
+      assert.deepEqual((await readdir(root)).sort(), ["notes.md", "other.md"]);
+    } finally {
+      release.resolve();
+      await cleanup();
+    }
+  },
+);
 
 test("preserves UTF-8 BOM and CRLF bytes on conflict snapshots and successful saves", async () => {
   const { root, cleanup } = await createTempWorkspace();

@@ -17,6 +17,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import clsx from "clsx";
 import {
+  Button,
+  IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular,
   IconPlusOutlineMedium,
   IconWarningOutlineRegular,
   ResponseAnnotationTray,
@@ -338,6 +341,23 @@ export const InputBar = memo(function InputBar({
   // be disabled do lock it — there is no session to choose a model for.
   const modelSeatLocked = pendingCreation || removed || inert || !live;
   const machineBusy = inputPhase === "adjudicating" || inputPhase === "submitting";
+  const [collapsedSessionId, setCollapsedSessionId] = useState<typeof sessionId>();
+  const canCollapse =
+    variant === "composer" &&
+    sessionId !== undefined &&
+    !locked &&
+    !machineBusy &&
+    !activity &&
+    primaryAction === undefined &&
+    !attachmentReplaceBlocked &&
+    !uploadsFailed;
+  const collapsed = canCollapse && collapsedSessionId === sessionId;
+  useEffect(() => {
+    setCollapsedSessionId(undefined);
+  }, [sessionId]);
+  useEffect(() => {
+    if (!canCollapse) setCollapsedSessionId(undefined);
+  }, [canCollapse]);
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer
@@ -346,7 +366,8 @@ export const InputBar = memo(function InputBar({
     !pendingCreation && inert && !removed && onRequestWorkspace !== undefined;
   const preparingLiveDraft =
     !pendingCreation && preparingDraft && live && !removed && !parentOffline && !workspaceTrigger;
-  const editable = pendingCreation || (live && !machineBusy && (!locked || preparingLiveDraft));
+  const editable =
+    pendingCreation || (live && !machineBusy && !collapsed && (!locked || preparingLiveDraft));
   const editorDisabled = removed || (!editable && !workspaceTrigger);
   const steeringAvailable = subagent === null || subagent.address.mode === "continuable";
   const canSteerQueue =
@@ -597,7 +618,12 @@ export const InputBar = memo(function InputBar({
   );
 
   const canAcceptDrop =
-    attachmentsEnabled && subagent === null && !locked && !machineBusy && addFiles !== undefined;
+    attachmentsEnabled &&
+    subagent === null &&
+    !locked &&
+    !machineBusy &&
+    !collapsed &&
+    addFiles !== undefined;
 
   const replaceAttachment = useCallback(
     async (id: DraftAttachmentId, file: File): Promise<boolean> => {
@@ -678,7 +704,7 @@ export const InputBar = memo(function InputBar({
   // The keymap handlers read live bar state through this ref so the editor
   // registration survives re-renders without re-arming per keystroke.
   const gate = useRef({
-    locked,
+    locked: locked || collapsed,
     canPasteText: editable,
     machineBusy,
     primaryAction,
@@ -695,7 +721,7 @@ export const InputBar = memo(function InputBar({
     canAcceptDrop,
   });
   gate.current = {
-    locked,
+    locked: locked || collapsed,
     canPasteText: editable,
     machineBusy,
     primaryAction,
@@ -942,12 +968,16 @@ export const InputBar = memo(function InputBar({
     !!resumableTurnId &&
     !!resumeInterruptedTurn;
   const primaryStops =
-    primaryAction === undefined && running && subagent === null && (empty || blocked !== undefined);
+    primaryAction === undefined &&
+    running &&
+    subagent === null &&
+    (empty || collapsed || blocked !== undefined);
   // Disabled native buttons may omit mouseleave; their tooltip must close from state.
   const primaryDisabled = primaryStops
     ? stop === undefined
     : (primaryAction === undefined ? empty && !primaryResumes : primaryAction.disabled) ||
       disabled ||
+      collapsed ||
       machineBusy ||
       attachmentReplaceBlocked ||
       (primaryResumes && resumePending);
@@ -1139,7 +1169,7 @@ export const InputBar = memo(function InputBar({
             </div>
           )}
           {annotationTrayItems.length === 0 ? null : (
-            <div className={css.annotations}>
+            <div className={css.annotations} hidden={collapsed}>
               <ResponseAnnotationTray
                 annotations={annotationTrayItems}
                 hoveredId={hoveredAnnotationId}
@@ -1171,47 +1201,60 @@ export const InputBar = memo(function InputBar({
           {!hasInput || sessionId === undefined ? null : (
             <div className={css.inlineNotices}>{renderSlot("conversation.input.notice", {})}</div>
           )}
-          {renderSlot("conversation.input.attachments", {
-            attachments,
-            canAcceptDrop,
-            onAddFiles: intakeFiles,
-            onReplaceAttachment: replaceAttachment,
-            onRemoveAttachment: (id) => {
-              removeAttachment?.(id);
-            },
-            uploads,
-            onRetryFile: (id) => {
-              retryFileUpload?.(id);
-            },
-            dropLimits:
-              imageLimits === undefined
-                ? undefined
-                : {
-                    count: imageLimits.maxImagesPerMessage,
-                    size: imageSizeText(imageLimits.maxImageBytes),
-                  },
-          })}
-          {/* One scrollport, one text surface: the contenteditable grows with
+          <div className={css.draftContent} hidden={collapsed}>
+            {renderSlot("conversation.input.attachments", {
+              attachments,
+              canAcceptDrop,
+              onAddFiles: intakeFiles,
+              onReplaceAttachment: replaceAttachment,
+              onRemoveAttachment: (id) => {
+                removeAttachment?.(id);
+              },
+              uploads,
+              onRetryFile: (id) => {
+                retryFileUpload?.(id);
+              },
+              dropLimits:
+                imageLimits === undefined
+                  ? undefined
+                  : {
+                      count: imageLimits.maxImagesPerMessage,
+                      size: imageSizeText(imageLimits.maxImageBytes),
+                    },
+            })}
+            {/* One scrollport, one text surface: the contenteditable grows with
             its content and .scroll — capped at 14 lines in CSS — is the only
             thing that scrolls. Chips are decorator portals inside the same
             surface, so wrapping, caret geometry, and scrolling are the
             browser's own. */}
-          <DraftEditor
-            classNames={css}
-            editor={editor}
-            scrollRef={scrollRef}
-            editable={editable}
-            editorDisabled={editorDisabled}
-            preserveFocus={preservePendingFocus.current}
-            phase={pendingCreation ? "plain" : (inputPhase ?? "inert")}
-            placeholderText={placeholderText}
-            ariaLabel={workspaceTrigger ? t("hero.chooseWorkspace") : placeholderText}
-            workspaceTrigger={workspaceTrigger}
-            workspacePickerOpen={workspacePickerOpen}
-            onWorkspaceKeyDown={onWorkspaceKeyDown}
-            hint={hint}
-            showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
-          />
+            <DraftEditor
+              classNames={css}
+              editor={editor}
+              scrollRef={scrollRef}
+              editable={editable}
+              editorDisabled={editorDisabled}
+              preserveFocus={preservePendingFocus.current}
+              phase={pendingCreation ? "plain" : (inputPhase ?? "inert")}
+              placeholderText={placeholderText}
+              ariaLabel={workspaceTrigger ? t("hero.chooseWorkspace") : placeholderText}
+              workspaceTrigger={workspaceTrigger}
+              workspacePickerOpen={workspacePickerOpen}
+              onWorkspaceKeyDown={onWorkspaceKeyDown}
+              hint={hint}
+              showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
+            />
+          </div>
+          {collapsed && (
+            <div className={css.collapsedSummary}>
+              {hasDraftText ? t("input.draftRetained") : t("input.collapsed")}
+              {attachments.length > 0 && (
+                <span>{t("input.collapsedAttachments", { count: attachments.length })}</span>
+              )}
+              {annotationTrayItems.length > 0 && (
+                <span>{t("annotation.trayCount", { count: annotationTrayItems.length })}</span>
+              )}
+            </div>
+          )}
           <div
             ref={rowRef}
             className={css.row}
@@ -1229,7 +1272,9 @@ export const InputBar = memo(function InputBar({
                       aria-label={commandMenuLabel}
                       aria-haspopup="listbox"
                       aria-expanded={commandMenuOpen}
-                      disabled={locked || machineBusy || toggleCommandMenu === undefined}
+                      disabled={
+                        locked || machineBusy || collapsed || toggleCommandMenu === undefined
+                      }
                       onMouseDown={keepFocus}
                       onClick={onToggleCommandMenu}
                     >
@@ -1303,6 +1348,35 @@ export const InputBar = memo(function InputBar({
                   </div>
                 )}
                 <div className={css.submitSeat} data-toolbar-fixed="end">
+                  {canCollapse && (
+                    <Tooltip
+                      portal
+                      label={t(collapsed ? "input.expand" : "input.collapse")}
+                      side="top"
+                      delayMs={500}
+                    >
+                      <Button
+                        className={css.collapseButton}
+                        size="sm"
+                        aria-label={t(collapsed ? "input.expand" : "input.collapse")}
+                        aria-expanded={!collapsed}
+                        icon={
+                          collapsed ? (
+                            <IconChevronUpOutlineRegular />
+                          ) : (
+                            <IconChevronDownOutlineRegular />
+                          )
+                        }
+                        onClick={() => {
+                          if (!collapsed) {
+                            blurActiveAnnotationEditor(document);
+                            blurDraftEditor(editor);
+                          }
+                          setCollapsedSessionId(collapsed ? undefined : sessionId);
+                        }}
+                      />
+                    </Tooltip>
+                  )}
                   {interruptible && (
                     <Tooltip
                       portal

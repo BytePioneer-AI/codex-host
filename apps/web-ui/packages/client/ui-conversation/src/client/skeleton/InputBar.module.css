@@ -246,6 +246,24 @@
 /* Keep both this wrapper and the slot anchor out of the card's flex layout.
    Only visible notices should consume a gap. This also lets Safari show
    late notices without relying on :has() to reveal the wrapper. */
+.draftContent {
+  display: contents;
+}
+
+.draftContent[hidden],
+.annotations[hidden] {
+  display: none;
+}
+
+.collapsedSummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-inline: 16px;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+}
+
 .inlineNotices {
   display: contents;
   -webkit-user-select: text;
@@ -734,6 +752,11 @@
 
 /* Transparent borders keep the existing 28/30px themed circles inside
    separate 44px targets, including simultaneous Stop and Send. */
+.row[data-phone-toolbar] .collapseButton {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .row[data-phone-toolbar] .add,
 .row[data-phone-toolbar] .primary {
   box-sizing: border-box;

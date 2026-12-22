@@ -59,7 +59,34 @@ export type { TooltipSide } from "./Tooltip.tsx";
 export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
-export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export {
+  ImageLightboxGalleryProvider,
+  OPEN_IMAGE_LIGHTBOX_EVENT,
+  dedupeAdjacentGalleryEntries,
+  findGalleryEntryIndex,
+  useImageLightboxGallery,
+} from "./ImageLightboxGallery.tsx";
+export type {
+  ImageLightboxGalleryContextValue,
+  ImageLightboxGalleryLabels,
+  ImageLightboxGalleryProviderProps,
+  LightboxGalleryEntry,
+  LightboxOriginalLease,
+  OpenImageLightboxEventDetail,
+  OpenLightboxImageRequest,
+} from "./ImageLightboxGallery.tsx";
+export {
+  extractMarkdownImages,
+  isLightboxRenderableImagePath,
+  lightboxImageNameOf,
+  normalizeGalleryFilePath,
+  normalizeLightboxImageUrl,
+} from "./markdown/extract-images.ts";
+export type {
+  ExtractMarkdownImagesOptions,
+  ExtractedMarkdownImage,
+} from "./markdown/extract-images.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
 export {
@@ -87,6 +114,38 @@ export type {
   ImageAnnotatorLabels,
   ImageLightboxAnnotateProps,
 } from "./image-annotator-core.ts";
+export {
+  PAN_EDGE_PADDING,
+  SMALL_AUTO_MAX_ZOOM,
+  TALL_IMAGE_MIN_RATIO,
+  ZOOM_STEPS,
+  clamp,
+  clampPan,
+  clientToImagePoint,
+  computeActualTarget,
+  computeDoubleClickTarget,
+  computeFitTarget,
+  computeFitWidthTarget,
+  computeInitialViewport,
+  computeStageBounds,
+  computeWheelZoom,
+  computeZoomLimits,
+  detectZoomPreset,
+  getImageVisualRect,
+  isPointInRect,
+  normalizeWheelDelta,
+  stepZoom,
+  zoomAtAnchor,
+} from "./image-viewport-math.ts";
+export type {
+  InitialViewportMode,
+  InitialViewportResult,
+  StageBounds,
+  ViewportState,
+  VisualRect,
+  ZoomLimits,
+  ZoomPreset,
+} from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 

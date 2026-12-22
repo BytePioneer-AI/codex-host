@@ -50,6 +50,17 @@ export function imageAnnotatorLabels(t: TranslateNS<"conversation">): ImageAnnot
     toastCorsError: t("image.annotator.toastCorsError"),
     toastExportError: t("image.annotator.toastExportError"),
     toastTextTooTall: t("image.annotator.toastTextTooTall"),
+    zoomIn: t("image.annotator.zoomIn"),
+    zoomOut: t("image.annotator.zoomOut"),
+    zoomToggle: t("image.annotator.zoomToggle"),
+    zoomFit: t("image.annotator.zoomFit"),
+    zoomFitTip: t("image.annotator.zoomFitTip"),
+    zoomActual: t("image.annotator.zoomActual"),
+    zoomActualTip: t("image.annotator.zoomActualTip"),
+    zoomWidth: t("image.annotator.zoomWidth"),
+    zoomWidthTip: t("image.annotator.zoomWidthTip"),
+    zoomHudAria: t("image.annotator.zoomHudAria"),
+    dimTitle: t("image.annotator.dimTitle"),
   };
 }
 

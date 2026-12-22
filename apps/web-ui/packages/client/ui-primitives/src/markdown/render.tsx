@@ -45,7 +45,9 @@ import { responseAnnotationIndex } from "@codexhost/shared-contracts/annotations
 import { ResponseAnnotationLabel } from "../ResponseAnnotation.tsx";
 import type { ResponseAnnotationLabels, ResponseAnnotationView } from "../ResponseAnnotation.tsx";
 import { ImageLightbox } from "../ImageLightbox.tsx";
+import { useImageLightboxGallery } from "../ImageLightboxGallery.tsx";
 import { routeAnnotatedFileToComposer } from "../image-annotator-core.ts";
+import { normalizeLightboxImageUrl } from "./extract-images.ts";
 import { ImagePreview } from "../ImagePreview.tsx";
 import { IconLoadingOutlineRegular } from "../icons/index.tsx";
 import type { PositionedBlock } from "./incremental.ts";
@@ -1083,6 +1085,8 @@ function LoadedMarkdownImage({
   const [status, setStatus] = useState<"loading" | "ready" | "revealed" | "failed">("loading");
   const [retryLoad, setRetryLoad] = useState<number | undefined>(undefined);
   const [open, setOpen] = useState(false);
+  const gallery = useImageLightboxGallery();
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
   const effectiveSrc =
     cacheBustable && retryLoad !== undefined ? freshImageUrl(src, retryLoad) : src;
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -1168,6 +1172,7 @@ function LoadedMarkdownImage({
   return (
     <>
       <button
+        ref={buttonRef}
         type="button"
         className={clsx(
           css.imageButton,
@@ -1184,27 +1189,54 @@ function LoadedMarkdownImage({
         }
         aria-busy={loading || undefined}
         onClick={() => {
-          if (!loading) setOpen(true);
+          if (loading) return;
+          if (
+            gallery !== null &&
+            gallery.openImage({
+              key: `url:${normalizeLightboxImageUrl(effectiveSrc)}`,
+              src: effectiveSrc,
+              alt,
+              fileName: alt || destination,
+              returnFocusTarget: buttonRef.current,
+              fallbackEntry: {
+                key: `url:${normalizeLightboxImageUrl(effectiveSrc)}`,
+                src: effectiveSrc,
+                alt,
+                fileName: alt || destination,
+                returnFocusTarget: buttonRef.current,
+                onInsert:
+                  preview.onInsertAnnotatedImage === null
+                    ? null
+                    : (preview.onInsertAnnotatedImage ??
+                      ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
+              },
+            })
+          ) {
+            return;
+          }
+          setOpen(true);
         }}
       >
         {placeholder}
         {img}
       </button>
-      <ImageLightbox
-        open={open}
-        src={effectiveSrc}
-        alt={alt}
-        labels={preview.labels}
-        onClose={close}
-        annotate={{
-          fileName: alt || destination,
-          onInsert:
-            preview.onInsertAnnotatedImage === null
-              ? undefined
-              : (preview.onInsertAnnotatedImage ??
-                ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
-        }}
-      />
+      {gallery === null && (
+        <ImageLightbox
+          open={open}
+          src={effectiveSrc}
+          alt={alt}
+          labels={preview.labels}
+          onClose={close}
+          annotate={{
+            fileName: alt || destination,
+            onInsert:
+              preview.onInsertAnnotatedImage === null
+                ? undefined
+                : (preview.onInsertAnnotatedImage ??
+                  ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
+          }}
+        />
+      )}
     </>
   );
 }

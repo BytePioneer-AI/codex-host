@@ -7,7 +7,11 @@ import {
   IconLoadingOutlineRegular,
   IconRefreshOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { ImageLightbox, routeAnnotatedFileToComposer } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  ImageLightbox,
+  routeAnnotatedFileToComposer,
+  useImageLightboxGallery,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ImageLightboxLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import css from "./MessageImage.module.css";
 
@@ -160,6 +164,7 @@ export function MessageImage({
 }) {
   const preview = "preview" in image ? image.preview : undefined;
   const attachment = "attachment" in image ? image.attachment : undefined;
+  const gallery = useImageLightboxGallery();
   const frameRef = useRef<HTMLButtonElement | null>(null);
   const [loaded, setLoaded] = useState<string | null>(() =>
     attachment === undefined ? null : (load.peek?.(attachment) ?? null),
@@ -394,7 +399,37 @@ export function MessageImage({
         aria-label={loadingThumbnail ? labels.loading : labels.openNamed(label)}
         aria-busy={loadingThumbnail || undefined}
         onClick={() => {
-          if (src !== null) setOpen(true);
+          if (src === null) return;
+          if (gallery !== null) {
+            const openKey =
+              attachment !== undefined
+                ? `att:${attachment.attachmentId}`
+                : `preview:${preview!.url}`;
+            const currentSrc = preview !== undefined ? preview.url : (originalSrc ?? src);
+            if (
+              gallery.openImage({
+                key: openKey,
+                src: currentSrc,
+                alt: label,
+                fileName: label,
+                returnFocusTarget: frameRef.current,
+                fallbackEntry: {
+                  key: openKey,
+                  src: currentSrc,
+                  alt: label,
+                  fileName: label,
+                  loadOriginal:
+                    attachment !== undefined && typeof load.loadOriginal === "function"
+                      ? () => load.loadOriginal!(attachment)
+                      : undefined,
+                  returnFocusTarget: frameRef.current,
+                },
+              })
+            ) {
+              return;
+            }
+          }
+          setOpen(true);
         }}
       >
         {src === null ? (
@@ -430,17 +465,19 @@ export function MessageImage({
           />
         )}
       </button>
-      <ImageLightbox
-        open={open && src !== null}
-        src={src === null ? "" : preview !== undefined ? preview.url : (originalSrc ?? src)}
-        alt={label}
-        labels={labels.lightbox}
-        onClose={close}
-        annotate={{
-          fileName: label,
-          onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),
-        }}
-      />
+      {gallery === null && (
+        <ImageLightbox
+          open={open && src !== null}
+          src={src === null ? "" : preview !== undefined ? preview.url : (originalSrc ?? src)}
+          alt={label}
+          labels={labels.lightbox}
+          onClose={close}
+          annotate={{
+            fileName: label,
+            onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),
+          }}
+        />
+      )}
     </>
   );
 }

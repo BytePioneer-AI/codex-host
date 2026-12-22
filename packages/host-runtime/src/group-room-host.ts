@@ -1698,6 +1698,7 @@ export class GroupRoomHost {
           title,
           ...(role ? { role } : {}),
           model: input.model ?? role?.model,
+          ...(input.model === undefined && role?.model ? { storedModel: true } : {}),
           thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
           ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
           ...(projectlessWorkspace
@@ -3653,7 +3654,9 @@ export class GroupRoomHost {
       cwd,
       title: member.displayName,
       ...(role ? { role } : {}),
-      ...(config.effectiveModel ? { model: formatRoleModel(config.effectiveModel) } : {}),
+      ...(config.effectiveModel
+        ? { model: formatRoleModel(config.effectiveModel), storedModel: true }
+        : {}),
       ...(config.effectiveThinkingOptionId
         ? { thinkingOptionId: config.effectiveThinkingOptionId }
         : {}),

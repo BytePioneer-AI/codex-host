@@ -147,6 +147,7 @@ export interface DesktopControlRequestHost {
   readonly environment: NodeJS.ProcessEnv;
   readonly hostExtensions: HostExtensionManager | undefined;
   readonly preferences: HarnessPreferencesStore;
+  sessionCatalog?(threadId: string, harnessId: string): HarnessModelCatalog | undefined;
   inspectCodexModels(): Promise<HarnessModelCatalog | undefined>;
   readonly displaySettings: HarnessDisplaySettingsStore;
   readonly launchSettings: HarnessLaunchSettingsStore;
@@ -278,6 +279,10 @@ function shouldPrepareAuthSessionInterrupt(
  */
 export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
+  readonly #migrationCatalogs = new WeakMap<
+    HarnessAdapter,
+    { catalog: HarnessModelCatalog; until: number }
+  >();
   readonly #installationTasks = new HarnessInstallationTasks();
   readonly #codexInstallationTasks = new CodexInstallationTasks();
   readonly #authAuthenticated = new Map<string, boolean>();
@@ -455,10 +460,15 @@ export class DesktopControlRequests {
           await this.#host.writeJson(rpcError(request, -32602, "Invalid Harness selection"));
           return;
         }
-        const { harnessId, ...saved } = parsed.data;
+        const { harnessId, threadId, cwd, ...saved } = parsed.data;
         await this.#host.waitForPlugins();
         const adapter = this.#host.externalAdapters.get(harnessId as ExternalHarnessId);
-        const selection = await normalizeAdapterSelection(adapter, saved);
+        const selection = await normalizeAdapterSelection(
+          adapter,
+          saved,
+          cwd,
+          threadId ? this.#host.sessionCatalog?.(threadId, harnessId) : undefined,
+        );
         await this.#host.writeJson(
           rpcEnvelope(request, {
             result: jsonValueSchema.parse({
@@ -479,6 +489,7 @@ export class DesktopControlRequests {
       this.#host.dispatchReply(request, async () => {
         try {
           const migrateModels = storedPreferenceModelMigration({
+            catalogs: this.#migrationCatalogs,
             adapters: this.#host.externalAdapters,
             loadAdapters: () => this.#host.waitForPlugins(),
             inspectCodex: () => this.#host.inspectCodexModels(),

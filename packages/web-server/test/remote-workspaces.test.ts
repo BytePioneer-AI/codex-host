@@ -128,6 +128,19 @@ it("tracks, clears, validates, and forwards roleSlug on remote project drafts", 
     model: { id: "custom-role-model" },
   });
 
+  await draft.select(
+    {
+      provider: "pi",
+      model: "claude-sonnet",
+      reasoningEffort: "legacy-high",
+      roleSlug: "reviewer",
+    },
+    catalogLoader,
+  );
+  const legacyStart = await draft.startOperation(catalogLoader);
+  assert.equal(legacyStart.kind, "startSelected");
+  assert.equal(decodeHarnessPluginRoute(legacyStart.model)?.thinkingOptionId, "legacy-high");
+
   // Changing model on the same Harness keeps the bound Role.
   await draft.select(
     { provider: "pi", model: "claude-sonnet", reasoningEffort: "high" },

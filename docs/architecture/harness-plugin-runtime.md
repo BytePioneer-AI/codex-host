@@ -315,7 +315,7 @@ Composer 配置按动态插件 ID 存储，不再为每个 Harness 增加字段�
 
 Thinking ID 最长 128 个 UTF-16 单元，须含非空白字符，禁止控制字符与孤立代理项。保留空格、大小写和 Unicode 原文。新路由使用通用插件载体，旧的分隔符载体仅供读取。
 
-Host 优先采用目标 Model 目录中的原值，再调用 Adapter 的 `normalizeStoredThinkingOptionId(id, catalog, model)`，包括通过 Broker 运行的 Adapter。只有缺少独立 Thinking 时才从已迁移的历史 Model 通过 `recoverStoredThinkingOption` 恢复。Thread 迁移须等待原生确认后回写。Role 在使用时解析，Web 草稿通过 `codexhost/harness/selection/normalize` 向目标 Host 查询，远端选择遵循 Peer 目录。
+Host 优先采用目标 Model 目录中的原值，再调用 Adapter 的 `normalizeStoredThinkingOptionId(id, catalog, model)`，包括通过 Broker 运行的 Adapter。只有缺少独立 Thinking 时才从已迁移的历史 Model 通过 `recoverStoredThinkingOption` 恢复。Thread 迁移分别跟踪尚未确认的 Model 和 Thinking。仅保存 Thinking 的 Thread 在恢复前无法确定实际 Model，保留档位并交给原生 Session 确认。只修改权限时保留未确认的选择。只读历史投影仅使用缓存目录。Role 在使用时解析，Web 草稿通过 `codexhost/harness/selection/normalize` 向目标 Host 查询，远端选择遵循 Peer 目录。Group 切换 Model 后由所属 Session 校验显式 Thinking，不支持时返回错误。
 
 多机环境先升级读取端再切换输出。新 ID 写入后，降级版本也须支持这些值。
 

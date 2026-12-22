@@ -810,6 +810,7 @@ class BrokeredHarnessSession implements HarnessSession {
         ? this.#request("session.reopen", {})
         : connection.request("adapter.open", {
             kind: "resume",
+            restoreSelection: true,
             cwd: this.openInput.cwd,
             nativeRef,
             ...(this.openInput.environment ? { environment: this.openInput.environment } : {}),

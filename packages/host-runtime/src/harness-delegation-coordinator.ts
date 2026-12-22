@@ -25,6 +25,7 @@ import {
   roleSlugSchema,
   type AgentRole,
   type HarnessDelegationDefault,
+  type HarnessModelCatalog,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -360,6 +361,39 @@ export class HarnessDelegationCoordinator {
     };
   }
 
+  async normalizeStartSelection(input: DelegationStartInput) {
+    validateStart(input);
+    const { harnessId, model, thinkingOptionId } = input;
+    if (!harnessId || harnessId === "codex") return { model, thinkingOptionId };
+    const inspection = await this.inspect({ harnessId, ...(input.cwd ? { cwd: input.cwd } : {}) })
+      .then((result) => result.inspection)
+      .catch(() => undefined);
+    return this.#requestSelection(
+      input,
+      harnessId,
+      inspection?.status === "ready" ? inspection.catalog : undefined,
+    );
+  }
+
+  async #requestSelection(
+    input: DelegationStartInput,
+    harnessId: ExternalHarnessId,
+    catalog?: HarnessModelCatalog,
+  ) {
+    const model =
+      input.model === undefined
+        ? undefined
+        : await resolveDelegationModelArgument(input.model, async () => catalog);
+    return normalizeStoredSelection(
+      { model, thinkingOptionId: input.thinkingOptionId },
+      catalog,
+      harnessId,
+      this.#adapters.get(harnessId),
+      false,
+      "unknown",
+    );
+  }
+
   async start(input: DelegationStartInput): Promise<DelegationStartResult> {
     validateStart(input);
     let role: AgentRole | undefined;
@@ -459,17 +493,7 @@ export class HarnessDelegationCoordinator {
     const inspected = await inspection?.catch(() => undefined);
     const catalog =
       inspected?.inspection.status === "ready" ? inspected.inspection.catalog : undefined;
-    const explicitModel =
-      input.model === undefined
-        ? undefined
-        : await resolveDelegationModelArgument(input.model, async () => catalog);
-    const normalized = await normalizeStoredSelection(
-      { model: explicitModel, thinkingOptionId: input.thinkingOptionId },
-      catalog,
-      targetHarnessId,
-      adapter,
-      false,
-    );
+    const normalized = await this.#requestSelection(input, targetHarnessId, catalog);
     const modelForRequest = normalized.model;
     const canonicalInput = {
       ...startInput,
@@ -497,13 +521,13 @@ export class HarnessDelegationCoordinator {
     if (duplicate) return this.#existingResult(duplicate);
 
     const { deferredThinkingValidation, ...selection } = await this.#resolveConfiguration(
-      canonicalInput,
+      startInput,
       modelForRequest,
       inspection,
     );
-    const { model, thinkingOptionId } = selection;
+    const { model } = selection;
     const transportModelId =
-      model || thinkingOptionId
+      model || selection.thinkingOptionId
         ? encodeExternalTransportSelection(targetHarnessId, selection)
         : transportModelIdForHarness(targetHarnessId);
     const delegationId = hostThreadIdSchema.parse(randomUUID());
@@ -544,16 +568,32 @@ export class HarnessDelegationCoordinator {
           taskDigest: digest,
         });
         this.#notifyTreeChanged(childThreadId);
-        const opened = await adapter.open({
-          kind: "create",
-          cwd: record.cwd,
-          environment: threadDelegationEnvironment(this.#environment, childThreadId),
-          executionPolicy: "unattended-full-access",
-          ...selection,
-        });
+        const open = () =>
+          adapter.open({
+            kind: "create",
+            cwd: record.cwd,
+            environment: threadDelegationEnvironment(this.#environment, childThreadId),
+            executionPolicy: "unattended-full-access",
+            ...selection,
+          });
+        let opened = await open();
+        if (
+          !opened.ok &&
+          deferredThinkingValidation === "savedDefault" &&
+          (opened.error.code === "invalidRequest" || opened.error.code === "unsupported")
+        ) {
+          delete selection.thinkingOptionId;
+          record = await this.#repository.setTransportModelId(
+            childThreadId,
+            model
+              ? encodeExternalTransportSelection(targetHarnessId, { model })
+              : transportModelIdForHarness(targetHarnessId),
+          );
+          opened = await open();
+        }
         if (!opened.ok) {
           throw new DelegationControlError(
-            deferredThinkingValidation &&
+            deferredThinkingValidation === "explicit" &&
               (opened.error.code === "invalidRequest" || opened.error.code === "unsupported")
               ? "INVALID_ARGUMENT"
               : "DELEGATION_FAILED",
@@ -580,7 +620,9 @@ export class HarnessDelegationCoordinator {
           thread: threadValue,
           turns: [],
           ...(model ? { requestedModel: model } : {}),
-          ...(thinkingOptionId ? { requestedThinkingOptionId: thinkingOptionId } : {}),
+          ...(selection.thinkingOptionId
+            ? { requestedThinkingOptionId: selection.thinkingOptionId }
+            : {}),
           ...(session.initialState.nativeRef ? {} : { restoredState: session.initialState }),
         });
         const beforeRevision = thread.stateObserver.revision;

@@ -898,6 +898,13 @@ export async function dispatchPeerDelegationRequest(
     onRemoteThreadStarted?: (threadId: string, hopCount: number) => void;
     diagnose?: (error: unknown) => void;
     idempotency?: PeerStartIdempotency;
+    normalizeStartSelection?: (input: DelegationStartInput) => Promise<
+      | {
+          model: DelegationStartInput["model"];
+          thinkingOptionId: DelegationStartInput["thinkingOptionId"];
+        }
+      | undefined
+    >;
     roleHarness?: (slug: string, input: DelegationStartInput) => Promise<string | undefined>;
     environment?: NodeJS.ProcessEnv;
   } = {},
@@ -975,6 +982,13 @@ export async function dispatchPeerDelegationRequest(
           typeof startRest.requestId === "string" && startRest.requestId.trim()
             ? startRest.requestId
             : undefined;
+        const identity =
+          requestId && (startRest.model !== undefined || startRest.thinkingOptionId !== undefined)
+            ? await options.normalizeStartSelection?.({
+                ...startRest,
+                parentThreadId,
+              } as DelegationStartInput)
+            : undefined;
         const configHash = peerStartConfigHash({
           parentThreadId,
           harnessId: startRest.harnessId,
@@ -983,8 +997,8 @@ export async function dispatchPeerDelegationRequest(
           cwd: startRest.cwd,
           worktree,
           base,
-          model: startRest.model,
-          thinkingOptionId: startRest.thinkingOptionId,
+          model: identity?.model ?? startRest.model,
+          thinkingOptionId: identity?.thinkingOptionId ?? startRest.thinkingOptionId,
         });
         const runStart = async () => {
           const startedAt = new Date().toISOString();

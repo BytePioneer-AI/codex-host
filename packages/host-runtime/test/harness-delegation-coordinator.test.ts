@@ -878,8 +878,10 @@ describe("HarnessDelegationCoordinator", () => {
 
   it("deduplicates a legacy and current explicit Ref for the same request ID", async () => {
     const adapter = Object.assign(new RecordingAdapter(harnessIdSchema.parse("pi")), {
-      normalizeStoredThinkingOptionId: (id: string) =>
-        id === "old-low" ? low.thinkingOptionId : undefined,
+      normalizeStoredThinkingOptionId: (id: string, _catalog: unknown, model?: { id: string }) =>
+        id === "old-low" && (!model || model.id === secondary.model.id)
+          ? low.thinkingOptionId
+          : undefined,
       normalizeStoredModelRef: ((ref) =>
         ref.id === legacy.model.id ? secondary.model : undefined) satisfies NonNullable<
         HarnessAdapter["normalizeStoredModelRef"]
@@ -902,6 +904,12 @@ describe("HarnessDelegationCoordinator", () => {
       expect(first.configuration?.requested).toEqual(secondaryLow);
       await value.setDelegationDefault(secondary);
       const implicitModel = { ...request, requestId: "thinking-only" };
+      expect(
+        await value.coordinator.normalizeStartSelection({
+          ...implicitModel,
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
+        }),
+      ).toMatchObject({ model: undefined, thinkingOptionId: "low" });
       const thinkingOnly = await value.coordinator.start({
         ...implicitModel,
         thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
@@ -975,6 +983,7 @@ describe("HarnessDelegationCoordinator", () => {
         if (result.status !== "ready") return result;
         return {
           ...result,
+          catalog: activeOnlyCatalog,
           capabilities: {
             ...result.capabilities,
             configuration: {
@@ -1008,9 +1017,8 @@ describe("HarnessDelegationCoordinator", () => {
               },
             };
           }
-          const rest = { ...input };
-          delete rest.thinkingOptionId;
-          return super.open(rest);
+          // Once selected, the target Model advertises its own native options.
+          return super.open(input);
         }
         if (input.kind === "create" && input.model?.id === unsupportedModel.id) {
           if (input.thinkingOptionId) {
@@ -1028,7 +1036,18 @@ describe("HarnessDelegationCoordinator", () => {
         return super.open(input);
       }
     }
-    const adapter = new ActiveOnlyAdapter(harnessIdSchema.parse("pi"), activeOnlyCatalog);
+    const adapter = new ActiveOnlyAdapter(
+      harnessIdSchema.parse("pi"),
+      harnessModelCatalogSchema.parse({
+        ...activeOnlyCatalog,
+        models: activeOnlyCatalog.models.map((entry) =>
+          entry.ref.id === otherModel.id
+            ? { ...entry, supportedThinkingOptionIds: ["high", "max"] }
+            : entry,
+        ),
+        thinkingOptions: [...activeOnlyCatalog.thinkingOptions, { id: max, label: "Max" }],
+      }),
+    );
     const value = await fixture(adapter);
     const base = {
       harnessId: "pi" as const,
@@ -1102,6 +1121,18 @@ describe("HarnessDelegationCoordinator", () => {
         message: "Unavailable execution policy mode",
       });
       adapter.rejectNonDeferredOpen = false;
+
+      await value.setDelegationDefault({ model: unsupportedModel, thinkingOptionId: "high" });
+      const fallback = await value.coordinator.start({
+        ...base,
+        task: "native rejects saved high",
+      });
+      expect(adapter.openInputs.slice(-2)).toMatchObject([
+        { model: unsupportedModel, thinkingOptionId: "high" },
+        { model: unsupportedModel },
+      ]);
+      expect(adapter.openInputs.at(-1)).not.toHaveProperty("thinkingOptionId");
+      expect(fallback.configuration?.requested).toEqual({ model: unsupportedModel });
 
       await value.setDelegationDefault({ model: otherModel, thinkingOptionId: "high" });
       const savedFallback = await value.coordinator.start({

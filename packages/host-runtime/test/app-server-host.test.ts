@@ -127,7 +127,7 @@ it("persists migrated Model Refs and retries unresolved favorites and unavailabl
     expect(await get(82)).toMatchObject({
       result: { revision: 9, values: { favorites: { opencode: [recoveredModel.id] } } },
     });
-    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(inspect).toHaveBeenCalledTimes(1);
     expect(delayedInspect).toHaveBeenCalledTimes(2);
 
     writeRequest(fixture.desktopInput, {
@@ -141,7 +141,7 @@ it("persists migrated Model Refs and retries unresolved favorites and unavailabl
     expect(await fixture.collector.waitFor((message) => requestId(message, 83))).toMatchObject({
       result: { revision: 10, values: { favorites: { pi: ["retired"] } } },
     });
-    expect(inspect).toHaveBeenCalledTimes(3);
+    expect(inspect).toHaveBeenCalledTimes(1);
     expect(delayedInspect).toHaveBeenCalledTimes(2);
   } finally {
     finishNativeProbe.resolve(undefined);

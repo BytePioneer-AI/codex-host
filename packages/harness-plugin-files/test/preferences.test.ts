@@ -12,8 +12,8 @@ vi.mock("node:fs/promises", async (original) => {
 });
 
 describe("shared Harness preferences", () => {
-  it.each(["newThread", "delegation"])(
-    "invalidates all versions on Thinking-only %s imports",
+  it.each(["newThread", "delegation", "favorite"])(
+    "invalidates all versions on initialize-only %s imports",
     async (kind) => {
       const directory = await mkdtemp(join(tmpdir(), "harness-preferences-"));
       const store = new HarnessPreferencesStore(directory);
@@ -30,7 +30,11 @@ describe("shared Harness preferences", () => {
         await store.patch(
           harnessPreferencePatchSchema.parse({
             initializeOnly: true,
-            operations: [{ kind, harnessId: "pi", configuration: { thinkingOptionId: "old" } }],
+            operations: [
+              kind === "favorite"
+                ? { kind, harnessId: "pi", modelId: "old", enabled: true }
+                : { kind, harnessId: "pi", configuration: { thinkingOptionId: "old" } },
+            ],
           }),
         );
         expect(JSON.parse(await readFile(store.file, "utf8")).scopes[key]).toEqual([

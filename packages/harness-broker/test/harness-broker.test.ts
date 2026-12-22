@@ -1174,7 +1174,7 @@ describe("macOS Aqua Harness broker", () => {
     await server.close();
   });
 
-  it.each(["execute", "reopen"])(
+  it.each(["execute", "reopen", "silent", "switch", "reconnect"])(
     "restores selection after authentication failure with IDs normalized at %s",
     async (phase) => {
       const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
@@ -1207,7 +1207,7 @@ describe("macOS Aqua Harness broker", () => {
       };
       const sessions: FakeHarnessSession[] = [];
       const open = vi.fn(async () => {
-        const legacy = phase === "reopen" && !sessions.length;
+        const legacy = (phase === "reopen" || phase === "reconnect") && !sessions.length;
         const catalog = structuredClone(fixture.catalog);
         if (legacy) {
           const old = harnessThinkingOptionIdSchema.parse("legacy-low");
@@ -1232,15 +1232,17 @@ describe("macOS Aqua Harness broker", () => {
           permissionModes.defaultModeId,
         );
         // Only the first native session accepts the historical input. It confirms the current ID.
-        if (!sessions.length && phase === "execute") {
+        if (!sessions.length && (phase === "execute" || phase === "silent")) {
           const execute = session.execute.bind(session);
           Object.assign(session, {
             execute: (command: HostCommand) =>
               command.type === "thinking.select" && command.thinkingOptionId === "legacy-low"
-                ? execute({
-                    ...command,
-                    thinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
-                  })
+                ? phase === "silent"
+                  ? Promise.resolve({ ok: true, value: undefined })
+                  : execute({
+                      ...command,
+                      thinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+                    })
                 : execute(command as never),
           });
         }
@@ -1250,7 +1252,7 @@ describe("macOS Aqua Harness broker", () => {
       const native: HarnessAdapter = {
         harnessId,
         inspect: (input) => fixture.inspect(input),
-        ...(phase === "reopen"
+        ...(phase !== "execute" && phase !== "silent"
           ? {
               normalizeStoredThinkingOptionId: (id: string) =>
                 id === "legacy-low" ? harnessThinkingOptionIdSchema.parse("low") : undefined,
@@ -1260,7 +1262,7 @@ describe("macOS Aqua Harness broker", () => {
         close: async () =>
           Promise.all(sessions.map((session) => session.close())).then(() => undefined),
       };
-      const server = await startHarnessBrokerServer({
+      let server = await startHarnessBrokerServer({
         descriptorPath,
         socketPath,
         adapter: native,
@@ -1281,10 +1283,24 @@ describe("macOS Aqua Harness broker", () => {
         permissionModeId: selectedPermission.id,
       });
       await opened.value.execute({ type: "model.select", model: selectedModel.ref });
-      await opened.value.execute({
-        type: "thinking.select",
-        thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-low"),
-      });
+      if (phase === "silent") {
+        await opened.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: selectedThinking.id,
+        });
+      }
+      if (phase === "switch") {
+        const { effectiveThinkingOptionId: _, ...state } = firstNativeSession.state;
+        firstNativeSession.emitEvent({
+          type: "session.state.changed",
+          state: { ...state, availableThinkingOptions: [] },
+        });
+      } else {
+        await opened.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-low"),
+        });
+      }
 
       const failedTurnId = hostTurnIdSchema.parse("broker-auth-failed-turn");
       await opened.value.execute({
@@ -1309,6 +1325,10 @@ describe("macOS Aqua Harness broker", () => {
           next.value.event.outcome.error.code === "authenticationRequired";
       }
       expect(observedAuthenticationTerminal).toBe(true);
+      if (phase === "reconnect") {
+        await server.close();
+        server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+      }
 
       await expect(
         opened.value.execute({
@@ -1320,10 +1340,14 @@ describe("macOS Aqua Harness broker", () => {
       expect(open).toHaveBeenCalledTimes(2);
       expect(sessions[1]?.state.nativeRef).toEqual(nativeRef);
       expect(sessions[1]?.state.effectiveModel).toEqual(selectedModel.ref);
-      expect(sessions[1]?.state.effectiveThinkingOptionId).toBe(selectedThinking.id);
+      if (phase !== "switch")
+        expect(sessions[1]?.state.effectiveThinkingOptionId).toBe(selectedThinking.id);
       expect(sessions[1]?.state.effectivePermissionModeId).toBe(selectedPermission.id);
       expect(opened.value.initialState.nativeRef).toEqual(nativeRef);
-      expect(opened.value.initialState.effectiveThinkingOptionId).toBe(selectedThinking.id);
+      if (phase === "switch") {
+        expect(opened.value.initialState.effectiveThinkingOptionId).toBeUndefined();
+        expect(opened.value.initialState.availableThinkingOptions).toBeUndefined();
+      } else expect(opened.value.initialState.effectiveThinkingOptionId).toBe(selectedThinking.id);
       expect(opened.value.initialState.effectiveModel).toEqual(selectedModel.ref);
 
       await opened.value.close();

@@ -2206,7 +2206,44 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
     await adapter.close();
   });
 
-  it.each(["legacy model", "legacy thinking", "thinking only", "both", "unconfirmed"])(
+  it("does not probe an Adapter for a read-only historical selection", async () => {
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessId), {
+      normalizeStoredThinkingOptionId: () => harnessThinkingOptionIdSchema.parse("high"),
+      readSnapshot: async () => ({ ok: true as const, value: { turns: [] } }),
+    });
+    const inspect = vi.spyOn(adapter, "inspect");
+    const stored = {
+      ...record(),
+      transportModelId: encodeExternalTransportSelection("pi", {
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-high"),
+      }),
+    };
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository: {
+        find: async () => stored,
+        projectStoredSnapshot: async () => ({ record: stored, turns: [] }),
+        sessionTreeId: async () => hostThreadId,
+      } as unknown as ExternalThreadRepository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+    expect(await runtime.readCold(hostThreadId, { readOnlyProjection: true })).toMatchObject({
+      kind: "cold",
+      configuration: { effectiveThinkingOptionId: "old-high" },
+    });
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "legacy model",
+    "legacy thinking",
+    "thinking only",
+    "no default",
+    "other default",
+    "both",
+    "unconfirmed",
+  ])(
     "preserves Permission Mode and commits only native-confirmed selection migration (%s)",
     async (variant) => {
       const ompHarnessId = harnessIdSchema.parse("omp");
@@ -2236,9 +2273,27 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
       });
       const open = vi.spyOn(adapter, "open").mockResolvedValue({ ok: true, value: created.value });
 
+      if (variant === "no default" || variant === "other default") {
+        const inspection = await adapter.inspect();
+        if (inspection.status !== "ready") throw new Error("Expected ready catalog");
+        const { defaultModel: _, ...catalog } = inspection.catalog;
+        const other = {
+          ref: harnessModelRefSchema.parse({ id: "other" }),
+          label: "Other",
+          supportedThinkingOptionIds: [],
+        };
+        vi.spyOn(adapter, "inspect").mockResolvedValue({
+          ...inspection,
+          catalog: {
+            ...catalog,
+            models: [...catalog.models, other],
+            ...(variant === "other default" ? { defaultModel: other.ref } : {}),
+          },
+        });
+      }
       const autoMode = harnessPermissionModeIdSchema.parse("auto");
       const savedCarrier = encodeExternalTransportSelection("omp", {
-        ...(variant === "thinking only"
+        ...(["thinking only", "no default", "other default"].includes(variant)
           ? {}
           : {
               model:

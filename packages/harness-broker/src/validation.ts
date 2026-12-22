@@ -49,6 +49,7 @@ const createSchema = z
 const resumeSchema = z
   .object({
     kind: z.literal("resume"),
+    restoreSelection: z.literal(true).optional(),
     environment: brokerEnvironmentSchema.optional(),
     permissionModeId: harnessPermissionModeIdSchema.optional(),
     model: harnessModelRefSchema.optional(),

@@ -100,6 +100,8 @@ export const harnessStoredSelectionSchema = z.object({
 });
 export const harnessNormalizeSelectionParamsSchema = harnessStoredSelectionSchema.extend({
   harnessId: harnessIdSchema,
+  threadId: hostThreadIdSchema.optional(),
+  cwd: z.string().min(1).optional(),
 });
 
 /** Authenticated local owner channel. Notifications invalidate state; they are

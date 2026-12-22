@@ -17,6 +17,7 @@ const MODEL_MIGRATION_VERSIONS: Versions = {};
 const THINKING_MIGRATION_VERSIONS: Versions = {};
 
 export function storedPreferenceModelMigration(input: {
+  catalogs?: WeakMap<HarnessAdapter, { catalog: HarnessModelCatalog; until: number }>;
   migrationVersions?: { model?: Versions; thinking?: Versions };
   adapters: ReadonlyMap<string, HarnessAdapter>;
   loadAdapters: () => Promise<void>;
@@ -54,9 +55,14 @@ export function storedPreferenceModelMigration(input: {
           if (id === "codex") return input.inspectCodex();
           await input.loadAdapters();
           const adapter = input.adapters.get(id);
-          return adapter && (adapter.normalizeStoredModelRef || migrateThinking || modelVersion > 1)
-            ? storedModelCatalog(adapter)
-            : undefined;
+          if (!adapter || !(adapter.normalizeStoredModelRef || migrateThinking || modelVersion > 1))
+            return undefined;
+          // Reuse a ready catalog across adjacent preference reads without marking misses complete.
+          const cached = input.catalogs?.get(adapter);
+          if (cached && cached.until > Date.now()) return cached.catalog;
+          const catalog = await storedModelCatalog(adapter);
+          if (catalog) input.catalogs?.set(adapter, { catalog, until: Date.now() + 1000 });
+          return catalog;
         })().catch(() => undefined);
         if (!catalog) return;
 

@@ -602,7 +602,19 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
   it("hands off External A -> External B, defers slash commands, strips prefix on replay, and exposes inspect metadata", async () => {
     const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const explicit = "alpha[thinking=true,context=1m,effort=low]";
+    const nativeOpen = claudeAdapter.open.bind(claudeAdapter);
+    const open = vi
+      .spyOn(claudeAdapter, "open")
+      .mockImplementation((input) =>
+        nativeOpen(
+          input.kind === "create" && input.model?.id === explicit
+            ? { ...input, model: claudeAdapter.catalog.models[0]!.ref }
+            : input,
+        ),
+      );
     Object.assign(claudeAdapter, {
+      normalizeStoredModelRef: () => ({ id: "fake-model-v1.primary" }),
       normalizeStoredThinkingOptionId: (id: string) =>
         id === "old-high" ? harnessThinkingOptionIdSchema.parse("high") : undefined,
     });
@@ -622,9 +634,15 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     const response = await callDesktop(fixture, 3, THREAD_HANDOFF_METHOD, {
       sourceThreadId: sourceId,
       targetHarnessId: "claude-code",
-      targetModel: "fake-model-v1.primary",
+      targetModel: explicit,
       targetThinkingOptionId: "old-high",
     });
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: { id: explicit },
+        thinkingOptionId: "high",
+      }),
+    );
     const parsed = threadHandoffResultSchema.parse(response.result);
     expect(parsed.threadId).not.toBe(sourceId);
     expect(parsed.handoff.sourceThreadId).toBe(sourceId);

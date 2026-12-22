@@ -24,11 +24,13 @@ export async function normalizeWebSelection(
   harnessId: string,
   model: HarnessModelRef | undefined,
   thinkingOptionId: string | undefined,
+  context?: { threadId?: string; cwd?: string | undefined },
 ) {
   if (harnessId !== "codex" && (model || thinkingOptionId)) {
     try {
       const result = harnessStoredSelectionSchema.parse(
         await host.request(HARNESS_NORMALIZE_SELECTION_METHOD, {
+          ...context,
           harnessId,
           ...(model ? { model } : {}),
           ...(thinkingOptionId ? { thinkingOptionId } : {}),

@@ -21,7 +21,7 @@ export async function resolveDelegationConfiguration(input: {
 }): Promise<{
   model?: HarnessModelRef;
   thinkingOptionId?: HarnessThinkingOptionId;
-  deferredThinkingValidation?: true;
+  deferredThinkingValidation?: "explicit" | "savedDefault";
 }> {
   const official = input.harnessId === "codex";
   const { model: explicitModel, thinkingOptionId: explicitThinking } = input.explicit;
@@ -93,7 +93,7 @@ export async function resolveDelegationConfiguration(input: {
     thinkingOptionId = explicitThinking;
   }
 
-  let deferredThinkingValidation = false;
+  let deferredThinkingValidation: "explicit" | "savedDefault" | undefined;
   if (thinkingOptionId) {
     const thinkingSupportFor = (ref: HarnessModelRef | undefined) => {
       const entry = catalogModelForRef(catalog, ref ?? catalog.defaultModel);
@@ -147,12 +147,12 @@ export async function resolveDelegationConfiguration(input: {
       }
       thinkingOptionId = undefined;
     } else if (deferToAdapter) {
-      deferredThinkingValidation = true;
+      deferredThinkingValidation = explicitThinking ? "explicit" : "savedDefault";
     }
   }
   return {
     ...(model ? { model } : {}),
     ...(thinkingOptionId ? { thinkingOptionId } : {}),
-    ...(deferredThinkingValidation ? { deferredThinkingValidation: true as const } : {}),
+    ...(deferredThinkingValidation ? { deferredThinkingValidation } : {}),
   };
 }

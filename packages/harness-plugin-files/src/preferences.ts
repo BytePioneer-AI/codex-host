@@ -132,8 +132,10 @@ export class HarnessPreferencesStore {
             }
           } else if (operation.kind === "favorite") {
             const favorites = new Set(values.favorites[operation.harnessId] ?? []);
-            if (operation.enabled) favorites.add(operation.modelId);
-            else favorites.delete(operation.modelId);
+            if (operation.enabled) {
+              favorites.add(operation.modelId);
+              importModel(operation.harnessId);
+            } else favorites.delete(operation.modelId);
             values.favorites[operation.harnessId] = [...favorites];
           } else if (operation.kind === "delegation") {
             const { harnessId, configuration } = operation;

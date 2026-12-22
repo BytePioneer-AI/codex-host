@@ -43,18 +43,21 @@ export async function normalizeStoredSelection(
   harnessId: string,
   adapter?: HarnessAdapter,
   recover = true,
+  targetMode: "default" | "unknown" = "default",
 ) {
   const model =
     saved.model && (await normalizeStoredModelRef(saved.model, catalog, harnessId, adapter));
   const unmatchedStoredModel = Boolean(saved.model && !model);
-  const target = model ?? catalog?.defaultModel;
+  const target = model ?? (targetMode === "default" ? catalog?.defaultModel : undefined);
   const entry = catalog && !unmatchedStoredModel ? catalogModelForRef(catalog, target) : undefined;
   const supported = entry?.supportedThinkingOptionIds;
-  const deferred = !!entry && !supported && catalog?.thinkingOptionsScope === "activeModel";
-  // With no explicit Model, request identity must not depend on an inherited default.
+  const deferred =
+    (!target && !unmatchedStoredModel) ||
+    (!!entry && !supported && catalog?.thinkingOptionsScope === "activeModel");
+  // Request identity and native resume cannot assume the catalog default is the target.
   const known = (id: HarnessThinkingOptionId) =>
     supported?.includes(id) ||
-    (!saved.model && catalog?.thinkingOptions.some((option) => option.id === id));
+    (!target && catalog?.thinkingOptions.some((option) => option.id === id));
   let thinkingOptionId = saved.thinkingOptionId;
   if (catalog && !unmatchedStoredModel) {
     try {

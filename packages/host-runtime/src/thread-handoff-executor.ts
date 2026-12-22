@@ -477,6 +477,7 @@ export async function executeThreadHandoff(
 
   return createExternalHandoffTarget({
     adapter: targetAdapter,
+    explicitModel: params.targetModel !== undefined,
     sourceCwd,
     targetHarnessId: targetHarnessId as ExternalHarnessId,
     cwd,
@@ -661,6 +662,7 @@ async function createOfficialHandoffTarget(input: {
 }
 
 async function createExternalHandoffTarget(input: {
+  explicitModel: boolean;
   adapter: HarnessAdapter;
   targetHarnessId: ExternalHarnessId;
   cwd: string;
@@ -681,15 +683,17 @@ async function createExternalHandoffTarget(input: {
 }): Promise<ThreadHandoffExecutionResult> {
   const { adapter, targetHarnessId, cwd, repository, runtime, environment } = input;
   const title = normalizeExternalThreadTitle(input.title);
-  const { model: targetModelRef, thinkingOptionId: targetThinkingOptionId } =
-    await normalizeAdapterSelection(
-      adapter,
-      {
-        model: input.targetModelRef,
-        thinkingOptionId: input.targetThinkingOptionId,
-      },
-      cwd,
-    );
+  const { model, thinkingOptionId: targetThinkingOptionId } = await normalizeAdapterSelection(
+    adapter,
+    {
+      model: input.targetModelRef,
+      thinkingOptionId: input.targetThinkingOptionId,
+    },
+    cwd,
+    undefined,
+    !input.explicitModel,
+  );
+  const targetModelRef = input.explicitModel ? input.targetModelRef : model;
   const transportModelId =
     targetModelRef || targetThinkingOptionId
       ? encodeExternalTransportSelection(targetHarnessId, {

@@ -17,7 +17,11 @@ import { describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  hostThreadIdSchema,
+  harnessThinkingOptionIdSchema,
+} from "@codexhost/shared-contracts";
 import { AppServerHost } from "../src/app-server-host.js";
 import { boundDelegationToken, threadDelegationEnvironment } from "../src/bearer-token.js";
 import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
@@ -690,6 +694,42 @@ describe("Peer remote delegation routing & security boundaries", () => {
         { pollIntervalsMs: [10] },
       ),
     ).rejects.toMatchObject({ code: "THREAD_NOT_FOUND" });
+  });
+
+  it("uses the receiving Host's selection identity for peer request retries", async () => {
+    const registry = new DelegationControlRegistry();
+    registry.register(
+      localRegistration("local", {
+        normalizeStartSelection: async ({ model, thinkingOptionId }) => ({
+          model: model === "old-model" ? "current" : model,
+          thinkingOptionId:
+            thinkingOptionId === "legacy-high"
+              ? harnessThinkingOptionIdSchema.parse("high")
+              : thinkingOptionId,
+        }),
+      }),
+    );
+    const start = (model: string, thinkingOptionId: string) =>
+      registry.handlePeerDelegationChannelRequest({
+        operation: "start",
+        hopCount: 1,
+        sourceId: "peer-a",
+        input: {
+          harnessId: "pi",
+          task: "review",
+          cwd: "/synthetic",
+          requestId: "alias",
+          model,
+          thinkingOptionId,
+        },
+      });
+    const first = await start("old-model", "legacy-high");
+    expect(first.result).toMatchObject({ ok: true });
+    expect(await start("current", "high")).toEqual(first);
+    expect((await start("current", "low")).result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_ARGUMENT" },
+    });
   });
 
   it("keeps --worktree + requestId replay idempotent and isolates implicit dedup per Peer sourceId (P1-4)", async () => {

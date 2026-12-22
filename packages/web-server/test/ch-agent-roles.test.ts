@@ -162,6 +162,30 @@ it("normalizes a historical Role Thinking ID before filtering the draft against 
   });
 });
 
+it("keeps unresolved Role Thinking on rebind and permission changes until the owner confirms it", async (t) => {
+  const f = fixture(t);
+  Object.assign(f.host.inspection.catalog, {
+    models: [{ ref: { id: "native" }, label: "Native", supportedThinkingOptionIds: ["low"] }],
+    thinkingOptions: [{ id: "low", label: "Low" }],
+    defaultThinkingOptionId: "low",
+  });
+  Object.assign(f.host.inspection.capabilities.configuration, { selectThinkingOption: true });
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", { cwd: f.root });
+  await f.call("session/selectModel", {
+    sessionId,
+    provider: "fake",
+    model: "native",
+    reasoningEffort: "unresolved",
+    roleSlug: "legacy",
+  });
+  await f.call("commands/execute", { agentId: sessionId, line: "/permission auto" });
+  assert.deepEqual(((await f.projections(sessionId)).modelSelection as { next: unknown }).next, {
+    provider: "fake",
+    model: "native",
+    reasoningEffort: "unresolved",
+  });
+});
+
 it("converts ~fast Role models into selection keys and serviceTier routes", async (t) => {
   const f = fixture(t);
   const { sessionId } = await f.call<{ sessionId: string }>("session/create", {

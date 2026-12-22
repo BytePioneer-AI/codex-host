@@ -2193,7 +2193,7 @@ export class ChSessions {
     const preferences = configuration ? undefined : this.preferences?.get().catch(() => undefined);
     const roleResolved =
       !configuration && typeof roleSlug === "string"
-        ? await this.roleSelection(roleSlug, preferences)
+        ? await this.roleSelection(roleSlug, preferences, cwd)
         : undefined;
     const catalog =
       configuration || roleResolved
@@ -2281,6 +2281,7 @@ export class ChSessions {
   private async roleSelection(
     slug: string,
     preferences: Parameters<ChHarnessCatalog["models"]>[2],
+    cwd?: string,
   ): Promise<{ selection: ModelSelection; thinkingCleared: boolean }> {
     const { role } = rolesGetResultSchema.parse(
       await this.host.request(ROLES_GET_METHOD, { slug }),
@@ -2303,6 +2304,7 @@ export class ChSessions {
       role.harnessId,
       harnessModelRefFromKey(key),
       role.thinkingOptionId,
+      { cwd },
     );
     const model = normalized.model ? harnessModelRefKey(normalized.model) : key;
     const thinking = normalized.thinkingOptionId;
@@ -2317,12 +2319,16 @@ export class ChSessions {
     const roleThinkingSupported =
       thinking !== undefined &&
       (catalogModel === undefined ||
+        (role.harnessId !== "codex" && catalogModel.reasoning !== undefined) ||
         catalogModel.deferredThinkingValidation ||
         (catalogModel.reasoning?.efforts.some((option) => option.id === thinking) ?? false));
     const roleThinking = roleThinkingSupported ? thinking : undefined;
     const thinkingCleared = role.thinkingOptionId !== undefined && !roleThinkingSupported;
     const reasoningEffort =
-      roleThinking ?? (model === fallback.model ? fallback.reasoningEffort : undefined);
+      roleThinking ??
+      (role.thinkingOptionId === undefined && model === fallback.model
+        ? fallback.reasoningEffort
+        : undefined);
     return {
       selection: {
         provider: role.harnessId,
@@ -3886,29 +3892,39 @@ export class ChSessions {
           if (draft.creating || draft.started || draft.selection !== before)
             throw new RpcError("session/busy", "Draft selection changed.");
         }
-        let reasoningEffort = request.reasoningEffort;
+        const fromRole =
+          typeof roleSlug === "string" ||
+          (roleSlug === undefined && draft.roleSlug && before.provider === request.provider);
+        const normalized =
+          typeof roleSlug === "string" || request.reasoningEffort
+            ? await normalizeWebSelection(
+                this.host,
+                request.provider,
+                model,
+                request.reasoningEffort ?? undefined,
+                { cwd: draft.cwd },
+              )
+            : undefined;
+        if (draft.creating || draft.started || draft.selection !== before)
+          throw new RpcError("session/busy", "Draft selection changed.");
+        const selectedModel = typeof roleSlug === "string" ? (normalized?.model ?? model) : model;
+        let reasoningEffort = request.reasoningEffort
+          ? (normalized?.thinkingOptionId ?? request.reasoningEffort)
+          : undefined;
         if (
           reasoningEffort &&
           inspection?.status === "ready" &&
-          !modelSupportsThinkingOption(inspection, model, reasoningEffort)
-        ) {
-          const normalized = await normalizeWebSelection(
-            this.host,
-            request.provider,
-            model,
-            reasoningEffort,
-          );
-          if (draft.creating || draft.started || draft.selection !== before)
-            throw new RpcError("session/busy", "Draft selection changed.");
-          reasoningEffort =
-            normalized.thinkingOptionId &&
-            modelSupportsThinkingOption(inspection, model, normalized.thinkingOptionId)
-              ? normalized.thinkingOptionId
-              : undefined;
-        }
+          !modelSupportsThinkingOption(inspection, selectedModel, reasoningEffort) &&
+          (request.provider === "codex" ||
+            (!fromRole &&
+              inspection.catalog.thinkingOptions.some(({ id }) => id === reasoningEffort)) ||
+            !catalogModelForRef(inspection.catalog, selectedModel)?.supportedThinkingOptionIds
+              ?.length)
+        )
+          reasoningEffort = undefined;
         const nextSelection: ModelSelection = {
           provider: request.provider,
-          model: request.model,
+          model: harnessModelRefKey(selectedModel),
           ...(reasoningEffort ? { reasoningEffort } : {}),
         };
         const hadRole = draft.roleSlug !== undefined;
@@ -4000,18 +4016,8 @@ export class ChSessions {
               model,
             }),
       );
-      let thinking = request.reasoningEffort;
-      const available = configuration.availableThinkingOptions;
-      if (switchedModel && available?.length === 0) thinking = undefined;
-      if (
-        thinking &&
-        switchedModel &&
-        available &&
-        !available.some((option) => option.id === thinking)
-      ) {
-        const normalized = await normalizeWebSelection(this.host, owner.harnessId, model, thinking);
-        thinking = available.find((option) => option.id === normalized.thinkingOptionId)?.id;
-      }
+      // The live Host resolves historical IDs against the actual Session, including after a switch.
+      const thinking = request.reasoningEffort;
       if (thinking && thinking !== configuration.effectiveThinkingOptionId)
         publish({
           ...configuration,
@@ -5108,19 +5114,39 @@ export class ChSessions {
       if (draft && !draft.canonicalId) {
         if (draft.creating || draft.started || draft.selection.provider !== harnessId)
           throw new RpcError("session/busy", "Draft selection changed.");
-        draft.permissionModeId = modeId;
         const modelRef = harnessModelRefFromKey(draft.selection.model);
-        let clearedThinking = false;
+        const before = draft.selection;
+        let selectionChanged = false;
         if (
-          draft.selection.reasoningEffort &&
+          before.reasoningEffort &&
           inspection.status === "ready" &&
-          !modelSupportsThinkingOption(inspection, modelRef, draft.selection.reasoningEffort)
+          !modelSupportsThinkingOption(inspection, modelRef, before.reasoningEffort)
         ) {
-          const { reasoningEffort: _cleared, ...rest } = draft.selection;
-          draft.selection = rest;
-          if (draft.roleSlug) draft.thinkingCleared = true;
-          clearedThinking = true;
+          const normalized = await normalizeWebSelection(
+            this.host,
+            harnessId,
+            modelRef,
+            before.reasoningEffort,
+            { cwd: draft.cwd },
+          );
+          if (draft.creating || draft.started || draft.selection !== before)
+            throw new RpcError("session/busy", "Draft selection changed.");
+          if (
+            normalized.thinkingOptionId &&
+            normalized.thinkingOptionId !== before.reasoningEffort
+          ) {
+            draft.selection = { ...before, reasoningEffort: normalized.thinkingOptionId };
+            selectionChanged = true;
+          } else if (
+            !draft.roleSlug &&
+            inspection.catalog.thinkingOptions.some(({ id }) => id === before.reasoningEffort)
+          ) {
+            const { reasoningEffort: _unsupported, ...rest } = before;
+            draft.selection = rest;
+            selectionChanged = true;
+          }
         }
+        draft.permissionModeId = modeId;
         if (!draft.roleSlug)
           await this.preferences
             ?.remember(harnessId, {
@@ -5142,7 +5168,7 @@ export class ChSessions {
             value: { currentValue: modeId },
             seq: 0,
           });
-          if (clearedThinking)
+          if (selectionChanged)
             sink.push({
               type: "projection",
               sessionId: id,

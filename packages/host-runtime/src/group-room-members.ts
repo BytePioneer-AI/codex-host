@@ -29,6 +29,7 @@ export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
   title: string;
   role?: AgentRole | undefined;
   model?: AgentRole["model"];
+  storedModel?: boolean;
   thinkingOptionId?: AgentRole["thinkingOptionId"];
   permissionModeId?: HarnessPermissionModeId;
   projectlessWorkspace?: GroupProjectlessWorkspace | undefined;
@@ -197,8 +198,9 @@ export async function planGroupMember(
           ...(input.kind === "role" ? { roleSlug: input.roleSlug } : {}),
           ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
           title,
-          model: input.model ?? role?.model,
-          thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
+          // Leave inherited values to the Peer that owns the Role and its catalog.
+          model: input.model,
+          thinkingOptionId: input.thinkingOptionId,
           ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
           ...(input.worktree === true
             ? { worktree: true, branch: `codexhost-group-${memberId}` }
@@ -229,6 +231,7 @@ export async function planGroupMember(
               title,
               role,
               model: input.model ?? role?.model,
+              ...(input.model === undefined && role?.model ? { storedModel: true } : {}),
               thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
               ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
               ...(room.projectlessWorkspace && input.cwd === undefined

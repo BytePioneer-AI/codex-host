@@ -349,7 +349,23 @@ test(
         "reveal-file",
         await realpath(sibling),
       ]);
-      await assert.rejects(openWorkspaceFile(launcher, sibling), /regular files/u);
+      // Non-reveal open supports directories and macOS bundle-style directories (.xcodeproj/.rtfd/.app)
+      assert.deepEqual(await openWorkspaceFile(launcher, sibling), { opened: true });
+      assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")), [
+        "open-file",
+        await realpath(sibling),
+      ]);
+      const bundleDir = join(root, "Demo.xcodeproj");
+      await mkdir(bundleDir);
+      assert.deepEqual(await openWorkspaceFile(launcher, bundleDir), { opened: true });
+      assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")), [
+        "open-file",
+        await realpath(bundleDir),
+      ]);
+      // Special non-file, non-directory nodes (e.g. character device /dev/null) remain rejected
+      await assert.rejects(openWorkspaceFile(launcher, "/dev/null"), {
+        code: "gateway/bad-request",
+      });
       await assert.rejects(openWorkspaceFile(launcher, join(root, "missing"), "reveal"), /ENOENT/u);
       await assert.rejects(openWorkspaceFile(launcher, "relative.html"), /absolute/u);
     } finally {

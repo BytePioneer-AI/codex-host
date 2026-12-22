@@ -31,6 +31,29 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
+const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}|^\\[?]{2}[\\/]/u;
+
+function normalizeLocalResultPath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "win32" ? filePath.replace(/^\/(?=[A-Za-z]:[/\\])/u, "") : filePath;
+}
+
+function isSafeResultPath(rawPath: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (!rawPath || CONTROL_CHAR_PATTERN.test(rawPath) || UNC_OR_DEVICE_PATH_PATTERN.test(rawPath)) {
+    return false;
+  }
+  const normalized = normalizeLocalResultPath(rawPath, platform);
+  if (UNC_OR_DEVICE_PATH_PATTERN.test(normalized)) return false;
+  if (platform === "win32") {
+    if (/^[A-Za-z]:[\\/]/u.test(normalized)) return !normalized.slice(2).includes(":");
+    return !normalized.includes(":");
+  }
+  return true;
+}
+
 function within(directory: string, file: string): boolean {
   const relative = path.relative(directory, file);
   return (
@@ -144,15 +167,23 @@ function linkedFiles(text: string, cwd: string): Set<string> {
       let candidates: string[];
       if (target.startsWith("file:")) {
         const url = new URL(target);
-        if (url.username || url.password || url.search || url.hash) continue;
+        if (
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          (url.hostname && url.hostname.toLowerCase() !== "localhost")
+        )
+          continue;
         candidates = [fileURLToPath(url)];
       } else {
         if (!path.isAbsolute(target) && /^[a-z][a-z0-9+.-]*:/iu.test(target)) continue;
         candidates = pathCandidates(target);
       }
       for (const file of candidates) {
-        const resolved = path.resolve(cwd, file);
-        if (within(cwd, resolved)) files.add(resolved);
+        if (!isSafeResultPath(file)) continue;
+        const resolved = path.resolve(cwd, normalizeLocalResultPath(file));
+        if (isSafeResultPath(resolved)) files.add(resolved);
       }
     } catch {
       // Remote URLs and malformed file links do not authorize a filesystem read.
@@ -179,7 +210,7 @@ function revision(stat: Stats): string {
     .digest("hex");
 }
 
-/** Reads on this Host, within the Thread's real workspace; no directory or arbitrary-path access. */
+/** Reads on this Host any regular file explicitly linked in the Thread's latest final result. */
 export async function readThreadResultFile(
   api: DelegationControlApi,
   input: Record<string, unknown>,
@@ -191,6 +222,9 @@ export async function readThreadResultFile(
     !input.path.trim()
   ) {
     throw new DelegationControlError("INVALID_ARGUMENT", "threadId and path are required");
+  }
+  if (!isSafeResultPath(input.path)) {
+    throw new DelegationControlError("INVALID_ARGUMENT", "Invalid result file path");
   }
   const offset = integer(input.offset, "offset", 0);
   const limit = integer(
@@ -224,40 +258,22 @@ export async function readThreadResultFile(
     throw new DelegationControlError("UNSUPPORTED", "Thread workspace is unavailable");
   }
   const cwd = path.resolve(snapshot.cwd);
-  const file = path.resolve(cwd, input.path);
+  const file = path.resolve(cwd, normalizeLocalResultPath(input.path));
+  if (!isSafeResultPath(file)) {
+    throw new DelegationControlError("INVALID_ARGUMENT", "Invalid result file path");
+  }
   if (!linkedFiles(snapshot.result.text, cwd).has(file)) {
-    throw new DelegationControlError(
-      "FORBIDDEN",
-      "File must be linked in the latest final result and inside its workspace",
-    );
+    throw new DelegationControlError("FORBIDDEN", "File must be linked in the latest final result");
   }
   try {
-    const [workspace, resolved] = await Promise.all([realpath(cwd), realpath(file)]);
-    if (!within(workspace, resolved)) {
-      throw new DelegationControlError(
-        "FORBIDDEN",
-        "Result file resolves outside the Thread workspace",
-      );
-    }
-    const [workspaceInfo, authorized] = await Promise.all([
-      stat(workspace, { bigint: true }),
-      stat(resolved, { bigint: true }),
-    ]);
+    const resolved = await realpath(file);
+    const authorized = await stat(resolved, { bigint: true });
     if (!authorized.isFile()) {
       throw new DelegationControlError("INVALID_ARGUMENT", "Result must be a regular file");
     }
     const checkPaths = async () => {
-      const [currentWorkspace, currentFile, currentWorkspaceInfo] = await Promise.all([
-        realpath(cwd),
-        realpath(file),
-        stat(workspace, { bigint: true }),
-      ]);
-      if (
-        currentWorkspace !== workspace ||
-        currentFile !== resolved ||
-        currentWorkspaceInfo.dev !== workspaceInfo.dev ||
-        currentWorkspaceInfo.ino !== workspaceInfo.ino
-      ) {
+      const currentFile = await realpath(file);
+      if (currentFile !== resolved) {
         throw new DelegationControlError("FORBIDDEN", "Result file path changed during the read");
       }
     };
@@ -310,7 +326,7 @@ export async function readThreadResultFile(
       const nextOffset = offset + bytesRead;
       return {
         threadId: snapshot.threadId,
-        path: path.relative(cwd, file),
+        path: within(cwd, file) ? path.relative(cwd, file) : file,
         filename: path.basename(file),
         mimeType: MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",
         size: before.size,

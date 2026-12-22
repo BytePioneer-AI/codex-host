@@ -774,3 +774,34 @@ it("refreshes prewarmed fingerprint when a local image file changes on disk", as
   assert.equal(read.data, updatedBytes.toString("base64"));
   assert.notEqual(second.ref.fingerprint, first.ref.fingerprint);
 });
+
+it("prewarms absolute local image paths containing .. segments while ignoring unsafe paths", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-prewarm-dotdot-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const childDir = join(root, "nested");
+  mkdirSync(childDir);
+  const imageFile = join(root, "chart.png");
+  writeFileSync(imageFile, Buffer.from(PNG, "base64"));
+  const dotDotPath = `${childDir}/../chart.png`;
+
+  const attachments = new ChAttachments(new WebImages(new DataDir(join(root, "web"))));
+  const content = [
+    { type: "localImage", path: dotDotPath },
+    { type: "localImage", path: "//server/share/unsafe.png" },
+    { type: "localImage", path: `${root}/bad\u0000.png` },
+  ];
+  await attachments.prewarm("thread", [
+    {
+      id: "turn-1",
+      status: "completed",
+      items: [{ id: "u1", type: "userMessage", content }],
+    },
+  ]);
+
+  const projected = view(attachments, [{ type: "localImage", path: dotDotPath }]);
+  assert.equal(projected.ref.bytes, Buffer.from(PNG, "base64").length);
+  assert.equal(
+    (await attachments.readAsync(projected.rendered, projected.ref.attachmentId)).data,
+    PNG,
+  );
+});

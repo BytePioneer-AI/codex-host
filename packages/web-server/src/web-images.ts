@@ -127,31 +127,12 @@ export function normalizeLocalImagePath(
 }
 
 /**
- * Pure lexical path gate run BEFORE any filesystem syscall (`realpath`, `lstat`, `open`).
- * Rejects relative paths, control chars, `..` traversal, UNC / mixed-separator network paths
- * (`\\`, `//`, `\/`, `/\`), and Win32 / NT device paths (`\\?\`, `\\.\`, `\??\`) as well as ADS.
- */
-export function isSafeLocalImagePath(
-  filePath: string,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (!filePath || /[\u0000-\u001f\u007f]/u.test(filePath)) return false;
-  if (platform === "win32") {
-    if (/^[\\/]{2}/u.test(filePath) || /^\\[?]{2}[\\/]/u.test(filePath)) return false;
-    if (!/^[A-Za-z]:[\\/]/u.test(filePath)) return false;
-    if (filePath.slice(2).includes(":")) return false;
-    return !filePath.split(/[\\/]/u).includes("..");
-  }
-  if (!posix.isAbsolute(filePath) || /^[\\/]{2}/u.test(filePath)) return false;
-  return !filePath.split("/").includes("..");
-}
-
-/**
  * Lexical gate for user-facing local image reads: rejects empty paths, control chars,
- * relative paths, UNC / mixed-separator network paths, Win32/NT device paths, and ADS,
- * while permitting `..` segments inside absolute paths so `realpath` resolves them.
+ * relative paths, UNC / mixed-separator network paths (`\\`, `//`, `\/`, `/\`),
+ * Win32 / NT device paths (`\\?\`, `\\.\`, `\??\`), and ADS, while permitting `..`
+ * segments inside absolute paths so `realpath` resolves them.
  */
-function isReadableLocalImagePath(
+export function isReadableLocalImagePath(
   filePath: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {

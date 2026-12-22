@@ -6,7 +6,7 @@
 import { createElement } from "react";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { allowNativeForegroundHandoff, createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
@@ -427,11 +427,13 @@ export function apply(ctx: ClientContext): void {
           downloads,
           listApplications: (path, signal) =>
             ctx.remote.session.workspacePathApplications({ path }, signal),
-          openPath: ({ sessionId, ...request }) =>
-            ctx.remote.session.openWorkspacePath({
+          openPath: async ({ sessionId, ...request }) => {
+            await allowNativeForegroundHandoff();
+            return ctx.remote.session.openWorkspacePath({
               sessionId: sessionId as SessionId,
               ...request,
-            }),
+            });
+          },
         }),
       },
       LazyDocumentOpenWith,

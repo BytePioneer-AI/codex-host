@@ -242,13 +242,25 @@ function __codexhostDesktopShellInit(config) {
       });
     }
 
-    window.__codexhostWindows = Object.freeze({
-      openSession: (route, title) =>
-        invoke("window_open_session", {
-          route: String(route ?? ""),
-          title: typeof title === "string" && title.trim().length > 0 ? title.trim() : null,
-        }),
-    });
+    const openSessionBridge = (route, title) =>
+      invoke("window_open_session", {
+        route: String(route ?? ""),
+        title: typeof title === "string" && title.trim().length > 0 ? title.trim() : null,
+      });
+
+    const setWindowsBridge = (includeLocal) => {
+      window.__codexhostWindows = Object.freeze(
+        includeLocal && supportsNativeDownloads !== false
+          ? {
+              openSession: openSessionBridge,
+              allowForeground: () => invoke("window_allow_foreground"),
+            }
+          : {
+              openSession: openSessionBridge,
+            },
+      );
+    };
+    setWindowsBridge(false);
 
     // Native macOS menu bar selections are routed into the Web UI's shortcut
     // registry through this dispatcher. The menu only exists while the Web page
@@ -484,6 +496,8 @@ function __codexhostDesktopShellInit(config) {
           return invoke("list_system_fonts");
         },
       });
+
+      setWindowsBridge(true);
 
       // The app root exists in static HTML even when the app modules never load,
       // so a Web UI subscription to onRoute is what confirms the document can
@@ -846,6 +860,7 @@ function __codexhostDesktopShellInit(config) {
       delete window.__codexhostNotifications;
       delete window.__codexhostCodexDesktop;
       delete window.__codexhostFonts;
+      setWindowsBridge(false);
       delete window.__codexhostDispatchHostRoute;
       delete window.__codexhostHostNavigation;
       delete window.__codexhostDispatchDownloadEvent;

@@ -83,6 +83,7 @@ fn main() {
                 "window_toggle_maximize",
                 "window_close",
                 "window_open_session",
+                "window_allow_foreground",
                 "window_set_theme",
                 "window_chrome_state",
                 "show_page_menu",

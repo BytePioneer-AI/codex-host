@@ -7,13 +7,13 @@ import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots
 import {
   Menu,
   OsPlatformIcon,
-  StateDot,
   TextShimmer,
   Toast,
   Tooltip,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { remotePeersApi } from "./api.ts";
+import { DotGridLoader } from "./DotGridLoader.tsx";
 import { detectFallbackHostPlatform } from "./RemoteHostIcon.tsx";
 import {
   REMOTE_PEERS_SERVER_CHANGED_EVENT,
@@ -57,8 +57,13 @@ declare global {
 
 export const HOST_SWITCH_FAILED_EVENT = "codexhost:host-switch-failed";
 export const HOST_SWITCH_INDICATOR_DELAY_MS = 150;
+export const HOST_SWITCH_ELAPSED_TICK_MS = 100;
 export const HOST_SWITCH_SLOW_LABEL_MS = 1500;
 export const HOST_SWITCH_TIMEOUT_MS = 15_000;
+
+function formatElapsedSeconds(elapsedMs: number): string {
+  return `${(Math.max(0, elapsedMs) / 1000).toFixed(1)}s`;
+}
 
 export interface HostSwitchFailedEventDetail {
   readonly reason?: string;
@@ -220,6 +225,7 @@ export function ComputerSwitcher({
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingTarget, setPendingTarget] = useState<PendingSwitchTarget | null>(null);
   const [showSlowIndicator, setShowSlowIndicator] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [showConnectingHint, setShowConnectingHint] = useState(false);
   const [peerList, setPeerList] = useState<RemotePeerListResultWithSsh | null>(null);
   const [desktopState, setDesktopState] = useState<DesktopHostSwitchState | null>(null);
@@ -229,7 +235,9 @@ export function ComputerSwitcher({
   const attemptIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const pendingTargetRef = useRef<PendingSwitchTarget | null>(null);
+  const switchStartedAtRef = useRef<number | null>(null);
   const indicatorTimerRef = useRef<number | null>(null);
+  const elapsedTimerRef = useRef<number | null>(null);
   const slowHintTimerRef = useRef<number | null>(null);
   const timeoutTimerRef = useRef<number | null>(null);
 
@@ -241,6 +249,10 @@ export function ComputerSwitcher({
     if (indicatorTimerRef.current !== null) {
       window.clearTimeout(indicatorTimerRef.current);
       indicatorTimerRef.current = null;
+    }
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
     }
     if (slowHintTimerRef.current !== null) {
       window.clearTimeout(slowHintTimerRef.current);
@@ -263,9 +275,11 @@ export function ComputerSwitcher({
         stopBrowserNavigation();
       }
       clearTimers();
+      switchStartedAtRef.current = null;
       pendingTargetRef.current = null;
       setPendingTarget(null);
       setShowSlowIndicator(false);
+      setElapsedMs(0);
       setShowConnectingHint(false);
     },
     [clearTimers],
@@ -287,6 +301,9 @@ export function ComputerSwitcher({
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
+      const startedAt = Date.now();
+      switchStartedAtRef.current = startedAt;
+
       const nextTarget: PendingSwitchTarget = {
         ...target,
         phase: initialPhase,
@@ -294,13 +311,25 @@ export function ComputerSwitcher({
       pendingTargetRef.current = nextTarget;
       setPendingTarget(nextTarget);
       setShowSlowIndicator(false);
+      setElapsedMs(0);
       setShowConnectingHint(false);
 
       indicatorTimerRef.current = window.setTimeout(() => {
         indicatorTimerRef.current = null;
-        if (attemptIdRef.current === attemptId) {
-          setShowSlowIndicator(true);
-        }
+        if (attemptIdRef.current !== attemptId) return;
+        setShowSlowIndicator(true);
+        setElapsedMs(Math.max(HOST_SWITCH_INDICATOR_DELAY_MS, Date.now() - startedAt));
+        elapsedTimerRef.current = window.setInterval(() => {
+          if (attemptIdRef.current !== attemptId) {
+            if (elapsedTimerRef.current !== null) {
+              window.clearInterval(elapsedTimerRef.current);
+              elapsedTimerRef.current = null;
+            }
+            return;
+          }
+          const originTime = switchStartedAtRef.current ?? startedAt;
+          setElapsedMs(Math.max(0, Date.now() - originTime));
+        }, HOST_SWITCH_ELAPSED_TICK_MS);
       }, HOST_SWITCH_INDICATOR_DELAY_MS);
 
       slowHintTimerRef.current = window.setTimeout(() => {
@@ -449,6 +478,12 @@ export function ComputerSwitcher({
   const canUseLocalSshTunnel = peerList?.localClient === true;
 
   const pendingKey = pendingTarget?.key ?? null;
+  const elapsedLabel =
+    pendingTarget !== null && showSlowIndicator ? formatElapsedSeconds(elapsedMs) : null;
+  const menuElapsedLabel = menuOpen ? elapsedLabel : null;
+  const pendingMenuSubtitle = t(
+    showConnectingHint ? "computerSwitcher.connecting" : "computerSwitcher.switching",
+  );
 
   const { items, actionsById } = useMemo(() => {
     const entries: MenuEntry[] = [
@@ -478,8 +513,15 @@ export function ComputerSwitcher({
 
     const renderPendingValue = (itemId: string) =>
       pendingKey === itemId ? (
-        <span className={css.optionSpinner}>
-          <StateDot state="ongoing" size={14} />
+        <span className={css.optionPending} aria-hidden="true">
+          {menuElapsedLabel !== null ? (
+            <span className={css.optionTimer} data-switch-elapsed="">
+              {menuElapsedLabel}
+            </span>
+          ) : null}
+          <span className={css.optionSpinner}>
+            <DotGridLoader className={css.optionDotGrid} />
+          </span>
         </span>
       ) : undefined;
 
@@ -508,7 +550,7 @@ export function ComputerSwitcher({
         label: renderOptionLabel(
           desktopState.homePlatform,
           homeLabel,
-          t(isPending ? "computerSwitcher.switching" : "computerSwitcher.thisComputer"),
+          isPending ? pendingMenuSubtitle : t("computerSwitcher.thisComputer"),
         ),
       });
       actions.set("home", {
@@ -526,7 +568,7 @@ export function ComputerSwitcher({
         label: renderOptionLabel(
           returnTarget.platform,
           returnLabel,
-          t(isPending ? "computerSwitcher.switching" : "computerSwitcher.thisComputer"),
+          isPending ? pendingMenuSubtitle : t("computerSwitcher.thisComputer"),
         ),
       });
       actions.set("browser-return", {
@@ -559,7 +601,7 @@ export function ComputerSwitcher({
         label: renderOptionLabel(
           peer.platform,
           peer.name,
-          isPending ? t("computerSwitcher.switching") : subtitle,
+          isPending ? pendingMenuSubtitle : subtitle,
         ),
       });
       actions.set(itemId, {
@@ -586,7 +628,7 @@ export function ComputerSwitcher({
         label: renderOptionLabel(
           saved.platform,
           saved.name,
-          t(isPending ? "computerSwitcher.switching" : "computerSwitcher.relaySaved"),
+          isPending ? pendingMenuSubtitle : t("computerSwitcher.relaySaved"),
         ),
       });
       actions.set(itemId, {
@@ -606,8 +648,10 @@ export function ComputerSwitcher({
     desktopBridge,
     desktopState,
     isRemoteContext,
+    menuElapsedLabel,
     peerList,
     pendingKey,
+    pendingMenuSubtitle,
     relayBridge,
     returnTarget,
     t,
@@ -836,9 +880,13 @@ export function ComputerSwitcher({
           name: pendingTarget.name,
         })
       : currentName;
+  const triggerTooltipLabel =
+    pendingTarget !== null && elapsedLabel !== null
+      ? `${triggerAriaLabel} · ${elapsedLabel}`
+      : triggerAriaLabel;
 
   const triggerButton = (
-    <Tooltip disabled={wide || menuOpen} label={triggerAriaLabel}>
+    <Tooltip disabled={wide || menuOpen} label={triggerTooltipLabel}>
       <button
         type="button"
         className={css.trigger}
@@ -853,7 +901,7 @@ export function ComputerSwitcher({
       >
         <span className={css.triggerBadge} aria-hidden="true">
           {!wide && isSwitching ? (
-            <StateDot state="ongoing" size={15} />
+            <DotGridLoader className={css.collapsedDotGrid} />
           ) : (
             <OsPlatformIcon platform={displayPlatform} size={wide ? 14 : 16} />
           )}
@@ -872,17 +920,23 @@ export function ComputerSwitcher({
               ) : (
                 <span className={css.triggerName}>{displayName}</span>
               )}
-              {isSwitching && showConnectingHint ? (
-                <span className={css.triggerStatus}>{t("computerSwitcher.connecting")}</span>
-              ) : null}
             </span>
-            <span className={css.triggerTrailing} aria-hidden="true">
-              {isSwitching ? (
-                <StateDot state="ongoing" size={14} />
-              ) : (
+            {isSwitching ? (
+              <span className={css.triggerRight} aria-hidden="true">
+                {elapsedLabel !== null ? (
+                  <span className={css.triggerTimer} data-switch-elapsed="">
+                    {elapsedLabel}
+                  </span>
+                ) : null}
+                <span className={css.triggerTrailing}>
+                  <DotGridLoader className={css.triggerDotGrid} />
+                </span>
+              </span>
+            ) : (
+              <span className={css.triggerTrailing} aria-hidden="true">
                 <ChevronsUpDown size={14} strokeWidth={1.7} className={css.triggerChevron} />
-              )}
-            </span>
+              </span>
+            )}
           </>
         ) : null}
       </button>

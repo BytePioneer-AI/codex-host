@@ -88,8 +88,7 @@
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
 }
 
 .triggerShimmer {
@@ -120,9 +119,18 @@
   white-space: nowrap;
 }
 
-.triggerStatus {
+.triggerRight {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.triggerTimer {
   flex: none;
   font: var(--dsw-font-xxxs-11);
+  font-family: var(--ds-font-family-code);
+  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary);
   white-space: nowrap;
   animation: trigger-status-in var(--dsw-duration-fast) var(--dsw-ease-out) both;
@@ -135,6 +143,14 @@
   justify-content: center;
   width: 14px;
   height: 14px;
+}
+
+.triggerDotGrid {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.collapsedDotGrid {
+  color: var(--dsw-alias-label-primary);
 }
 
 .triggerChevron {
@@ -206,12 +222,32 @@
   font-variant-numeric: tabular-nums;
 }
 
+.optionPending {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.optionTimer {
+  flex: none;
+  font: var(--dsw-font-xxxs-11);
+  font-family: var(--ds-font-family-code);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
 .optionSpinner {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 14px;
   height: 14px;
+}
+
+.optionDotGrid {
+  color: var(--dsw-alias-label-secondary);
 }
 
 @media (pointer: coarse) {
@@ -230,7 +266,7 @@
     transition: none;
   }
 
-  .triggerStatus {
+  .triggerTimer {
     animation: none;
   }
 }

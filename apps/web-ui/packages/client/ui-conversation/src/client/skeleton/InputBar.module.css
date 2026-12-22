@@ -71,8 +71,8 @@
   margin-bottom: -16px;
   border: 0.5px solid var(--dsw-specific-input-tray-border);
   border-bottom: 0;
-  border-radius: var(--radius-tray, var(--dsw-radius-xl)) var(--radius-tray, var(--dsw-radius-xl)) 0
-    0;
+  border-radius: var(--radius-tray, var(--dsw-radius-composer-tray))
+    var(--radius-tray, var(--dsw-radius-composer-tray)) 0 0;
   corner-shape: round;
   background: var(--composer-tray, var(--dsw-specific-input-tray));
   -webkit-user-select: none;

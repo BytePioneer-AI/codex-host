@@ -17,7 +17,11 @@ import {
 } from "@codexhost/shared-contracts";
 import { RendererMethodUnavailableError } from "../renderer-request-sender.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
-import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
+import {
+  createRendererSettingsIcon,
+  createRendererSettingsSpinner,
+  type RendererSettingsIconName,
+} from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 import { createHelpTooltip, createPreferenceGroup, preferenceId } from "./preference-ui.js";
 
@@ -115,17 +119,45 @@ function makeButton(
   const button = document.createElement("button");
   button.type = "button";
   button.className = className;
-  if (icon) button.append(createRendererSettingsIcon(icon, 14));
+  if (icon) {
+    button.dataset.buttonIcon = icon;
+    button.append(createRendererSettingsIcon(icon, 14));
+  }
   const span = document.createElement("span");
   span.textContent = label;
   button.append(span);
   return button;
 }
 
-function setButtonLabel(button: HTMLButtonElement, label: string): void {
+function setButtonLoading(button: HTMLButtonElement, loading: boolean, label: string): void {
+  const doc = button.ownerDocument;
   const span = button.querySelector("span");
   if (span) span.textContent = label;
   else button.textContent = label;
+
+  const existingSpinner = button.querySelector('[data-settings-spinner="true"]');
+  const existingIcon = button.querySelector("[data-settings-icon]");
+  if (loading) {
+    button.setAttribute("aria-busy", "true");
+    if (!existingSpinner) {
+      const spinner = createRendererSettingsSpinner(14, doc);
+      if (existingIcon) {
+        existingIcon.replaceWith(spinner);
+      } else {
+        button.prepend(spinner);
+      }
+    }
+  } else {
+    button.removeAttribute("aria-busy");
+    if (existingSpinner) {
+      const iconName = button.dataset.buttonIcon as RendererSettingsIconName | undefined;
+      if (iconName) {
+        existingSpinner.replaceWith(createRendererSettingsIcon(iconName, 14));
+      } else {
+        existingSpinner.remove();
+      }
+    }
+  }
 }
 
 /**
@@ -399,6 +431,10 @@ export function mountStorageWorktreesControls(
   let summary: StorageSummaryResult | null = null;
   let sizingInProgress = false;
   let busy = false;
+  let cleaningSafe = false;
+  let cleaningCache = false;
+  let restoringDefault = false;
+  let deletingPath: string | null = null;
   let scanGeneration = 0;
   let activeManageDialog: { render: () => void; close: () => void } | null = null;
 
@@ -464,13 +500,31 @@ export function mountStorageWorktreesControls(
     // Header "Measure space" button
     const hasMeasuredSizes = Boolean(worktrees?.sizesIncluded || summary?.sizesIncluded);
     measureSizesButton.disabled = busy || sizingInProgress || (!worktrees && !summary);
-    setButtonLabel(
+    setButtonLoading(
       measureSizesButton,
+      sizingInProgress,
       sizingInProgress
         ? copy.measuringSizesButton
         : hasMeasuredSizes
           ? copy.remeasureSizesButton
           : copy.measureSizesButton,
+    );
+
+    // Sync row loading states
+    setButtonLoading(
+      restoreDirButton,
+      restoringDefault,
+      restoringDefault ? copy.restoringDefault : copy.restoreDefault,
+    );
+    setButtonLoading(
+      cleanAllButton,
+      cleaningSafe,
+      cleaningSafe ? copy.cleaningButton : copy.cleanAllButton,
+    );
+    setButtonLoading(
+      cleanCacheButton,
+      cleaningCache,
+      cleaningCache ? copy.cleaningCacheButton : copy.cleanCacheButton,
     );
 
     // Row 2
@@ -791,7 +845,7 @@ export function mountStorageWorktreesControls(
       if (!client?.setWorktreeStorageSettings) return;
       saveBtn.disabled = true;
       cancelBtn.disabled = true;
-      setButtonLabel(saveBtn, copy.changeDialogSaving);
+      setButtonLoading(saveBtn, true, copy.changeDialogSaving);
       err.hidden = true;
       try {
         settings = await client.setWorktreeStorageSettings({ worktreesDir: raw });
@@ -804,7 +858,7 @@ export function mountStorageWorktreesControls(
         err.hidden = false;
         saveBtn.disabled = false;
         cancelBtn.disabled = false;
-        setButtonLabel(saveBtn, copy.changeDialogSave);
+        setButtonLoading(saveBtn, false, copy.changeDialogSave);
       }
     };
 
@@ -860,7 +914,7 @@ export function mountStorageWorktreesControls(
     if (!confirmed || disposed || signal.aborted) return;
 
     busy = true;
-    setButtonLabel(cleanAllButton, copy.cleaningButton);
+    cleaningSafe = true;
     renderRows();
     try {
       const result = await client.cleanManagedWorktrees({ mode: "safe" });
@@ -890,7 +944,7 @@ export function mountStorageWorktreesControls(
       );
     } finally {
       busy = false;
-      setButtonLabel(cleanAllButton, copy.cleanAllButton);
+      cleaningSafe = false;
       renderRows();
     }
   };
@@ -914,6 +968,7 @@ export function mountStorageWorktreesControls(
     }
 
     busy = true;
+    deletingPath = entry.path;
     renderRows();
     try {
       await client.cleanManagedWorktrees({
@@ -930,6 +985,7 @@ export function mountStorageWorktreesControls(
       );
     } finally {
       busy = false;
+      deletingPath = null;
       renderRows();
     }
   };
@@ -998,8 +1054,9 @@ export function mountStorageWorktreesControls(
 
     const renderModal = (): void => {
       refreshBtn.disabled = busy || sizingInProgress;
-      setButtonLabel(
+      setButtonLoading(
         refreshBtn,
+        sizingInProgress,
         sizingInProgress
           ? copy.measuringSizesButton
           : worktrees?.sizesIncluded
@@ -1007,6 +1064,11 @@ export function mountStorageWorktreesControls(
             : copy.measureSizesButton,
       );
       modalCleanBtn.disabled = busy || !worktrees || worktrees.cleanableCount === 0;
+      setButtonLoading(
+        modalCleanBtn,
+        cleaningSafe,
+        cleaningSafe ? copy.cleaningButton : copy.cleanAllButton,
+      );
       if (!worktrees) {
         modalSummary.textContent = copy.worktreesLoading;
         listBody.replaceChildren();
@@ -1064,9 +1126,9 @@ export function mountStorageWorktreesControls(
         listCard.className = "rounded-xl border border-settings-border bg-settings-surface";
 
         for (const entry of entries) {
+          const isDeletingThis = deletingPath === entry.path;
           const item = document.createElement("div");
-          item.className =
-            "flex flex-col gap-2 border-t border-settings-divider px-3 py-2.5 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-3";
+          item.className = `flex flex-col gap-2 border-t border-settings-divider px-3 py-2.5 first:border-t-0 transition-opacity sm:flex-row sm:items-center sm:justify-between sm:gap-3${isDeletingThis ? " opacity-65" : ""}`;
           item.dataset.worktreeStatus = entry.status;
 
           const left = document.createElement("div");
@@ -1132,9 +1194,17 @@ export function mountStorageWorktreesControls(
           openBtn.append(createRendererSettingsIcon(openOrCopyIcon, 14));
           openBtn.addEventListener("click", () => void openOrCopyPath(entry.path));
 
-          const delBtn = makeButton(document, copy.deleteButton, BTN_SECONDARY, "trash");
+          const delBtn = makeButton(
+            document,
+            isDeletingThis ? copy.deletingButton : copy.deleteButton,
+            BTN_SECONDARY,
+            "trash",
+          );
           delBtn.dataset.worktreeDelete = entry.path;
-          if (entry.status === "active") {
+          if (isDeletingThis) {
+            delBtn.disabled = true;
+            setButtonLoading(delBtn, true, copy.deletingButton);
+          } else if (entry.status === "active") {
             delBtn.disabled = true;
             delBtn.title = entry.activeReason ?? copy.activeDeleteHint;
           } else {
@@ -1201,7 +1271,7 @@ export function mountStorageWorktreesControls(
     const client = getClient();
     if (!client?.setWorktreeStorageSettings || busy) return;
     busy = true;
-    setButtonLabel(restoreDirButton, copy.restoringDefault);
+    restoringDefault = true;
     renderRows();
     try {
       settings = await client.setWorktreeStorageSettings({ worktreesDir: null });
@@ -1214,7 +1284,7 @@ export function mountStorageWorktreesControls(
       );
     } finally {
       busy = false;
-      setButtonLabel(restoreDirButton, copy.restoreDefault);
+      restoringDefault = false;
       renderRows();
     }
   });
@@ -1229,7 +1299,7 @@ export function mountStorageWorktreesControls(
       return;
     }
     busy = true;
-    setButtonLabel(cleanCacheButton, copy.cleaningCacheButton);
+    cleaningCache = true;
     renderRows();
     try {
       const result = await client.cleanStorageCache({});
@@ -1242,7 +1312,7 @@ export function mountStorageWorktreesControls(
           "success",
         );
       }
-      await refreshSummary();
+      await refreshSummary(false);
     } catch (error) {
       showFeedback(
         `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1250,7 +1320,7 @@ export function mountStorageWorktreesControls(
       );
     } finally {
       busy = false;
-      setButtonLabel(cleanCacheButton, copy.cleanCacheButton);
+      cleaningCache = false;
       renderRows();
     }
   });

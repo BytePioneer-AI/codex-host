@@ -3022,6 +3022,24 @@
   stroke: currentColor;
 }
 
+/* Adapted from affectUI Spinner (MIT, Copyright (c) 2026 Florian Höller) */
+.codexhost-settings-spinner {
+  --codexhost-spinner-speed: 800ms;
+  animation: codexhost-settings-spin var(--codexhost-spinner-speed) linear infinite;
+}
+
+@keyframes codexhost-settings-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codexhost-settings-spinner {
+    --codexhost-spinner-speed: 2400ms;
+  }
+}
+
 /* Keep narrow modal windows spacious before collapsing the sidebar into top tabs. */
 @container codexhost-settings-page (max-width: 920px) {
   .settings-frame .settings-layout {

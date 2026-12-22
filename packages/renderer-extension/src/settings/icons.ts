@@ -295,6 +295,40 @@ export function createRendererSettingsIcon(name: RendererSettingsIconName, size 
   return icon;
 }
 
+/**
+ * Featherweight circular arc spinner adapted from affectUI Spinner (MIT License,
+ * Copyright (c) 2026 Florian Höller — https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/spinner-clean.tsx).
+ */
+export function createRendererSettingsSpinner(
+  size = 14,
+  ownerDocument: Document = document,
+): SVGElement {
+  const svg = ownerDocument.createElementNS(SVG_NAMESPACE, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("data-settings-spinner", "true");
+  svg.classList.add("codexhost-settings-icon", "codexhost-settings-spinner");
+  const track = ownerDocument.createElementNS(SVG_NAMESPACE, "circle");
+  track.setAttribute("cx", "8");
+  track.setAttribute("cy", "8");
+  track.setAttribute("r", "6");
+  track.setAttribute("fill", "none");
+  track.setAttribute("stroke", "currentColor");
+  track.setAttribute("stroke-opacity", "0.18");
+  track.setAttribute("stroke-width", "1.8");
+  const arc = ownerDocument.createElementNS(SVG_NAMESPACE, "path");
+  arc.setAttribute("d", "M8 2a6 6 0 0 1 6 6");
+  arc.setAttribute("fill", "none");
+  arc.setAttribute("stroke", "currentColor");
+  arc.setAttribute("stroke-width", "1.8");
+  arc.setAttribute("stroke-linecap", "round");
+  svg.append(track, arc);
+  return svg;
+}
+
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 
 /**

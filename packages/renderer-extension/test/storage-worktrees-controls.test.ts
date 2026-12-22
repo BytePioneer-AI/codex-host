@@ -157,14 +157,33 @@ describe("storage-worktrees-controls", () => {
       opened: true,
       resolvedPath: fixture.settings.effectiveDir,
     }));
-    const cleanManagedWorktrees = vi.fn(async () => ({
-      removedCount: 1,
-      skippedCount: 2,
-      failedCount: 0,
-      freedBytes: 900_000_000,
-      prunedRepos: ["/Users/demo/work/app"],
-      items: [],
-    }));
+    let releaseClean: (() => void) | null = null;
+    const cleanManagedWorktrees = vi.fn(
+      () =>
+        new Promise<{
+          removedCount: number;
+          skippedCount: number;
+          failedCount: number;
+          freedBytes: number;
+          prunedRepos: string[];
+          items: [];
+        }>((resolve) => {
+          const done = () =>
+            resolve({
+              removedCount: 1,
+              skippedCount: 2,
+              failedCount: 0,
+              freedBytes: 900_000_000,
+              prunedRepos: ["/Users/demo/work/app"],
+              items: [],
+            });
+          if (releaseClean === null) {
+            releaseClean = done;
+          } else {
+            done();
+          }
+        }),
+    );
     const cleanStorageCache = vi.fn(async () => ({
       removedCount: 2,
       skippedCount: 0,
@@ -270,10 +289,21 @@ describe("storage-worktrees-controls", () => {
     dirtyDel!.click();
     await flushMicrotasks();
 
-    // Confirm dirty force delete
+    // Confirm dirty force delete and verify in-flight spinner + "删除中…" loading state
     const confirmDirtyBtn = host.querySelector<HTMLButtonElement>('[data-confirm-proceed="true"]');
     expect(confirmDirtyBtn).not.toBeNull();
     confirmDirtyBtn!.click();
+    await flushMicrotasks();
+
+    const deletingBtn = manageDialog!.querySelector<HTMLButtonElement>(
+      `[data-worktree-delete="${fixture.listFast.entries[1]!.path}"]`,
+    );
+    expect(deletingBtn?.disabled).toBe(true);
+    expect(deletingBtn?.getAttribute("aria-busy")).toBe("true");
+    expect(deletingBtn?.textContent).toContain("删除中…");
+    expect(deletingBtn?.querySelector('[data-settings-spinner="true"]')).not.toBeNull();
+
+    releaseClean!();
     await flushMicrotasks();
     await flushMicrotasks();
 

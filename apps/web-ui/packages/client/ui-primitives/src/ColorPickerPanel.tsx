@@ -58,8 +58,6 @@ export type ColorPickerPanelProps = Omit<
   hexLabel?: string;
   saturationLabel?: string;
   hueLabel?: string;
-  /** Layout density: `"compact"` uses fixed 28px circular swatches for settings panels. */
-  variant?: "default" | "compact";
 };
 
 type Rgba = { r: number; g: number; b: number; a: number };
@@ -193,7 +191,6 @@ export function ColorPickerPanel({
   hexLabel = "Hex color",
   saturationLabel = "Saturation and brightness",
   hueLabel = "Hue",
-  variant = "default",
   className,
   ...rest
 }: ColorPickerPanelProps) {
@@ -257,7 +254,6 @@ export function ColorPickerPanel({
     <div
       {...rest}
       className={clsx(css.panel, className)}
-      data-variant={variant === "default" ? undefined : variant}
       style={
         {
           "--clp-color": paintRgb(rgb),

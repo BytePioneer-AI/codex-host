@@ -197,7 +197,9 @@ export function AccentColorRow({ t, setAccentColor, useStore }: AccentColorRowCo
               style={{ backgroundColor: currentSwatch }}
               aria-hidden="true"
             />
-            <span className={clsx(settingsControlStyles.triggerLabel, isCustom && css.triggerLabelHex)}>
+            <span
+              className={clsx(settingsControlStyles.triggerLabel, isCustom && css.triggerLabelHex)}
+            >
               {displayLabel}
             </span>
             <IconChevronDownOutlineRegular
@@ -220,7 +222,6 @@ export function AccentColorRow({ t, setAccentColor, useStore }: AccentColorRowCo
             style={popoverStyle}
           >
             <ColorPickerPanel
-              variant="compact"
               value={currentSwatch}
               presets={presets}
               presetsLabel={t("accentColor.ariaLabel")}

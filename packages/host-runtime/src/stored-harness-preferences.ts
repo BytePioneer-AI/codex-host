@@ -6,9 +6,18 @@ import {
   type HarnessModelRef,
   type HarnessPreferenceValues,
 } from "@codexhost/shared-contracts";
-import { normalizeStoredModelRef, storedModelCatalog } from "./stored-model-ref.js";
+import {
+  normalizeStoredModelRef,
+  normalizeStoredSelection,
+  storedModelCatalog,
+} from "./stored-model-ref.js";
+
+type Versions = Readonly<Record<string, number>>;
+const MODEL_MIGRATION_VERSIONS: Versions = {};
+const THINKING_MIGRATION_VERSIONS: Versions = {};
 
 export function storedPreferenceModelMigration(input: {
+  migrationVersions?: { model?: Versions; thinking?: Versions };
   adapters: ReadonlyMap<string, HarnessAdapter>;
   loadAdapters: () => Promise<void>;
   inspectCodex: () => Promise<HarnessModelCatalog | undefined>;
@@ -23,41 +32,80 @@ export function storedPreferenceModelMigration(input: {
     ]);
     await Promise.all(
       [...harnesses].map(async (id) => {
-        if (migrated.has(id)) return;
+        const modelVersion =
+          input.migrationVersions?.model?.[id] ?? MODEL_MIGRATION_VERSIONS[id] ?? 1;
+        const thinkingVersion =
+          input.migrationVersions?.thinking?.[id] ?? THINKING_MIGRATION_VERSIONS[id] ?? 0;
+        const modelKey = id + ":model:" + modelVersion;
+        const thinkingKey = id + ":thinking:" + thinkingVersion;
         const favorites = values.favorites[id];
-        const newThread = defaults[id];
-        const delegated = delegation[id];
-        if (!favorites?.length && !newThread?.model && !delegated?.model) return;
+        const selections = [defaults[id], delegation[id]];
+        const migrateModels =
+          modelVersion > 0 &&
+          !migrated.has(modelKey) &&
+          !(modelVersion === 1 && migrated.has(id)) &&
+          (favorites?.length || selections.some((value) => value?.model));
+        const migrateThinking =
+          thinkingVersion > 0 &&
+          !migrated.has(thinkingKey) &&
+          selections.some((value) => value?.thinkingOptionId);
+        if (!migrateModels && !migrateThinking) return;
         const catalog = await (async () => {
           if (id === "codex") return input.inspectCodex();
           await input.loadAdapters();
           const adapter = input.adapters.get(id);
-          return adapter?.normalizeStoredModelRef ? storedModelCatalog(adapter) : undefined;
+          return adapter && (adapter.normalizeStoredModelRef || migrateThinking || modelVersion > 1)
+            ? storedModelCatalog(adapter)
+            : undefined;
         })().catch(() => undefined);
         if (!catalog) return;
 
         const adapter = input.adapters.get(id);
-        // A missing Model may return later. Catalog consumers decide whether it can be used.
-        const normalize = async (ref: HarnessModelRef) =>
-          (await normalizeStoredModelRef(ref, catalog, id, adapter)) ?? ref;
-        if (favorites?.length) {
+        let modelsVerified = true;
+        let thinkingVerified = true;
+        if (migrateModels && favorites?.length) {
           const keys = new Set<string>();
           for (const key of favorites) {
             let ref: HarnessModelRef;
             try {
               ref = harnessModelRefFromKey(key);
             } catch {
+              modelsVerified = false;
               keys.add(key);
               continue;
             }
-            const model = await normalize(ref);
-            keys.add(model === ref ? key : harnessModelRefKey(model));
+            const model = await normalizeStoredModelRef(ref, catalog, id, adapter);
+            if (!model) modelsVerified = false;
+            keys.add(model ? harnessModelRefKey(model) : key);
           }
           values.favorites[id] = [...keys];
         }
-        if (newThread?.model) newThread.model = await normalize(newThread.model);
-        if (delegated?.model) delegated.model = await normalize(delegated.model);
-        migrated.add(id);
+        for (const saved of selections) {
+          if (
+            !saved ||
+            !((migrateModels && saved.model) || (migrateThinking && saved.thinkingOptionId))
+          )
+            continue;
+          const normalized = await normalizeStoredSelection(
+            {
+              model: saved.model,
+              thinkingOptionId: migrateThinking ? saved.thinkingOptionId : undefined,
+            },
+            catalog,
+            id,
+            adapter,
+            false,
+          );
+          if (normalized.unmatchedStoredModel) modelsVerified = false;
+          if (migrateModels && normalized.model) saved.model = normalized.model;
+          if (migrateThinking && saved.thinkingOptionId) {
+            if (normalized.thinkingVerified && normalized.thinkingOptionId)
+              saved.thinkingOptionId = normalized.thinkingOptionId;
+            else thinkingVerified = false;
+          }
+        }
+        if (migrateModels && modelsVerified) migrated.add(modelKey);
+        if (migrateThinking && thinkingVerified) migrated.add(thinkingKey);
       }),
     );
   };

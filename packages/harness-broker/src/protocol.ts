@@ -18,6 +18,7 @@ export const HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE = "externalClien
 export const harnessBrokerMethodSchema = z.enum([
   "adapter.inspect",
   "adapter.normalizeStoredModelRef",
+  "adapter.normalizeStoredThinkingOptionId",
   "adapter.inspectAccount",
   "adapter.inspectAccounts",
   "adapter.auth.handle",

@@ -1,3 +1,4 @@
+import { normalizeWebSelection } from "./harness-preferences.ts";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
@@ -1595,8 +1596,17 @@ export class WebGroups {
         if (!member) {
           throw new RpcError("groups/not-found", "Group member not found.");
         }
+        const { model, thinkingOptionId } =
+          member.hostId === undefined
+            ? await normalizeWebSelection(
+                targetHost,
+                member.harnessId,
+                parsed.model,
+                parsed.thinkingOptionId,
+              )
+            : parsed;
         let previousModel: HarnessModelRef | undefined;
-        if (parsed.model !== undefined && parsed.thinkingOptionId !== undefined) {
+        if (model !== undefined && thinkingOptionId !== undefined) {
           try {
             const inspected = threadInspectionSchema.parse(
               await targetHost.request("codexhost/thread/inspect", { threadId: member.threadId }),
@@ -1607,39 +1617,36 @@ export class WebGroups {
           }
         }
         let configuration: HarnessConfigurationState = {};
-        if (parsed.model !== undefined) {
+        if (model !== undefined) {
           configuration = mergeMemberConfigurationState(
             configuration,
             harnessConfigurationStateSchema.parse(
               await targetHost.request("codexhost/thread/model/select", {
                 threadId: member.threadId,
-                model: parsed.model,
+                model,
               }),
             ),
           );
         }
         const switchedModel =
-          parsed.model !== undefined &&
+          model !== undefined &&
           previousModel !== undefined &&
-          !sameHarnessModelRef(previousModel, parsed.model);
+          !sameHarnessModelRef(previousModel, model);
         const modelRejectsThinking =
           switchedModel &&
           configuration.availableThinkingOptions !== undefined &&
-          !configuration.availableThinkingOptions.some(
-            (option) => option.id === parsed.thinkingOptionId,
-          );
+          !configuration.availableThinkingOptions.some((option) => option.id === thinkingOptionId);
         if (
-          parsed.thinkingOptionId !== undefined &&
+          thinkingOptionId !== undefined &&
           !modelRejectsThinking &&
-          (parsed.model === undefined ||
-            parsed.thinkingOptionId !== configuration.effectiveThinkingOptionId)
+          (model === undefined || thinkingOptionId !== configuration.effectiveThinkingOptionId)
         ) {
           configuration = mergeMemberConfigurationState(
             configuration,
             harnessConfigurationStateSchema.parse(
               await targetHost.request("codexhost/thread/thinking/select", {
                 threadId: member.threadId,
-                thinkingOptionId: parsed.thinkingOptionId,
+                thinkingOptionId,
               }),
             ),
           );

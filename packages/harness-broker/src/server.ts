@@ -22,6 +22,8 @@ import {
   type HarnessSessionImportCandidate,
   harnessPluginIdSchema,
   nativeSessionRefSchema,
+  sameHarnessModelRef,
+  catalogModelForRef,
 } from "@codexhost/shared-contracts";
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
 import {
@@ -45,6 +47,7 @@ import {
   brokerHostCommandSchema,
   brokerInspectInputSchema,
   brokerNormalizeStoredModelRefSchema,
+  brokerNormalizeStoredThinkingOptionIdSchema,
   brokerOpenInputSchema,
   brokerSessionImportListParamsSchema,
   brokerSessionImportResolveParamsSchema,
@@ -196,10 +199,66 @@ async function publishDescriptor(
   if (process.platform !== "win32") await chmod(descriptorPath, 0o600);
 }
 
+async function reopenSelection(
+  record: ServerSession,
+  adapter: HarnessAdapter,
+  session: HarnessSession,
+) {
+  const selection = { ...record.selection };
+  const initial = session.initialState;
+  const modelChanged = !sameHarnessModelRef(selection.model, initial.effectiveModel);
+  const thinkingChanged = selection.thinkingOptionId !== initial.effectiveThinkingOptionId;
+  if (
+    !(modelChanged && selection.model && adapter.normalizeStoredModelRef) &&
+    !(thinkingChanged && selection.thinkingOptionId && adapter.normalizeStoredThinkingOptionId)
+  )
+    return selection;
+  try {
+    let catalog = session.modelCatalog?.();
+    if (!catalog) {
+      const inspection = await adapter.inspect({ cwd: record.cwd });
+      if (inspection.status !== "ready") return selection;
+      catalog = inspection.catalog;
+    }
+    if (modelChanged && selection.model && !catalogModelForRef(catalog, selection.model)) {
+      const model = await adapter.normalizeStoredModelRef?.(selection.model, catalog);
+      if (model && catalogModelForRef(catalog, model)) selection.model = model;
+    }
+    const model = selection.model ?? initial.effectiveModel;
+    const entry = catalogModelForRef(catalog, model);
+    const supported = entry?.supportedThinkingOptionIds;
+    if (
+      thinkingChanged &&
+      selection.thinkingOptionId &&
+      !supported?.includes(selection.thinkingOptionId)
+    ) {
+      const id = await adapter.normalizeStoredThinkingOptionId?.(
+        selection.thinkingOptionId,
+        catalog,
+        model,
+      );
+      if (
+        id &&
+        (id === initial.effectiveThinkingOptionId ||
+          supported?.includes(id) ||
+          (entry && !supported && catalog.thinkingOptionsScope === "activeModel"))
+      )
+        selection.thinkingOptionId = id;
+    }
+  } catch {
+    // Replay the last selection through the native session when inspection fails.
+  }
+  return selection;
+}
+
 function sessionMetadata(record: ServerSession, adapter: HarnessAdapter): object {
   const initialState = { ...record.session.initialState };
-  if (record.selection.model && initialState.effectiveModel?.id !== record.selection.model.id) {
+  if (
+    record.selection.model &&
+    !sameHarnessModelRef(initialState.effectiveModel, record.selection.model)
+  ) {
     delete initialState.resolvedModelLabel;
+    delete initialState.availableThinkingOptions;
   }
   if (
     record.selection.thinkingOptionId &&
@@ -475,9 +534,14 @@ export async function startHarnessBrokerServer(input: {
               record.nativeRef = state.nativeRef;
               releaseProvisionalWriter(record);
             }
+            if (state.effectiveModel || state.effectiveThinkingOptionId)
+              record.selection = { ...record.selection };
             if (state.effectiveModel) record.selection.model = state.effectiveModel;
             if (state.effectiveThinkingOptionId) {
               record.selection.thinkingOptionId = state.effectiveThinkingOptionId;
+            }
+            if (state.availableThinkingOptions !== undefined && !state.effectiveThinkingOptionId) {
+              delete record.selection.thinkingOptionId;
             }
             if (state.effectivePermissionModeId) {
               record.selection.permissionModeId = state.effectivePermissionModeId;
@@ -655,6 +719,12 @@ export async function startHarnessBrokerServer(input: {
         // An unusable Harness gains nothing from a resident broker; exit once idle.
         retireWhenIdle = inspection.status !== "ready";
         return inspection;
+      }
+      if (request.method === "adapter.normalizeStoredThinkingOptionId") {
+        const { id, catalog, model } = brokerNormalizeStoredThinkingOptionIdSchema.parse(
+          request.params,
+        );
+        return (await input.adapter.normalizeStoredThinkingOptionId?.(id, catalog, model)) ?? null;
       }
       if (request.method === "adapter.normalizeStoredModelRef") {
         const { ref, catalog } = brokerNormalizeStoredModelRefSchema.parse(request.params);
@@ -973,6 +1043,7 @@ export async function startHarnessBrokerServer(input: {
           }
           if (command.type === "turn.start") record.bootstrapTurnId = command.turnId;
         }
+        const before = record.selection;
         let result;
         if (command.type === "turn.start") result = await record.session.execute(command);
         else if (command.type === "turn.steer") result = await record.session.execute(command);
@@ -1004,9 +1075,12 @@ export async function startHarnessBrokerServer(input: {
           delete record.bootstrapTurnId;
         }
         if (result.ok) {
-          if (command.type === "model.select") record.selection.model = command.model;
-          if (command.type === "thinking.select")
-            record.selection.thinkingOptionId = command.thinkingOptionId;
+          // A state.changed delivered during execute already carries the native IDs.
+          if (record.selection === before) {
+            if (command.type === "model.select") record.selection.model = command.model;
+            if (command.type === "thinking.select")
+              record.selection.thinkingOptionId = command.thinkingOptionId;
+          }
           if (command.type === "permissionMode.select")
             record.selection.permissionModeId = command.permissionModeId;
         }
@@ -1100,10 +1174,16 @@ export async function startHarnessBrokerServer(input: {
             },
           };
         }
-        if (record.selection.model && reopened.value.capabilities.configuration.selectModel) {
+        const initial = reopened.value.initialState;
+        const selection = await reopenSelection(record, input.adapter, reopened.value);
+        const switchModel =
+          selection.model &&
+          !sameHarnessModelRef(initial.effectiveModel, selection.model) &&
+          reopened.value.capabilities.configuration.selectModel;
+        if (selection.model && switchModel) {
           const selected = await reopened.value.execute({
             type: "model.select",
-            model: record.selection.model,
+            model: selection.model,
           });
           if (!selected.ok) {
             await reopened.value.close().catch(() => undefined);
@@ -1111,12 +1191,13 @@ export async function startHarnessBrokerServer(input: {
           }
         }
         if (
-          record.selection.thinkingOptionId &&
+          selection.thinkingOptionId &&
+          (switchModel || selection.thinkingOptionId !== initial.effectiveThinkingOptionId) &&
           reopened.value.capabilities.configuration.selectThinkingOption
         ) {
           const selected = await reopened.value.execute({
             type: "thinking.select",
-            thinkingOptionId: record.selection.thinkingOptionId,
+            thinkingOptionId: selection.thinkingOptionId,
           });
           if (!selected.ok) {
             await reopened.value.close().catch(() => undefined);
@@ -1124,18 +1205,26 @@ export async function startHarnessBrokerServer(input: {
           }
         }
         if (
-          record.selection.permissionModeId &&
+          selection.permissionModeId &&
           reopened.value.capabilities.configuration.selectPermissionMode
         ) {
           const selected = await reopened.value.execute({
             type: "permissionMode.select",
-            permissionModeId: record.selection.permissionModeId,
+            permissionModeId: selection.permissionModeId,
           });
           if (!selected.ok) {
             await reopened.value.close().catch(() => undefined);
             return selected;
           }
         }
+        if (!switchModel && initial.effectiveModel) selection.model = initial.effectiveModel;
+        if (
+          (!selection.thinkingOptionId ||
+            !reopened.value.capabilities.configuration.selectThinkingOption) &&
+          initial.effectiveThinkingOptionId
+        )
+          selection.thinkingOptionId = initial.effectiveThinkingOptionId;
+        record.selection = selection;
         record.session = reopened.value;
         record.generation += 1;
         record.faulted = false;

@@ -473,38 +473,52 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
-  it("binds a selected Pi Model and Thinking carrier to create and later Turn routing", async () => {
-    const fixture = createFixture();
-    const model = fixture.adapter.catalog.models[1]?.ref;
-    if (!model) throw new Error("Fake catalog has no secondary Model");
-    const low = fixture.adapter.catalog.thinkingOptions.find(({ id }) => id === "low")?.id;
-    if (!low) throw new Error("Fake catalog has no Low Thinking option");
-    const carrier = encodeExternalTransportSelection("pi", { model, thinkingOptionId: low });
-    const threadId = await startPiThread(fixture, carrier);
+  it.each([false, true])(
+    "binds the canonical Thinking carrier to create and later Turn routing (legacy=%s)",
+    async (legacy) => {
+      const fixture = createFixture();
+      const model = fixture.adapter.catalog.models[1]?.ref;
+      if (!model) throw new Error("Fake catalog has no secondary Model");
+      const low = fixture.adapter.catalog.thinkingOptions.find(({ id }) => id === "low")?.id;
+      if (!low) throw new Error("Fake catalog has no Low Thinking option");
+      const carrier = encodeExternalTransportSelection("pi", { model, thinkingOptionId: low });
+      Object.assign(fixture.adapter, {
+        normalizeStoredThinkingOptionId: (id: string) => (id === "legacy-low" ? low : undefined),
+      });
+      const threadId = await startPiThread(
+        fixture,
+        legacy
+          ? encodeExternalTransportSelection("pi", {
+              model,
+              thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-low"),
+            })
+          : carrier,
+      );
 
-    expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
-      effectiveModel: model,
-      effectiveThinkingOptionId: low,
-    });
-    expect(
-      (fixture.collector.messages.find((message) => requestId(message, 1))?.result as JsonObject)
-        .model,
-    ).toBe(carrier);
-    writeRequest(fixture.desktopInput, {
-      id: 33,
-      method: "turn/start",
-      params: {
-        threadId,
-        model: carrier,
-        input: [{ type: "text", text: "selected" }],
-      },
-    });
-    await expect(
-      fixture.collector.waitFor((message) => requestId(message, 33)),
-    ).resolves.toMatchObject({ result: { turn: { status: "inProgress" } } });
-    fixture.adapter.sessions[0]?.succeedTurn();
-    await stopFixture(fixture);
-  });
+      expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
+        effectiveModel: model,
+        effectiveThinkingOptionId: low,
+      });
+      expect(
+        (fixture.collector.messages.find((message) => requestId(message, 1))?.result as JsonObject)
+          .model,
+      ).toBe(carrier);
+      writeRequest(fixture.desktopInput, {
+        id: 33,
+        method: "turn/start",
+        params: {
+          threadId,
+          model: carrier,
+          input: [{ type: "text", text: "selected" }],
+        },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 33)),
+      ).resolves.toMatchObject({ result: { turn: { status: "inProgress" } } });
+      fixture.adapter.sessions[0]?.succeedTurn();
+      await stopFixture(fixture);
+    },
+  );
 
   it("rejects malformed selected Pi carriers without forwarding or stopping Host", async () => {
     const fixture = createFixture();

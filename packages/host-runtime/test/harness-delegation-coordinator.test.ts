@@ -833,11 +833,20 @@ describe("HarnessDelegationCoordinator", () => {
       secondaryLow,
     ],
     ["a retired saved Model with explicit Thinking", retiredHigh, high, high],
+    [
+      "legacy Thinking on current Model",
+      { ...secondary, thinkingOptionId: "old-low" },
+      {},
+      secondaryLow,
+    ],
+    ["legacy Model and Thinking", { ...legacy, thinkingOptionId: "old-low" }, {}, secondaryLow],
     ["unsupported saved Thinking", { ...secondary, ...high }, {}, secondary],
     ["saved Thinking without a saved Model", off, {}, off],
     ["an explicit Model with only saved Thinking", off, primary, primary],
   ])("resolves delegation selection with %s", async (_name, saved, explicit, expected) => {
     const adapter = Object.assign(new RecordingAdapter(harnessIdSchema.parse("pi")), {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-low" ? low.thinkingOptionId : undefined,
       normalizeStoredModelRef: ((ref) =>
         ref.id === legacy.model.id ? secondary.model : undefined) satisfies NonNullable<
         HarnessAdapter["normalizeStoredModelRef"]
@@ -869,6 +878,8 @@ describe("HarnessDelegationCoordinator", () => {
 
   it("deduplicates a legacy and current explicit Ref for the same request ID", async () => {
     const adapter = Object.assign(new RecordingAdapter(harnessIdSchema.parse("pi")), {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-low" ? low.thinkingOptionId : undefined,
       normalizeStoredModelRef: ((ref) =>
         ref.id === legacy.model.id ? secondary.model : undefined) satisfies NonNullable<
         HarnessAdapter["normalizeStoredModelRef"]
@@ -883,12 +894,28 @@ describe("HarnessDelegationCoordinator", () => {
       requestId: "same-request",
     };
     try {
-      const first = await value.coordinator.start({ ...request, ...legacy });
-      expect(first.configuration?.requested).toEqual(secondary);
-      await expect(value.coordinator.start({ ...request, ...secondary })).resolves.toMatchObject({
-        threadId: first.threadId,
-        delegationId: first.delegationId,
+      const first = await value.coordinator.start({
+        ...request,
+        ...legacy,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
       });
+      expect(first.configuration?.requested).toEqual(secondaryLow);
+      await value.setDelegationDefault(secondary);
+      const implicitModel = { ...request, requestId: "thinking-only" };
+      const thinkingOnly = await value.coordinator.start({
+        ...implicitModel,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
+      });
+      expect(thinkingOnly.configuration?.requested).toEqual(secondaryLow);
+      await expect(value.coordinator.start({ ...implicitModel, ...low })).resolves.toMatchObject({
+        threadId: thinkingOnly.threadId,
+      });
+      await expect(value.coordinator.start({ ...request, ...secondaryLow })).resolves.toMatchObject(
+        {
+          threadId: first.threadId,
+          delegationId: first.delegationId,
+        },
+      );
     } finally {
       await value.close();
     }
@@ -1079,10 +1106,13 @@ describe("HarnessDelegationCoordinator", () => {
       await value.setDelegationDefault({ model: otherModel, thinkingOptionId: "high" });
       const savedFallback = await value.coordinator.start({
         ...base,
-        task: "saved thinking on unobserved model falls back",
+        task: "saved thinking on unobserved model awaits native validation",
       });
-      expect(savedFallback.configuration?.requested).toEqual({ model: otherModel });
-      expect(adapter.openInputs.at(-1)).not.toHaveProperty("thinkingOptionId");
+      expect(savedFallback.configuration?.requested).toEqual({
+        model: otherModel,
+        thinkingOptionId: "high",
+      });
+      expect(adapter.openInputs.at(-1)).toMatchObject({ thinkingOptionId: "high" });
 
       // When native default supports explicit Thinking, an unobserved saved Model falls back to it.
       const nativeDefaultFallback = await value.coordinator.start({

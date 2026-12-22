@@ -97,6 +97,12 @@ export const brokerInspectInputSchema = z
 
 export const brokerAuthHandleParamsSchema = harnessAuthParamsSchema;
 
+export const brokerNormalizeStoredThinkingOptionIdSchema = z.strictObject({
+  id: harnessThinkingOptionIdSchema,
+  catalog: harnessModelCatalogSchema,
+  model: harnessModelRefSchema.optional(),
+});
+
 export const brokerNormalizeStoredModelRefSchema = z.strictObject({
   ref: harnessModelRefSchema,
   catalog: harnessModelCatalogSchema,

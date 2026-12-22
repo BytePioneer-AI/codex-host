@@ -106,7 +106,7 @@ import type { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { type WebFiles, WEB_FILE_INPUT } from "./web-files.ts";
 import { ChRealtime, type ChRealtimeThreadTrigger } from "./ch-realtime.ts";
 import { ChInteractions } from "./ch-interactions.ts";
-import type { WebHarnessPreferences } from "./harness-preferences.ts";
+import { normalizeWebSelection, type WebHarnessPreferences } from "./harness-preferences.ts";
 import { requestOf } from "./store.ts";
 import {
   type EventHub,
@@ -204,11 +204,10 @@ function modelSupportsThinkingOption(
 ): boolean {
   const catalogModel = catalogModelForRef(inspection.catalog, model);
   if (!catalogModel) return true;
+  if (catalogModel.supportedThinkingOptionIds === undefined)
+    return inspection.catalog.thinkingOptionsScope === "activeModel";
   if (!inspection.capabilities.configuration.selectThinkingOption) return false;
-  if (catalogModel.supportedThinkingOptionIds !== undefined) {
-    return catalogModel.supportedThinkingOptionIds.some((id) => id === thinkingOptionId);
-  }
-  return inspection.catalog.thinkingOptionsScope === "activeModel";
+  return catalogModel.supportedThinkingOptionIds.some((id) => id === thinkingOptionId);
 }
 
 /**
@@ -2298,7 +2297,15 @@ export class ChSessions {
         "The Agent Role's Harness has no available models. Re-detect it in Connections.",
         { harnessId: role.harnessId },
       );
-    const model = role.model ? roleModelToSelectionKey(role.model) : fallback.model;
+    const key = role.model ? roleModelToSelectionKey(role.model) : fallback.model;
+    const normalized = await normalizeWebSelection(
+      this.host,
+      role.harnessId,
+      harnessModelRefFromKey(key),
+      role.thinkingOptionId,
+    );
+    const model = normalized.model ? harnessModelRefKey(normalized.model) : key;
+    const thinking = normalized.thinkingOptionId;
     const catalogModel = catalog.groups
       .find((group) => group.id === role.harnessId)
       ?.models.find(
@@ -2308,11 +2315,11 @@ export class ChSessions {
           candidate.ultrafastModel === model,
       );
     const roleThinkingSupported =
-      role.thinkingOptionId !== undefined &&
+      thinking !== undefined &&
       (catalogModel === undefined ||
-        (catalogModel.reasoning?.efforts.some((option) => option.id === role.thinkingOptionId) ??
-          false));
-    const roleThinking = roleThinkingSupported ? role.thinkingOptionId : undefined;
+        catalogModel.deferredThinkingValidation ||
+        (catalogModel.reasoning?.efforts.some((option) => option.id === thinking) ?? false));
+    const roleThinking = roleThinkingSupported ? thinking : undefined;
     const thinkingCleared = role.thinkingOptionId !== undefined && !roleThinkingSupported;
     const reasoningEffort =
       roleThinking ?? (model === fallback.model ? fallback.reasoningEffort : undefined);
@@ -3879,13 +3886,26 @@ export class ChSessions {
           if (draft.creating || draft.started || draft.selection !== before)
             throw new RpcError("session/busy", "Draft selection changed.");
         }
-        const reasoningEffort =
-          request.reasoningEffort &&
-          (!inspection ||
-            inspection.status !== "ready" ||
-            modelSupportsThinkingOption(inspection, model, request.reasoningEffort))
-            ? request.reasoningEffort
-            : undefined;
+        let reasoningEffort = request.reasoningEffort;
+        if (
+          reasoningEffort &&
+          inspection?.status === "ready" &&
+          !modelSupportsThinkingOption(inspection, model, reasoningEffort)
+        ) {
+          const normalized = await normalizeWebSelection(
+            this.host,
+            request.provider,
+            model,
+            reasoningEffort,
+          );
+          if (draft.creating || draft.started || draft.selection !== before)
+            throw new RpcError("session/busy", "Draft selection changed.");
+          reasoningEffort =
+            normalized.thinkingOptionId &&
+            modelSupportsThinkingOption(inspection, model, normalized.thinkingOptionId)
+              ? normalized.thinkingOptionId
+              : undefined;
+        }
         const nextSelection: ModelSelection = {
           provider: request.provider,
           model: request.model,
@@ -3980,23 +4000,25 @@ export class ChSessions {
               model,
             }),
       );
-      const modelRejectsThinking =
-        switchedModel &&
-        configuration.availableThinkingOptions !== undefined &&
-        !configuration.availableThinkingOptions.some(
-          (option) => option.id === request.reasoningEffort,
-        );
+      let thinking = request.reasoningEffort;
+      const available = configuration.availableThinkingOptions;
+      if (switchedModel && available?.length === 0) thinking = undefined;
       if (
-        request.reasoningEffort &&
-        !modelRejectsThinking &&
-        request.reasoningEffort !== configuration.effectiveThinkingOptionId
-      )
+        thinking &&
+        switchedModel &&
+        available &&
+        !available.some((option) => option.id === thinking)
+      ) {
+        const normalized = await normalizeWebSelection(this.host, owner.harnessId, model, thinking);
+        thinking = available.find((option) => option.id === normalized.thinkingOptionId)?.id;
+      }
+      if (thinking && thinking !== configuration.effectiveThinkingOptionId)
         publish({
           ...configuration,
           ...harnessModelSelectionStateSchema.parse(
             await this.host.request("codexhost/thread/thinking/select", {
               threadId: id,
-              thinkingOptionId: request.reasoningEffort,
+              thinkingOptionId: thinking,
             }),
           ),
         });

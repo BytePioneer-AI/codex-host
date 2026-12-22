@@ -2134,6 +2134,58 @@ it("forwards remote groups/member/add for new harness, role, and unwrapped exist
   groups.close();
 });
 
+it("uses the owning Host to normalize legacy Group Thinking before a Model switch", async () => {
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+        if (method === GROUPS_UPDATE_MEMBER_CONFIG_METHOD)
+          throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+        if (method === GROUPS_GET_METHOD) return { room: ROOM, messages: [], hasMore: false } as T;
+        if (method === "codexhost/harness/selection/normalize")
+          return { model: params.model, thinkingOptionId: "high" } as T;
+        if (method === "codexhost/thread/inspect")
+          return {
+            owner: "external",
+            harnessId: "fake",
+            transportModelId: "fake",
+            effectiveModel: { id: "first" },
+            history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+            locked: true,
+          } as T;
+        if (method === "codexhost/thread/model/select")
+          return {
+            effectiveModel: params.model,
+            availableThinkingOptions: [{ id: "high", label: "High" }],
+          } as T;
+        if (method === "codexhost/thread/thinking/select")
+          return { effectiveThinkingOptionId: params.thinkingOptionId } as T;
+        throw new Error(method);
+      },
+    },
+    { emit: () => undefined },
+  );
+  groups.register(rpc);
+  try {
+    const result = await rpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+      args: {
+        roomId: ROOM_ID,
+        memberId: MEMBER_ID,
+        model: { id: "second" },
+        thinkingOptionId: "old-high",
+      },
+    });
+    assert.ok(result.ok);
+    assert.equal(
+      (result.value as { configuration: { effectiveThinkingOptionId: string } }).configuration
+        .effectiveThinkingOptionId,
+      "high",
+    );
+  } finally {
+    groups.close();
+  }
+});
+
 it("legacy groups/member/config/update skips thinking/select only when model actually switched and availableThinkingOptions rejects it", async () => {
   const calls: string[] = [];
   const rpc = new RpcRegistry();

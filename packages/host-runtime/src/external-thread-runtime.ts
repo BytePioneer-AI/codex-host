@@ -24,7 +24,6 @@ import {
 } from "@codexhost/protocol-core";
 import { HarnessOutputChannel } from "@codexhost/harness-adapter";
 import {
-  catalogModelForRef,
   hostTurnIdSchema,
   sameHarnessModelRef,
   type HarnessId,
@@ -44,7 +43,11 @@ import {
 } from "./external-thread-repository.js";
 import { openWithMissingCwdRecovery, type ProjectRootsResolver } from "./external-thread-cwd.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
-import { normalizeStoredModelRef, storedModelCatalog } from "./stored-model-ref.js";
+import {
+  normalizeStoredSelection,
+  normalizeAdapterSelection,
+  storedModelCatalog,
+} from "./stored-model-ref.js";
 import { SessionStateObserver } from "./session-state-observer.js";
 import { DesktopRequestQueue } from "./desktop-request-queue.js";
 import { ExternalThreadIdleRelease } from "./external-thread-idle-release.js";
@@ -1383,16 +1386,12 @@ export class ExternalThreadRuntime {
               }
               const aligned = await project(current, snapshot.value);
               if (!aligned) return { kind: "unsupported" };
-              const storedSelection = decodeExternalTransportSelection(
-                aligned.record.harnessId,
-                aligned.record.transportModelId,
-              );
-              const snapshotState = snapshot.value.state;
-              const effectiveModel = snapshotState?.effectiveModel ?? storedSelection?.model;
-              const effectiveThinkingOptionId =
-                snapshotState?.effectiveThinkingOptionId ?? storedSelection?.thinkingOptionId;
-              const effectivePermissionModeId =
-                snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
+              const { effectiveModel, effectiveThinkingOptionId, effectivePermissionModeId } =
+                await this.#snapshotSelection(
+                  aligned.record,
+                  snapshot.value.state,
+                  aligned.record.transportModelId,
+                );
               const sessionId = await this.#repository.sessionTreeId(aligned.record);
               const thread = externalThreadValue({
                 record: aligned.record,
@@ -1460,6 +1459,27 @@ export class ExternalThreadRuntime {
     }
   }
 
+  async #snapshotSelection(
+    record: StoredThreadRecordV1,
+    state: HostThreadSnapshot["state"],
+    transportModelId: string,
+  ) {
+    const saved = decodeExternalTransportSelection(record.harnessId, transportModelId);
+    const selection = await normalizeAdapterSelection(
+      this.#adapters.get(record.harnessId as ExternalHarnessId),
+      {
+        model: state?.effectiveModel ?? saved?.model,
+        thinkingOptionId: state?.effectiveThinkingOptionId ?? saved?.thinkingOptionId,
+      },
+      record.cwd,
+    );
+    return {
+      effectiveModel: selection.model,
+      effectiveThinkingOptionId: selection.thinkingOptionId,
+      effectivePermissionModeId: state?.effectivePermissionModeId ?? saved?.permissionModeId,
+    };
+  }
+
   async #buildColdRead(
     aligned: Awaited<ReturnType<ExternalThreadRepository["alignSnapshot"]>>,
     harnessId: ExternalHarnessId,
@@ -1476,16 +1496,8 @@ export class ExternalThreadRuntime {
       readOnlyProjection?: boolean;
     } = {},
   ): Promise<Extract<ExternalThreadColdRead, { kind: "cold" }>> {
-    const storedSelection = decodeExternalTransportSelection(
-      aligned.record.harnessId,
-      transportModelId,
-    );
-    const snapshotState = snapshot.state;
-    const effectiveModel = snapshotState?.effectiveModel ?? storedSelection?.model;
-    const effectiveThinkingOptionId =
-      snapshotState?.effectiveThinkingOptionId ?? storedSelection?.thinkingOptionId;
-    const effectivePermissionModeId =
-      snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
+    const { effectiveModel, effectiveThinkingOptionId, effectivePermissionModeId } =
+      await this.#snapshotSelection(aligned.record, snapshot.state, transportModelId);
     const sessionId = await this.#repository.sessionTreeId(aligned.record);
     const historical = this.#mergeFailedTurns(aligned.record, aligned.turns);
     const turns = readOnlyProjection
@@ -2017,7 +2029,7 @@ export class ExternalThreadRuntime {
 
   async #storedSelection(adapter: HarnessAdapter, record: StoredThreadRecordV1) {
     const saved = decodeExternalTransportSelection(record.harnessId, record.transportModelId);
-    if (!saved?.model) {
+    if (!saved?.model && !saved?.thinkingOptionId) {
       return {
         selection: saved,
         migrated: false,
@@ -2034,18 +2046,22 @@ export class ExternalThreadRuntime {
         catalogUnavailable: true,
       };
     }
-    const model = await normalizeStoredModelRef(saved.model, catalog, record.harnessId, adapter);
-    const unmatchedStoredModel = model === undefined;
-    const migrated = !sameHarnessModelRef(model, saved.model);
-    const catalogModel = migrated ? catalogModelForRef(catalog, model) : undefined;
-    const thinkingOptionId =
-      saved.thinkingOptionId ??
-      (catalogModel && adapter.recoverStoredThinkingOption?.(saved.model, catalogModel));
-    const selection: ExternalConfigurationSelection = model
-      ? { ...saved, model, ...(thinkingOptionId ? { thinkingOptionId } : {}) }
-      : {
-          ...(saved.permissionModeId ? { permissionModeId: saved.permissionModeId } : {}),
-        };
+    const {
+      model,
+      thinkingOptionId,
+      unmatchedStoredModel,
+      thinkingVerified,
+      deferredThinkingValidation,
+    } = await normalizeStoredSelection(saved, catalog, record.harnessId, adapter);
+    const migrated =
+      !sameHarnessModelRef(model, saved.model) || thinkingOptionId !== saved.thinkingOptionId;
+    const selection: ExternalConfigurationSelection = {
+      ...(saved.permissionModeId ? { permissionModeId: saved.permissionModeId } : {}),
+      ...(!unmatchedStoredModel && model ? { model } : {}),
+      ...(thinkingOptionId && (thinkingVerified || deferredThinkingValidation)
+        ? { thinkingOptionId }
+        : {}),
+    };
     return {
       selection,
       migrated,
@@ -2066,30 +2082,32 @@ export class ExternalThreadRuntime {
     const persisted = decodeExternalTransportSelection(record.harnessId, record.transportModelId);
     const preservedPermissionModeId =
       state?.effectivePermissionModeId ?? saved?.permissionModeId ?? persisted?.permissionModeId;
-    const selection = state?.effectiveModel
-      ? {
-          model: state.effectiveModel,
-          ...(state.effectiveThinkingOptionId
-            ? { thinkingOptionId: state.effectiveThinkingOptionId }
-            : {}),
-          ...(preservedPermissionModeId ? { permissionModeId: preservedPermissionModeId } : {}),
-        }
-      : migrated && !unmatchedStoredModel
-        ? saved
-        : null;
+    const selection =
+      state?.effectiveModel || state?.effectiveThinkingOptionId
+        ? {
+            ...(state.effectiveModel ? { model: state.effectiveModel } : {}),
+            ...(state.effectiveThinkingOptionId
+              ? { thinkingOptionId: state.effectiveThinkingOptionId }
+              : {}),
+            ...(preservedPermissionModeId ? { permissionModeId: preservedPermissionModeId } : {}),
+          }
+        : migrated && !unmatchedStoredModel
+          ? saved
+          : null;
     const transportModelId = selection
       ? encodeExternalTransportSelection(record.harnessId, selection)
       : record.transportModelId;
-    const modelChangedFromPersisted = Boolean(
-      selection?.model &&
-      persisted?.model &&
-      !sameHarnessModelRef(selection.model, persisted.model),
-    );
-    const preserveStoredModelOnFallback = unmatchedStoredModel
-      ? true
-      : catalogUnavailable
-        ? previousPreserve || modelChangedFromPersisted
-        : false;
+    const unconfirmedThinking =
+      !!persisted?.thinkingOptionId &&
+      (!saved?.thinkingOptionId ||
+        !state?.effectiveThinkingOptionId ||
+        (persisted.thinkingOptionId !== saved.thinkingOptionId &&
+          state.effectiveThinkingOptionId !== saved.thinkingOptionId));
+    const preserveStoredModelOnFallback =
+      unmatchedStoredModel ||
+      unconfirmedThinking ||
+      (catalogUnavailable &&
+        (previousPreserve || !!persisted?.model || !!persisted?.thinkingOptionId));
     const changed =
       selection &&
       (!sameHarnessModelRef(selection.model, saved?.model) ||
@@ -2097,15 +2115,12 @@ export class ExternalThreadRuntime {
         selection.permissionModeId !== saved?.permissionModeId);
     const confirmedCanonicalMigration =
       migrated &&
-      !unmatchedStoredModel &&
-      Boolean(
-        state?.effectiveModel &&
-        saved?.model &&
-        sameHarnessModelRef(state.effectiveModel, saved.model),
-      );
+      (!saved?.model || sameHarnessModelRef(state?.effectiveModel, saved.model)) &&
+      (!saved?.thinkingOptionId || state?.effectiveThinkingOptionId === saved.thinkingOptionId);
     const canPersist =
-      !unmatchedStoredModel &&
-      !(catalogUnavailable && (previousPreserve || modelChangedFromPersisted));
+      !preserveStoredModelOnFallback &&
+      !catalogUnavailable &&
+      (!persisted?.model || !!state?.effectiveModel);
     if (
       canPersist &&
       ((!migrated && changed) || confirmedCanonicalMigration) &&

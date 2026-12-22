@@ -1,5 +1,5 @@
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
-import { normalizeStoredModelRef } from "./stored-model-ref.js";
+import { normalizeStoredSelection, normalizeStoredModelRef } from "./stored-model-ref.js";
 import type { RoutedHarnessId } from "@codexhost/protocol-core";
 import {
   catalogModelForRef,
@@ -49,17 +49,26 @@ export async function resolveDelegationConfiguration(input: {
     catalog,
     capabilities: { configuration },
   } = inspection;
+  const normalize = (selection: HarnessDelegationDefault) =>
+    normalizeStoredSelection(selection, catalog, input.harnessId, input.adapter);
+  const normalized = await normalize({
+    model: explicitModel ?? saved?.model,
+    thinkingOptionId: explicitThinking ?? saved?.thinkingOptionId,
+  });
   const savedModel =
-    saved?.model && configuration.selectModel
-      ? await normalizeStoredModelRef(saved.model, catalog, input.harnessId, input.adapter)
-      : undefined;
+    configuration.selectModel && !normalized.unmatchedStoredModel ? normalized.model : undefined;
   let model = explicitModel ?? savedModel;
-  let thinkingOptionId =
-    explicitThinking ??
-    ((!saved?.model || savedModel) &&
-    (!explicitModel || sameHarnessModelRef(explicitModel, savedModel))
-      ? saved?.thinkingOptionId
-      : undefined);
+  let thinkingOptionId = normalized.thinkingOptionId;
+  if (explicitModel && !explicitThinking && saved?.thinkingOptionId) {
+    const inherited =
+      saved.model &&
+      (await normalizeStoredModelRef(saved.model, catalog, input.harnessId, input.adapter));
+    if (!sameHarnessModelRef(explicitModel, inherited)) thinkingOptionId = undefined;
+  } else if (!explicitModel && saved?.model && !savedModel) {
+    thinkingOptionId =
+      explicitThinking &&
+      (await normalize({ thinkingOptionId: explicitThinking })).thinkingOptionId;
+  }
   if (model && (!configuration.selectModel || !catalogModelForRef(catalog, model))) {
     if (explicitModel) {
       if (!official && !configuration.selectModel) {
@@ -102,18 +111,22 @@ export async function resolveDelegationConfiguration(input: {
       model &&
       !explicitModel &&
       explicitThinking &&
-      (!configuration.selectThinkingOption || !(support.ids ?? []).includes(explicitThinking))
+      (!configuration.selectThinkingOption || !(support.ids ?? []).includes(thinkingOptionId))
     ) {
       const nativeSupport = thinkingSupportFor(undefined);
+      const nativeThinking =
+        (await normalize({ thinkingOptionId: explicitThinking })).thinkingOptionId ??
+        explicitThinking;
       if (
         !support.deferred ||
-        (configuration.selectThinkingOption && (nativeSupport.ids ?? []).includes(explicitThinking))
+        (configuration.selectThinkingOption && (nativeSupport.ids ?? []).includes(nativeThinking))
       ) {
         model = undefined;
         support = nativeSupport;
+        thinkingOptionId = nativeThinking;
       }
     }
-    const deferToAdapter = Boolean(explicitThinking) && support.deferred;
+    const deferToAdapter = support.deferred;
     const validThinkingOptionIds = support.ids ?? [];
     if (
       !deferToAdapter &&

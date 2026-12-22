@@ -37,6 +37,10 @@ export interface InspectedGroupMemberThread {
 }
 
 export interface GroupMemberConfigAccess {
+  normalizeSelection?(
+    member: GroupMember,
+    selection: GroupsUpdateMemberConfigParams,
+  ): Promise<Pick<GroupsUpdateMemberConfigParams, "model" | "thinkingOptionId">>;
   inspectThread(member: GroupMember): Promise<InspectedGroupMemberThread>;
   inspectHarness(
     harnessId: HarnessId,
@@ -290,7 +294,7 @@ export async function updateGroupMemberConfig(
     GroupMemberConfigAccess,
     "isBusy" | "selectModel" | "selectThinking" | "selectPermissionMode"
   > &
-    Partial<Pick<GroupMemberConfigAccess, "inspectThread">>,
+    Partial<Pick<GroupMemberConfigAccess, "inspectThread" | "normalizeSelection">>,
 ): Promise<GroupsUpdateMemberConfigResult> {
   const member = room.members.find(
     (candidate) => candidate.memberId === params.memberId && candidate.status !== "removed",
@@ -309,6 +313,9 @@ export async function updateGroupMemberConfig(
     );
   }
 
+  if (member.hostId === undefined && params.model && access.normalizeSelection) {
+    params = { ...params, ...(await access.normalizeSelection(member, params)) };
+  }
   let previousModel: HarnessModelRef | undefined;
   if (params.model !== undefined && params.thinkingOptionId !== undefined && access.inspectThread) {
     try {

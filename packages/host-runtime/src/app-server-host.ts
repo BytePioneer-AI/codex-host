@@ -1,3 +1,4 @@
+import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { formatUpdateError } from "@codexhost/update-manager";
 import { harnessInspectionChangedParamsSchema } from "@codexhost/shared-contracts";
@@ -5711,6 +5712,17 @@ export class AppServerHost {
     };
   }
 
+  async #storedThreadSelection(record: StoredThreadRecordV1) {
+    const id = record.harnessId as ExternalHarnessId;
+    const saved = decodeExternalTransportSelection(id, record.transportModelId);
+    return (
+      saved && {
+        ...saved,
+        ...(await normalizeAdapterSelection(this.#externalAdapters.get(id), saved, record.cwd)),
+      }
+    );
+  }
+
   #groupMemberConfigAccess(): GroupMemberConfigAccess {
     const unwrapReply = <T>(
       reply: ConsoleHostReply,
@@ -5726,6 +5738,13 @@ export class AppServerHost {
       return parse(reply.result);
     };
     return {
+      normalizeSelection: (member, selection) =>
+        normalizeAdapterSelection(
+          this.#externalAdapters.get(member.harnessId as ExternalHarnessId),
+          selection,
+          member.cwd,
+          this.#externalRuntime.get(member.threadId)?.session.modelCatalog?.(),
+        ),
       inspectThread: async (member: GroupMember): Promise<InspectedGroupMemberThread> => {
         if (member.hostId !== undefined) {
           return this.#remoteGroupMembers.inspectThread(member);
@@ -5761,10 +5780,7 @@ export class AppServerHost {
         }
         const record = await this.#repository.find(member.threadId);
         if (record) {
-          const saved = decodeExternalTransportSelection(
-            record.harnessId as ExternalHarnessId,
-            record.transportModelId,
-          );
+          const saved = await this.#storedThreadSelection(record);
           return {
             cwd: record.cwd,
             ...(saved?.model ? { effectiveModel: saved.model } : {}),
@@ -9660,7 +9676,7 @@ export class AppServerHost {
     }
     // Cold Threads inspect persisted metadata without waking a released Native Session.
     const harnessId = location.record.harnessId as ExternalHarnessId;
-    const saved = decodeExternalTransportSelection(harnessId, location.record.transportModelId);
+    const saved = await this.#storedThreadSelection(location.record);
     const suspended = this.#externalPrewarms.getSuspended(location.record.hostThreadId);
     const effectiveModel = suspended?.requestedModel ?? saved?.model;
     const effectiveThinkingOptionId =
@@ -10731,10 +10747,19 @@ export class AppServerHost {
       return;
     }
     await this.#withConfigurationSelect(thread.id, async () => {
+      const selection = await normalizeAdapterSelection(
+        this.#externalAdapters.get(thread.harnessId),
+        {
+          model: thread.stateObserver.state.effectiveModel ?? thread.requestedModel,
+          thinkingOptionId: params.data.thinkingOptionId,
+        },
+        thread.record.cwd,
+        thread.session.modelCatalog?.(),
+      );
       const beforeRevision = thread.stateObserver.revision;
       const result = await thread.session.execute({
         type: "thinking.select",
-        thinkingOptionId: params.data.thinkingOptionId,
+        thinkingOptionId: selection.thinkingOptionId ?? params.data.thinkingOptionId,
       });
       if (!result.ok) {
         await this.#writer.json(rpcError(request, -32078, result.error.message));
@@ -11217,15 +11242,6 @@ export class AppServerHost {
     const route = decodeCreateRoute(request);
     // Renderer-side prewarms mark the request; main-process prewarms can mark only the Model.
     const prewarm = params[EXTERNAL_THREAD_PREWARM_PARAM] === true || route?.prewarm === true;
-    const requestedModel = route && route.harnessId !== "codex" ? route.model : undefined;
-    const requestedThinkingOptionId =
-      route && route.harnessId !== "codex" ? route.thinkingOptionId : undefined;
-    const requestedPermissionModeId =
-      route && route.harnessId !== "codex" ? route.permissionModeId : undefined;
-    const transportModelId =
-      route && route.harnessId === harnessId
-        ? route.transportModelId
-        : transportModelIdForHarness(harnessId);
     const project = storedThreadMetadataV1Schema.shape.projectId.safeParse(
       params.projectId ?? undefined,
     );
@@ -11320,6 +11336,28 @@ export class AppServerHost {
       attachedToThreadId = parsedParent.data;
     }
 
+    const external = route && route.harnessId !== "codex" ? route : undefined;
+    const requestedPermissionModeId = external?.permissionModeId;
+    // Direct Model commands may encode session parameters that only the native Adapter can apply.
+    const stored = !!role || !!group;
+    const selection =
+      stored || external?.thinkingOptionId
+        ? await normalizeAdapterSelection(adapter, external ?? {}, cwd, undefined, stored)
+        : external;
+    const requestedModel =
+      stored || selection?.thinkingOptionId !== external?.thinkingOptionId
+        ? selection?.model
+        : external?.model;
+    const requestedThinkingOptionId = selection?.thinkingOptionId;
+    const transportModelId =
+      !sameHarnessModelRef(requestedModel, external?.model) ||
+      requestedThinkingOptionId !== external?.thinkingOptionId
+        ? encodeExternalTransportSelection(harnessId, {
+            ...(requestedModel ? { model: requestedModel } : {}),
+            ...(requestedThinkingOptionId ? { thinkingOptionId: requestedThinkingOptionId } : {}),
+            ...(requestedPermissionModeId ? { permissionModeId: requestedPermissionModeId } : {}),
+          })
+        : (external?.transportModelId ?? transportModelIdForHarness(harnessId));
     const recordInput = createExternalThreadRecordInput({
       harnessId: adapter.harnessId,
       cwd,

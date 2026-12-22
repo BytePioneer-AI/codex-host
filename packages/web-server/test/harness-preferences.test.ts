@@ -72,3 +72,46 @@ it("drops incompatible stored thinkingOptionId when decorating a non-thinking Mo
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("projects Thinking-only and deferred preferences through the owning Host without rewriting saved values", async () => {
+  const root = mkdtempSync(join(tmpdir(), "web-deferred-preferences-"));
+  const host = new FakeChChannel();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/selection/normalize")
+      return { model: params.model, thinkingOptionId: " 高 " } as T;
+    return request<T>(method, params);
+  };
+  const prefs = new WebHarnessPreferences(host, new EventHub(root));
+  try {
+    const saved = { thinkingOptionId: "old" };
+    const result = await prefs.decorate(
+      {
+        default: { provider: "fake", model: "second" },
+        groups: [
+          {
+            id: "fake",
+            name: "Fake",
+            defaultModelId: "second",
+            models: [{ id: "second", name: "Second", deferredThinkingValidation: true }],
+          },
+        ],
+      },
+      Promise.resolve({
+        scope: "external",
+        revision: 1,
+        values: { favorites: {}, newThread: { byHarness: { fake: saved } } },
+      }),
+    );
+    assert.deepEqual(result.default, {
+      provider: "fake",
+      model: "second",
+      reasoningEffort: " 高 ",
+    });
+    assert.deepEqual(result.rememberedSelections.fake, result.default);
+    assert.equal(saved.thinkingOptionId, "old");
+  } finally {
+    await prefs.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

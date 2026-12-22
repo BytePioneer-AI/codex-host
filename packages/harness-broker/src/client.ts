@@ -57,6 +57,8 @@ import {
   harnessModelRefSchema,
   type HarnessModelCatalog,
   type HarnessModelRef,
+  type HarnessThinkingOptionId,
+  harnessThinkingOptionIdSchema,
   harnessSessionCapabilitiesSchema,
   type HarnessCommandCatalog,
 } from "@codexhost/shared-contracts";
@@ -1119,6 +1121,19 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
         return { status: "notInstalled", error: this.#error(error) };
       return failedInspection(describeBrokerFailure(error, this.harnessId));
     }
+  }
+
+  async normalizeStoredThinkingOptionId(
+    id: HarnessThinkingOptionId,
+    catalog: HarnessModelCatalog,
+    model?: HarnessModelRef,
+  ) {
+    const result = await this.#request(
+      "adapter.normalizeStoredThinkingOptionId",
+      { id, catalog, model },
+      true,
+    );
+    return harnessThinkingOptionIdSchema.nullable().parse(result) ?? undefined;
   }
 
   async normalizeStoredModelRef(ref: HarnessModelRef, catalog: HarnessModelCatalog) {

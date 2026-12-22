@@ -59,7 +59,7 @@ import {
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import { resolveDelegationConfiguration } from "./delegation-configuration.js";
 import { resolveDelegationModelArgument } from "./delegation-model-argument.js";
-import { normalizeStoredModelRef } from "./stored-model-ref.js";
+import { normalizeStoredSelection } from "./stored-model-ref.js";
 import { isPeerOrigin, isSyntheticOrigin, originClientName } from "./external-client-origin.js";
 import { delegationTitle } from "./delegation-title.js";
 import { projectDelegationThreadSnapshot, validateReadOptions } from "./delegation-snapshot.js";
@@ -164,6 +164,11 @@ function statusFromThread(
 }
 
 function validateStart(input: DelegationStartInput): void {
+  if (
+    input.thinkingOptionId !== undefined &&
+    !harnessThinkingOptionIdSchema.safeParse(input.thinkingOptionId).success
+  )
+    throw new DelegationControlError("INVALID_ARGUMENT", "Thinking option ID is invalid");
   if (typeof input.task !== "string" || !input.task.trim())
     throw new DelegationControlError("INVALID_ARGUMENT", "Task must not be empty");
   if (
@@ -447,7 +452,10 @@ export class HarnessDelegationCoordinator {
       );
     }
     const startInput = { ...input, parentThreadId, cwd: path.resolve(selectedCwd) };
-    const inspection = input.model !== undefined ? this.inspect(startInput) : undefined;
+    const inspection =
+      input.model !== undefined || input.thinkingOptionId !== undefined
+        ? this.inspect(startInput)
+        : undefined;
     const inspected = await inspection?.catch(() => undefined);
     const catalog =
       inspected?.inspection.status === "ready" ? inspected.inspection.catalog : undefined;
@@ -455,11 +463,19 @@ export class HarnessDelegationCoordinator {
       input.model === undefined
         ? undefined
         : await resolveDelegationModelArgument(input.model, async () => catalog);
-    const modelForRequest = explicitModel
-      ? ((await normalizeStoredModelRef(explicitModel, catalog, targetHarnessId, adapter)) ??
-        explicitModel)
-      : undefined;
-    const digest = taskDigest({ ...startInput, model: modelForRequest });
+    const normalized = await normalizeStoredSelection(
+      { model: explicitModel, thinkingOptionId: input.thinkingOptionId },
+      catalog,
+      targetHarnessId,
+      adapter,
+      false,
+    );
+    const modelForRequest = normalized.model;
+    const canonicalInput = {
+      ...startInput,
+      ...(normalized.thinkingOptionId ? { thinkingOptionId: normalized.thinkingOptionId } : {}),
+    };
+    const digest = taskDigest({ ...canonicalInput, model: modelForRequest });
     const duplicate = input.requestId
       ? await this.#repository.findDelegationByRequest(input.requestId)
       : await this.#repository.findRecentDelegation({
@@ -481,7 +497,7 @@ export class HarnessDelegationCoordinator {
     if (duplicate) return this.#existingResult(duplicate);
 
     const { deferredThinkingValidation, ...selection } = await this.#resolveConfiguration(
-      startInput,
+      canonicalInput,
       modelForRequest,
       inspection,
     );

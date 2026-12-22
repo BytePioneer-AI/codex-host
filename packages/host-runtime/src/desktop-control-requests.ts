@@ -51,6 +51,8 @@ import {
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
   HARNESS_PREFERENCES_GET_METHOD,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
+  harnessNormalizeSelectionParamsSchema,
   HARNESS_PREFERENCES_PATCH_METHOD,
   harnessAccountInspectParamsSchema,
   harnessAccountInspectResultSchema,
@@ -95,6 +97,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import type { CodexAuthCapability } from "./account/codex-auth.js";
+import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
@@ -442,6 +445,30 @@ export class DesktopControlRequests {
           { allowGitHubStar: this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1" },
         );
         await this.#host.writeJson(rpcEnvelope(request, reply));
+      });
+      return true;
+    }
+    if (request.method === HARNESS_NORMALIZE_SELECTION_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const parsed = harnessNormalizeSelectionParamsSchema.safeParse(request.params);
+        if (!parsed.success) {
+          await this.#host.writeJson(rpcError(request, -32602, "Invalid Harness selection"));
+          return;
+        }
+        const { harnessId, ...saved } = parsed.data;
+        await this.#host.waitForPlugins();
+        const adapter = this.#host.externalAdapters.get(harnessId as ExternalHarnessId);
+        const selection = await normalizeAdapterSelection(adapter, saved);
+        await this.#host.writeJson(
+          rpcEnvelope(request, {
+            result: jsonValueSchema.parse({
+              ...(selection.model ? { model: selection.model } : {}),
+              ...(selection.thinkingOptionId
+                ? { thinkingOptionId: selection.thinkingOptionId }
+                : {}),
+            }),
+          }),
+        );
       });
       return true;
     }

@@ -15,6 +15,7 @@ import {
   clientThreadTreeSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
+  harnessThinkingOptionIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
@@ -601,6 +602,10 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
   it("hands off External A -> External B, defers slash commands, strips prefix on replay, and exposes inspect metadata", async () => {
     const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    Object.assign(claudeAdapter, {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-high" ? harnessThinkingOptionIdSchema.parse("high") : undefined,
+    });
     const fixture = createFixture({
       externalAdapters: new Map([
         ["pi", piAdapter],
@@ -618,7 +623,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       sourceThreadId: sourceId,
       targetHarnessId: "claude-code",
       targetModel: "fake-model-v1.primary",
-      targetThinkingOptionId: "high",
+      targetThinkingOptionId: "old-high",
     });
     const parsed = threadHandoffResultSchema.parse(response.result);
     expect(parsed.threadId).not.toBe(sourceId);
@@ -741,6 +746,10 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
 
   it("hands off to a configured Role with its Harness, Model, Thinking option, prompt, and identity", async () => {
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    Object.assign(piAdapter, {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-high" ? harnessThinkingOptionIdSchema.parse("high") : undefined,
+    });
     const fixture = createFixture({ externalAdapters: new Map([["pi", piAdapter]]) });
     cleanups.push(() => stopFixture(fixture));
     const officialState = {
@@ -772,7 +781,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       name: "Pi Reviewer",
       harnessId: "pi",
       model: "fake-model-v1.primary",
-      thinkingOptionId: "high",
+      thinkingOptionId: "old-high",
     });
     const codexRole = await saveRole(4, {
       ...roleFields,

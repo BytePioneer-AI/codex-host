@@ -234,16 +234,15 @@ function roleModelDisplayName(
   harnessId: string,
   model: string | undefined,
 ): string | undefined {
-  const trimmed = model?.trim();
-  if (!trimmed) return undefined;
+  if (!model?.trim()) return undefined;
   const group = catalog?.groups.find((g) => g.id === harnessId);
-  let key = trimmed;
+  let key = model;
   try {
-    key = roleModelToSelectionKey(trimmed);
+    key = roleModelToSelectionKey(model);
   } catch {
     /* display the raw Role model when unparseable */
   }
-  return roleModelDisplayLabel(group?.models ?? [], key) ?? trimmed;
+  return roleModelDisplayLabel(group?.models ?? [], key) ?? model;
 }
 
 export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
@@ -257,7 +256,7 @@ export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): stri
   const explicitLabel = group.defaultModelLabel?.trim();
   if (explicitLabel) return explicitLabel;
   const matched = group.models.find((m) => m.id === group.defaultModelId);
-  return matched?.name.trim() || group.defaultModelId?.trim() || undefined;
+  return matched?.name.trim() || group.defaultModelId || undefined;
 }
 
 function nextUniqueDisplayName(
@@ -1353,12 +1352,12 @@ function GroupEditorModalContent({
           ...(!isRemoteRoom && item.hostId !== undefined ? { hostId: item.hostId } : {}),
         };
       }
-      const trimmedModel = (item.model ?? "").trim();
+      const model = item.model ?? "";
       const group = harnessGroupFor(itemHostId, item.harnessId);
-      const validEfforts = group ? resolveThinkingEfforts(group, trimmedModel) : [];
-      const rawThinking = (item.thinkingOptionId ?? "").trim();
-      const trimmedThinking =
-        rawThinking.length > 0 && validEfforts.some((effort) => effort.id === rawThinking)
+      const validEfforts = group ? resolveThinkingEfforts(group, model) : [];
+      const rawThinking = item.thinkingOptionId ?? "";
+      const thinkingOptionId =
+        rawThinking.trim().length > 0 && validEfforts.some((effort) => effort.id === rawThinking)
           ? rawThinking
           : "";
       return {
@@ -1367,9 +1366,9 @@ function GroupEditorModalContent({
         displayName,
         ...mixedRemoteFields,
         ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
-        ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
-        ...(trimmedThinking.length > 0
-          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(trimmedThinking) }
+        ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
+        ...(thinkingOptionId.length > 0
+          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(thinkingOptionId) }
           : {}),
         ...(itemWorktreeAllowed && item.worktree ? { worktree: true } : {}),
       };

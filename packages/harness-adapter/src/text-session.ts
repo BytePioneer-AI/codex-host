@@ -886,6 +886,12 @@ export interface HarnessAdapter {
     ref: HarnessModelRef,
     catalog: HarnessModelCatalog,
   ): HarnessModelRef | undefined | Promise<HarnessModelRef | undefined>;
+  /** Maps a historical Thinking ID independently of any legacy Model encoding. */
+  normalizeStoredThinkingOptionId?(
+    id: HarnessThinkingOptionId,
+    catalog: HarnessModelCatalog,
+    model?: HarnessModelRef,
+  ): HarnessThinkingOptionId | undefined | Promise<HarnessThinkingOptionId | undefined>;
   /** Recovers a Thinking option encoded in a stored Model Ref when restoring a migrated Thread. */
   recoverStoredThinkingOption?(
     stored: HarnessModelRef,

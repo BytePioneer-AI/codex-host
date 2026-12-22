@@ -139,6 +139,9 @@ export const en = {
   "computerSwitcher.current": "Current",
   "computerSwitcher.online": "Online",
   "computerSwitcher.connecting": "Connecting…",
+  "computerSwitcher.switching": "Switching…",
+  "computerSwitcher.switchingTo": "Switching to {name}…",
+  "computerSwitcher.connectingTo": "Connecting to {name}…",
   "computerSwitcher.offline": "Offline",
   "computerSwitcher.authError": "Auth error",
   "computerSwitcher.requiresRemoteAccess": "Enable remote access",
@@ -146,6 +149,8 @@ export const en = {
   "computerSwitcher.addComputer": "Add computer…",
   "computerSwitcher.switchFailed": "Could not switch computer",
   "computerSwitcher.switchFailedDetail": "Could not switch computer: {detail}",
+  "computerSwitcher.switchTimedOut":
+    "Timed out connecting to {name}. Check the network or computer status.",
   "computerSwitcher.tunnelUnavailable": "SSH tunnel unavailable",
   "codexDesktop.title": "Official Codex Desktop",
   "codexDesktop.description":
@@ -1830,6 +1835,9 @@ export const zh: Record<ImportLocaleKey, string> = {
   "computerSwitcher.current": "当前",
   "computerSwitcher.online": "在线",
   "computerSwitcher.connecting": "连接中…",
+  "computerSwitcher.switching": "正在切换…",
+  "computerSwitcher.switchingTo": "正在切换至 {name}…",
+  "computerSwitcher.connectingTo": "正在连接 {name}…",
   "computerSwitcher.offline": "离线",
   "computerSwitcher.authError": "认证失效",
   "computerSwitcher.requiresRemoteAccess": "需开启远程访问",
@@ -1837,6 +1845,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "computerSwitcher.addComputer": "添加电脑…",
   "computerSwitcher.switchFailed": "无法切换电脑",
   "computerSwitcher.switchFailedDetail": "无法切换电脑：{detail}",
+  "computerSwitcher.switchTimedOut": "连接 {name} 超时，请检查网络或电脑状态",
   "computerSwitcher.tunnelUnavailable": "SSH 隧道未连接",
   "codexDesktop.title": "官方 Codex Desktop",
   "codexDesktop.description":

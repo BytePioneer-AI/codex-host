@@ -43,7 +43,8 @@
 }
 
 .trigger:hover,
-.trigger[aria-expanded="true"] {
+.trigger[aria-expanded="true"],
+.trigger[data-switching="true"] {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -83,7 +84,35 @@
   height: 26px;
 }
 
+.triggerLabelGroup {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.triggerShimmer {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.triggerShimmerContent {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.triggerShimmerContent > span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .triggerName {
+  display: block;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -91,9 +120,35 @@
   white-space: nowrap;
 }
 
+.triggerStatus {
+  flex: none;
+  font: var(--dsw-font-xxxs-11);
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  animation: trigger-status-in var(--dsw-duration-fast) var(--dsw-ease-out) both;
+}
+
+.triggerTrailing {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
 .triggerChevron {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
+}
+
+@keyframes trigger-status-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .menu {
@@ -151,6 +206,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+.optionSpinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
 @media (pointer: coarse) {
   .trigger {
     min-height: 44px;
@@ -165,5 +228,9 @@
 @media (prefers-reduced-motion: reduce) {
   .trigger {
     transition: none;
+  }
+
+  .triggerStatus {
+    animation: none;
   }
 }

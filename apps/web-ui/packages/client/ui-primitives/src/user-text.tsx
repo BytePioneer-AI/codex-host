@@ -27,6 +27,7 @@ import {
 import { ReferenceIconRegular } from "./ReferenceIcon.tsx";
 import { planUserTextRanges } from "./user-text-ranges.ts";
 import { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
+import type { MarkdownLinkResolver } from "./markdown/MarkdownDelegate.tsx";
 import css from "./user-text.module.css";
 import markdownCss from "./markdown/MarkdownText.module.css";
 
@@ -49,7 +50,7 @@ export interface UserTextReferences {
  * @param references - optional file and skill preview actions; session and command tokens stay labels.
  * @param webLinks - enable HTTP(S) anchors in message bubbles; queue previews stay noninteractive.
  * @param unresolvedLabels - delegation labels from a footer removed before this projection.
- * @param applicationLinks - consumer-owned bare application URL pattern; targets still require resolution.
+ * @param resolveLink - consumer-owned application link resolver, including bare URL boundaries.
  * @returns inline nodes covering the whole text.
  */
 export function projectUserText(
@@ -60,16 +61,10 @@ export function projectUserText(
   references?: UserTextReferences,
   webLinks = false,
   unresolvedLabels: readonly string[] = [],
-  applicationLinks?: RegExp,
+  resolveLink?: MarkdownLinkResolver,
 ): ReactNode {
   const sourceText = restoreDelegationMentionCarriers(text);
-  const ranges = planUserTextRanges(
-    sourceText,
-    sessionLabels,
-    slashNames,
-    webLinks,
-    applicationLinks,
-  );
+  const ranges = planUserTextRanges(sourceText, sessionLabels, slashNames, webLinks, resolveLink);
   const targets =
     sourceText === text
       ? unresolvedLabels.map((label) => ({ label }))

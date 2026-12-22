@@ -507,11 +507,12 @@ describe("Peer remote delegation routing & security boundaries", () => {
   });
 
   it("preserves hostId uniformly across direct HTTP and MCP and blocks unsupported remote operations before touching local threads (P1-2)", async () => {
-    const local = localRegistration("shared-id");
+    const sharedId = "shared）%.";
+    const local = localRegistration(sharedId);
     const remoteCall = vi.fn(async ({ operation }) => {
       if (operation === "read") {
         return {
-          threadId: "shared-id",
+          threadId: sharedId,
           harnessId: "pi",
           status: "completed",
           turn: null,
@@ -520,7 +521,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
         };
       }
       return {
-        threadId: "shared-id",
+        threadId: sharedId,
         turnId: "turn-r",
         harnessId: "pi",
         status: "running",
@@ -532,7 +533,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
     });
     registry.register(local);
 
-    const remoteLink = "thread://shared-id?hostId=remote-peer%3Apeer-b";
+    const remoteLink = "thread://shared%EF%BC%89%25%2E?hostId=remote-peer%3Apeer-b";
 
     // Direct HTTP parses thread:// link and routes remotely instead of passing raw URI to local.
     const httpRead = await routeDelegationRequest(
@@ -543,7 +544,8 @@ describe("Peer remote delegation routing & security boundaries", () => {
         view: "result",
       },
     );
-    expect(httpRead).toMatchObject({ hostId: "remote-peer:peer-b", threadId: "shared-id" });
+    expect(httpRead).toMatchObject({ hostId: "remote-peer:peer-b", threadId: sharedId });
+    expect(remoteCall.mock.calls[0]?.[0]).toMatchObject({ input: { threadId: sharedId } });
     expect(local.read).not.toHaveBeenCalled();
 
     // Conflicting hostId is rejected cleanly.
@@ -556,7 +558,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
 
     // Direct HTTP rejects remote thread:// on file, export, and non-peer watch with UNSUPPORTED without touching local thread.
-    const sshLink = "thread://shared-id?hostId=remote-ssh%3Abox";
+    const sshLink = "thread://shared%EF%BC%89%25%2E?hostId=remote-ssh%3Abox";
     for (const [routePath, body] of [
       ["/v1/thread/file", { threadId: remoteLink, path: "out.txt" }],
       ["/v1/thread/export", { threadId: remoteLink }],

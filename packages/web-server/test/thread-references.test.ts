@@ -71,7 +71,7 @@ it("finds bare Thread URLs without swallowing prose punctuation or embedded sche
   const text =
     "任务 1：codex://threads/target-A，任务 2：(thread://target-B?hostId=local). " +
     "codex://threads/target-C! thread://target-D?hostId=local! codex://threads/encoded%21! " +
-    "见（codex://threads/foo%EF%BC%89）和“thread://bar?hostId=local”的回复。 " +
+    "见（codex://threads/foo%EF%BC%89）和“thread://bar?hostId=local”的回复。 thread://colon?hostId=local: " +
     "codex://threads/encoded%2Did; prefixcodex://threads/ignored " +
     "https://example.com/codex://threads/ignored codex://threads/target-A?";
   const matches = () => [...text.matchAll(THREAD_LINK_PATTERN)].map(([href]) => href);
@@ -83,6 +83,7 @@ it("finds bare Thread URLs without swallowing prose punctuation or embedded sche
     "codex://threads/encoded%21",
     "codex://threads/foo%EF%BC%89",
     "thread://bar?hostId=local",
+    "thread://colon?hostId=local",
     "codex://threads/encoded%2Did",
     "codex://threads/target-A?",
   ]);
@@ -94,6 +95,7 @@ it("finds bare Thread URLs without swallowing prose punctuation or embedded sche
     "encoded!",
     "foo）",
     "bar",
+    "colon",
     "encoded-id",
     undefined,
   ]);
@@ -132,6 +134,7 @@ it("round trips native remote references without using the encoded Web ID as a n
     ["remote-control:机器", "线程/one"],
     ["remote-peer:11111111-2222-4333-8444-555555555555", "peer-thread-1"],
     ["remote-peer:peer-中文", "线程/peer?#()"],
+    ["remote-control:box）!.", "线程）!."],
   ] as const) {
     const reference = threadReferenceOf({
       id: "web-remote:opaque",
@@ -143,7 +146,12 @@ it("round trips native remote references without using the encoded Web ID as a n
     assert.equal(reference.threadId, threadId);
     assert.equal(reference.hostId, hostId);
     const expectedSessionId = remoteSessionId(hostId, threadId);
-    assert.equal(localThreadId(threadReferenceUri(reference)), expectedSessionId);
+    const href = threadReferenceUri(reference);
+    assert.equal(localThreadId(href), expectedSessionId);
+    assert.deepEqual(
+      [...href.matchAll(THREAD_LINK_PATTERN)].map(([match]) => match),
+      [href],
+    );
     assert.deepEqual(parseThreadReferenceDrag(JSON.stringify(reference)), reference);
   }
   for (const invalidHostId of [

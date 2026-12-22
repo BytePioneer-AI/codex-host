@@ -18,14 +18,18 @@ export type HostItemId = z.infer<typeof hostItemIdSchema>;
 
 export const HARNESS_THINKING_OPTION_ID_MAX_LENGTH = 128;
 
+export function isValidHarnessThinkingOptionId(id: string): boolean {
+  return (
+    id.length <= HARNESS_THINKING_OPTION_ID_MAX_LENGTH &&
+    /\S/u.test(id) &&
+    !/\p{Cc}/u.test(id) &&
+    // Unicode mode combines valid UTF-16 pairs before checking for lone surrogates.
+    !/[\uD800-\uDFFF]/u.test(id)
+  );
+}
+
 export const harnessThinkingOptionIdSchema = opaqueIdSchema
-  .refine(
-    (id) => id.length <= HARNESS_THINKING_OPTION_ID_MAX_LENGTH,
-    "Thinking option ID is too long",
-  )
-  .refine((id) => !/\p{Cc}/u.test(id), "Thinking option ID must not contain control characters")
-  // Unicode mode combines valid UTF-16 pairs before checking for lone surrogates.
-  .refine((id) => !/[\uD800-\uDFFF]/u.test(id), "Thinking option ID must be well-formed UTF-16")
+  .refine(isValidHarnessThinkingOptionId, "Invalid Thinking option ID")
   .brand<"HarnessThinkingOptionId">();
 export type HarnessThinkingOptionId = z.infer<typeof harnessThinkingOptionIdSchema>;
 

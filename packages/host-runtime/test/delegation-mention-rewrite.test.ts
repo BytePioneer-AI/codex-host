@@ -135,6 +135,25 @@ describe("delegation mention rewrite", () => {
     expect(mixedBody).toContain("For local targets, run `delegate start --harness <id>`.");
   });
 
+  it.each([
+    ["中文=高,thinking=true", "`中文=高,thinking=true`"],
+    ["a`b``c", "```a`b``c```"],
+    ["`开头", "`` `开头 ``"],
+    ["结尾``", "``` 结尾`` ```"],
+    ["`", "`` ` ``"],
+    ["  两侧  ", "`   两侧   `"],
+    [" 左", "` 左`"],
+    ["右 ", "`右 `"],
+  ])("preserves Model and Thinking %j in CommonMark code spans and edit carriers", (id, span) => {
+    const local = { harnessId: "pi", label: "Pi", model: id, thinking: id };
+    const remote = { ...local, hostId: "remote-peer:studio", label: "Studio" };
+    const request = [local, remote].map(formatDelegationMentionLink).join(" and ");
+    const rewritten = rewriteDelegationMentionText(request);
+    expect(rewritten).toContain(`, Model ${span}, Thinking ${span})`);
+    expect(parseDelegationMentionFooter(rewritten)?.mentions).toEqual([local, remote]);
+    expect(restoreDelegationMentionCarriersForEdit(rewritten)).toBe(request);
+  });
+
   it("preserves multiple distinct Model/Thinking configs on the same Harness and instructs exact flags with no silent fallback", () => {
     const opus = formatDelegationMentionLink({
       harnessId: "claude-code",

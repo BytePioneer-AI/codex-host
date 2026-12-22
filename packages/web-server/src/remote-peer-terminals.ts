@@ -11,6 +11,7 @@ import {
   PEER_TERMINAL_RPC_METHODS,
   PEER_TERMINAL_STREAM_ENDPOINTS,
   PEER_TERMINALS_HEADER,
+  PEER_WORKSPACE_TERMINAL_PREFIX,
   terminalScopeField,
 } from "./peer-terminals-http.ts";
 import { remoteSessionIdentity } from "./remote-sessions.ts";
@@ -26,6 +27,11 @@ export interface RemoteTerminalSessionResolver {
     readonly hostId?: string;
     readonly projectId?: string;
   };
+  resolveBoundDraftsForCanonicalId?(canonicalId: string): readonly {
+    readonly draftId: string;
+    readonly hostId: string;
+    readonly projectId: string;
+  }[];
   peerClient(hostId: string): PeerTerminalEndpoint | undefined;
 }
 
@@ -38,6 +44,7 @@ export interface RemotePeerTerminalsOptions {
   readonly maxConcurrentStreamsPerPeer?: number;
   readonly maxConcurrentStreamsTotal?: number;
   readonly pingIntervalMs?: number;
+  readonly pingMaxMissed?: number;
 }
 
 export type ResolvedRemoteTerminalTarget =
@@ -47,6 +54,7 @@ export type ResolvedRemoteTerminalTarget =
       readonly peer: PeerTerminalEndpoint;
       readonly hostId: string;
       readonly peerScopeId: string;
+      readonly fallbackDraftScopes: readonly string[];
     }
   | {
       readonly kind: "error";
@@ -63,9 +71,22 @@ const DEFAULT_MAX_CONCURRENT_RPC_TOTAL = 24;
 const DEFAULT_MAX_CONCURRENT_STREAMS_PER_PEER = 24;
 const DEFAULT_MAX_CONCURRENT_STREAMS_TOTAL = 64;
 const DEFAULT_PING_INTERVAL_MS = 20_000;
+const DEFAULT_PING_MAX_MISSED = 2;
+const MAX_TRACKED_DRAFT_TERMINALS = 512;
 const REMOTE_SESSION_PREFIX = "web-remote:";
 const REMOTE_DRAFT_PREFIX = "web-remote:draft-";
 const REMOTE_CONTROL_PREFIX = "remote-control:";
+
+function peerCredentialFingerprint(peer: PeerTerminalEndpoint): string {
+  return `${peer.record.origin}\0${peer.record.token}`;
+}
+
+function formatDraftSessionScope(draftSessionId: string, projectId: string): string | undefined {
+  const draftSuffix = draftSessionId.startsWith(REMOTE_DRAFT_PREFIX)
+    ? draftSessionId.slice(REMOTE_DRAFT_PREFIX.length)
+    : draftSessionId.replace(/[^a-zA-Z0-9_-]/gu, "").slice(0, 64);
+  return formatPeerWorkspaceTerminalScope(projectId, draftSuffix);
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -205,10 +226,15 @@ export class RemotePeerTerminals {
   private readonly maxConcurrentStreamsPerPeer: number;
   private readonly maxConcurrentStreamsTotal: number;
   private readonly pingIntervalMs: number;
+  private readonly pingMaxMissed: number;
   private readonly activeRpcByPeer = new Map<string, number>();
   private activeRpcTotal = 0;
-  private readonly activeStreamsByPeer = new Map<string, Set<() => void>>();
+  private readonly activeStreamsByPeer = new Map<
+    string,
+    Set<{ readonly terminate: () => void; readonly credentialFingerprint: string }>
+  >();
   private activeStreamsTotal = 0;
+  private readonly draftTerminalScopes = new Map<string, string>();
 
   constructor(
     private readonly resolver: RemoteTerminalSessionResolver,
@@ -225,6 +251,23 @@ export class RemotePeerTerminals {
     this.maxConcurrentStreamsTotal =
       options.maxConcurrentStreamsTotal ?? DEFAULT_MAX_CONCURRENT_STREAMS_TOTAL;
     this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+    this.pingMaxMissed = Math.max(1, options.pingMaxMissed ?? DEFAULT_PING_MAX_MISSED);
+  }
+
+  private rememberDraftTerminal(hostId: string, terminalId: string, draftScopeId: string): void {
+    if (!draftScopeId.startsWith(PEER_WORKSPACE_TERMINAL_PREFIX)) return;
+    const key = `${hostId}\0${terminalId}`;
+    this.draftTerminalScopes.delete(key);
+    this.draftTerminalScopes.set(key, draftScopeId);
+    while (this.draftTerminalScopes.size > MAX_TRACKED_DRAFT_TERMINALS) {
+      const oldest = this.draftTerminalScopes.keys().next().value;
+      if (oldest === undefined) break;
+      this.draftTerminalScopes.delete(oldest);
+    }
+  }
+
+  private forgetDraftTerminal(hostId: string, terminalId: string): void {
+    this.draftTerminalScopes.delete(`${hostId}\0${terminalId}`);
   }
 
   private acquireRpcSlot(hostId: string): (() => void) | undefined {
@@ -248,7 +291,11 @@ export class RemotePeerTerminals {
     };
   }
 
-  private registerStream(hostId: string, terminate: () => void): (() => void) | undefined {
+  private registerStream(
+    hostId: string,
+    credentialFingerprint: string,
+    terminate: () => void,
+  ): (() => void) | undefined {
     const peerSet = this.activeStreamsByPeer.get(hostId);
     const peerCount = peerSet?.size ?? 0;
     if (
@@ -257,15 +304,18 @@ export class RemotePeerTerminals {
     ) {
       return undefined;
     }
-    const set = peerSet ?? new Set<() => void>();
+    const set =
+      peerSet ??
+      new Set<{ readonly terminate: () => void; readonly credentialFingerprint: string }>();
     if (!peerSet) this.activeStreamsByPeer.set(hostId, set);
-    set.add(terminate);
+    const entry = { terminate, credentialFingerprint };
+    set.add(entry);
     this.activeStreamsTotal += 1;
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      if (set.delete(terminate)) {
+      if (set.delete(entry)) {
         this.activeStreamsTotal = Math.max(0, this.activeStreamsTotal - 1);
         if (set.size === 0) this.activeStreamsByPeer.delete(hostId);
       }
@@ -276,11 +326,35 @@ export class RemotePeerTerminals {
   dropPeer(hostId: string): void {
     const set = this.activeStreamsByPeer.get(hostId);
     if (!set) return;
-    for (const terminate of [...set]) {
+    for (const entry of [...set]) {
       try {
-        terminate();
+        entry.terminate();
       } catch {
         // Ignore teardown errors during peer drop.
+      }
+    }
+  }
+
+  /**
+   * Drop active terminal streams for a peer when it has been removed, disabled, disconnected,
+   * or had its origin/token rotated.
+   */
+  syncPeer(hostId: string): void {
+    const set = this.activeStreamsByPeer.get(hostId);
+    if (!set || set.size === 0) return;
+    const peer = this.resolver.peerClient(hostId);
+    if (!peer || !peer.record.enabled || peer.state !== "connected") {
+      this.dropPeer(hostId);
+      return;
+    }
+    const currentFingerprint = peerCredentialFingerprint(peer);
+    for (const entry of [...set]) {
+      if (entry.credentialFingerprint !== currentFingerprint) {
+        try {
+          entry.terminate();
+        } catch {
+          // Ignore teardown errors during credential rotation.
+        }
       }
     }
   }
@@ -290,9 +364,10 @@ export class RemotePeerTerminals {
     for (const hostId of [...this.activeStreamsByPeer.keys()]) {
       this.dropPeer(hostId);
     }
+    this.draftTerminalScopes.clear();
   }
 
-  resolveTarget(sessionId: string): ResolvedRemoteTerminalTarget {
+  resolveTarget(sessionId: string, terminalId?: string): ResolvedRemoteTerminalTarget {
     if (!isRemoteTerminalScopeId(sessionId)) {
       return { kind: "local" };
     }
@@ -307,6 +382,7 @@ export class RemotePeerTerminals {
 
     let hostId: string;
     let peerScopeId: string;
+    const fallbackDraftScopes: string[] = [];
 
     const parseIdentity = (id: string) => {
       try {
@@ -330,12 +406,13 @@ export class RemotePeerTerminals {
         }
         hostId = canonicalIdentity.hostId;
         peerScopeId = canonicalIdentity.threadId;
+        if (draft.projectId) {
+          const draftScope = formatDraftSessionScope(sessionId, draft.projectId);
+          if (draftScope) fallbackDraftScopes.push(draftScope);
+        }
       } else if (draft.hostId && draft.projectId) {
         hostId = draft.hostId;
-        const draftSuffix = sessionId.startsWith(REMOTE_DRAFT_PREFIX)
-          ? sessionId.slice(REMOTE_DRAFT_PREFIX.length)
-          : sessionId.replace(/[^a-zA-Z0-9_-]/gu, "").slice(0, 64);
-        const formatted = formatPeerWorkspaceTerminalScope(draft.projectId, draftSuffix);
+        const formatted = formatDraftSessionScope(sessionId, draft.projectId);
         if (!formatted) {
           return {
             kind: "error",
@@ -365,6 +442,21 @@ export class RemotePeerTerminals {
       }
       hostId = identity.hostId;
       peerScopeId = identity.threadId;
+      const boundDrafts = this.resolver.resolveBoundDraftsForCanonicalId?.(sessionId) ?? [];
+      for (const bound of boundDrafts) {
+        if (bound.hostId !== hostId) continue;
+        const draftScope = formatDraftSessionScope(bound.draftId, bound.projectId);
+        if (draftScope && !fallbackDraftScopes.includes(draftScope)) {
+          fallbackDraftScopes.push(draftScope);
+        }
+      }
+    }
+
+    if (terminalId) {
+      const trackedDraftScope = this.draftTerminalScopes.get(`${hostId}\0${terminalId}`);
+      if (trackedDraftScope && fallbackDraftScopes.includes(trackedDraftScope)) {
+        peerScopeId = trackedDraftScope;
+      }
     }
 
     if (!hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
@@ -411,7 +503,108 @@ export class RemotePeerTerminals {
       };
     }
 
-    return { kind: "peer", peer, hostId, peerScopeId };
+    return { kind: "peer", peer, hostId, peerScopeId, fallbackDraftScopes };
+  }
+
+  private async callPeerTerminalRpc(
+    peer: PeerTerminalEndpoint,
+    parsed: Record<string, unknown>,
+    payload: Record<string, unknown> | undefined,
+    args: Record<string, unknown> | undefined,
+    rpcId: string,
+    method: string,
+    field: "agentId" | "sessionId",
+    peerScopeId: string,
+    signal: AbortSignal,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly envelope: {
+          type: "server-response";
+          rpcId: string;
+          result: {
+            ok: boolean;
+            value?: unknown;
+            error?: { code: string; message: string; details?: Record<string, unknown> };
+          };
+        };
+      }
+    | {
+        readonly ok: false;
+        readonly code: string;
+        readonly message: string;
+        readonly details?: Record<string, unknown>;
+      }
+  > {
+    const rewrittenBody = JSON.stringify({
+      ...parsed,
+      rpcId,
+      method,
+      payload: {
+        ...payload,
+        args: {
+          ...args,
+          [field]: peerScopeId,
+        },
+      },
+    });
+    const targetOrigin = peer.httpOrigin?.() ?? peer.record.origin;
+    const upstream = await peerOutboundFetch(`${targetOrigin}/api/peer/v1/terminals/rpc`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${peer.record.token}`,
+        "content-type": "application/json",
+      },
+      body: rewrittenBody,
+      redirect: "error",
+      signal,
+      ...peer.outboundFetchOptions?.(),
+    });
+
+    if (upstream.headers.get(PEER_TERMINALS_HEADER) !== "1") {
+      await upstream.body?.cancel().catch(() => undefined);
+      if (upstream.status === 404 || upstream.status === 501) {
+        return {
+          ok: false,
+          code: "terminal/unavailable",
+          message:
+            "Remote host does not support remote sidebar terminals. Please upgrade codexhost on the remote host.",
+          details: { reason: "upgrade-required" },
+        };
+      }
+      if (upstream.status === 401 || upstream.status === 403) {
+        return {
+          ok: false,
+          code: "remote/auth",
+          message: "Remote host authentication failed for terminal access.",
+        };
+      }
+      return {
+        ok: false,
+        code: "remote/unavailable",
+        message: "Remote host returned an unexpected response for terminal request.",
+      };
+    }
+
+    const rawText = await readBoundedText(upstream, this.maxJsonResponseBytes, signal);
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(rawText);
+    } catch {
+      return {
+        ok: false,
+        code: "remote/unavailable",
+        message: "Remote host returned malformed terminal RPC response.",
+      };
+    }
+    if (!isTypertServerResponseEnvelope(envelope) || envelope.rpcId !== rpcId) {
+      return {
+        ok: false,
+        code: "remote/unavailable",
+        message: "Remote host returned an invalid terminal RPC envelope.",
+      };
+    }
+    return { ok: true, envelope };
   }
 
   /**
@@ -442,7 +635,8 @@ export class RemotePeerTerminals {
       typeof parsed.rpcId === "string" && parsed.rpcId.length > 0
         ? parsed.rpcId
         : "invalid-request";
-    const resolved = this.resolveTarget(scopeId);
+    const terminalId = typeof args?.id === "string" && args.id.length > 0 ? args.id : undefined;
+    const resolved = this.resolveTarget(scopeId, terminalId);
     if (resolved.kind === "local") return false;
     if (resolved.kind === "error") {
       writeTypertError(response, rpcId, resolved.code, resolved.message, resolved.details);
@@ -460,19 +654,6 @@ export class RemotePeerTerminals {
       return true;
     }
 
-    const rewrittenBody = JSON.stringify({
-      ...parsed,
-      rpcId,
-      method,
-      payload: {
-        ...payload,
-        args: {
-          ...args,
-          [field]: resolved.peerScopeId,
-        },
-      },
-    });
-
     const { controller: browserAbort, detach } = attachBrowserDisconnectAbort(response, request);
     const timeoutAbort = new AbortController();
     const timer = setTimeout(
@@ -483,74 +664,92 @@ export class RemotePeerTerminals {
     const combinedSignal = AbortSignal.any([browserAbort.signal, timeoutAbort.signal]);
 
     try {
-      const targetOrigin = resolved.peer.httpOrigin?.() ?? resolved.peer.record.origin;
-      const upstream = await peerOutboundFetch(`${targetOrigin}/api/peer/v1/terminals/rpc`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${resolved.peer.record.token}`,
-          "content-type": "application/json",
-        },
-        body: rewrittenBody,
-        redirect: "error",
-        signal: combinedSignal,
-        ...resolved.peer.outboundFetchOptions?.(),
-      });
-
+      const primary = await this.callPeerTerminalRpc(
+        resolved.peer,
+        parsed,
+        payload,
+        args,
+        rpcId,
+        method,
+        field,
+        resolved.peerScopeId,
+        combinedSignal,
+      );
       if (browserAbort.signal.aborted || response.destroyed || response.writableEnded) return true;
-
-      if (upstream.headers.get(PEER_TERMINALS_HEADER) !== "1") {
-        await upstream.body?.cancel().catch(() => undefined);
-        if (upstream.status === 404 || upstream.status === 501) {
-          writeTypertError(
-            response,
-            rpcId,
-            "terminal/unavailable",
-            "Remote host does not support remote sidebar terminals. Please upgrade codexhost on the remote host.",
-            { reason: "upgrade-required" },
-          );
-          return true;
-        }
-        if (upstream.status === 401 || upstream.status === 403) {
-          writeTypertError(
-            response,
-            rpcId,
-            "remote/auth",
-            "Remote host authentication failed for terminal access.",
-          );
-          return true;
-        }
-        writeTypertError(
-          response,
-          rpcId,
-          "remote/unavailable",
-          "Remote host returned an unexpected response for terminal request.",
-        );
+      if (!primary.ok) {
+        writeTypertError(response, rpcId, primary.code, primary.message, primary.details ?? {});
         return true;
       }
 
-      const rawText = await readBoundedText(upstream, this.maxJsonResponseBytes, combinedSignal);
-      if (browserAbort.signal.aborted || response.destroyed || response.writableEnded) return true;
-
-      let envelope: unknown;
-      try {
-        envelope = JSON.parse(rawText);
-      } catch {
-        writeTypertError(
-          response,
-          rpcId,
-          "remote/unavailable",
-          "Remote host returned malformed terminal RPC response.",
-        );
-        return true;
-      }
-      if (!isTypertServerResponseEnvelope(envelope) || envelope.rpcId !== rpcId) {
-        writeTypertError(
-          response,
-          rpcId,
-          "remote/unavailable",
-          "Remote host returned an invalid terminal RPC envelope.",
-        );
-        return true;
+      const envelope = primary.envelope;
+      if (envelope.result.ok) {
+        if (
+          method === "terminal/create" &&
+          resolved.peerScopeId.startsWith(PEER_WORKSPACE_TERMINAL_PREFIX)
+        ) {
+          const createdId =
+            terminalId ??
+            (isPlainObject(envelope.result.value) && typeof envelope.result.value.id === "string"
+              ? envelope.result.value.id
+              : undefined);
+          if (createdId) {
+            this.rememberDraftTerminal(resolved.hostId, createdId, resolved.peerScopeId);
+          }
+        } else if (method === "terminal/close" && terminalId) {
+          this.forgetDraftTerminal(resolved.hostId, terminalId);
+        } else if (method === "terminal/list" && Array.isArray(envelope.result.value)) {
+          if (resolved.peerScopeId.startsWith(PEER_WORKSPACE_TERMINAL_PREFIX)) {
+            for (const item of envelope.result.value) {
+              if (isPlainObject(item) && typeof item.id === "string" && item.id.length > 0) {
+                this.rememberDraftTerminal(resolved.hostId, item.id, resolved.peerScopeId);
+              }
+            }
+          } else if (resolved.fallbackDraftScopes.length > 0) {
+            const merged: unknown[] = [...envelope.result.value];
+            const seenIds = new Set<string>();
+            for (const item of merged) {
+              if (isPlainObject(item) && typeof item.id === "string") seenIds.add(item.id);
+            }
+            const extraResults = await Promise.all(
+              resolved.fallbackDraftScopes.map(async (draftScope) => {
+                try {
+                  const res = await this.callPeerTerminalRpc(
+                    resolved.peer,
+                    parsed,
+                    payload,
+                    args,
+                    `${rpcId}:draft`,
+                    method,
+                    field,
+                    draftScope,
+                    combinedSignal,
+                  );
+                  return { draftScope, res };
+                } catch {
+                  return undefined;
+                }
+              }),
+            );
+            if (browserAbort.signal.aborted || response.destroyed || response.writableEnded) {
+              return true;
+            }
+            for (const entry of extraResults) {
+              if (!entry || !entry.res.ok || !entry.res.envelope.result.ok) continue;
+              if (!Array.isArray(entry.res.envelope.result.value)) continue;
+              for (const item of entry.res.envelope.result.value) {
+                if (!isPlainObject(item) || typeof item.id !== "string" || item.id.length === 0) {
+                  continue;
+                }
+                this.rememberDraftTerminal(resolved.hostId, item.id, entry.draftScope);
+                if (!seenIds.has(item.id)) {
+                  seenIds.add(item.id);
+                  merged.push(item);
+                }
+              }
+            }
+            envelope.result.value = merged;
+          }
+        }
       }
 
       const out = Buffer.from(JSON.stringify(envelope));
@@ -592,22 +791,27 @@ export class RemotePeerTerminals {
     const scopeId = args[field];
     if (!isRemoteTerminalScopeId(scopeId)) return false;
 
-    const resolved = this.resolveTarget(scopeId);
+    const terminalId = typeof args.id === "string" && args.id.length > 0 ? args.id : undefined;
+    const resolved = this.resolveTarget(scopeId, terminalId);
     if (resolved.kind === "local") return false;
     if (resolved.kind === "error") {
       sink.fail(resolved.code, resolved.message, resolved.details);
       return true;
     }
+    if (terminalId && resolved.peerScopeId.startsWith(PEER_WORKSPACE_TERMINAL_PREFIX)) {
+      this.rememberDraftTerminal(resolved.hostId, terminalId, resolved.peerScopeId);
+    }
 
     const connectAbort = new AbortController();
     let upstreamWs: WebSocket | undefined;
     let pingTimer: ReturnType<typeof setInterval> | undefined;
+    let missedPongs = 0;
     let closed = false;
     let releaseStream: (() => void) | undefined;
 
     const upstreamStreamId = `peer-term-${randomUUID()}`;
 
-    const cleanup = (sendCancel: boolean): void => {
+    const cleanup = (sendCancel: boolean, forceTerminate = false): void => {
       if (closed) return;
       closed = true;
       if (pingTimer !== undefined) {
@@ -620,6 +824,14 @@ export class RemotePeerTerminals {
       if (upstreamWs !== undefined) {
         const ws = upstreamWs;
         upstreamWs = undefined;
+        if (forceTerminate) {
+          try {
+            ws.terminate();
+          } catch {
+            // Ignore terminate errors during teardown.
+          }
+          return;
+        }
         try {
           if (sendCancel && ws.readyState === ws.OPEN) {
             ws.send(JSON.stringify({ type: "cancel", streamId: upstreamStreamId }));
@@ -641,14 +853,19 @@ export class RemotePeerTerminals {
       code: string,
       message: string,
       details: Record<string, unknown> = {},
+      forceTerminate = false,
     ): void => {
-      cleanup(false);
+      cleanup(false, forceTerminate);
       if (!sink.closed) sink.fail(code, message, details);
     };
 
-    releaseStream = this.registerStream(resolved.hostId, () => {
-      failAndClose("remote/offline", "Remote host disconnected.", { hostId: resolved.hostId });
-    });
+    releaseStream = this.registerStream(
+      resolved.hostId,
+      peerCredentialFingerprint(resolved.peer),
+      () => {
+        failAndClose("remote/offline", "Remote host disconnected.", { hostId: resolved.hostId });
+      },
+    );
     if (!releaseStream) {
       sink.fail(
         "remote/busy",
@@ -706,12 +923,26 @@ export class RemotePeerTerminals {
           }
 
           pingTimer = setInterval(() => {
-            if (ws.readyState === ws.OPEN) {
-              try {
-                ws.send(JSON.stringify({ type: "ping", streamId: upstreamStreamId }));
-              } catch {
-                // Handled by socket close/error.
-              }
+            if (closed || sink.closed || ws.readyState !== ws.OPEN) return;
+            if (missedPongs >= this.pingMaxMissed) {
+              failAndClose(
+                "remote/offline",
+                "Remote terminal heartbeat timed out.",
+                { reason: "heartbeat-timeout", hostId: resolved.hostId },
+                true,
+              );
+              return;
+            }
+            missedPongs += 1;
+            try {
+              ws.send(JSON.stringify({ type: "ping", streamId: upstreamStreamId }));
+            } catch {
+              failAndClose(
+                "remote/offline",
+                "Remote terminal heartbeat failed.",
+                { reason: "heartbeat-failed", hostId: resolved.hostId },
+                true,
+              );
             }
           }, this.pingIntervalMs);
           pingTimer.unref?.();
@@ -756,7 +987,10 @@ export class RemotePeerTerminals {
             return;
           }
           if (!isPlainObject(msg) || msg.streamId !== upstreamStreamId) return;
-          if (msg.type === "pong") return;
+          if (msg.type === "pong") {
+            missedPongs = 0;
+            return;
+          }
           if (msg.type === "item") {
             sink.push(msg.value);
           } else if (msg.type === "end") {

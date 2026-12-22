@@ -865,22 +865,33 @@ const peerPortForwardServer = new PeerPortForwardServer({
   },
 });
 peerManager.onChange = (hostId) => {
-  if (hostId !== undefined && peerManager.client(hostId)?.record.enabled !== true) {
-    peerPortForwardClient.closePeer(hostId);
+  if (hostId !== undefined) {
+    if (peerManager.client(hostId)?.record.enabled !== true) {
+      peerPortForwardClient.closePeer(hostId);
+    }
+    remoteTerminals.syncPeer(hostId);
   }
   stateVector.bumpMany(["catalogRev", "workspaceRev"]);
   remoteSessions.hostsChanged(hostId);
 };
 const previousPeerOnConnection = peerManager.onConnection;
 peerManager.onConnection = (hostId, online) => {
-  if (!online) peerPortForwardClient.closePeer(hostId);
+  if (!online) {
+    peerPortForwardClient.closePeer(hostId);
+    if (peerManager.client(hostId)?.state !== "connected") {
+      remoteTerminals.dropPeer(hostId);
+    }
+  }
   previousPeerOnConnection?.(hostId, online);
 };
 peerManager.onPeerRemoved = (hostId) => {
-  workspaces.removeRemoteHostOrder(hostId);
-  peerPortForwardClient.closePeer(hostId);
-  remoteTerminals.dropPeer(hostId);
-  stateVector.bumpMany(["catalogRev", "workspaceRev"]);
+  try {
+    workspaces.removeRemoteHostOrder(hostId);
+  } finally {
+    peerPortForwardClient.closePeer(hostId);
+    remoteTerminals.dropPeer(hostId);
+    stateVector.bumpMany(["catalogRev", "workspaceRev"]);
+  }
 };
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);
@@ -1732,6 +1743,11 @@ server.on("upgrade", (request, socket, head) => {
       streams.attach(ws, trust.isRelay(request), upgradeLocal),
     );
   } else if (path === "/api/peer/v1/terminals/mux") {
+    if (upgradeCredential === undefined) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     const peerTerminalsEnabled =
       Boolean(dsh) && process.env.CODEXHOST_DISABLE_PEER_TERMINALS !== "1";
     if (!peerTerminalsEnabled || !dsh) {

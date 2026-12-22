@@ -29,6 +29,7 @@ const REMOTE_SESSION_PREFIX = "web-remote:";
 const REMOTE_CONTROL_PREFIX = "remote-control:";
 const MAX_RPC_BODY_BYTES = 1024 * 1024;
 const STREAM_INPUT_BYTES = 256 * 1024;
+const DEFAULT_MAX_DOWNLINK_BUFFERED_BYTES = 2 * 1024 * 1024;
 const PEER_WORKSPACE_SCOPE_PATTERN =
   /^peer-workspace:([a-zA-Z0-9_.:-]{1,128}):([a-zA-Z0-9_-]{1,128})$/u;
 
@@ -72,6 +73,7 @@ export interface PeerTerminalsDsh {
 export interface PeerTerminalsDeps {
   readonly enabled: boolean;
   readonly dsh?: PeerTerminalsDsh | undefined;
+  readonly maxDownlinkBufferedBytes?: number | undefined;
   resolveTerminalWorkspaceRoot(
     scopeId: string,
     signal?: AbortSignal,
@@ -171,17 +173,6 @@ export async function servePeerTerminalsRpc(
     );
     return;
   }
-  if (!deps.enabled || !deps.dsh) {
-    sendTypertError(
-      response,
-      "invalid-request",
-      "terminal/unavailable",
-      "Remote peer terminals are disabled on this host.",
-      { reason: "disabled" },
-      503,
-    );
-    return;
-  }
 
   const lifetime = new AbortController();
   const abort = () => {
@@ -226,6 +217,17 @@ export async function servePeerTerminalsRpc(
       typeof parsed.rpcId === "string" && parsed.rpcId.length > 0
         ? parsed.rpcId
         : "invalid-request";
+    if (!deps.enabled || !deps.dsh) {
+      sendTypertError(
+        response,
+        rpcId,
+        "terminal/unavailable",
+        "Remote peer terminals are disabled on this host.",
+        { reason: "disabled" },
+        503,
+      );
+      return;
+    }
     const method = parsed.method;
     if (typeof method !== "string" || !PEER_TERMINAL_RPC_METHODS.has(method)) {
       sendTypertError(
@@ -301,15 +303,30 @@ export async function servePeerTerminalsRpc(
  * (`/api/peer/v1/terminals/mux`). Only `terminal/attach` and `terminal/retain` are allowed.
  */
 export function attachPeerTerminalsMux(socket: WebSocket, deps: PeerTerminalsDeps): void {
+  const streams = new Map<
+    string,
+    { sink: StreamSink; inbox: DshStreamUplink; close: () => void }
+  >();
+  let socketClosed = false;
+  const closeAllStreams = (): void => {
+    if (socketClosed) return;
+    socketClosed = true;
+    for (const stream of [...streams.values()]) stream.close();
+  };
+
+  socket.on("error", (error) => {
+    console.warn("[peer-terminals-mux] socket error:", error);
+    closeAllStreams();
+  });
+  socket.on("close", closeAllStreams);
+
   if (!deps.enabled || !deps.dsh) {
     socket.close(1013, "Peer terminals unavailable");
     return;
   }
   const dsh = deps.dsh;
-  const streams = new Map<
-    string,
-    { sink: StreamSink; inbox: DshStreamUplink; close: () => void }
-  >();
+  const maxDownlinkBufferedBytes =
+    deps.maxDownlinkBufferedBytes ?? DEFAULT_MAX_DOWNLINK_BUFFERED_BYTES;
 
   const send = (message: unknown): void => {
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
@@ -357,11 +374,7 @@ export function attachPeerTerminalsMux(socket: WebSocket, deps: PeerTerminalsDep
       const args = payload && isPlainObject(payload.args) ? payload.args : {};
       const field = terminalScopeField(endpoint);
       const scopeId = args[field];
-      if (
-        typeof scopeId !== "string" ||
-        scopeId.trim().length === 0 ||
-        isNestedRemoteTerminalScope(scopeId)
-      ) {
+      if (typeof scopeId !== "string" || scopeId.trim().length === 0) {
         send({
           type: "error",
           streamId,
@@ -369,6 +382,18 @@ export function attachPeerTerminalsMux(socket: WebSocket, deps: PeerTerminalsDep
             code: "terminal/unavailable",
             message: "Invalid remote terminal session scope.",
             details: {},
+          },
+        });
+        return;
+      }
+      if (isNestedRemoteTerminalScope(scopeId)) {
+        send({
+          type: "error",
+          streamId,
+          error: {
+            code: "terminal/unavailable",
+            message: "Nested remote terminal access is not supported.",
+            details: { reason: "nested-remote" },
           },
         });
         return;
@@ -407,7 +432,35 @@ export function attachPeerTerminalsMux(socket: WebSocket, deps: PeerTerminalsDep
           return closed;
         },
         push(value) {
-          if (!closed) send({ type: "item", streamId, value });
+          if (closed) return;
+          if (socket.readyState !== socket.OPEN) {
+            close();
+            return;
+          }
+          const frame = JSON.stringify({ type: "item", streamId, value });
+          const frameBytes = Buffer.byteLength(frame, "utf8");
+          if (socket.bufferedAmount + frameBytes > maxDownlinkBufferedBytes) {
+            close();
+            if (socket.readyState === socket.OPEN) {
+              try {
+                socket.send(
+                  JSON.stringify({
+                    type: "error",
+                    streamId,
+                    error: {
+                      code: "remote/slow-consumer",
+                      message: "Remote terminal connection is too slow to keep up with output.",
+                      details: { reason: "backpressure" },
+                    },
+                  }),
+                );
+              } catch {
+                // Ignore send errors on saturated socket.
+              }
+            }
+            return;
+          }
+          socket.send(frame);
         },
         end() {
           if (closed) return;
@@ -460,9 +513,5 @@ export function attachPeerTerminalsMux(socket: WebSocket, deps: PeerTerminalsDep
     } else if (message.type === "cancel") {
       streams.get(streamId)?.close();
     }
-  });
-
-  socket.on("close", () => {
-    for (const stream of [...streams.values()]) stream.close();
   });
 }

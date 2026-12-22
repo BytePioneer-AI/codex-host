@@ -21,7 +21,10 @@ function decodeBase64UrlUtf8(input: string): string | undefined {
   }
 }
 
-function preferenceKey(sessionId?: string): string {
+function preferenceKey(sessionId?: string, hostId?: string): string {
+  if (typeof hostId === "string" && hostId.length > 0) {
+    return `${KEY}.${hostId}`;
+  }
   if (typeof sessionId === "string" && sessionId.startsWith(REMOTE_SESSION_PREFIX)) {
     const decoded = decodeBase64UrlUtf8(sessionId.slice(REMOTE_SESSION_PREFIX.length));
     if (decoded !== undefined) {
@@ -41,13 +44,14 @@ function preferenceKey(sessionId?: string): string {
 /**
  * Read the browser preference scoped to the session's host.
  * @param sessionId - optional Session identity; remote peers use host-scoped storage.
+ * @param hostId - optional Remote host identity (e.g. for remote workspace drafts).
  * @returns the last selected shell path, or null when storage is unavailable.
  */
-export function preferredShell(sessionId?: string): string | null {
+export function preferredShell(sessionId?: string, hostId?: string): string | null {
   try {
     return typeof localStorage === "undefined"
       ? null
-      : localStorage.getItem(scopeTerminalStoragePrefix(preferenceKey(sessionId)));
+      : localStorage.getItem(scopeTerminalStoragePrefix(preferenceKey(sessionId, hostId)));
   } catch (_storageUnavailable) {
     return null;
   }
@@ -57,11 +61,12 @@ export function preferredShell(sessionId?: string): string | null {
  * Remember the selected shell without making storage a startup dependency.
  * @param path - verified executable path offered by the Host.
  * @param sessionId - optional Session identity; remote peers use host-scoped storage.
+ * @param hostId - optional Remote host identity (e.g. for remote workspace drafts).
  */
-export function rememberShell(path: string, sessionId?: string): void {
+export function rememberShell(path: string, sessionId?: string, hostId?: string): void {
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem(scopeTerminalStoragePrefix(preferenceKey(sessionId)), path);
+      localStorage.setItem(scopeTerminalStoragePrefix(preferenceKey(sessionId, hostId)), path);
     }
   } catch (_storageUnavailable) {
     /* Private browsing or quota failure leaves this launch usable. */

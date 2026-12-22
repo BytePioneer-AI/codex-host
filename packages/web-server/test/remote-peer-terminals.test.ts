@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { describe, it } from "node:test";
 import { EventEmitter } from "node:events";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { createDshStreamUplink } from "@codexhost/dsh-web-backend/stream-input";
 import {
   attachPeerTerminalsMux,
@@ -461,6 +461,109 @@ describe("remote peer terminals", () => {
       });
       assert.equal(forbiddenRes.status, 403);
       assert.equal(forbiddenRes.headers.get(PEER_TERMINALS_HEADER), "1");
+
+      // 5) Nested remote scope rejected with reason=nested-remote on allowed RPC method even if resolvable
+      const nestedScope = remoteSessionId("remote-peer:other", "nested-thread");
+      const nestedPeerServer = await startPeerTerminalServer({
+        token: "peer-secret",
+        knownScopes: { [nestedScope]: "/home/dev/project" },
+        dsh: peerDsh,
+      });
+      try {
+        const nestedRpcRes = await fetch(`${nestedPeerServer.origin}/api/peer/v1/terminals/rpc`, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer peer-secret",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            type: "client-request",
+            rpcId: "rpc-nested-1",
+            method: "terminal/environment",
+            payload: { args: { agentId: nestedScope } },
+          }),
+        });
+        assert.equal(nestedRpcRes.status, 400);
+        const nestedRpcJson = (await nestedRpcRes.json()) as {
+          rpcId: string;
+          result: { ok: boolean; error: { code: string; details: { reason?: string } } };
+        };
+        assert.equal(nestedRpcJson.rpcId, "rpc-nested-1");
+        assert.equal(nestedRpcJson.result.ok, false);
+        assert.equal(nestedRpcJson.result.error.details.reason, "nested-remote");
+
+        // Same single-hop check on mux open
+        const wsOrigin = nestedPeerServer.origin.replace(/^http:/, "ws:");
+        const nestedWs = new WebSocket(`${wsOrigin}/api/peer/v1/terminals/mux`, {
+          headers: { authorization: "Bearer peer-secret" },
+        });
+        const muxError = await new Promise<{
+          type: string;
+          streamId: string;
+          error: { code: string; details: { reason?: string } };
+        }>((resolve, reject) => {
+          nestedWs.once("open", () => {
+            nestedWs.send(
+              JSON.stringify({
+                type: "open",
+                streamId: "s-nested-1",
+                endpoint: "terminal/attach",
+                payload: { args: { agentId: nestedScope, id: "t-1" } },
+              }),
+            );
+          });
+          nestedWs.once("message", (data) => {
+            resolve(JSON.parse(String(data)));
+          });
+          nestedWs.once("error", reject);
+        });
+        nestedWs.close();
+        assert.equal(muxError.type, "error");
+        assert.equal(muxError.streamId, "s-nested-1");
+        assert.equal(muxError.error.details.reason, "nested-remote");
+      } finally {
+        await nestedPeerServer.close();
+      }
+
+      // 6) Disabled peer returns 503 with the matching request rpcId so Hub preserves reason=disabled
+      const disabledPeerServer = await startPeerTerminalServer({
+        token: "peer-secret",
+        enabled: false,
+        knownScopes: { "thread-42": "/home/dev/project" },
+        dsh: peerDsh,
+      });
+      try {
+        const disabledEndpoint: PeerTerminalEndpoint = {
+          ...peerEndpoint,
+          record: { ...peerEndpoint.record, origin: disabledPeerServer.origin },
+        };
+        const disabledTerminals = new RemotePeerTerminals({
+          resolveDraftCanonicalId: () => ({ isDraft: false }),
+          peerClient: (hostId) => (hostId === "remote-peer:ubuntu" ? disabledEndpoint : undefined),
+        });
+        const disabledResp = createMockResponse();
+        await disabledTerminals.handleApiRequest(
+          createMockRequest(),
+          JSON.stringify({
+            type: "client-request",
+            rpcId: "rpc-disabled-1",
+            method: "terminal/environment",
+            payload: { args: { agentId: remoteSessionId("remote-peer:ubuntu", "thread-42") } },
+          }),
+          disabledResp.res,
+        );
+        const disabledDone = await disabledResp.done;
+        const disabledJson = JSON.parse(disabledDone.body) as {
+          rpcId: string;
+          result: { ok: boolean; error: { code: string; details: { reason?: string } } };
+        };
+        assert.equal(disabledJson.rpcId, "rpc-disabled-1");
+        assert.equal(disabledJson.result.ok, false);
+        assert.equal(disabledJson.result.error.code, "terminal/unavailable");
+        assert.equal(disabledJson.result.error.details.reason, "disabled");
+      } finally {
+        await disabledPeerServer.close();
+      }
     } finally {
       await peerServer.close();
     }
@@ -592,6 +695,418 @@ describe("remote peer terminals", () => {
       // dropPeer terminates remaining active retain stream
       terminals.dropPeer("remote-peer:ubuntu");
       assert.equal(retainSink.failed?.code, "remote/offline");
+      terminals.close();
+    } finally {
+      await peerServer.close();
+    }
+  });
+
+  it("cleans up peer mux streams on socket error and enforces downlink backpressure", async () => {
+    let streamClosedOnError = false;
+    let streamClosedOnBackpressure = false;
+    let capturedSink: StreamSink | undefined;
+
+    const fakeSocket = Object.assign(new EventEmitter(), {
+      OPEN: 1,
+      readyState: 1,
+      bufferedAmount: 0,
+      sent: [] as string[],
+      send(data: string) {
+        this.sent.push(data);
+      },
+      close() {
+        this.readyState = 3;
+      },
+    });
+
+    attachPeerTerminalsMux(fakeSocket as unknown as WebSocket, {
+      enabled: true,
+      maxDownlinkBufferedBytes: 64,
+      resolveTerminalWorkspaceRoot: () => "/home/dev/project",
+      dsh: {
+        handleApiRequest: async () => false,
+        stream(_endpoint, args, sink) {
+          capturedSink = sink;
+          sink.onClose(() => {
+            if (args.id === "term-err") streamClosedOnError = true;
+            if (args.id === "term-bp") streamClosedOnBackpressure = true;
+          });
+          return true;
+        },
+      },
+    });
+
+    // 1) Backpressure closes stream and emits remote/slow-consumer instead of silently dropping
+    fakeSocket.emit(
+      "message",
+      JSON.stringify({
+        type: "open",
+        streamId: "s-bp",
+        endpoint: "terminal/attach",
+        payload: { args: { agentId: "thread-1", id: "term-bp" } },
+      }),
+    );
+    await waitFor(() => capturedSink !== undefined);
+    fakeSocket.bufferedAmount = 128;
+    capturedSink!.push({ type: "output", data: "x".repeat(100) });
+    assert.equal(streamClosedOnBackpressure, true);
+    const bpFrame = JSON.parse(fakeSocket.sent[fakeSocket.sent.length - 1] ?? "{}") as {
+      type: string;
+      streamId: string;
+      error?: { code?: string; details?: { reason?: string } };
+    };
+    assert.equal(bpFrame.type, "error");
+    assert.equal(bpFrame.streamId, "s-bp");
+    assert.equal(bpFrame.error?.code, "remote/slow-consumer");
+    assert.equal(bpFrame.error?.details?.reason, "backpressure");
+
+    // 2) Socket error does not throw uncaught and closes active streams idempotently
+    capturedSink = undefined;
+    fakeSocket.bufferedAmount = 0;
+    fakeSocket.emit(
+      "message",
+      JSON.stringify({
+        type: "open",
+        streamId: "s-err",
+        endpoint: "terminal/attach",
+        payload: { args: { agentId: "thread-1", id: "term-err" } },
+      }),
+    );
+    await waitFor(() => capturedSink !== undefined);
+    assert.doesNotThrow(() => {
+      fakeSocket.emit("error", new Error("simulated socket reset"));
+    });
+    assert.equal(streamClosedOnError, true);
+  });
+
+  it("drops active terminal streams on peer disable, token rotation, and heartbeat pong timeout", async () => {
+    const wss = new WebSocketServer({ noServer: true });
+    let respondToPing = true;
+    const server = createServer((_req, res) => res.writeHead(404).end());
+    server.on("upgrade", (req, socket, head) => {
+      if (req.url !== "/api/peer/v1/terminals/mux") {
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on("message", (data) => {
+          const msg = JSON.parse(String(data)) as { type?: string; streamId?: string };
+          if (msg.type === "open" && msg.streamId) {
+            ws.send(
+              JSON.stringify({ type: "item", streamId: msg.streamId, value: { type: "retained" } }),
+            );
+          } else if (msg.type === "ping" && msg.streamId && respondToPing) {
+            ws.send(JSON.stringify({ type: "pong", streamId: msg.streamId }));
+          }
+        });
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${String((server.address() as { port: number }).port)}`;
+
+    try {
+      let currentPeer: PeerTerminalEndpoint | undefined = {
+        record: {
+          peerId: "ubuntu",
+          name: "Ubuntu",
+          origin,
+          token: "tok-1",
+          transportKind: "lan",
+          enabled: true,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+        state: "connected",
+        manifest: {
+          version: "0.36.0",
+          platform: "linux",
+          hostname: "ubuntu-box",
+          epoch: "ep-1",
+          projects: [],
+          capabilities: { terminals: 1 },
+        },
+        outboundFetchOptions: () => ({ allowLoopback: true }),
+      };
+
+      const terminals = new RemotePeerTerminals(
+        {
+          resolveDraftCanonicalId: () => ({ isDraft: false }),
+          peerClient: (hostId) => (hostId === "remote-peer:ubuntu" ? currentPeer : undefined),
+        },
+        { pingIntervalMs: 30, pingMaxMissed: 2, maxConcurrentStreamsPerPeer: 1 },
+      );
+
+      // 1) Token rotation drops existing stream via syncPeer
+      const sink1 = createMockSink(false);
+      assert.equal(
+        terminals.handleStream(
+          "terminal/retain",
+          { sessionId: remoteSessionId("remote-peer:ubuntu", "t1"), id: "term-1" },
+          sink1.sink,
+        ),
+        true,
+      );
+      await waitFor(() => sink1.pushed.length >= 1);
+      currentPeer = {
+        ...currentPeer,
+        record: { ...currentPeer.record, token: "tok-2" },
+      };
+      terminals.syncPeer("remote-peer:ubuntu");
+      assert.equal(sink1.failed?.code, "remote/offline");
+
+      // 2) Disabling peer drops existing stream via syncPeer
+      const sink2 = createMockSink(false);
+      assert.equal(
+        terminals.handleStream(
+          "terminal/retain",
+          { sessionId: remoteSessionId("remote-peer:ubuntu", "t1"), id: "term-2" },
+          sink2.sink,
+        ),
+        true,
+      );
+      await waitFor(() => sink2.pushed.length >= 1);
+      currentPeer = {
+        ...currentPeer,
+        record: { ...currentPeer.record, enabled: false },
+      };
+      terminals.syncPeer("remote-peer:ubuntu");
+      assert.equal(sink2.failed?.code, "remote/offline");
+
+      // 3) Heartbeat pong timeout terminates stream and frees concurrency slot
+      currentPeer = {
+        ...currentPeer,
+        record: { ...currentPeer.record, enabled: true },
+      };
+      respondToPing = false;
+      const sink3 = createMockSink(false);
+      assert.equal(
+        terminals.handleStream(
+          "terminal/retain",
+          { sessionId: remoteSessionId("remote-peer:ubuntu", "t1"), id: "term-3" },
+          sink3.sink,
+        ),
+        true,
+      );
+      await waitFor(() => sink3.pushed.length >= 1);
+      await waitFor(() => sink3.failed !== undefined, 2_000);
+      assert.equal(sink3.failed?.code, "remote/offline");
+      assert.equal(
+        (sink3.failed?.details as { reason?: string } | undefined)?.reason,
+        "heartbeat-timeout",
+      );
+
+      // Concurrency slot (maxConcurrentStreamsPerPeer = 1) was released after timeout
+      respondToPing = true;
+      const sink4 = createMockSink(false);
+      assert.equal(
+        terminals.handleStream(
+          "terminal/retain",
+          { sessionId: remoteSessionId("remote-peer:ubuntu", "t1"), id: "term-4" },
+          sink4.sink,
+        ),
+        true,
+      );
+      await waitFor(() => sink4.pushed.length >= 1);
+      terminals.close();
+    } finally {
+      for (const client of wss.clients) client.close();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("preserves draft terminals after first-message session binding alongside bound-session terminals", async () => {
+    const terminalsByScope = new Map<string, Map<string, { id: string; title: string }>>();
+    const attachedScopes: Array<{ scope: string; id: string }> = [];
+
+    const peerDsh: PeerTerminalsDsh = {
+      async handleApiRequest(_req, body, response) {
+        const parsed = JSON.parse(body) as {
+          rpcId: string;
+          method: string;
+          payload?: { args?: Record<string, unknown> };
+        };
+        const args = parsed.payload?.args ?? {};
+        const scope = String(args.sessionId ?? args.agentId ?? "");
+        const id = typeof args.id === "string" ? args.id : "";
+        let result: { ok: boolean; value?: unknown; error?: { code: string; message: string } };
+
+        if (parsed.method === "terminal/create") {
+          let map = terminalsByScope.get(scope);
+          if (!map) {
+            map = new Map();
+            terminalsByScope.set(scope, map);
+          }
+          const info = { id, title: `term-${id}` };
+          map.set(id, info);
+          result = { ok: true, value: info };
+        } else if (parsed.method === "terminal/list") {
+          result = { ok: true, value: [...(terminalsByScope.get(scope)?.values() ?? [])] };
+        } else if (parsed.method === "terminal/close") {
+          const existed = terminalsByScope.get(scope)?.delete(id) ?? false;
+          result = existed
+            ? { ok: true, value: { closed: true } }
+            : { ok: false, error: { code: "terminal/not-found", message: "No such terminal" } };
+        } else {
+          result = { ok: true, value: {} };
+        }
+
+        const payload = Buffer.from(
+          JSON.stringify({ type: "server-response", rpcId: parsed.rpcId, result }),
+        );
+        response
+          .writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": String(payload.byteLength),
+          })
+          .end(payload);
+        return true;
+      },
+      stream(endpoint, args, sink) {
+        const scope = String(args.sessionId ?? args.agentId ?? "");
+        const id = String(args.id ?? "");
+        if (endpoint === "terminal/attach") {
+          if (!terminalsByScope.get(scope)?.has(id)) {
+            sink.fail("terminal/not-found", "Terminal missing");
+            return true;
+          }
+          attachedScopes.push({ scope, id });
+          sink.push({ type: "snapshot", id, scope });
+          return true;
+        }
+        return false;
+      },
+    };
+
+    const peerServer = await startPeerTerminalServer({
+      token: "peer-draft-secret",
+      knownScopes: {
+        "peer-workspace:proj-1:d1": "/home/dev/project",
+        "thread-99": "/home/dev/project",
+      },
+      dsh: peerDsh,
+    });
+
+    try {
+      const peerEndpoint: PeerTerminalEndpoint = {
+        record: {
+          peerId: "ubuntu",
+          name: "Ubuntu",
+          origin: peerServer.origin,
+          token: "peer-draft-secret",
+          transportKind: "lan",
+          enabled: true,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+        state: "connected",
+        manifest: {
+          version: "0.36.0",
+          platform: "linux",
+          hostname: "ubuntu-box",
+          epoch: "ep-1",
+          projects: [],
+          capabilities: { terminals: 1 },
+        },
+        outboundFetchOptions: () => ({ allowLoopback: true }),
+      };
+
+      const canonicalSessionId = remoteSessionId("remote-peer:ubuntu", "thread-99");
+      let boundCanonicalId: string | undefined;
+
+      const terminals = new RemotePeerTerminals({
+        resolveDraftCanonicalId: (sessionId) =>
+          sessionId === "web-remote:draft-d1"
+            ? {
+                isDraft: true,
+                hostId: "remote-peer:ubuntu",
+                projectId: "proj-1",
+                ...(boundCanonicalId ? { canonicalId: boundCanonicalId } : {}),
+              }
+            : { isDraft: false },
+        resolveBoundDraftsForCanonicalId: (canonicalId) =>
+          boundCanonicalId && canonicalId === boundCanonicalId
+            ? [
+                {
+                  draftId: "web-remote:draft-d1",
+                  hostId: "remote-peer:ubuntu",
+                  projectId: "proj-1",
+                },
+              ]
+            : [],
+        peerClient: (hostId) => (hostId === "remote-peer:ubuntu" ? peerEndpoint : undefined),
+      });
+
+      const callRpc = async (method: string, args: Record<string, unknown>) => {
+        const resp = createMockResponse();
+        await terminals.handleApiRequest(
+          createMockRequest(),
+          JSON.stringify({
+            type: "client-request",
+            rpcId: `rpc-${method}-${Math.random()}`,
+            method,
+            payload: { args },
+          }),
+          resp.res,
+        );
+        const done = await resp.done;
+        return JSON.parse(done.body) as { result: { ok: boolean; value?: unknown } };
+      };
+
+      // 1) Create terminal while still in draft
+      const createdDraft = await callRpc("terminal/create", {
+        agentId: "web-remote:draft-d1",
+        id: "term-draft",
+      });
+      assert.equal(createdDraft.result.ok, true);
+      assert.equal(terminalsByScope.get("peer-workspace:proj-1:d1")?.has("term-draft"), true);
+
+      // 2) First message binds draft to canonical thread-99
+      boundCanonicalId = canonicalSessionId;
+
+      // 3) Create a second terminal on the bound session -> targets thread-99
+      const createdBound = await callRpc("terminal/create", {
+        agentId: canonicalSessionId,
+        id: "term-bound",
+      });
+      assert.equal(createdBound.result.ok, true);
+      assert.equal(terminalsByScope.get("thread-99")?.has("term-bound"), true);
+
+      // 4) terminal/list via canonical session returns BOTH term-bound and term-draft
+      const listed = await callRpc("terminal/list", { sessionId: canonicalSessionId });
+      assert.equal(listed.result.ok, true);
+      const listedIds = ((listed.result.value as Array<{ id: string }>) ?? [])
+        .map((x) => x.id)
+        .sort();
+      assert.deepEqual(listedIds, ["term-bound", "term-draft"]);
+
+      // 5) Reattach to term-draft via bound draft ID AND canonical session ID hits draft scope
+      const draftAttach = createMockSink(true);
+      terminals.handleStream(
+        "terminal/attach",
+        { agentId: canonicalSessionId, id: "term-draft" },
+        draftAttach.sink,
+      );
+      await waitFor(() => draftAttach.pushed.length >= 1);
+      assert.deepEqual(attachedScopes[0], { scope: "peer-workspace:proj-1:d1", id: "term-draft" });
+      draftAttach.close();
+
+      // 6) Closing term-draft via canonical session actually kills the remote PTY in draft scope
+      const closedDraft = await callRpc("terminal/close", {
+        agentId: canonicalSessionId,
+        id: "term-draft",
+      });
+      assert.equal(closedDraft.result.ok, true);
+      assert.equal(terminalsByScope.get("peer-workspace:proj-1:d1")?.has("term-draft"), false);
+
+      // 7) Closing term-bound still targets thread-99
+      const closedBound = await callRpc("terminal/close", {
+        agentId: canonicalSessionId,
+        id: "term-bound",
+      });
+      assert.equal(closedBound.result.ok, true);
+      assert.equal(terminalsByScope.get("thread-99")?.has("term-bound"), false);
+
       terminals.close();
     } finally {
       await peerServer.close();

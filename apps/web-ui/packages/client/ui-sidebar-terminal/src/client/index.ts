@@ -65,6 +65,20 @@ export function apply(ctx: Context): void {
     const params = target(sessionId, key);
     return params !== undefined && "terminalId" in params ? params.terminalId : undefined;
   };
+  const remoteHostId = (sessionId: SessionId): string | undefined => {
+    const sessions = ctx.get("sessions") as
+      | {
+          list?: {
+            getSnapshot(): {
+              byId?: Record<string, { projectionValues?: { remoteHost?: { hostId?: string } } }>;
+            };
+          };
+        }
+      | undefined;
+    const hostId =
+      sessions?.list?.getSnapshot().byId?.[sessionId]?.projectionValues?.remoteHost?.hostId;
+    return typeof hostId === "string" && hostId.length > 0 ? hostId : undefined;
+  };
   const view = (sessionId: SessionId, key: string) => {
     const params = target(sessionId, key);
     const contentId = ctx.sidebarRight.tabDomain
@@ -76,6 +90,7 @@ export function apply(ctx: Context): void {
       contentId,
       terminalId(sessionId, key),
       params !== undefined && "shellPath" in params ? params.shellPath : undefined,
+      remoteHostId(sessionId),
     );
   };
   const drafts = new WeakMap<ReturnType<typeof view>, MobileTerminalDraft>();
@@ -165,9 +180,10 @@ export function apply(ctx: Context): void {
             locale: namespace,
             inject: (sessionId): TerminalGuideInjected => ({
               hooks: { shortcuts: ctx.shortcuts.catalog },
-              loadShells: (signal) => ctx.webTerminals.launchShells(sessionId, signal),
+              loadShells: (signal) =>
+                ctx.webTerminals.launchShells(sessionId, signal, remoteHostId(sessionId)),
               selectShell: (path) => {
-                ctx.webTerminals.selectShell(path, sessionId);
+                ctx.webTerminals.selectShell(path, sessionId, remoteHostId(sessionId));
               },
             }),
           },

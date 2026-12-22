@@ -928,6 +928,23 @@ export class RemoteSessions {
       projectId: draft.projectId,
     };
   }
+  resolveBoundDraftsForCanonicalId(canonicalId: string): readonly {
+    readonly draftId: string;
+    readonly hostId: string;
+    readonly projectId: string;
+  }[] {
+    const matches: { draftId: string; hostId: string; projectId: string }[] = [];
+    for (const draft of this.drafts.values()) {
+      if (draft.canonicalId === canonicalId) {
+        matches.push({
+          draftId: draft.id,
+          hostId: draft.target.hostId,
+          projectId: draft.projectId,
+        });
+      }
+    }
+    return matches;
+  }
   peerClient(hostId: string): PeerAttachmentEndpoint | undefined {
     return this.peerEndpoint(hostId);
   }

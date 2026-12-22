@@ -1282,7 +1282,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       }
       throw reason;
     } finally {
-      if (tree) this.pendingTreeArchives.delete(sessionId);
+      if (tree) {
+        this.pendingTreeArchives.delete(sessionId);
+        this.clearArchivedCurrent();
+      }
     }
     if (
       this.mainReference?.sessionId === sessionId &&

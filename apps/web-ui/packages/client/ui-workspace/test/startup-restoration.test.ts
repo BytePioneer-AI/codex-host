@@ -366,6 +366,94 @@ it("keeps the open root view while a tree archive optimistic overlay is pending"
   }
 });
 
+it("closes an archived root view after a failed tree archive releases its pending overlay", async () => {
+  const root = SessionId("root");
+  let rejectArchive!: (reason: unknown) => void;
+  let h!: ReturnType<typeof createHarness>;
+  h = createHarness({
+    initialSessions: {
+      [root]: {
+        id: root,
+        displayTitle: root,
+        running: false,
+        blank: false,
+        updatedAt: 1,
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+    archiveSession: () => {
+      h.workspacesStore.update((draft) => {
+        draft.archivedSessionIds = [root];
+      });
+      return new Promise((_resolve, reject) => {
+        rejectArchive = reject;
+      });
+    },
+  });
+  try {
+    await flushMicrotasks();
+    h.service.openSession(root);
+    assert.deepEqual(h.retainedMain, [root]);
+
+    const tree = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    // The archive push is visible, but the pending tree overlay keeps the view open.
+    assert.deepEqual(h.releasedMain, []);
+
+    rejectArchive(new Error("tree archive transport failed"));
+    await assert.rejects(tree);
+    assert.deepEqual(h.releasedMain, [root]);
+  } finally {
+    await flushMicrotasks();
+  }
+});
+
+it("keeps the open root view after a failed tree archive rolls the archive set back", async () => {
+  const root = SessionId("root");
+  let rejectArchive!: (reason: unknown) => void;
+  let h!: ReturnType<typeof createHarness>;
+  h = createHarness({
+    initialSessions: {
+      [root]: {
+        id: root,
+        displayTitle: root,
+        running: false,
+        blank: false,
+        updatedAt: 1,
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+    archiveSession: () => {
+      h.workspacesStore.update((draft) => {
+        draft.archivedSessionIds = [root];
+      });
+      return new Promise((_resolve, reject) => {
+        rejectArchive = reject;
+      });
+    },
+  });
+  try {
+    await flushMicrotasks();
+    h.service.openSession(root);
+    assert.deepEqual(h.retainedMain, [root]);
+
+    const tree = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    assert.deepEqual(h.releasedMain, []);
+
+    h.workspacesStore.update((draft) => {
+      draft.archivedSessionIds = [];
+    });
+    rejectArchive(new Error("tree archive transport failed"));
+    await assert.rejects(tree);
+    assert.deepEqual(h.releasedMain, []);
+  } finally {
+    await flushMicrotasks();
+  }
+});
+
 it("keeps an open root view when a successful tree archive follows a restore", async () => {
   const root = SessionId("root");
   let resolveTree!: () => void;

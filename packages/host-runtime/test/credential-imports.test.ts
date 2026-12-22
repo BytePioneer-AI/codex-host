@@ -113,6 +113,16 @@ describe("credential import routing", () => {
       env,
     );
     expect(remove).toHaveBeenCalledWith("codex");
+    const expected = { sourceId: "signed-out", importedAt: "2026-01-01T00:00:00Z" };
+    await handleCredentialImports(
+      {
+        targetHarnessId: "pi",
+        request: { action: "remove", name: "codex", confirmed: true, expected },
+      },
+      [adapter],
+      env,
+    );
+    expect(remove).toHaveBeenLastCalledWith("codex", expected);
   });
   it("lists the target's other logins and never lets a failure there hide the imports", async () => {
     const env = await setup();

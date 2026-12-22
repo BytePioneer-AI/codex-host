@@ -294,16 +294,16 @@ export function createPiCredentialImports(
   const providers = ["openai-codex", "xai"] as const;
   const snapshot = async () => {
     if (!existsSync(agentDir)) throw new Error("Pi has no configuration directory");
-    const imports = ownedRecords(readAuth());
     try {
       await resolve();
-      return { providers, imports };
     } catch (error) {
       // Cleanup still requires the native lock, but not a working Provider catalog.
-      if (!imports.length) throw error;
       await storage();
+      const imports = ownedRecords(readAuth());
+      if (!imports.length) throw error;
       return { providers: [], imports };
     }
+    return { providers, imports: ownedRecords(readAuth()) };
   };
   return {
     providers,
@@ -459,12 +459,17 @@ export function createPiCredentialImports(
         return { result: undefined };
       });
     },
-    async remove(name: string) {
+    async remove(name, expected) {
       const { backend } = await storage();
       backend.withLock((current) => {
         const meta = readRecord(name);
         const auth = parseAuth(current);
-        if (!owned(meta, auth))
+        if (
+          !owned(meta, auth) ||
+          (expected &&
+            (meta.record.source.id !== expected.sourceId ||
+              meta.record.importedAt !== expected.importedAt))
+        )
           throw new Error("Imported configuration was changed; manage it in Pi");
         saveAuth(Object.fromEntries(Object.entries(auth).filter(([key]) => key !== name)));
         removeOwnedFiles(location(name));

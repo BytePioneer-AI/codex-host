@@ -12,6 +12,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { PiAdapter } from "../src/pi-adapter.js";
 import { createPiCredentialImports } from "../src/pi-credential-imports.js";
 import type { HarnessCredentialTransfer } from "@codexhost/harness-adapter";
 
@@ -193,6 +194,57 @@ describe("Pi credential imports", () => {
     expect(readFileSync(current, "utf8").trim()).toBe("2.0.0");
     expect(readFileSync(authPath, "utf8")).toBe(before);
     expect(existsSync(path.join(home, "extensions/codexhost-account-codex"))).toBe(false);
+  });
+
+  it.each([true, false])(
+    "reads replacements after probing Pi (providers: %s)",
+    async (available) => {
+      const { home, imports } = setup();
+      await imports.add("codex", credential);
+      const { command, prefix } = installedPi();
+      if (available) writeAi(prefix);
+      const reader = createPiCredentialImports({
+        command,
+        environment: { PI_CODING_AGENT_DIR: home },
+      });
+      const pending = reader.snapshot?.();
+      const metadata = path.join(home, "extensions/codexhost-account-codex/import.json");
+      const replacement = JSON.parse(readFileSync(metadata, "utf8"));
+      replacement.record.source.id = "replacement";
+      writeFileSync(metadata, JSON.stringify(replacement), "utf8");
+      expect(await pending).toEqual({
+        providers: available ? imports.providers : [],
+        imports: [replacement.record],
+      });
+    },
+  );
+
+  it("rejects stale removal confirmations after a name is reused", async () => {
+    const { home, imports, authPath } = setup();
+    await imports.add("codex", credential);
+    const [original] = await imports.list();
+    if (!original) throw new Error("Missing import");
+    await imports.remove("codex");
+    await imports.add("codex", {
+      ...credential,
+      source: { ...credential.source, id: "replacement" },
+    });
+    const { command } = installedPi();
+    const adapter = new PiAdapter({ command, environment: { PI_CODING_AGENT_DIR: home } });
+    const [current] = await adapter.credentialImports.list();
+    if (!current) throw new Error("Missing replacement");
+    const expected = { sourceId: current.source.id, importedAt: current.importedAt };
+    const before = readFileSync(authPath, "utf8");
+    for (const stale of [
+      { ...expected, sourceId: original.source.id },
+      { ...expected, importedAt: "2000-01-01T00:00:00Z" },
+    ]) {
+      await expect(adapter.credentialImports.remove("codex", stale)).rejects.toThrow(/changed/i);
+      expect(readFileSync(authPath, "utf8")).toBe(before);
+      expect(await imports.list()).toEqual([current]);
+    }
+    await adapter.credentialImports.remove("codex", expected);
+    expect(await imports.list()).toEqual([]);
   });
 
   it("keeps owned imports removable when the active Pi lacks provider exports", async () => {

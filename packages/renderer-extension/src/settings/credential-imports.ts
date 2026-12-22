@@ -570,7 +570,16 @@ export function mountCredentialImports(
           cancel,
           command(
             messages.remove,
-            () => submit({ action: "remove", name: record.name, confirmed: true }, null),
+            () =>
+              submit(
+                {
+                  action: "remove",
+                  name: record.name,
+                  expected: { sourceId: record.source.id, importedAt: record.importedAt },
+                  confirmed: true,
+                },
+                null,
+              ),
             "danger",
           ),
         );

@@ -1,4 +1,5 @@
 import type {
+  CredentialImportExpectation,
   CredentialImportRecord,
   CredentialOtherLogin,
   CredentialSource,
@@ -25,5 +26,5 @@ export interface HarnessCredentialImports {
   listOthers?(): Promise<CredentialOtherLogin[]>;
   add(name: string, credential: HarnessCredentialTransfer): Promise<void>;
   reimport(name: string, credential: HarnessCredentialTransfer): Promise<void>;
-  remove(name: string): Promise<void>;
+  remove(name: string, expected?: CredentialImportExpectation): Promise<void>;
 }

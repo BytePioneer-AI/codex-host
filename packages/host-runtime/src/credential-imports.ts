@@ -23,8 +23,10 @@ export async function handleCredentialImports(
   if (request.action !== "list") {
     const target = installed.find((a) => a.harnessId === input.targetHarnessId)?.credentialImports;
     if (!target) throw new Error("Target Harness does not support credential imports");
-    if (request.action === "remove") await target.remove(request.name);
-    else {
+    if (request.action === "remove") {
+      if (request.expected) await target.remove(request.name, request.expected);
+      else await target.remove(request.name);
+    } else {
       const source = sources.find((s) => s.source.id === request.sourceId);
       if (!source || !target.providers.includes(source.source.provider))
         throw new Error("Source login changed or is unavailable; refresh and confirm again");

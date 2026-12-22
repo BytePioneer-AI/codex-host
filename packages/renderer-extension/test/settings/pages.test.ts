@@ -438,7 +438,12 @@ describe("Credential import controls", () => {
     buttonNamed(dialog, credentialImportChinese.remove).dispatch("click");
     await wait();
     expect(credentialImports).toHaveBeenLastCalledWith(
-      { action: "remove", name: "codex", confirmed: true },
+      {
+        action: "remove",
+        name: "codex",
+        confirmed: true,
+        expected: { sourceId: source.id, importedAt: "2026-01-01T00:00:00Z" },
+      },
       "pi",
     );
     expect(visibleText(section)).toContain(credentialImportChinese.sectionEmpty);

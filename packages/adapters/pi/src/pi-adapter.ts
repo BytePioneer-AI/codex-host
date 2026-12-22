@@ -2597,7 +2597,7 @@ export class PiAdapter implements HarnessAdapter {
       ...imports,
       add: (name, credential) => updateCatalog(imports.add(name, credential)),
       reimport: (name, credential) => updateCatalog(imports.reimport(name, credential)),
-      remove: (name) => updateCatalog(imports.remove(name)),
+      remove: (name, expected) => updateCatalog(imports.remove(name, expected)),
     };
     this.auth = createPiAuthCapability({
       ...(options.command ? { command: options.command } : {}),

@@ -76,13 +76,24 @@ export function filterVisibleSidebarSessions<
   return pruneThreadTree(sessions, (session) => !session.pinned && hiddenMemberIds.has(session.id));
 }
 
+/**
+ * One Recents entry. `alwaysVisible` entries are listed regardless of `limit`:
+ * active standalone sessions, and rooms with an active member, including
+ * members hidden from the list.
+ */
 export type RecentWindowEntry<T, R> =
-  | { readonly kind: "session"; readonly node: T; readonly updatedAt: number }
+  | {
+      readonly kind: "session";
+      readonly node: T;
+      readonly updatedAt: number;
+      readonly alwaysVisible: boolean;
+    }
   | {
       readonly kind: "group";
       readonly room: R;
       readonly members: readonly T[];
       readonly updatedAt: number;
+      readonly alwaysVisible: boolean;
     };
 
 export const GROUP_INITIAL_ROWS = 5;
@@ -298,9 +309,15 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
             kind: "group",
             room: entry.room,
             members: entry.members,
+            alwaysVisible,
             updatedAt: entry.updatedAt,
           }
-        : { kind: "session", node: entry.node, updatedAt: entry.updatedAt },
+        : {
+            kind: "session",
+            node: entry.node,
+            updatedAt: entry.updatedAt,
+            alwaysVisible,
+          },
     );
   }
 
@@ -309,6 +326,94 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
     hiddenCount: allEntries.length - entries.length,
     ordinaryCount: ordinary,
   };
+}
+
+export interface PaginatedCatalogSession {
+  readonly id: string;
+  readonly updatedAt: number;
+  readonly blank: boolean;
+  readonly origin?: string | undefined;
+  readonly remote?: unknown;
+  readonly harnessId?: string | undefined;
+}
+
+/**
+ * Oldest loaded timestamp guaranteed to bound paginated server history
+ * (local official Codex pages and paginated remote pages).
+ *
+ * Local external Threads are loaded completely on the head page, so expanding
+ * Recents past this watermark while `hasMore` is true must request the next
+ * server page instead of draining every older external Thread first.
+ *
+ * Out-of-cursor rows (pinned, sectioned, workspace-only, direct-lookup, and
+ * supplemented delegation ancestors) are excluded so they cannot pull the
+ * watermark into the distant past.
+ */
+export function recentPaginatedCatalogWatermark(
+  sessions: readonly PaginatedCatalogSession[],
+  options: {
+    readonly excludedIds: ReadonlySet<string>;
+    readonly archivedIds: ReadonlySet<string>;
+    readonly archivedFilter: "default" | "show" | "only";
+    readonly parentIds: ReadonlySet<string>;
+  },
+): number | undefined {
+  let localCodexLiveMin = Infinity;
+  let localCodexArchivedMin = Infinity;
+  let remoteLiveMin = Infinity;
+  let remoteArchivedMin = Infinity;
+  for (const session of sessions) {
+    if (session.blank || session.origin === "subagent") continue;
+    if (options.excludedIds.has(session.id) || options.parentIds.has(session.id)) continue;
+    const isArchived = options.archivedIds.has(session.id);
+    if (options.archivedFilter === "default" && isArchived) continue;
+    if (options.archivedFilter === "only" && !isArchived) continue;
+    if (session.remote !== undefined && session.remote !== null) {
+      if (isArchived) {
+        if (session.updatedAt < remoteArchivedMin) remoteArchivedMin = session.updatedAt;
+      } else if (session.updatedAt < remoteLiveMin) {
+        remoteLiveMin = session.updatedAt;
+      }
+    } else if (session.harnessId === "codex") {
+      if (isArchived) {
+        if (session.updatedAt < localCodexArchivedMin) localCodexArchivedMin = session.updatedAt;
+      } else if (session.updatedAt < localCodexLiveMin) {
+        localCodexLiveMin = session.updatedAt;
+      }
+    }
+  }
+  const candidates = [
+    localCodexLiveMin,
+    localCodexArchivedMin,
+    remoteLiveMin,
+    remoteArchivedMin,
+  ].filter((value) => Number.isFinite(value));
+  return candidates.length === 0 ? undefined : Math.max(...candidates);
+}
+
+/**
+ * Whether expanding Recents to `nextLimit` ordinary entries crosses the
+ * paginated server watermark (so `loadMoreSessions()` should run alongside
+ * extending the local window).
+ */
+export function recentExpandCrossesWatermark<
+  T extends RecentSidebarRow,
+  R extends RecentSidebarGroupRoom,
+>(
+  sessions: readonly T[],
+  rooms: readonly R[],
+  nextLimit: number,
+  watermark: number | undefined,
+): boolean {
+  if (watermark === undefined) return true;
+  const nextWindow = recentSidebarWindow(sessions, rooms, nextLimit);
+  if (nextWindow.hiddenCount === 0) return true;
+  let oldestOrdinary = Infinity;
+  for (const entry of nextWindow.entries) {
+    if (entry.alwaysVisible) continue;
+    if (entry.updatedAt < oldestOrdinary) oldestOrdinary = entry.updatedAt;
+  }
+  return oldestOrdinary <= watermark;
 }
 
 /**

@@ -62,7 +62,8 @@ test("searchWorkspaceContent finds matches, excludes .git/node_modules/binary/sy
 test("WebFileReferences registers codexhost/workspaceFiles/searchContent RPC with validation and scope guards", async () => {
   const root = await mkdtemp(join(tmpdir(), "ch-content-rpc-"));
   try {
-    await writeFile(join(root, "notes.md"), "hello workbench search\n", "utf8");
+    const body = "x".repeat(199);
+    await writeFile(join(root, "notes.md"), `hello workbench search\n😀${body}😀\n`, "utf8");
     const refs = new WebFileReferences((id) => (id === "s1" ? root : undefined));
     const rpc = new RpcRegistry();
     refs.register(rpc);
@@ -95,6 +96,30 @@ test("WebFileReferences registers codexhost/workspaceFiles/searchContent RPC wit
     });
     assert.equal(invalid.ok, false);
     if (!invalid.ok) assert.equal(invalid.error.code, "gateway/bad-request");
+
+    const malformed = await Promise.all(
+      [`\ude00${body}`, `${body}\ud83d`].map((query) =>
+        rpc.dispatch(WORKSPACE_CONTENT_SEARCH_METHOD, {
+          args: { sessionId: "s1", query, caseSensitive: true },
+        }),
+      ),
+    );
+    assert.deepEqual(
+      malformed.map((result) => (result.ok ? result.value : result.error.code)),
+      ["gateway/bad-request", "gateway/bad-request"],
+    );
+
+    const query = `${body.slice(1)}😀`;
+    const exact = await rpc.dispatch(WORKSPACE_CONTENT_SEARCH_METHOD, {
+      args: { sessionId: "s1", query, caseSensitive: true },
+    });
+    assert.deepEqual(exact, {
+      ok: true,
+      value: {
+        matches: [{ path: "notes.md", line: 2, column: 4, preview: `…${query}` }],
+        truncated: false,
+      },
+    });
 
     refs.close();
   } finally {

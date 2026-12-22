@@ -5,6 +5,7 @@ import type {
   WorkspaceContentSearchMatch,
   WorkspaceContentSearchResult,
 } from "@codexhost/shared-contracts";
+import { RpcError } from "./transport.ts";
 import { DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES } from "./workspace-file-search.ts";
 
 export const DEFAULT_CONTENT_SEARCH_MAX_RESULTS = 50;
@@ -139,6 +140,9 @@ export async function searchWorkspaceContent(
 ): Promise<WorkspaceContentSearchResult> {
   const callerSignal = options.signal;
   callerSignal?.throwIfAborted();
+  if (!rawQuery.isWellFormed()) {
+    throw new RpcError("gateway/bad-request", "Search query must be well-formed Unicode.");
+  }
   const query = rawQuery.trim();
   if (query.length === 0) {
     return { matches: [], truncated: false };

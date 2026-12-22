@@ -192,19 +192,35 @@ export function MenuView({
       ?.scrollIntoView({ block: "nearest" });
   }, [highlight]);
   // Dismiss on pointer outside the menu AND outside the composer card
-  // (clicking the textarea or bottom bar must not close the menu).
+  // (clicking the textarea or bottom bar must not close the menu), and
+  // immediately dismiss if the owning composer card collapses.
   useEffect(() => {
     if (!state.open) return;
+    const composerCard = listRef.current?.closest("[data-composer-card]");
+    if (composerCard?.hasAttribute("data-composer-collapsed")) {
+      onDismiss();
+      return;
+    }
     const onPointerDown = (ev: PointerEvent): void => {
       if (!(ev.target instanceof Node)) return;
       if (listRef.current?.contains(ev.target)) return;
-      const composerCard = listRef.current?.closest("[data-composer-card]");
       if (composerCard?.contains(ev.target)) return;
       onDismiss();
     };
+    let collapseObserver: MutationObserver | undefined;
+    if (composerCard !== null && composerCard !== undefined) {
+      collapseObserver = new MutationObserver(() => {
+        if (composerCard.hasAttribute("data-composer-collapsed")) onDismiss();
+      });
+      collapseObserver.observe(composerCard, {
+        attributes: true,
+        attributeFilter: ["data-composer-collapsed"],
+      });
+    }
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
+      collapseObserver?.disconnect();
     };
   }, [state.open, onDismiss]);
   if (!state.open) return null;

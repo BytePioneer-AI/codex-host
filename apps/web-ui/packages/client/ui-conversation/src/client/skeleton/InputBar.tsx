@@ -17,7 +17,12 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import clsx from "clsx";
 import {
+  IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular,
+  IconEditOutlineRegular,
+  IconPaperclipOutlineRegular,
   IconPlusOutlineMedium,
+  IconStopFillRegular,
   IconWarningOutlineRegular,
   ResponseAnnotationTray,
   shouldAutoFocusTextInput,
@@ -205,9 +210,12 @@ export const InputBar = memo(function InputBar({
   const commandMenuOpen = useMenuLauncher((source) => source === "command");
   void useLexicon; // hook seat stays bound by the inject compartment; text-ref decoration rides the shell's editor transforms
   const [activity, setActivity] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [workspaceFileDropActive, setWorkspaceFileDropActive] = useState(false);
   useEffect(() => {
     setActivity(false);
+    focusExpandAfterCollapseRef.current = false;
+    setCollapsed(false);
     setWorkspaceFileDropActive(false);
   }, [sessionId]);
   const promptError = useSession((s) => s.promptError) ?? null;
@@ -344,6 +352,25 @@ export const InputBar = memo(function InputBar({
   // and keyboard users can reach the recovery action.
   const workspaceTrigger =
     !pendingCreation && inert && !removed && onRequestWorkspace !== undefined;
+  const collapsible = variant === "composer" && !workspaceTrigger && !pendingCreation;
+  const isCollapsed = collapsible && !activity && collapsed;
+  const focusAfterExpandRef = useRef(false);
+  const focusExpandAfterCollapseRef = useRef(false);
+  const collapsedExpandRef = useRef<HTMLButtonElement | null>(null);
+  const prevReplaceErrorRef = useRef(attachmentReplaceError);
+  useEffect(() => {
+    if (!collapsible) setCollapsed(false);
+  }, [collapsible]);
+  useEffect(() => {
+    if (workspaceFileDropActive) setCollapsed(false);
+  }, [workspaceFileDropActive]);
+  useEffect(() => {
+    const prev = prevReplaceErrorRef.current;
+    prevReplaceErrorRef.current = attachmentReplaceError;
+    if (prev === undefined && attachmentReplaceError !== undefined) {
+      setCollapsed(false);
+    }
+  }, [attachmentReplaceError]);
   const preparingLiveDraft =
     !pendingCreation && preparingDraft && live && !removed && !parentOffline && !workspaceTrigger;
   const editable = pendingCreation || (live && !machineBusy && (!locked || preparingLiveDraft));
@@ -1030,6 +1057,42 @@ export const InputBar = memo(function InputBar({
     return translated !== hintKey ? translated : rawHint;
   })();
 
+  useEffect(() => {
+    if (!focusAfterExpandRef.current || isCollapsed) return;
+    focusAfterExpandRef.current = false;
+    if (editor !== null && editable && !locked && shouldAutoFocusTextInput()) {
+      focusDraftEditor(editor, revealSelection);
+    }
+  }, [isCollapsed, editor, editable, locked]);
+
+  useEffect(() => {
+    if (!focusExpandAfterCollapseRef.current || !isCollapsed) return;
+    focusExpandAfterCollapseRef.current = false;
+    collapsedExpandRef.current?.focus({ preventScroll: true });
+  }, [isCollapsed]);
+
+  const onCollapseComposer = useCallback(
+    (event: MouseEvent<HTMLButtonElement>): void => {
+      focusAfterExpandRef.current = false;
+      focusExpandAfterCollapseRef.current =
+        event.detail === 0 ||
+        event.currentTarget === event.currentTarget.ownerDocument.activeElement;
+      keyboard?.dismissPopup();
+      blurDraftEditor(editor);
+      setCollapsed(true);
+    },
+    [editor, keyboard],
+  );
+
+  const onExpandComposer = useCallback((): void => {
+    focusExpandAfterCollapseRef.current = false;
+    focusAfterExpandRef.current = true;
+    setCollapsed(false);
+  }, []);
+
+  const hasCollapsedSummary =
+    !draftBlank || responseAnnotations.length > 0 || attachments.length > 0 || uploadsFailed;
+
   const placeholderText =
     placeholder ??
     (parentOffline
@@ -1090,10 +1153,12 @@ export const InputBar = memo(function InputBar({
           ref={cardRef}
           className={clsx(
             css.card,
+            isCollapsed && css.cardCollapsed,
             workspaceTrigger && css.cardWorkspaceTrigger,
             workspaceFileDropActive && css.cardWorkspaceFileDrop,
           )}
           data-composer-card
+          data-composer-collapsed={isCollapsed || undefined}
           data-workspace-file-drop={workspaceFileDropActive ? "true" : undefined}
           onClick={workspaceTrigger ? onRequestWorkspace : undefined}
           onPointerDown={
@@ -1104,285 +1169,382 @@ export const InputBar = memo(function InputBar({
               : undefined
           }
         >
-          {workspaceFileDropActive && (
-            <div className={css.workspaceFileDropHint} role="status" aria-live="polite">
-              {t("workspaceFile.dropTitle")}
-            </div>
-          )}
-          {sessionId !== undefined && (
-            <div className={css.overlayAnchor}>{renderSlot("conversation.input.overlay", {})}</div>
-          )}
-          {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
-          {pendingFailed && (
-            <div className={css.creationError} role="alert" data-new-session-error="">
-              <IconWarningOutlineRegular className={css.creationErrorIcon} size={16} />
-              <div className={css.creationErrorCopy}>
-                <span className={css.creationErrorTitle}>{t("newSession.createFailedTitle")}</span>
-                <span className={css.creationErrorDetail}>
-                  {sessionCreation.reason === "no-harness"
-                    ? t("newSession.createFailed.noHarness")
-                    : sessionCreation.reason === "workspace-required"
-                      ? t("newSession.createFailed.workspaceRequired")
-                      : (sessionCreation.message ?? t("newSession.createFailed.generic"))}
+          {isCollapsed && (
+            <div className={css.collapsedBar} data-composer-collapsed-bar="">
+              <button
+                ref={collapsedExpandRef}
+                type="button"
+                className={css.collapsedExpand}
+                aria-expanded={false}
+                aria-label={t("input.expand")}
+                onClick={onExpandComposer}
+              >
+                {running && (
+                  <span className={css.collapsedStatus}>
+                    <StateDot state="ongoing" />
+                    <span className={css.collapsedStatusLabel}>{t("input.collapsed.running")}</span>
+                  </span>
+                )}
+                {hasCollapsedSummary ? (
+                  <span className={css.collapsedSummary}>
+                    {!draftBlank && (
+                      <span className={css.collapsedChip}>
+                        <IconEditOutlineRegular size={13} />
+                        <span>{t("input.collapsed.draft")}</span>
+                      </span>
+                    )}
+                    {responseAnnotations.length > 0 && (
+                      <span className={css.collapsedChip}>
+                        <span className={css.collapsedCount}>
+                          {t("annotation.trayCount", { count: responseAnnotations.length })}
+                        </span>
+                      </span>
+                    )}
+                    {attachments.length > 0 && (
+                      <span
+                        className={clsx(css.collapsedChip, uploadsFailed && css.collapsedChipError)}
+                      >
+                        <IconPaperclipOutlineRegular size={13} />
+                        <span className={css.collapsedCount}>
+                          {t("input.collapsed.attachments", { count: attachments.length })}
+                        </span>
+                      </span>
+                    )}
+                    {uploadsFailed && (
+                      <span className={css.collapsedError}>
+                        {t("input.collapsed.uploadFailed")}
+                      </span>
+                    )}
+                  </span>
+                ) : !running ? (
+                  <span className={css.collapsedPlaceholder}>{t("input.collapsed")}</span>
+                ) : null}
+                <span className={css.collapsedChevron} aria-hidden="true">
+                  <IconChevronUpOutlineRegular size={14} />
                 </span>
-              </div>
-              {onRetrySessionCreation !== undefined && (
-                <button
-                  type="button"
-                  className={css.creationRetry}
-                  onMouseDown={keepFocus}
-                  onClick={onRetrySessionCreation}
+              </button>
+              {running && stop !== undefined && (
+                <Tooltip
+                  portal
+                  label={t("input.stop")}
+                  shortcutKeys={stopKeys}
+                  side="top"
+                  delayMs={500}
                 >
-                  {t("newSession.retry")}
-                </button>
+                  <button
+                    type="button"
+                    className={clsx(css.primary, css.collapsedStop)}
+                    data-primary-mode="stop"
+                    aria-label={t("input.stop")}
+                    onClick={onStop}
+                  >
+                    <IconStopFillRegular size={12} />
+                  </button>
+                </Tooltip>
               )}
             </div>
           )}
-          {annotationTrayItems.length === 0 ? null : (
-            <div className={css.annotations}>
-              <ResponseAnnotationTray
-                annotations={annotationTrayItems}
-                hoveredId={hoveredAnnotationId}
-                disabled={locked || machineBusy}
-                labels={annotationTrayLabels}
-                cardLabels={annotationCardLabels}
-                onHover={(id) => {
-                  inputActions?.hoverResponseAnnotation(id as DraftAttachmentId | null);
-                }}
-                onReveal={
-                  revealResponseAnnotation === undefined
-                    ? undefined
-                    : (id) => {
-                        revealResponseAnnotation(id as DraftAttachmentId);
-                      }
-                }
-                onUpdate={(id, comment) => {
-                  inputActions?.updateResponseAnnotation(id as DraftAttachmentId, comment);
-                }}
-                onRemove={(id) => {
-                  inputActions?.removeResponseAnnotation(id as DraftAttachmentId);
-                }}
-                onClearAll={() => {
-                  inputActions?.clearResponseAnnotations();
-                }}
-              />
-            </div>
-          )}
-          {!hasInput || sessionId === undefined ? null : (
-            <div className={css.inlineNotices}>{renderSlot("conversation.input.notice", {})}</div>
-          )}
-          {renderSlot("conversation.input.attachments", {
-            attachments,
-            canAcceptDrop,
-            onAddFiles: intakeFiles,
-            onReplaceAttachment: replaceAttachment,
-            onRemoveAttachment: (id) => {
-              removeAttachment?.(id);
-            },
-            uploads,
-            onRetryFile: (id) => {
-              retryFileUpload?.(id);
-            },
-            dropLimits:
-              imageLimits === undefined
-                ? undefined
-                : {
-                    count: imageLimits.maxImagesPerMessage,
-                    size: imageSizeText(imageLimits.maxImageBytes),
-                  },
-          })}
-          {/* One scrollport, one text surface: the contenteditable grows with
+          <div className={css.composerBody} hidden={isCollapsed}>
+            {workspaceFileDropActive && (
+              <div className={css.workspaceFileDropHint} role="status" aria-live="polite">
+                {t("workspaceFile.dropTitle")}
+              </div>
+            )}
+            {sessionId !== undefined && (
+              <div className={css.overlayAnchor}>
+                {renderSlot("conversation.input.overlay", {})}
+              </div>
+            )}
+            {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
+            {pendingFailed && (
+              <div className={css.creationError} role="alert" data-new-session-error="">
+                <IconWarningOutlineRegular className={css.creationErrorIcon} size={16} />
+                <div className={css.creationErrorCopy}>
+                  <span className={css.creationErrorTitle}>
+                    {t("newSession.createFailedTitle")}
+                  </span>
+                  <span className={css.creationErrorDetail}>
+                    {sessionCreation.reason === "no-harness"
+                      ? t("newSession.createFailed.noHarness")
+                      : sessionCreation.reason === "workspace-required"
+                        ? t("newSession.createFailed.workspaceRequired")
+                        : (sessionCreation.message ?? t("newSession.createFailed.generic"))}
+                  </span>
+                </div>
+                {onRetrySessionCreation !== undefined && (
+                  <button
+                    type="button"
+                    className={css.creationRetry}
+                    onMouseDown={keepFocus}
+                    onClick={onRetrySessionCreation}
+                  >
+                    {t("newSession.retry")}
+                  </button>
+                )}
+              </div>
+            )}
+            {annotationTrayItems.length === 0 ? null : (
+              <div className={css.annotations}>
+                <ResponseAnnotationTray
+                  annotations={annotationTrayItems}
+                  hoveredId={hoveredAnnotationId}
+                  disabled={locked || machineBusy}
+                  labels={annotationTrayLabels}
+                  cardLabels={annotationCardLabels}
+                  onHover={(id) => {
+                    inputActions?.hoverResponseAnnotation(id as DraftAttachmentId | null);
+                  }}
+                  onReveal={
+                    revealResponseAnnotation === undefined
+                      ? undefined
+                      : (id) => {
+                          revealResponseAnnotation(id as DraftAttachmentId);
+                        }
+                  }
+                  onUpdate={(id, comment) => {
+                    inputActions?.updateResponseAnnotation(id as DraftAttachmentId, comment);
+                  }}
+                  onRemove={(id) => {
+                    inputActions?.removeResponseAnnotation(id as DraftAttachmentId);
+                  }}
+                  onClearAll={() => {
+                    inputActions?.clearResponseAnnotations();
+                  }}
+                />
+              </div>
+            )}
+            {!hasInput || sessionId === undefined ? null : (
+              <div className={css.inlineNotices}>{renderSlot("conversation.input.notice", {})}</div>
+            )}
+            {renderSlot("conversation.input.attachments", {
+              attachments,
+              canAcceptDrop,
+              onAddFiles: intakeFiles,
+              onReplaceAttachment: replaceAttachment,
+              onRemoveAttachment: (id) => {
+                removeAttachment?.(id);
+              },
+              uploads,
+              onRetryFile: (id) => {
+                retryFileUpload?.(id);
+              },
+              dropLimits:
+                imageLimits === undefined
+                  ? undefined
+                  : {
+                      count: imageLimits.maxImagesPerMessage,
+                      size: imageSizeText(imageLimits.maxImageBytes),
+                    },
+            })}
+            {/* One scrollport, one text surface: the contenteditable grows with
             its content and .scroll — capped at 14 lines in CSS — is the only
             thing that scrolls. Chips are decorator portals inside the same
             surface, so wrapping, caret geometry, and scrolling are the
             browser's own. */}
-          <DraftEditor
-            classNames={css}
-            editor={editor}
-            scrollRef={scrollRef}
-            editable={editable}
-            editorDisabled={editorDisabled}
-            preserveFocus={preservePendingFocus.current}
-            phase={pendingCreation ? "plain" : (inputPhase ?? "inert")}
-            placeholderText={placeholderText}
-            ariaLabel={workspaceTrigger ? t("hero.chooseWorkspace") : placeholderText}
-            workspaceTrigger={workspaceTrigger}
-            workspacePickerOpen={workspacePickerOpen}
-            onWorkspaceKeyDown={onWorkspaceKeyDown}
-            hint={hint}
-            showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
-          />
-          <div
-            ref={rowRef}
-            className={css.row}
-            data-composer-toolbar
-            data-command-menu-open={commandMenuOpen || undefined}
-            data-toolbar-activity={activity || undefined}
-          >
-            <div className={css.controlScroll} data-toolbar-scroll>
-              <div className={css.tools} hidden={activity} data-composer-tools>
-                <div className={css.addSeat} data-toolbar-fixed="start">
-                  <Tooltip portal label={commandMenuLabel} side="top" delayMs={500}>
-                    <button
-                      type="button"
-                      className={css.add}
-                      aria-label={commandMenuLabel}
-                      aria-haspopup="listbox"
-                      aria-expanded={commandMenuOpen}
-                      disabled={locked || machineBusy || toggleCommandMenu === undefined}
-                      onMouseDown={keepFocus}
-                      onClick={onToggleCommandMenu}
-                    >
-                      <IconPlusOutlineMedium size={14} />
-                    </button>
-                  </Tooltip>
-                </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={imagesOnly ? imageLimits?.mediaTypes.join(",") : undefined}
-                  multiple
-                  disabled={!attachmentsEnabled || subagent !== null}
-                  hidden
-                  onChange={onPickFiles}
-                />
-                <div className={css.modes}>
-                  {sessionId === undefined
-                    ? null
-                    : renderSlot("conversation.input.permission", { locked })}
-                  {sessionId === undefined
-                    ? null
-                    : renderSlot("conversation.input.plan", { locked })}
-                </div>
-                {!hasInput || sessionId === undefined
-                  ? null
-                  : renderSlot("conversation.input.left", {})}
-              </div>
-              <div className={clsx(css.trailing, activity && css.trailingActive)}>
-                <div className={css.standardControls} hidden={activity}>
+            <DraftEditor
+              classNames={css}
+              editor={editor}
+              scrollRef={scrollRef}
+              editable={editable}
+              editorDisabled={editorDisabled}
+              preserveFocus={preservePendingFocus.current}
+              phase={pendingCreation ? "plain" : (inputPhase ?? "inert")}
+              placeholderText={placeholderText}
+              ariaLabel={workspaceTrigger ? t("hero.chooseWorkspace") : placeholderText}
+              workspaceTrigger={workspaceTrigger}
+              workspacePickerOpen={workspacePickerOpen}
+              onWorkspaceKeyDown={onWorkspaceKeyDown}
+              hint={hint}
+              showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
+            />
+            <div
+              ref={rowRef}
+              className={css.row}
+              data-composer-toolbar
+              data-command-menu-open={commandMenuOpen || undefined}
+              data-toolbar-activity={activity || undefined}
+            >
+              <div className={css.controlScroll} data-toolbar-scroll>
+                <div className={css.tools} hidden={activity} data-composer-tools>
+                  <div className={css.addSeat} data-toolbar-fixed="start">
+                    <Tooltip portal label={commandMenuLabel} side="top" delayMs={500}>
+                      <button
+                        type="button"
+                        className={css.add}
+                        aria-label={commandMenuLabel}
+                        aria-haspopup="listbox"
+                        aria-expanded={commandMenuOpen}
+                        disabled={locked || machineBusy || toggleCommandMenu === undefined}
+                        onMouseDown={keepFocus}
+                        onClick={onToggleCommandMenu}
+                      >
+                        <IconPlusOutlineMedium size={14} />
+                      </button>
+                    </Tooltip>
+                  </div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={imagesOnly ? imageLimits?.mediaTypes.join(",") : undefined}
+                    multiple
+                    disabled={!attachmentsEnabled || subagent !== null}
+                    hidden
+                    onChange={onPickFiles}
+                  />
+                  <div className={css.modes}>
+                    {sessionId === undefined
+                      ? null
+                      : renderSlot("conversation.input.permission", { locked })}
+                    {sessionId === undefined
+                      ? null
+                      : renderSlot("conversation.input.plan", { locked })}
+                  </div>
                   {!hasInput || sessionId === undefined
                     ? null
-                    : renderSlot("conversation.input.right", {
-                        overflowActions: toolbarLayout.overflowActions,
-                      })}
-                  {sessionId === undefined ? (
-                    pendingCreating ? (
-                      <div
-                        className={css.pendingControls}
-                        role="status"
-                        aria-live="polite"
-                        data-new-session-loading=""
-                      >
-                        <span className={css.pendingModel}>
-                          <StateDot state="ongoing" />
-                          <span className={css.pendingModelLabel}>
-                            {t("newSession.loadingModel")}
-                          </span>
-                        </span>
-                        <span
-                          className={css.pendingHarness}
-                          role="img"
-                          aria-label={t("newSession.loadingHarness")}
-                          aria-busy="true"
-                          title={t("newSession.loadingHarness")}
-                        >
-                          <StateDot state="ongoing" />
-                        </span>
-                      </div>
-                    ) : null
-                  ) : (
-                    renderSlot("conversation.input.model", { locked: modelSeatLocked })
-                  )}
+                    : renderSlot("conversation.input.left", {})}
                 </div>
-                {!hasInput || sessionId === undefined ? null : (
-                  <div className={activity ? css.activityExpanded : css.activity}>
-                    {renderSlot("conversation.input.activity", {
-                      locked: locked || attachmentReplaceBlocked,
-                      onActiveChange: setActivity,
-                    })}
+                <div className={clsx(css.trailing, activity && css.trailingActive)}>
+                  <div className={css.standardControls} hidden={activity}>
+                    {!hasInput || sessionId === undefined
+                      ? null
+                      : renderSlot("conversation.input.right", {
+                          overflowActions: toolbarLayout.overflowActions,
+                        })}
+                    {sessionId === undefined ? (
+                      pendingCreating ? (
+                        <div
+                          className={css.pendingControls}
+                          role="status"
+                          aria-live="polite"
+                          data-new-session-loading=""
+                        >
+                          <span className={css.pendingModel}>
+                            <StateDot state="ongoing" />
+                            <span className={css.pendingModelLabel}>
+                              {t("newSession.loadingModel")}
+                            </span>
+                          </span>
+                          <span
+                            className={css.pendingHarness}
+                            role="img"
+                            aria-label={t("newSession.loadingHarness")}
+                            aria-busy="true"
+                            title={t("newSession.loadingHarness")}
+                          >
+                            <StateDot state="ongoing" />
+                          </span>
+                        </div>
+                      ) : null
+                    ) : (
+                      renderSlot("conversation.input.model", { locked: modelSeatLocked })
+                    )}
                   </div>
-                )}
-                <div className={css.submitSeat} data-toolbar-fixed="end">
-                  {interruptible && (
+                  {!hasInput || sessionId === undefined ? null : (
+                    <div className={activity ? css.activityExpanded : css.activity}>
+                      {renderSlot("conversation.input.activity", {
+                        locked: locked || attachmentReplaceBlocked,
+                        onActiveChange: setActivity,
+                      })}
+                    </div>
+                  )}
+                  <div className={css.submitSeat} data-toolbar-fixed="end">
+                    {collapsible && !activity && (
+                      <Tooltip portal label={t("input.collapse")} side="top" delayMs={500}>
+                        <button
+                          type="button"
+                          className={css.collapse}
+                          aria-label={t("input.collapse")}
+                          aria-expanded={true}
+                          onMouseDown={keepFocus}
+                          onClick={onCollapseComposer}
+                        >
+                          <IconChevronDownOutlineRegular size={14} />
+                        </button>
+                      </Tooltip>
+                    )}
+                    {interruptible && (
+                      <Tooltip
+                        portal
+                        label={t("input.stop")}
+                        shortcutKeys={stopKeys}
+                        side="top"
+                        delayMs={500}
+                        disabled={stop === undefined}
+                      >
+                        <button
+                          type="button"
+                          className={css.primary}
+                          aria-label={t("input.stop")}
+                          disabled={stop === undefined}
+                          onMouseDown={keepFocus}
+                          onClick={onStop}
+                        >
+                          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+                            <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                          </svg>
+                        </button>
+                      </Tooltip>
+                    )}
                     <Tooltip
                       portal
-                      label={t("input.stop")}
-                      shortcutKeys={stopKeys}
+                      label={primaryStops ? t("input.stop") : primaryLabel}
+                      shortcutKeys={primaryStops ? stopKeys : undefined}
                       side="top"
                       delayMs={500}
-                      disabled={stop === undefined}
+                      disabled={primaryDisabled}
                     >
                       <button
                         type="button"
                         className={css.primary}
-                        aria-label={t("input.stop")}
-                        disabled={stop === undefined}
-                        onMouseDown={keepFocus}
-                        onClick={onStop}
+                        data-primary-mode={
+                          primaryStops ? "stop" : primaryResumes ? "resume" : "send"
+                        }
+                        aria-label={primaryLabel}
+                        disabled={primaryDisabled}
+                        onMouseDown={keepPrimaryFocus}
+                        onClick={onPrimary}
                       >
-                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
-                          <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
-                        </svg>
+                        <span className={css.primaryGlyphStack} aria-hidden="true">
+                          <svg
+                            className={clsx(css.primaryGlyph, css.primaryGlyphSend)}
+                            viewBox="0 0 16 16"
+                            width="14"
+                            height="14"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"
+                              fill="currentColor"
+                            />
+                          </svg>
+                          <svg
+                            className={clsx(css.primaryGlyph, css.primaryGlyphStop)}
+                            viewBox="0 0 16 16"
+                            width="14"
+                            height="14"
+                            aria-hidden="true"
+                          >
+                            <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                          </svg>
+                          <svg
+                            className={clsx(css.primaryGlyph, css.primaryGlyphResume)}
+                            viewBox="0 0 16 16"
+                            width="14"
+                            height="14"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M4.7 1.85a1 1 0 0 0-1.5.86v10.58a1 1 0 0 0 1.5.86l9.1-5.29a1 1 0 0 0 0-1.72z"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </span>
                       </button>
                     </Tooltip>
-                  )}
-                  <Tooltip
-                    portal
-                    label={primaryStops ? t("input.stop") : primaryLabel}
-                    shortcutKeys={primaryStops ? stopKeys : undefined}
-                    side="top"
-                    delayMs={500}
-                    disabled={primaryDisabled}
-                  >
-                    <button
-                      type="button"
-                      className={css.primary}
-                      data-primary-mode={primaryStops ? "stop" : primaryResumes ? "resume" : "send"}
-                      aria-label={primaryLabel}
-                      disabled={primaryDisabled}
-                      onMouseDown={keepPrimaryFocus}
-                      onClick={onPrimary}
-                    >
-                      <span className={css.primaryGlyphStack} aria-hidden="true">
-                        <svg
-                          className={clsx(css.primaryGlyph, css.primaryGlyphSend)}
-                          viewBox="0 0 16 16"
-                          width="14"
-                          height="14"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"
-                            fill="currentColor"
-                          />
-                        </svg>
-                        <svg
-                          className={clsx(css.primaryGlyph, css.primaryGlyphStop)}
-                          viewBox="0 0 16 16"
-                          width="14"
-                          height="14"
-                          aria-hidden="true"
-                        >
-                          <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
-                        </svg>
-                        <svg
-                          className={clsx(css.primaryGlyph, css.primaryGlyphResume)}
-                          viewBox="0 0 16 16"
-                          width="14"
-                          height="14"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M4.7 1.85a1 1 0 0 0-1.5.86v10.58a1 1 0 0 0 1.5.86l9.1-5.29a1 1 0 0 0 0-1.72z"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </span>
-                    </button>
-                  </Tooltip>
+                  </div>
                 </div>
               </div>
             </div>

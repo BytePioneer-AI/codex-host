@@ -107,6 +107,237 @@
   --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke-focus);
 }
 
+.cardCollapsed {
+  padding-top: 0;
+  gap: 0;
+}
+
+/* Keep the full composer tree mounted while collapsed so editor state,
+   annotations, uploads, and layout observers remain intact. */
+.composerBody {
+  display: contents;
+}
+
+.composerBody[hidden] {
+  display: none;
+}
+
+.collapsedBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 8px 6px 14px;
+  box-sizing: border-box;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.collapsedExpand {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-pill);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  text-align: left;
+  cursor: pointer;
+}
+
+.collapsedExpand:focus-visible {
+  outline-offset: -2px;
+}
+
+.collapsedStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
+.collapsedStatusLabel {
+  white-space: nowrap;
+}
+
+.collapsedSummary {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.collapsedChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
+.collapsedChip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collapsedChip > svg {
+  flex: none;
+}
+
+.collapsedChipError {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.collapsedCount {
+  font-variant-numeric: tabular-nums;
+}
+
+.collapsedError {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
+.collapsedPlaceholder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-caption);
+  font: var(--dsw-font-xs-13);
+  white-space: nowrap;
+}
+
+.collapsedChevron {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  color: var(--dsw-alias-label-tertiary);
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.collapsedExpand:hover .collapsedChevron {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.collapsedExpand:active .collapsedChevron {
+  transform: scale(0.93);
+}
+
+.collapsedStop {
+  flex: none;
+}
+
+.collapse {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.collapse:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.collapse:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+@media (pointer: coarse) {
+  .collapse {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    border: 8px solid transparent;
+    background-clip: padding-box;
+  }
+
+  .collapsedBar {
+    min-height: 44px;
+    padding-block: 0;
+  }
+
+  .collapsedBar:has(.collapsedStop) {
+    padding-right: 2px;
+  }
+
+  .collapsedExpand {
+    min-height: 44px;
+  }
+
+  .collapsedStop {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    border: 8px solid transparent;
+    background-clip: padding-box;
+  }
+}
+
+:global([data-phone]) .collapsedBar {
+  min-height: 44px;
+  padding-block: 0;
+}
+
+:global([data-phone]) .collapsedBar:has(.collapsedStop) {
+  padding-right: 2px;
+}
+
+:global([data-phone]) .collapsedExpand {
+  min-height: 44px;
+}
+
+:global([data-phone]) .collapsedStop {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  border: 8px solid transparent;
+  background-clip: padding-box;
+}
+
 /* Keep the draft, its mirror, and its backdrop at the same mobile size. */
 :global([data-phone]) .card,
 .card:has(.row[data-phone-toolbar]) {
@@ -735,6 +966,7 @@
 /* Transparent borders keep the existing 28/30px themed circles inside
    separate 44px targets, including simultaneous Stop and Send. */
 .row[data-phone-toolbar] .add,
+.row[data-phone-toolbar] .collapse,
 .row[data-phone-toolbar] .primary {
   box-sizing: border-box;
   width: 44px;
@@ -743,6 +975,7 @@
 }
 
 .row[data-phone-toolbar] .add,
+.row[data-phone-toolbar] .collapse,
 .row[data-phone-toolbar] .primary {
   border: 8px solid transparent;
 }
@@ -923,6 +1156,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .add,
+  .collapse,
+  .collapsedChevron,
   .primary,
   .primaryGlyph {
     transition: none;

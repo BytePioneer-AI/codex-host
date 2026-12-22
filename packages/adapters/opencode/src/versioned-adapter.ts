@@ -28,6 +28,7 @@ import { V2Adapter } from "./v2/adapter.js";
 import { createOpenCodeV2Auth, type V2AuthConnection } from "./v2/auth.js";
 import {
   normalizeStoredOpenCodeModelRef,
+  normalizeStoredOpenCodeThinkingOptionId,
   type OpenCodeModelCatalogSnapshot,
 } from "./model-catalog.js";
 import { harnessId, failure } from "./v2/state.js";
@@ -50,6 +51,9 @@ export class OpenCodeAdapter implements HarnessAdapter {
     }
     return match;
   };
+  readonly normalizeStoredThinkingOptionId: NonNullable<
+    HarnessAdapter["normalizeStoredThinkingOptionId"]
+  > = (id, catalog, model) => normalizeStoredOpenCodeThinkingOptionId(id, catalog, model);
   readonly #adapters = new Set<HarnessAdapter>();
   #v2Auth: HarnessAuthCapability | undefined;
   #v2AuthExecutable: string | undefined;

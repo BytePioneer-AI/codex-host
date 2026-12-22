@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import {
+  harnessModelCatalogSchema,
+  harnessModelRefSchema,
+  harnessThinkingOptionIdSchema,
+  nativeSessionRefSchema,
+} from "@codexhost/shared-contracts";
 import { detectOpenCode } from "../src/version.js";
 import { OpenCodeAdapter } from "../src/versioned-adapter.js";
 import { OpenCodeAdapter as V1Adapter } from "../src/opencode-adapter.js";
@@ -71,4 +76,81 @@ describe("OpenCode plugin version routing", () => {
       await adapter.close();
     },
   );
+
+  it("exposes consistent normalizeStoredThinkingOptionId on versioned, v1, and v2 adapters", async () => {
+    const modelA = harnessModelRefSchema.parse({ id: "provider/model-a" });
+    const modelB = harnessModelRefSchema.parse({ id: "provider/model-b" });
+    const catalog = harnessModelCatalogSchema.parse({
+      models: [
+        {
+          ref: modelA,
+          label: "Provider / Model A",
+          supportedThinkingOptionIds: ["ocv.default", "default", "high", "ocv.esc:ocv.default"],
+        },
+        {
+          ref: modelB,
+          label: "Provider / Model B",
+          supportedThinkingOptionIds: ["ocv.default", "low"],
+        },
+      ],
+      defaultModel: modelA,
+      thinkingOptions: [
+        { id: "ocv.default", label: "Default" },
+        { id: "default", label: "default" },
+        { id: "high", label: "high" },
+        { id: "low", label: "low" },
+        { id: "ocv.esc:ocv.default", label: "ocv.default" },
+      ],
+      defaultThinkingOptionId: "ocv.default",
+    });
+    const adapters = [new OpenCodeAdapter(), new V1Adapter(), new V2Adapter({})];
+    try {
+      for (const adapter of adapters) {
+        expect(
+          adapter.normalizeStoredThinkingOptionId(
+            harnessThinkingOptionIdSchema.parse("ocv.default"),
+            catalog,
+            modelA,
+          ),
+        ).toBe("ocv.default");
+        expect(
+          adapter.normalizeStoredThinkingOptionId(
+            harnessThinkingOptionIdSchema.parse("ocv.ZGVmYXVsdA"),
+            catalog,
+            modelA,
+          ),
+        ).toBe("default");
+        expect(
+          adapter.normalizeStoredThinkingOptionId(
+            harnessThinkingOptionIdSchema.parse("ocv.aGlnaA"),
+            catalog,
+            modelA,
+          ),
+        ).toBe("high");
+        expect(
+          adapter.normalizeStoredThinkingOptionId(
+            harnessThinkingOptionIdSchema.parse("ocv.b2N2LmRlZmF1bHQ"),
+            catalog,
+            modelA,
+          ),
+        ).toBe("ocv.esc:ocv.default");
+        expect(
+          adapter.normalizeStoredThinkingOptionId(
+            harnessThinkingOptionIdSchema.parse("ocv.aGlnaA"),
+            catalog,
+            modelB,
+          ),
+        ).toBeUndefined();
+        expect(
+          adapter.normalizeStoredThinkingOptionId(
+            harnessThinkingOptionIdSchema.parse("ocv.ZGVmYXVsdA"),
+            catalog,
+            modelB,
+          ),
+        ).toBeUndefined();
+      }
+    } finally {
+      await Promise.all(adapters.map((adapter) => adapter.close()));
+    }
+  });
 });

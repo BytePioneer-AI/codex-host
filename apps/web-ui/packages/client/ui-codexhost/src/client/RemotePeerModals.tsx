@@ -844,7 +844,7 @@ export function AddPeerModal({
           <SlidingTabs<AddConnectionTab>
             aria-label={t("remotePeers.ssh.tabLabel")}
             variant="tray"
-            size="md"
+            size="lg"
             kind="tabs"
             fullWidth
             value={connectionTab}

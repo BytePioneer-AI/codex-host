@@ -786,7 +786,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
               <SlidingTabs<ConnectDevicesTab>
                 aria-label={t("connectDevices.tabsLabel")}
                 variant="tray"
-                size="md"
+                size="lg"
                 kind="tabs"
                 fullWidth
                 value={activeTab}

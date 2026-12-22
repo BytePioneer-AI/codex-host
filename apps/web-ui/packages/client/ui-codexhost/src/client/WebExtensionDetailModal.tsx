@@ -760,7 +760,7 @@ export function WebExtensionDetailModal({
               <SlidingTabs
                 className={css.viewTabs}
                 variant="tray"
-                size="sm"
+                size="lg"
                 kind="tabs"
                 aria-label={t("extensions.detailTabsLabel")}
                 value={currentTab}

@@ -1919,7 +1919,7 @@ function GroupEditorModalContent({
               <SlidingTabs
                 className={css.tabs}
                 variant="tray"
-                size="sm"
+                size="lg"
                 kind="tabs"
                 fullWidth
                 aria-label={t("editor.tab.roles")}

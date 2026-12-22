@@ -3,6 +3,18 @@
   --settings-bg: light-dark(#ffffff, #202020);
   --settings-sidebar: light-dark(#f7f7f8, #191919);
   --settings-panel: light-dark(#ffffff, #232323);
+  --settings-card-radius: 12px;
+  --settings-card-shadow:
+    0 0 0 0.5px light-dark(rgb(13 13 13 / 10%), rgb(255 255 255 / 10%)),
+    0 1px 2px light-dark(rgb(0 0 0 / 4%), transparent);
+  --settings-control-fill: light-dark(#ffffff, #2c2c30);
+  --settings-control-shadow:
+    0 0 0 0.5px light-dark(rgb(13 13 13 / 14%), rgb(255 255 255 / 10%)),
+    0 1px 1px light-dark(rgb(0 0 0 / 4%), transparent);
+  --settings-control-shadow-hover:
+    0 0 0 0.5px light-dark(rgb(13 13 13 / 24%), rgb(255 255 255 / 18%)),
+    0 1px 1px light-dark(rgb(0 0 0 / 4%), transparent);
+  --settings-subpanel-fill: light-dark(#fafafa, #1c1c1f);
   --settings-surface: light-dark(#f6f6f6, #292929);
   --settings-surface-hover: light-dark(#eeeeee, #303030);
   --settings-inset: light-dark(#f3f3f3, #161616);
@@ -17,6 +29,9 @@
   --settings-primary: light-dark(#171717, #f4f4f4);
   --settings-primary-hover: light-dark(#2f2f2f, #ffffff);
   --settings-primary-text: light-dark(#ffffff, #171717);
+  --settings-tinted-fill: color-mix(in srgb, var(--settings-focus) 10%, transparent);
+  --settings-tinted-hover: color-mix(in srgb, var(--settings-focus) 16%, transparent);
+  --settings-tinted-label: var(--settings-focus);
   --settings-warning: light-dark(#8a5500, #f5c96a);
   --settings-warning-bg: light-dark(#fff8e6, rgb(245 201 106 / 8%));
   --settings-warning-border: light-dark(#ead8a8, rgb(245 201 106 / 24%));
@@ -59,41 +74,29 @@
   select:not([multiple]):not([size]) {
     -webkit-appearance: none;
     appearance: none;
-    min-height: 32px;
-    padding: 5px 30px 5px 10px;
+    height: 32px;
+    padding: 0 30px 0 10px;
     color: var(--settings-text);
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 20px;
-    background-color: light-dark(
-      #ffffff,
-      color-mix(in srgb, var(--settings-text) 4.5%, var(--settings-panel))
-    );
+    background-color: var(--settings-control-fill);
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23808080' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 9px center;
     background-size: 14px 14px;
     border: 0;
     border-radius: 8px;
-    box-shadow:
-      0 0 0 0.5px light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 14%)),
-      0 1px 2px 0 light-dark(rgb(0 0 0 / 5%), rgb(0 0 0 / 32%));
+    box-shadow: var(--settings-control-shadow);
     text-overflow: ellipsis;
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color 140ms ease,
       box-shadow 140ms ease,
       color 140ms ease;
   }
 
   select:not([multiple]):not([size]):hover:not(:disabled) {
-    background-color: light-dark(
-      #fafafa,
-      color-mix(in srgb, var(--settings-text) 7%, var(--settings-panel))
-    );
-    box-shadow:
-      0 0 0 0.5px light-dark(rgb(0 0 0 / 20%), rgb(255 255 255 / 22%)),
-      0 1px 3px 0 light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 38%));
+    box-shadow: var(--settings-control-shadow-hover);
   }
 
   select:not([multiple]):not([size]):focus-visible {
@@ -431,7 +434,7 @@
 
 .settings-page__content {
   width: calc(100% - 80px);
-  max-width: 930px;
+  max-width: 680px;
   margin-inline: auto;
   min-width: 0;
   padding: 28px 0 36px;
@@ -453,11 +456,12 @@
 .settings-section-label {
   min-height: auto;
   margin: 0;
-  padding: 0 0 18px;
+  padding: 0;
   color: var(--settings-text);
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
-  line-height: 26px;
+  line-height: 28px;
+  letter-spacing: -0.02em;
 }
 
 .settings-status-list,
@@ -529,19 +533,19 @@
 }
 
 .settings-page-description {
-  max-width: 760px;
-  margin: -10px 0 20px;
+  max-width: 680px;
+  margin: 6px 0 28px;
   color: var(--settings-muted);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 13px;
+  line-height: 20px;
 }
 
 .settings-connection-page-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 18px;
-  margin-bottom: 18px;
+  gap: 16px;
+  margin-bottom: 28px;
 }
 
 .settings-connection-page-header .settings-section-label {
@@ -549,7 +553,7 @@
 }
 
 .settings-connection-page-header .settings-page-description {
-  margin: 5px 0 0;
+  margin: 6px 0 0;
 }
 
 .settings-connections-content,
@@ -584,8 +588,9 @@
 .settings-connection-inspector {
   overflow: hidden;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .settings-connection-host-header {
@@ -690,20 +695,24 @@
 .settings-connection-host-tab {
   display: inline-flex;
   align-items: center;
-  height: 30px;
+  height: 32px;
   min-width: max-content;
   flex: none;
-  padding: 0 9px;
+  padding: 0 10px;
   color: var(--settings-muted);
   font: inherit;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 13px;
+  line-height: 20px;
   white-space: nowrap;
-  background: var(--settings-inset);
-  border: 1px solid var(--settings-border);
-  border-radius: 7px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
   cursor: pointer;
   scroll-snap-align: start;
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease,
+    color 120ms ease;
 }
 
 .settings-connection-host-tab:hover {
@@ -714,9 +723,9 @@
 .settings-connection-host-tab[aria-selected="true"],
 .settings-connection-host-tab[aria-pressed="true"] {
   color: var(--settings-text);
-  font-weight: 600;
-  background: var(--settings-active);
-  border-color: var(--settings-border);
+  font-weight: 500;
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow);
 }
 
 .settings-connection-table-header,
@@ -725,31 +734,36 @@
   grid-template-columns: minmax(160px, 1fr) minmax(92px, auto) minmax(108px, max-content);
   align-items: center;
   min-width: 0;
-  gap: 10px;
+  gap: 12px;
 }
 
 .settings-connection-table-header {
-  min-height: 30px;
-  padding: 0 10px;
-  color: var(--settings-muted);
-  font-size: 10px;
-  font-weight: 600;
+  min-height: 32px;
+  padding: 0 16px;
+  color: var(--settings-subtle);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 16px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  background: transparent;
+  background: var(--settings-subpanel-fill);
   border-bottom: 1px solid var(--settings-divider);
 }
 
 .settings-connection-row {
-  min-height: 52px;
-  padding: 8px 10px;
+  position: relative;
+  min-height: 56px;
+  padding: 12px 16px;
   cursor: pointer;
-  border-bottom: 1px solid var(--settings-divider);
 }
 
-.settings-connection-row:last-child {
-  border-bottom: 0;
+.settings-connection-row + .settings-connection-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 16px;
+  left: 16px;
+  height: 1px;
+  background: var(--settings-divider);
+  pointer-events: none;
 }
 
 .settings-connection-row:hover {
@@ -757,7 +771,7 @@
 }
 
 .settings-connection-row[data-connection-selected="true"] {
-  background: var(--settings-surface);
+  background: var(--settings-active);
 }
 
 .settings-connection-row[data-connection-disabled="true"] .settings-connection-row__identity {
@@ -769,7 +783,7 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  gap: 8px;
+  gap: 10px;
   color: var(--settings-text);
 }
 
@@ -777,9 +791,9 @@
 .settings-connection-inspector__identity strong {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 18px;
+  line-height: 20px;
 }
 
 .settings-connection-row__mark {
@@ -940,37 +954,34 @@
 }
 
 .settings-connection-group-divider {
-  padding: 10px 12px 6px;
-  color: var(--settings-muted);
-  font-size: 10px;
-  font-weight: 600;
+  padding: 12px 16px 6px;
+  color: var(--settings-subtle);
+  font-size: 11px;
+  font-weight: 500;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  /* No border-top here: the row immediately above already carries its own
-     border-bottom (it is no longer :last-child once this divider follows
-     it), so adding one here would double the separator line. */
+  border-top: 1px solid var(--settings-divider);
 }
 
 .settings-connection-group-divider--toggle {
   display: flex;
   width: 100%;
-  min-height: 38px;
+  min-height: 44px;
   align-items: center;
   gap: 6px;
-  padding: 9px 12px;
+  padding: 10px 16px;
   color: var(--settings-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 18px;
+  line-height: 20px;
   font-variant-numeric: tabular-nums;
   text-transform: none;
   letter-spacing: 0;
   text-align: left;
   background: transparent;
   border: 0;
+  border-top: 1px solid var(--settings-divider);
   cursor: pointer;
 }
 
@@ -1166,8 +1177,8 @@
   align-items: flex-start;
   justify-content: space-between;
   min-width: 0;
-  gap: 10px;
-  padding: 12px;
+  gap: 12px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--settings-divider);
 }
 
@@ -1176,7 +1187,7 @@
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 12px;
-  padding: 12px;
+  padding: 14px 16px;
 }
 
 .settings-connection-inspector__body:empty {
@@ -1187,8 +1198,9 @@
   display: grid;
   gap: 10px;
   min-width: 0;
-  padding: 12px;
+  padding: 14px 16px;
   border-top: 1px solid var(--settings-divider);
+  background: var(--settings-subpanel-fill);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -1205,9 +1217,9 @@
   display: grid;
   gap: 8px;
   margin: 0;
-  padding: 12px 13px;
-  background: var(--settings-surface);
-  border: 1px solid var(--settings-divider);
+  padding: 12px 14px;
+  background: var(--settings-subpanel-fill);
+  border: 0;
   border-radius: 8px;
   min-width: 0;
 }
@@ -1305,17 +1317,27 @@
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  padding: 8px;
+  height: 32px;
+  padding: 0 10px;
   color: var(--settings-text);
-  background: var(--settings-surface);
-  border: 1px solid var(--settings-divider);
-  border-radius: 6px;
+  background: var(--settings-control-fill);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--settings-control-shadow);
   font: inherit;
+  font-size: 13px;
+  transition: box-shadow 140ms ease;
+}
+
+.settings-harness-launch input:hover:not(:disabled):not(:focus) {
+  box-shadow: var(--settings-control-shadow-hover);
 }
 
 .settings-harness-launch input:focus-visible {
-  outline: 2px solid var(--settings-focus);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow:
+    0 0 0 1px var(--settings-focus),
+    0 0 0 3px color-mix(in srgb, var(--settings-focus) 16%, transparent);
 }
 
 .settings-harness-launch p {
@@ -1484,7 +1506,7 @@
 }
 
 .settings-update-page {
-  max-width: 700px;
+  width: 100%;
 }
 
 .settings-about-header,
@@ -1495,7 +1517,7 @@
   justify-content: space-between;
   gap: 12px 16px;
   flex-wrap: wrap;
-  margin-bottom: 20px;
+  margin-bottom: 28px;
 }
 
 .settings-about-header .settings-section-label,
@@ -1507,7 +1529,7 @@
 .settings-about-header .settings-page-description,
 .settings-update-header .settings-page-description,
 .settings-resources-header .settings-page-description {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
 }
 
 .settings-about-panel {
@@ -1773,16 +1795,18 @@
   color: var(--settings-text);
   font-size: 13px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .settings-update-card {
   display: flex;
   flex-direction: column;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
   overflow: hidden;
 }
 
@@ -1792,7 +1816,8 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 16px;
-  padding: 15px 18px;
+  min-height: 56px;
+  padding: 14px 16px;
 }
 
 .settings-update-card__identity {
@@ -1853,9 +1878,9 @@
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 10px;
-  padding: 12px 18px;
+  padding: 14px 16px;
   color: var(--settings-text);
-  background: var(--settings-surface);
+  background: var(--settings-subpanel-fill);
   border: 0;
   border-top: 1px solid var(--settings-divider);
   border-radius: 0;
@@ -1863,12 +1888,12 @@
 
 .settings-update-panel[data-update-state="ready"],
 .settings-update-panel[data-update-state="succeeded"] {
-  background: color-mix(in srgb, var(--settings-success) 6%, var(--settings-surface));
+  background: color-mix(in srgb, var(--settings-success) 6%, var(--settings-subpanel-fill));
 }
 
 .settings-update-panel[data-update-state="failed"],
 .settings-update-panel[data-update-state="error"] {
-  background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-surface));
+  background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-subpanel-fill));
 }
 
 .settings-update-panel[data-update-state="warning"] {
@@ -1888,7 +1913,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
-  padding: 12px 18px;
+  padding: 14px 16px;
 }
 
 .settings-update-panel[data-inline] > .settings-update-panel__head {
@@ -2054,7 +2079,7 @@
   display: grid;
   gap: 8px;
   min-width: 0;
-  margin-top: 22px;
+  margin-top: 32px;
 }
 
 .settings-update-notes-section:empty {
@@ -2066,7 +2091,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-inline: 2px;
 }
 
 .settings-update-notes-version {
@@ -2080,10 +2104,11 @@
 
 .settings-update-notes-card {
   min-width: 0;
-  padding: 16px 18px;
+  padding: 16px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .settings-update-notes {
@@ -2293,7 +2318,7 @@
   display: grid;
   min-width: 0;
   gap: 8px;
-  margin-top: 22px;
+  margin-top: 32px;
 }
 
 .settings-update-group[hidden],
@@ -2303,11 +2328,10 @@
 
 .settings-update-group__title {
   margin: 0;
-  padding-inline: 2px;
-  color: var(--settings-muted);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 18px;
+  color: var(--settings-text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
 }
 
 .settings-update-group__card {
@@ -2315,8 +2339,9 @@
   flex-direction: column;
   min-width: 0;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
   overflow: hidden;
 }
 
@@ -2324,18 +2349,29 @@
   overflow: visible;
 }
 
-.settings-update-group__card > :not([hidden]) ~ :not([hidden]) {
-  border-top: 1px solid var(--settings-divider);
+.settings-update-group__card > * {
+  position: relative;
+}
+
+.settings-update-group__card > :not([hidden]) ~ :not([hidden])::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 16px;
+  left: 16px;
+  height: 1px;
+  background: var(--settings-divider);
+  pointer-events: none;
 }
 
 .settings-update-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
   width: 100%;
   min-width: 0;
-  min-height: 54px;
+  min-height: 56px;
   padding: 12px 16px;
   border: 0;
   background: transparent;
@@ -2370,11 +2406,11 @@
   color: var(--settings-text);
   font-size: 13px;
   font-weight: 500;
-  line-height: 19px;
+  line-height: 20px;
 }
 
 .settings-update-row__desc {
-  color: var(--settings-muted);
+  color: var(--settings-subtle);
   font-size: 12px;
   line-height: 18px;
   overflow-wrap: anywhere;
@@ -2442,7 +2478,7 @@
 
 .settings-macos-signing__description {
   margin: 0;
-  color: var(--settings-muted);
+  color: var(--settings-subtle);
   font-size: 12px;
   line-height: 18px;
 }
@@ -2630,18 +2666,21 @@
 }
 
 .settings-update-controls[data-fallback="true"] .settings-update-group__card {
-  border-color: color-mix(in srgb, var(--settings-danger) 28%, var(--settings-border));
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--settings-danger) 32%, transparent),
+    var(--settings-card-shadow);
 }
 
 .settings-update-manual {
   display: grid;
   min-width: 0;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 14px 16px;
+  background: var(--settings-subpanel-fill);
 }
 
 .settings-update-controls[data-fallback="true"] .settings-update-manual {
-  background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-panel));
+  background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-subpanel-fill));
 }
 
 .settings-update-manual[hidden] {
@@ -2666,9 +2705,10 @@
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  background: var(--settings-surface);
-  border: 1px solid var(--settings-border);
+  background: var(--settings-control-fill);
+  border: 0;
   border-radius: 8px;
+  box-shadow: var(--settings-control-shadow);
 }
 
 .settings-update-command code {
@@ -2743,42 +2783,61 @@
   white-space: nowrap;
   color: var(--settings-primary-text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
+  line-height: 20px;
   font-weight: 500;
   text-decoration: none;
   background: var(--settings-primary);
-  border: 1px solid var(--settings-primary);
+  border: 0;
   border-radius: 8px;
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease;
+}
+
+.settings-command-button--tinted {
+  color: var(--settings-tinted-label);
+  background: var(--settings-tinted-fill);
+  box-shadow: none;
+}
+
+.settings-command-button--tinted:hover:not(:disabled) {
+  background: var(--settings-tinted-hover);
 }
 
 .settings-command-button--secondary,
 .settings-update-link {
   color: var(--settings-text);
-  background: var(--settings-panel);
-  border-color: var(--settings-border);
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow);
 }
 
 .settings-command-button:hover:not(:disabled) {
   background: var(--settings-primary-hover);
-  border-color: var(--settings-primary-hover);
+}
+
+.settings-command-button--tinted:hover:not(:disabled) {
+  background: var(--settings-tinted-hover);
 }
 
 .settings-command-button--secondary:hover:not(:disabled),
 .settings-update-link:hover {
-  background: var(--settings-hover);
-  border-color: var(--settings-border);
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow-hover);
 }
 
 .settings-command-button--danger {
   color: var(--settings-danger);
-  border-color: var(--settings-danger-border);
+  background: var(--settings-danger-bg);
+  box-shadow: 0 0 0 0.5px var(--settings-danger-border);
 }
 
 .settings-command-button--danger:hover:not(:disabled) {
   color: var(--settings-danger);
-  background: light-dark(rgb(180 35 24 / 10%), rgb(248 113 113 / 18%));
-  border-color: var(--settings-danger-border);
+  background: light-dark(rgb(180 35 24 / 12%), rgb(248 113 113 / 18%));
+  box-shadow: 0 0 0 0.5px var(--settings-danger-border);
 }
 
 .settings-command-button:disabled {
@@ -2805,11 +2864,13 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 14px;
-  margin-top: 20px;
-  padding: 10px 14px;
-  background: color-mix(in srgb, var(--settings-surface) 72%, transparent);
+  min-height: 56px;
+  margin-top: 32px;
+  padding: 12px 16px;
+  background: var(--settings-panel);
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .settings-update-star__copy {
@@ -2817,9 +2878,9 @@
   min-width: min(100%, 14rem);
   flex: 1;
   color: var(--settings-muted);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 400;
-  line-height: 18px;
+  line-height: 20px;
 }
 
 .settings-github-actions {
@@ -2848,17 +2909,20 @@
   justify-content: center;
   gap: 6px;
   min-height: 32px;
-  padding: 0 11px;
-  border: 1px solid var(--settings-border);
-  border-radius: 999px;
-  background: var(--settings-surface);
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow);
   color: var(--settings-text);
   font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+  transition: box-shadow 140ms ease;
 }
 
 .settings-github-pill--inline {
@@ -2872,7 +2936,7 @@
 }
 
 .settings-github-pill:hover:not(:disabled) {
-  background: var(--settings-surface-hover);
+  box-shadow: var(--settings-control-shadow-hover);
 }
 
 .settings-github-pill:focus-visible {
@@ -2889,7 +2953,7 @@
   cursor: default;
   color: var(--settings-warning);
   background: color-mix(in srgb, var(--settings-warning) 10%, transparent);
-  border-color: color-mix(in srgb, var(--settings-warning) 22%, transparent);
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--settings-warning) 24%, transparent);
 }
 
 .settings-github-star-mark {
@@ -3769,6 +3833,10 @@
   pointer-events: none;
 }
 
+.settings-idle-timeout-row[data-open="false"]::before {
+  display: none;
+}
+
 /* Loaded sessions table loading skeleton and <= 640px mobile card layout */
 .settings-loaded-sessions__skeleton {
   display: grid;
@@ -3843,6 +3911,16 @@
 }
 
 @media (pointer: coarse) {
+  .settings-command-button,
+  .settings-update-link,
+  .settings-github-pill,
+  .settings-connection-host-tab,
+  select:not([multiple]):not([size]),
+  .settings-harness-launch input {
+    min-height: 44px;
+    height: 44px;
+  }
+
   .settings-update-row {
     min-height: 56px;
   }

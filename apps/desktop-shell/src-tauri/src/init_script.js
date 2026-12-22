@@ -223,22 +223,24 @@ function __codexhostDesktopShellInit(config) {
   let localDropListener = null;
 
   if (!isEmbeddedPage) {
-    window.__codexhostDesktopHostSwitcher = Object.freeze({
-      getState: () => invoke("host_switch_state"),
-      navigate: (url, homeMeta) =>
-        invoke("host_switch_navigate", {
-          url: String(url ?? ""),
-          homeName:
-            typeof homeMeta?.homeName === "string" && homeMeta.homeName.trim().length > 0
-              ? homeMeta.homeName.trim()
-              : null,
-          homePlatform:
-            typeof homeMeta?.homePlatform === "string" && homeMeta.homePlatform.trim().length > 0
-              ? homeMeta.homePlatform.trim()
-              : null,
-        }),
-      returnHome: () => invoke("host_switch_return_home"),
-    });
+    if (supportsNativeDownloads !== false) {
+      window.__codexhostDesktopHostSwitcher = Object.freeze({
+        getState: () => invoke("host_switch_state"),
+        navigate: (url, homeMeta) =>
+          invoke("host_switch_navigate", {
+            url: String(url ?? ""),
+            homeName:
+              typeof homeMeta?.homeName === "string" && homeMeta.homeName.trim().length > 0
+                ? homeMeta.homeName.trim()
+                : null,
+            homePlatform:
+              typeof homeMeta?.homePlatform === "string" && homeMeta.homePlatform.trim().length > 0
+                ? homeMeta.homePlatform.trim()
+                : null,
+          }),
+        returnHome: () => invoke("host_switch_return_home"),
+      });
+    }
 
     window.__codexhostWindows = Object.freeze({
       openSession: (route, title) =>

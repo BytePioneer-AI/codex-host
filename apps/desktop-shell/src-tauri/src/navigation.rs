@@ -960,5 +960,10 @@ mod tests {
         assert!(session_script.contains("\"supportsNativeDownloads\":false"));
         assert!(session_script.contains("\"supportsSidebarBrowser\":false"));
         assert!(session_script.contains("if (supportsNativeDownloads !== false)"));
+        assert!(
+            session_script.contains(
+                "if (supportsNativeDownloads !== false) {\n      window.__codexhostDesktopHostSwitcher = Object.freeze"
+            )
+        );
     }
 }

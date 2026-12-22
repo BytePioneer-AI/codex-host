@@ -7,7 +7,7 @@
    mid-slide. */
 
 .root {
-  /* Codex-aligned sidebar ink hierarchy: softened 80% charcoal ink on light,
+  /* Codex-aligned sidebar ink hierarchy: crisp 88% charcoal ink on light,
      calm near-white on dark, with muted grays for headings and secondary chrome. */
   --ch-sidebar-text-primary: var(--dsw-specific-sidebar-text-primary);
   --ch-sidebar-text-selected: var(--dsw-specific-sidebar-text-selected);
@@ -626,13 +626,13 @@
 }
 .newSessionContent > svg {
   flex: none;
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+  color: inherit;
   transition: color 140ms ease;
 }
 
 .newSession:hover .newSessionContent > svg,
 .collapsed .newSessionContent > svg {
-  color: var(--dsw-alias-label-primary);
+  color: var(--ch-sidebar-text-selected);
 }
 
 .collapsed .newSessionContent {
@@ -809,13 +809,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+  color: inherit;
   transition: color 140ms ease;
 }
 
 .panelRow:is(:hover, .panelActive) .panelGlyph,
 .collapsed .panelGlyph {
-  color: inherit;
+  color: var(--ch-sidebar-text-selected);
 }
 
 .panelTitle {

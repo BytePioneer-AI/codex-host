@@ -45,6 +45,14 @@ body {
   text-autospace: normal;
 }
 
+/* Tauri macOS WKWebView light mode: `antialiased` disables CoreGraphics stem
+   darkening, thinning PingFang SC strokes on light surfaces. Restore native
+   smoothing on light surfaces while keeping `antialiased` in dark mode so
+   light-on-dark glyphs stay crisp rather than heavy. */
+html[data-tauri-shell][data-platform="darwin"] body:not([data-ds-dark-theme]) {
+  -webkit-font-smoothing: auto;
+}
+
 [data-codexhost-wallpaper-layer] {
   position: fixed;
   inset: 0;

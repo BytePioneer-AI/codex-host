@@ -532,8 +532,8 @@ export function SidebarRoot({
             <span className={css.newSessionLabelMask}>
               <span className={css.newSessionContent}>
                 <SquarePen
-                  size={wide ? 15 : windowsTitlebar ? 15 : 17}
-                  strokeWidth={1.7}
+                  size={wide ? 16 : windowsTitlebar ? 15 : 17}
+                  strokeWidth={1.85}
                   aria-hidden="true"
                 />
                 {wide && (

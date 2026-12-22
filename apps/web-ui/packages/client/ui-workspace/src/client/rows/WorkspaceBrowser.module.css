@@ -167,6 +167,7 @@
 }
 
 .sectionLabel {
+  color: var(--dsw-alias-label-secondary);
   font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
   letter-spacing: var(--dsw-tracking-ui, 0em);

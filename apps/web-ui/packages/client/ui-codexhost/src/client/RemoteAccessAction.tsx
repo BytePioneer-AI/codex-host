@@ -18,6 +18,6 @@ export function RemoteAccessAction({
   return renderAction({
     label: t("remoteAccess"),
     onClick: () => openSection("codexhost-connect-devices"),
-    icon: <Smartphone size={size <= 16 ? 15 : 17} strokeWidth={1.7} aria-hidden="true" />,
+    icon: <Smartphone size={size <= 16 ? 16 : 17} strokeWidth={1.85} aria-hidden="true" />,
   });
 }

@@ -290,7 +290,7 @@ body {
   --dsw-specific-menu: var(--dsw-menu-surface-fill);
   --dsw-specific-selector: var(--dsw-static-neutral-bluish-60);
   --dsw-specific-sidebar-fill: var(--dsw-static-neutral-bluish-50);
-  --dsw-specific-sidebar-text-primary: color-mix(in oklab, #1a1c1f 80%, transparent);
+  --dsw-specific-sidebar-text-primary: color-mix(in oklab, #1a1c1f 88%, transparent);
   --dsw-specific-sidebar-text-selected: #1a1c1f;
   --dsw-specific-sidebar-text-secondary: color-mix(in oklab, #1a1c1f 62%, transparent);
   --dsw-specific-sidebar-text-muted: color-mix(in oklab, #1a1c1f 50%, transparent);

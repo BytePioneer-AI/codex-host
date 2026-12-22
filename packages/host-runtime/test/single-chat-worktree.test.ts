@@ -108,7 +108,12 @@ describe("single-chat managed worktree helpers", () => {
     });
     expect(created.branch).toBe("feat/single-chat");
     expect(await realpath(created.mainRepoRoot)).toBe(await realpath(repository));
-    expect(created.path.startsWith(await realpath(worktreesRoot))).toBe(true);
+    const canonicalCreatedPath = await realpath(created.path);
+    const canonicalWorktreesRoot = await realpath(worktreesRoot);
+    const createdRel = path.relative(canonicalWorktreesRoot, canonicalCreatedPath);
+    expect(createdRel !== "" && !createdRel.startsWith("..") && !path.isAbsolute(createdRel)).toBe(
+      true,
+    );
     expect(await isManagedWorktreeCheckout(created.path, worktreeEnv)).toBe(true);
 
     const inspected = await inspectWorktreeDirectory(created.path, { environment: worktreeEnv });

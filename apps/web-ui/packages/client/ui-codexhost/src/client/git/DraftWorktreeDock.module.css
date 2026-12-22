@@ -135,7 +135,7 @@
 
 .popover {
   position: absolute;
-  bottom: calc(100% + 6px);
+  top: calc(100% + 6px);
   left: 0;
   z-index: 40;
   display: flex;
@@ -146,6 +146,11 @@
   border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 55%, transparent);
   border-radius: var(--dsw-radius-md);
   box-shadow: var(--dsw-elevation-prominent);
+}
+
+.popoverAbove {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 
 .searchRow {
@@ -340,7 +345,7 @@
 }
 
 @media (pointer: coarse) {
-  .modeBtn,
+  .modeButton,
   .pillButton,
   .branchItem,
   .secondaryBtn,

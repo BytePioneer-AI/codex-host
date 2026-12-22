@@ -368,10 +368,13 @@ async function withAutoInitLock<T>(directory: string, work: () => Promise<T>): P
   return result;
 }
 
-async function buildGitEnv(ceilingDirectory?: string): Promise<NodeJS.ProcessEnv | undefined> {
-  if (!ceilingDirectory) return undefined;
+async function buildGitEnv(
+  ceilingDirectory?: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Promise<NodeJS.ProcessEnv> {
+  const sanitized = buildSanitizedGitEnv(baseEnv);
+  if (!ceilingDirectory) return sanitized;
   const resolved = await realpath(ceilingDirectory).catch(() => path.resolve(ceilingDirectory));
-  const sanitized = buildSanitizedGitEnv(process.env);
   const existing = sanitized.GIT_CEILING_DIRECTORIES;
   return {
     ...sanitized,
@@ -958,7 +961,7 @@ export async function inspectWorktreeDirectory(
       isManagedWorktree: false,
     };
   }
-  const env = await buildGitEnv(options?.ceilingDirectory);
+  const env = await buildGitEnv(options?.ceilingDirectory, options?.environment);
   const [topLevelRaw, gitDirsRaw, symrefRaw, headShaRaw, worktreeListRaw] = await Promise.all([
     runGit(cwd, ["rev-parse", "--show-toplevel"], {
       timeoutMs: 3_000,
@@ -1094,10 +1097,11 @@ export async function createManagedWorktree(input: {
   if (!created) {
     throw invalid("Could not allocate a unique worktree branch");
   }
+  const listedEnv = await buildGitEnv(input.ceilingDirectory, input.environment);
   const listed = await runGit(created.path, ["worktree", "list", "--porcelain", "-z"], {
     timeoutMs: 3_000,
     maxBuffer: 262_144,
-    env: input.environment,
+    env: listedEnv,
   }).catch(() => "");
   const firstEntry = listed.split("\0")[0];
   const rawMain =

@@ -69,6 +69,32 @@ it("readSessionWorktreeInfo detects linked worktrees without spawning git and sk
   assert.equal(detachedInfo.detached, true);
   assert.match(detachedInfo.headSha ?? "", /^[0-9a-f]{7}$/u);
   assert.equal(detachedInfo.managed, false);
+
+  // #2735 default sibling root (`${CODEXHOST_DATA_DIR}-worktrees`) and persisted `worktree-storage-v1.json`
+  const customDataDir = join(root, "custom-ch-data");
+  const siblingDefaultPool = `${customDataDir}-worktrees`;
+  const siblingWt = join(siblingDefaultPool, "repo-abc123", "feat-sibling");
+  mkdirSync(join(siblingDefaultPool, "repo-abc123"), { recursive: true });
+  git(repoDir, "worktree", "add", "-b", "feat/sibling", siblingWt, "HEAD");
+
+  const persistedPool = join(root, "persisted-custom-pool");
+  const persistedWt = join(persistedPool, "repo-abc123", "feat-persisted");
+  mkdirSync(join(persistedPool, "repo-abc123"), { recursive: true });
+  git(repoDir, "worktree", "add", "-b", "feat/persisted", persistedWt, "HEAD");
+  mkdirSync(customDataDir, { recursive: true });
+  writeFileSync(
+    join(customDataDir, "worktree-storage-v1.json"),
+    JSON.stringify({ version: 1, worktreesDir: persistedPool }),
+    "utf8",
+  );
+
+  const dataDirEnv = { ...process.env, CODEXHOST_DATA_DIR: customDataDir };
+  delete dataDirEnv.CODEXHOST_WORKTREES_DIR;
+  invalidateSessionWorktreeCache();
+  const siblingInfo = await readSessionWorktreeInfo(siblingWt, dataDirEnv);
+  assert.equal(siblingInfo?.managed, true);
+  const persistedInfo = await readSessionWorktreeInfo(persistedWt, dataDirEnv);
+  assert.equal(persistedInfo?.managed, true);
 });
 
 it("ChSessions supports draft Local/Worktree toggle, first-send worktree creation, and failure recovery", async (t) => {

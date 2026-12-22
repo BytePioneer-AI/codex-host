@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveWorktreeAvailability } from "../src/client/git/draft-worktree-api.ts";
+import { shouldFlipWorktreePopoverUp } from "../src/client/git/DraftWorktreeDock.tsx";
 import { formatWorktreeBranchLabel } from "../src/client/git/SessionWorktreeBadge.tsx";
 import { en, zh } from "../src/client/git/git-locales.ts";
 
@@ -70,6 +71,15 @@ describe("single-chat worktree client helpers", () => {
     expect(
       formatWorktreeBranchLabel({ path: "/tmp/wt", managed: true }, (sha) => `Detached (${sha})`),
     ).toBe("HEAD");
+  });
+
+  it("opens worktree popovers downward by default and flips upward only when bottom space is tight", () => {
+    // Centered Hero dock on desktop: ample room below -> downward
+    expect(shouldFlipWorktreePopoverUp({ top: 480, bottom: 508 }, 900, 326)).toBe(false);
+    // Near bottom edge with more space above -> flip upward
+    expect(shouldFlipWorktreePopoverUp({ top: 680, bottom: 708 }, 800, 326)).toBe(true);
+    // Tight viewport where bottom still has at least as much space as top -> stay downward
+    expect(shouldFlipWorktreePopoverUp({ top: 100, bottom: 128 }, 320, 326)).toBe(false);
   });
 
   it("keeps zh and en worktree locale keys in sync", () => {

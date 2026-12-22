@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,6 +41,23 @@ import {
 import css from "./DraftWorktreeDock.module.css";
 
 const POPOVER_EXIT_MS = 140;
+const POPOVER_VIEWPORT_MARGIN = 12;
+const BASE_POPOVER_ESTIMATED_HEIGHT = 326;
+const BRANCH_POPOVER_ESTIMATED_HEIGHT = 152;
+
+/**
+ * Default worktree popovers open downward below the Hero dock so they do not cover the Hero title
+ * or composer input; flip upward only when viewport space below is insufficient and top space is larger.
+ */
+export function shouldFlipWorktreePopoverUp(
+  rect: { readonly top: number; readonly bottom: number },
+  viewportHeight: number,
+  estimatedHeight: number,
+): boolean {
+  const spaceBelow = viewportHeight - rect.bottom - POPOVER_VIEWPORT_MARGIN;
+  const spaceAbove = rect.top - POPOVER_VIEWPORT_MARGIN;
+  return spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+}
 
 export interface DraftWorktreeDockInjected {
   readonly worktreeApi?: DraftWorktreeApi;
@@ -76,8 +94,10 @@ export function DraftWorktreeDock({
   const [errorText, setErrorText] = useState<string | undefined>(undefined);
 
   const [baseOpen, setBaseOpen] = useState(false);
+  const [baseFlipUp, setBaseFlipUp] = useState(false);
   const [baseQuery, setBaseQuery] = useState("");
   const [branchOpen, setBranchOpen] = useState(false);
+  const [branchFlipUp, setBranchFlipUp] = useState(false);
   const [branchInput, setBranchInput] = useState("");
 
   const baseContainerRef = useRef<HTMLDivElement | null>(null);
@@ -154,6 +174,34 @@ export function DraftWorktreeDock({
       setBranchesLoading(false);
     }
   }, [sessionId]);
+
+  useLayoutEffect(() => {
+    if (!baseOpen) return;
+    const updateDirection = (): void => {
+      const rect = baseContainerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setBaseFlipUp(
+        shouldFlipWorktreePopoverUp(rect, window.innerHeight, BASE_POPOVER_ESTIMATED_HEIGHT),
+      );
+    };
+    updateDirection();
+    window.addEventListener("resize", updateDirection);
+    return () => window.removeEventListener("resize", updateDirection);
+  }, [baseOpen]);
+
+  useLayoutEffect(() => {
+    if (!branchOpen) return;
+    const updateDirection = (): void => {
+      const rect = branchContainerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setBranchFlipUp(
+        shouldFlipWorktreePopoverUp(rect, window.innerHeight, BRANCH_POPOVER_ESTIMATED_HEIGHT),
+      );
+    };
+    updateDirection();
+    window.addEventListener("resize", updateDirection);
+    return () => window.removeEventListener("resize", updateDirection);
+  }, [branchOpen]);
 
   useEffect(() => {
     if (!baseOpen) return;
@@ -377,10 +425,10 @@ export function DraftWorktreeDock({
               ref={basePopoverRef}
               compact
               material="translucent"
-              animateSide="top"
+              animateSide={baseFlipUp ? "top" : "bottom"}
               animateAlign="start"
               leaving={basePresence.leaving}
-              className={css.popover}
+              className={baseFlipUp ? `${css.popover} ${css.popoverAbove}` : css.popover}
               role="dialog"
               aria-hidden={basePresence.leaving || undefined}
               inert={basePresence.leaving || undefined}
@@ -519,10 +567,10 @@ export function DraftWorktreeDock({
               ref={branchPopoverRef}
               compact
               material="translucent"
-              animateSide="top"
+              animateSide={branchFlipUp ? "top" : "bottom"}
               animateAlign="start"
               leaving={branchPresence.leaving}
-              className={css.popover}
+              className={branchFlipUp ? `${css.popover} ${css.popoverAbove}` : css.popover}
               role="dialog"
               aria-hidden={branchPresence.leaving || undefined}
               inert={branchPresence.leaving || undefined}

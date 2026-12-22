@@ -12,6 +12,7 @@ const MAX_CACHE_ENTRIES = 256;
 
 const CODEXHOST_WORKTREES_DIR_ENV = "CODEXHOST_WORKTREES_DIR";
 const CODEXHOST_DATA_DIR_ENV = "CODEXHOST_DATA_DIR";
+const WORKTREE_STORAGE_SETTINGS_FILE = "worktree-storage-v1.json";
 const FALLBACK_MANAGED_WORKTREES_DIR = ".codexhost-worktrees";
 
 interface CacheEntry {
@@ -32,17 +33,58 @@ function isWithinDirectory(candidateKey: string, rootKey: string): boolean {
   return rel.split(sep).filter(Boolean).length >= 2;
 }
 
-function isManagedWorktreePath(
-  worktreeRoot: string,
-  environment: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const key = normalizeKey(worktreeRoot);
-  const explicit = environment[CODEXHOST_WORKTREES_DIR_ENV];
-  if (explicit && isWithinDirectory(key, normalizeKey(explicit))) return true;
-  const dataDir = environment[CODEXHOST_DATA_DIR_ENV] || join(homedir(), ".codexhost");
-  if (isWithinDirectory(key, normalizeKey(join(dataDir, "worktrees")))) return true;
-  const parsed = parse(worktreeRoot);
-  const remainder = worktreeRoot.slice(parsed.root.length);
+function safeRealpathBestEffortSync(target: string): string {
+  const resolved = resolve(target);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let current = resolved;
+    for (;;) {
+      const parent = dirname(current);
+      if (parent === current) return resolved;
+      tail.push(basename(current));
+      current = parent;
+      try {
+        return join(realpathSync(current), ...tail.reverse());
+      } catch {
+        // Walk upward until an existing ancestor resolves.
+      }
+    }
+  }
+}
+
+function pathKeyVariantsSync(target: string): string[] {
+  const resolvedKey = normalizeKey(target);
+  const realKey = normalizeKey(safeRealpathBestEffortSync(target));
+  return realKey === resolvedKey ? [resolvedKey] : [resolvedKey, realKey];
+}
+
+function resolveCodexhostDataDir(environment: NodeJS.ProcessEnv): string {
+  const raw = environment[CODEXHOST_DATA_DIR_ENV]?.trim();
+  return raw ? resolve(raw) : join(homedir(), ".codexhost");
+}
+
+function readConfiguredWorktreesRootSync(environment: NodeJS.ProcessEnv): string | undefined {
+  const settingsPath = join(resolveCodexhostDataDir(environment), WORKTREE_STORAGE_SETTINGS_FILE);
+  const raw = readSmallFileSync(settingsPath, MAX_GITFILE_BYTES);
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const record = parsed as Record<string, unknown>;
+    if (record.version !== 1 || typeof record.worktreesDir !== "string") return undefined;
+    const trimmed = record.worktreesDir.trim();
+    if (!trimmed || !isAbsolute(trimmed)) return undefined;
+    return resolve(trimmed);
+  } catch {
+    return undefined;
+  }
+}
+
+function isWithinConventionalManagedPool(candidatePath: string): boolean {
+  const parsed = parse(candidatePath);
+  const remainder = candidatePath.slice(parsed.root.length);
   const segments = remainder
     .split(process.platform === "win32" ? /[\\/]+/u : /\/+/u)
     .filter(Boolean)
@@ -53,6 +95,35 @@ function isManagedWorktreePath(
       return true;
   }
   return false;
+}
+
+function isManagedWorktreePath(
+  worktreeRoot: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const worktreeKeys = pathKeyVariantsSync(worktreeRoot);
+  const dataDir = resolveCodexhostDataDir(environment);
+  const explicit = environment[CODEXHOST_WORKTREES_DIR_ENV]?.trim();
+  const configured = readConfiguredWorktreesRootSync(environment);
+  const candidateRoots = [
+    explicit ? resolve(explicit) : undefined,
+    configured,
+    `${dataDir}-worktrees`,
+    join(dataDir, "worktrees"),
+  ];
+  for (const root of candidateRoots) {
+    if (!root) continue;
+    const rootKeys = pathKeyVariantsSync(root);
+    for (const wtKey of worktreeKeys) {
+      for (const rootKey of rootKeys) {
+        if (isWithinDirectory(wtKey, rootKey)) return true;
+      }
+    }
+  }
+  return (
+    isWithinConventionalManagedPool(worktreeRoot) ||
+    isWithinConventionalManagedPool(safeRealpathBestEffortSync(worktreeRoot))
+  );
 }
 
 function readSmallFileSync(filePath: string, maxBytes: number): string | undefined {

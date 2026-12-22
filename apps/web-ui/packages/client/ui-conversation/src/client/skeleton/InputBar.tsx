@@ -103,6 +103,7 @@ export const InputBar = memo(function InputBar({
   useBusyEnter,
   useFileUploads,
   useNotices,
+  useFocusRequests,
   useLexicon,
   useMenuLauncher,
   useStopShortcut,
@@ -205,6 +206,7 @@ export const InputBar = memo(function InputBar({
     [responseAnnotations],
   );
   const notice = useNotices((s) => s);
+  const focusRequest = useFocusRequests((s) => s);
   const busyEnter = useBusyEnter((s) => s);
   const stopKeys = useStopShortcut((keys) => keys);
   const commandMenuOpen = useMenuLauncher((source) => source === "command");
@@ -214,6 +216,8 @@ export const InputBar = memo(function InputBar({
   const [workspaceFileDropActive, setWorkspaceFileDropActive] = useState(false);
   useEffect(() => {
     setActivity(false);
+    focusAfterExpandRef.current = false;
+    pendingExpandFocusPlacementRef.current = undefined;
     focusExpandAfterCollapseRef.current = false;
     setCollapsed(false);
     setWorkspaceFileDropActive(false);
@@ -355,7 +359,12 @@ export const InputBar = memo(function InputBar({
   const collapsible = variant === "composer" && !workspaceTrigger && !pendingCreation;
   const isCollapsed = collapsible && !activity && collapsed;
   const focusAfterExpandRef = useRef(false);
+  const pendingExpandFocusPlacementRef = useRef<"end" | undefined>(undefined);
   const focusExpandAfterCollapseRef = useRef(false);
+  const lastFocusRequestRef = useRef<{ sessionId: typeof sessionId; seq: number }>({
+    sessionId,
+    seq: focusRequest?.seq ?? 0,
+  });
   const collapsedExpandRef = useRef<HTMLButtonElement | null>(null);
   const prevReplaceErrorRef = useRef(attachmentReplaceError);
   useEffect(() => {
@@ -758,6 +767,7 @@ export const InputBar = memo(function InputBar({
     editable,
     locked,
     machineBusy,
+    isCollapsed,
     pendingCreation,
     pendingDraft,
     inputActions,
@@ -772,6 +782,7 @@ export const InputBar = memo(function InputBar({
     editable,
     locked,
     machineBusy,
+    isCollapsed,
     pendingCreation,
     pendingDraft,
     inputActions,
@@ -786,6 +797,8 @@ export const InputBar = memo(function InputBar({
   useEffect(() => {
     const card = cardRef.current;
     if (card === null) return;
+    const isNativeFileDrag = (transfer: DataTransfer | null): boolean =>
+      transfer !== null && transfer.types.includes("Files");
     const isWorkspaceFileDrag = (transfer: DataTransfer | null): boolean =>
       transfer !== null &&
       transfer.types.includes(WORKSPACE_FILE_DRAG_MIME) &&
@@ -798,6 +811,10 @@ export const InputBar = memo(function InputBar({
       setWorkspaceFileDropActive(false);
     };
     const onDragEnter = (event: DragEvent): void => {
+      if (isNativeFileDrag(event.dataTransfer)) {
+        if (workspaceDropRef.current.isCollapsed && canDrop()) setCollapsed(false);
+        return;
+      }
       if (!isWorkspaceFileDrag(event.dataTransfer)) return;
       if (!canDrop()) {
         clear();
@@ -809,6 +826,10 @@ export const InputBar = memo(function InputBar({
       setWorkspaceFileDropActive(true);
     };
     const onDragOver = (event: DragEvent): void => {
+      if (isNativeFileDrag(event.dataTransfer)) {
+        if (workspaceDropRef.current.isCollapsed && canDrop()) setCollapsed(false);
+        return;
+      }
       if (!isWorkspaceFileDrag(event.dataTransfer)) return;
       if (!canDrop()) {
         clear();
@@ -1058,10 +1079,27 @@ export const InputBar = memo(function InputBar({
   })();
 
   useEffect(() => {
+    const seq = focusRequest?.seq ?? 0;
+    const prev = lastFocusRequestRef.current;
+    if (prev.sessionId !== sessionId) {
+      lastFocusRequestRef.current = { sessionId, seq };
+      return;
+    }
+    if (focusRequest === null || seq === prev.seq) return;
+    lastFocusRequestRef.current = { sessionId, seq };
+    if (!isCollapsed) return;
+    pendingExpandFocusPlacementRef.current = focusRequest.placement;
+    focusAfterExpandRef.current = true;
+    setCollapsed(false);
+  }, [focusRequest, sessionId, isCollapsed]);
+
+  useLayoutEffect(() => {
     if (!focusAfterExpandRef.current || isCollapsed) return;
     focusAfterExpandRef.current = false;
-    if (editor !== null && editable && !locked && shouldAutoFocusTextInput()) {
-      focusDraftEditor(editor, revealSelection);
+    const placement = pendingExpandFocusPlacementRef.current;
+    pendingExpandFocusPlacementRef.current = undefined;
+    if (editor !== null && editable && !locked) {
+      focusDraftEditor(editor, revealSelection, placement);
     }
   }, [isCollapsed, editor, editable, locked]);
 
@@ -1074,6 +1112,7 @@ export const InputBar = memo(function InputBar({
   const onCollapseComposer = useCallback(
     (event: MouseEvent<HTMLButtonElement>): void => {
       focusAfterExpandRef.current = false;
+      pendingExpandFocusPlacementRef.current = undefined;
       focusExpandAfterCollapseRef.current =
         event.detail === 0 ||
         event.currentTarget === event.currentTarget.ownerDocument.activeElement;
@@ -1086,6 +1125,7 @@ export const InputBar = memo(function InputBar({
 
   const onExpandComposer = useCallback((): void => {
     focusExpandAfterCollapseRef.current = false;
+    pendingExpandFocusPlacementRef.current = undefined;
     focusAfterExpandRef.current = true;
     setCollapsed(false);
   }, []);
@@ -1347,7 +1387,7 @@ export const InputBar = memo(function InputBar({
               scrollRef={scrollRef}
               editable={editable}
               editorDisabled={editorDisabled}
-              preserveFocus={preservePendingFocus.current}
+              preserveFocus={preservePendingFocus.current || focusAfterExpandRef.current}
               phase={pendingCreation ? "plain" : (inputPhase ?? "inert")}
               placeholderText={placeholderText}
               ariaLabel={workspaceTrigger ? t("hero.chooseWorkspace") : placeholderText}

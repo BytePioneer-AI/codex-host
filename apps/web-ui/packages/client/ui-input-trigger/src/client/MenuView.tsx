@@ -197,10 +197,10 @@ export function MenuView({
   useEffect(() => {
     if (!state.open) return;
     const composerCard = listRef.current?.closest("[data-composer-card]");
-    if (composerCard?.hasAttribute("data-composer-collapsed")) {
-      onDismiss();
-      return;
-    }
+    // A session can mount in both the main pane and an embedded sidebar chat;
+    // ignore an already-collapsed sibling so it never dismisses the active menu
+    // or intercepts pointerdown events meant for the expanded composer.
+    if (composerCard?.hasAttribute("data-composer-collapsed")) return;
     const onPointerDown = (ev: PointerEvent): void => {
       if (!(ev.target instanceof Node)) return;
       if (listRef.current?.contains(ev.target)) return;

@@ -308,7 +308,7 @@
     min-height: 44px;
   }
 
-  .collapsedStop {
+  .primary.collapsedStop {
     box-sizing: border-box;
     width: 44px;
     height: 44px;
@@ -330,7 +330,7 @@
   min-height: 44px;
 }
 
-:global([data-phone]) .collapsedStop {
+:global([data-phone]) .primary.collapsedStop {
   box-sizing: border-box;
   width: 44px;
   height: 44px;

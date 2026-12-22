@@ -1,6 +1,6 @@
 /** DOM and keymap bindings installed by the InputBar's existing effects. */
 import type { MouseEvent, MutableRefObject, RefObject } from "react";
-import type { LexicalEditor } from "lexical";
+import { $getRoot, type LexicalEditor } from "lexical";
 import type { ComposerKeyboard } from "../../contract/draft-editor.ts";
 import type { ComposerPrimaryAction } from "../../contract/input.ts";
 import type { ComposerBarProps, DroppedDirectories } from "../../contract/slots.ts";
@@ -57,10 +57,24 @@ export function revealDraftSelection(scrollRef: RefObject<HTMLDivElement | null>
  * @param editor - the Session-owned editor.
  * @param revealSelection - reveal the selection after Lexical restores it.
  */
-export function focusDraftEditor(editor: LexicalEditor, revealSelection: () => void): void {
+export function focusDraftEditor(
+  editor: LexicalEditor,
+  revealSelection: () => void,
+  placement?: "end",
+): void {
   // Lexical's focus() restores the editor selection but never calls the DOM
   // focus itself; preventScroll keeps the conversation scrollport still.
   editor.getRootElement()?.focus({ preventScroll: true });
+  if (placement === "end") {
+    editor.update(
+      () => {
+        $getRoot().selectEnd();
+      },
+      { discrete: true },
+    );
+    revealSelection();
+    return;
+  }
   editor.focus(() => {
     revealSelection();
   });

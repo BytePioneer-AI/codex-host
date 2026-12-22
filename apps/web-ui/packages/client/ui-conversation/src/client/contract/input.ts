@@ -359,6 +359,12 @@ export interface InputNotice {
   readonly seq: number;
 }
 
+/** One explicit caller request to focus the composer editor (e.g. queued-message edit). */
+export interface InputFocusRequest {
+  readonly seq: number;
+  readonly placement?: "end";
+}
+
 /** Guard union of the scoped consume-token event, checked by the shell. */
 export type ConsumeTokenGuard = ConsumeTokenRequest["guard"];
 

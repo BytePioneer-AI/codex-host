@@ -33,6 +33,7 @@ import type {
   DraftResponseAnnotationInput,
   InputActions,
   InputEffect,
+  InputFocusRequest,
   InputNotice,
   InputState,
   InputTriggerController,
@@ -234,6 +235,10 @@ export class SessionInputShell implements SessionInput {
   readonly notices: SnapshotStore<InputNotice | null> = createSnapshotStore<InputNotice | null>(
     null,
   );
+  /** Latest explicit focus request so a collapsed InputBar can expand before focusing. */
+  readonly focusRequests: SnapshotStore<InputFocusRequest | null> =
+    createSnapshotStore<InputFocusRequest | null>(null);
+  private focusRequestSeq = 0;
   /** The shell-owned editor (text + chip truth); the composer binds its contenteditable to it. */
   get editor(): LexicalEditor {
     return this.draftEditor.editor;
@@ -1323,6 +1328,12 @@ export class SessionInputShell implements SessionInput {
    * @param placement - force the caret to the end instead.
    */
   focus(placement?: "end"): void {
+    this.focusRequestSeq += 1;
+    this.focusRequests.set(
+      placement === undefined
+        ? { seq: this.focusRequestSeq }
+        : { seq: this.focusRequestSeq, placement },
+    );
     this.editor.getRootElement()?.focus({ preventScroll: true });
     if (placement === "end") {
       // Native focus can put the DOM caret at the start of a replaced draft.

@@ -25,7 +25,13 @@ import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type { ComposerBlock } from "./composer-blocks.ts";
-import type { DraftAttachmentId, InputActions, InputNotice, InputState } from "./input.ts";
+import type {
+  DraftAttachmentId,
+  InputActions,
+  InputFocusRequest,
+  InputNotice,
+  InputState,
+} from "./input.ts";
 import type { ComposerKeyboard, DraftSnapshot, EditSelection } from "./draft-editor.ts";
 import type { createConversationStore } from "../stores.ts";
 import type { BusyEnterBehavior } from "./composer-submission.ts";
@@ -656,6 +662,7 @@ export interface ComposerBarInjected {
     /** Live per-draft upload states for image and file drafts. */
     fileUploads: ObservableSnapshot<DraftFileUploads>;
     notices: ObservableSnapshot<InputNotice | null>;
+    focusRequests: ObservableSnapshot<InputFocusRequest | null>;
     lexicon: ObservableSnapshot<ReadonlyMap<"/" | "@" | "#", readonly string[]>>;
     menuLauncher: ObservableSnapshot<string | null>;
   };

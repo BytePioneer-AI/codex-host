@@ -31,7 +31,7 @@ import type {
   DraftFileUploads,
   SessionCreationView,
 } from "./contract/slots.ts";
-import type { InputNotice } from "./contract/input.ts";
+import type { InputFocusRequest, InputNotice } from "./contract/input.ts";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
 import {
   createConversationStore,
@@ -103,6 +103,10 @@ export const Config: z<Config> = z.object({
 // hook order unchanged across current-Session transitions.
 const ABSENT_NOTICES = {
   getSnapshot: (): InputNotice | null => null,
+  subscribe: () => () => {},
+};
+const ABSENT_FOCUS_REQUESTS = {
+  getSnapshot: (): InputFocusRequest | null => null,
   subscribe: () => () => {},
 };
 const ABSENT_BLOCK = {
@@ -771,6 +775,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                 busyEnter: submissionPolicy.busyEnter,
                 fileUploads: ABSENT_FILE_UPLOADS,
                 notices: ABSENT_NOTICES,
+                focusRequests: ABSENT_FOCUS_REQUESTS,
                 lexicon: ABSENT_LEXICON,
                 menuLauncher: ABSENT_MENU_LAUNCHER,
               },
@@ -973,6 +978,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               busyEnter: submissionPolicy.busyEnter,
               fileUploads: conversation.fileUploads,
               notices: shell.notices,
+              focusRequests: shell.focusRequests,
               lexicon: shell.lexicon,
               menuLauncher: inputTriggers?.launcher ?? ABSENT_MENU_LAUNCHER,
             },

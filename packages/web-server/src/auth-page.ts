@@ -52,7 +52,7 @@ const SAVE_RETURN_TARGET_FN = `const saveReturn=(p)=>{try{const raw=p.get("retur
  * Runs first in the app document: another token's link switches this browser to that token. A link
  * opened in a tab already showing this page only changes the fragment, so that is watched as well.
  */
-export const SWITCH_TOKEN_SCRIPT = `<script>(()=>{${SAVE_RETURN_TARGET_FN}const take=()=>{const u=new URL(location.href);if(!u.hash.startsWith("#token="))return;const p=new URLSearchParams(u.hash.slice(1));const token=p.get("token");saveReturn(p);u.hash="";history.replaceState(null,"",u.href);fetch("api/auth/login",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({token})}).then(r=>{if(r.ok)location.reload()}).catch(()=>{})};addEventListener("hashchange",take);take()})();</script>`;
+export const SWITCH_TOKEN_SCRIPT = `<script>(()=>{${SAVE_RETURN_TARGET_FN}const take=()=>{const u=new URL(location.href);if(!u.hash.startsWith("#token="))return;const p=new URLSearchParams(u.hash.slice(1));const token=p.get("token");saveReturn(p);u.hash="";history.replaceState(null,"",u.href);fetch("api/auth/login",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({token})}).then(r=>r.ok?r.json().then(d=>{if(!d||!d.unchanged)location.reload()},()=>location.reload()):undefined).catch(()=>{})};addEventListener("hashchange",take);take()})();</script>`;
 
 export function signInDocument(request: IncomingMessage, notice?: SignInNotice): string {
   const copy = copyFor(request);

@@ -19,6 +19,7 @@ import {
 } from "@codexhost/protocol-core";
 import {
   harnessIdSchema,
+  harnessModelRefSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
   harnessThinkingOptionIdSchema,
@@ -127,6 +128,8 @@ function terminal(status: DelegationThreadSnapshot["status"]): boolean {
   return status === "completed" || status === "failed" || status === "interrupted";
 }
 
+const MAX_REQUEST_DIGEST_CACHE = 500;
+
 function taskDigest(
   input: Pick<DelegationStartInput, "task" | "thinkingOptionId" | "roleSlug"> & {
     cwd: string;
@@ -140,6 +143,30 @@ function taskDigest(
         ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
         cwd: path.resolve(input.cwd),
         model: input.model ? [input.model.id, input.model.serviceTier ?? null] : null,
+        thinkingOptionId: input.thinkingOptionId ?? null,
+      }),
+    )
+    .digest("hex");
+}
+
+function rawRequestDigest(
+  input: Pick<DelegationStartInput, "task" | "thinkingOptionId" | "roleSlug" | "model"> & {
+    cwd: string;
+  },
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        raw: true,
+        task: input.task,
+        ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
+        cwd: path.resolve(input.cwd),
+        model:
+          input.model === undefined
+            ? null
+            : typeof input.model === "string"
+              ? input.model
+              : [input.model.id, input.model.serviceTier ?? null],
         thinkingOptionId: input.thinkingOptionId ?? null,
       }),
     )
@@ -299,6 +326,22 @@ export class HarnessDelegationCoordinator {
   readonly #externalQueueWaiting: (thread: ExternalThread) => boolean;
   readonly #externalThreadActive: (thread: ExternalThread) => boolean;
   readonly #pendingQuestions: (threadId: string) => DelegationPendingQuestion[];
+  readonly #requestDigests = new Map<
+    string,
+    { targetHarnessId: ExternalHarnessId; digests: Set<string> }
+  >();
+
+  #recordRequestDigests(
+    requestId: string,
+    targetHarnessId: ExternalHarnessId,
+    digests: readonly string[],
+  ): void {
+    if (this.#requestDigests.size >= MAX_REQUEST_DIGEST_CACHE) {
+      const oldest = this.#requestDigests.keys().next().value;
+      if (oldest !== undefined) this.#requestDigests.delete(oldest);
+    }
+    this.#requestDigests.set(requestId, { targetHarnessId, digests: new Set(digests) });
+  }
 
   constructor(input: {
     adapters: Map<ExternalHarnessId, HarnessAdapter>;
@@ -553,6 +596,30 @@ export class HarnessDelegationCoordinator {
       ...(normalized.thinkingOptionId ? { thinkingOptionId: normalized.thinkingOptionId } : {}),
     };
     const digest = taskDigest({ ...canonicalInput, model: modelForRequest });
+    const rawDigest = input.requestId ? rawRequestDigest(startInput) : undefined;
+    const replayDigests = new Set([digest]);
+    if (input.requestId && (input.model !== undefined || input.thinkingOptionId !== undefined)) {
+      // Match retries arriving during transient inspect failures or catalog alias drift without
+      // widening mismatches between genuinely different configurations.
+      const rawParsedModel =
+        input.model === undefined
+          ? undefined
+          : await resolveDelegationModelArgument(input.model, async () => undefined);
+      replayDigests.add(taskDigest({ ...startInput, model: rawParsedModel }));
+      if (typeof input.model === "string" && inspected?.inspection.status !== "ready") {
+        const suffix = /~(fast|ultrafast)$/u.exec(input.model);
+        if (suffix) {
+          const tierCandidate = harnessModelRefSchema.safeParse({
+            id: input.model.slice(0, suffix.index),
+            serviceTier: suffix[1] === "fast" ? "priority" : "ultrafast",
+          });
+          if (tierCandidate.success) {
+            replayDigests.add(taskDigest({ ...startInput, model: tierCandidate.data }));
+          }
+        }
+      }
+    }
+    const recordedDigests = input.requestId ? this.#requestDigests.get(input.requestId) : undefined;
     const duplicate = input.requestId
       ? await this.#repository.findDelegationByRequest(input.requestId)
       : await this.#repository.findRecentDelegation({
@@ -561,11 +628,15 @@ export class HarnessDelegationCoordinator {
           taskDigest: digest,
           since: new Date(Date.now() - IMPLICIT_DEDUPLICATION_MS),
         });
-    if (
-      duplicate &&
-      input.requestId &&
-      (duplicate.targetHarnessId !== targetHarnessId || duplicate.taskDigest !== digest)
-    ) {
+    const matchesDuplicate =
+      duplicate !== null &&
+      duplicate.targetHarnessId === targetHarnessId &&
+      (replayDigests.has(duplicate.taskDigest) ||
+        (recordedDigests !== undefined &&
+          recordedDigests.targetHarnessId === targetHarnessId &&
+          ((rawDigest !== undefined && recordedDigests.digests.has(rawDigest)) ||
+            recordedDigests.digests.has(digest))));
+    if (duplicate && input.requestId && !matchesDuplicate) {
       throw new DelegationControlError(
         "INVALID_ARGUMENT",
         "Request ID is already associated with another Delegation configuration",
@@ -623,6 +694,9 @@ export class HarnessDelegationCoordinator {
           ...(input.requestId ? { requestId: input.requestId } : {}),
           taskDigest: digest,
         });
+        if (input.requestId && rawDigest) {
+          this.#recordRequestDigests(input.requestId, targetHarnessId, [digest, rawDigest]);
+        }
         this.#notifyTreeChanged(childThreadId);
         const opened = await adapter.open({
           kind: "create",
@@ -737,8 +811,10 @@ export class HarnessDelegationCoordinator {
       } catch (error) {
         if (session) await session.close().catch(() => undefined);
         this.#externalRuntime.remove(childThreadId);
-        if (delegation)
+        if (delegation) {
+          if (input.requestId) this.#requestDigests.delete(input.requestId);
           await this.#repository.removeDelegation(delegation.delegationId).catch(() => undefined);
+        }
         await this.#repository.removeThread(childThreadId).catch(() => undefined);
         if (error instanceof DelegationControlError) throw error;
         throw new DelegationControlError(

@@ -1348,7 +1348,12 @@ export async function startHarnessBrokerServer(input: {
               );
               state.authenticated = true;
               state.inputSequence = 1;
-              await send({ kind: "response", id: randomUUID(), ok: true, value: { ready: true } });
+              await send({
+                kind: "response",
+                id: randomUUID(),
+                ok: true,
+                value: { ready: true, supportsRestoreSelection: true },
+              });
             })
             .finally(release)
             .catch(() => {

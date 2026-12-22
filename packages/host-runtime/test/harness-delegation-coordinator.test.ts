@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -924,6 +925,119 @@ describe("HarnessDelegationCoordinator", () => {
           delegationId: first.delegationId,
         },
       );
+    } finally {
+      await value.close();
+    }
+  });
+
+  it("matches exact requestId retries across transient inspect failure or catalog alias drift without loosening mismatches", async () => {
+    let mode: "initial" | "fail" | "drifted" = "initial";
+    const adapter = Object.assign(new RecordingAdapter(harnessIdSchema.parse("pi")), {
+      normalizeStoredThinkingOptionId: (id: string, _catalog: unknown, model?: { id: string }) => {
+        if (mode === "initial" && id === "old-low" && (!model || model.id === secondary.model.id)) {
+          return low.thinkingOptionId;
+        }
+        if (mode === "drifted" && id === "old-low") return "high";
+        return undefined;
+      },
+      normalizeStoredModelRef: ((ref) => {
+        if (mode === "initial" && ref.id === legacy.model.id) return secondary.model;
+        if (mode === "drifted" && ref.id === legacy.model.id) return primary.model;
+        return undefined;
+      }) satisfies NonNullable<HarnessAdapter["normalizeStoredModelRef"]>,
+    });
+    const value = await fixture(adapter);
+    const baseInspect = adapter.inspect.bind(adapter);
+    vi.spyOn(adapter, "inspect").mockImplementation(async (input) => {
+      if (mode === "fail") {
+        return {
+          status: "unavailable",
+          error: { code: "unavailable", message: "transient failure", retryable: true },
+        };
+      }
+      return baseInspect(input);
+    });
+    const request = {
+      harnessId: "pi",
+      task: "same task",
+      cwd: "/synthetic",
+      parentThreadId: "parent-thread",
+      requestId: "drift-request",
+    };
+    const rawRetry = {
+      ...request,
+      ...legacy,
+      thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
+    };
+    try {
+      const first = await value.coordinator.start(rawRetry);
+      expect(first.configuration?.requested).toEqual(secondaryLow);
+
+      mode = "fail";
+      await expect(value.coordinator.start(rawRetry)).resolves.toMatchObject({
+        threadId: first.threadId,
+        delegationId: first.delegationId,
+      });
+
+      mode = "drifted";
+      await expect(value.coordinator.start(rawRetry)).resolves.toMatchObject({
+        threadId: first.threadId,
+        delegationId: first.delegationId,
+      });
+
+      mode = "initial";
+      await expect(value.coordinator.start({ ...request, ...secondaryLow })).resolves.toMatchObject(
+        {
+          threadId: first.threadId,
+          delegationId: first.delegationId,
+        },
+      );
+
+      await expect(
+        value.coordinator.start({
+          ...request,
+          ...secondary,
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      mode = "fail";
+      await expect(
+        value.coordinator.start({
+          ...request,
+          ...secondary,
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      // Pre-existing record written with raw (unnormalized) digest matches once inspect resolves aliases.
+      const rawDigest = createHash("sha256")
+        .update(
+          JSON.stringify({
+            task: request.task,
+            cwd: path.resolve(request.cwd),
+            model: [legacy.model.id, null],
+            thinkingOptionId: "old-low",
+          }),
+        )
+        .digest("hex");
+      const rawDelegation = await value.repository.createDelegation({
+        delegationId: hostThreadIdSchema.parse("del-raw-persisted"),
+        parentHostThreadId: hostThreadIdSchema.parse(request.parentThreadId),
+        childHostThreadId: hostThreadIdSchema.parse("child-raw-persisted"),
+        sourceHarnessId: harnessIdSchema.parse("codex"),
+        targetHarnessId: harnessIdSchema.parse("pi"),
+        status: "running",
+        requestId: "raw-persisted",
+        taskDigest: rawDigest,
+      });
+      mode = "initial";
+      await expect(
+        value.coordinator.start({ ...rawRetry, requestId: "raw-persisted" }),
+      ).resolves.toMatchObject({
+        delegationId: rawDelegation.delegationId,
+        threadId: rawDelegation.childHostThreadId,
+      });
     } finally {
       await value.close();
     }

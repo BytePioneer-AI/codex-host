@@ -54,6 +54,12 @@ export const harnessBrokerHelloSchema = z
   })
   .strict();
 
+export const harnessBrokerHelloValueSchema = z.object({
+  ready: z.literal(true),
+  supportsRestoreSelection: z.boolean().optional(),
+});
+export type HarnessBrokerHelloValue = z.infer<typeof harnessBrokerHelloValueSchema>;
+
 export const harnessBrokerRequestSchema = z
   .object({
     version: z.literal(HARNESS_BROKER_PROTOCOL_VERSION),

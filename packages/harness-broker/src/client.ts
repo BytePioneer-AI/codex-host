@@ -79,6 +79,7 @@ import {
   HARNESS_BROKER_PROTOCOL_VERSION,
   HARNESS_BROKER_REQUEST_TIMEOUT_MS,
   harnessBrokerDescriptorSchema,
+  harnessBrokerHelloValueSchema,
   harnessBrokerServerFrameSchema,
   type HarnessBrokerDescriptorV1,
   type HarnessBrokerMethod,
@@ -351,6 +352,7 @@ class BrokerConnection {
   #requestCount = 0;
   #inputSequence = 1;
   #outputSequence = 0;
+  #supportsRestoreSelection = false;
   #closed = false;
   #failed = false;
 
@@ -406,7 +408,10 @@ class BrokerConnection {
         token: descriptor.token,
         maxResponseBytes: HARNESS_BROKER_MAX_RESPONSE_BYTES,
       });
-      await Promise.all([connection.#waitForHello(), write]);
+      const [helloValue] = await Promise.all([connection.#waitForHello(), write]);
+      const parsedHello = harnessBrokerHelloValueSchema.safeParse(helloValue);
+      connection.#supportsRestoreSelection =
+        parsedHello.success && parsedHello.data.supportsRestoreSelection === true;
     } catch (error) {
       connection.close();
       throw error;
@@ -414,15 +419,19 @@ class BrokerConnection {
     return connection;
   }
 
-  #waitForHello(): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+  #waitForHello(): Promise<unknown> {
+    return new Promise<unknown>((resolve, reject) => {
       const id = "__hello__";
       const timeout = setTimeout(() => {
         this.#pending.delete(id);
         reject(new Error("Aqua Harness broker authentication timed out"));
       }, HARNESS_BROKER_REQUEST_TIMEOUT_MS);
-      this.#pending.set(id, { resolve: () => resolve(), reject, timeout });
+      this.#pending.set(id, { resolve, reject, timeout });
     });
+  }
+
+  get supportsRestoreSelection(): boolean {
+    return this.#supportsRestoreSelection;
   }
 
   register(session: BrokeredHarnessSession): void {
@@ -810,7 +819,7 @@ class BrokeredHarnessSession implements HarnessSession {
         ? this.#request("session.reopen", {})
         : connection.request("adapter.open", {
             kind: "resume",
-            restoreSelection: true,
+            ...(connection.supportsRestoreSelection ? { restoreSelection: true } : {}),
             cwd: this.openInput.cwd,
             nativeRef,
             ...(this.openInput.environment ? { environment: this.openInput.environment } : {}),

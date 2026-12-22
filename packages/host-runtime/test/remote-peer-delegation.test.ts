@@ -37,7 +37,10 @@ import { externalClientMcp } from "../src/external-client-mcp.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import type { OfficialAppServerExit } from "../src/official-app-server-connection.js";
-import { FilePeerStartIdempotencyStore } from "../src/peer-start-idempotency-store.js";
+import {
+  FilePeerStartIdempotencyStore,
+  type PersistedPeerStartRecord,
+} from "../src/peer-start-idempotency-store.js";
 import {
   dispatchPeerDelegationRequest,
   waitRemotePeerThread,
@@ -796,6 +799,84 @@ describe("Peer remote delegation routing & security boundaries", () => {
     const tierFirst = await start("tier-vs-literal", "first~fast", "high");
     expect(tierFirst.result).toMatchObject({ ok: true });
     expect((await start("tier-vs-literal", { id: "first~fast" }, "high")).result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_ARGUMENT" },
+    });
+  });
+
+  it("matches exact Peer requestId retries when inspect fails or catalog aliases drift even without warm cache", async () => {
+    const persisted = new Map<string, PersistedPeerStartRecord>();
+    let mode: "initial" | "fail" | "drifted" = "initial";
+    const api = localRegistration("local");
+    const run = (
+      model: string | { id: string; serviceTier?: "priority" | "ultrafast" },
+      thinkingOptionId: string,
+    ) =>
+      dispatchPeerDelegationRequest(
+        api,
+        {
+          operation: "start",
+          hopCount: 1,
+          sourceId: "peer-a",
+          input: {
+            harnessId: "pi",
+            task: "review",
+            cwd: "/synthetic",
+            requestId: "peer-drift",
+            model,
+            thinkingOptionId,
+          },
+        },
+        {
+          normalizeStartSelection: async ({ model: m, thinkingOptionId: t }) => {
+            if (mode === "initial" && m === "old-model" && t === "legacy-high") {
+              return {
+                model: harnessModelRefSchema.parse({ id: "current" }),
+                thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+              };
+            }
+            if (mode === "drifted" && m === "old-model" && t === "legacy-high") {
+              return {
+                model: harnessModelRefSchema.parse({ id: "renamed" }),
+                thinkingOptionId: harnessThinkingOptionIdSchema.parse("medium"),
+              };
+            }
+            return {
+              model: typeof m === "string" ? harnessModelRefSchema.parse({ id: m }) : m,
+              thinkingOptionId: typeof t === "string" ? harnessThinkingOptionIdSchema.parse(t) : t,
+            };
+          },
+          idempotency: {
+            getPersistedStart: async (id) => persisted.get(id),
+            savePersistedStart: async (record) => {
+              persisted.set(record.requestId, record);
+            },
+          },
+        },
+      );
+
+    const first = await run("old-model", "legacy-high");
+    expect(first).toMatchObject({ ok: true });
+    expect(persisted.get("peer-drift")?.rawConfigHash).toBeTruthy();
+
+    // Retry with transient inspect failure (raw fallback) matches persisted rawConfigHash.
+    mode = "fail";
+    expect(await run("old-model", "legacy-high")).toEqual(first);
+
+    // Retry after catalog alias mapping changes matches persisted rawConfigHash.
+    mode = "drifted";
+    expect(await run("old-model", "legacy-high")).toEqual(first);
+
+    // Retry with canonical identity still matches persisted configHash.
+    mode = "initial";
+    expect(await run("current", "high")).toEqual(first);
+
+    // Genuinely different configuration is still rejected.
+    expect(await run("current", "low")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_ARGUMENT" },
+    });
+    expect(await run("old-model", "low")).toMatchObject({
       ok: false,
       error: { code: "INVALID_ARGUMENT" },
     });

@@ -165,7 +165,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   readonly #remoteWaitPollIntervalsMs: readonly number[] | undefined;
   readonly #remoteOriginHops = new Map<string, number>();
   readonly #peerStartLocks = new Map<string, Promise<unknown>>();
-  readonly #peerStartCache = new Map<string, { configHash: string; result: unknown }>();
+  readonly #peerStartCache = new Map<
+    string,
+    { configHash: string; rawConfigHash?: string; result: unknown }
+  >();
   readonly #refs: ThreadRefsStore | undefined;
   readonly #environment: NodeJS.ProcessEnv | undefined;
 

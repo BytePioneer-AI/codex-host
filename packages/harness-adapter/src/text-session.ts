@@ -886,6 +886,12 @@ export interface HarnessAdapter {
     ref: HarnessModelRef,
     catalog: HarnessModelCatalog,
   ): HarnessModelRef | undefined | Promise<HarnessModelRef | undefined>;
+  /**
+   * A saved Thread may still use a native selection absent from the picker.
+   * Called only after catalog lookup and migration miss. Pure, no I/O.
+   * The Adapter must validate the saved selection in open().
+   */
+  canRestoreUnlistedModel?(ref: HarnessModelRef): boolean;
   /** Recovers a Thinking option encoded in a stored Model Ref when restoring a migrated Thread. */
   recoverStoredThinkingOption?(
     stored: HarnessModelRef,

@@ -90,7 +90,12 @@ async function metadata(
   } catch {
     return { warning: `${path}: Invalid YAML frontmatter` };
   }
-  const data = value as { name?: unknown; description?: unknown } | null;
+  const data = value as {
+    name?: unknown;
+    description?: unknown;
+    "disable-slash-command"?: unknown;
+  } | null;
+  if (root.honorSlashOptOut && data?.["disable-slash-command"] === true) return {};
   if (!data || typeof data.name !== "string" || !data.name || /[\s[\]]/u.test(data.name)) {
     return { warning: `${path}: Skill name is missing or contains whitespace or brackets` };
   }
@@ -128,7 +133,12 @@ export async function scanRoot(root: SkillRoot, previous?: RootSnapshot): Promis
       directories.set(directory, resolved);
       if (visited.has(resolved)) return;
       visited.add(resolved);
-      if (depth > 0) {
+      // A plugin can contain examples and templates outside its skills/ directory.
+      if (root.pluginSkills && depth === 1) {
+        await visit(join(resolved, "skills"), depth + 1);
+        return;
+      }
+      if (depth > (root.pluginSkills ? 2 : 0)) {
         const path = join(resolved, "SKILL.md");
         try {
           const info = await io(() => stat(path));

@@ -296,7 +296,7 @@ describe("ExternalThreadRuntime register", () => {
     expect(thread.requestedThinkingOptionId).toBeUndefined();
   });
 
-  it.each(["current", "legacy", "unavailable", "catalog offline"])(
+  it.each(["current", "legacy", "unavailable", "catalog offline", "partial", "restore only"])(
     "restores an OMP Thread with a saved Model (%s)",
     async (storedModel) => {
       const ompHarnessId = harnessIdSchema.parse("omp");
@@ -340,8 +340,27 @@ describe("ExternalThreadRuntime register", () => {
       const open = vi.spyOn(adapter, "open");
       if (storedModel === "catalog offline") {
         vi.spyOn(adapter, "inspect").mockRejectedValueOnce(new Error("Catalog unavailable"));
+      } else if (storedModel === "partial" || storedModel === "restore only") {
+        if (storedModel === "restore only") {
+          Object.assign(adapter, {
+            canRestoreUnlistedModel: (ref: { id: string }) => ref.id === staleModel.id,
+          });
+        }
+        const inspection = await adapter.inspect();
+        if (inspection.status !== "ready") throw new Error("Expected a ready OMP catalog");
+        vi.spyOn(adapter, "inspect").mockResolvedValueOnce({
+          ...inspection,
+          catalog: {
+            ...catalog,
+            ...(storedModel === "partial" ? { partial: true as const } : {}),
+            models: catalog.models.slice(0, 1),
+          },
+        });
       }
-      const savedModelIsCurrent = storedModel === "current" || storedModel === "catalog offline";
+      const preservesSelection = ["catalog offline", "partial", "restore only"].includes(
+        storedModel,
+      );
+      const savedModelIsCurrent = storedModel === "current" || preservesSelection;
       const savedCarrier = savedModelIsCurrent
         ? encodeExternalTransportSelection("omp", {
             model: staleModel,
@@ -397,7 +416,7 @@ describe("ExternalThreadRuntime register", () => {
       expect(resumed.model).toEqual(storedModel === "unavailable" ? undefined : staleModel);
       expect(resumed.thinkingOptionId).toBe(storedModel === "unavailable" ? undefined : "low");
       expect(resolved.thread.preserveStoredModelOnFallback).toBe(
-        storedModel === "unavailable" || storedModel === "catalog offline",
+        storedModel === "unavailable" || preservesSelection,
       );
       if (storedModel === "current") {
         expect(resolved.thread.record.transportModelId).toBe(effectiveTransportModelId);

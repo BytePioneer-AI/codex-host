@@ -15,9 +15,11 @@
 | Claude Code | `~/.claude/skills` | `.claude/skills` |
 | Pi | `~/.pi/agent/skills` | `.pi/skills` |
 | OpenCode | `~/.config/opencode/skills`、`~/.config/opencode/skill` | `.opencode/skills`、`.opencode/skill` |
+| Antigravity | `~/.gemini/config/skills`、`~/.gemini/antigravity/skills`、`~/.gemini/antigravity/builtin/skills`、`~/.gemini/config/plugins/<插件>/skills` | 复用 Agents 项目目录 |
 | DeepSeek Harness | — | `.dsh/skills` |
 
 - 全局目录总是显示，与当前 Harness 无关。
+- Antigravity 目录跳过声明 `disable-slash-command: true` 的文件。插件目录只扫描各插件的 `skills/` 子目录。文件列表与当前 App 模型或项目可调用的技能可能不同。
 - 项目目录从会话工作目录向上，逐级扫描到最近一个含 `.git`（目录或文件）的祖先为止；找不到 `.git` 时只扫描工作目录本身。
 - 其他 Harness 的目录尚未核实，不在清单内。新增来源只改清单。
 
@@ -83,6 +85,7 @@
 
 ## 边界
 
+- Antigravity Desktop 的 Sidecar 在发送前用 App 的技能目录核对名称和路径。匹配的引用由插件转换为原生技能参数，其他引用保留文本。Host 与其他 Harness 仍使用相同的文本协议。
 - Host 与 Renderer 不读取、不注入 Skill 正文，只提供路径；Agent 是否读取由模型决定，链接标题只是简短提示。
 - 读取全局 Skill 是否触发审批，由各 Harness 自身的权限设置决定。
 - 不提供按 Harness 控制可见性、原生 Skill 标记或 Skill 管理面板；这些能力在此索引之上另行实现。

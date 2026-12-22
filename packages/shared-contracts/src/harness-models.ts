@@ -185,6 +185,8 @@ export type HarnessThinkingOptionsScope = z.infer<typeof harnessThinkingOptionsS
 
 export const harnessModelCatalogSchema = z
   .object({
+    /** Discovery is incomplete. Preserve saved Thread selections for Adapter validation. */
+    partial: z.literal(true).optional(),
     models: z.array(harnessModelSchema),
     defaultModel: harnessModelRefSchema.optional(),
     thinkingOptions: harnessThinkingOptionsSchema,

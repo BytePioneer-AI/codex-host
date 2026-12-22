@@ -1,0 +1,595 @@
+import { createReadStream } from "node:fs";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { join, isAbsolute, relative } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import type { HostUsageRequest } from "@codexhost/harness-adapter";
+import {
+  SessionImportScope,
+  optionalLstat,
+  readStableFiles,
+  sessionImportCandidate,
+  sessionImportTitle,
+} from "@codexhost/harness-adapter/session-import";
+import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import { metadataFields } from "./desktop-fields.js";
+import { withConversation } from "./native-acceptance.js";
+import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
+import { result } from "./receipt.js";
+import { boundAnswer, recheckStop } from "./stop.js";
+import { storedSession, savedPrompts } from "./submission.js";
+import { toolNames } from "./tool-calls.js";
+import { matchesInput, peerHeader, sdkReminder, taskNotification } from "./transcript-step.js";
+import {
+  boundTrajectory,
+  executorConfirms,
+  missingConversation,
+  continuationNotice,
+  peerAfterAnswer,
+} from "./cancel.js";
+import type { DesktopTurn } from "./bridge.js";
+
+export const transcriptLocator = "desktop-transcript-v1";
+
+async function summaries(home: string, id?: string) {
+  const path = join(home, ".gemini", "antigravity", "conversation_summaries.db");
+  if (!(await optionalLstat(path))?.isFile()) return [];
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const sql =
+      "SELECT conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,step_count FROM conversation_summaries WHERE coalesce(parent_conversation_id,'')='' AND coalesce(killed,0)=0 AND step_count>0";
+    return id ? db.prepare(sql + " AND conversation_id=?").all(id) : db.prepare(sql).all();
+  } finally {
+    db.close();
+  }
+}
+
+async function directory(home: string, raw: unknown) {
+  if (raw && raw !== "[]") {
+    if (typeof raw !== "string") return;
+    for (const uri of JSON.parse(raw)) {
+      if (typeof uri !== "string" || !uri.startsWith("file:")) continue;
+      const url = new URL(uri);
+      if (url.hostname && url.hostname !== "localhost") continue;
+      const path = fileURLToPath(url);
+      if ((await stat(path).catch(() => null))?.isDirectory()) return path;
+    }
+    return;
+  }
+  const config = join(home, ".gemini", "config", "sidecars", sidecarId, "sidecar.json");
+  const path = JSON.parse(await readFile(config, "utf8")).args?.[1];
+  if (
+    typeof path === "string" &&
+    isAbsolute(path) &&
+    (await stat(path).catch(() => null))?.isDirectory()
+  )
+    return path;
+}
+
+type Summary = Awaited<ReturnType<typeof summaries>>[number];
+
+function running(row: Summary) {
+  if (
+    row.not_fully_idle === 1 ||
+    row.status === "CASCADE_RUN_STATUS_RUNNING" ||
+    row.status === "CASCADE_RUN_STATUS_BUSY" ||
+    row.status === "CASCADE_RUN_STATUS_CANCELING"
+  )
+    return true;
+  return row.status === "CASCADE_RUN_STATUS_IDLE" && row.not_fully_idle === 0 ? false : null;
+}
+
+async function source(home: string, row: Summary) {
+  const id = row.conversation_id;
+  if (!isId(id) || typeof row.project_id !== "string" || !row.project_id) return null;
+  const file = transcriptPath(home, id);
+  if (!(await optionalLstat(file))?.isFile() || relative(file, await realpath(file))) return null;
+  const nativeDb = join(home, ".gemini", "antigravity", "conversations", id + ".db");
+  if (!(await optionalLstat(nativeDb))?.isFile()) return null;
+  const cwd = await directory(home, row.workspace_uris);
+  const candidate = sessionImportCandidate({
+    nativeSessionId: id,
+    cwd,
+    title: sessionImportTitle(row.title),
+    updatedAt: row.last_modified_time,
+    running: running(row),
+  });
+  return (
+    candidate && {
+      candidate,
+      projectId: row.project_id,
+      nativeRef: nativeSessionRefSchema.parse({
+        harnessId: "antigravity-desktop",
+        nativeSessionId: id,
+        formatVersion: 1,
+        locator: transcriptLocator,
+      }),
+    }
+  );
+}
+
+// An App index is a cache. Never bypass an explicit deletion or a child row.
+// Only recover a previously bound root, never add it to import discovery.
+async function missingSummary(home: string, id: string) {
+  const path = join(home, ".gemini", "antigravity", "conversation_summaries.db");
+  if (!(await optionalLstat(path))?.isFile() || relative(path, await realpath(path))) return false;
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return !db.prepare("SELECT 1 FROM conversation_summaries WHERE conversation_id=?").get(id);
+  } finally {
+    db.close();
+  }
+}
+
+export async function boundImport(home: string, id: string) {
+  if (!isId(id) || !(await missingSummary(home, id))) return;
+  const saved = await storedSession(home, id);
+  const last = saved?.turns?.at(-1);
+  if (
+    !saved ||
+    typeof saved.cwd !== "string" ||
+    !isAbsolute(saved.cwd) ||
+    !last ||
+    !isId(last.requestId)
+  )
+    return;
+  const state = await boundTrajectory(home, id, last.requestId);
+  if (!state) return;
+  const cwd = await directory(home, JSON.stringify([state.uri]));
+  if (!cwd || relative(cwd, saved.cwd)) return;
+  return { ...state, cwd, receipt: { conversationId: id, requestId: last.requestId } };
+}
+
+export async function resumeSource(home: string, id: string) {
+  const indexed = await findSource(home, id);
+  if (indexed)
+    return { candidate: indexed.candidate, projectId: indexed.projectId, recovery: undefined };
+  const recovery = await boundImport(home, id);
+  if (!recovery) return null;
+  const { receipt, step, inputStep } = recovery;
+  const completed = await importedReceipt(home, id, receipt.requestId, false);
+  const turn = await boundAnswer(home, receipt);
+  if (
+    !completed ||
+    !turn ||
+    turn.inputStep !== inputStep ||
+    turn.nextInput !== undefined ||
+    (completed.status === "succeeded" &&
+      (recovery.reason === 2 ||
+        !turn.reply?.trim() ||
+        turn.reply !== completed.reply ||
+        turn.plannerStep === undefined ||
+        turn.plannerStep + turn.reminders.length !== step)) ||
+    (completed.status === "cancelled" && turn.terminal !== "CANCELED")
+  )
+    throw busy();
+  if (completed.status === "failed" && turn.terminal !== "ERROR") {
+    // A normal Stop can publish a failed receipt for an empty final planner.
+    // Recheck the exact planner, executor tail and idle Hub before resuming.
+    if (
+      completed.reply !== "" ||
+      turn.terminal !== "DONE" ||
+      turn.reply === undefined ||
+      turn.reply.trim() ||
+      turn.plannerStep === undefined ||
+      turn.plannerStep + turn.reminders.length !== step ||
+      recovery.reason === 2 ||
+      !(await executorConfirms(
+        home,
+        { conversationId: id, marker: "[codexhost:" + receipt.requestId + "]", afterStep: -1 },
+        turn,
+        "normal",
+      ))
+    )
+      throw busy();
+  }
+  return {
+    candidate: { cwd: recovery.cwd, running: false },
+    projectId: recovery.projectId,
+    recovery,
+  };
+}
+
+export async function findSource(home: string, id: string) {
+  if (!isId(id)) return null;
+  const [row] = await summaries(home, id);
+  return row ? source(home, row) : null;
+}
+
+export class DesktopImport {
+  readonly scope = new SessionImportScope({
+    closedMessage: "Desktop adapter closed.",
+    unavailableMessage: "Cannot read Antigravity Desktop conversations.",
+    notFoundMessage: "Antigravity Desktop conversation is no longer available.",
+  });
+  constructor(private readonly home: string) {}
+  listCandidates() {
+    return this.scope.read(async (signal) => {
+      const candidates = [];
+      for (const row of await summaries(this.home)) {
+        signal.throwIfAborted();
+        const item = await source(this.home, row).catch((err) => {
+          if (err instanceof SyntaxError || err instanceof TypeError || err?.code === "ENOENT")
+            return null;
+          throw err;
+        });
+        if (item) candidates.push(item.candidate);
+      }
+      return candidates;
+    });
+  }
+  resolveCandidate(id: string) {
+    return this.scope.resolve(async () => {
+      const item = await findSource(this.home, id);
+      if (!item || !(await visibleHistory(this.home, id)).length) return null;
+      return { candidate: item.candidate, nativeRef: item.nativeRef };
+    });
+  }
+}
+
+async function importedReceipt(
+  home: string,
+  conversationId: string,
+  requestId: string,
+  expand = true,
+) {
+  const root = dataRoot(home);
+  const receipt = { conversationId, requestId };
+  try {
+    const saved = await result(root, receipt, "", expand);
+    if (saved) return saved;
+    // A reconnect can read imported history before the previous Bridge polls again.
+    await recheckStop(home, receipt);
+    return await result(root, receipt, "", expand);
+  } catch {
+    return undefined;
+  }
+}
+
+// Live metering may need partial steps. Host snapshots can only represent settled turns.
+export async function visibleHistory(home: string, id: string) {
+  return (await readHistory(home, id, "live")).turns;
+}
+
+export async function snapshotHistory(
+  home: string,
+  id: string,
+  mode: "settled" | "align" = "settled",
+  history?: DesktopTurn[],
+) {
+  const { turns, firstStep } = await readHistory(home, id, mode);
+  if (!history?.length) return turns;
+  if (!turns.length) return history;
+
+  const receipts = new Map(history.map((turn) => [turn.requestId, turn]));
+  const visible = turns.map((turn) => ({ ...turn, ...receipts.get(turn.requestId) }));
+  // Reverting in Desktop rewrites the branch from step zero. Old receipts
+  // absent from that branch must not reappear alongside its replacement.
+  if (firstStep === 0) {
+    // Numbering can restart. A Sidecar-created conversation begins with its
+    // original Host input. Without that anchor we cannot safely align a rewrite.
+    if (mode === "align" && turns[0]?.requestId !== history[0]?.requestId) throw busy();
+    return visible;
+  }
+
+  // In a clipped log only a matching suffix of the receipt journal can
+  // place the missing prefix before App turns without guessing their order.
+  const anchors = turns.filter((turn) => receipts.has(turn.requestId));
+  const offset = history.length - anchors.length;
+  if (
+    !anchors.length ||
+    offset > firstStep ||
+    anchors.some((turn, i) => turn.requestId !== history[offset + i]?.requestId)
+  )
+    throw busy();
+  return history.slice(0, offset).concat(visible);
+}
+
+// A user may have started an App turn since import. Derive the dispatch boundary
+// from the same stable transcript that was checked for an active tail.
+export async function importedBoundary(
+  home: string,
+  id: string,
+  recoverIdle?: (step: number) => Promise<boolean>,
+) {
+  const { turns, afterStep, afterLines } = await readHistory(home, id, "align");
+  if (!turns.length || afterStep < 0) throw busy();
+  if (recoverIdle) {
+    if (!(await recoverIdle(afterStep))) throw busy();
+  } else {
+    const [row] = await summaries(home, id);
+    if (!row || running(row) !== false) throw busy();
+  }
+  return { afterStep, afterLines };
+}
+
+function busy() {
+  return Object.assign(new Error("Cannot confirm an idle Desktop turn."), { code: "sessionBusy" });
+}
+
+// A sparse suffix may span the full summary after a numbering reset. Verify
+// its first explicit input against the conversation that owns the transcript.
+async function sparsePrefix(home: string, id: string, first: DesktopTurn, inputs: number) {
+  // Legacy log-only profiles have no trajectory. Native imports require one.
+  if (await missingConversation(home, id)) return true;
+  return withConversation(home, id, (db) => {
+    const row = db
+      .prepare(
+        "SELECT idx, CASE WHEN length(step_payload) <= 1048576 THEN step_payload END AS payload, " +
+          "(SELECT count(*) FROM steps WHERE step_type=14) AS inputs " +
+          "FROM steps WHERE step_type=14 ORDER BY idx LIMIT 1",
+      )
+      .get();
+    // A reset can overwrite an old index in SQLite, but extra native inputs
+    // indicate missing history even if the same prompt was submitted twice.
+    if (
+      typeof row?.idx !== "number" ||
+      first.requestId !== "step-" + row.idx ||
+      typeof row.inputs !== "number" ||
+      row.inputs > inputs ||
+      !(row.payload instanceof Uint8Array)
+    )
+      return false;
+    const input = metadataFields(row.payload, [19], true)?.get(19);
+    const text = input && metadataFields(input, [2], true)?.get(2);
+    return !!text && Buffer.from(text).toString("utf8").trim() === first.text.trim();
+  });
+}
+
+async function readHistory(home: string, id: string, mode: "live" | "settled" | "align") {
+  const snapshot = mode !== "live";
+  const path = transcriptPath(home, id);
+  if (relative(path, await realpath(path))) throw new Error("Unexpected transcript path");
+  return readStableFiles([path], async () => {
+    const stream = createReadStream(path, { encoding: "utf8" });
+    const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    const turns: DesktopTurn[] = [];
+    let turn: DesktopTurn | undefined;
+    let hasReceipt = false;
+    let inputStep = -1;
+    let planner = -1;
+    const reminders: number[] = [];
+    let hiddenPeer = false;
+    let pending: "input" | "active" | undefined;
+    let afterLines = 0;
+    let firstStep = -1;
+    let afterStep = -1;
+    let earlierSteps = 0;
+    let inputs = 0;
+    let segmentStart = 0;
+    let stepSpan = 0;
+    const turnSteps = new Set<number>();
+    const occurrences = new Map<string, number>();
+    let prompts: Awaited<ReturnType<typeof savedPrompts>> | undefined;
+    let freshTools = toolNames();
+    // Replacing a streamed step preserves its insertion order. Missing usage
+    // still reserves an ordinal, keeping request IDs stable across rereads.
+    const usage = new Map<number, Omit<HostUsageRequest, "requestId"> | undefined>();
+    function finishUsage() {
+      if (!turn) return;
+      let ordinal = 0;
+      for (const request of usage.values()) {
+        if (request)
+          (turn.requests ??= []).push({ requestId: turn.requestId + "/" + ordinal, ...request });
+        ordinal++;
+      }
+      if (turn.requests?.length === usage.size) delete turn.incompleteUsage;
+      else if (turn.requests?.length) turn.incompleteUsage = true;
+      usage.clear();
+    }
+    try {
+      for await (const line of lines) {
+        if (!line.trim()) continue;
+        const s = JSON.parse(line);
+        const raw = typeof s.content === "string" ? s.content : "";
+        if (!Number.isSafeInteger(s.step_index)) throw new Error("Invalid transcript index");
+        const system = s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM";
+        const user = s.type === "USER_INPUT" && s.source === "USER_EXPLICIT";
+        if (snapshot) {
+          if (user) inputs++;
+          if (!afterLines) firstStep = s.step_index;
+          afterLines++;
+          // Stream updates share a logical index. Desktop may restart numbering on a new input.
+          if (user || (system && s.step_index === 0)) {
+            if (s.step_index <= afterStep) segmentStart = stepSpan;
+            earlierSteps += turnSteps.size;
+            turnSteps.clear();
+          }
+          // The span includes gaps in sparse logs. A repeated planner update does not extend it.
+          stepSpan = Math.max(stepSpan, segmentStart + s.step_index + 1);
+          afterStep = s.step_index;
+          turnSteps.add(s.step_index);
+        }
+        if (sdkReminder(s) && planner >= 0) {
+          reminders.push(s.step_index);
+          continue;
+        }
+        if (system || user) {
+          const wrapper = system
+            ? /<SYSTEM_MESSAGE>\r?\n?([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u
+            : /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u;
+          const content = wrapper.exec(raw)?.[1] ?? raw;
+          // Desktop can trim the blank line before the marker or leave it alone.
+          const marker = /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
+          const key = marker && isId(marker[1]) ? marker[1] : undefined;
+          const marked = key && matchesInput(s, "[codexhost:" + key + "]");
+          const receipt = marked ? await importedReceipt(home, id, key) : undefined;
+          if (system && !receipt) {
+            const peer = peerHeader(s);
+            const notice =
+              peer &&
+              (await continuationNotice(home, id, turn ? inputStep : -1, s.step_index, peer));
+            if (notice === "system") continue;
+            if (notice === "child" && turn) {
+              planner = -1;
+              reminders.length = 0;
+              if (!hasReceipt) {
+                pending = "active";
+                turn.reply = "";
+                turn.status = "failed";
+              }
+              continue;
+            }
+            if (peer && (turn || hiddenPeer)) {
+              if (
+                turn &&
+                !hasReceipt &&
+                (pending ||
+                  !(await peerAfterAnswer(home, id, s.step_index, peer, planner, reminders)))
+              )
+                throw busy();
+              // Keep the preceding answer and usage separate. Peer work
+              // is hidden, so the user-visible turns cannot supply full totals.
+              finishUsage();
+              if (turn) turn.incompleteUsage = true;
+              turn = undefined;
+              hiddenPeer = true;
+              pending = "active";
+              continue;
+            }
+            // A task can wake the planner again after an apparent final answer.
+            if (taskNotification(s, id)) {
+              if (hiddenPeer) pending = "active";
+              if (turn && !hasReceipt) {
+                pending = "active";
+                turn.reply = "";
+                turn.status = "failed";
+              }
+            }
+            // An unpaired request's output must not be attributed to the previous turn.
+            if (key) {
+              finishUsage();
+              if (snapshot && pending && turn) turns.pop();
+              turn = undefined;
+              // No visible item exists for this input until its Stop arrives.
+              // Keep alignment blocked without hiding the preceding settled turn.
+              if (marked) {
+                hiddenPeer = false;
+                pending = "active";
+              }
+            }
+            continue;
+          }
+          finishUsage();
+          hiddenPeer = false;
+          inputStep = s.step_index;
+          planner = -1;
+          reminders.length = 0;
+          // A clipped prefix may contain an earlier occurrence of any restarted index.
+          // A leading planner can fill the apparent step span without its original input.
+          if (mode === "align" && firstStep > 0 && segmentStart > 0 && !key) throw busy();
+          // The request marker identifies the turn even before Stop publishes its receipt.
+          const base = key ?? "step-" + s.step_index;
+          const count = (occurrences.get(base) ?? 0) + 1;
+          occurrences.set(base, count);
+          let text = marker && key ? content.slice(0, marker.index) : content;
+          // Keep the Stop outcome authoritative, while still collecting tool names and usage.
+          hasReceipt = !!receipt && count === 1;
+          pending = hasReceipt ? undefined : "input";
+          // Native skill items can expand to a different string in the App log.
+          if (hasReceipt) {
+            prompts ??= await savedPrompts(dataRoot(home), id);
+            text = (await prompts(base)) ?? text;
+          }
+          freshTools = toolNames();
+          turn = {
+            reply: "",
+            status: "failed",
+            ...(hasReceipt ? receipt : {}),
+            requestId: count === 1 ? base : base + "-" + count,
+            text: text.trim() ? text : s.media?.length ? "[Attachment]" : "[Empty message]",
+          };
+          turns.push(turn);
+        } else if (hiddenPeer) {
+          if (s.type === "PLANNER_RESPONSE" && s.source === "MODEL")
+            pending =
+              s.status === "CANCELED" ||
+              s.status === "ERROR" ||
+              (s.status === "DONE" && !s.tool_calls?.length)
+                ? undefined
+                : "active";
+          else if (s.type === "TOOL_RESULT") pending = "active";
+          else if (s.type === "ERROR_MESSAGE") pending = undefined;
+        } else if (turn && s.type === "PLANNER_RESPONSE" && s.source === "MODEL") {
+          planner = s.step_index;
+          reminders.length = 0;
+          for (const name of freshTools(s.step_index, s.tool_calls)) (turn.tools ??= []).push(name);
+          const cached = s.cache_read_tokens ?? 0;
+          if (
+            (s.status === "DONE" || s.status === "CANCELED" || s.status === "ERROR") &&
+            [s.input_tokens, cached, s.output_tokens, s.input_tokens + cached].every(
+              (n) => Number.isSafeInteger(n) && n >= 0,
+            )
+          ) {
+            usage.set(s.step_index, {
+              inputTokens: s.input_tokens + cached,
+              outputTokens: s.output_tokens,
+              ...(s.cache_read_tokens != null ? { cachedInputTokens: cached } : {}),
+              ...(typeof s.model === "string" && s.model.trim() ? { model: s.model } : {}),
+            });
+          } else {
+            usage.set(s.step_index, undefined);
+            if (s.input_tokens !== undefined || s.output_tokens !== undefined)
+              turn.incompleteUsage = true;
+          }
+          if (hasReceipt) continue;
+          // A planner message before a tool result is progress, not a final answer.
+          pending =
+            s.status === "CANCELED" ||
+            s.status === "ERROR" ||
+            (s.status === "DONE" && !s.tool_calls?.length)
+              ? undefined
+              : "active";
+          turn.reply = s.status === "DONE" && !s.tool_calls?.length ? raw : "";
+          turn.status = s.status === "CANCELED" ? "cancelled" : turn.reply ? "succeeded" : "failed";
+        } else if (
+          turn &&
+          !hasReceipt &&
+          (s.type === "ERROR_MESSAGE" || s.type === "TOOL_RESULT")
+        ) {
+          pending = s.type === "TOOL_RESULT" ? "active" : undefined;
+          turn.status = "failed";
+          turn.reply = "";
+        }
+      }
+    } finally {
+      lines.close();
+      stream.destroy();
+    }
+    finishUsage();
+    const checkPrefix =
+      mode === "align" && firstStep === 0 && turns[0]?.requestId.startsWith("step-");
+    if (snapshot && (checkPrefix || hiddenPeer || (turn?.status === "succeeded" && !hasReceipt))) {
+      // A planner can finish while background work continues. A transcript-only
+      // profile has no summary, so the visible answer remains the best evidence.
+      const [row] = await summaries(home, id).catch(() => []);
+      // A clipped prefix followed by a numbering reset can make a later App
+      // input look like the original step-0. Never reassign that mapped key.
+      if (checkPrefix && typeof row?.step_count === "number") {
+        if (row.step_count > stepSpan) throw busy();
+        if (
+          row.step_count > earlierSteps + turnSteps.size &&
+          !(await sparsePrefix(home, id, turns[0]!, inputs))
+        )
+          throw busy();
+      }
+      if (row && running(row) !== false) pending = "active";
+    }
+    if (snapshot && pending) {
+      // An idle, up-to-date summary can confirm a historical input with no model output.
+      // A stable file alone is also possible while Desktop waits on tools or approval.
+      if (pending === "input") {
+        const [row] = await summaries(home, id);
+        if (row && running(row) === false && row.step_count === earlierSteps + turnSteps.size)
+          return { turns, firstStep, afterStep, afterLines };
+      }
+      // Even an input alone can already have a Host ID from an earlier idle
+      // snapshot. Aligning a shorter prefix would discard that mapping.
+      if (mode === "align") throw busy();
+      if (turn) turns.pop();
+    }
+    return { turns, firstStep, afterStep, afterLines };
+  });
+}

@@ -2026,7 +2026,8 @@ export class ExternalThreadRuntime {
       };
     }
     const catalog = await storedModelCatalog(adapter, { cwd: record.cwd });
-    if (!catalog) {
+    const model = await normalizeStoredModelRef(saved.model, catalog, record.harnessId, adapter);
+    if (!catalog || (!model && adapter.canRestoreUnlistedModel?.(saved.model))) {
       return {
         selection: saved,
         migrated: false,
@@ -2034,7 +2035,6 @@ export class ExternalThreadRuntime {
         catalogUnavailable: true,
       };
     }
-    const model = await normalizeStoredModelRef(saved.model, catalog, record.harnessId, adapter);
     const unmatchedStoredModel = model === undefined;
     const migrated = !sameHarnessModelRef(model, saved.model);
     const catalogModel = migrated ? catalogModelForRef(catalog, model) : undefined;

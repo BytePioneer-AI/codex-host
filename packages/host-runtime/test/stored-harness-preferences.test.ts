@@ -44,10 +44,7 @@ it("retries each selection category independently across legacy markers, outages
   });
   const migrated = new Set([id]);
   const original = structuredClone(values);
-  const migrate = storedPreferenceModelMigration({
-    ...input,
-    migrationVersions: { model: { [id]: 2 }, thinking: { [id]: 1 } },
-  });
+  const migrate = storedPreferenceModelMigration(input);
   const retry = async () => {
     Object.assign(adapter, {
       catalog: harnessModelCatalogSchema.parse({
@@ -77,7 +74,10 @@ it("retries each selection category independently across legacy markers, outages
   expect(values).toEqual(original);
   expect([...migrated]).toEqual([id]);
   ready = true;
-  await storedPreferenceModelMigration(input)(values, migrated);
+  await storedPreferenceModelMigration({
+    ...input,
+    migrationVersions: { model: { [id]: 1 }, thinking: { [id]: 0 } },
+  })(values, migrated);
   expect(values).toEqual(original);
   expect([...migrated]).toEqual([id]);
   await retry();

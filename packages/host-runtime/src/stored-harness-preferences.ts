@@ -13,8 +13,14 @@ import {
 } from "./stored-model-ref.js";
 
 type Versions = Readonly<Record<string, number>>;
-const MODEL_MIGRATION_VERSIONS: Versions = {};
-const THINKING_MIGRATION_VERSIONS: Versions = {};
+const MODEL_MIGRATION_VERSIONS: Versions = {
+  "cursor-cli": 2,
+};
+const THINKING_MIGRATION_VERSIONS: Versions = {
+  "cursor-cli": 1,
+  devin: 1,
+  opencode: 1,
+};
 
 export function storedPreferenceModelMigration(input: {
   catalogs?: WeakMap<

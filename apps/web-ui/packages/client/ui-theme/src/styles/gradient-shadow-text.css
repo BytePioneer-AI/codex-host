@@ -69,23 +69,26 @@ body[data-ds-dark-theme] * {
 
 body[data-ds-dark-theme] {
   --dsw-linear-gradient-think: linear-gradient(180deg, #181818 20.19%, rgba(24, 24, 24, 0) 100%);
-  --dsw-linear-think-select: linear-gradient(180deg, #242424 20.19%, rgba(36, 36, 36, 0) 100%);
+  --dsw-linear-think-select: linear-gradient(180deg, #202020 20.19%, rgba(32, 32, 32, 0) 100%);
   --dsw-shadow-lv1: 0 1px 2px 0 rgba(0, 0, 0, 0.16);
   --dsw-shadow-lv2: 0 3px 10px 0 rgba(0, 0, 0, 0.2);
   --dsw-shadow-lv3:
-    0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 8px 24px -4px rgba(0, 0, 0, 0.32),
-    0 2px 8px 0 rgba(0, 0, 0, 0.18);
-  --dsw-control-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.2);
+    0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 8px 24px -4px rgba(0, 0, 0, 0.36),
+    0 2px 8px 0 rgba(0, 0, 0, 0.2);
+  --dsw-control-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.22);
   --dsw-control-shadow-active: 0 0.5px 1px 0 rgba(0, 0, 0, 0.18);
-  --dsw-elevation-highlight: inset 0 0 0 0 transparent;
-  --dsw-elevation-panel-shadow: 0 3px 12px -2px rgba(0, 0, 0, 0.22);
+  --dsw-elevation-highlight: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+  --dsw-elevation-panel-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.32);
   --dsw-elevation-prominent-shadow:
-    0 8px 24px -4px rgba(0, 0, 0, 0.34), 0 2px 8px -1px rgba(0, 0, 0, 0.2);
+    0 12px 32px -6px rgba(0, 0, 0, 0.48), 0 2px 8px -1px rgba(0, 0, 0, 0.28);
   --dsw-elevation-soft-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.32);
-  --dsw-elevation-composer-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.36);
-  --dsw-elevation-settings-card: 0 0 0 0.5px rgb(255 255 255 / 10%);
-  --dsw-elevation-settings-control: 0 0 0 0.5px rgb(255 255 255 / 10%);
-  --dsw-elevation-settings-control-hover: 0 0 0 0.5px rgb(255 255 255 / 18%);
+  --dsw-elevation-composer-shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.38);
+  --dsw-elevation-settings-card:
+    0 0 0 0.5px rgb(255 255 255 / 8%), inset 0 1px 0 rgb(255 255 255 / 4%);
+  --dsw-elevation-settings-control:
+    0 0 0 0.5px rgb(255 255 255 / 9%), inset 0 1px 0 rgb(255 255 255 / 6%);
+  --dsw-elevation-settings-control-hover:
+    0 0 0 0.5px rgb(255 255 255 / 16%), inset 0 1px 0 rgb(255 255 255 / 8%);
 }
 
 /* ---------- 字体 ---------- */

@@ -82,6 +82,7 @@ fn main() {
                 "window_minimize",
                 "window_toggle_maximize",
                 "window_close",
+                "window_open_session",
                 "window_set_theme",
                 "window_chrome_state",
                 "show_page_menu",

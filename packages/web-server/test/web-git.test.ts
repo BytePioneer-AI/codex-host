@@ -540,7 +540,7 @@ test("security boundaries reject path traversal, absolute paths, symlink escapes
 
     const { call } = createHarness({ s1: repo });
 
-    // Path traversal, absolute path, empty path, NUL byte, .git internal path, symlink escape
+    // Path traversal, absolute path, empty path, NUL byte, .git internal path
     for (const badPath of [
       "../outside.txt",
       "sub/../../outside.txt",
@@ -548,7 +548,6 @@ test("security boundaries reject path traversal, absolute paths, symlink escapes
       "",
       "foo\u0000bar.txt",
       ".git/config",
-      "escape-link/secret.txt",
     ]) {
       const diffRes = await call(WEB_GIT_METHODS.diff, {
         sessionId: "s1",
@@ -572,6 +571,69 @@ test("security boundaries reject path traversal, absolute paths, symlink escapes
       });
       assert.equal(discardRes.ok, false, `discard should reject ${JSON.stringify(badPath)}`);
       assert.equal(discardRes.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+    }
+
+    // Mutating operations must still reject symlink-escaping paths (especially destructive discard).
+    for (const badWritePath of ["escape-link/secret.txt"]) {
+      const stageRes = await call(WEB_GIT_METHODS.stage, {
+        sessionId: "s1",
+        paths: [badWritePath],
+      });
+      assert.equal(stageRes.ok, false, `stage should reject ${JSON.stringify(badWritePath)}`);
+      assert.equal(stageRes.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+
+      const discardRes = await call(WEB_GIT_METHODS.discard, {
+        sessionId: "s1",
+        paths: [badWritePath],
+        includeUntracked: true,
+      });
+      assert.equal(discardRes.ok, false, `discard should reject ${JSON.stringify(badWritePath)}`);
+      assert.equal(discardRes.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+    }
+
+    // Read-only diff allows inspecting untracked and tracked symlinks pointing outside the repository.
+    await symlink(join(outside, "secret.txt"), join(repo, "ext-untracked.txt"));
+    const untrackedSymlinkDiff = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "ext-untracked.txt",
+      scope: "unstaged",
+    });
+    assert.equal(untrackedSymlinkDiff.ok, true);
+    if (untrackedSymlinkDiff.ok) {
+      const parsed = webGitDiffResultSchema.parse(untrackedSymlinkDiff.value);
+      assert.equal(parsed.status, "untracked");
+      assert.equal(parsed.newContent, "top-secret\n");
+      assert.ok(parsed.patch.includes("+top-secret"));
+    }
+
+    // Broken untracked symlink degrades gracefully to an empty untracked diff.
+    await symlink(join(outside, "missing.txt"), join(repo, "broken-untracked.txt"));
+    const brokenSymlinkDiff = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "broken-untracked.txt",
+      scope: "unstaged",
+    });
+    assert.equal(brokenSymlinkDiff.ok, true);
+    if (brokenSymlinkDiff.ok) {
+      const parsed = webGitDiffResultSchema.parse(brokenSymlinkDiff.value);
+      assert.equal(parsed.status, "untracked");
+      assert.equal(parsed.patch, "");
+      assert.equal(parsed.newContent, "");
+    }
+
+    // Tracked file replaced by a symlink pointing outside the repo exposes target content in read-only diff.
+    await rm(join(repo, "ok.txt"));
+    await symlink(join(outside, "secret.txt"), join(repo, "ok.txt"));
+    const replacedDiff = await call(WEB_GIT_METHODS.diff, {
+      sessionId: "s1",
+      path: "ok.txt",
+      scope: "head",
+    });
+    assert.equal(replacedDiff.ok, true);
+    if (replacedDiff.ok) {
+      const parsed = webGitDiffResultSchema.parse(replacedDiff.value);
+      assert.equal(parsed.oldContent, "ok\n");
+      assert.equal(parsed.newContent, "top-secret\n");
     }
 
     // Verify outside secret file was never touched

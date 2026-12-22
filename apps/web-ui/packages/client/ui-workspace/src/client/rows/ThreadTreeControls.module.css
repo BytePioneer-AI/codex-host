@@ -7,10 +7,6 @@
   min-width: 0;
 }
 
-.branch:has(> :first-child [data-role-avatar]) > .children {
-  --dsh-thread-guide-parent-gap: 14px;
-}
-
 .children {
   position: relative;
   display: flex;
@@ -18,10 +14,12 @@
   gap: var(--dsh-thread-row-gap);
   margin-top: var(--dsh-thread-row-gap);
   --dsh-thread-parent-icon-size: 22px;
-  --dsh-thread-guide-parent-gap: 12px;
+  /* Expanded session rows replace the leading icon/avatar with the centered fold chevron. */
+  --dsh-thread-parent-glyph-size: 10px;
+  --dsh-thread-guide-parent-gap: 3px;
   --dsh-thread-guide-start: calc(
     var(--dsh-thread-guide-parent-gap) -
-      (var(--dsh-thread-row-height) - var(--dsh-thread-parent-icon-size)) / 2 -
+      (var(--dsh-thread-row-height) - var(--dsh-thread-parent-glyph-size)) / 2 -
       var(--dsh-thread-row-gap)
   );
   --dsh-thread-guide-axis: calc(
@@ -30,8 +28,10 @@
   );
 }
 
-.children .children {
-  --dsh-thread-guide-parent-gap: 10px;
+/* Group Chat rows keep their 22px avatar visible while expanded (chevron is trailing). */
+.branch[data-group-thread-branch] > .children {
+  --dsh-thread-parent-glyph-size: var(--dsh-thread-parent-icon-size);
+  --dsh-thread-guide-parent-gap: 4px;
 }
 
 .children[hidden] {
@@ -39,7 +39,7 @@
 }
 
 /* Leave breathing room below the parent icon; branch segments follow subtree heights. */
-.children[data-thread-guide]::before,
+.children[data-thread-guide]:has(> .branch)::before,
 .children[data-thread-guide] > .branch::before {
   content: "";
   position: absolute;
@@ -48,11 +48,15 @@
   z-index: 1;
 }
 
-.children[data-thread-guide]::before {
+.children[data-thread-guide]:has(> .branch)::before {
   top: var(--dsh-thread-guide-start);
   height: max(0px, calc(-1 * var(--dsh-thread-guide-start)));
   width: 1px;
   background: var(--dsw-alias-border-l2);
+}
+
+[data-thread-style-prompt] + .children[data-thread-guide]::before {
+  display: none;
 }
 
 /* Merge the stem and diagonal in the mask so the translucent token is painted only once. */

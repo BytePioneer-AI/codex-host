@@ -216,6 +216,7 @@ export class HarnessDelegationCoordinator {
   readonly #notifyThreadStarted: (thread: JsonObject) => Promise<void>;
   readonly #notifyThreadRenamed: ((threadId: string, title: string) => Promise<void>) | undefined;
   readonly #notifyTreeChanged: (threadId: string) => void;
+  readonly #notifyThreadRemoved: ((threadId: string) => void) | undefined;
   readonly #readDelegationDefault: ReadDelegationDefault | undefined;
   readonly #roles: Pick<RoleStore, "get"> | undefined;
   readonly #inspectOfficial: (input: HarnessInspectInput) => Promise<HarnessInspectResult>;
@@ -272,6 +273,7 @@ export class HarnessDelegationCoordinator {
     notifyThreadStarted(thread: JsonObject): Promise<void>;
     notifyThreadRenamed?(threadId: string, title: string): Promise<void>;
     notifyTreeChanged(threadId: string): void;
+    notifyThreadRemoved?(threadId: string): void;
     readDelegationDefault?: ReadDelegationDefault;
     roles?: Pick<RoleStore, "get">;
     inspectOfficial(input: HarnessInspectInput): Promise<HarnessInspectResult>;
@@ -308,6 +310,7 @@ export class HarnessDelegationCoordinator {
     this.#notifyThreadStarted = input.notifyThreadStarted;
     this.#notifyThreadRenamed = input.notifyThreadRenamed;
     this.#notifyTreeChanged = input.notifyTreeChanged;
+    this.#notifyThreadRemoved = input.notifyThreadRemoved;
     this.#readDelegationDefault = input.readDelegationDefault;
     this.#roles = input.roles;
     this.#inspectOfficial = input.inspectOfficial;
@@ -629,6 +632,7 @@ export class HarnessDelegationCoordinator {
       } catch (error) {
         if (session) await session.close().catch(() => undefined);
         this.#externalRuntime.remove(childThreadId);
+        this.#notifyThreadRemoved?.(childThreadId);
         if (delegation)
           await this.#repository.removeDelegation(delegation.delegationId).catch(() => undefined);
         await this.#repository.removeThread(childThreadId).catch(() => undefined);

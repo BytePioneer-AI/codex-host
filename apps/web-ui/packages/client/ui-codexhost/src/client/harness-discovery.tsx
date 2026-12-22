@@ -6,6 +6,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-commands/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
   InputTriggerCandidate,
+  InputTriggerCrumb,
   InputTriggerPick,
 } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import { formatDelegationMentionLink } from "@codexhost/shared-contracts/mentions";
@@ -19,6 +20,18 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { harnessCommandApi } from "./api.ts";
 import { HARNESS_COMMAND_SOURCE, harnessCommandReference } from "./harness-command-reference.ts";
+import {
+  DEFAULT_MODEL_VALUE,
+  DEFAULT_THINKING_VALUE,
+  HarnessModelCatalogCache,
+  MODEL_VALUE_PREFIX,
+  RETRY_MODELS_VALUE,
+  THINKING_VALUE_PREFIX,
+  buildModelDrillCandidates,
+  buildThinkingDrillCandidates,
+  type DrillLocaleBindings,
+  type DrillModelOption,
+} from "./harness-model-drill.ts";
 import { registerRemoteHostDelegation } from "./remote-host-delegation.tsx";
 import { SessionCatalogCache } from "./session-catalog-cache.ts";
 import type {} from "./HostConnectionStatus.tsx";
@@ -29,6 +42,26 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   }
 }
 const AGENTS = "codexhost-delegation";
+const AGENT_ROOT_CRUMB = "__agents_root__";
+const AGENT_MODEL_CRUMB = "__agent_models__";
+const AGENT_THINKING_CRUMB = "__agent_thinking__";
+
+type AgentDrillState =
+  | {
+      readonly level: "model";
+      readonly harnessId: string;
+      readonly harnessName: string;
+      readonly hostId: string;
+      readonly cwd?: string;
+    }
+  | {
+      readonly level: "thinking";
+      readonly harnessId: string;
+      readonly harnessName: string;
+      readonly hostId: string;
+      readonly cwd?: string;
+      readonly model: DrillModelOption;
+    };
 
 type CommandSnapshot = {
   catalog: HarnessCommandCatalog;
@@ -180,11 +213,28 @@ export function registerHarnessDiscovery(ctx: Context): void {
       cache.delete(sessionId);
     };
   };
+  const modelCatalogCache = new HarnessModelCatalogCache();
+  const drilledAgent = new Map<SessionId, AgentDrillState>();
+  const sessionCwdOf = (id: SessionId): string | undefined => {
+    const cwd = ctx.sessions.list.getSnapshot().byId[id]?.cwd;
+    return typeof cwd === "string" && cwd.trim().length > 0 ? cwd : undefined;
+  };
+  const drillCopyFor = (agentName: string): DrillLocaleBindings => ({
+    selectThinking: t("discovery.selectThinking"),
+    defaultModel: t("discovery.defaultModel", { agent: agentName }),
+    defaultModelDesc: t("discovery.defaultModelDesc"),
+    defaultThinking: t("discovery.defaultThinking"),
+    defaultThinkingDesc: t("discovery.defaultThinkingDesc"),
+    defaultBadge: t("discovery.defaultBadge"),
+    retryModels: t("discovery.retryModels"),
+    noModels: t("discovery.noModels"),
+  });
   ctx.effect(
     () =>
       connection.generation.subscribe(() => {
         generation++;
         cache.clear();
+        modelCatalogCache.clear();
         changed();
       }),
     "ui-codexhost: browser connection generation",
@@ -450,11 +500,53 @@ export function registerHarnessDiscovery(ctx: Context): void {
         launcherOrder: 30,
         order: 10,
         showGroupTitle: false,
+        drillExclusive: true,
         codec: { clipboardText: (ref) => ref, serialize: async (ref) => ref },
         subscribeCandidates: subscribe,
+        onClose: ({ sessionId }) => {
+          drilledAgent.delete(sessionId);
+        },
+        header: ({ sessionId }): readonly InputTriggerCrumb[] | undefined => {
+          const state = drilledAgent.get(sessionId);
+          if (!state) return undefined;
+          if (state.level === "model") {
+            return [
+              { label: t("discovery.agents"), value: AGENT_ROOT_CRUMB },
+              { label: state.harnessName, value: AGENT_MODEL_CRUMB, current: true },
+            ];
+          }
+          return [
+            { label: t("discovery.agents"), value: AGENT_ROOT_CRUMB },
+            { label: state.harnessName, value: AGENT_MODEL_CRUMB },
+            { label: state.model.label, value: AGENT_THINKING_CRUMB, current: true },
+          ];
+        },
         candidates: async ({ sessionId }, req) => {
-          if (!supportsDelegation(sessionId)) return [];
+          if (!supportsDelegation(sessionId)) {
+            drilledAgent.delete(sessionId);
+            return [];
+          }
           const remotePeer = isRemotePeer(sessionId);
+          const iconHostId = remotePeer ? hostIdOf(sessionId) : undefined;
+          const drillState = drilledAgent.get(sessionId);
+          if (drillState !== undefined) {
+            const icon = harnessAgentIcon(drillState.harnessId, iconHostId);
+            const copy = drillCopyFor(drillState.harnessName);
+            if (drillState.level === "thinking") {
+              return buildThinkingDrillCandidates(drillState.model, req.query, icon, copy);
+            }
+            const result = await modelCatalogCache.load({
+              hostId: drillState.hostId,
+              harnessId: drillState.harnessId,
+              ...(drillState.cwd !== undefined ? { cwd: drillState.cwd } : {}),
+            });
+            req.signal.throwIfAborted();
+            if (!supportsDelegation(sessionId) || drilledAgent.get(sessionId) !== drillState) {
+              return [];
+            }
+            return buildModelDrillCandidates(result, req.query, icon, copy);
+          }
+
           let groups = delegationGroupsOf(sessionId);
           if (remotePeer) {
             const directory = directoryOf(sessionId);
@@ -471,7 +563,6 @@ export function registerHarnessDiscovery(ctx: Context): void {
               groups = directory.store.getSnapshot().harnesses;
             }
           }
-          const iconHostId = remotePeer ? hostIdOf(sessionId) : undefined;
           const query = req.query.toLocaleLowerCase();
           return groups
             .filter((group) => `${group.name} ${group.id}`.toLocaleLowerCase().includes(query))
@@ -480,15 +571,214 @@ export function registerHarnessDiscovery(ctx: Context): void {
               label: group.name,
               value: group.id,
               section: t("discovery.agents"),
+              drill: true,
+              drillLabel: t("discovery.selectModel"),
               icon: harnessAgentIcon(group.id, iconHostId),
             }));
         },
         onPick: (pick) => {
-          const group = delegationGroupsOf(pick.session.sessionId).find(
-            (item) => item.id === pick.candidate.value,
-          );
-          if (!supportsDelegation(pick.session.sessionId) || !group) {
-            notify(pick.session.sessionId, t("discovery.stale"));
+          const { sessionId } = pick.session;
+          const value = pick.candidate.value ?? "";
+          const trigger = pick.trigger === "#" ? "#" : "@";
+          const drillTransition = () =>
+            pick.launcher === undefined && pick.span.end - pick.span.start > 1
+              ? ({ text: trigger, continue: true } as const)
+              : ("refresh" as const);
+
+          if (pick.action === "drill") {
+            if (value === AGENT_ROOT_CRUMB) {
+              drilledAgent.delete(sessionId);
+              return drillTransition();
+            }
+            if (value === AGENT_MODEL_CRUMB) {
+              const current = drilledAgent.get(sessionId);
+              if (current?.level === "thinking") {
+                drilledAgent.set(sessionId, {
+                  level: "model",
+                  harnessId: current.harnessId,
+                  harnessName: current.harnessName,
+                  hostId: current.hostId,
+                  ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+                });
+              }
+              return drillTransition();
+            }
+            if (!supportsDelegation(sessionId)) {
+              drilledAgent.delete(sessionId);
+              notify(sessionId, t("discovery.stale"));
+              return "handled";
+            }
+            const current = drilledAgent.get(sessionId);
+            if (current === undefined) {
+              const group = delegationGroupsOf(sessionId).find((item) => item.id === value);
+              if (!group) {
+                notify(sessionId, t("discovery.stale"));
+                return "handled";
+              }
+              const hostId = hostIdOf(sessionId);
+              const cwd = sessionCwdOf(sessionId);
+              const inspectTarget = {
+                hostId,
+                harnessId: group.id,
+                ...(cwd !== undefined ? { cwd } : {}),
+              };
+              if (modelCatalogCache.peek(inspectTarget)?.status === "error") {
+                modelCatalogCache.invalidate(inspectTarget);
+              }
+              drilledAgent.set(sessionId, {
+                level: "model",
+                harnessId: group.id,
+                harnessName: group.name,
+                hostId,
+                ...(cwd !== undefined ? { cwd } : {}),
+              });
+              void modelCatalogCache.load(inspectTarget);
+              return drillTransition();
+            }
+            if (current.level === "model" && value.startsWith(MODEL_VALUE_PREFIX)) {
+              const modelRef = value.slice(MODEL_VALUE_PREFIX.length);
+              const cached = modelCatalogCache.peek({
+                hostId: current.hostId,
+                harnessId: current.harnessId,
+                ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+              });
+              const model =
+                cached?.status === "ready"
+                  ? cached.models.find((item) => item.ref === modelRef)
+                  : undefined;
+              if (!model || model.thinkingOptions.length === 0) return "handled";
+              drilledAgent.set(sessionId, {
+                level: "thinking",
+                harnessId: current.harnessId,
+                harnessName: current.harnessName,
+                hostId: current.hostId,
+                ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+                model,
+              });
+              return drillTransition();
+            }
+            return "handled";
+          }
+
+          if (!supportsDelegation(sessionId)) {
+            drilledAgent.delete(sessionId);
+            notify(sessionId, t("discovery.stale"));
+            return "handled";
+          }
+
+          const current = drilledAgent.get(sessionId);
+          if (current !== undefined) {
+            if (value === RETRY_MODELS_VALUE && current.level === "model") {
+              void modelCatalogCache.load(
+                {
+                  hostId: current.hostId,
+                  harnessId: current.harnessId,
+                  ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+                },
+                { refresh: true },
+              );
+              return "refresh";
+            }
+            if (value === DEFAULT_MODEL_VALUE && current.level === "model") {
+              drilledAgent.delete(sessionId);
+              const ref = formatDelegationMentionLink({
+                harnessId: current.harnessId,
+                label: current.harnessName,
+              });
+              return {
+                insert: {
+                  source: AGENTS,
+                  ref,
+                  label: current.harnessName,
+                  appearance: "session",
+                  clipboardText: ref,
+                },
+              };
+            }
+            if (current.level === "model" && value.startsWith(MODEL_VALUE_PREFIX)) {
+              const modelRef = value.slice(MODEL_VALUE_PREFIX.length);
+              const cached = modelCatalogCache.peek({
+                hostId: current.hostId,
+                harnessId: current.harnessId,
+                ...(current.cwd !== undefined ? { cwd: current.cwd } : {}),
+              });
+              const model =
+                cached?.status === "ready"
+                  ? cached.models.find((item) => item.ref === modelRef)
+                  : undefined;
+              drilledAgent.delete(sessionId);
+              if (!model) {
+                notify(sessionId, t("discovery.stale"));
+                return "handled";
+              }
+              const chipLabel = `${current.harnessName} · ${model.label}`;
+              const ref = formatDelegationMentionLink({
+                harnessId: current.harnessId,
+                model: model.ref,
+                label: chipLabel,
+              });
+              return {
+                insert: {
+                  source: AGENTS,
+                  ref,
+                  label: chipLabel,
+                  appearance: "session",
+                  clipboardText: ref,
+                },
+              };
+            }
+            if (current.level === "thinking") {
+              if (value === DEFAULT_THINKING_VALUE) {
+                drilledAgent.delete(sessionId);
+                const chipLabel = `${current.harnessName} · ${current.model.label}`;
+                const ref = formatDelegationMentionLink({
+                  harnessId: current.harnessId,
+                  model: current.model.ref,
+                  label: chipLabel,
+                });
+                return {
+                  insert: {
+                    source: AGENTS,
+                    ref,
+                    label: chipLabel,
+                    appearance: "session",
+                    clipboardText: ref,
+                  },
+                };
+              }
+              if (value.startsWith(THINKING_VALUE_PREFIX)) {
+                const thinkingId = value.slice(THINKING_VALUE_PREFIX.length);
+                const option = current.model.thinkingOptions.find((item) => item.id === thinkingId);
+                drilledAgent.delete(sessionId);
+                if (!option) {
+                  notify(sessionId, t("discovery.stale"));
+                  return "handled";
+                }
+                const chipLabel = `${current.harnessName} · ${current.model.label} · ${option.label}`;
+                const ref = formatDelegationMentionLink({
+                  harnessId: current.harnessId,
+                  model: current.model.ref,
+                  thinking: option.id,
+                  label: chipLabel,
+                });
+                return {
+                  insert: {
+                    source: AGENTS,
+                    ref,
+                    label: chipLabel,
+                    appearance: "session",
+                    clipboardText: ref,
+                  },
+                };
+              }
+            }
+            drilledAgent.delete(sessionId);
+            return "handled";
+          }
+
+          const group = delegationGroupsOf(sessionId).find((item) => item.id === value);
+          if (!group) {
+            notify(sessionId, t("discovery.stale"));
             return "handled";
           }
           const ref = formatDelegationMentionLink({ harnessId: group.id, label: group.name });

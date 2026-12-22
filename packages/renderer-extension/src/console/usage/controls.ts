@@ -860,13 +860,3 @@ export function tooltipLine(
     h(document, "span", {}, value),
   );
 }
-
-/** Saves `text` as a file the viewer downloads. */
-export function download(document: Document, name: string, text: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = h(document, "a", { href: url, download: name });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
-}

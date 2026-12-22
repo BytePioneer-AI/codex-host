@@ -148,6 +148,8 @@ export interface CandidateRequest {
 export interface InputTriggerPick {
   /** Trigger used to open this menu; directory descent preserves it. */
   readonly trigger?: TriggerChar;
+  /** Programmatic launcher, absent for a typed trigger. */
+  readonly launcher?: string;
   readonly candidate: InputTriggerCandidate;
   readonly session: ClientSessionContext;
   readonly position: TriggerPosition;

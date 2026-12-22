@@ -66,6 +66,7 @@ import {
   IconQueueOutlineRegular,
   Menu,
   Modal,
+  Skeleton,
   Toast,
   Tooltip,
   usePhoneSidebar,
@@ -99,6 +100,7 @@ import type {
   SessionStatuses,
 } from "../tree.ts";
 import {
+  delegatedChildrenByParent,
   deriveFlat,
   deriveGroups,
   deriveSearchResults,
@@ -174,6 +176,8 @@ import {
   collectHiddenGroupMemberIds,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
+  recentExpandCrossesWatermark,
+  recentPaginatedCatalogWatermark,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
   sidebarWindow,
@@ -201,6 +205,8 @@ const EXPAND_SLIDE_MS = 300;
 const SEARCH_DEBOUNCE_MS = 250;
 /** `session.search` wire bound, measured in JavaScript UTF-16 code units. */
 const SEARCH_QUERY_MAX_CODE_UNITS = 500;
+/** Staggered placeholder widths for the initial pending sidebar session list. */
+const PENDING_SKELETON_WIDTHS = ["72%", "58%", "84%", "64%", "76%"] as const;
 /** Keep controlled input and RPC payload inside the session.search wire contract. */
 function sanitizeSearchQuery(value: string): string {
   const withoutNul = value.replaceAll("\0", "");
@@ -1389,6 +1395,42 @@ function SessionTree({
     () => new Set(rowState.archivedSessionIds),
     [rowState.archivedSessionIds],
   );
+  const recentCatalogWatermark = useMemo(() => {
+    if (!list.hasMore) return undefined;
+    const excludedIds = new Set<string>([
+      ...rowState.pinnedSessionIds,
+      ...(rowState.sectionedSessionIds ?? []),
+      ...(list.workspaceOnlyIds ?? []),
+      ...(list.summaryOnlyIds ?? []),
+    ]);
+    const parentIds = new Set<string>(delegatedChildrenByParent(list).keys());
+    const catalogSessions = list.ids.flatMap((id) => {
+      const summary = list.byId[id];
+      if (summary === undefined) return [];
+      return [
+        {
+          id: summary.id,
+          updatedAt: summary.updatedAt,
+          blank: summary.blank,
+          origin: summary.origin,
+          remote: summary.projectionValues?.remoteHost,
+          harnessId: summary.projectionValues?.harnessIdentity?.id,
+        },
+      ];
+    });
+    return recentPaginatedCatalogWatermark(catalogSessions, {
+      excludedIds,
+      archivedIds: archivedSessionSet,
+      archivedFilter: rowState.archivedFilter,
+      parentIds,
+    });
+  }, [
+    archivedSessionSet,
+    list,
+    rowState.archivedFilter,
+    rowState.pinnedSessionIds,
+    rowState.sectionedSessionIds,
+  ]);
   const workspaceById = useMemo(
     () => new Map(allWorkspaces.map((item) => [item.workspaceId, item])),
     [allWorkspaces],
@@ -1914,10 +1956,26 @@ function SessionTree({
                   ordinaryCount < GROUP_INITIAL_ROWS
                 }
                 expand={() => {
+                  const nextLimit =
+                    (sessionLimits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS;
                   setSessionLimits((limits) => ({
                     ...limits,
                     [group.key]: (limits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS,
                   }));
+                  if (
+                    isRecentGroup &&
+                    hiddenCount > 0 &&
+                    hasMore &&
+                    !list.loading &&
+                    recentExpandCrossesWatermark(
+                      group.sessions,
+                      rowState.archivedFilter === "only" ? [] : recentGroupRooms,
+                      nextLimit,
+                      recentCatalogWatermark,
+                    )
+                  ) {
+                    loadMoreSessions();
+                  }
                 }}
                 loadMoreSessions={loadMoreSessions}
                 t={t}
@@ -3982,8 +4040,18 @@ function WorkspaceBrowserContent({
           itself is wide-only. */}
       <div className={css.listArea}>
         {wide && list.phase === "pending" && (
-          <div className={css.empty} role="status">
-            {t("sessions.loading")}
+          <div
+            className={css.pendingSkeleton}
+            role="status"
+            aria-busy="true"
+            aria-label={t("sessions.loading")}
+          >
+            <span className={css.srOnly}>{t("sessions.loading")}</span>
+            {PENDING_SKELETON_WIDTHS.map((barWidth, index) => (
+              <span key={index} className={css.pendingSkeletonRow} aria-hidden="true">
+                <Skeleton width={barWidth} height={11} radius="var(--dsw-radius-xs)" />
+              </span>
+            ))}
           </div>
         )}
         {wide &&

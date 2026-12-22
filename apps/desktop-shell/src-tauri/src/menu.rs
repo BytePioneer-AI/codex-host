@@ -283,7 +283,13 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
                 }
             }
             "reload" => {
-                if let Some(webview) = app.get_webview(MAIN) {
+                if let Some(webview) = app
+                    .windows()
+                    .into_values()
+                    .find(|window| window.is_focused().unwrap_or(false))
+                    .and_then(|window| app.get_webview(window.label()))
+                    .or_else(|| app.get_webview(MAIN))
+                {
                     let _ = webview.reload();
                 }
             }

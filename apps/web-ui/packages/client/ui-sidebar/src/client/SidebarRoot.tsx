@@ -447,6 +447,9 @@ export function SidebarRoot({
       }}
       data-cx-region="sidebar"
     >
+      <div className={css.hostSwitchProgress} aria-hidden="true">
+        <span className={css.hostSwitchProgressBar} />
+      </div>
       {/* macOS hiddenInset titlebar: the strip shares the row with the
           traffic lights and keeps the toggle at the sidebar's top-right. */}
       {darwinDesktop && (

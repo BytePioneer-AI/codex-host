@@ -6,6 +6,7 @@ import { AcpProcess } from "@codexhost/adapter-acp";
 import { createAuthSlotStore } from "@codexhost/harness-adapter";
 import { CursorTransport, type CursorCallbacks } from "../src/transport.js";
 import { CursorAdapter } from "../src/adapter.js";
+import { cursorNativeLogin } from "../src/login-status.js";
 import { cursorSnapshot } from "../src/projection.js";
 
 const state = vi.hoisted(() => ({ scenario: "normal", arguments: [] as string[][] }));
@@ -306,9 +307,31 @@ it.each(["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"])(
   },
 );
 
-it("does not start browser login when the CLI is signed out", async () => {
-  state.scenario = "signed-out";
-  await expect(transport().open()).rejects.toThrow("Authentication required");
+it.each(["signed-out", "expired-login", "empty-user-info"] as const)(
+  "does not start browser login when the CLI status is %s",
+  async (scenario) => {
+    state.scenario = scenario;
+    await expect(transport().open()).rejects.toThrow("Authentication required");
+  },
+);
+
+it("requires valid userInfo from cursor status before treating native login as active", async () => {
+  const environment = { ...isolatedEnvironment(), NO_OPEN_BROWSER: "0" };
+  state.scenario = "normal";
+  await expect(cursorNativeLogin(environment, undefined)).resolves.toEqual({
+    email: "user@example.com",
+  });
+  state.scenario = "expired-login";
+  await expect(cursorNativeLogin(environment, undefined)).resolves.toBeNull();
+  state.scenario = "empty-user-info";
+  await expect(cursorNativeLogin(environment, undefined)).resolves.toBeNull();
+});
+
+it("forces NO_OPEN_BROWSER=1 when spawning the ACP process", async () => {
+  const environment = { ...isolatedEnvironment(), NO_OPEN_BROWSER: "0" };
+  const native = transport(2_000, true, undefined, environment);
+  await native.open();
+  expect(native.sessionId).toBe("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 });
 
 it("returns a second authentication error without retrying again", async () => {

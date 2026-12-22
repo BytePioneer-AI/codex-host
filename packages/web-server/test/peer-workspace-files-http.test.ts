@@ -771,12 +771,22 @@ test("Peer workspace-files /search lists matching workspace paths, excludes .git
           { path: "README.md", kind: "file" },
         ]);
 
-        // 3. Excluded directories (.git / node_modules) and traversal are not returned
-        for (const q of ["config", "node_modules", "pkg", "../outside"]) {
+        // 3. Bare global queries exclude .git / node_modules, while explicit prefixes allow them and ../
+        for (const q of ["config", "node_modules", "pkg"]) {
           const res = await search({ threadId: "thread-1", q });
           assert.equal(res.status, 200);
           assert.deepEqual(await res.json(), { items: [] });
         }
+        const outsideRes = await search({ threadId: "thread-1", q: "../outside" });
+        assert.equal(outsideRes.status, 200);
+        assert.deepEqual(await outsideRes.json(), {
+          items: [{ path: "../outside.txt", kind: "file" }],
+        });
+        const excludedDirRes = await search({ threadId: "thread-1", q: "node_modules/pkg/" });
+        assert.equal(excludedDirRes.status, 200);
+        assert.deepEqual(await excludedDirRes.json(), {
+          items: [{ path: "node_modules/pkg/index.js", kind: "file" }],
+        });
 
         // 4. Unknown threadId returns 404 with peer workspace header
         const unknownRes = await search({ threadId: "unknown-thread", q: "app" });

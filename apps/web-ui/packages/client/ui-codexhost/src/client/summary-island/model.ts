@@ -181,6 +181,48 @@ export const MAX_VISIBLE_ACTIVE_SUBSESSIONS = 3;
 
 export type SummaryIslandSubsessionStatus = "running" | "needsYou";
 
+export type SummaryIslandPendingKind = "approval" | "plan-review" | "question";
+
+declare module "@deepseek-ai/dsh-api-session-controller/client" {
+  interface SessionProjectionMap {
+    /** Host-projected active-state flags for a running Thread (`waitingOnApproval`, `waitingOnUserInput`). */
+    activeFlags?: readonly string[];
+  }
+}
+
+function normalizeActiveFlags(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const flags = value.filter((flag): flag is string => typeof flag === "string");
+  return flags.length > 0 ? flags : undefined;
+}
+
+/** Host active-state flags carried by a Session list summary. */
+export function summaryActiveFlags(summary: SessionSummary): readonly string[] | undefined {
+  return normalizeActiveFlags(
+    (summary.projectionValues as { readonly activeFlags?: unknown } | undefined)?.activeFlags,
+  );
+}
+
+/** A pending approval, question, or plan review represented by Host active-state flags. */
+export function pendingKindFromActiveFlags(
+  flags: readonly string[] | undefined,
+): SummaryIslandPendingKind | undefined {
+  if (flags === undefined) return undefined;
+  if (flags.includes("waitingOnApproval")) return "approval";
+  if (flags.includes("waitingOnUserInput")) return "question";
+  return undefined;
+}
+
+/** Reference-stable equality for Host active-state flags in list selectors. */
+export function sameActiveFlags(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return left.length === right.length && left.every((flag, index) => flag === right[index]);
+}
+
 export interface SummaryIslandSubsessionIdentity {
   readonly delegated?: boolean | undefined;
   readonly harnessId?: string | undefined;
@@ -599,7 +641,8 @@ function activeStatusOfSession(
   sessionStatuses: SessionStatusSnapshot,
 ): SummaryIslandSubsessionStatus | null {
   const live = sessionStatuses.get(summary.id);
-  const kind = live?.pendingInteraction?.kind;
+  const kind =
+    live?.pendingInteraction?.kind ?? pendingKindFromActiveFlags(summaryActiveFlags(summary));
   if (kind === "approval" || kind === "plan-review" || kind === "question") {
     return "needsYou";
   }

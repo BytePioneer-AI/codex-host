@@ -6,9 +6,11 @@
  * Adapted from DSH file-reference-local (MIT); see apps/web-ui/LICENSE.
  */
 
-import { lstat, readdir } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { FileReferenceCandidate } from "@deepseek-ai/dsh-file-reference/types";
+
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 
 export type { FileReferenceCandidate } from "@deepseek-ai/dsh-file-reference/types";
 export { activeAtToken, formatFileMention } from "@deepseek-ai/dsh-file-reference/grammar";
@@ -121,6 +123,7 @@ export class WorkspaceFileSearch {
   async list(rawQuery: string, signal: AbortSignal): Promise<FileReferenceCandidate[]> {
     signal.throwIfAborted();
     if (this.disposed) return [];
+    if (CONTROL_CHAR_PATTERN.test(rawQuery)) return [];
     const query = rawQuery.replaceAll("\\", "/");
     const slash = query.lastIndexOf("/");
     if (query === "" || slash >= 0) {
@@ -207,37 +210,87 @@ export class WorkspaceFileSearch {
 
   private async scanWorkspace(signal: AbortSignal): Promise<IndexedPath[]> {
     const indexed: IndexedPath[] = [];
-    const directories: { absolute: string; relative: string }[] = [
-      { absolute: this.root, relative: "" },
+    const resolvedRoot = resolve(this.root);
+    const rootReal = await realpath(resolvedRoot).catch((error: unknown) => {
+      if (signal.aborted) throw error;
+      return resolvedRoot;
+    });
+    const visitedRealpaths = new Set<string>([rootReal]);
+    const realDirectories: { absolute: string; relative: string; realPath: string }[] = [
+      { absolute: resolvedRoot, relative: "", realPath: rootReal },
     ];
-    for (
-      let cursor = 0;
-      cursor < directories.length && indexed.length < this.config.maxEntries;
-      cursor += 1
+    const symlinkDirectories: { absolute: string; relative: string; realPath: string }[] = [];
+    let realCursor = 0;
+    let symlinkCursor = 0;
+    let isRoot = true;
+
+    while (
+      (realCursor < realDirectories.length || symlinkCursor < symlinkDirectories.length) &&
+      indexed.length < this.config.maxEntries
     ) {
       signal.throwIfAborted();
-      const directory = directories[cursor];
-      /* v8 ignore next 3 -- cursor is bounded by this exact queue's length. */
+      const fromSymlink = realCursor >= realDirectories.length;
+      const directory = fromSymlink
+        ? symlinkDirectories[symlinkCursor++]
+        : realDirectories[realCursor++];
+      /* v8 ignore next 3 -- cursors are bounded by their queue lengths. */
       if (directory === undefined) {
         throw new Error("file search selected a missing directory");
+      }
+      if (fromSymlink) {
+        if (visitedRealpaths.has(directory.realPath)) continue;
+        visitedRealpaths.add(directory.realPath);
       }
       // The root is not a subtree: an unreadable branch costs its own
       // candidates, but an unreadable root means the traversal learned
       // nothing. Letting that settle would publish an empty index over
       // entries that are still good and leave no invalidation to retry from.
-      const entries =
-        cursor === 0
-          ? await readWorkspaceRoot(directory.absolute, signal)
-          : await readDirectory(directory.absolute, signal);
+      const entries = isRoot
+        ? await readWorkspaceRoot(directory.absolute, signal)
+        : await readDirectory(directory.absolute, signal);
+      isRoot = false;
       for (const entry of entries) {
         signal.throwIfAborted();
         const path = directory.relative === "" ? entry.name : `${directory.relative}/${entry.name}`;
+        const entryAbsolute = join(directory.absolute, entry.name);
         if (entry.isDirectory()) {
           if (this.excludedDirectories.has(entry.name)) continue;
           indexed.push({ path, kind: "directory" });
-          directories.push({ absolute: join(directory.absolute, entry.name), relative: path });
+          const entryRealPath = join(directory.realPath, entry.name);
+          if (!visitedRealpaths.has(entryRealPath)) {
+            if (fromSymlink) {
+              symlinkDirectories.push({
+                absolute: entryAbsolute,
+                relative: path,
+                realPath: entryRealPath,
+              });
+            } else {
+              visitedRealpaths.add(entryRealPath);
+              realDirectories.push({
+                absolute: entryAbsolute,
+                relative: path,
+                realPath: entryRealPath,
+              });
+            }
+          }
         } else if (entry.isFile()) {
           indexed.push({ path, kind: "file" });
+        } else if (entry.isSymbolicLink()) {
+          const resolvedLink = await resolveSymlinkEntry(entryAbsolute, signal);
+          if (resolvedLink === undefined) continue;
+          if (resolvedLink.kind === "directory") {
+            if (this.excludedDirectories.has(entry.name)) continue;
+            indexed.push({ path, kind: "directory" });
+            if (!visitedRealpaths.has(resolvedLink.realPath)) {
+              symlinkDirectories.push({
+                absolute: entryAbsolute,
+                relative: path,
+                realPath: resolvedLink.realPath,
+              });
+            }
+          } else {
+            indexed.push({ path, kind: "file" });
+          }
         }
         if (indexed.length >= this.config.maxEntries) break;
       }
@@ -250,22 +303,58 @@ export class WorkspaceFileSearch {
     fragment: string,
     signal: AbortSignal,
   ): Promise<FileReferenceCandidate[]> {
-    if (displayDirectory.split("/").some((segment) => this.excludedDirectories.has(segment)))
-      return [];
     const absolute = await resolveDisplayDirectory(this.root, displayDirectory, signal);
     if (absolute === undefined) return [];
+    const inExcludedDirectory = displayDirectory
+      .split("/")
+      .some((segment) => this.excludedDirectories.has(segment));
     const entries = await readDirectory(absolute, signal);
     const candidates: FileReferenceCandidate[] = [];
     for (const entry of entries) {
+      signal.throwIfAborted();
       if (entry.name.startsWith(".") && !fragment.startsWith(".")) continue;
+      let kind: FileReferenceCandidate["kind"] | undefined;
       if (entry.isDirectory()) {
-        if (this.excludedDirectories.has(entry.name)) continue;
-        candidates.push({ path: `${displayDirectory}${entry.name}`, kind: "directory" });
+        kind = "directory";
       } else if (entry.isFile()) {
-        candidates.push({ path: `${displayDirectory}${entry.name}`, kind: "file" });
+        kind = "file";
+      } else if (entry.isSymbolicLink()) {
+        const resolvedLink = await resolveSymlinkEntry(join(absolute, entry.name), signal);
+        kind = resolvedLink?.kind;
       }
+      if (kind === undefined) continue;
+      if (
+        kind === "directory" &&
+        this.excludedDirectories.has(entry.name) &&
+        !inExcludedDirectory &&
+        entry.name.toLowerCase() !== fragment.toLowerCase()
+      ) {
+        continue;
+      }
+      candidates.push({ path: `${displayDirectory}${entry.name}`, kind });
     }
     return rankCandidates(candidates, fragment, this.config.maxResults);
+  }
+}
+
+async function resolveSymlinkEntry(
+  entryAbsolute: string,
+  signal: AbortSignal,
+): Promise<
+  { readonly kind: FileReferenceCandidate["kind"]; readonly realPath: string } | undefined
+> {
+  signal.throwIfAborted();
+  try {
+    const targetReal = await realpath(entryAbsolute);
+    signal.throwIfAborted();
+    const targetStat = await stat(targetReal);
+    signal.throwIfAborted();
+    if (targetStat.isDirectory()) return { kind: "directory", realPath: targetReal };
+    if (targetStat.isFile()) return { kind: "file", realPath: targetReal };
+    return undefined;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
   }
 }
 
@@ -274,26 +363,24 @@ async function resolveDisplayDirectory(
   displayDirectory: string,
   signal: AbortSignal,
 ): Promise<string | undefined> {
+  if (
+    root.trim() === "" ||
+    CONTROL_CHAR_PATTERN.test(displayDirectory) ||
+    displayDirectory.startsWith("//")
+  ) {
+    return undefined;
+  }
   const resolvedRoot = resolve(root);
   const absolute = resolve(resolvedRoot, displayDirectory === "" ? "." : displayDirectory);
-  const fromRoot = relative(resolvedRoot, absolute);
-  if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`)) return undefined;
-  /* v8 ignore next -- only Windows can produce a cross-volume absolute relative path */
-  if (isAbsolute(fromRoot)) return undefined;
-  let current = resolvedRoot;
-  for (const segment of fromRoot.split(sep).filter(Boolean)) {
+  signal.throwIfAborted();
+  try {
+    const info = await stat(absolute);
     signal.throwIfAborted();
-    current = join(current, segment);
-    try {
-      const status = await lstat(current);
-      signal.throwIfAborted();
-      if (status.isSymbolicLink() || !status.isDirectory()) return undefined;
-    } catch {
-      signal.throwIfAborted();
-      return undefined;
-    }
+    return info.isDirectory() ? absolute : undefined;
+  } catch {
+    signal.throwIfAborted();
+    return undefined;
   }
-  return absolute;
 }
 
 async function readWorkspaceRoot(absolute: string, signal: AbortSignal) {

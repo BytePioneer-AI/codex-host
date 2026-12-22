@@ -39,6 +39,7 @@ import Play from "lucide/dist/esm/icons/play.mjs";
 import Plug from "lucide/dist/esm/icons/plug.mjs";
 import PlugZap from "lucide/dist/esm/icons/plug-zap.mjs";
 import Puzzle from "lucide/dist/esm/icons/puzzle.mjs";
+import ReceiptText from "lucide/dist/esm/icons/receipt-text.mjs";
 import RefreshCw from "lucide/dist/esm/icons/refresh-cw.mjs";
 import RotateCcw from "lucide/dist/esm/icons/rotate-ccw.mjs";
 import Route from "lucide/dist/esm/icons/route.mjs";
@@ -84,6 +85,7 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "about",
   "info",
   "external-link",
+  "receipt",
   "refresh",
   "eye",
   "eye-off",
@@ -172,6 +174,7 @@ const iconNodes = {
   about: Info,
   info: Info,
   "external-link": ExternalLink,
+  receipt: ReceiptText,
   refresh: RefreshCw,
   eye: Eye,
   "eye-off": EyeOff,

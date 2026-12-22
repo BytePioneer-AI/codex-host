@@ -65,6 +65,37 @@ import {
   REMOTE_UPDATE_METHOD,
   runtimeStatusSchema,
   type RuntimeStatus,
+  STORAGE_CACHE_CLEAN_METHOD,
+  storageCacheCleanParamsSchema,
+  storageCacheCleanResultSchema,
+  type StorageCacheCleanParams,
+  type StorageCacheCleanResult,
+  STORAGE_OPEN_FOLDER_METHOD,
+  storageOpenFolderParamsSchema,
+  storageOpenFolderResultSchema,
+  type StorageOpenFolderParams,
+  type StorageOpenFolderResult,
+  STORAGE_SUMMARY_METHOD,
+  storageSummaryParamsSchema,
+  storageSummaryResultSchema,
+  type StorageSummaryParams,
+  type StorageSummaryResult,
+  WORKTREE_STORAGE_CLEAN_METHOD,
+  worktreeStorageCleanParamsSchema,
+  worktreeStorageCleanResultSchema,
+  type WorktreeStorageCleanParams,
+  type WorktreeStorageCleanResult,
+  WORKTREE_STORAGE_LIST_METHOD,
+  worktreeStorageListParamsSchema,
+  worktreeStorageListResultSchema,
+  type WorktreeStorageListParams,
+  type WorktreeStorageListResult,
+  WORKTREE_STORAGE_SETTINGS_GET_METHOD,
+  WORKTREE_STORAGE_SETTINGS_SET_METHOD,
+  worktreeStorageSettingsSchema,
+  worktreeStorageSettingsSetParamsSchema,
+  type WorktreeStorageSettings,
+  type WorktreeStorageSettingsSetParams,
 } from "@codexhost/shared-contracts";
 import {
   CODEX_RESET_CREDITS_CONSUME_METHOD,
@@ -935,6 +966,53 @@ export function createRendererModelClient(
     },
     async listLoadedSessions(): Promise<LoadedSession[]> {
       return loadedSessionsSchema.parse(await manager.sendRequest(LOADED_SESSIONS_METHOD, {}));
+    },
+    async getWorktreeStorageSettings(): Promise<WorktreeStorageSettings> {
+      return worktreeStorageSettingsSchema.parse(
+        await manager.sendRequest(WORKTREE_STORAGE_SETTINGS_GET_METHOD, {}),
+      );
+    },
+    async setWorktreeStorageSettings(
+      input: WorktreeStorageSettingsSetParams,
+    ): Promise<WorktreeStorageSettings> {
+      const params = worktreeStorageSettingsSetParamsSchema.parse(input);
+      return worktreeStorageSettingsSchema.parse(
+        await manager.sendRequest(WORKTREE_STORAGE_SETTINGS_SET_METHOD, params),
+      );
+    },
+    async listManagedWorktrees(
+      input: WorktreeStorageListParams = {},
+    ): Promise<WorktreeStorageListResult> {
+      const params = worktreeStorageListParamsSchema.parse(input);
+      return worktreeStorageListResultSchema.parse(
+        await manager.sendRequest(WORKTREE_STORAGE_LIST_METHOD, params),
+      );
+    },
+    async cleanManagedWorktrees(
+      input: WorktreeStorageCleanParams,
+    ): Promise<WorktreeStorageCleanResult> {
+      const params = worktreeStorageCleanParamsSchema.parse(input);
+      return worktreeStorageCleanResultSchema.parse(
+        await manager.sendRequest(WORKTREE_STORAGE_CLEAN_METHOD, params),
+      );
+    },
+    async getStorageSummary(input: StorageSummaryParams = {}): Promise<StorageSummaryResult> {
+      const params = storageSummaryParamsSchema.parse(input);
+      return storageSummaryResultSchema.parse(
+        await manager.sendRequest(STORAGE_SUMMARY_METHOD, params),
+      );
+    },
+    async cleanStorageCache(input: StorageCacheCleanParams = {}): Promise<StorageCacheCleanResult> {
+      const params = storageCacheCleanParamsSchema.parse(input);
+      return storageCacheCleanResultSchema.parse(
+        await manager.sendRequest(STORAGE_CACHE_CLEAN_METHOD, params),
+      );
+    },
+    async openStorageFolder(input: StorageOpenFolderParams): Promise<StorageOpenFolderResult> {
+      const params = storageOpenFolderParamsSchema.parse(input);
+      return storageOpenFolderResultSchema.parse(
+        await manager.sendRequest(STORAGE_OPEN_FOLDER_METHOD, params),
+      );
     },
     async setIdleReleaseSettings(settings: IdleReleaseSettings): Promise<IdleReleaseSettings> {
       const params = idleReleaseSettingsSchema.parse(settings);

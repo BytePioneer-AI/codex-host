@@ -2,6 +2,7 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
+import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
@@ -325,6 +326,7 @@ export const CLIENT_CHANNEL_METHODS = [
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   "codexhost/sessions/loaded/list",
+  ...STORAGE_RPC_METHODS,
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
 export const clientThreadSectionsSchema = z.object({

@@ -13,7 +13,7 @@
   --settings-divider: light-dark(rgb(13 13 13 / 7%), rgb(255 255 255 / 7%));
   --settings-hover: light-dark(rgb(13 13 13 / 5%), rgb(255 255 255 / 7%));
   --settings-active: light-dark(rgb(13 13 13 / 7%), rgb(255 255 255 / 9%));
-  --settings-focus: light-dark(#0b75d1, #66aaf9);
+  --settings-focus: var(--dsw-alias-state-business-primary, light-dark(#0b75d1, #66aaf9));
   --settings-primary: light-dark(#171717, #f4f4f4);
   --settings-primary-hover: light-dark(#2f2f2f, #ffffff);
   --settings-primary-text: light-dark(#ffffff, #171717);
@@ -3020,6 +3020,106 @@
   display: block;
   flex: none;
   stroke: currentColor;
+}
+
+/* Adapted from affectUI Spinner (MIT, Copyright (c) 2026 Florian Höller) */
+.codexhost-settings-spinner {
+  --codexhost-spinner-speed: 800ms;
+
+  animation: codexhost-settings-spin var(--codexhost-spinner-speed) linear infinite;
+}
+
+@keyframes codexhost-settings-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codexhost-settings-spinner {
+    --codexhost-spinner-speed: 2400ms;
+  }
+}
+
+/*
+ * 3x3 diagonal wavefront dot grid + sweeping shimmer label adapted from
+ * BoardUI AgentThinking (MIT License — https://github.com/BoardUI/boardui).
+ */
+.codexhost-thinking__dots {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, 3.5px);
+  gap: 1.5px;
+}
+
+button[data-loading="true"]:disabled {
+  opacity: 1;
+  cursor: progress;
+  border-color: color-mix(
+    in srgb,
+    var(--codexhost-thinking-tone, var(--settings-border)) 36%,
+    var(--settings-border)
+  );
+}
+
+button[data-loading="true"] .codexhost-thinking__dots {
+  color: var(--codexhost-thinking-tone, currentColor);
+}
+
+.codexhost-thinking__dot {
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.16;
+  animation: codexhost-dot-wave 960ms ease-in-out infinite;
+  animation-delay: calc(var(--dot-diag, 0) * 110ms);
+}
+
+.codexhost-thinking__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--codexhost-thinking-tone, currentColor);
+  animation: codexhost-thinking-shimmer 1.8s ease-in-out infinite;
+}
+
+@keyframes codexhost-dot-wave {
+  0%,
+  55%,
+  100% {
+    opacity: 0.16;
+    transform: scale(0.92);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes codexhost-thinking-shimmer {
+  0%,
+  100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codexhost-thinking__dot {
+    animation: none;
+    opacity: 0.55;
+  }
+  .codexhost-thinking__label {
+    animation: none;
+    opacity: 1;
+  }
 }
 
 /* Keep narrow modal windows spacious before collapsing the sidebar into top tabs. */

@@ -201,6 +201,8 @@ export interface AntigravityAcpTransportLike {
     handler: AntigravityActivePromptHandler,
   ): Promise<AntigravityPromptResult>;
   steer(parts: readonly AntigravityPromptInputPart[]): Promise<AntigravityPromptResult>;
+  parkActivePrompt?(): boolean;
+  hasParkedPrompt?(): boolean;
   cancel(): Promise<void>;
   closeSession(): Promise<void>;
   close(): Promise<void>;

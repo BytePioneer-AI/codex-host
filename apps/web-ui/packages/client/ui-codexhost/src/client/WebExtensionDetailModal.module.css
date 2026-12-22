@@ -347,6 +347,7 @@
 
 .actionGroup {
   display: flex;
+  flex: 1 1 200px;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
@@ -355,7 +356,7 @@
 
 .viewTabs {
   margin-left: auto;
-  flex: none;
+  flex: 0 0 auto;
 }
 
 .viewTabLabel {
@@ -374,6 +375,11 @@
 }
 
 .communityNote {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--dsw-alias-label-tertiary);
   font-size: var(--dsw-font-xxs-12-font-size);
   line-height: var(--dsw-font-xxs-12-line-height);

@@ -708,7 +708,9 @@ export function WebExtensionDetailModal({
               )}
 
               {!isInstalled && catalogEntry && catalogEntry.trustTier === "community" && (
-                <span className={css.communityNote}>{t("extensions.communityNotice")}</span>
+                <span className={css.communityNote} title={t("extensions.communityNotice")}>
+                  {t("extensions.communityNotice")}
+                </span>
               )}
 
               {isInstalled &&

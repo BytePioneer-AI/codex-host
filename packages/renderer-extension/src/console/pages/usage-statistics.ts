@@ -37,6 +37,7 @@ import {
 import { summaryTiles } from "../usage/summary.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
+import { createUsageReceiptDialog } from "../receipt.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import type {
   RendererSettingsPageDefinition,
@@ -54,7 +55,6 @@ import {
 import {
   ComboBox,
   dataTable,
-  download,
   focusKey,
   rebuildKeepingFocus,
   segmented,
@@ -246,11 +246,6 @@ function slot<K>(map: Map<K, Totals>, key: K): Totals {
   return totals;
 }
 
-function csvCell(value: string | number): string {
-  const text = String(value);
-  return /[",\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
 /** The Monday on or before `date`. */
 function weekStart(date: string): string {
   const day = asDate(date);
@@ -393,6 +388,7 @@ export function createUsageStatisticsPage(
         mountController.signal,
         load,
       );
+      const receiptDialog = createUsageReceiptDialog(document, messages, mountController.signal);
 
       // --- Machine selector: each Host aggregates only its own machine ---------------------------
       /** Machines offered by the embedding entry; absent when it can reach only the local Host. */
@@ -526,28 +522,34 @@ export function createUsageStatisticsPage(
           view.autoRefreshMs === 0 ? "" : String(view.autoRefreshMs),
         );
       autoOptions();
-      const exportButton = h(
+      const receiptButton = h(
         document,
         "button",
         {
           type: "button",
-          className: "settings-command-button settings-command-button--secondary",
+          className:
+            "settings-command-button settings-command-button--secondary console-usage-receipt-trigger",
+          "data-usage-receipt-trigger": "period",
           disabled: true,
         },
-        messages.exportCsv,
+        createRendererSettingsIcon("receipt", 14),
+        h(document, "span", {}, messages.receipt.trigger),
       );
-      exportButton.addEventListener("click", () => exportCsv());
-      function canExportCsv(): boolean {
-        return (
-          result !== null &&
-          result.reading.complete &&
-          activeSession !== null &&
-          activeSession.hasPublished &&
-          pendingHostIds.length === 0
-        );
-      }
+      receiptButton.addEventListener("click", () => {
+        if (!result || result.totals.requests === 0) return;
+        receiptDialog.openPeriod({
+          result,
+          locale,
+          timeZone,
+          hostLabel: hostCombo.element.hidden ? null : hostName(view.hostId),
+          harnessName,
+          modelName,
+          projectName,
+          creditsIndex,
+        });
+      });
       function updateExportState(): void {
-        exportButton.disabled = !canExportCsv();
+        receiptButton.disabled = result === null || result.totals.requests === 0;
       }
       const header = h(
         document,
@@ -562,7 +564,7 @@ export function createUsageStatisticsPage(
           updated,
           refresh,
           auto.element,
-          exportButton,
+          receiptButton,
         ),
       );
 
@@ -1494,7 +1496,6 @@ export function createUsageStatisticsPage(
             labels: { cost: messages.cost, tokens: messages.tokens },
             signal,
           }),
-          h(document, "span", { className: "console-muted console-usage-zone" }, timeZone),
         );
       }
 
@@ -1595,6 +1596,41 @@ export function createUsageStatisticsPage(
                   cell: (row: UsageStatisticsSession) => cost(row),
                 },
               ]),
+          {
+            key: "receipt",
+            label: "",
+            className: "console-usage-table__action",
+            cell: (row) => {
+              const id = `${row.harness}:${row.sessionId}`;
+              const trigger = focusKey(
+                h(
+                  document,
+                  "button",
+                  {
+                    type: "button",
+                    className: "console-usage-session-receipt",
+                    title: messages.receipt.trigger,
+                    "aria-label": `${messages.receipt.trigger}: ${row.title || messages.untitledSession}`,
+                    "data-session-receipt": id,
+                  },
+                  createRendererSettingsIcon("receipt", 13),
+                  h(document, "span", {}, messages.receipt.sessionTrigger),
+                ),
+                `${tableKey}:receipt:${id}`,
+              );
+              trigger.addEventListener("click", () => {
+                receiptDialog.openSession({
+                  session: row,
+                  locale,
+                  timeZone,
+                  harnessName,
+                  modelName,
+                  projectName,
+                });
+              });
+              return trigger;
+            },
+          },
         ];
         return panel(
           title,
@@ -1618,48 +1654,6 @@ export function createUsageStatisticsPage(
               }),
           null,
           true,
-        );
-      }
-
-      function exportCsv(): void {
-        if (!canExportCsv() || !result) return;
-        const lines = [
-          [
-            "date",
-            "harness",
-            "requests",
-            "input_without_cache",
-            "cache_read",
-            "cache_write",
-            "output",
-            "reasoning",
-            "cost_usd",
-            "unpriced_requests",
-          ].join(","),
-        ];
-        for (const row of result.daily) {
-          lines.push(
-            [
-              row.date,
-              harnessName(row.harness),
-              row.requests,
-              inputWithoutCache(row),
-              row.cachedInputTokens,
-              row.cacheWriteInputTokens,
-              row.outputTokens,
-              row.reasoningOutputTokens,
-              row.costUsd.toFixed(6),
-              row.unpricedRequests,
-            ]
-              .map(csvCell)
-              .join(","),
-          );
-        }
-        download(
-          document,
-          `codexhost-usage-${result.range}-${result.to}.csv`,
-          `${lines.join("\n")}\n`,
-          "text/csv;charset=utf-8",
         );
       }
 
@@ -2115,7 +2109,14 @@ export function createUsageStatisticsPage(
         });
       }
 
-      context.content.replaceChildren(header, prices.element, filters, notices, body);
+      context.content.replaceChildren(
+        header,
+        prices.element,
+        receiptDialog.element,
+        filters,
+        notices,
+        body,
+      );
       render();
       void refreshHarnessNames(false);
       if (usageHosts && view.hostId !== ALL_USAGE_HOSTS) {

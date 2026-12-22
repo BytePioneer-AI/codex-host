@@ -8,7 +8,7 @@ const creditFormats = new Map<string, Intl.NumberFormat>();
 function creditFormat(locale: string): Intl.NumberFormat {
   let formatter = creditFormats.get(locale);
   if (!formatter) {
-    formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 });
+    formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
     creditFormats.set(locale, formatter);
   }
   return formatter;

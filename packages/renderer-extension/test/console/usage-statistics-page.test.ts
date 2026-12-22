@@ -7,6 +7,13 @@ import {
   createUsageStatisticsPage,
   type RendererUsageStatisticsRequest,
 } from "../../src/console/pages/usage-statistics.js";
+import { buildPeriodRunReceipt } from "../../src/console/receipt.js";
+import {
+  buildReceiptBarcode,
+  receiptFileName,
+  renderRunReceiptToCanvas,
+} from "../../src/console/receipt-image.js";
+import { indexUsageCredits } from "../../src/console/usage/credits.js";
 import { emptyTotals } from "../../src/console/usage/format.js";
 import { ALL_USAGE_HOSTS } from "../../src/console/usage/usage-hosts.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
@@ -491,23 +498,18 @@ describe("usage statistics page performance & lifecycle", () => {
     const { content, dispose } = mountPage(request, hosts);
     try {
       await vi.advanceTimersByTimeAsync(0);
-      const exportBtn = content.querySelector<HTMLButtonElement>(
-        ".console-usage-toolbar .settings-command-button",
-      )!;
       // Local renders immediately, flaky transport AbortError enters error notice immediately (not stuck pending).
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$4.00");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain("Flaky Box");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain(
         "Loading Hung Box",
       );
-      expect(exportBtn.disabled).toBe(true);
 
-      // Advance past 20s per-host read timeout: Hung Box transitions to timeout error, export unlocks.
+      // Advance past 20s per-host read timeout: Hung Box transitions to timeout error.
       await vi.advanceTimersByTimeAsync(20_000);
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$4.00");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain("Hung Box");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain("20s");
-      expect(exportBtn.disabled).toBe(false);
 
       // Late resolution from the timed-out attempt must be ignored.
       lateHungReply.resolve(makeResult({ totals: totals(9, 999.0, 900) }));
@@ -683,46 +685,6 @@ describe("usage statistics page performance & lifecycle", () => {
     }
   });
 
-  it("blocks CSV export while reading.complete is false and unlocks once reading completes", async () => {
-    vi.useFakeTimers();
-    const createObjectUrl = vi.fn(() => "blob:mock");
-    const revokeObjectUrl = vi.fn();
-    vi.stubGlobal("URL", {
-      ...URL,
-      createObjectURL: createObjectUrl,
-      revokeObjectURL: revokeObjectUrl,
-    });
-    const request: RendererUsageStatisticsRequest = async (method, params) => {
-      if (method === "codexhost/harness/plugins/list") return { plugins: [] };
-      const complete = (params as UsageStatisticsParams).waitForRefresh === true;
-      return makeResult({
-        reading: { complete, sources: 4, read: complete ? 4 : 1 },
-        totals: complete ? totals(2, 4) : totals(1, 2),
-      });
-    };
-
-    const { content, dispose } = mountPage(request);
-    try {
-      await vi.advanceTimersByTimeAsync(0);
-      const exportBtn = content.querySelector<HTMLButtonElement>(
-        ".console-usage-toolbar .settings-command-button",
-      )!;
-      expect(exportBtn.disabled).toBe(true);
-      exportBtn.disabled = false;
-      exportBtn.click();
-      expect(createObjectUrl).not.toHaveBeenCalled();
-
-      // A completed refresh should unlock export without waiting for the next two-second tick.
-      await vi.advanceTimersByTimeAsync(150);
-      expect(exportBtn.disabled).toBe(false);
-      exportBtn.click();
-      expect(createObjectUrl).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.unstubAllGlobals();
-      dispose();
-    }
-  });
-
   it("keeps the query and progress when an older Host rejects waiting for a refresh", async () => {
     vi.useFakeTimers();
     let initial: UsageStatisticsParams | undefined;
@@ -747,54 +709,6 @@ describe("usage statistics page performance & lifecycle", () => {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$3.00");
     } finally {
-      dispose();
-    }
-  });
-
-  it("blocks CSV export while a new filter query has not published its current generation", async () => {
-    const createObjectUrl = vi.fn(() => "blob:mock");
-    const revokeObjectUrl = vi.fn();
-    vi.stubGlobal("URL", {
-      ...URL,
-      createObjectURL: createObjectUrl,
-      revokeObjectURL: revokeObjectUrl,
-    });
-    const replies: ReturnType<typeof deferred<UsageStatisticsResult>>[] = [];
-    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
-      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
-      const d = deferred<UsageStatisticsResult>();
-      replies.push(d);
-      return d.promise;
-    });
-
-    const { content, dispose } = mountPage(request);
-    try {
-      await flushMicrotasks();
-      const exportBtn = content.querySelector<HTMLButtonElement>(
-        ".console-usage-toolbar .settings-command-button",
-      )!;
-      expect(exportBtn.disabled).toBe(true);
-
-      replies[0]!.resolve(makeResult({ range: "30d", totals: totals(1, 2.0) }));
-      await flushMicrotasks();
-      expect(exportBtn.disabled).toBe(false);
-
-      // Switch to 7d: previous 30d data stays dimmed, but CSV export is disabled & blocked.
-      content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
-      await flushMicrotasks();
-      expect(exportBtn.disabled).toBe(true);
-      exportBtn.disabled = false; // Even bypassing DOM disabled attribute must be blocked in exportCsv().
-      exportBtn.click();
-      expect(createObjectUrl).not.toHaveBeenCalled();
-
-      // Once 7d resolves, export is re-enabled and downloads the current generation.
-      replies[1]!.resolve(makeResult({ range: "7d", totals: totals(1, 9.0) }));
-      await flushMicrotasks();
-      expect(exportBtn.disabled).toBe(false);
-      exportBtn.click();
-      expect(createObjectUrl).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.unstubAllGlobals();
       dispose();
     }
   });
@@ -1285,6 +1199,366 @@ describe("usage statistics page performance & lifecycle", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(content.querySelector(".console-usage-index-card")).toBeNull();
       expect(content.querySelector(".console-muted")).not.toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("usage statistics run receipt", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.removeAttribute("open");
+      });
+    }
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    window.localStorage.clear();
+  });
+
+  it("opens the TUFFUI thermal period receipt without CSV/timezone/filler subtitle, caps default rows at 6, renders barcode & GitHub link, and exports/copies PNG", async () => {
+    const clipboardWrite = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { write: clipboardWrite },
+    });
+    class FakeClipboardItem {
+      constructor(readonly items: Record<string, Blob>) {}
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+
+    const createObjectUrl = vi.fn(() => "blob:receipt-png");
+    const revokeObjectUrl = vi.fn();
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: createObjectUrl,
+      revokeObjectURL: revokeObjectUrl,
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) => {
+      callback(new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }));
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+
+    const richTotals = {
+      ...emptyTotals(),
+      requests: 12,
+      inputTokens: 120_000,
+      cachedInputTokens: 80_000,
+      cacheWriteInputTokens: 10_000,
+      cacheKnownInputTokens: 120_000,
+      cacheHitCachedInputTokens: 80_000,
+      cacheHitInputTokens: 120_000,
+      outputTokens: 15_000,
+      reasoningOutputTokens: 4_000,
+      costUsd: 2.34,
+      unpricedRequests: 2,
+      unmeteredRequests: 0,
+    };
+
+    const extraModels = Array.from({ length: 8 }, (_, idx) => ({
+      model: `model-${idx + 1}`,
+      harnessPricedRequests: 0,
+      ...emptyTotals(),
+      requests: idx + 1,
+      inputTokens: 40_000,
+      cachedInputTokens: 20_000,
+      cacheKnownInputTokens: 40_000,
+      cacheHitCachedInputTokens: 20_000,
+      cacheHitInputTokens: 40_000,
+      outputTokens: 5_000,
+      costUsd: Number((1.0 - idx * 0.1).toFixed(2)),
+      unpricedRequests: idx === 7 ? 2 : 0,
+    }));
+
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({
+          plugins: [
+            { id: "claude-code", name: "Claude Code", version: "1.0.0" },
+            { id: "codex-usage", name: "Codex", version: "1.0.0" },
+          ],
+        });
+      }
+      return Promise.resolve(
+        makeResult({
+          totals: richTotals,
+          credits: [
+            {
+              harness: "codex-usage",
+              model: "model-8",
+              credits: 303.821164,
+              reportedRequests: 2,
+              requests: 2,
+            },
+          ],
+          byHarness: [
+            {
+              harness: "claude-code",
+              ...richTotals,
+              requests: 8,
+              costUsd: 1.84,
+              unpricedRequests: 0,
+            },
+            {
+              harness: "codex-usage",
+              ...emptyTotals(),
+              requests: 4,
+              inputTokens: 20_000,
+              outputTokens: 5_000,
+              costUsd: 0.5,
+              unpricedRequests: 2,
+            },
+          ],
+          byModel: extraModels,
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+
+      // Export CSV button & timezone pill are removed.
+      expect(content.querySelector(".console-usage-toolbar")?.textContent).not.toContain(
+        "Export CSV",
+      );
+      expect(content.querySelector(".console-usage-zone")).toBeNull();
+
+      const trigger = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
+      );
+      expect(trigger).not.toBeNull();
+      expect(trigger?.disabled).toBe(false);
+
+      trigger?.click();
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog");
+      expect(dialog?.hasAttribute("open")).toBe(true);
+      expect(dialog?.querySelector('[data-receipt-kind="period"]')).not.toBeNull();
+
+      // Unfiltered receipt omits filler subtitle & timezone; renders zigzag tear, TOTAL pill, barcode, GitHub link.
+      expect(dialog?.querySelector(".console-receipt__subtitle")).toBeNull();
+      expect(dialog?.querySelector(".console-receipt__timestamp")?.textContent).toBe(
+        "2026-11-16 – 2026-12-15",
+      );
+      expect(dialog?.querySelector("svg.console-receipt__tear")).not.toBeNull();
+      expect(dialog?.querySelector(".console-receipt__total-pill")).not.toBeNull();
+      expect(dialog?.querySelector("svg.console-receipt__barcode-svg")).not.toBeNull();
+      expect(dialog?.querySelector(".console-receipt__barcode-code")?.textContent).toBe(
+        "ch-20261116-20261215",
+      );
+      const ghLink = dialog?.querySelector<HTMLAnchorElement>("a.console-receipt__github");
+      expect(ghLink?.href).toBe("https://github.com/BytePioneer-AI/codex-host");
+      expect(ghLink?.textContent).toContain("github.com/BytePioneer-AI/codex-host");
+
+      // Default caps at 5 items + 1 "Other 3 items" row; two-column name/amount without ×count.
+      const items = dialog?.querySelectorAll(".console-receipt__item") ?? [];
+      expect(items).toHaveLength(6);
+      expect(items[5]?.textContent).toContain("Other 3 items");
+      expect(dialog?.querySelector(".console-receipt__item-qty")).toBeNull();
+      expect(items[0]?.querySelector(".console-receipt__item-main")?.textContent).not.toContain(
+        "×",
+      );
+      const firstDetail = items[0]?.querySelector(".console-receipt__item-detail")?.textContent;
+      expect(firstDetail).toBe("20K in · 5K out");
+      expect(firstDetail).not.toContain("cache");
+      expect(firstDetail).not.toContain("unpriced");
+      expect(firstDetail).not.toContain("credits");
+
+      // Summary stays restrained and bottom footnotes are completely omitted.
+      expect(dialog?.querySelector(".console-receipt__footnote")).toBeNull();
+      const text = dialog?.textContent ?? "";
+      expect(text).toContain("TOKEN USAGE RECEIPT");
+      expect(text).toContain("$2.34");
+      expect(text).toContain("30,000");
+      expect(text).toContain("80,000");
+      expect(text).toContain("66.7%");
+      expect(text).not.toContain("Excludes 2 unpriced requests.");
+      expect(text).not.toContain("Native credits");
+
+      // Expanding shows all 8 items inside .console-receipt__items without removing barcode or tear.
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-expand="true"]')?.click();
+      expect(dialog?.querySelectorAll(".console-receipt__item")).toHaveLength(8);
+      expect(dialog?.querySelector("svg.console-receipt__tear")).not.toBeNull();
+      expect(dialog?.querySelector("svg.console-receipt__barcode-svg")).not.toBeNull();
+
+      // Switching to By Harness shows resolved plugin names.
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-mode="harness"]')?.click();
+      expect(dialog?.textContent).toContain("Claude Code");
+      expect(dialog?.textContent).toContain("Codex");
+
+      // Save image triggers PNG download; Copy image writes image/png to clipboard; Copy text is gone.
+      expect(dialog?.querySelector('[data-receipt-copy="true"]')).toBeNull();
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-save="true"]')?.click();
+      await flushMicrotasks();
+      expect(createObjectUrl).toHaveBeenCalledTimes(1);
+
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-copy-image="true"]')?.click();
+      await flushMicrotasks();
+      expect(clipboardWrite).toHaveBeenCalledTimes(1);
+
+      // Escape closes the dialog.
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(dialog?.hasAttribute("open")).toBe(false);
+
+      // Reopen and close by clicking the backdrop (dialog itself).
+      trigger?.click();
+      expect(dialog?.hasAttribute("open")).toBe(true);
+      dialog?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(dialog?.hasAttribute("open")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      dispose();
+    }
+  });
+
+  it("renders filtered receipt subtitle when scoped, builds deterministic barcode, and draws 2x canvas in light and dark themes", () => {
+    const data = makeResult({
+      filters: {
+        harness: "claude-code",
+        model: null,
+        unknownModel: false,
+        project: "/workspace/alpha",
+        unknownProject: false,
+        date: null,
+      },
+    });
+    const receipt = buildPeriodRunReceipt({
+      result: data,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      harnessName: () => "Claude Code",
+      modelName: (key) => key,
+      projectName: () => "alpha",
+      creditsIndex: indexUsageCredits(data.credits),
+    });
+
+    expect(receipt.subtitle).toBe("Claude Code · alpha");
+    expect(receipt.timestamp).toBe("2026-11-16 – 2026-12-15");
+    expect(receipt.timestamp).not.toContain("Asia/Shanghai");
+    expect(receiptFileName(receipt)).toBe("codexhost-usage-receipt-2026-12-15.png");
+    expect(buildReceiptBarcode(receipt.barcodeValue)).toEqual(
+      buildReceiptBarcode(receipt.barcodeValue),
+    );
+
+    const lightCanvas = renderRunReceiptToCanvas({ receipt, theme: "light", scale: 2, document });
+    const darkCanvas = renderRunReceiptToCanvas({ receipt, theme: "dark", scale: 2, document });
+    expect(lightCanvas.width).toBe((360 + 28 * 2) * 2);
+    expect(lightCanvas.height).toBeGreaterThan(0);
+    expect(darkCanvas.width).toBe(lightCanvas.width);
+  });
+
+  it("opens single-session receipts with real token breakdown and honest unpriced state", async () => {
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({
+          plugins: [
+            { id: "claude-code", name: "Claude Code", version: "1.0.0" },
+            { id: "codex-usage", name: "Codex", version: "1.0.0" },
+          ],
+        });
+      }
+      return Promise.resolve(
+        makeResult({
+          sessions: [
+            {
+              harness: "claude-code",
+              sessionId: "sess-priced-1",
+              project: "/workspace/alpha",
+              title: "Refactor receipt modal",
+              models: ["claude-sonnet-4"],
+              firstAtMs: 1_700_000_000_000,
+              lastAtMs: 1_700_000_252_000,
+              requests: 6,
+              inputTokens: 50_000,
+              cachedInputTokens: 32_000,
+              cacheWriteInputTokens: 6_000,
+              cacheKnownInputTokens: 50_000,
+              cacheHitCachedInputTokens: 32_000,
+              cacheHitInputTokens: 50_000,
+              outputTokens: 4_200,
+              reasoningOutputTokens: 1_100,
+              costUsd: 0.412,
+              unpricedRequests: 0,
+              unmeteredRequests: 0,
+            },
+            {
+              harness: "codex-usage",
+              sessionId: "sess-unpriced-2",
+              project: "/workspace/beta",
+              title: "Custom model run",
+              models: ["local-custom-llm"],
+              firstAtMs: 1_700_000_000_000,
+              lastAtMs: 1_700_000_060_000,
+              requests: 3,
+              inputTokens: 9_000,
+              cachedInputTokens: 0,
+              cacheWriteInputTokens: 0,
+              cacheKnownInputTokens: 0,
+              cacheHitCachedInputTokens: 0,
+              cacheHitInputTokens: 0,
+              outputTokens: 1_500,
+              reasoningOutputTokens: 0,
+              costUsd: 0,
+              unpricedRequests: 3,
+              unmeteredRequests: 0,
+            },
+          ],
+          recentSessions: [],
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      const pricedTrigger = content.querySelector<HTMLButtonElement>(
+        '[data-session-receipt="claude-code:sess-priced-1"]',
+      );
+      expect(pricedTrigger).not.toBeNull();
+      pricedTrigger?.click();
+
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog");
+      expect(dialog?.hasAttribute("open")).toBe(true);
+      expect(dialog?.querySelector('[data-receipt-kind="session"]')).not.toBeNull();
+
+      const pricedText = dialog?.textContent ?? "";
+      expect(pricedText).toContain("AGENT RUN RECEIPT");
+      expect(pricedText).toContain("Refactor receipt modal");
+      expect(pricedText).toContain("Claude Code");
+      expect(pricedText).toContain("12,000"); // 50,000 - 32,000 - 6,000 non-cached input
+      expect(pricedText).toContain("32,000"); // cache read
+      expect(pricedText).toContain("6,000"); // cache write
+      expect(pricedText).toContain("4,200"); // output
+      expect(pricedText).toContain("1,100"); // thinking inside output
+      expect(pricedText).toContain("64%"); // cache hit
+      expect(pricedText).toContain("$0.412");
+      expect(pricedText).toContain("sess-priced-1");
+
+      // Close and open the unpriced session: must show "—" instead of $0.00 and omit redundant footnotes.
+      dialog?.querySelector<HTMLButtonElement>('[data-receipt-close="true"]')?.click();
+      expect(dialog?.hasAttribute("open")).toBe(false);
+
+      const unpricedTrigger = content.querySelector<HTMLButtonElement>(
+        '[data-session-receipt="codex-usage:sess-unpriced-2"]',
+      );
+      unpricedTrigger?.click();
+
+      const totalVal = dialog?.querySelector(".console-receipt__total-value")?.textContent;
+      expect(totalVal).toBe("—");
+      expect(dialog?.querySelector(".console-receipt__footnote")).toBeNull();
+      expect(dialog?.textContent).not.toContain("$0.00");
     } finally {
       dispose();
     }

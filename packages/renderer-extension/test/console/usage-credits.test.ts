@@ -72,3 +72,9 @@ it("falls back to unpriced only when neither unit has a known value", () => {
     costWithCredits({ ...totals, unpricedRequests: 0, costUsd: 1.23 }, [], options).primary,
   ).toBe("$1.23");
 });
+
+it("caps fractional native credits at two decimal places", () => {
+  expect(
+    costWithCredits(totals, [{ ...row, credits: 303.821164 }], options).credits[0]?.amount,
+  ).toBe("303.82 credits");
+});

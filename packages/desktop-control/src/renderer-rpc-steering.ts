@@ -17,8 +17,8 @@ interface Evaluation {
 }
 
 const RETRY_BASE_MS = 5_000;
-const RETRY_MAX_MS = 300_000;
-const retries = new WeakMap<Client, { attempts: number; nextAt: number }>();
+const MAX_DISCOVERY_ATTEMPTS = 3;
+const DISCOVERY_LEASE_MS = 60_000;
 
 /** The Controller reconciles every monitor tick and discovery walks the heap, so failures back
  * off. A failure keeps external submission gated and must not tear down the Renderer Session:
@@ -28,30 +28,51 @@ export async function installRendererRpcSteeringDirect(
   now: () => number = Date.now,
 ): Promise<boolean> {
   try {
-    const needed = await client.evaluate<boolean>(`(() => {
+    const token = crypto.randomUUID();
+    // The page owns the budget so a navigation or a new RPC manager permits discovery again.
+    const attempt = await client.evaluate<number>(`(() => {
       const steering = window.__codexhostRpcSteeringV1;
-      if (steering && steering.controller.forHost === steering.forHost) return false;
+      if (steering && steering.controller.forHost === steering.forHost) return 0;
       steering?.release();
       const routing=window.__codexhostHostRoutingV1;
-      return ['local', ...(routing?.knownHostIds?.() ?? [])].some(id => routing?.forHost(id)?.manager.kind === 'main-process-rpc');
+      const owners = [...new Set(['local', ...(routing?.knownHostIds?.() ?? [])])].sort()
+        .map(id => [id, routing?.forHost(id)?.manager])
+        .filter(([, manager]) => manager?.kind === 'main-process-rpc');
+      if (!owners.length) return 0;
+      const previous = window.__codexhostRpcSteeringDiscoveryV1;
+      const same = previous && previous.owners.length === owners.length &&
+        owners.every(([id, manager], index) => previous.owners[index][0] === id && previous.owners[index][1] === manager);
+      const time = ${now()};
+      if (same && (previous.attempts >= ${MAX_DISCOVERY_ATTEMPTS} || time < previous.nextAt)) return 0;
+      const attempts = same ? previous.attempts + 1 : 1;
+      window.__codexhostRpcSteeringDiscoveryV1 = {
+        owners, attempts, token: ${JSON.stringify(token)}, nextAt: time + ${DISCOVERY_LEASE_MS}
+      };
+      return attempts;
     })()`);
-    if (!needed) return false;
-    const retry = retries.get(client);
-    if (retry && now() < retry.nextAt) return false;
+    if (!attempt) return false;
+    let installed = false;
     try {
       await discoverAndInstall(client);
-      retries.delete(client);
-      return true;
+      installed = true;
     } catch (error) {
-      const attempts = (retry?.attempts ?? 0) + 1;
-      const delay = Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), RETRY_MAX_MS);
-      retries.set(client, { attempts, nextAt: now() + delay });
       console.error(
-        `codexhost native steering discovery failed (attempt ${attempts}):`,
+        `codexhost native steering discovery failed (attempt ${attempt}):`,
         error instanceof Error ? error.message : String(error),
       );
-      return false;
+    } finally {
+      const delay = RETRY_BASE_MS * 2 ** (attempt - 1);
+      await client
+        .evaluate(
+          `(() => {
+        const discovery = window.__codexhostRpcSteeringDiscoveryV1;
+        if (discovery?.token !== ${JSON.stringify(token)}) return;
+        ${installed ? "delete window.__codexhostRpcSteeringDiscoveryV1;" : `discovery.nextAt = ${now() + delay};`}
+      })()`,
+        )
+        .catch(() => undefined);
     }
+    return installed;
   } catch {
     return false;
   }

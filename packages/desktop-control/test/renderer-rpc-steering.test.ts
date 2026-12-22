@@ -84,8 +84,10 @@ function fixture(
   const snapshots = [controller.collectAppStateSnapshot];
   if (options.ambiguous) snapshots.push(makeController().collectAppStateSnapshot);
   const install = vi.fn(() => true);
+  let manager = { kind: "main-process-rpc" };
+  const routing = { forHost: () => ({ manager }) };
   const window: Record<string, unknown> = {
-    __codexhostHostRoutingV1: { forHost: () => ({ manager: { kind: "main-process-rpc" } }) },
+    __codexhostHostRoutingV1: routing,
     __codexhostInstallRpcSteeringV1: install,
   };
   const globals = { window, document };
@@ -125,6 +127,15 @@ function fixture(
     install,
     command,
     window,
+    replaceManager() {
+      manager = { kind: "main-process-rpc" };
+    },
+    navigate() {
+      globals.window = {
+        __codexhostHostRoutingV1: routing,
+        __codexhostInstallRpcSteeringV1: install,
+      };
+    },
     client: {
       command,
       async evaluate<T>(expression: string): Promise<T> {
@@ -188,6 +199,34 @@ describe("native RPC steering owner discovery", () => {
     await installRendererRpcSteeringDirect(f.client, () => now);
     expect(discoveries()).toBe(2);
     logged.mockRestore();
+  });
+  it("stops heap discovery after repeated failures until the page or RPC owner changes", async () => {
+    const f = fixture({ ambiguous: true });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let now = 1_000;
+    const discover = () => installRendererRpcSteeringDirect(f.client, () => now);
+    const discoveries = () =>
+      f.command.mock.calls.filter(([method]) => method === "Runtime.queryObjects").length;
+    try {
+      await discover();
+      now += 5_000;
+      await discover();
+      now += 10_000;
+      await discover();
+      now += 300_000;
+      await discover();
+      expect(discoveries()).toBe(3);
+
+      f.replaceManager();
+      await discover();
+      expect(discoveries()).toBe(4);
+
+      f.navigate();
+      await discover();
+      expect(discoveries()).toBe(5);
+    } finally {
+      logged.mockRestore();
+    }
   });
   it("keeps a wrapper that still owns forHost and reinstalls one a later install displaced", async () => {
     const f = fixture();

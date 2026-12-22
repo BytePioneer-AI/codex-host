@@ -309,6 +309,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private mainIsRemote = false;
   /** Tree archives whose optimistic root overlay must not close the open root view. */
   private readonly pendingTreeArchives = new Set<SessionId>();
+  /** Restore sequence when each Session was last restored by an explicit unarchive. */
+  private restoreRequestSeq = 0;
+  private readonly restoredSessionSeq = new Map<SessionId, number>();
   private disposeMainSessionWatch: (() => void) | undefined;
   readonly opening = createSnapshotStore<SessionOpeningState>({ state: "idle" });
   private retryOpen: (() => void) | undefined;
@@ -1256,17 +1259,20 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     } = {},
   ): Promise<void> {
     const tree = options.scope === "tree";
+    const restoreSeq = this.restoreRequestSeq;
     if (tree) this.pendingTreeArchives.add(sessionId);
     try {
       await this.workspaces.archiveSession(sessionId, options);
     } catch (reason: unknown) {
       // A tree cascade can confirm the parent while some descendants fail; the
       // parent is still archived, so its open view clears before the partial error surfaces.
+      // That confirmation is stale once the parent was restored after this write began.
       if (
         this.mainReference?.sessionId === sessionId &&
         reason instanceof Error &&
         reason.name === "WorkspaceArchiveError" &&
         (reason as WorkspaceArchiveError).rpcError.code === "session/archive-partial" &&
+        !this.restoredSince(sessionId, restoreSeq) &&
         archiveParentOutcome(
           reason,
           sessionId,
@@ -1303,6 +1309,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   async unarchiveSession(sessionId: SessionId): Promise<void> {
     await this.workspaces.unarchiveSession(sessionId);
+    this.restoredSessionSeq.set(sessionId, ++this.restoreRequestSeq);
+  }
+
+  /** @returns true when an explicit unarchive of `sessionId` settled after `restoreSeq`. */
+  private restoredSince(sessionId: SessionId, restoreSeq: number): boolean {
+    return (this.restoredSessionSeq.get(sessionId) ?? 0) > restoreSeq;
   }
 
   async deleteSession(sessionId: SessionId): Promise<void> {

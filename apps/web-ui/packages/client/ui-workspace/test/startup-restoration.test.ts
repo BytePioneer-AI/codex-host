@@ -110,6 +110,7 @@ function createHarness(options: {
     workspacesStore: ReturnType<typeof createSnapshotStore<WorkspaceSnapshot>>,
   ) => Promise<WorkspaceView>;
   archiveSession?: IWorkspaces["archiveSession"];
+  unarchiveSession?: IWorkspaces["unarchiveSession"];
 }) {
   const storage = installLocalStorage(
     options.savedSessionId === undefined
@@ -218,6 +219,9 @@ function createHarness(options: {
   const workspaces: Partial<IWorkspaces> = {
     list: workspacesStore,
     ...(options.archiveSession === undefined ? {} : { archiveSession: options.archiveSession }),
+    ...(options.unarchiveSession === undefined
+      ? {}
+      : { unarchiveSession: options.unarchiveSession }),
     initializeDefault: async () => {
       initializeDefaultCalls += 1;
       if (options.initializeDefault !== undefined) {
@@ -298,6 +302,73 @@ it("keeps an open parent view when a tree archive partial failure reports it was
     await assert.rejects(h.service.archiveSession(root, { scope: "tree" }), (error) => {
       return error === partialArchived;
     });
+    assert.deepEqual(h.releasedMain, [root]);
+  } finally {
+    await flushMicrotasks();
+  }
+});
+
+it("keeps a restored root view when a stale tree archive partial failure reports it archived", async () => {
+  const root = SessionId("root");
+  const child = SessionId("child");
+  const partialArchived = Object.assign(new Error("partial"), {
+    name: "WorkspaceArchiveError",
+    rpcError: {
+      code: "session/archive-partial",
+      details: { failedSessionIds: [child], parentArchived: true },
+    },
+  });
+  let rejectArchive!: (reason: unknown) => void;
+  let h!: ReturnType<typeof createHarness>;
+  h = createHarness({
+    initialSessions: {
+      [root]: {
+        id: root,
+        displayTitle: root,
+        running: false,
+        blank: false,
+        updatedAt: 1,
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+    archiveSession: () => {
+      h.workspacesStore.update((draft) => {
+        draft.archivedSessionIds = [root];
+      });
+      return new Promise((_resolve, reject) => {
+        rejectArchive = reject;
+      });
+    },
+    unarchiveSession: async () => {
+      h.workspacesStore.update((draft) => {
+        draft.archivedSessionIds = [];
+      });
+    },
+  });
+  try {
+    await flushMicrotasks();
+    h.service.openSession(root);
+    assert.deepEqual(h.retainedMain, [root]);
+
+    const tree = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    assert.deepEqual(h.releasedMain, []);
+
+    // The root is restored before the partial failure reply arrives.
+    await h.service.unarchiveSession(root);
+    rejectArchive(partialArchived);
+    await assert.rejects(tree, (error) => error === partialArchived);
+    assert.deepEqual(h.releasedMain, []);
+
+    // Without a later restore, the same reply still closes the view before the push lands.
+    const stale = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    h.workspacesStore.update((draft) => {
+      draft.archivedSessionIds = [];
+    });
+    rejectArchive(partialArchived);
+    await assert.rejects(stale, (error) => error === partialArchived);
     assert.deepEqual(h.releasedMain, [root]);
   } finally {
     await flushMicrotasks();

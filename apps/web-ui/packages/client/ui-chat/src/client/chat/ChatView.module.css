@@ -118,11 +118,25 @@
   box-sizing: border-box;
 }
 
+/* Unified turn-to-turn breathing room before subsequent user bubbles without
+   altering virtual row gap calculations. */
+.frame[data-chat-virtualized]
+  .virtualRow:not([data-index="0"])
+  > .flowItem[data-chat-flow-kind="user"] {
+  padding-top: 16px;
+}
+
 /* Direct-flow spacing for non-virtualized transcripts (ReadOnlyChatView / Side Chat). */
 .frame:not([data-chat-virtualized])
   .column
   > :where(:not([hidden]):not(.flowItem:is(:empty, [data-chat-empty]))) {
   margin-top: var(--dsh-chat-flow-gap, 6px);
+}
+
+.frame:not([data-chat-virtualized])
+  .column
+  > .flowItem[data-chat-flow-kind="user"]:not(:first-child) {
+  --dsh-chat-flow-gap: 22px;
 }
 
 .frame:not([data-chat-virtualized]) .column > :first-child {

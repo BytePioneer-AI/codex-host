@@ -160,7 +160,7 @@
 
 /* Finalized footer offset (figma 43:32997); chrome lives in MessageIconActions. */
 .actions {
-  margin-top: 16px;
+  margin-top: 12px;
   /* Optical align with the 28px action hit targets. */
   margin-left: -6px;
 }

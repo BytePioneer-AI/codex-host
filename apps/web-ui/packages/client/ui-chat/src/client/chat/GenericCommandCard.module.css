@@ -37,11 +37,11 @@
 
 .body {
   max-height: 260px;
-  margin: 4px 0 4px 4px;
+  margin: 6px 0 4px;
   padding: 10px 14px;
   overflow: auto;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-markdown-code-block);
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-markdown-code-block-small);

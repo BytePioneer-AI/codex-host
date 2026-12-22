@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -91,6 +91,99 @@ describe("resolvePiAgentDir", () => {
         USERPROFILE: "/Users/win-user",
       }),
     ).toBe(path.join("/Users/win-user", ".pi", "agent"));
+  });
+});
+
+describe("Pi installer account discovery", () => {
+  function managedPi() {
+    const root = realpathSync(createTempDir());
+    const bin = path.join(root, "bin");
+    const install = path.join(root, "install");
+    mkdirSync(bin);
+    mkdirSync(install);
+    const command = path.join(bin, "pi.cmd");
+    const shim = readFileSync(path.join(import.meta.dirname, "fixtures/pi-managed.cmd"), "utf8");
+    writeFileSync(command, shim, "utf8");
+    writeFileSync(
+      path.join(bin, "pi.ps1"),
+      '$launcher=Join-Path $basedir "pi-launcher.js"',
+      "utf8",
+    );
+    writeFileSync(path.join(bin, "pi-launcher.js"), 'throw Error("unexpected launch")', "utf8");
+    writeFileSync(
+      path.join(install, "managed-install.json"),
+      JSON.stringify({
+        kind: "pi-managed-install",
+        schemaVersion: 1,
+        layout: "releases-v1",
+        entrypoint: { type: "script", path: command },
+      }),
+      "utf8",
+    );
+    const current = path.join(install, "current-version");
+    writeFileSync(current, "1.10.0\r\n", "utf8");
+    const agentDir = createTempDir();
+    writeFileSync(
+      path.join(agentDir, "auth.json"),
+      JSON.stringify({ "openai-codex": { type: "oauth", access: "fake-access" } }),
+      "utf8",
+    );
+    return { root, bin, install, current, environment: { PI_CODING_AGENT_DIR: agentDir } };
+  }
+
+  function writeRuntime(prefix: string, provider: string) {
+    const pkg = path.join(prefix, "node_modules/@earendil-works/pi-coding-agent");
+    const core = path.join(pkg, "dist/core");
+    mkdirSync(core, { recursive: true });
+    writeFileSync(
+      path.join(pkg, "package.json"),
+      JSON.stringify({ name: "@earendil-works/pi-coding-agent", type: "module", bin: "cli.js" }),
+      "utf8",
+    );
+    writeFileSync(path.join(pkg, "cli.js"), "", "utf8");
+    writeFileSync(
+      path.join(core, "auth-storage.js"),
+      `import { readFileSync } from "node:fs";
+       export class FileAuthStorageBackend {
+         constructor(path) { this.path = path; }
+         withLock(fn) { return fn(readFileSync(this.path, "utf8")).result; }
+       }
+       export const AuthStorage = { fromStorage: backend => backend };`,
+      "utf8",
+    );
+    writeFileSync(
+      path.join(core, "model-runtime.js"),
+      `export const ModelRuntime = {
+         create: () => ({ getProviders: () => [{ id: "${provider}", auth: { oauth: {} } }] })
+       };`,
+      "utf8",
+    );
+  }
+
+  it.each(["pi.cmd", "pi.ps1"])("reads the active Pi account via %s", async (name) => {
+    const { bin, install, environment } = managedPi();
+    writeRuntime(path.join(install, "releases/1.10.0"), "openai-codex");
+    writeRuntime(path.join(install, "releases/1.11.0"), "other");
+    const auth = createPiAuthCapability({ command: path.join(bin, name), environment });
+    const status = await auth.handle({ harnessId, action: "status" });
+    expect(status.error).toBeUndefined();
+    expect(status).toMatchObject({
+      authenticated: true,
+      activeAccountId: "openai-codex",
+      accounts: [{ provider: "openai-codex", authKind: "oauth" }],
+      methods: [{ id: "oauth:openai-codex" }],
+    });
+    expect(JSON.stringify(status)).not.toContain("fake-access");
+  });
+
+  it("does not borrow an ancestor package when the managed version is invalid", async () => {
+    const { root, bin, current, environment } = managedPi();
+    writeRuntime(root, "other");
+    writeFileSync(current, "../..", "utf8");
+    const auth = createPiAuthCapability({ command: path.join(bin, "pi.cmd"), environment });
+    const status = await auth.handle({ harnessId, action: "status" });
+    expect(status).toMatchObject({ authenticated: false, accounts: [], methods: [] });
+    expect(status.error).toBeDefined();
   });
 });
 

@@ -183,6 +183,12 @@ describe("worktree storage scan and safe cleanup", () => {
 
     const mergedTarget = await delegationWorktreeTarget(repoDir, "feat-merged", env);
     const mergedPath = await createWorktreeAt(repoDir, mergedTarget.path, "feat-merged");
+    await writeFile(path.join(mergedPath, "merged.txt"), "landed\n");
+    await git(mergedPath, "add", "merged.txt");
+    await git(mergedPath, "commit", "-m", "feat: merged work");
+    await git(repoDir, "merge", "--ff-only", "feat-merged");
+    // Switch main repo HEAD to a different branch to verify multi-ref default-branch detection.
+    await git(repoDir, "checkout", "-b", "other-local-branch");
     await mkdir(path.join(mergedPath, "node_modules", "pkg"), { recursive: true });
     await writeFile(path.join(mergedPath, "node_modules", "pkg", "index.js"), "x".repeat(4096));
     const mergedOldTime = new Date(Date.now() - TWO_DAYS_MS);

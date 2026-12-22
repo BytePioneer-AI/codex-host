@@ -803,6 +803,8 @@ async function readWorktreeBranch(
   }
 }
 
+const MERGE_TARGET_REFS = ["HEAD", "main", "master", "origin/main", "origin/master"] as const;
+
 async function classifyCleanOrDirty(
   worktreePath: string,
   repoRoot: string | null,
@@ -823,8 +825,17 @@ async function classifyCleanOrDirty(
     const { stdout: headRaw } = await execGit(worktreePath, ["rev-parse", "HEAD"], environment);
     const wtCommit = headRaw.trim();
     if (!wtCommit) return "clean";
-    await execGit(repoRoot, ["merge-base", "--is-ancestor", wtCommit, "HEAD"], environment);
-    return "clean-merged";
+    for (const ref of MERGE_TARGET_REFS) {
+      const merged = await execGit(
+        repoRoot,
+        ["merge-base", "--is-ancestor", wtCommit, ref],
+        environment,
+      )
+        .then(() => true)
+        .catch(() => false);
+      if (merged) return "clean-merged";
+    }
+    return "clean";
   } catch {
     return "clean";
   }

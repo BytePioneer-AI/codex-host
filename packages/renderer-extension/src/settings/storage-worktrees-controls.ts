@@ -34,13 +34,15 @@ export interface StorageWorktreesClient {
 }
 
 const BTN_SECONDARY =
-  "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-surface px-2.5 text-xs leading-4 font-medium text-settings-text transition-colors hover:bg-settings-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-panel px-2.5 text-xs leading-4 font-medium text-settings-text transition-colors hover:bg-settings-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+const BTN_GHOST =
+  "inline-flex h-7 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md border-0 bg-transparent px-2 text-xs leading-4 font-medium text-settings-muted transition-colors hover:bg-settings-surface-hover hover:text-settings-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
 const BTN_PRIMARY =
   "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-settings-primary px-2.5 text-xs leading-4 font-medium text-settings-primary-text transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
 const BTN_DANGER =
   "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-settings-danger px-2.5 text-xs leading-4 font-medium text-white transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
 const BTN_ICON =
-  "inline-flex size-8 pointer-coarse:size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-settings-border bg-settings-surface text-settings-muted transition-colors hover:bg-settings-surface-hover hover:text-settings-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex size-8 pointer-coarse:size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-settings-border bg-settings-panel text-settings-muted transition-colors hover:bg-settings-surface-hover hover:text-settings-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
 // Visual reference: PickUI `affectui-dialog` (MIT) — crisp hairline dialog with bottom-sheet mobile adaptation.
 const DIALOG_CLASS =
   "m-auto w-[min(640px,calc(100vw-24px))] max-h-[82vh] max-sm:mb-0 max-sm:mt-auto max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-2xl overflow-hidden rounded-2xl border border-settings-border bg-settings-panel p-0 text-settings-text shadow-[0_20px_50px_rgb(0_0_0/0.35)] backdrop:bg-black/50";
@@ -158,8 +160,7 @@ function createStorageMeter(document: Document): StorageMeterHandle {
   const track = document.createElement("div");
   track.setAttribute("role", "meter");
   track.setAttribute("aria-valuemin", "0");
-  track.className =
-    "block h-1.5 w-full overflow-hidden rounded-full bg-settings-surface ring-1 ring-settings-border ring-inset";
+  track.className = "block h-1 w-full overflow-hidden rounded-full bg-settings-surface-hover";
   const indicator = document.createElement("div");
   indicator.className = "h-full rounded-full transition-[width] duration-300 ease-out";
   indicator.style.width = "0%";
@@ -167,8 +168,8 @@ function createStorageMeter(document: Document): StorageMeterHandle {
   root.append(meta, track);
 
   const toneClass: Record<"success" | "warning" | "neutral", string> = {
-    success: "bg-settings-success",
-    warning: "bg-settings-warning",
+    success: "bg-settings-success/80",
+    warning: "bg-settings-warning/80",
     neutral: "bg-settings-subtle",
   };
 
@@ -258,22 +259,18 @@ export function mountStorageWorktreesControls(
   const openOrCopyIcon: RendererSettingsIconName = localMode ? "folder-open" : "copy";
 
   const { group, header, card } = createPreferenceGroup(document, copy.sectionTitle);
+  card.className = "rounded-[12px] border border-settings-border bg-settings-panel";
   group.dataset.storageWorktreesSection = "true";
 
   // Transient inline status feedback + on-demand space measurement trigger in the section header.
   const headerRight = document.createElement("div");
-  headerRight.className = "ml-auto flex min-w-0 items-center gap-2";
+  headerRight.className = "ml-auto flex min-w-0 items-center gap-1.5";
   const feedback = document.createElement("div");
   feedback.setAttribute("role", "status");
   feedback.className =
     "min-w-0 truncate text-xs leading-[18px] text-settings-muted data-[tone=error]:text-settings-danger data-[tone=success]:text-settings-success";
   feedback.hidden = true;
-  const measureSizesButton = makeButton(
-    document,
-    copy.measureSizesButton,
-    BTN_SECONDARY,
-    "refresh",
-  );
+  const measureSizesButton = makeButton(document, copy.measureSizesButton, BTN_GHOST, "refresh");
   measureSizesButton.dataset.storageAction = "measure-sizes";
   measureSizesButton.disabled = true;
   headerRight.append(feedback, measureSizesButton);
@@ -298,7 +295,7 @@ export function mountStorageWorktreesControls(
   // --- Row 1: Worktree directory ---
   const rowDir = document.createElement("div");
   rowDir.className =
-    "flex flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4";
+    "flex min-h-[60px] flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6";
   const dirCopy = document.createElement("div");
   dirCopy.className = "flex min-w-0 flex-1 flex-col gap-1";
   const dirHeader = document.createElement("div");
@@ -337,7 +334,7 @@ export function mountStorageWorktreesControls(
   // --- Row 2: Managed worktrees ---
   const rowWorktrees = document.createElement("div");
   rowWorktrees.className =
-    "flex flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4";
+    "flex min-h-[60px] flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6";
   const wtCopy = document.createElement("div");
   wtCopy.className = "flex min-w-0 flex-1 flex-col gap-1";
   const wtHeader = document.createElement("div");
@@ -370,7 +367,7 @@ export function mountStorageWorktreesControls(
   // --- Row 3: CodexHost data & cache ---
   const rowData = document.createElement("div");
   rowData.className =
-    "flex flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4";
+    "flex min-h-[60px] flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6";
   const dataCopy = document.createElement("div");
   dataCopy.className = "flex min-w-0 flex-1 flex-col gap-1";
   const dataTitle = document.createElement("span");

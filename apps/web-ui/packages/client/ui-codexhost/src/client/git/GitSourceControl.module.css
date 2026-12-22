@@ -670,7 +670,8 @@
 
 @media (pointer: coarse) {
   .toolBtn,
-  .rowActionBtn {
+  .rowActionBtn,
+  .worktreeRemoveBtn {
     min-width: 44px;
     min-height: 44px;
   }
@@ -679,6 +680,7 @@
   .repoRow,
   .dirRow,
   .fileRow,
+  .worktreeRow,
   .confirmDangerBtn,
   .confirmCancelBtn,
   .retryBtn,

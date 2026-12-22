@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type GitApi } from "../src/client/git/git-api.ts";
+import { selectWorktreeRepos } from "../src/client/git/GitSourceControl.tsx";
 import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
 import { en, zh } from "../src/client/git/git-locales.ts";
 import {
@@ -154,6 +155,47 @@ describe("GitWorkbenchStore managed worktree cleanup", () => {
       repoPath: wtRoot,
       force: true,
     });
+  });
+
+  it("shows worktree section for 1 main + 1 linked worktree even when opened from the linked worktree", () => {
+    const mainAsWorktree = makeRepo({
+      repoRoot: "/repo",
+      kind: "worktree",
+      isMainWorktree: true,
+    });
+    const currentLinked = makeRepo({
+      repoRoot: "/home/user/.codexhost-worktrees/repo-abc/feat-demo",
+      name: "feat-demo",
+      kind: "current",
+      branch: "feat/demo",
+      isMainWorktree: false,
+      managedWorktree: true,
+    });
+    expect(selectWorktreeRepos([currentLinked, mainAsWorktree])).toEqual([
+      currentLinked,
+      mainAsWorktree,
+    ]);
+
+    const mainAsCurrent = makeRepo({ repoRoot: "/repo", kind: "current", isMainWorktree: true });
+    const siblingLinked = makeRepo({
+      repoRoot: "/home/user/.codexhost-worktrees/repo-abc/feat-demo",
+      kind: "worktree",
+      isMainWorktree: false,
+      managedWorktree: true,
+    });
+    expect(selectWorktreeRepos([mainAsCurrent, siblingLinked])).toEqual([
+      mainAsCurrent,
+      siblingLinked,
+    ]);
+
+    // Single repo or multiple unrelated subrepos with no linked worktrees stay hidden
+    expect(selectWorktreeRepos([mainAsCurrent])).toEqual([]);
+    expect(
+      selectWorktreeRepos([
+        makeRepo({ repoRoot: "/a", kind: "subrepo", isMainWorktree: true }),
+        makeRepo({ repoRoot: "/b", kind: "subrepo", isMainWorktree: true }),
+      ]),
+    ).toEqual([]);
   });
 
   it("keeps zh and en worktrees locale keys synchronized", () => {

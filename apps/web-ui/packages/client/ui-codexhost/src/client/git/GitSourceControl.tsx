@@ -166,6 +166,23 @@ function statusClassName(status: GitFileStatus): string {
   }
 }
 
+/**
+ * Select repositories belonging to a linked worktree family (main + linked worktrees), including
+ * when the current workspace itself is a linked worktree (`kind === "current"` and `isMainWorktree === false`).
+ */
+export function selectWorktreeRepos(
+  repos: readonly GitRepoDescriptor[],
+): readonly GitRepoDescriptor[] {
+  const hasLinkedWorktree = repos.some(
+    (repo) => repo.kind === "worktree" || repo.isMainWorktree === false,
+  );
+  if (!hasLinkedWorktree) return [];
+  const items = repos.filter(
+    (repo) => repo.kind === "worktree" || repo.isMainWorktree !== undefined,
+  );
+  return items.length > 1 ? items : [];
+}
+
 export function GitSourceControl({
   repos,
   activeRepoRoot,
@@ -219,10 +236,7 @@ export function GitSourceControl({
     readonly repo: GitRepoDescriptor;
     readonly dirty: boolean;
   } | null>(null);
-  const worktreeRepos = useMemo(() => {
-    const items = repos.filter((repo) => repo.kind === "worktree" || repo.isMainWorktree === true);
-    return items.length > 1 ? items : [];
-  }, [repos]);
+  const worktreeRepos = useMemo(() => selectWorktreeRepos(repos), [repos]);
   const [changesExpanded, setChangesExpanded] = useState(true);
   const [untrackedExpanded, setUntrackedExpanded] = useState(false);
   const [stashExpanded, setStashExpanded] = useState(false);

@@ -21,7 +21,7 @@ import {
   type WebImageRef,
 } from "./web-images.ts";
 import { imageViewProjectionKey, type ChThreadView, type ChTurn } from "./ch-thread-view.ts";
-import { readCodexRolloutImages } from "./codex-rollout-images.ts";
+import { readCodexRolloutImages, type RolloutImageMatch } from "./codex-rollout-images.ts";
 import type { WebFiles } from "./web-files.ts";
 import type { WireEvent } from "./session-log.ts";
 import {
@@ -61,6 +61,7 @@ interface CachedPathInspection {
 }
 
 const MAX_INSPECTED_PATHS = 256;
+const MAX_ROLLOUT_IMAGE_REFS = 2048;
 const PREWARM_CONCURRENCY = 4;
 
 function statMatchesInspection(
@@ -79,6 +80,7 @@ function statMatchesInspection(
 export class ChAttachments {
   private readonly viewedImages = new Map<string, { ref: ImageRef; bytes: Buffer }>();
   private viewedImageBytes = 0;
+  private readonly rolloutImageRefs = new Map<string, ImageRef>();
   private readonly inspectedPaths = new Map<string, CachedPathInspection>();
   private readonly freshPrewarmedPaths = new Map<string, CachedPathInspection>();
 
@@ -88,6 +90,15 @@ export class ChAttachments {
     private readonly nativeViewCwd?: (threadId: string) => string | undefined,
     private readonly nativeRolloutPath?: (threadId: string) => string | undefined,
   ) {}
+
+  private rememberRolloutImageRef(ref: ImageRef): void {
+    this.rolloutImageRefs.delete(ref.attachmentId);
+    this.rolloutImageRefs.set(ref.attachmentId, ref);
+    if (this.rolloutImageRefs.size > MAX_ROLLOUT_IMAGE_REFS) {
+      const oldest = this.rolloutImageRefs.keys().next().value;
+      if (oldest !== undefined) this.rolloutImageRefs.delete(oldest);
+    }
+  }
 
   private rememberInspectedPath(path: string, entry: CachedPathInspection): void {
     this.inspectedPaths.delete(path);
@@ -171,7 +182,7 @@ export class ChAttachments {
             rolloutPath: resolvedRolloutPath,
             callIds: viewItemIds,
           })
-        : new Map();
+        : new Map<string, RolloutImageMatch>();
     let index = 0;
     const worker = async () => {
       while (index < tasks.length) {
@@ -186,16 +197,15 @@ export class ChAttachments {
           if (task.kind === "imageView") {
             const fromRollout = rolloutImages.get(task.itemId);
             if (fromRollout) {
-              if (!this.viewedImages.has(task.attachmentId)) {
-                this.rememberImageView(
-                  {
-                    ...fromRollout.ref,
-                    attachmentId: task.attachmentId,
-                    name: basename(task.path.replaceAll("\\", "/")),
-                    fingerprint: fromRollout.leaf,
-                  },
-                  fromRollout.bytes,
-                );
+              const ref: ImageRef = {
+                ...fromRollout.ref,
+                attachmentId: task.attachmentId,
+                name: basename(task.path.replaceAll("\\", "/")),
+                fingerprint: fromRollout.leaf,
+              };
+              this.rememberRolloutImageRef(ref);
+              if (fromRollout.bytes && !this.viewedImages.has(task.attachmentId)) {
+                this.rememberImageView(ref, fromRollout.bytes);
               }
               continue;
             }
@@ -303,6 +313,11 @@ export class ChAttachments {
     if (observationId !== undefined) {
       const captured = this.viewedImages.get(attachmentId);
       if (captured) return captured.ref;
+      const rolloutRef = this.rolloutImageRefs.get(attachmentId);
+      if (rolloutRef) {
+        this.rememberRolloutImageRef(rolloutRef);
+        return rolloutRef;
+      }
     }
     const path = imagePath(source);
     const label = name ?? (path ? basename(path.replaceAll("\\", "/")) : "image");
@@ -486,7 +501,8 @@ export class ChAttachments {
                 expectedFingerprints: new Map([[imageView.itemId, expected.fingerprint]]),
               })
             ).get(imageView.itemId);
-            if (recovered) {
+            if (recovered?.bytes) {
+              this.rememberImageView(expected, recovered.bytes);
               return {
                 attachment: expected,
                 bytes: recovered.bytes,

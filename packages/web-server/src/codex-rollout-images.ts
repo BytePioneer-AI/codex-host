@@ -23,8 +23,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export interface RolloutImageMatch {
   readonly ref: WebImageRef;
   readonly leaf: string;
-  readonly bytes: Buffer;
+  readonly bytes?: Buffer;
 }
+
+type DecodedRolloutImageMatch = RolloutImageMatch & { readonly bytes: Buffer };
 
 function isAllowedCodexRolloutPath(filePath: string): string | undefined {
   const normalized = normalizeLocalImagePath(filePath);
@@ -36,7 +38,7 @@ function isAllowedCodexRolloutPath(filePath: string): string | undefined {
   return normalized;
 }
 
-function decodeInputImageDataUrl(url: string): RolloutImageMatch | undefined {
+function decodeInputImageDataUrl(url: string): DecodedRolloutImageMatch | undefined {
   if (url.length > MAX_DATA_URL_LENGTH) return undefined;
   const match = DATA_IMAGE_URL.exec(url);
   if (!match?.[1] || !match[2]) return undefined;
@@ -61,10 +63,14 @@ export async function readCodexRolloutImages(input: {
   rolloutPath: string;
   callIds: ReadonlySet<string>;
   expectedFingerprints?: ReadonlyMap<string, string>;
+  maxTotalBytes?: number;
+  maxRetainedEntries?: number;
   signal?: AbortSignal;
 }): Promise<Map<string, RolloutImageMatch>> {
   const result = new Map<string, RolloutImageMatch>();
   if (input.callIds.size === 0) return result;
+  const maxTotalBytes = input.maxTotalBytes ?? WEB_IMAGE_LIMITS.maxImageBytes;
+  const maxRetainedEntries = input.maxRetainedEntries ?? 64;
   const safePath = isAllowedCodexRolloutPath(input.rolloutPath);
   if (!safePath) return result;
 
@@ -83,7 +89,9 @@ export async function readCodexRolloutImages(input: {
     return result;
   }
 
-  const candidates = new Map<string, Map<string, RolloutImageMatch>>();
+  const candidates = new Map<string, RolloutImageMatch | "ambiguous">();
+  const retainedOrder = new Set<string>();
+  let retainedBytes = 0;
   let checkedFirstLine = false;
 
   const handleLine = (rawLine: Buffer): "continue" | "abort" | "done" => {
@@ -132,6 +140,7 @@ export async function readCodexRolloutImages(input: {
     for (const part of payload.output) {
       if (!isRecord(part) || part.type !== "input_image" || typeof part.image_url !== "string")
         continue;
+      if (!input.expectedFingerprints && candidates.get(callId) === "ambiguous") break;
       const decoded = decodeInputImageDataUrl(part.image_url);
       if (!decoded) continue;
       if (input.expectedFingerprints) {
@@ -141,12 +150,33 @@ export async function readCodexRolloutImages(input: {
         }
         continue;
       }
-      let byLeaf = candidates.get(callId);
-      if (!byLeaf) {
-        byLeaf = new Map();
-        candidates.set(callId, byLeaf);
+      const existing = candidates.get(callId);
+      if (existing === "ambiguous") break;
+      if (existing) {
+        if (existing.leaf === decoded.leaf) continue;
+        if (existing.bytes) {
+          retainedBytes -= existing.bytes.length;
+          retainedOrder.delete(callId);
+        }
+        candidates.set(callId, "ambiguous");
+        break;
       }
-      if (!byLeaf.has(decoded.leaf)) byLeaf.set(decoded.leaf, decoded);
+      if (maxRetainedEntries <= 0 || decoded.bytes.length > maxTotalBytes) {
+        candidates.set(callId, { ref: decoded.ref, leaf: decoded.leaf });
+        continue;
+      }
+      candidates.set(callId, decoded);
+      retainedOrder.add(callId);
+      retainedBytes += decoded.bytes.length;
+      for (const oldestId of retainedOrder) {
+        if (retainedOrder.size <= maxRetainedEntries && retainedBytes <= maxTotalBytes) break;
+        retainedOrder.delete(oldestId);
+        const oldest = candidates.get(oldestId);
+        if (oldest && oldest !== "ambiguous" && oldest.bytes) {
+          retainedBytes -= oldest.bytes.length;
+          candidates.set(oldestId, { ref: oldest.ref, leaf: oldest.leaf });
+        }
+      }
     }
     return "continue";
   };
@@ -210,11 +240,8 @@ export async function readCodexRolloutImages(input: {
   }
 
   if (!input.expectedFingerprints) {
-    for (const [callId, byLeaf] of candidates) {
-      if (byLeaf.size === 1) {
-        const only = byLeaf.values().next().value;
-        if (only) result.set(callId, only);
-      }
+    for (const [callId, candidate] of candidates) {
+      if (candidate !== "ambiguous") result.set(callId, candidate);
     }
   }
   return result;

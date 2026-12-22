@@ -16,6 +16,7 @@ import { ChAttachments } from "../src/ch-attachments.ts";
 import { ChThreadView } from "../src/ch-thread-view.ts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import {
+  inspectImage,
   readImageFile,
   readImageFileAsync,
   WebImages,
@@ -1013,4 +1014,105 @@ it("keeps unavailable when rollout is missing, belongs to another thread, or lac
     }
     await assert.rejects(() => attachments.readAsync(rendered, ref.attachmentId), /unavailable/u);
   }
+});
+
+it("preserves rollout fingerprints across byte-budget omission and pre-projection LRU eviction", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-image-view-rollout-meta-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sessionsDir = join(root, "sessions");
+  mkdirSync(sessionsDir, { recursive: true });
+  const rolloutPath = join(sessionsDir, "rollout-meta-only.jsonl");
+  const checkPath = join(root, "shared.png");
+  const evictPath = join(root, "evict.png");
+
+  const base = Buffer.from(PNG, "base64");
+  const variants = Array.from({ length: 65 }, (_, index) =>
+    Buffer.concat([base, Buffer.from([index])]),
+  );
+  const liveOverwrite = Buffer.concat([base, Buffer.from([0xff])]);
+  writeFileSync(checkPath, liveOverwrite);
+  writeFileSync(evictPath, liveOverwrite);
+
+  const host = new FakeChHost();
+  const row = host.add("rollout-meta-thread", root);
+  row.path = rolloutPath;
+  row.turns = [
+    {
+      id: "turn-meta",
+      status: "completed",
+      items: variants.map((_, index) => ({
+        id: `call-${index}`,
+        type: "imageView",
+        path: checkPath,
+      })),
+    },
+  ];
+  writeFileSync(
+    rolloutPath,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: row.id } }),
+      ...variants.map((bytes, index) =>
+        JSON.stringify({
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call_output",
+            call_id: `call-${index}`,
+            output: [
+              {
+                type: "input_image",
+                image_url: `data:image/png;base64,${bytes.toString("base64")}`,
+              },
+            ],
+          },
+        }),
+      ),
+    ].join("\n") + "\n",
+  );
+
+  const attachments = new ChAttachments(
+    new WebImages(new DataDir(join(root, "web"))),
+    undefined,
+    () => root,
+    (id) => (id === row.id ? rolloutPath : undefined),
+  );
+  await attachments.prewarm(row.id, row.turns, rolloutPath);
+
+  // Evict all retained rollout bytes before synchronous projection happens.
+  for (let index = 0; index < 64; index++) {
+    attachments.projectImageView(row.id, evictPath, `evict-${index}`);
+  }
+
+  const rendered = new ChThreadView(
+    { ...row, turns: [] },
+    "codex",
+    () => {},
+    0,
+    0,
+    () => false,
+    (parts) => attachments.project(row.id, parts),
+    (image, itemKey) => attachments.projectImageView(row.id, image, itemKey),
+  );
+  rendered.update(structuredClone(row));
+
+  const refs = assistantImageRefs(rendered) as Array<{
+    attachmentId: string;
+    bytes: number;
+    width: number;
+    height: number;
+    fingerprint?: string;
+  }>;
+  assert.equal(refs.length, variants.length);
+  assert.equal(refs[0]?.fingerprint, inspectImage(variants[0]!).leaf);
+  assert.equal(refs[1]?.fingerprint, inspectImage(variants[1]!).leaf);
+  assert.notEqual(refs[0]?.fingerprint, inspectImage(liveOverwrite).leaf);
+
+  // On-demand read recovers exact rollout bytes even though live disk holds liveOverwrite.
+  assert.equal(
+    (await attachments.readAsync(rendered, refs[0]!.attachmentId)).data,
+    variants[0]!.toString("base64"),
+  );
+  assert.equal(
+    (await attachments.readAsync(rendered, refs[1]!.attachmentId)).data,
+    variants[1]!.toString("base64"),
+  );
 });

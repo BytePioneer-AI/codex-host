@@ -250,6 +250,14 @@ export class SessionInputShell implements SessionInput {
     return this.generation;
   }
   private generation = 0;
+  private draftCollapsed = false;
+
+  /** Update the user-facing draft gate without affecting background draft restoration. */
+  setDraftCollapsed(collapsed: boolean): void {
+    if (this.draftCollapsed === collapsed) return;
+    this.draftCollapsed = collapsed;
+    this.publish();
+  }
   /** Draft attachment IDs currently locked by an in-flight out-of-draft image replacement. */
   private readonly replacingAttachments = new Set<DraftAttachmentId>();
   private readonly failedReplacementAttachments = new Map<DraftAttachmentId, string>();
@@ -274,6 +282,7 @@ export class SessionInputShell implements SessionInput {
     },
     insertText: (text, span) => {
       if (
+        this.draftCollapsed ||
         this.snapshot.phase === "adjudicating" ||
         this.snapshot.phase === "submitting" ||
         this.disposed
@@ -286,7 +295,7 @@ export class SessionInputShell implements SessionInput {
       if (this.canInsertReferences()) this.focus(placement);
     },
     setDraft: (text) => {
-      this.setDraft(text);
+      if (!this.draftCollapsed) this.setDraft(text);
     },
     persistDraft: () => {
       this.persistCurrentDraft();
@@ -609,6 +618,7 @@ export class SessionInputShell implements SessionInput {
     const root = this.editor.getRootElement();
     return (
       !this.disposed &&
+      !this.draftCollapsed &&
       this.editor.isEditable() &&
       root !== null &&
       root.isConnected &&
@@ -627,6 +637,7 @@ export class SessionInputShell implements SessionInput {
   addAttachments(ids: readonly DraftAttachmentId[]): boolean {
     if (
       this.disposed ||
+      this.draftCollapsed ||
       this.snapshot.phase === "adjudicating" ||
       this.snapshot.phase === "submitting"
     )
@@ -644,7 +655,11 @@ export class SessionInputShell implements SessionInput {
    * @returns false when admission is locked or the editor refuses the insertion.
    */
   addFiles(references: readonly ReferenceInsert[], ids: readonly DraftAttachmentId[]): boolean {
-    if (this.snapshot.phase === "adjudicating" || this.snapshot.phase === "submitting")
+    if (
+      this.draftCollapsed ||
+      this.snapshot.phase === "adjudicating" ||
+      this.snapshot.phase === "submitting"
+    )
       return false;
     if (!this.draftEditor.insertFileReferences(references)) return false;
     this.attachmentIds = [...this.attachmentIds, ...ids];
@@ -759,6 +774,7 @@ export class SessionInputShell implements SessionInput {
   addResponseAnnotation(annotation: DraftResponseAnnotationInput): DraftAttachmentId | undefined {
     if (
       this.disposed ||
+      this.draftCollapsed ||
       this.snapshot.phase === "adjudicating" ||
       this.snapshot.phase === "submitting"
     )
@@ -1009,6 +1025,7 @@ export class SessionInputShell implements SessionInput {
   submit(mode: InputSubmitMode = "queue", source?: "click" | "enter"): void {
     if (
       this.disposed ||
+      this.draftCollapsed ||
       this.replacingAttachments.size > 0 ||
       this.failedReplacementAttachments.size > 0
     ) {
@@ -1899,6 +1916,7 @@ export class SessionInputShell implements SessionInput {
   private compose(): InputState {
     const core = this.core.state;
     return {
+      ...(this.draftCollapsed ? { draftCollapsed: true } : {}),
       draft: this.projection.clipboardText,
       attachmentIds: this.attachmentIds,
       ...(this.replacingAttachments.size === 0

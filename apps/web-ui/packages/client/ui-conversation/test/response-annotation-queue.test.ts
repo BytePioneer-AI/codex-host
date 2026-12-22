@@ -23,6 +23,37 @@ function createShell(options?: {
 }
 
 describe("SessionInputShell response annotations", () => {
+  it("keeps a collapsed draft intact until the composer is expanded", async () => {
+    const submitted: string[] = [];
+    const shell = createShell({ onSubmit: ({ text }) => submitted.push(text) });
+    const id = "file-1" as DraftAttachmentId;
+    try {
+      shell.setDraft("retained draft");
+      shell.setDraftCollapsed(true);
+      expect(shell.state.getSnapshot().draftCollapsed).toBe(true);
+      expect(shell.actions.addAttachments([id])).toBe(false);
+      expect(shell.actions.addResponseAnnotation({ text: "new quote" })).toBeUndefined();
+      expect(shell.actions.insertText("new text", shell.actions.captureInsertion("end"))).toBe(
+        false,
+      );
+      shell.actions.setDraft("replacement");
+      shell.actions.submit();
+      expect(shell.state.getSnapshot()).toMatchObject({
+        draft: "retained draft",
+        attachmentIds: [],
+        responseAnnotations: [],
+      });
+      expect(submitted).toEqual([]);
+
+      shell.setDraftCollapsed(false);
+      shell.actions.submit();
+      await Promise.resolve();
+      expect(submitted).toEqual(["retained draft"]);
+    } finally {
+      shell.dispose();
+    }
+  });
+
   it("protects memory-only drafts across sessions, queue edits and unsettled sends", async () => {
     const updates: boolean[] = [];
     const first = createShell();

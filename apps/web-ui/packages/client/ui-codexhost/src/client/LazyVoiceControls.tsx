@@ -56,6 +56,7 @@ export interface VoiceButtonFace extends VoiceInputFace {
 export function LazyVoiceInputButton({
   voice,
   overflowActions = false,
+  draftCollapsed = false,
   registerSource,
   blocks,
   tray,
@@ -83,7 +84,7 @@ export function LazyVoiceInputButton({
       s.removed ||
       (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
   );
-  const locked = blocked || busy || sessionLocked;
+  const locked = blocked || busy || sessionLocked || draftCollapsed;
   const sourceId = useId();
   const canStart = overflowActions && visible && !live && !locked;
   const entry = useRef({ canStart, sessionId, t });

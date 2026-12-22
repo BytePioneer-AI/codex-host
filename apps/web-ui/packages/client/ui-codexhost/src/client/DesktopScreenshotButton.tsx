@@ -40,17 +40,18 @@ export function DesktopScreenshotButton({
   registerSource,
   sessionId,
   overflowActions = false,
+  draftCollapsed = false,
   t,
 }: PropsRuntime<"conversation.input.right"> & DesktopScreenshotButtonFace & Locale) {
   const state = useSyncExternalStore(screenshot.subscribe, screenshot.getSnapshot);
   const sourceId = useId();
   const capture = useCallback(() => {
-    if (sessionId !== undefined) void screenshot.requestCapture(sessionId);
-  }, [screenshot, sessionId]);
-  const live = useRef({ sessionId, overflowActions, t, capture });
-  live.current = { sessionId, overflowActions, t, capture };
+    if (sessionId !== undefined && !draftCollapsed) void screenshot.requestCapture(sessionId);
+  }, [screenshot, sessionId, draftCollapsed]);
+  const live = useRef({ sessionId, overflowActions, draftCollapsed, t, capture });
+  live.current = { sessionId, overflowActions, draftCollapsed, t, capture };
   useLayoutEffect(() => {
-    if (!overflowActions) return;
+    if (!overflowActions || draftCollapsed) return;
     return registerSource({
       trigger: "/",
       name: `desktop-screenshot:${sourceId}`,
@@ -90,12 +91,16 @@ export function DesktopScreenshotButton({
       },
       onPick: (pick) => {
         const current = live.current;
-        if (current.overflowActions && pick.session.sessionId === current.sessionId)
+        if (
+          current.overflowActions &&
+          !current.draftCollapsed &&
+          pick.session.sessionId === current.sessionId
+        )
           current.capture();
         return "handled";
       },
     });
-  }, [registerSource, screenshot, sourceId, overflowActions]);
+  }, [registerSource, screenshot, sourceId, overflowActions, draftCollapsed]);
   // A late capture from the previous conversation must not enter the new one.
   useLayoutEffect(
     () => () => {
@@ -117,6 +122,7 @@ export function DesktopScreenshotButton({
         className={state.pending ? `${css.entry} ${css.entryBusy}` : css.entry}
         aria-label={t("desktop.label")}
         aria-busy={state.pending}
+        disabled={draftCollapsed}
         data-composer-overflow-action
         onMouseDown={(event) => event.preventDefault()}
         onClick={capture}

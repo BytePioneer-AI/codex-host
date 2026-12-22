@@ -724,6 +724,11 @@
 }
 
 @media (pointer: coarse) {
+  .collapseButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   .row[data-phone-toolbar] .controlScroll button {
     min-width: 44px;
     min-height: 44px;

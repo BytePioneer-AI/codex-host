@@ -325,7 +325,11 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     /** Floating entries rendered inside the resident composer card. */
     "conversation.input.overlay": { kind: "list"; scope: "session" };
     /** Full-width entries inside the composer card, above the draft (inline notices and results). */
-    "conversation.input.notice": { kind: "list"; scope: "session" };
+    "conversation.input.notice": {
+      kind: "list";
+      scope: "session";
+      owner: { draftCollapsed: boolean };
+    };
     /** Ambient entries below the composer card. */
     "conversation.composer.dock": { kind: "list"; scope: "session" };
     /** Compact controls at the left of the composer tool row. */
@@ -338,7 +342,7 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     "conversation.input.right": {
       kind: "list";
       scope: "session";
-      owner: { overflowActions?: boolean };
+      owner: { overflowActions?: boolean; draftCollapsed?: boolean };
     };
     /** Compact action after the model selector; it can expand across the toolbar while retaining the editor and submit action. */
     "conversation.input.activity": {

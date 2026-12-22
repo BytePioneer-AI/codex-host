@@ -364,6 +364,8 @@ export type ConsumeTokenGuard = ConsumeTokenRequest["guard"];
 
 /** Published input state (the currency; per-session). */
 export interface InputState {
+  /** The mounted composer has hidden the draft from the user. */
+  readonly draftCollapsed?: boolean;
   /** Clipboard-text projection of the editor document (chips expanded to their clipboard form). */
   readonly draft: string;
   /** Ordered runtime-only attachment ids; browser objects stay in ConversationController. */

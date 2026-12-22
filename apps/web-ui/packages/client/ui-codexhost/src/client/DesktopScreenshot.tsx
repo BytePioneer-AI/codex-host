@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type PointerEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   IconCloseOutlineRegular,
@@ -59,6 +66,7 @@ export function DesktopScreenshotPreview({
   inputActions,
   useInput,
   sessionId,
+  draftCollapsed,
   t,
 }: PropsRuntime<"conversation.input.notice"> & DesktopScreenshotFace & Locale) {
   const state = useSyncExternalStore(screenshot.subscribe, screenshot.getSnapshot);
@@ -68,14 +76,26 @@ export function DesktopScreenshotPreview({
     clampPosition(rememberedPosition ?? defaultPosition()),
   );
   const [open, setOpen] = useState(false);
+  const collapsedRef = useRef(draftCollapsed);
+  collapsedRef.current = draftCollapsed;
+  const activeSessionRef = useRef(sessionId);
+  useLayoutEffect(() => {
+    activeSessionRef.current = sessionId;
+    return () => {
+      activeSessionRef.current = undefined;
+    };
+  }, [sessionId]);
   const draftIsEmpty = useInput((input) => input.draft.trim() === "");
   // A freshly captured image opens at once; remounting with an old one does not.
   const shown = useRef(image?.url);
   useEffect(() => {
     if (image === undefined || image.url === shown.current) return;
     shown.current = image.url;
-    setOpen(true);
-  }, [image]);
+    if (!draftCollapsed) setOpen(true);
+  }, [image, draftCollapsed]);
+  useEffect(() => {
+    if (draftCollapsed) setOpen(false);
+  }, [draftCollapsed]);
   const drag = useRef<
     | {
         pointer: number;
@@ -94,7 +114,7 @@ export function DesktopScreenshotPreview({
     return () => window.removeEventListener("resize", keepInView);
   }, []);
 
-  if (sessionId === undefined || state.sessionId !== sessionId) return null;
+  if (draftCollapsed || sessionId === undefined || state.sessionId !== sessionId) return null;
   const hasPicker = displays !== undefined && displays.length > 1;
   if (image === undefined && !pending && error === undefined && !hasPicker) return null;
 
@@ -104,6 +124,9 @@ export function DesktopScreenshotPreview({
     else setOpen(true);
   };
   const addToDraft = (blob: Blob): string | null => {
+    if (collapsedRef.current || activeSessionRef.current !== sessionId) {
+      return t("desktop.attach.blocked");
+    }
     const file = new File([blob], `desktop-screenshot-${String(Date.now())}.png`, {
       type: "image/png",
     });
@@ -235,6 +258,9 @@ export function DesktopScreenshotPreview({
               const text = draftIsEmpty ? message : `\n${message}`;
               if (!inputActions.insertText(text, span)) return t("desktop.attach.blocked");
               await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+            if (collapsedRef.current || activeSessionRef.current !== sessionId) {
+              return t("desktop.attach.blocked");
             }
             inputActions.submit();
             return null;

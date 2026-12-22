@@ -51,6 +51,8 @@ export type ArbitrateOutcome = "consumed" | "pick-highlighted" | "pass";
  * are the submit-plane and trigger-pipeline verbs the editor does not own.
  */
 export interface ComposerKeyboard {
+  /** Suspend user draft changes and submission while the composer is collapsed. */
+  setDraftCollapsed(collapsed: boolean): void;
   /** Live machine state for event-handler reads (render reads go through useInput). */
   readonly snapshot: InputState;
   /** The shell-owned Lexical editor the composer binds its contenteditable to. */

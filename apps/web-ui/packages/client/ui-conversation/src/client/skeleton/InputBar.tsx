@@ -341,7 +341,7 @@ export const InputBar = memo(function InputBar({
   // be disabled do lock it — there is no session to choose a model for.
   const modelSeatLocked = pendingCreation || removed || inert || !live;
   const machineBusy = inputPhase === "adjudicating" || inputPhase === "submitting";
-  const [collapsedSessionId, setCollapsedSessionId] = useState<typeof sessionId>();
+  const draftCollapsed = useInput((s) => s.draftCollapsed === true) ?? false;
   const canCollapse =
     variant === "composer" &&
     sessionId !== undefined &&
@@ -351,13 +351,16 @@ export const InputBar = memo(function InputBar({
     primaryAction === undefined &&
     !attachmentReplaceBlocked &&
     !uploadsFailed;
-  const collapsed = canCollapse && collapsedSessionId === sessionId;
-  useEffect(() => {
-    setCollapsedSessionId(undefined);
-  }, [sessionId]);
-  useEffect(() => {
-    if (!canCollapse) setCollapsedSessionId(undefined);
-  }, [canCollapse]);
+  const collapsed = canCollapse && draftCollapsed;
+  useLayoutEffect(() => {
+    return () => keyboard?.setDraftCollapsed(false);
+  }, [keyboard]);
+  useLayoutEffect(() => {
+    if (!canCollapse) keyboard?.setDraftCollapsed(false);
+  }, [canCollapse, keyboard]);
+  useLayoutEffect(() => {
+    if (promptError !== null) keyboard?.setDraftCollapsed(false);
+  }, [promptError, keyboard]);
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer
@@ -1199,7 +1202,9 @@ export const InputBar = memo(function InputBar({
             </div>
           )}
           {!hasInput || sessionId === undefined ? null : (
-            <div className={css.inlineNotices}>{renderSlot("conversation.input.notice", {})}</div>
+            <div className={css.inlineNotices}>
+              {renderSlot("conversation.input.notice", { draftCollapsed: collapsed })}
+            </div>
           )}
           <div className={css.draftContent} hidden={collapsed}>
             {renderSlot("conversation.input.attachments", {
@@ -1309,6 +1314,7 @@ export const InputBar = memo(function InputBar({
                     ? null
                     : renderSlot("conversation.input.right", {
                         overflowActions: toolbarLayout.overflowActions,
+                        draftCollapsed: collapsed,
                       })}
                   {sessionId === undefined ? (
                     pendingCreating ? (
@@ -1372,7 +1378,7 @@ export const InputBar = memo(function InputBar({
                             blurActiveAnnotationEditor(document);
                             blurDraftEditor(editor);
                           }
-                          setCollapsedSessionId(collapsed ? undefined : sessionId);
+                          keyboard?.setDraftCollapsed(!collapsed);
                         }}
                       />
                     </Tooltip>

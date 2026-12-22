@@ -100,6 +100,7 @@ export function VoiceInputButton({
   blocks,
   tray,
   sessionId,
+  draftCollapsed = false,
   inputActions,
   useInput,
   useSession,
@@ -123,7 +124,7 @@ export function VoiceInputButton({
       s.removed ||
       (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
   );
-  const locked = blocked || busy || sessionLocked;
+  const locked = blocked || busy || sessionLocked || draftCollapsed;
   useLayoutEffect(() => {
     voice.setAudioFormat(voiceStatus.audioFormat);
   }, [voice, voiceStatus.audioFormat]);

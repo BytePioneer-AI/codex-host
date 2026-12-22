@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemotePeerSwitchTargetResult } from "@codexhost/shared-contracts";
 import {
   ComputerSwitcher,
-  HOST_SWITCH_ELAPSED_TICK_MS,
   HOST_SWITCH_FAILED_EVENT,
   HOST_SWITCH_INDICATOR_DELAY_MS,
   HOST_SWITCH_SLOW_LABEL_MS,
@@ -154,7 +153,7 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
     return match;
   }
 
-  it("shows 3x3 dot-grid loading, delays sidebar transition & elapsed timer by 150ms, and ticks live seconds", async () => {
+  it("shows 3x3 dot-grid loading, delays sidebar transition by 150ms, and does not render an elapsed timer", async () => {
     const deferred = createDeferred<RemotePeerSwitchTargetResult>();
     const switchSpy = vi.spyOn(remotePeersApi, "switchTarget").mockReturnValue(deferred.promise);
     const navigatedUrls: string[] = [];
@@ -171,7 +170,7 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
     expect(trigger.disabled).toBe(false);
     expect(trigger.dataset.switching).toBe("true");
     expect(trigger.getAttribute("aria-busy")).toBe("true");
-    expect(trigger.textContent).toContain("US VPS");
+    expect(trigger.textContent).toBe("US VPS");
     expect(trigger.querySelector('[data-shimmer="true"]')).not.toBeNull();
     const dotGrid = trigger.querySelector("[data-dot-grid-loader]");
     expect(dotGrid).not.toBeNull();
@@ -179,18 +178,13 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
     expect(trigger.querySelector("[data-switch-elapsed]")).toBeNull();
     expect(document.documentElement.getAttribute("data-host-switching")).toBeNull();
 
-    // 150ms threshold activates sidebar transition attribute and elapsed timer
+    // 150ms threshold activates sidebar transition attribute without rendering any elapsed seconds
     await act(async () => {
       vi.advanceTimersByTime(HOST_SWITCH_INDICATOR_DELAY_MS);
     });
     expect(document.documentElement.getAttribute("data-host-switching")).toBe("true");
-    expect(trigger.querySelector("[data-switch-elapsed]")?.textContent).toBe("0.1s");
-
-    // Elapsed timer ticks smoothly every 100ms
-    await act(async () => {
-      vi.advanceTimersByTime(HOST_SWITCH_ELAPSED_TICK_MS * 5);
-    });
-    expect(trigger.querySelector("[data-switch-elapsed]")?.textContent).toBe("0.7s");
+    expect(trigger.querySelector("[data-switch-elapsed]")).toBeNull();
+    expect(trigger.textContent).toBe("US VPS");
 
     // Resolve switchTarget and issue navigation; loading must NOT reset early
     await act(async () => {
@@ -201,15 +195,16 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
     expect(navigatedUrls).toHaveLength(1);
     expect(navigatedUrls[0]).toContain("https://vps.example.com/");
     expect(trigger.dataset.switching).toBe("true");
-    expect(trigger.textContent).toContain("US VPS");
+    expect(trigger.textContent).toBe("US VPS");
     expect(document.documentElement.getAttribute("data-host-switching")).toBe("true");
 
-    // After 1.5s accessible label upgrades to Connecting while timer keeps advancing
+    // After 1.5s accessible label upgrades to Connecting without rendering elapsed seconds
     await act(async () => {
       vi.advanceTimersByTime(HOST_SWITCH_SLOW_LABEL_MS);
     });
     expect(trigger.getAttribute("aria-label")).toBe("Connecting to US VPS…");
-    expect(trigger.querySelector("[data-switch-elapsed]")?.textContent).toBe("2.1s");
+    expect(trigger.querySelector("[data-switch-elapsed]")).toBeNull();
+    expect(trigger.textContent).toBe("US VPS");
   });
 
   it("allows reopening menu during slow switch, switching to another peer without race leaks, and cancelling via current host", async () => {
@@ -227,7 +222,7 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
     await renderSwitcher({ navigateToUrl: (url) => navigatedUrls.push(url) });
     const trigger = getTrigger();
 
-    // Start switching to US VPS and let elapsed timer appear
+    // Start switching to US VPS and let slow indicator activate
     await clickElement(trigger);
     await clickElement(findMenuItemByText("US VPS"));
     expect(signals).toHaveLength(1);
@@ -241,17 +236,17 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
     const vpsRow = findMenuItemByText("US VPS");
     expect(vpsRow.textContent).toContain("Switching…");
     expect(vpsRow.querySelector("[data-dot-grid-loader]")).not.toBeNull();
-    expect(vpsRow.querySelector("[data-switch-elapsed]")?.textContent).toBe("0.7s");
+    expect(vpsRow.querySelector("[data-switch-elapsed]")).toBeNull();
+    expect(vpsRow.textContent).not.toMatch(/\d+\.\ds/);
     const homeRow = findMenuItemByText("Home Studio");
     expect(homeRow.disabled).toBe(false);
     expect(findMenuItemByText("Offline Box").disabled).toBe(true);
 
-    // Switch to Home Studio instead -> aborts first request and resets elapsed timer
+    // Switch to Home Studio instead -> aborts first request
     await clickElement(homeRow);
     expect(signals[0]?.aborted).toBe(true);
     expect(signals).toHaveLength(2);
-    expect(trigger.textContent).toContain("Home Studio");
-    expect(trigger.querySelector("[data-switch-elapsed]")).toBeNull();
+    expect(trigger.textContent).toBe("Home Studio");
 
     // Stale resolution from first request must be ignored
     await act(async () => {
@@ -259,9 +254,9 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
       await Promise.resolve();
     });
     expect(navigatedUrls).toHaveLength(0);
-    expect(trigger.textContent).toContain("Home Studio");
+    expect(trigger.textContent).toBe("Home Studio");
 
-    // Let second enter navigating phase and start elapsed timer, then cancel by selecting current host
+    // Let second enter navigating phase and slow indicator, then cancel by selecting current host
     await act(async () => {
       vi.advanceTimersByTime(HOST_SWITCH_INDICATOR_DELAY_MS + 200);
       second.resolve({ ok: true, url: "https://home.example.com/" });
@@ -269,7 +264,7 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
       await Promise.resolve();
     });
     expect(navigatedUrls).toEqual(["https://home.example.com/"]);
-    expect(trigger.querySelector("[data-switch-elapsed]")?.textContent).toBe("0.3s");
+    expect(document.documentElement.getAttribute("data-host-switching")).toBe("true");
 
     await clickElement(trigger);
     await clickElement(findMenuItemByText("Work Mac"));
@@ -277,7 +272,6 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
     expect(stopSpy).toHaveBeenCalledTimes(1);
     expect(trigger.dataset.switching).toBeUndefined();
     expect(trigger.querySelector("[data-dot-grid-loader]")).toBeNull();
-    expect(trigger.querySelector("[data-switch-elapsed]")).toBeNull();
     expect(trigger.textContent).toContain("Work Mac");
     expect(document.documentElement.getAttribute("data-host-switching")).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
@@ -305,7 +299,6 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
       vi.advanceTimersByTime(HOST_SWITCH_TIMEOUT_MS);
     });
     expect(trigger.dataset.switching).toBeUndefined();
-    expect(trigger.querySelector("[data-switch-elapsed]")).toBeNull();
     expect(trigger.textContent).toContain("Work Mac");
     expect(document.documentElement.getAttribute("data-host-switching")).toBeNull();
     expect(document.body.textContent).toContain(
@@ -319,7 +312,6 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
       vi.advanceTimersByTime(HOST_SWITCH_INDICATOR_DELAY_MS);
     });
     expect(document.documentElement.getAttribute("data-host-switching")).toBe("true");
-    expect(trigger.querySelector("[data-switch-elapsed]")?.textContent).toBe("0.1s");
     await act(async () => {
       window.dispatchEvent(
         new CustomEvent<HostSwitchFailedEventDetail>(HOST_SWITCH_FAILED_EVENT, {
@@ -328,7 +320,6 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
       );
     });
     expect(trigger.dataset.switching).toBeUndefined();
-    expect(trigger.querySelector("[data-switch-elapsed]")).toBeNull();
     expect(document.documentElement.getAttribute("data-host-switching")).toBeNull();
     expect(document.body.textContent).toContain("Could not switch computer: TLS handshake failed");
 
@@ -343,7 +334,6 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
       window.dispatchEvent(new Event("pagehide"));
     });
     expect(trigger.dataset.switching).toBeUndefined();
-    expect(trigger.querySelector("[data-switch-elapsed]")).toBeNull();
     expect(document.documentElement.getAttribute("data-host-switching")).toBeNull();
 
     await act(async () => {

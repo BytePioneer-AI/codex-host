@@ -3682,6 +3682,7 @@ function WorkspaceBrowserContent({
   const renameInputId = useId();
   const renamePathId = useId();
   const renameErrorId = useId();
+  const renameSubmitErrorId = useId();
   const [renameTarget, setRenameTarget] = useState<WorkspaceRenameTarget | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [defaultHarnessTarget, setDefaultHarnessTarget] = useState<{
@@ -4271,7 +4272,8 @@ function WorkspaceBrowserContent({
           aria-describedby={
             [
               renameTarget?.path ? renamePathId : undefined,
-              renameDuplicate || renameError !== null ? renameErrorId : undefined,
+              renameDuplicate ? renameErrorId : undefined,
+              renameError !== null ? renameSubmitErrorId : undefined,
             ]
               .filter(Boolean)
               .join(" ") || undefined
@@ -4319,7 +4321,7 @@ function WorkspaceBrowserContent({
           </div>
         )}
         {renameError !== null && (
-          <div id={renameErrorId} className={css.renameError} role="alert">
+          <div id={renameSubmitErrorId} className={css.renameError} role="alert">
             {renameError}
           </div>
         )}

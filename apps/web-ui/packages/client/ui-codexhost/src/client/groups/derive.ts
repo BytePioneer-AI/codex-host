@@ -873,7 +873,10 @@ export function resolveGroupEditorWorktreeState(input: {
 }
 
 function normalizeWorkspacePathKey(path: string): string {
-  const normalized = path.trim().replaceAll("\\", "/").replace(/\/+$/u, "");
+  const replaced = path.trim().replaceAll("\\", "/");
+  if (replaced === "") return "";
+  const stripped = replaced.replace(/\/+$/u, "");
+  const normalized = stripped === "" ? "/" : stripped;
   return /^[A-Za-z]:/u.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 

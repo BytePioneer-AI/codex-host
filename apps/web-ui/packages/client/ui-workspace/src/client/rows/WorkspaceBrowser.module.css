@@ -960,8 +960,8 @@
 .renameFieldLabel {
   margin-bottom: 6px;
   font-size: var(--dsw-font-xxs-12-font-size);
-  font-weight: 500;
-  line-height: 18px;
+  font-weight: var(--dsw-font-ui-weight);
+  line-height: var(--dsw-font-xxs-12-line-height);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -1020,7 +1020,7 @@
   margin-top: 10px;
   min-width: 0;
   font-size: var(--dsw-font-xxs-12-font-size);
-  line-height: 18px;
+  line-height: var(--dsw-font-xxs-12-line-height);
   color: var(--dsw-alias-label-secondary);
 }
 

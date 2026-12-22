@@ -29,11 +29,17 @@ describe("resolveGroupWorkspaceLabel", () => {
           title: "VPS Backend",
           remote: { hostId: "remote-peer:vps", displayName: "VPS", state: "connected" },
         }),
+        makeWorkspace({
+          workspaceId: "ws-root",
+          path: "/",
+          title: "RootFS",
+        }),
       ],
     };
 
     expect(resolveGroupWorkspaceLabel("f:/projects/team-a/app/", snapshot)).toBe("Storefront Web");
     expect(resolveGroupWorkspaceLabel("/srv/app", snapshot, "remote-peer:vps")).toBe("VPS Backend");
+    expect(resolveGroupWorkspaceLabel("/", snapshot)).toBe("RootFS");
     // Does not leak remote alias onto a local room with the same POSIX path.
     expect(resolveGroupWorkspaceLabel("/srv/app", snapshot)).toBe("app");
   });

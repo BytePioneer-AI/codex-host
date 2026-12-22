@@ -486,6 +486,7 @@ it("SWITCH_TOKEN_SCRIPT skips reload when login reports unchanged and reloads ot
         },
       },
       sessionStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, value: string) => storage.set(key, value),
       },
       addEventListener: () => {},
@@ -541,6 +542,74 @@ it("SWITCH_TOKEN_SCRIPT skips reload when login reports unchanged and reloads ot
     json: async () => ({ error: { code: "auth/invalid-token" } }),
   });
   assert.equal(rejected.reloaded, 0);
+});
+
+it("SWITCH_TOKEN_SCRIPT reloads on hashchange when unchanged login updates #return=", async () => {
+  const inlineJs = SWITCH_TOKEN_SCRIPT.replace(/^<script>/u, "").replace(/<\/script>$/u, "");
+  let reloaded = 0;
+  const listeners = new Map<string, () => void>();
+  const storage = new Map<string, string>();
+  const location = {
+    href: "https://peer.example.com/#token=tok-123&return=http%3A%2F%2F127.0.0.1%3A4400&returnName=MacA",
+    origin: "https://peer.example.com",
+    reload: () => {
+      reloaded += 1;
+    },
+  };
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    location,
+    history: {
+      replaceState: (_state: unknown, _title: string, nextHref: string) => {
+        location.href = nextHref;
+      },
+    },
+    sessionStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    },
+    addEventListener: (event: string, listener: () => void) => {
+      listeners.set(event, listener);
+    },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ ok: true, unchanged: true }),
+    }),
+  };
+
+  const flush = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  vm.runInNewContext(inlineJs, sandbox);
+  await flush();
+  assert.equal(reloaded, 0);
+  assert.ok(
+    storage.get("codexhost.computerSwitcher.returnTarget.v1")?.includes("http://127.0.0.1:4400"),
+  );
+
+  const onHashChange = listeners.get("hashchange");
+  assert.ok(onHashChange);
+
+  // Same #return= target on hashchange keeps skipping reload.
+  location.href =
+    "https://peer.example.com/#token=tok-123&return=http%3A%2F%2F127.0.0.1%3A4400&returnName=MacA";
+  onHashChange();
+  await flush();
+  assert.equal(reloaded, 0);
+
+  // Different #return= target on hashchange reloads so mounted ComputerSwitcher refreshes.
+  location.href =
+    "https://peer.example.com/#token=tok-123&return=http%3A%2F%2F127.0.0.1%3A4500&returnName=MacB";
+  onHashChange();
+  await flush();
+  assert.equal(reloaded, 1);
+  assert.ok(
+    storage.get("codexhost.computerSwitcher.returnTarget.v1")?.includes("http://127.0.0.1:4500"),
+  );
+  assert.equal(location.href, "https://peer.example.com/");
 });
 
 it("resolvePeerSwitchTarget reuses verified HTTP readiness without redundant probe", async () => {

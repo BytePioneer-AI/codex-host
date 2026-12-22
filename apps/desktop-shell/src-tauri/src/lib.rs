@@ -951,7 +951,9 @@ fn web_event(app: &AppHandle, event: WebEvent) {
             return;
         }
         WebEvent::Reconnecting => {
-            if matches!(view.page, Page::Web) && view.active_origin.is_some() {
+            if matches!(view.page, Page::Web)
+                && (view.active_origin.is_some() || view.has_pending_remote_switch())
+            {
                 return;
             }
             view.pending_switch = None;
@@ -959,7 +961,9 @@ fn web_event(app: &AppHandle, event: WebEvent) {
             Status::Reconnecting
         }
         WebEvent::Error(message) => {
-            if matches!(view.page, Page::Web) && view.active_origin.is_some() {
+            if matches!(view.page, Page::Web)
+                && (view.active_origin.is_some() || view.has_pending_remote_switch())
+            {
                 return;
             }
             view.pending_switch = None;

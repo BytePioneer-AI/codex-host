@@ -7,17 +7,15 @@
   max-width: 100%;
   align-items: center;
   gap: 6px;
-  min-height: calc(24px + var(--dsh-content-font-delta, 0px));
   padding: 0;
   border: 0;
   background: none;
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: var(--dsh-content-font-size-secondary, var(--dsw-font-xs-13-font-size));
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  font-size: var(--dsh-content-font-size, 14px);
   text-align: left;
   cursor: pointer;
-  transition: color var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition: color 100ms ease;
 }
 
 @media (hover: hover) {
@@ -129,9 +127,6 @@
 .body:not([hidden]):not(.expandedBody) > .content {
   flex: 0 0 auto;
   min-width: 0;
-  margin-left: calc(7px + var(--dsh-content-font-delta, 0px) / 2);
-  padding: 2px 0 4px 14px;
-  border-left: 0.5px solid var(--dsw-alias-border-l2);
 }
 
 .label {
@@ -188,7 +183,7 @@
   flex-shrink: 0;
 }
 .content > :not([hidden]):not(:empty) ~ :not([hidden]):not(:empty) {
-  margin-top: var(--dsh-chat-flow-gap, 4px);
+  margin-top: var(--dsh-chat-flow-gap, 6px);
 }
 .expandedBody {
   max-height: none;

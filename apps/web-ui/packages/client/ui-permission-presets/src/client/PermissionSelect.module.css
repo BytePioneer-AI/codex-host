@@ -10,15 +10,15 @@
   border-radius: var(--dsw-radius-sm);
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: var(--dsw-font-xs-13-font-size);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
   line-height: 18px;
   font-weight: 450;
   letter-spacing: var(--dsw-tracking-control, -0.006em);
   cursor: pointer;
   transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .trigger:hover:not(:disabled) {
@@ -27,7 +27,8 @@
 }
 
 .trigger.triggerDangerous:not(:disabled) {
-  color: var(--dsw-alias-state-warn-label);
+  /* Warm orange, not the yellowish amber warn token (matches the Codex full-access chip). */
+  color: rgb(242, 128, 72);
 }
 
 .trigger.triggerDangerous .chevron {

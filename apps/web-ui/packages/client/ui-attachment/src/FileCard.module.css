@@ -4,18 +4,17 @@
   align-items: center;
   gap: 10px;
   width: 240px;
-  height: 60px;
+  height: 64px;
   padding: 0 12px;
-  border: 0;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-settings-subpanel-fill);
-  box-shadow: var(--dsw-elevation-settings-control);
+  border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-specific-input-major, transparent);
   box-sizing: border-box;
   text-align: left;
 }
 
 .failed {
-  box-shadow: inset 0 0 0 1px var(--dsw-alias-state-error-primary);
+  border-color: var(--dsw-alias-state-error-primary, #d54941);
 }
 
 .icon {

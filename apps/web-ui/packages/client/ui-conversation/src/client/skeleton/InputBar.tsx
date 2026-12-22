@@ -1233,7 +1233,7 @@ export const InputBar = memo(function InputBar({
                       onMouseDown={keepFocus}
                       onClick={onToggleCommandMenu}
                     >
-                      <IconPlusOutlineMedium size={16} />
+                      <IconPlusOutlineMedium size={14} />
                     </button>
                   </Tooltip>
                 </div>

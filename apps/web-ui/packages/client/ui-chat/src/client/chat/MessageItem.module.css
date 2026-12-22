@@ -44,8 +44,8 @@
   --dsh-chat-viewport-width: initial;
   max-width: 100%;
   background: var(--dsw-specific-bubble);
-  border-radius: var(--dsw-radius-xl);
-  padding: 9px 14px;
+  border-radius: var(--dsw-radius-panel);
+  padding: 10px 16px;
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(23px + var(--dsh-content-font-delta, 0px));
   letter-spacing: 0;

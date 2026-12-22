@@ -6,14 +6,11 @@
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 6px;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: inherit;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .entryBusy {
@@ -24,13 +21,12 @@
 }
 
 .elapsed {
-  font-size: var(--dsw-font-xxs-12-font-size);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .entry:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
 }
 
 .entry:disabled {

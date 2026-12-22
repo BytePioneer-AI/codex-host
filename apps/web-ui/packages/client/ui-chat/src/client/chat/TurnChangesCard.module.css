@@ -1,14 +1,12 @@
 .card {
   margin: 8px 0;
-  border: 0;
-  border-radius: var(--dsw-alias-settings-card-radius);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
   corner-shape: round;
-  background: var(--dsw-alias-bg-layer-2);
-  box-shadow: var(--dsw-elevation-settings-card);
   color: var(--dsw-alias-label-primary);
-  font-size: var(--dsh-content-font-size-secondary, var(--dsw-font-xs-13-font-size));
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) + 2px);
   line-height: 20px;
-  --dsh-change-stat-font-size: var(--dsw-font-xxs-12-font-size);
+  --dsh-change-stat-font-size: calc(var(--dsh-content-font-size-secondary, 13px) + 1px);
   --dsw-alias-state-success-primary: var(--dsw-alias-file-diff-added-marker);
   --dsw-alias-state-error-primary: var(--dsw-alias-file-diff-deleted-marker);
   overflow: hidden;
@@ -17,8 +15,8 @@
 .header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 12px;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -27,11 +25,11 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--dsw-radius-sm);
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
   corner-shape: round;
-  background: var(--dsw-alias-settings-subpanel-fill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -45,7 +43,7 @@
 
 .title {
   overflow: hidden;
-  font-weight: 500;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -86,26 +84,17 @@
 
 .review {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--dsw-radius-sm);
+  padding: 4px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
   corner-shape: round;
-  background: var(--dsw-alias-settings-control-fill);
-  box-shadow: var(--dsw-elevation-settings-control);
-  font-size: var(--dsw-font-xxs-12-font-size);
+  font-size: var(--dsh-content-font-size, 14px);
   font-weight: 500;
   white-space: nowrap;
 }
 
 @media (hover: hover) {
-  .review:hover {
-    background: var(--dsw-alias-settings-control-fill);
-    box-shadow: var(--dsw-elevation-settings-control-hover);
-  }
-
+  .review:hover,
   .fileHead:hover,
   .openFile:hover,
   .more:hover {
@@ -146,8 +135,7 @@
 .files {
   margin: 0;
   padding: 0;
-  border-top: 0.5px solid var(--dsw-alias-border-l1);
-  background: var(--dsw-alias-settings-subpanel-fill);
+  border-top: 1px solid var(--dsw-alias-border-l2);
   list-style: none;
 }
 

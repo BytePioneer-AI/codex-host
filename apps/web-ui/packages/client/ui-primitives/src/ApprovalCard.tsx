@@ -6,7 +6,6 @@ import {
   IconShieldOutlineRegular,
 } from "./icons/index.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
-import { Tag } from "./Tag.tsx";
 import { focusWithoutRing } from "./focus.ts";
 import { isBehindModal, topModal } from "./useModalLayer.ts";
 import css from "./ApprovalCard.module.css";
@@ -254,30 +253,30 @@ export function ApprovalCard({
   }, [busy]);
 
   const allowMenuItems = useMemo<MenuItem[]>(() => {
-    if (secondaryAllows.length <= 1) return [];
-    return secondaryAllows.map((action) => ({
+    if (primaryAllow === undefined || secondaryAllows.length === 0) return [];
+    return [primaryAllow, ...secondaryAllows].map((action) => ({
       id: action.id,
       label: action.label,
       disabled: busy,
     }));
-  }, [secondaryAllows, busy]);
+  }, [primaryAllow, secondaryAllows, busy]);
 
   const denyMenuItems = useMemo<MenuItem[]>(() => {
-    if (secondaryDenies.length <= 1) return [];
-    return secondaryDenies.map((action) => ({
+    if (primaryDeny === undefined || secondaryDenies.length === 0) return [];
+    return [primaryDeny, ...secondaryDenies].map((action) => ({
       id: action.id,
       label: action.label,
       disabled: busy,
     }));
-  }, [secondaryDenies, busy]);
+  }, [primaryDeny, secondaryDenies, busy]);
 
   const actionById = useMemo(
     () => new Map(actions.map((action) => [action.id, action])),
     [actions],
   );
 
-  const allowMenuActive = allowMenuOpen && secondaryAllows.length > 1;
-  const denyMenuActive = denyMenuOpen && secondaryDenies.length > 1;
+  const allowMenuActive = allowMenuOpen && secondaryAllows.length > 0;
+  const denyMenuActive = denyMenuOpen && secondaryDenies.length > 0;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (busy || allowMenuActive || denyMenuActive) return;
@@ -335,106 +334,63 @@ export function ApprovalCard({
     parsedDiff.hasDiffText || Boolean(trimmedCommand) || pathList.length > 0 || hasCommandSlot;
   const hasBody = hasPrimarySurface || hasDetail;
 
-  const hasSecondaryActions = secondaryAllows.length > 0 || secondaryDenies.length > 0;
-  const riskTagTone = isTerminal ? "warning" : isFiles ? "info" : "neutral";
-
-  const triggerAction = (action: ApprovalCardAction): void => {
-    setAllowMenuOpen(false);
-    setDenyMenuOpen(false);
-    onAction(action);
-  };
-
-  const renderSecondaryAllows = () => {
-    if (secondaryAllows.length === 0) return null;
-    if (secondaryAllows.length === 1) {
-      const action = secondaryAllows[0]!;
+  const renderDenyAction = () => {
+    if (primaryDeny === undefined) return null;
+    if (secondaryDenies.length === 0) {
       return (
         <button
           type="button"
-          className={clsx(css.actionBtn, css.actionGhost)}
-          title={action.tooltip}
+          className={clsx(css.pill, css.pillOutline)}
+          title={primaryDeny.tooltip}
           disabled={busy}
-          onClick={() => triggerAction(action)}
+          onClick={() => {
+            setAllowMenuOpen(false);
+            setDenyMenuOpen(false);
+            onAction(primaryDeny);
+          }}
         >
-          <span className={css.btnLabel}>{action.label}</span>
+          <span className={css.btnLabel}>{primaryDeny.label}</span>
+          <kbd className={css.kbd} aria-hidden="true">
+            Esc
+          </kbd>
         </button>
       );
     }
 
-    const trigger = (
-      <button
-        type="button"
-        className={clsx(css.actionBtn, css.actionGhost)}
-        aria-label={labels.moreOptions}
-        aria-haspopup="menu"
-        aria-expanded={allowMenuOpen}
-        disabled={busy}
-        onClick={() => {
-          setDenyMenuOpen(false);
-          setAllowMenuOpen((open) => !open);
-        }}
-      >
-        <span className={css.btnLabel}>{labels.moreOptions}</span>
-        <IconChevronDownOutlineRegular size={13} />
-      </button>
-    );
-
-    return (
-      <Menu
-        open={allowMenuOpen}
-        onClose={() => {
-          setAllowMenuOpen(false);
-        }}
-        side="top"
-        align="start"
-        portal
-        compact
-        items={allowMenuItems}
-        onSelect={(id) => {
-          setAllowMenuOpen(false);
-          const chosen = actionById.get(id);
-          if (chosen !== undefined) onAction(chosen);
-        }}
-        anchor={trigger}
-        className={css.splitMenuAnchor}
-        listClassName={css.splitMenuList}
-      />
-    );
-  };
-
-  const renderSecondaryDenies = () => {
-    if (secondaryDenies.length === 0) return null;
-    if (secondaryDenies.length === 1) {
-      const action = secondaryDenies[0]!;
-      return (
+    const denySplitTrigger = (
+      <div className={clsx(css.splitGroup, css.splitOutline, busy && css.splitDisabled)}>
         <button
           type="button"
-          className={clsx(css.actionBtn, css.actionGhost)}
-          title={action.tooltip}
+          className={css.splitPrimary}
+          title={primaryDeny.tooltip}
           disabled={busy}
-          onClick={() => triggerAction(action)}
+          onClick={() => {
+            setAllowMenuOpen(false);
+            setDenyMenuOpen(false);
+            onAction(primaryDeny);
+          }}
         >
-          <span className={css.btnLabel}>{action.label}</span>
+          <span className={css.btnLabel}>{primaryDeny.label}</span>
+          <kbd className={css.kbd} aria-hidden="true">
+            Esc
+          </kbd>
         </button>
-      );
-    }
-
-    const trigger = (
-      <button
-        type="button"
-        className={clsx(css.actionBtn, css.actionGhost)}
-        aria-label={`${primaryDeny?.label ?? ""} · ${labels.moreOptions}`}
-        aria-haspopup="menu"
-        aria-expanded={denyMenuOpen}
-        disabled={busy}
-        onClick={() => {
-          setAllowMenuOpen(false);
-          setDenyMenuOpen((open) => !open);
-        }}
-      >
-        <span className={css.btnLabel}>{labels.moreOptions}</span>
-        <IconChevronDownOutlineRegular size={13} />
-      </button>
+        <span className={css.splitDivider} aria-hidden="true" />
+        <button
+          type="button"
+          className={css.splitCaret}
+          aria-label={`${primaryDeny.label} · ${labels.moreOptions}`}
+          aria-haspopup="menu"
+          aria-expanded={denyMenuOpen}
+          disabled={busy}
+          onClick={() => {
+            setAllowMenuOpen(false);
+            setDenyMenuOpen((open) => !open);
+          }}
+        >
+          <IconChevronDownOutlineRegular size={13} />
+        </button>
+      </div>
     );
 
     return (
@@ -444,7 +400,7 @@ export function ApprovalCard({
           setDenyMenuOpen(false);
         }}
         side="top"
-        align="start"
+        align="end"
         portal
         compact
         items={denyMenuItems}
@@ -453,46 +409,92 @@ export function ApprovalCard({
           const chosen = actionById.get(id);
           if (chosen !== undefined) onAction(chosen);
         }}
-        anchor={trigger}
+        anchor={denySplitTrigger}
         className={css.splitMenuAnchor}
         listClassName={css.splitMenuList}
       />
     );
   };
 
-  const renderDenyAction = () => {
-    if (primaryDeny === undefined) return null;
-    return (
-      <button
-        type="button"
-        className={clsx(css.actionBtn, css.actionOutline)}
-        title={primaryDeny.tooltip}
-        disabled={busy}
-        onClick={() => triggerAction(primaryDeny)}
-      >
-        <span className={css.btnLabel}>{primaryDeny.label}</span>
-        <kbd className={css.kbd} aria-hidden="true">
-          Esc
-        </kbd>
-      </button>
-    );
-  };
-
   const renderPrimaryAllow = () => {
     if (primaryAllow === undefined) return null;
+    if (secondaryAllows.length === 0) {
+      return (
+        <button
+          type="button"
+          className={clsx(css.pill, css.pillPrimary)}
+          title={primaryAllow.tooltip}
+          disabled={busy}
+          onClick={() => {
+            setAllowMenuOpen(false);
+            setDenyMenuOpen(false);
+            onAction(primaryAllow);
+          }}
+        >
+          <span className={css.btnLabel}>{primaryAllow.label}</span>
+          <kbd className={css.kbd} aria-hidden="true">
+            ↵
+          </kbd>
+        </button>
+      );
+    }
+
+    const splitTrigger = (
+      <div className={clsx(css.splitGroup, busy && css.splitDisabled)}>
+        <button
+          type="button"
+          className={css.splitPrimary}
+          title={primaryAllow.tooltip}
+          disabled={busy}
+          onClick={() => {
+            setAllowMenuOpen(false);
+            setDenyMenuOpen(false);
+            onAction(primaryAllow);
+          }}
+        >
+          <span className={css.btnLabel}>{primaryAllow.label}</span>
+          <kbd className={css.kbd} aria-hidden="true">
+            ↵
+          </kbd>
+        </button>
+        <span className={css.splitDivider} aria-hidden="true" />
+        <button
+          type="button"
+          className={css.splitCaret}
+          aria-label={`${primaryAllow.label} · ${labels.moreOptions}`}
+          aria-haspopup="menu"
+          aria-expanded={allowMenuOpen}
+          disabled={busy}
+          onClick={() => {
+            setDenyMenuOpen(false);
+            setAllowMenuOpen((open) => !open);
+          }}
+        >
+          <IconChevronDownOutlineRegular size={13} />
+        </button>
+      </div>
+    );
+
     return (
-      <button
-        type="button"
-        className={clsx(css.actionBtn, css.actionPrimary)}
-        title={primaryAllow.tooltip}
-        disabled={busy}
-        onClick={() => triggerAction(primaryAllow)}
-      >
-        <span className={css.btnLabel}>{primaryAllow.label}</span>
-        <kbd className={css.kbd} aria-hidden="true">
-          ↵
-        </kbd>
-      </button>
+      <Menu
+        open={allowMenuOpen}
+        onClose={() => {
+          setAllowMenuOpen(false);
+        }}
+        side="top"
+        align="end"
+        portal
+        compact
+        items={allowMenuItems}
+        onSelect={(id) => {
+          setAllowMenuOpen(false);
+          const chosen = actionById.get(id);
+          if (chosen !== undefined) onAction(chosen);
+        }}
+        anchor={splitTrigger}
+        className={css.splitMenuAnchor}
+        listClassName={css.splitMenuList}
+      />
     );
   };
 
@@ -521,12 +523,8 @@ export function ApprovalCard({
         data-approval-risk={isTerminal ? "elevated" : "standard"}
       >
         <div className={css.header}>
-          <div className={css.headerMain}>
-            <span
-              className={css.categoryIcon}
-              data-risk={isTerminal ? "elevated" : undefined}
-              aria-hidden="true"
-            >
+          <div className={css.eyebrow} data-risk={isTerminal ? "elevated" : undefined}>
+            <span className={css.categoryIcon} aria-hidden="true">
               {isTerminal ? (
                 <TerminalGlyph />
               ) : isFiles ? (
@@ -535,11 +533,9 @@ export function ApprovalCard({
                 <IconShieldOutlineRegular size={15} />
               )}
             </span>
-            <div className={css.headline}>{headline}</div>
+            <span className={css.categoryLabel}>{categoryLabel}</span>
           </div>
-          <Tag tone={riskTagTone} className={css.riskTag}>
-            {categoryLabel}
-          </Tag>
+          <div className={css.headline}>{headline}</div>
         </div>
 
         {hasBody && (
@@ -690,16 +686,8 @@ export function ApprovalCard({
           className={css.footer}
           data-action-count={(primaryDeny ? 1 : 0) + (primaryAllow ? 1 : 0)}
         >
-          {hasSecondaryActions && (
-            <div className={css.footerSecondary}>
-              {renderSecondaryAllows()}
-              {renderSecondaryDenies()}
-            </div>
-          )}
-          <div className={css.footerPrimary}>
-            {renderDenyAction()}
-            {renderPrimaryAllow()}
-          </div>
+          {renderDenyAction()}
+          {renderPrimaryAllow()}
         </div>
       </section>
     </div>

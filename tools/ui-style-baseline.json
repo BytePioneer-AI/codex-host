@@ -40,7 +40,7 @@
       "duration": 2
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/ChatGroupSeat.module.css": {
-      "duration": 1
+      "duration": 2
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/ChatMarkdown.module.css": {
       "color": 1,
@@ -56,7 +56,7 @@
       "radius": 1
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/GenericCommandCard.module.css": {
-      "radius": 1
+      "radius": 2
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/GroupContextMessage.module.css": {
       "font-size": 4,
@@ -101,8 +101,8 @@
       "radius": 1
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/TurnChangesCard.module.css": {
-      "duration": 3,
-      "radius": 1
+      "radius": 4,
+      "duration": 3
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/TurnNavigator.module.css": {
       "radius": 2,
@@ -110,7 +110,7 @@
       "font-size": 2
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/TurnProcessNodeView.module.css": {
-      "duration": 1
+      "duration": 2
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/TurnTriggerNodeView.module.css": {
       "duration": 3
@@ -129,8 +129,8 @@
       "font-size": 4
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/DesktopScreenshot.module.css": {
-      "font-size": 3,
-      "radius": 1
+      "radius": 2,
+      "font-size": 4
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/DesktopScreenshotButton.tsx": {
       "inline-svg": 1
@@ -655,8 +655,8 @@
     },
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css": {
       "font-size": 8,
-      "duration": 2,
-      "radius": 2
+      "duration": 4,
+      "radius": 4
     },
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx": {
       "inline-svg": 4
@@ -704,30 +704,32 @@
       "shadow": 4
     },
     "apps/web-ui/packages/client/ui-model-selection/src/client/FastToggle.module.css": {
+      "duration": 1,
       "font-size": 1
     },
     "apps/web-ui/packages/client/ui-model-selection/src/client/FastToggle.tsx": {
       "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-model-selection/src/client/HarnessSelect.module.css": {
-      "radius": 8,
+      "radius": 9,
+      "duration": 3,
       "font-size": 2,
-      "duration": 2,
       "color": 1
     },
     "apps/web-ui/packages/client/ui-model-selection/src/client/HarnessSelect.tsx": {
       "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-model-selection/src/client/ModelSelect.module.css": {
-      "duration": 3,
-      "font-size": 6
+      "font-size": 7,
+      "duration": 4
     },
     "apps/web-ui/packages/client/ui-model-selection/src/client/ModelSelect.tsx": {
       "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-permission-presets/src/client/PermissionSelect.module.css": {
-      "font-size": 2,
-      "duration": 1
+      "font-size": 3,
+      "duration": 2,
+      "color": 1
     },
     "apps/web-ui/packages/client/ui-permission-presets/src/client/PermissionSelect.tsx": {
       "inline-svg": 1
@@ -743,6 +745,11 @@
       "font-size": 52,
       "duration": 2,
       "radius": 1
+    },
+    "apps/web-ui/packages/client/ui-primitives/src/ApprovalCard.module.css": {
+      "font-size": 18,
+      "radius": 9,
+      "duration": 1
     },
     "apps/web-ui/packages/client/ui-primitives/src/Button.module.css": {
       "font-size": 2
@@ -1002,7 +1009,7 @@
       "duration": 2
     },
     "apps/web-ui/packages/client/ui-tool/src/client/tool/components/ToolRow.module.css": {
-      "radius": 2,
+      "radius": 3,
       "duration": 2,
       "font-size": 1
     },

@@ -294,11 +294,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
           const active = this.pendingArchives.get(sessionId) === request;
           // Restoring the root cancels only its optimistic overlay; a detached tree request
           // still reconciles the descendants it confirmed.
-          const detachedTree =
-            !active &&
-            scope === "tree" &&
-            request.detachedByRestore === true &&
-            this.pendingArchives.get(sessionId) === undefined;
+          const detachedTree = !active && scope === "tree" && request.detachedByRestore === true;
           if (result.ok && (active || detachedTree)) {
             // Apply this write only: complete unary sets can predate other writes or frames.
             if (scope === "tree") {

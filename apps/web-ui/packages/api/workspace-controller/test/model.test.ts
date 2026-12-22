@@ -614,6 +614,45 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
   });
 
+  it("merges detached tree descendants when a newer archive request is pending", async () => {
+    const resolvers: Array<(value: { ok: true; value: { archivedSessionIds: string[] } }) => void> =
+      [];
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const unarchiveSessionMock = vi.fn(async () => ({
+      ok: true as const,
+      value: { archivedSessionIds: [] },
+    }));
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+        unarchiveSession: unarchiveSessionMock as unknown as WorkspaceRemote["unarchiveSession"],
+      }),
+    );
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: [child] });
+
+    const tree = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    await model.unarchiveSession(root);
+    // A newer single archive occupies the pending slot before the detached tree reply lands.
+    const single = model.archiveSession(root);
+    await Promise.resolve();
+
+    resolvers[0]?.({ ok: true, value: { archivedSessionIds: ["child"] } });
+    await tree;
+    // The newer pending request still overlays its optimistic root on the snapshot.
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["child", "root"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
+
+    resolvers[1]?.({ ok: true, value: { archivedSessionIds: ["root"] } });
+    await single;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["child", "root"]);
+  });
+
   it("shares one request for repeated equivalent options", async () => {
     let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
     const archiveSessionMock = vi.fn(

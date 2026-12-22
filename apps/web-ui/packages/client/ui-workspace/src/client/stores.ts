@@ -35,6 +35,8 @@ type WorkspaceViewState = {
   sectionExpansion?: Record<string, boolean>;
   /** Saved manual root order per Workspace group. */
   sessionOrderByAccount: Record<string, string[]>;
+  /** Saved manual Recents entry order (`s:<sessionId>` / `g:<roomId>`) within active-priority buckets. */
+  recentOrder?: string[];
   /** Archived-row visibility for the current page; page startup resets it to 'default'. */
   archivedFilter?: ArchivedFilter;
   /** Browser-local top-level sidebar block order; unknown/deleted keys are pruned on read. */
@@ -74,6 +76,7 @@ type WorkspaceViewActions = {
   setProjectOrderBy: (draft: WorkspaceViewState, mode: ProjectOrderBy) => void;
   setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void;
   setSectionOrder: (draft: WorkspaceViewState, order: readonly string[]) => void;
+  setRecentOrder: (draft: WorkspaceViewState, order: readonly string[]) => void;
   setThreadsExpanded: (
     draft: WorkspaceViewState,
     ids: readonly string[],
@@ -148,16 +151,21 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       sectionExpansion: {},
       sectionOrder: [],
       sessionOrderByAccount: {},
+      recentOrder: [],
       archivedFilter: "default",
     }),
     persist: "dsh.workspace.view.v5",
     actions: {
       setOrderBy: (d, mode: SessionOrderBy, initialOrders, source) => {
-        if (mode === d.orderBy) return;
+        if (mode === d.orderBy) {
+          if (mode === "updated" && (d.recentOrder?.length ?? 0) > 0) d.recentOrder = [];
+          return;
+        }
         d.sessionOrderByAccount =
           mode === "manual"
             ? copySessionOrders(initialOrders, d.sessionOrderByAccount, source)
             : {};
+        if (mode === "updated") d.recentOrder = [];
         d.orderBy = mode;
       },
       setProjectOrderBy: (d, mode: ProjectOrderBy) => {
@@ -176,6 +184,9 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       },
       setSectionOrder: (d, order: readonly string[]) => {
         d.sectionOrder = [...order];
+      },
+      setRecentOrder: (d, order: readonly string[]) => {
+        d.recentOrder = [...order];
       },
       retainAccountKeys: (d, workspaceKeys: readonly string[]) => {
         const retained = new Set(workspaceKeys);

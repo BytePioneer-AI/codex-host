@@ -4,6 +4,8 @@ import {
   collectHiddenGroupMemberIds,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
+  recentDragOrder,
+  recentEntryKey,
   recentExpandCrossesWatermark,
   recentPaginatedCatalogWatermark,
   recentSidebarWindow,
@@ -629,4 +631,201 @@ it("counts idle group chats toward the Recents watermark but skips rooms with an
   ]) {
     assert.equal(crosses({}, activity, 940), true);
   }
+});
+
+it("applies manual drag order within each Recents active-priority bucket while keeping active conversations pinned on top", () => {
+  const sessions = [
+    recentRow("run-a", 200, { running: true }),
+    recentRow("run-b", 100, { running: true }),
+    recentRow("idle-1", 500),
+    recentRow("idle-2", 400),
+    recentRow("idle-3", 300),
+  ];
+  const rooms = [{ roomId: "grp-1", updatedAt: 450, memberThreadIds: [] }];
+
+  // Initial order: active bucket [run-a, run-b], ordinary bucket [idle-1, grp-1, idle-2, idle-3]
+  const initial = recentSidebarWindow(sessions, rooms, 10);
+  assert.deepEqual(
+    initial.entries.map((entry) => recentEntryKey(entry)),
+    ["s:run-a", "s:run-b", "s:idle-1", "g:grp-1", "s:idle-2", "s:idle-3"],
+  );
+
+  // Drag idle-3 before idle-1 inside the ordinary bucket
+  const candidates = initial.entries.map((entry) => ({
+    key: recentEntryKey(entry),
+    priority: entry.priority,
+    blank: entry.kind === "session" ? entry.node.blank : false,
+  }));
+  const orderAfterIdleDrag = recentDragOrder(
+    candidates,
+    [],
+    { key: "s:idle-3", priority: 2 },
+    { key: "s:idle-1", half: "before" },
+  );
+  assert.ok(orderAfterIdleDrag);
+
+  // Drag run-b before run-a inside the active running bucket; ordinary order must be preserved
+  const afterIdle = recentSidebarWindow(sessions, rooms, 10, undefined, undefined, {
+    manualOrder: orderAfterIdleDrag,
+  });
+  const afterIdleCandidates = afterIdle.entries.map((entry) => ({
+    key: recentEntryKey(entry),
+    priority: entry.priority,
+    blank: entry.kind === "session" ? entry.node.blank : false,
+  }));
+  const orderAfterBothDrags = recentDragOrder(
+    afterIdleCandidates,
+    orderAfterIdleDrag,
+    { key: "s:run-b", priority: 1 },
+    { key: "s:run-a", half: "before" },
+  );
+  assert.ok(orderAfterBothDrags);
+
+  const reordered = recentSidebarWindow(sessions, rooms, 10, undefined, undefined, {
+    manualOrder: orderAfterBothDrags,
+  });
+  assert.deepEqual(
+    reordered.entries.map((entry) => recentEntryKey(entry)),
+    ["s:run-b", "s:run-a", "s:idle-3", "s:idle-1", "g:grp-1", "s:idle-2"],
+  );
+
+  // Cross-bucket drag (ordinary onto running) is rejected so active-first ordering stays intact
+  assert.equal(
+    recentDragOrder(
+      afterIdleCandidates,
+      orderAfterBothDrags,
+      { key: "s:idle-2", priority: 2 },
+      { key: "s:run-a", half: "before" },
+    ),
+    undefined,
+  );
+
+  // If idle-2 starts running, it automatically floats into the running bucket; when it settles
+  // back to ordinary, it returns to its saved manual position after grp-1.
+  const promoted = recentSidebarWindow(
+    sessions.map((s) => (s.id === "idle-2" ? { ...s, running: true } : s)),
+    rooms,
+    10,
+    undefined,
+    undefined,
+    { manualOrder: orderAfterBothDrags },
+  );
+  assert.deepEqual(
+    promoted.entries.map((entry) => recentEntryKey(entry)),
+    ["s:run-b", "s:run-a", "s:idle-2", "s:idle-3", "s:idle-1", "g:grp-1"],
+  );
+
+  // Brand-new unranked entry (newer than manually ordered rows) surfaces at top of its bucket
+  // while older unranked overflow entries stay below manually ordered rows.
+  const withNewAndOld = recentSidebarWindow(
+    [...sessions, recentRow("brand-new", 900), recentRow("older-overflow", 50)],
+    rooms,
+    10,
+    undefined,
+    undefined,
+    { manualOrder: orderAfterBothDrags },
+  );
+  assert.deepEqual(
+    withNewAndOld.entries.map((entry) => recentEntryKey(entry)),
+    [
+      "s:run-b",
+      "s:run-a",
+      "s:brand-new",
+      "s:idle-3",
+      "s:idle-1",
+      "g:grp-1",
+      "s:idle-2",
+      "s:older-overflow",
+    ],
+  );
+
+  // Dragging a group room before a standalone session works symmetrically.
+  const orderAfterGroupDrag = recentDragOrder(
+    afterIdleCandidates,
+    orderAfterBothDrags,
+    { key: "g:grp-1", priority: 2 },
+    { key: "s:idle-3", half: "before" },
+  );
+  assert.ok(orderAfterGroupDrag);
+  const afterGroup = recentSidebarWindow(sessions, rooms, 10, undefined, undefined, {
+    manualOrder: orderAfterGroupDrag,
+  });
+  assert.deepEqual(
+    afterGroup.entries.map((entry) => recentEntryKey(entry)),
+    ["s:run-b", "s:run-a", "g:grp-1", "s:idle-3", "s:idle-1", "s:idle-2"],
+  );
+
+  // Reordering two active rows that already exist inside a larger manualOrder splices them
+  // in-place without overtaking unrelated ordinary entries ranked ahead of them.
+  const inPlaceActiveOrder = recentDragOrder(
+    [
+      { key: "s:idle-1", priority: 1 },
+      { key: "s:idle-2", priority: 1 },
+      { key: "s:idle-3", priority: 2 },
+    ],
+    ["s:idle-3", "s:idle-1", "s:idle-2"],
+    { key: "s:idle-2", priority: 1 },
+    { key: "s:idle-1", half: "before" },
+  );
+  assert.deepEqual(inPlaceActiveOrder, ["s:idle-3", "s:idle-2", "s:idle-1"]);
+});
+
+it("keeps intermediate unranked overflow rows below manual order when dragging an older targeted or expanded row", () => {
+  const sessions = Array.from({ length: 12 }, (_, idx) =>
+    recentRow(`s-${idx + 1}`, 1200 - idx * 100),
+  );
+
+  // s-10 is targeted while limit=5, so visible rows are [s-1..s-5, s-10] with s-6..s-9 hidden.
+  const initial = recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS, "s-10");
+  assert.deepEqual(
+    initial.entries.map((entry) => recentEntryKey(entry)),
+    ["s:s-1", "s:s-2", "s:s-3", "s:s-4", "s:s-5", "s:s-10"],
+  );
+
+  // Dragging s-10 before s-1 must NOT cause hidden s-6..s-9 (newer than s-10, older than s-1)
+  // to jump above the manually ordered entries.
+  const orderAfterDrag = recentDragOrder(
+    initial.entries.map((entry) => ({ key: recentEntryKey(entry), priority: entry.priority })),
+    [],
+    { key: "s:s-10", priority: 2 },
+    { key: "s:s-1", half: "before" },
+  );
+  assert.ok(orderAfterDrag);
+
+  const afterDrag = recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS, "s-10", undefined, {
+    manualOrder: orderAfterDrag,
+  });
+  assert.deepEqual(
+    afterDrag.entries.map((entry) => recentEntryKey(entry)),
+    ["s:s-10", "s:s-1", "s:s-2", "s:s-3", "s:s-4"],
+  );
+
+  // Expanding to show all 12 keeps s-6..s-9 cleanly below the manually ordered rows,
+  // while a brand-new row (newer than s-1) still rises to the top.
+  const expanded = recentSidebarWindow(
+    [...sessions, recentRow("brand-new", 1500)],
+    [],
+    15,
+    "s-10",
+    undefined,
+    { manualOrder: orderAfterDrag },
+  );
+  assert.deepEqual(
+    expanded.entries.map((entry) => recentEntryKey(entry)),
+    [
+      "s:brand-new",
+      "s:s-10",
+      "s:s-1",
+      "s:s-2",
+      "s:s-3",
+      "s:s-4",
+      "s:s-5",
+      "s:s-6",
+      "s:s-7",
+      "s:s-8",
+      "s:s-9",
+      "s:s-11",
+      "s:s-12",
+    ],
+  );
 });

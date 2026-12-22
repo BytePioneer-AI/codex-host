@@ -197,6 +197,8 @@ export interface RowDragProps {
   start: () => void;
   /** A compatible row drag is in flight. */
   active: boolean;
+  /** Optional live check for synchronous dragover/drop before React commits `active`. */
+  isActive?: () => boolean;
   /** Current marker on this row: insert line above, below, or none. */
   marker: "before" | "after" | null;
   /** Report the hovered half while a compatible drag passes over this row. */
@@ -1049,7 +1051,7 @@ export const SessionNodeItem = memo(
           drag === undefined
             ? undefined
             : (e) => {
-                if (!drag.active) return;
+                if (!(drag.isActive?.() ?? drag.active)) return;
                 e.preventDefault();
                 e.stopPropagation();
                 e.dataTransfer.dropEffect = "move";
@@ -1060,7 +1062,7 @@ export const SessionNodeItem = memo(
           drag === undefined
             ? undefined
             : (e) => {
-                if (!drag.active) return;
+                if (!(drag.isActive?.() ?? drag.active)) return;
                 if (e.dataTransfer.dropEffect === "copy") return;
                 e.preventDefault();
                 e.stopPropagation();

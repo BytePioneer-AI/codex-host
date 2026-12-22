@@ -742,6 +742,10 @@
   bottom: -8px;
 }
 
+.recentEntry {
+  position: relative;
+}
+
 .sessionOverflowButton {
   position: relative;
   z-index: 1;

@@ -224,6 +224,32 @@ export function localReorderGapTarget(
   return null;
 }
 
+/** Return the Recents entry immediately above the pointer's gap inside the same priority bucket. */
+export function recentReorderGapTarget(
+  event: { target: EventTarget | null; currentTarget: HTMLElement; clientY: number },
+  priority: 0 | 1 | 2,
+): { key: string; half: "after" } | null {
+  if (event.target !== event.currentTarget) return null;
+  const expected = String(priority);
+  let previousKey: string | null = null;
+  let previousBottom = 0;
+  for (const child of event.currentTarget.children) {
+    const key = child.getAttribute("data-recent-entry-key");
+    const childPriority = child.getAttribute("data-recent-priority");
+    if (key === null || childPriority !== expected) {
+      previousKey = null;
+      continue;
+    }
+    const { top, bottom } = child.getBoundingClientRect();
+    if (previousKey !== null && previousBottom <= event.clientY && event.clientY <= top) {
+      return { key: previousKey, half: "after" };
+    }
+    previousKey = key;
+    previousBottom = bottom;
+  }
+  return null;
+}
+
 /**
  * Decide whether a drop event is allowed to commit a section move.
  * Rejects duplicate commits, cancelled drags (Escape / invalid area), and Composer copy drops.

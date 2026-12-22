@@ -76,6 +76,8 @@ export function filterVisibleSidebarSessions<
   return pruneThreadTree(sessions, (session) => !session.pinned && hiddenMemberIds.has(session.id));
 }
 
+export type RecentPriority = 0 | 1 | 2;
+
 /**
  * One Recents entry. `alwaysVisible` entries are listed regardless of `limit`:
  * active standalone sessions, and rooms with an active member, including
@@ -87,6 +89,7 @@ export type RecentWindowEntry<T, R> =
       readonly node: T;
       readonly updatedAt: number;
       readonly alwaysVisible: boolean;
+      readonly priority: RecentPriority;
     }
   | {
       readonly kind: "group";
@@ -94,7 +97,72 @@ export type RecentWindowEntry<T, R> =
       readonly members: readonly T[];
       readonly updatedAt: number;
       readonly alwaysVisible: boolean;
+      readonly priority: RecentPriority;
     };
+
+/** Stable browser-local key identifying one Recents entry (standalone session or Group Chat room). */
+export function recentEntryKey(
+  entry:
+    | { readonly kind: "session"; readonly node: { readonly id: string } }
+    | { readonly kind: "group"; readonly room: { readonly roomId: string } },
+): string {
+  return entry.kind === "group" ? `g:${entry.room.roomId}` : `s:${entry.node.id}`;
+}
+
+export interface RecentDragCandidate {
+  readonly key: string;
+  readonly priority: RecentPriority;
+  readonly blank?: boolean | undefined;
+}
+
+/**
+ * Reorder one Recents entry within its active-priority bucket (`0` pending interaction,
+ * `1` running, `2` ordinary), preserving saved manual positions of other buckets and
+ * entries outside the visible window.
+ */
+export function recentDragOrder(
+  visibleEntries: readonly RecentDragCandidate[],
+  savedOrder: readonly string[],
+  drag: { readonly key: string; readonly priority: RecentPriority },
+  over: { readonly key: string; readonly half: "before" | "after" },
+): string[] | undefined {
+  const source = visibleEntries.find((entry) => entry.key === drag.key);
+  const target = visibleEntries.find((entry) => entry.key === over.key);
+  if (
+    source === undefined ||
+    target === undefined ||
+    source.blank === true ||
+    source.key === target.key ||
+    source.priority !== drag.priority ||
+    target.priority !== drag.priority
+  ) {
+    return undefined;
+  }
+  const bucket = visibleEntries.filter((entry) => entry.priority === drag.priority);
+  const sourceIndex = bucket.findIndex((entry) => entry.key === source.key);
+  const withoutSource = bucket.filter((entry) => entry.key !== source.key);
+  const targetIndex = withoutSource.findIndex((entry) => entry.key === target.key);
+  if (sourceIndex === -1 || targetIndex === -1) return undefined;
+  const insertAt = targetIndex + (over.half === "after" ? 1 : 0);
+  if (insertAt === sourceIndex) return undefined;
+
+  const reorderedBucket = withoutSource.map((entry) => entry.key);
+  reorderedBucket.splice(insertAt, 0, source.key);
+
+  const inBucket = new Set(reorderedBucket);
+  const remaining: string[] = [];
+  let insertSavedAt: number | null = null;
+  for (const rawKey of savedOrder) {
+    const normalized = rawKey.startsWith("s:") || rawKey.startsWith("g:") ? rawKey : `s:${rawKey}`;
+    if (inBucket.has(normalized)) {
+      if (insertSavedAt === null) insertSavedAt = remaining.length;
+      continue;
+    }
+    if (!remaining.includes(normalized)) remaining.push(normalized);
+  }
+  const spliceAt = insertSavedAt ?? 0;
+  return [...remaining.slice(0, spliceAt), ...reorderedBucket, ...remaining.slice(spliceAt)];
+}
 
 export const GROUP_INITIAL_ROWS = 5;
 export const SIDEBAR_PAGE_ROWS = 10;
@@ -172,6 +240,7 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   limit: number,
   currentId?: string,
   revealId?: string,
+  options?: { readonly manualOrder?: readonly string[] | undefined },
 ): { entries: readonly RecentWindowEntry<T, R>[]; hiddenCount: number; ordinaryCount: number } {
   const hiddenMemberIds = collectHiddenGroupMemberIds(rooms);
   const roomIdBySessionId = new Map<string, string>();
@@ -234,7 +303,7 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
         readonly kind: "session";
         readonly node: T;
         readonly updatedAt: number;
-        readonly priority: number;
+        readonly priority: RecentPriority;
       }
     | {
         readonly kind: "group";
@@ -242,7 +311,7 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
         readonly members: readonly T[];
         readonly allMembers: readonly RecentSidebarRow[];
         readonly updatedAt: number;
-        readonly priority: number;
+        readonly priority: RecentPriority;
       };
 
   const allEntries: InternalRecentEntry[] = [
@@ -256,7 +325,7 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
       const visibleMembers = visibleMembersByRoomId.get(room.roomId) ?? [];
       const allMembers = allMembersByRoomId.get(room.roomId) ?? [];
       let updatedAt = room.updatedAt;
-      let priority = 2;
+      let priority: RecentPriority = 2;
       for (const member of visibleMembers) {
         const memberUpdatedAt = member.tree?.updatedAt ?? member.updatedAt;
         if (memberUpdatedAt > updatedAt) updatedAt = memberUpdatedAt;
@@ -267,7 +336,8 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
       // Shared members contribute to each room's priority without changing their
       // existing display ownership, recency, visibility, or targeting.
       for (const id of [...(room.memberThreadIds ?? []), ...(room.hiddenMemberThreadIds ?? [])]) {
-        priority = Math.min(priority, priorityBySessionId.get(id) ?? 2);
+        const memberPriority = priorityBySessionId.get(id) ?? 2;
+        if (memberPriority < priority) priority = memberPriority as RecentPriority;
       }
       return {
         kind: "group" as const,
@@ -280,11 +350,61 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
     }),
   ];
 
+  const manualRank = new Map<string, number>();
+  if (options?.manualOrder !== undefined) {
+    for (let i = 0; i < options.manualOrder.length; i += 1) {
+      const key = options.manualOrder[i];
+      if (key !== undefined && !manualRank.has(key)) manualRank.set(key, i);
+    }
+  }
+  const rankOf = (entry: InternalRecentEntry): number | undefined => {
+    if (manualRank.size === 0) return undefined;
+    const key = recentEntryKey(entry);
+    const direct = manualRank.get(key);
+    if (direct !== undefined) return direct;
+    return entry.kind === "session" ? manualRank.get(entry.node.id) : undefined;
+  };
+
+  // Precompute the newest updatedAt among manually ordered entries per priority
+  // bucket so brand-new or freshly active unranked entries (strictly newer than
+  // the manually ordered block) rise above manual entries instead of
+  // disappearing behind overflow, while older unranked entries (including rows
+  // between a targeted old conversation and the top window) stay below manual
+  // entries and comparator order remains strictly transitive.
+  const newestRankedUpdatedAtByPriority = new Map<RecentPriority, number>();
+  if (manualRank.size > 0) {
+    for (const entry of allEntries) {
+      if (rankOf(entry) === undefined) continue;
+      const currentNewest = newestRankedUpdatedAtByPriority.get(entry.priority);
+      if (currentNewest === undefined || entry.updatedAt > currentNewest) {
+        newestRankedUpdatedAtByPriority.set(entry.priority, entry.updatedAt);
+      }
+    }
+  }
+  const manualTierOf = (entry: InternalRecentEntry): 0 | 1 | 2 => {
+    if (rankOf(entry) !== undefined) return 1;
+    const newestRanked = newestRankedUpdatedAtByPriority.get(entry.priority);
+    if (newestRanked !== undefined && entry.updatedAt > newestRanked) return 0;
+    return 2;
+  };
+
   allEntries.sort((left, right) => {
     if (left.priority !== right.priority) return left.priority - right.priority;
+    if (manualRank.size > 0) {
+      const leftTier = manualTierOf(left);
+      const rightTier = manualTierOf(right);
+      if (leftTier !== rightTier) return leftTier - rightTier;
+      if (leftTier === 1) {
+        const leftRank = rankOf(left);
+        const rightRank = rankOf(right);
+        if (leftRank !== undefined && rightRank !== undefined && leftRank !== rightRank) {
+          return leftRank - rightRank;
+        }
+      }
+    }
     if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt;
-    const leftId = left.kind === "group" ? `g:${left.room.roomId}` : `s:${left.node.id}`;
-    const rightId = right.kind === "group" ? `g:${right.room.roomId}` : `s:${right.node.id}`;
+    const leftId = recentEntryKey(left);
+    const rightId = recentEntryKey(right);
     return leftId.localeCompare(rightId);
   });
 
@@ -311,12 +431,14 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
             members: entry.members,
             alwaysVisible,
             updatedAt: entry.updatedAt,
+            priority: entry.priority,
           }
         : {
             kind: "session",
             node: entry.node,
             updatedAt: entry.updatedAt,
             alwaysVisible,
+            priority: entry.priority,
           },
     );
   }

@@ -143,6 +143,7 @@ import { MoveSectionForm } from "./MoveSectionForm.tsx";
 import { HostScopeTabBar } from "./HostScopeFilter.tsx";
 import {
   localReorderGapTarget,
+  recentReorderGapTarget,
   isInsideSectionDropExclusion,
   isManageableCustomSection,
   orderSectionThreadIds,
@@ -176,6 +177,8 @@ import {
   collectHiddenGroupMemberIds,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
+  recentDragOrder,
+  recentEntryKey,
   recentExpandCrossesWatermark,
   recentPaginatedCatalogWatermark,
   recentSidebarWindow,
@@ -183,6 +186,8 @@ import {
   sidebarWindow,
   WORKSPACE_INITIAL_ROWS,
   workspaceWindow,
+  type RecentPriority,
+  type RecentWindowEntry,
 } from "./sidebar-window.ts";
 import {
   GROUPS_SECTION_KEY,
@@ -438,6 +443,13 @@ interface WorkspaceDragState {
   over: { id: WorkspaceId; half: "before" | "after" } | null;
 }
 
+/** In-flight Recents drag: source entry key + active-priority bucket plus insert marker. */
+interface RecentDragState {
+  readonly key: string;
+  readonly priority: RecentPriority;
+  readonly over: { readonly key: string; readonly half: "before" | "after" } | null;
+}
+
 interface StableRowDragMeta {
   readonly accountKey: string;
   readonly sessionId: SessionId;
@@ -461,6 +473,167 @@ interface CachedStableRowDrag {
   readonly active: boolean;
   readonly marker: "before" | "after" | null;
   readonly value: RowDragProps;
+}
+
+interface StableRecentDragMeta {
+  readonly entryKey: string;
+  readonly sessionId: SessionId;
+  readonly priority: RecentPriority;
+  readonly canSectionDragRow: boolean;
+  readonly canProjectDragRow: boolean;
+}
+
+interface StableRecentDragHandlers {
+  readonly start: () => void;
+  readonly isActive: () => boolean;
+  readonly hover: (half: "before" | "after") => void;
+  readonly drop: (half: "before" | "after") => void;
+  readonly end: (copied?: boolean) => void;
+}
+
+interface CachedStableRecentDrag {
+  readonly active: boolean;
+  readonly marker: "before" | "after" | null;
+  readonly value: RowDragProps;
+}
+
+interface StableRecentDragContext {
+  readonly recentDragRef: RefObject<RecentDragState | null>;
+  readonly recentEntriesRef: RefObject<
+    readonly RecentWindowEntry<SessionNode, SidebarGroupRoomItem>[]
+  >;
+  readonly dropCommitted: RefObject<boolean>;
+  readonly cancelledRef: RefObject<boolean>;
+  readonly sectionDrag: ReturnType<typeof useSectionDrag>;
+  readonly updateRecentDrag: (
+    next: RecentDragState | null | ((current: RecentDragState | null) => RecentDragState | null),
+  ) => void;
+  readonly setProjectDrag?: Dispatch<
+    SetStateAction<{ sessionId: SessionId; over: WorkspaceId | null } | null>
+  >;
+  readonly commitDrag: (
+    activeDrag: RecentDragState,
+    over: NonNullable<RecentDragState["over"]>,
+    entries: readonly RecentWindowEntry<SessionNode, SidebarGroupRoomItem>[],
+  ) => void;
+}
+
+/**
+ * Stabilize per-row Recents `RowDragProps` identity and read live drag/entries
+ * state through refs so expanded Recents lists avoid 60fps re-render storms and
+ * fast dragstart -> drop gestures never hit stale render closures.
+ */
+function useStableRecentDragRegistry(
+  context: StableRecentDragContext,
+  liveById: SessionListState["byId"],
+) {
+  const ctxRef = useRef(context);
+  ctxRef.current = context;
+  const metaRef = useRef(new Map<string, StableRecentDragMeta>());
+  const handlersRef = useRef(new Map<string, StableRecentDragHandlers>());
+  const cacheRef = useRef(new Map<string, CachedStableRecentDrag>());
+
+  useEffect(() => {
+    for (const [key, meta] of metaRef.current) {
+      if (liveById[meta.sessionId] === undefined) {
+        metaRef.current.delete(key);
+        handlersRef.current.delete(key);
+        cacheRef.current.delete(key);
+      }
+    }
+  }, [liveById]);
+
+  const getHandlers = (key: string): StableRecentDragHandlers => {
+    let handlers = handlersRef.current.get(key);
+    if (handlers !== undefined) return handlers;
+    handlers = {
+      start: () => {
+        const meta = metaRef.current.get(key);
+        if (meta === undefined) return;
+        const ctx = ctxRef.current;
+        if (meta.canProjectDragRow) {
+          ctx.setProjectDrag?.({ sessionId: meta.sessionId, over: null });
+        }
+        (ctx.dropCommitted as { current: boolean }).current = false;
+        (ctx.cancelledRef as { current: boolean }).current = false;
+        ctx.updateRecentDrag({
+          key: meta.entryKey,
+          priority: meta.priority,
+          over: null,
+        });
+        if (meta.canSectionDragRow) ctx.sectionDrag.startFromUnsectioned(meta.sessionId);
+        else ctx.sectionDrag.end();
+      },
+      isActive: () => {
+        const meta = metaRef.current.get(key);
+        const active = ctxRef.current.recentDragRef.current;
+        return meta !== undefined && active !== null && active.priority === meta.priority;
+      },
+      hover: (half) => {
+        const meta = metaRef.current.get(key);
+        if (meta === undefined) return;
+        const ctx = ctxRef.current;
+        ctx.sectionDrag.clearHover();
+        ctx.updateRecentDrag((current) => {
+          if (current === null || current.priority !== meta.priority) return current;
+          if (current.over?.key === meta.entryKey && current.over.half === half) return current;
+          return { ...current, over: { key: meta.entryKey, half } };
+        });
+      },
+      drop: (half) => {
+        const meta = metaRef.current.get(key);
+        if (meta === undefined) return;
+        const ctx = ctxRef.current;
+        ctx.sectionDrag.end();
+        const active = ctx.recentDragRef.current;
+        if (active === null || active.priority !== meta.priority) return;
+        ctx.commitDrag(active, { key: meta.entryKey, half }, ctx.recentEntriesRef.current);
+      },
+      end: (copied) => {
+        const meta = metaRef.current.get(key);
+        if (meta === undefined) return;
+        const ctx = ctxRef.current;
+        if (meta.canProjectDragRow) ctx.setProjectDrag?.(null);
+        const active = ctx.recentDragRef.current;
+        const canFinish = !ctx.cancelledRef.current && ctx.sectionDrag.canFinishLocalDrop(copied);
+        ctx.sectionDrag.end();
+        if (canFinish && active?.over) {
+          ctx.commitDrag(active, active.over, ctx.recentEntriesRef.current);
+        } else {
+          ctx.updateRecentDrag(null);
+        }
+        (ctx.dropCommitted as { current: boolean }).current = false;
+        (ctx.cancelledRef as { current: boolean }).current = false;
+      },
+    };
+    handlersRef.current.set(key, handlers);
+    return handlers;
+  };
+
+  return (
+    key: string,
+    meta: StableRecentDragMeta,
+    active: boolean,
+    marker: "before" | "after" | null,
+  ): RowDragProps => {
+    metaRef.current.set(key, meta);
+    const cached = cacheRef.current.get(key);
+    if (cached !== undefined && cached.active === active && cached.marker === marker) {
+      return cached.value;
+    }
+    const handlers = getHandlers(key);
+    const value: RowDragProps = {
+      start: handlers.start,
+      active,
+      isActive: handlers.isActive,
+      marker,
+      hover: handlers.hover,
+      drop: handlers.drop,
+      end: handlers.end,
+    };
+    cacheRef.current.set(key, { active, marker, value });
+    return value;
+  };
 }
 
 interface StableRowDragContext {
@@ -726,6 +899,10 @@ type SessionTreeProps = Pick<
     sectionOrderKeys: readonly string[];
     /** Save a drag order and select Manual. */
     setSessionOrder: (accountKey: string, order: readonly string[]) => void;
+    /** Saved manual order for Recents entries (`s:<id>` / `g:<roomId>`) within active-priority buckets. */
+    recentOrder?: readonly string[] | undefined;
+    /** Persist manual order for Recents entries without altering Workspace order mode. */
+    setRecentOrder: (order: readonly string[]) => void;
     pinnedWorkspaceIds: readonly string[];
     /** Registry-global pin and archive sets plus the archived-visibility choice. */
     rowState: SessionRowState;
@@ -874,6 +1051,8 @@ function SessionTree({
   setSectionOrder,
   sectionOrderKeys,
   setSessionOrder,
+  recentOrder,
+  setRecentOrder,
   pinnedWorkspaceIds,
   setWorkspacePinned,
   home,
@@ -921,6 +1100,48 @@ function SessionTree({
   // Transient drag marker state; the selected mode owns the resulting order.
   const [drag, setDrag] = useState<DragState | null>(null);
   const sessionDropCommitted = useRef(false);
+  const [recentDrag, setRecentDrag] = useState<RecentDragState | null>(null);
+  const recentDragRef = useRef<RecentDragState | null>(null);
+  const recentEntriesRef = useRef<readonly RecentWindowEntry<SessionNode, SidebarGroupRoomItem>[]>(
+    [],
+  );
+  const recentDropCommitted = useRef(false);
+  const recentDragCancelled = useRef(false);
+  const updateRecentDrag = useCallback(
+    (
+      next: RecentDragState | null | ((current: RecentDragState | null) => RecentDragState | null),
+    ): void => {
+      if (typeof next === "function") {
+        const resolved = next(recentDragRef.current);
+        if (resolved === recentDragRef.current) return;
+        recentDragRef.current = resolved;
+        setRecentDrag(resolved);
+        return;
+      }
+      if (next === recentDragRef.current) return;
+      recentDragRef.current = next;
+      setRecentDrag(next);
+    },
+    [],
+  );
+  const recentDragActive = recentDrag !== null;
+  useEffect(() => {
+    if (!recentDragActive) return;
+    const cancel = (): void => {
+      recentDragCancelled.current = true;
+      updateRecentDrag(null);
+      setProjectDrag(null);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") cancel();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [recentDragActive, updateRecentDrag]);
   const [workspaceDrag, setWorkspaceDrag] = useState<WorkspaceDragState | null>(null);
   const workspaceDropCommitted = useRef(false);
   // A Thread row dragged onto another local Codex project joins it, as in Codex Desktop.
@@ -1016,14 +1237,21 @@ function SessionTree({
     moveSessionToSection,
     onCancelLocalDrag: () => {
       sessionDropCommitted.current = true;
+      recentDropCommitted.current = true;
       setDrag(null);
+      updateRecentDrag(null);
     },
   });
   const sectionOrderState = useSidebarSectionOrder({
     persistedOrder: sectionOrder,
     keys: sectionOrderKeys,
     setOrder: setSectionOrder,
-    enabled: workspaceReady && drag === null && workspaceDrag === null && !sectionDrag.active,
+    enabled:
+      workspaceReady &&
+      drag === null &&
+      recentDrag === null &&
+      workspaceDrag === null &&
+      !sectionDrag.active,
     ready: workspaceReady,
     canPruneNativeSections,
   });
@@ -1056,9 +1284,13 @@ function SessionTree({
           ),
     [allWorkspaces, nativeSections, projectDragSessionId, projectWorkspaces],
   );
-  const nativeDragActive = drag !== null || workspaceDrag !== null || sectionDrag.active;
+  const nativeDragActive =
+    drag !== null || recentDrag !== null || workspaceDrag !== null || sectionDrag.active;
   useNativeDragAcceptance(
-    workspaceDrag !== null || drag !== null || sectionOrderState.draggingKey !== null,
+    workspaceDrag !== null ||
+      drag !== null ||
+      recentDrag !== null ||
+      sectionOrderState.draggingKey !== null,
   );
   const currentGroup =
     current === undefined || !workspaceReady
@@ -1207,6 +1439,36 @@ function SessionTree({
     );
     if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder);
   };
+  const commitRecentDrag = (
+    activeDrag: RecentDragState,
+    over: NonNullable<RecentDragState["over"]>,
+    entries: readonly RecentWindowEntry<SessionNode, SidebarGroupRoomItem>[],
+  ): void => {
+    if (recentDropCommitted.current) return;
+    recentDropCommitted.current = true;
+    updateRecentDrag(null);
+    if (over.key === activeDrag.key) return;
+    const candidates = entries.map((entry) => ({
+      key: recentEntryKey(entry),
+      priority: entry.priority,
+      blank: entry.kind === "session" ? entry.node.blank : false,
+    }));
+    const nextOrder = recentDragOrder(candidates, recentOrder ?? [], activeDrag, over);
+    if (nextOrder !== undefined) setRecentOrder(nextOrder);
+  };
+  const resolveRecentDragProps = useStableRecentDragRegistry(
+    {
+      recentDragRef,
+      recentEntriesRef,
+      dropCommitted: recentDropCommitted,
+      cancelledRef: recentDragCancelled,
+      sectionDrag,
+      updateRecentDrag,
+      setProjectDrag,
+      commitDrag: commitRecentDrag,
+    },
+    list.byId,
+  );
   const resolveSessionDragProps = useStableRowDragRegistry(
     {
       drag,
@@ -1505,8 +1767,12 @@ function SessionTree({
             sessionLimits[group.key] ?? GROUP_INITIAL_ROWS,
             current,
             revealSessionId,
+            { manualOrder: recentOrder },
           )
         : null;
+    if (isRecentGroup) {
+      recentEntriesRef.current = recentWindow?.entries ?? [];
+    }
     const visible = recentWindow === null ? sessionWindow(group) : null;
     const hiddenCount = recentWindow?.hiddenCount ?? visible?.hiddenCount ?? 0;
     const ordinaryCount = recentWindow?.ordinaryCount ?? visible?.ordinaryCount ?? 0;
@@ -1723,6 +1989,11 @@ function SessionTree({
                   e.dataTransfer.dropEffect = "move";
                   sectionDrag.clearHover();
                   if (drag?.over) setDrag({ ...drag, over: null });
+                  if (recentDragRef.current?.over) {
+                    updateRecentDrag((active) =>
+                      active === null ? null : { ...active, over: null },
+                    );
+                  }
                 }
             : (e) => {
                 e.preventDefault();
@@ -1746,7 +2017,9 @@ function SessionTree({
                   e.stopPropagation();
                   // The row's dragend must not also commit a stale local reorder.
                   sessionDropCommitted.current = true;
+                  recentDropCommitted.current = true;
                   setDrag(null);
+                  updateRecentDrag(null);
                   sectionDrag.end();
                   setProjectDrag(null);
                   moveSessionToProject?.(projectDrag.sessionId, projectDropTarget);
@@ -1851,39 +2124,196 @@ function SessionTree({
               } as CSSProperties
             }
             onDragOver={
-              drag !== null && drag.accountKey === group.key
+              isRecentGroup
                 ? (event) => {
-                    const over = localReorderGapTarget(event, drag.pinned);
+                    const active = recentDragRef.current;
+                    if (active === null) return;
+                    const over = recentReorderGapTarget(event, active.priority);
                     if (over === null) return;
                     sectionDrag.clearHover();
-                    if (drag.over?.id !== over.id || drag.over.half !== over.half)
-                      setDrag({ ...drag, over });
+                    updateRecentDrag((currentDrag) => {
+                      if (currentDrag === null) return null;
+                      if (
+                        currentDrag.over?.key === over.key &&
+                        currentDrag.over.half === over.half
+                      ) {
+                        return currentDrag;
+                      }
+                      return { ...currentDrag, over };
+                    });
                     event.preventDefault();
                     event.stopPropagation();
                     event.dataTransfer.dropEffect = "move";
                   }
-                : undefined
+                : drag !== null && drag.accountKey === group.key
+                  ? (event) => {
+                      const over = localReorderGapTarget(event, drag.pinned);
+                      if (over === null) return;
+                      sectionDrag.clearHover();
+                      if (drag.over?.id !== over.id || drag.over.half !== over.half)
+                        setDrag({ ...drag, over });
+                      event.preventDefault();
+                      event.stopPropagation();
+                      event.dataTransfer.dropEffect = "move";
+                    }
+                  : undefined
             }
             onDrop={
-              drag !== null && drag.accountKey === group.key
+              isRecentGroup
                 ? (event) => {
-                    if (event.dataTransfer.dropEffect === "copy") return;
-                    const over = localReorderGapTarget(event, drag.pinned);
+                    const active = recentDragRef.current;
+                    if (active === null || event.dataTransfer.dropEffect === "copy") return;
+                    const over = recentReorderGapTarget(event, active.priority);
                     if (over === null) return;
                     event.preventDefault();
                     event.stopPropagation();
                     sectionDrag.end();
-                    commitSessionDrag(drag, over);
+                    commitRecentDrag(active, over, recentEntriesRef.current);
                   }
-                : undefined
+                : drag !== null && drag.accountKey === group.key
+                  ? (event) => {
+                      if (event.dataTransfer.dropEffect === "copy") return;
+                      const over = localReorderGapTarget(event, drag.pinned);
+                      if (over === null) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      sectionDrag.end();
+                      commitSessionDrag(drag, over);
+                    }
+                  : undefined
             }
           >
             {recentWindow !== null ? (
               recentWindow.entries.map((entry) => {
+                const entryKey = recentEntryKey(entry);
+                const entryPriority = entry.priority;
+                const recentCompatibleTarget =
+                  recentDrag !== null && recentDrag.priority === entryPriority;
+                const recentMarker =
+                  !sectionDrag.hasSectionTarget &&
+                  recentCompatibleTarget &&
+                  recentDrag.key !== entryKey &&
+                  recentDrag.over?.key === entryKey
+                    ? recentDrag.over.half
+                    : null;
                 if (entry.kind !== "group") {
+                  const canRecentLocalReorder =
+                    !group.remote && (entry.node.tree?.depth ?? 0) === 0 && !entry.node.blank;
+                  const entryExpanded =
+                    (entry.node.tree?.children?.length ?? 0) > 0 &&
+                    threadView.expansion[entry.node.id] === true;
+                  const branchAfterMarker = entryExpanded && recentMarker === "after";
+                  const renderRecentSessionNode = (node: SessionNode): ReactNode => {
+                    if (node.id !== entry.node.id || !canRecentLocalReorder) {
+                      return renderSessionNode(node);
+                    }
+                    const canSectionDragRow = sectionDrag.canDragRow(node, Boolean(group.remote));
+                    const canProjectDragRow =
+                      moveSessionToProject !== undefined &&
+                      !group.remote &&
+                      !node.blank &&
+                      !node.archived &&
+                      (node.tree?.depth ?? 0) === 0 &&
+                      nativeThreadIds.has(node.id);
+                    const recentRowDrag = resolveRecentDragProps(
+                      entryKey,
+                      {
+                        entryKey,
+                        sessionId: node.id,
+                        priority: entryPriority,
+                        canSectionDragRow,
+                        canProjectDragRow,
+                      },
+                      recentCompatibleTarget,
+                      branchAfterMarker ? null : recentMarker,
+                    );
+                    return (
+                      <SessionNodeItem
+                        key={node.id}
+                        rowKey={rowKeyOf(node.id)}
+                        showHost={
+                          !group.remote && !(workspaceId === undefined && singleRemoteHostScoped)
+                        }
+                        node={node}
+                        currentId={current}
+                        onOpen={open}
+                        onRenameRequest={onSessionRenameRequest}
+                        renderSlot={renderSlot}
+                        onReveal={
+                          node.id === revealSessionId &&
+                          group.key === revealGroup &&
+                          !revealHandledByPinned
+                            ? () => {
+                                onSessionRevealed(node.id);
+                              }
+                            : undefined
+                        }
+                        drag={recentRowDrag}
+                        useMovingSectionSessions={useMovingSectionSessions}
+                        t={t}
+                      />
+                    );
+                  };
                   return (
-                    <ThreadTreeRows key={entry.node.id} roots={[entry.node]} rowKeyOf={rowKeyOf}>
-                      {renderSessionNode}
+                    <ThreadTreeRows
+                      key={entry.node.id}
+                      roots={[entry.node]}
+                      rowKeyOf={rowKeyOf}
+                      branchProps={() => ({
+                        ...(branchAfterMarker ? { className: css.workspaceDropAfter } : {}),
+                        "data-recent-entry-key": entryKey,
+                        "data-recent-priority": String(entryPriority),
+                        ...(canRecentLocalReorder
+                          ? {
+                              onDragOver: (event) => {
+                                const active = recentDragRef.current;
+                                if (active === null || active.priority !== entryPriority) return;
+                                sectionDrag.clearHover();
+                                updateRecentDrag((currentDrag) => {
+                                  if (
+                                    currentDrag === null ||
+                                    currentDrag.priority !== entryPriority
+                                  ) {
+                                    return currentDrag;
+                                  }
+                                  if (
+                                    currentDrag.over?.key === entryKey &&
+                                    currentDrag.over.half === "after"
+                                  ) {
+                                    return currentDrag;
+                                  }
+                                  return {
+                                    ...currentDrag,
+                                    over: { key: entryKey, half: "after" },
+                                  };
+                                });
+                                event.preventDefault();
+                                event.stopPropagation();
+                                event.dataTransfer.dropEffect = "move";
+                              },
+                              onDrop: (event) => {
+                                const active = recentDragRef.current;
+                                if (
+                                  active === null ||
+                                  active.priority !== entryPriority ||
+                                  event.dataTransfer.dropEffect === "copy"
+                                ) {
+                                  return;
+                                }
+                                event.preventDefault();
+                                event.stopPropagation();
+                                sectionDrag.end();
+                                commitRecentDrag(
+                                  active,
+                                  { key: entryKey, half: "after" },
+                                  recentEntriesRef.current,
+                                );
+                              },
+                            }
+                          : {}),
+                      })}
+                    >
+                      {renderRecentSessionNode}
                     </ThreadTreeRows>
                   );
                 }
@@ -1902,8 +2332,118 @@ function SessionTree({
                   shownIds === undefined
                     ? entry.members
                     : entry.members.filter((m) => !shownIds.has(m.id));
+                const canReorderRecentGroup = !group.remote;
                 return (
-                  <Fragment key={groupKey}>
+                  <div
+                    key={groupKey}
+                    className={clsx(
+                      css.recentEntry,
+                      recentMarker === "before" && css.workspaceDropBefore,
+                      recentMarker === "after" && css.workspaceDropAfter,
+                    )}
+                    data-recent-entry-key={entryKey}
+                    data-recent-priority={String(entryPriority)}
+                    draggable={canReorderRecentGroup || undefined}
+                    onDragStart={
+                      canReorderRecentGroup
+                        ? (event) => {
+                            if (
+                              event.target instanceof Element &&
+                              event.target.closest("[data-thread-branch]") !== null
+                            ) {
+                              return;
+                            }
+                            recentDropCommitted.current = false;
+                            recentDragCancelled.current = false;
+                            event.dataTransfer.effectAllowed = "move";
+                            event.dataTransfer.setData("text/plain", entry.room.roomId);
+                            updateRecentDrag({
+                              key: entryKey,
+                              priority: entryPriority,
+                              over: null,
+                            });
+                          }
+                        : undefined
+                    }
+                    onDragOver={
+                      canReorderRecentGroup
+                        ? (event) => {
+                            const active = recentDragRef.current;
+                            if (active === null || active.priority !== entryPriority) return;
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            const half: "before" | "after" =
+                              event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                            sectionDrag.clearHover();
+                            updateRecentDrag((currentDrag) => {
+                              if (currentDrag === null || currentDrag.priority !== entryPriority) {
+                                return currentDrag;
+                              }
+                              if (
+                                currentDrag.over?.key === entryKey &&
+                                currentDrag.over.half === half
+                              ) {
+                                return currentDrag;
+                              }
+                              return { ...currentDrag, over: { key: entryKey, half } };
+                            });
+                            event.preventDefault();
+                            event.stopPropagation();
+                            event.dataTransfer.dropEffect = "move";
+                          }
+                        : undefined
+                    }
+                    onDrop={
+                      canReorderRecentGroup
+                        ? (event) => {
+                            const active = recentDragRef.current;
+                            if (
+                              active === null ||
+                              active.priority !== entryPriority ||
+                              event.dataTransfer.dropEffect === "copy"
+                            ) {
+                              return;
+                            }
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            const half: "before" | "after" =
+                              event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                            event.preventDefault();
+                            event.stopPropagation();
+                            sectionDrag.end();
+                            commitRecentDrag(
+                              active,
+                              { key: entryKey, half },
+                              recentEntriesRef.current,
+                            );
+                          }
+                        : undefined
+                    }
+                    onDragEnd={
+                      canReorderRecentGroup
+                        ? (event) => {
+                            if (
+                              event.target instanceof Element &&
+                              event.target.closest("[data-thread-branch]") !== null
+                            ) {
+                              return;
+                            }
+                            const active = recentDragRef.current;
+                            const canFinish =
+                              !recentDragCancelled.current &&
+                              sectionDrag.canFinishLocalDrop(
+                                event.dataTransfer.dropEffect === "copy",
+                              );
+                            sectionDrag.end();
+                            if (canFinish && active?.over) {
+                              commitRecentDrag(active, active.over, recentEntriesRef.current);
+                            } else {
+                              updateRecentDrag(null);
+                            }
+                            recentDropCommitted.current = false;
+                            recentDragCancelled.current = false;
+                          }
+                        : undefined
+                    }
+                  >
                     <GroupThreadTreeBranch
                       groupKey={groupKey}
                       memberNodes={memberNodes}
@@ -1930,7 +2470,7 @@ function SessionTree({
                         {renderSessionNode}
                       </ThreadTreeRows>
                     )}
-                  </Fragment>
+                  </div>
                 );
               })
             ) : (
@@ -2764,6 +3304,7 @@ function WorkspaceBrowserContent({
   const threadView = useThreadTreeView();
   const sectionExpansion = useStore((s) => s.sectionExpansion);
   const sectionOrder = useStore((s) => s.sectionOrder);
+  const recentOrder = useStore((s) => s.recentOrder);
   const sessionOrderByAccount = useStore((s) => s.sessionOrderByAccount ?? EMPTY_SESSION_ORDERS);
   const mainSessionId = Object.values(list.byId).find(
     (session) => (session.retainedBy.mainView ?? 0) > 0,
@@ -4131,6 +4672,8 @@ function WorkspaceBrowserContent({
               sectionOrderKeys={sectionOrderKeys}
               setSectionExpanded={actions.setSectionExpanded}
               setSessionOrder={saveSessionOrder}
+              recentOrder={recentOrder}
+              setRecentOrder={actions.setRecentOrder}
               pinnedWorkspaceIds={pinnedWorkspaceIds}
               setWorkspacePinned={setWorkspacePinned}
               rowState={rowState}

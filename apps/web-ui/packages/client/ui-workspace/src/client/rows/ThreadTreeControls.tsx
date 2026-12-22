@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   type CSSProperties,
+  type HTMLAttributes,
   type ReactNode,
 } from "react";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
@@ -25,14 +26,22 @@ const DEFAULT_ROW_KEY_OF = (id: string): string => `session:${id}`;
 export function ThreadTreeRows({
   roots,
   rowKeyOf = DEFAULT_ROW_KEY_OF,
+  branchProps,
   children,
 }: {
   roots: readonly SessionNode[];
   rowKeyOf?: ((id: string) => string) | undefined;
+  branchProps?: ((node: SessionNode) => HTMLAttributes<HTMLDivElement> | undefined) | undefined;
   children: (node: SessionNode) => ReactNode;
 }) {
   return roots.map((node) => (
-    <ThreadTreeBranch key={node.id} node={node} rowKeyOf={rowKeyOf} renderRow={children} />
+    <ThreadTreeBranch
+      key={node.id}
+      node={node}
+      rowKeyOf={rowKeyOf}
+      branchProps={branchProps?.(node)}
+      renderRow={children}
+    />
   ));
 }
 
@@ -144,10 +153,12 @@ function ThreadChildrenMoreButton({
 function ThreadTreeBranch({
   node,
   rowKeyOf,
+  branchProps,
   renderRow,
 }: {
   node: SessionNode;
   rowKeyOf: (id: string) => string;
+  branchProps?: HTMLAttributes<HTMLDivElement> | undefined;
   renderRow: (node: SessionNode) => ReactNode;
 }) {
   const groupId = useId();
@@ -172,8 +183,13 @@ function ThreadTreeBranch({
     childrenLoadState(node.id),
   );
   const hasGroupContent = children.length > 0 || moreInfo.visible;
+  const { className: extraBranchClassName, ...restBranchProps } = branchProps ?? {};
   return (
-    <div className={css.branch} data-thread-branch={node.id}>
+    <div
+      {...restBranchProps}
+      className={extraBranchClassName ? `${css.branch} ${extraBranchClassName}` : css.branch}
+      data-thread-branch={node.id}
+    >
       <ChildGroupContext.Provider value={groupId}>{renderRow(node)}</ChildGroupContext.Provider>
       {expanded && stylePrompt === groupId && (
         <ThreadTreeStylePrompt

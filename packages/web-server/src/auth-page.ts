@@ -46,13 +46,13 @@ const RETURN_TARGET_STORAGE_KEY = "codexhost.computerSwitcher.returnTarget.v1";
  * Helper snippet inlined into auth landing scripts to capture an optional credential-free
  * `return` origin from a `#token=...&return=...` switch link into `sessionStorage`.
  */
-const SAVE_RETURN_TARGET_FN = `const saveReturn=(p)=>{try{const raw=p.get("return");if(!raw)return;const r=new URL(raw);if((r.protocol!=="http:"&&r.protocol!=="https:")||r.username||r.password||r.origin===location.origin)return;const name=(p.get("returnName")||"").trim().slice(0,120);const platform=(p.get("returnPlatform")||"").trim().slice(0,64);sessionStorage.setItem(${JSON.stringify(RETURN_TARGET_STORAGE_KEY)},JSON.stringify({origin:r.origin,...(name?{name}:{}),...(platform?{platform}:{})}))}catch{}};`;
+const SAVE_RETURN_TARGET_FN = `const saveReturn=(p)=>{try{const raw=p.get("return");if(!raw)return false;const r=new URL(raw);if((r.protocol!=="http:"&&r.protocol!=="https:")||r.username||r.password||r.origin===location.origin)return false;const name=(p.get("returnName")||"").trim().slice(0,120);const platform=(p.get("returnPlatform")||"").trim().slice(0,64);const key=${JSON.stringify(RETURN_TARGET_STORAGE_KEY)};const next=JSON.stringify({origin:r.origin,...(name?{name}:{}),...(platform?{platform}:{})});if(sessionStorage.getItem(key)===next)return false;sessionStorage.setItem(key,next);return true}catch{return false}};`;
 
 /**
  * Runs first in the app document: another token's link switches this browser to that token. A link
  * opened in a tab already showing this page only changes the fragment, so that is watched as well.
  */
-export const SWITCH_TOKEN_SCRIPT = `<script>(()=>{${SAVE_RETURN_TARGET_FN}const take=()=>{const u=new URL(location.href);if(!u.hash.startsWith("#token="))return;const p=new URLSearchParams(u.hash.slice(1));const token=p.get("token");saveReturn(p);u.hash="";history.replaceState(null,"",u.href);fetch("api/auth/login",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({token})}).then(r=>{if(r.ok)location.reload()}).catch(()=>{})};addEventListener("hashchange",take);take()})();</script>`;
+export const SWITCH_TOKEN_SCRIPT = `<script>(()=>{${SAVE_RETURN_TARGET_FN}const take=(fromHash)=>{const u=new URL(location.href);if(!u.hash.startsWith("#token="))return;const p=new URLSearchParams(u.hash.slice(1));const token=p.get("token");const returnChanged=saveReturn(p);u.hash="";history.replaceState(null,"",u.href);fetch("api/auth/login",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({token})}).then(r=>r.ok?r.json().then(d=>{if(!d||!d.unchanged||(fromHash&&returnChanged))location.reload()},()=>location.reload()):undefined).catch(()=>{})};addEventListener("hashchange",()=>take(true));take(false)})();</script>`;
 
 export function signInDocument(request: IncomingMessage, notice?: SignInNotice): string {
   const copy = copyFor(request);

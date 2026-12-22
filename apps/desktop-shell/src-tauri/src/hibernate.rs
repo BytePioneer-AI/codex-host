@@ -125,7 +125,11 @@ fn expire(app: &AppHandle, generation: u64) {
             session_window: session,
             sidebar: shell.sidebar_browser.has_active_tab(),
             memory_draft: view.memory_draft,
-            remote: view.active_origin.is_some(),
+            remote: view.active_origin.is_some()
+                || view
+                    .pending_switch
+                    .as_ref()
+                    .is_some_and(|pending| !pending.is_home),
         };
         match view.idle.expire(generation, &mut view.page, blockers) {
             Action::Cancel => return,
@@ -135,9 +139,10 @@ fn expire(app: &AppHandle, generation: u64) {
     }
     shell.sidebar_browser.close_all(app);
     #[cfg(target_os = "macos")]
-    let (observer, traffic_lights) = (
+    let (observer, traffic_lights, nav_failure) = (
         shell.occlusion_observer.lock().unwrap().take(),
         shell.traffic_lights_guard.lock().unwrap().take(),
+        shell.navigation_failure_guard.lock().unwrap().take(),
     );
     if let Err(error) = window.destroy() {
         eprintln!("CodexHost: could not destroy hidden desktop window: {error}");
@@ -145,6 +150,7 @@ fn expire(app: &AppHandle, generation: u64) {
         {
             *shell.occlusion_observer.lock().unwrap() = observer;
             *shell.traffic_lights_guard.lock().unwrap() = traffic_lights;
+            *shell.navigation_failure_guard.lock().unwrap() = nav_failure;
         }
         let mut view = shell.view.lock().unwrap();
         view.page = Page::Web;

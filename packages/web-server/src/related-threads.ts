@@ -1556,6 +1556,7 @@ export class RelatedThreadsService {
 
     const sent = await sendAttachedSideChatMessage({
       host: this.host,
+      owner: verified.owner.owner,
       thread: verified.thread,
       text: parsed.data.text,
       ...(parsed.data.quotes !== undefined ? { quotes: parsed.data.quotes } : {}),

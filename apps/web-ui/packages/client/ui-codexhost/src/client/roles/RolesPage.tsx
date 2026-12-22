@@ -299,8 +299,7 @@ export function RolesPage({
     modelId: string | undefined,
     thinkingOptionId: string | undefined,
   ): string | undefined => {
-    const trimmed = thinkingOptionId?.trim();
-    if (!trimmed) return undefined;
+    if (!thinkingOptionId?.trim()) return undefined;
     const group = harnesses.find((item) => item.id === harnessId);
     let key = "";
     if (modelId !== undefined && modelId.length > 0) {
@@ -311,8 +310,8 @@ export function RolesPage({
       }
     }
     const efforts = resolveRoleThinkingEfforts(group?.models ?? [], key, group?.defaultModelId);
-    const matched = efforts.find((effort) => effort.id === trimmed);
-    return formatRoleThinkingEffortLabel(trimmed, matched?.name, t);
+    const matched = efforts.find((effort) => effort.id === thinkingOptionId);
+    return formatRoleThinkingEffortLabel(thinkingOptionId, matched?.name, t);
   };
 
   const handleStartChat = async (role: AgentRole) => {

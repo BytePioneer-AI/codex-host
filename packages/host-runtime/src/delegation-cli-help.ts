@@ -57,6 +57,7 @@ List Harnesses available in the active Runtime, or on a paired remote-peer:<id> 
   "harness inspect": `codexhost harness inspect <harness> [--host <hostId>] [--cwd <path>] [--refresh true|false] [--format json|compact|text]
 Read available Models, native defaults, Thinking options, and configuration capabilities.
 Use the returned Model and Thinking IDs for explicit selections.
+Pass Thinking IDs as one argument, e.g. --thinking='effort=high,thinking=true'. Use --thinking=--foo for leading dashes.
 Copy the displayed ID into --model. Advertised tiers use ~fast for Fast or ~ultrafast for Ultrafast. In JSON, a Fast variant is listed under fastModel.id.`,
   "harness recycle": `codexhost harness recycle [<harness>] [--refresh-account] [--format json|compact|text]
 Close the idle Sessions of one external Harness, or of all of them, now. Requires dispatch scope. Running, background, approval-pending, closing and subagent Sessions are kept and reported as skipped with the reason. Unclaimed prewarm drafts are discarded first, before idle Sessions. The idle-release switch and timeout are ignored; every safety guard still applies. An unknown Harness is rejected.

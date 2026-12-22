@@ -307,9 +307,17 @@ Composer 配置按动态插件 ID 存储，不再为每个 Harness 增加字段�
 - Model Ref 的 `id` 接受任何非空、无控制字符、最长 512 个 UTF-16 单元的字符串。原生用一个值标识 Model 的 Harness，`id` 直接等于原生 Model ID，不裁剪、不编码。Pi、OMP、OpenCode、DeepSeek、ZCode 由 Provider 和 Model 两部分确定身份，`id` 是 `<provider>/<model>`；两部分都可能含 `/`，所以 Adapter 用 `harness-adapter` 的 `compositeModelRefIds` 按原生模型列表整串查找，不切分字符串。两个身份拼出同一字符串时，只有这几个条目改用 Adapter 的编码 ID。
 - 同一 Model 的速度档位放在可选的 `serviceTier` 字段，`fastModel` 与普通条目共用 `id`。目录匹配、收藏、偏好和委派去重比较完整的 Ref（`sameHarnessModelRef`、`catalogModelForRef`），不只比较 `id`。
 - 旧版本保存的编码 Ref 不在当前目录时，Host 调用该 Adapter 的 `normalizeStoredModelRef(ref, catalog)`（Codex 用内置转换）。
-  - 对支持旧 Model Ref 转换的 Harness，偏好文件（收藏、新会话默认值、委派默认值）只迁移一次。拿到目录后把转换结果写回 `harness-preferences-v1.json`，并在 `model-ref-migration-v1` 条目记下该 Harness，后续读取直接使用已保存的偏好。目录暂时读不到时保留原值，下次读取时重试。
-  - 恢复 Thread 时，如果旧 Model Ref 已迁移且没有单独保存 Thinking，Adapter 可以从旧 Ref 恢复目标模型仍支持的档位。
+  - 偏好文件 `harness-preferences-v1.json` 在 `model-ref-migration-v1` 中分开记录 `<harnessId>:model:<版本>` 和 `<harnessId>:thinking:<版本>`，旧的裸 Harness ID 仅代表 Model v1。Host 的 `stored-harness-preferences.ts` 默认启用 Model v1，Thinking 默认关闭。Adapter 切换输出时，在对应版本表登记版本号。导入旧偏好会清除该 Harness 的迁移标记。
+  - 先核对收藏及新会话、委派默认值的完整 Model Ref，再用目标模型验证 Thinking。只有该类别全部匹配时才记录完成。目录不可用、无法匹配或仅观测到其他模型的 Thinking 时保留原值，下次读取重试。
   - 转换后仍不能唯一对应目录中 Model 的值保留在文件里，使用方按 Harness 默认 Model 处理。前缀加 base64url 的旧编码共用 `harness-adapter` 的 `normalizeLegacyBase64ModelRef`。
+
+### Thinking ID
+
+Thinking ID 最长 128 个 UTF-16 单元，须含非空白字符，禁止控制字符与孤立代理项。保留空格、大小写和 Unicode 原文。新路由使用通用插件载体，旧的分隔符载体仅供读取。
+
+Host 优先采用目标 Model 目录中的原值，再调用 Adapter 的 `normalizeStoredThinkingOptionId(id, catalog, model)`，包括通过 Broker 运行的 Adapter。只有缺少独立 Thinking 时才从已迁移的历史 Model 通过 `recoverStoredThinkingOption` 恢复。Thread 迁移分别跟踪尚未确认的 Model 和 Thinking。仅保存 Thinking 的 Thread 在恢复前无法确定实际 Model，保留档位并交给原生 Session 确认。只修改权限时保留未确认的选择。只读历史投影仅使用缓存目录。Role 在使用时解析，Web 草稿通过 `codexhost/harness/selection/normalize` 向目标 Host 查询，远端选择遵循 Peer 目录。Group 切换 Model 后由所属 Session 校验显式 Thinking，不支持时返回错误。
+
+多机环境先升级读取端再切换输出。新 ID 写入后，降级版本也须支持这些值。
 
 ### 只读账号额度
 

@@ -82,10 +82,22 @@ function mentionKey(mention: DelegationMention): string {
   return `${host ?? ""}\0${mention.harnessId ?? ""}\0${mention.model ?? ""}\0${mention.thinking ?? ""}`;
 }
 
+function configCodeSpan(value: string): string {
+  let width = 1;
+  for (const run of value.matchAll(/`+/gu)) {
+    width = Math.max(width, run[0].length + 1);
+  }
+  const fence = "`".repeat(width);
+  // Separate edge backticks from the fence and compensate for CommonMark §6.1 space removal.
+  const pad =
+    value.startsWith("`") || value.endsWith("`") || (value.startsWith(" ") && value.endsWith(" "));
+  return fence + (pad ? ` ${value} ` : value) + fence;
+}
+
 function formatExplicitConfigSuffix(model?: string, thinking?: string): string {
   let suffix = "";
-  if (model !== undefined) suffix += `, Model \`${model}\``;
-  if (thinking !== undefined) suffix += `, Thinking \`${thinking}\``;
+  if (model !== undefined) suffix += `, Model ${configCodeSpan(model)}`;
+  if (thinking !== undefined) suffix += `, Thinking ${configCodeSpan(thinking)}`;
   return suffix;
 }
 

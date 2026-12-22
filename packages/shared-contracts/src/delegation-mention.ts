@@ -8,6 +8,7 @@
  * roles. The Host must rewrite every carrier before the prompt reaches a
  * Harness, so the raw link never leaks into a model turn.
  */
+import { isValidHarnessThinkingOptionId } from "./ids.js";
 import { ROLE_SLUG_PATTERN } from "./roles-pure.js";
 
 export const ROLE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-role/";
@@ -17,9 +18,7 @@ export const REMOTE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-remot
 const HARNESS_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
 const DELEGATION_HOST_ID_PATTERN = /^(?:local|remote-peer:[a-zA-Z0-9_-]{1,64})$/u;
 const DELEGATION_MODEL_MAX_LENGTH = 512;
-const DELEGATION_THINKING_MAX_LENGTH = 128;
-const DELEGATION_MODEL_INVALID_RE = /[`\u0000-\u001f\u007f]/u;
-const DELEGATION_THINKING_PATTERN = /^[A-Za-z0-9._~-]+$/u;
+const DELEGATION_MODEL_INVALID_RE = /[\u0000-\u001f\u007f\uD800-\uDFFF]/u;
 const MENTION_LINK_PATTERN =
   /\[@([^\]\n]+)\]\((<)?(?:subagent:\/\/codexhost\.([a-z0-9][a-z0-9-]*)(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?|subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*)(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?)?|subagent:\/\/codexhost-role\/([a-z0-9][a-z0-9-]{0,63}))(>)?\)/gu;
 
@@ -48,13 +47,7 @@ export function isValidDelegationModel(value: string): boolean {
   );
 }
 
-export function isValidDelegationThinking(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= DELEGATION_THINKING_MAX_LENGTH &&
-    DELEGATION_THINKING_PATTERN.test(value)
-  );
-}
+export const isValidDelegationThinking = isValidHarnessThinkingOptionId;
 
 /** Pure browser-safe Model Ref formatter (`id`, `id~fast`, or `id~ultrafast`) matching CLI `--model`. */
 export function formatDelegationModelRef(ref: {
@@ -297,8 +290,27 @@ function findNextTargetMarker(
 export const EXPLICIT_DELEGATION_CONFIG_GUIDANCE =
   "For targets with an explicit Model or Thinking, pass the exact `--model <model>` and/or `--thinking <thinking>` flags directly without running `harness inspect` first; if `delegate start` returns `INVALID_ARGUMENT`, report the error verbatim and do not silently fall back to another model or default configuration.";
 
-const MODEL_TARGET_MARKER = ", Model `";
-const THINKING_TARGET_MARKER = ", Thinking `";
+const MODEL_TARGET_MARKER = ", Model ";
+const THINKING_TARGET_MARKER = ", Thinking ";
+
+// Host-generated spans use a longer fence than any backtick run in the ID.
+function parseConfigCodeSpan(
+  text: string,
+  start: number,
+): { value: string; endPos: number } | null {
+  let contentStart = start;
+  while (text[contentStart] === "`") contentStart++;
+  if (contentStart === start) return null;
+  const fence = text.slice(start, contentStart);
+  const end = text.indexOf(fence, contentStart);
+  if (end < 0 || text[end + fence.length] === "`") return null;
+  let value = text.slice(contentStart, end);
+  // CommonMark removes one space at each end unless the entire span is spaces.
+  if (value.startsWith(" ") && value.endsWith(" ") && /[^ ]/u.test(value)) {
+    value = value.slice(1, -1);
+  }
+  return { value, endPos: end + fence.length };
+}
 
 function parseOptionalFooterModelThinking(
   text: string,
@@ -308,20 +320,16 @@ function parseOptionalFooterModelThinking(
   let model: string | undefined;
   let thinking: string | undefined;
   if (text.startsWith(MODEL_TARGET_MARKER, cursor)) {
-    const modelStart = cursor + MODEL_TARGET_MARKER.length;
-    const modelEnd = text.indexOf("`", modelStart);
-    if (modelEnd < 0) return null;
-    model = text.slice(modelStart, modelEnd);
-    if (!isValidDelegationModel(model)) return null;
-    cursor = modelEnd + 1;
+    const span = parseConfigCodeSpan(text, cursor + MODEL_TARGET_MARKER.length);
+    if (!span || !isValidDelegationModel(span.value)) return null;
+    model = span.value;
+    cursor = span.endPos;
   }
   if (text.startsWith(THINKING_TARGET_MARKER, cursor)) {
-    const thinkingStart = cursor + THINKING_TARGET_MARKER.length;
-    const thinkingEnd = text.indexOf("`", thinkingStart);
-    if (thinkingEnd < 0) return null;
-    thinking = text.slice(thinkingStart, thinkingEnd);
-    if (!isValidDelegationThinking(thinking)) return null;
-    cursor = thinkingEnd + 1;
+    const span = parseConfigCodeSpan(text, cursor + THINKING_TARGET_MARKER.length);
+    if (!span || !isValidDelegationThinking(span.value)) return null;
+    thinking = span.value;
+    cursor = span.endPos;
   }
   if (text[cursor] !== ")") return null;
   return {

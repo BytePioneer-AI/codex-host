@@ -17,7 +17,12 @@ import { describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  harnessModelRefSchema,
+  hostThreadIdSchema,
+  harnessThinkingOptionIdSchema,
+} from "@codexhost/shared-contracts";
 import { AppServerHost } from "../src/app-server-host.js";
 import { boundDelegationToken, threadDelegationEnvironment } from "../src/bearer-token.js";
 import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
@@ -32,7 +37,10 @@ import { externalClientMcp } from "../src/external-client-mcp.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import type { OfficialAppServerExit } from "../src/official-app-server-connection.js";
-import { FilePeerStartIdempotencyStore } from "../src/peer-start-idempotency-store.js";
+import {
+  FilePeerStartIdempotencyStore,
+  type PersistedPeerStartRecord,
+} from "../src/peer-start-idempotency-store.js";
 import {
   dispatchPeerDelegationRequest,
   waitRemotePeerThread,
@@ -690,6 +698,188 @@ describe("Peer remote delegation routing & security boundaries", () => {
         { pollIntervalsMs: [10] },
       ),
     ).rejects.toMatchObject({ code: "THREAD_NOT_FOUND" });
+  });
+
+  it.each([
+    ["CLI string", "first", { id: "first" }],
+    ["CLI fast", "first~fast", { id: "first", serviceTier: "priority" as const }],
+    ["CLI ultrafast", "first~ultrafast", { id: "first", serviceTier: "ultrafast" as const }],
+    ["MCP object", { id: "first" }, { id: "first" }],
+  ])(
+    "matches pre-normalization v1 Peer persisted digests for %s while keeping structured canonical digests",
+    async (_label, rawModel, canonicalModel) => {
+      const input = {
+        harnessId: "pi",
+        task: "review",
+        cwd: "/synthetic",
+        requestId: "retry",
+        model: rawModel,
+        thinkingOptionId: "high",
+      };
+      const request = { operation: "start", hopCount: 1, sourceId: "peer-a", input };
+      const oldHash = createHash("sha256")
+        .update(
+          JSON.stringify({
+            parentThreadId: "peer:peer-a",
+            harnessId: input.harnessId,
+            task: input.task,
+            cwd: path.resolve(input.cwd),
+            worktree: null,
+            base: null,
+            model: rawModel,
+            thinkingOptionId: "high",
+          }),
+        )
+        .digest("hex");
+      const persistedResult = { threadId: "thread-persisted", status: "completed" };
+      const response = await dispatchPeerDelegationRequest(localRegistration(), request, {
+        normalizeStartSelection: async () => ({
+          model: harnessModelRefSchema.parse(canonicalModel),
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        }),
+        idempotency: {
+          getPersistedStart: async () => ({
+            requestId: "retry",
+            parentThreadId: "peer:peer-a",
+            configHash: oldHash,
+            state: "completed",
+            createdAt: "2026-12-22T00:00:00.000Z",
+            result: persistedResult,
+          }),
+        },
+      });
+      expect(response).toEqual({ ok: true, value: persistedResult });
+    },
+  );
+
+  it("uses structured selection identity for peer retries and separates literal ~fast from priority tier", async () => {
+    const registry = new DelegationControlRegistry();
+    registry.register(
+      localRegistration("local", {
+        normalizeStartSelection: async ({ model, thinkingOptionId }) => ({
+          model:
+            model === "old-model" || model === "current"
+              ? harnessModelRefSchema.parse({ id: "current" })
+              : model === "first~fast"
+                ? harnessModelRefSchema.parse({ id: "first", serviceTier: "priority" })
+                : model,
+          thinkingOptionId:
+            thinkingOptionId === "legacy-high"
+              ? harnessThinkingOptionIdSchema.parse("high")
+              : thinkingOptionId,
+        }),
+      }),
+    );
+    const start = (
+      requestId: string,
+      model: string | { id: string; serviceTier?: "priority" | "ultrafast" },
+      thinkingOptionId: string,
+    ) =>
+      registry.handlePeerDelegationChannelRequest({
+        operation: "start",
+        hopCount: 1,
+        sourceId: "peer-a",
+        input: {
+          harnessId: "pi",
+          task: "review",
+          cwd: "/synthetic",
+          requestId,
+          model,
+          thinkingOptionId,
+        },
+      });
+    const first = await start("alias", "old-model", "legacy-high");
+    expect(first.result).toMatchObject({ ok: true });
+    expect(await start("alias", "current", "high")).toEqual(first);
+    expect((await start("alias", "current", "low")).result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_ARGUMENT" },
+    });
+
+    const tierFirst = await start("tier-vs-literal", "first~fast", "high");
+    expect(tierFirst.result).toMatchObject({ ok: true });
+    expect((await start("tier-vs-literal", { id: "first~fast" }, "high")).result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_ARGUMENT" },
+    });
+  });
+
+  it("matches exact Peer requestId retries when inspect fails or catalog aliases drift even without warm cache", async () => {
+    const persisted = new Map<string, PersistedPeerStartRecord>();
+    let mode: "initial" | "fail" | "drifted" = "initial";
+    const api = localRegistration("local");
+    const run = (
+      model: string | { id: string; serviceTier?: "priority" | "ultrafast" },
+      thinkingOptionId: string,
+    ) =>
+      dispatchPeerDelegationRequest(
+        api,
+        {
+          operation: "start",
+          hopCount: 1,
+          sourceId: "peer-a",
+          input: {
+            harnessId: "pi",
+            task: "review",
+            cwd: "/synthetic",
+            requestId: "peer-drift",
+            model,
+            thinkingOptionId,
+          },
+        },
+        {
+          normalizeStartSelection: async ({ model: m, thinkingOptionId: t }) => {
+            if (mode === "initial" && m === "old-model" && t === "legacy-high") {
+              return {
+                model: harnessModelRefSchema.parse({ id: "current" }),
+                thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+              };
+            }
+            if (mode === "drifted" && m === "old-model" && t === "legacy-high") {
+              return {
+                model: harnessModelRefSchema.parse({ id: "renamed" }),
+                thinkingOptionId: harnessThinkingOptionIdSchema.parse("medium"),
+              };
+            }
+            return {
+              model: typeof m === "string" ? harnessModelRefSchema.parse({ id: m }) : m,
+              thinkingOptionId: typeof t === "string" ? harnessThinkingOptionIdSchema.parse(t) : t,
+            };
+          },
+          idempotency: {
+            getPersistedStart: async (id) => persisted.get(id),
+            savePersistedStart: async (record) => {
+              persisted.set(record.requestId, record);
+            },
+          },
+        },
+      );
+
+    const first = await run("old-model", "legacy-high");
+    expect(first).toMatchObject({ ok: true });
+    expect(persisted.get("peer-drift")?.rawConfigHash).toBeTruthy();
+
+    // Retry with transient inspect failure (raw fallback) matches persisted rawConfigHash.
+    mode = "fail";
+    expect(await run("old-model", "legacy-high")).toEqual(first);
+
+    // Retry after catalog alias mapping changes matches persisted rawConfigHash.
+    mode = "drifted";
+    expect(await run("old-model", "legacy-high")).toEqual(first);
+
+    // Retry with canonical identity still matches persisted configHash.
+    mode = "initial";
+    expect(await run("current", "high")).toEqual(first);
+
+    // Genuinely different configuration is still rejected.
+    expect(await run("current", "low")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_ARGUMENT" },
+    });
+    expect(await run("old-model", "low")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_ARGUMENT" },
+    });
   });
 
   it("keeps --worktree + requestId replay idempotent and isolates implicit dedup per Peer sourceId (P1-4)", async () => {

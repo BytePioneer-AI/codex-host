@@ -94,6 +94,17 @@ import {
 import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
 import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
 
+export const HARNESS_NORMALIZE_SELECTION_METHOD = "codexhost/harness/selection/normalize";
+export const harnessStoredSelectionSchema = z.object({
+  model: harnessModelRefSchema.optional(),
+  thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+});
+export const harnessNormalizeSelectionParamsSchema = harnessStoredSelectionSchema.extend({
+  harnessId: harnessIdSchema,
+  threadId: hostThreadIdSchema.optional(),
+  cwd: z.string().min(1).optional(),
+});
+
 /** Authenticated local owner channel. Notifications invalidate state; they are
  * NOT appendable transcript deltas. Clients reconcile absolute snapshots. */
 export const CLIENT_CHANNEL_VERSION = 1;
@@ -209,6 +220,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   "experimentalFeature/list",

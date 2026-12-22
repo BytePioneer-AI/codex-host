@@ -1,3 +1,4 @@
+import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { formatUpdateError } from "@codexhost/update-manager";
 import { harnessInspectionChangedParamsSchema } from "@codexhost/shared-contracts";
@@ -1989,6 +1990,10 @@ export class AppServerHost {
       },
     });
     this.#externalRuntime = new ExternalThreadRuntime({
+      cachedCatalog: async (id) => {
+        const cached = await this.#options.availabilityCache?.get(id);
+        return cached?.inspection.status === "ready" ? cached.inspection.catalog : undefined;
+      },
       adapters: this.#externalAdapters,
       environment: this.#options.environment ?? process.env,
       repository: this.#repository,
@@ -2393,6 +2398,10 @@ export class AppServerHost {
         wait: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.wait(input)),
         answer: (input) => this.#waitForPlugins().then(() => this.#answerDelegationQuestion(input)),
         list: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.list(input)),
+        normalizeStartSelection: async (input) => {
+          await this.#waitForPlugins();
+          return this.#delegationCoordinator.normalizeStartSelection(input);
+        },
         roleHarness: async (slug) => (await this.#roles.get(slug))?.harnessId,
         canHandleStart: (input) => this.#canHandleDelegationStart(input),
         ownsThread: (threadId) => this.#ownsDelegationThread(threadId),
@@ -2623,6 +2632,10 @@ export class AppServerHost {
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
+      sessionCatalog: (threadId, harnessId) => {
+        const live = this.#externalRuntime.get(threadId);
+        return live?.harnessId === harnessId ? live.session.modelCatalog?.() : undefined;
+      },
       ...(this.#options.codexAuth ? { codexAuth: this.#options.codexAuth } : {}),
       codexEngine: this.#codexEngine,
       pluginDescriptors: () => this.#pluginDescriptors,
@@ -2714,8 +2727,8 @@ export class AppServerHost {
       forwardOfficialRequest: (request, frame) => this.#forwardOfficialRequest(request, frame),
       archiveOfficialThread: (request, frame, threadId) =>
         this.#archiveOfficialThread(request, frame, threadId),
-      startExternalThread: (request, harnessId, role) =>
-        this.#startExternalThread(request, harnessId, role),
+      startExternalThread: (request, harnessId, role, inheritedRoleModel) =>
+        this.#startExternalThread(request, harnessId, role, undefined, inheritedRoleModel),
       forkExternalThreadFromRenderer: (request) => this.#forkExternalThreadFromRenderer(request),
       handoffThread: (request) => this.#handoffThread(request),
       inspectThread: (request) => this.#inspectThread(request),
@@ -4321,6 +4334,7 @@ export class AppServerHost {
       return;
     }
     let role: AgentRole | undefined;
+    let inheritedRoleModel = false;
     let externalDesktopRoleParams: JsonObject | undefined;
     if (request.method === "thread/start" && isRecord(request.params)) {
       let params = request.params as JsonObject;
@@ -4358,6 +4372,12 @@ export class AppServerHost {
             // Desktop already resolved the draft configuration, including native defaults.
             request.params = params;
           } else {
+            const route = decodeCreateRoute(request);
+            inheritedRoleModel =
+              !!role.model &&
+              (route && route.harnessId !== "codex"
+                ? !route.model && route.harnessId === role.harnessId
+                : params.model == null);
             request.params = roleThreadParams(request, params, role);
           }
         } catch (error) {
@@ -4598,7 +4618,7 @@ export class AppServerHost {
       });
       return;
     }
-    if (await this.#threadRouting.handle(request, frame, origin, role)) return;
+    if (await this.#threadRouting.handle(request, frame, origin, role, inheritedRoleModel)) return;
     if (role) {
       const selectedRole = role;
       this.#dispatchDesktopReply(request, () =>
@@ -5879,6 +5899,17 @@ export class AppServerHost {
     };
   }
 
+  async #storedThreadSelection(record: StoredThreadRecordV1) {
+    const id = record.harnessId as ExternalHarnessId;
+    const saved = decodeExternalTransportSelection(id, record.transportModelId);
+    return (
+      saved && {
+        ...saved,
+        ...(await normalizeAdapterSelection(this.#externalAdapters.get(id), saved, record.cwd)),
+      }
+    );
+  }
+
   #groupMemberConfigAccess(): GroupMemberConfigAccess {
     const unwrapReply = <T>(
       reply: ConsoleHostReply,
@@ -5894,6 +5925,18 @@ export class AppServerHost {
       return parse(reply.result);
     };
     return {
+      normalizeSelection: (member, selection) => {
+        const live = this.#externalRuntime.get(member.threadId);
+        const model = live?.stateObserver.state.effectiveModel ?? selection.model;
+        if (!live && !model) return Promise.resolve(selection);
+        return normalizeAdapterSelection(
+          this.#externalAdapters.get(member.harnessId as ExternalHarnessId),
+          { ...selection, model },
+          live?.record.cwd ?? member.cwd,
+          live?.session.modelCatalog?.(),
+          false,
+        );
+      },
       inspectThread: async (member: GroupMember): Promise<InspectedGroupMemberThread> => {
         if (member.hostId !== undefined) {
           return this.#remoteGroupMembers.inspectThread(member);
@@ -5929,10 +5972,7 @@ export class AppServerHost {
         }
         const record = await this.#repository.find(member.threadId);
         if (record) {
-          const saved = decodeExternalTransportSelection(
-            record.harnessId as ExternalHarnessId,
-            record.transportModelId,
-          );
+          const saved = await this.#storedThreadSelection(record);
           return {
             cwd: record.cwd,
             ...(saved?.model ? { effectiveModel: saved.model } : {}),
@@ -6469,6 +6509,7 @@ export class AppServerHost {
         role,
         {
           title,
+          storedModel: input.storedModel === true,
           ...(input.projectlessWorkspace
             ? { projectlessWorkspace: input.projectlessWorkspace }
             : {}),
@@ -9990,7 +10031,7 @@ export class AppServerHost {
     }
     // Cold Threads inspect persisted metadata without waking a released Native Session.
     const harnessId = location.record.harnessId as ExternalHarnessId;
-    const saved = decodeExternalTransportSelection(harnessId, location.record.transportModelId);
+    const saved = await this.#storedThreadSelection(location.record);
     const suspended = this.#externalPrewarms.getSuspended(location.record.hostThreadId);
     const effectiveModel = suspended?.requestedModel ?? saved?.model;
     const effectiveThinkingOptionId =
@@ -10966,6 +11007,17 @@ export class AppServerHost {
         if (!projected.effectiveModel) {
           throw new Error("Harness Session did not report an effective Model");
         }
+        // Reselecting the live Model does not confirm the fallback Thinking on disk.
+        if (
+          !thread.pendingStoredModel &&
+          thread.pendingStoredThinkingOptionId &&
+          sameHarnessModelRef(currentModel, projected.effectiveModel)
+        ) {
+          await this.#writer.json(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }),
+          );
+          return;
+        }
         // Resume and Fork read the saved selection, so keep it on the confirmed Model
         // and update or clear Thinking so incompatible options are not replayed on Resume.
         const nextSelection = {
@@ -10982,6 +11034,8 @@ export class AppServerHost {
         }
         const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
         thread.preserveStoredModelOnFallback = false;
+        thread.pendingStoredModel = undefined;
+        thread.pendingStoredThinkingOptionId = undefined;
         thread.transportModelId = transportModelId;
         thread.requestedModel = projected.effectiveModel;
         if (projected.effectiveThinkingOptionId) {
@@ -11061,17 +11115,32 @@ export class AppServerHost {
       return;
     }
     await this.#withConfigurationSelect(thread.id, async () => {
+      const selection = await normalizeAdapterSelection(
+        this.#externalAdapters.get(thread.harnessId),
+        {
+          model: thread.stateObserver.state.effectiveModel ?? thread.requestedModel,
+          thinkingOptionId: params.data.thinkingOptionId,
+        },
+        thread.record.cwd,
+        thread.session.modelCatalog?.(),
+      );
       const beforeRevision = thread.stateObserver.revision;
-      const result = await thread.session.execute({
-        type: "thinking.select",
-        thinkingOptionId: params.data.thinkingOptionId,
-      });
-      if (!result.ok) {
-        await this.#writer.json(rpcError(request, -32078, result.error.message));
-        return;
+      const thinkingOptionId = selection.thinkingOptionId ?? params.data.thinkingOptionId;
+      const unchanged =
+        thread.stateObserver.state.effectiveThinkingOptionId === thinkingOptionId &&
+        (beforeRevision > 0 ||
+          thread.session.initialState.effectiveThinkingOptionId === thinkingOptionId);
+      if (!unchanged) {
+        const result = await thread.session.execute({ type: "thinking.select", thinkingOptionId });
+        if (!result.ok) {
+          await this.#writer.json(rpcError(request, -32078, result.error.message));
+          return;
+        }
       }
       try {
-        const state = await thread.stateObserver.waitForChange(beforeRevision);
+        const state = unchanged
+          ? thread.stateObserver.state
+          : await thread.stateObserver.waitForChange(beforeRevision);
         const projected = harnessModelSelectionStateSchema.parse({
           ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
           ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),
@@ -11100,73 +11169,64 @@ export class AppServerHost {
           thread.harnessId,
           thread.record.transportModelId,
         );
-        if (
-          thread.preserveStoredModelOnFallback &&
-          projected.effectiveModel &&
-          storedSelection?.model &&
-          sameHarnessModelRef(projected.effectiveModel, storedSelection.model)
-        ) {
-          thread.preserveStoredModelOnFallback = false;
-        }
         const preserveStoredModel =
-          thread.preserveStoredModelOnFallback && Boolean(storedSelection?.model);
+          !!thread.pendingStoredModel || thread.preserveStoredModelOnFallback;
+        if (!preserveStoredModel) thread.pendingStoredThinkingOptionId = undefined;
         const liveModel =
           projected.effectiveModel ??
           thread.requestedModel ??
           livePreviousSelection?.model ??
           storedSelection?.model;
-        if (liveModel) {
-          const liveTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
-            ...(livePreviousSelection ?? {}),
-            model: liveModel,
-            thinkingOptionId: projected.effectiveThinkingOptionId,
-            ...(projected.effectivePermissionModeId
-              ? { permissionModeId: projected.effectivePermissionModeId }
-              : {}),
-          });
-          // When preserving an unavailable stored model on fallback, keep its stored model and
-          // stored Thinking untouched; only merge a confirmed Permission Mode update if changed.
-          const persistedTransportModelId = preserveStoredModel
-            ? projected.effectivePermissionModeId
-              ? encodeExternalTransportSelection(thread.harnessId, {
-                  ...storedSelection!,
-                  permissionModeId: projected.effectivePermissionModeId,
-                })
-              : thread.record.transportModelId
-            : liveTransportModelId;
-          thread.transportModelId = liveTransportModelId;
-          if (!preserveStoredModel) {
-            thread.requestedModel = liveModel;
-          }
-          try {
-            if (
-              !preserveStoredModel ||
-              persistedTransportModelId !== thread.record.transportModelId
-            ) {
-              thread.record = await this.#repository.setTransportModelId(
-                thread.record.hostThreadId,
-                persistedTransportModelId,
-              );
-            }
-          } catch (error) {
-            this.#diagnose(error);
-            await this.#writer.json(
-              rpcError(
-                request,
-                -32078,
-                `Thinking was applied but could not be saved: ${errorMessage(error)}`,
-              ),
+        const liveTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
+          ...(livePreviousSelection ?? {}),
+          ...(liveModel ? { model: liveModel } : {}),
+          thinkingOptionId: projected.effectiveThinkingOptionId,
+          ...(projected.effectivePermissionModeId
+            ? { permissionModeId: projected.effectivePermissionModeId }
+            : {}),
+        });
+        // When preserving an unavailable stored model on fallback, keep its stored model and
+        // stored Thinking untouched; only merge a confirmed Permission Mode update if changed.
+        const persistedTransportModelId = preserveStoredModel
+          ? projected.effectivePermissionModeId
+            ? encodeExternalTransportSelection(thread.harnessId, {
+                ...storedSelection!,
+                permissionModeId: projected.effectivePermissionModeId,
+              })
+            : thread.record.transportModelId
+          : liveTransportModelId;
+        thread.transportModelId = liveTransportModelId;
+        if (!preserveStoredModel && liveModel) {
+          thread.requestedModel = liveModel;
+        }
+        try {
+          if (
+            !preserveStoredModel ||
+            persistedTransportModelId !== thread.record.transportModelId
+          ) {
+            thread.record = await this.#repository.setTransportModelId(
+              thread.record.hostThreadId,
+              persistedTransportModelId,
             );
-            return;
-          } finally {
-            thread.thread = externalThreadValue({
-              record: { ...thread.record, transportModelId: liveTransportModelId },
-              turns: thread.turns,
-              sessionId: thread.sessionId,
-              running: this.#threadStatusActive(thread),
-              activeFlags: this.#activeFlagsForThread(thread),
-            });
           }
+        } catch (error) {
+          this.#diagnose(error);
+          await this.#writer.json(
+            rpcError(
+              request,
+              -32078,
+              `Thinking was applied but could not be saved: ${errorMessage(error)}`,
+            ),
+          );
+          return;
+        } finally {
+          thread.thread = externalThreadValue({
+            record: { ...thread.record, transportModelId: liveTransportModelId },
+            turns: thread.turns,
+            sessionId: thread.sessionId,
+            running: this.#threadStatusActive(thread),
+            activeFlags: this.#activeFlagsForThread(thread),
+          });
         }
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
         this.clientEvents.changed(thread.id, "thread/settings/updated");
@@ -11251,77 +11311,47 @@ export class AppServerHost {
           thread.harnessId,
           thread.record.transportModelId,
         );
-        const wasPreserving = thread.preserveStoredModelOnFallback;
-        if (
-          thread.preserveStoredModelOnFallback &&
-          projected.effectiveModel &&
-          storedSelection?.model &&
-          sameHarnessModelRef(projected.effectiveModel, storedSelection.model)
-        ) {
-          thread.preserveStoredModelOnFallback = false;
-        }
-        const preserveStoredModel =
-          thread.preserveStoredModelOnFallback && Boolean(storedSelection?.model);
         const liveModel =
-          projected.effectiveModel ??
-          thread.requestedModel ??
-          livePreviousSelection?.model ??
-          storedSelection?.model;
-        if (preserveStoredModel || liveModel) {
-          const sameLiveModel = sameHarnessModelRef(liveModel, livePreviousSelection?.model);
-          const liveThinkingOptionId = !sameLiveModel
-            ? projected.effectiveThinkingOptionId
-            : livePreviousSelection?.thinkingOptionId !== undefined || wasPreserving
-              ? (projected.effectiveThinkingOptionId ?? livePreviousSelection?.thinkingOptionId)
-              : undefined;
-          const liveTransportModelId = liveModel
-            ? encodeExternalTransportSelection(thread.harnessId, {
-                model: liveModel,
-                ...(liveThinkingOptionId ? { thinkingOptionId: liveThinkingOptionId } : {}),
-                permissionModeId: projected.effectivePermissionModeId,
-              })
-            : thread.transportModelId;
-          const persistedTransportModelId = preserveStoredModel
-            ? encodeExternalTransportSelection(thread.harnessId, {
-                ...storedSelection!,
-                permissionModeId: projected.effectivePermissionModeId,
-              })
-            : liveTransportModelId;
-          thread.transportModelId = liveTransportModelId;
-          if (!preserveStoredModel && liveModel) {
-            thread.requestedModel = liveModel;
-            if (liveThinkingOptionId) {
-              thread.requestedThinkingOptionId = liveThinkingOptionId;
-            } else {
-              delete thread.requestedThinkingOptionId;
-            }
-          }
-          // Resume restores the saved selection, so an unsaved change must not
-          // be reported as a completed selection.
-          try {
-            thread.record = await this.#repository.setTransportModelId(
-              thread.record.hostThreadId,
-              persistedTransportModelId,
-            );
-          } catch (error) {
-            this.#diagnose(error);
-            await this.#writer.json(
-              rpcError(
-                request,
-                -32078,
-                `Permission Mode was applied but could not be saved: ${errorMessage(error)}`,
-              ),
-            );
-            return;
-          } finally {
-            thread.thread = externalThreadValue({
-              record: { ...thread.record, transportModelId: liveTransportModelId },
-              turns: thread.turns,
-              sessionId: thread.sessionId,
-              running: this.#threadStatusActive(thread),
-              activeFlags: this.#activeFlagsForThread(thread),
-            });
-          }
+          projected.effectiveModel ?? thread.requestedModel ?? livePreviousSelection?.model;
+        const liveTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
+          ...livePreviousSelection,
+          ...(liveModel ? { model: liveModel } : {}),
+          ...(projected.effectiveThinkingOptionId
+            ? { thinkingOptionId: projected.effectiveThinkingOptionId }
+            : {}),
+          permissionModeId: projected.effectivePermissionModeId,
+        });
+        const persistedTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
+          ...storedSelection,
+          permissionModeId: projected.effectivePermissionModeId,
+        });
+        thread.transportModelId = liveTransportModelId;
+        this.#confirmStoredSelection(thread, state);
+        // Resume restores the saved selection, so an unsaved change must not
+        // be reported as a completed selection.
+        try {
+          thread.record = await this.#repository.setTransportModelId(
+            thread.record.hostThreadId,
+            persistedTransportModelId,
+          );
+        } catch (error) {
+          this.#diagnose(error);
+          await this.#writer.json(
+            rpcError(
+              request,
+              -32078,
+              `Permission Mode was applied but could not be saved: ${errorMessage(error)}`,
+            ),
+          );
+          return;
+        } finally {
+          thread.thread = externalThreadValue({
+            record: { ...thread.record, transportModelId: liveTransportModelId },
+            turns: thread.turns,
+            sessionId: thread.sessionId,
+            running: this.#threadStatusActive(thread),
+            activeFlags: this.#activeFlagsForThread(thread),
+          });
         }
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
         this.clientEvents.changed(thread.id, "thread/settings/updated");
@@ -11351,6 +11381,22 @@ export class AppServerHost {
     }
   }
 
+  #confirmStoredSelection(thread: ExternalThread, state: ExternalThread["stateObserver"]["state"]) {
+    if (
+      thread.pendingStoredModel &&
+      sameHarnessModelRef(state.effectiveModel, thread.pendingStoredModel)
+    ) {
+      thread.pendingStoredModel = undefined;
+      thread.preserveStoredModelOnFallback = false;
+    }
+    if (
+      !thread.pendingStoredModel &&
+      state.effectiveThinkingOptionId === thread.pendingStoredThinkingOptionId
+    ) {
+      thread.pendingStoredThinkingOptionId = undefined;
+    }
+  }
+
   async #persistObservedConfiguration(
     thread: ExternalThread,
     state: ExternalThread["stateObserver"]["state"],
@@ -11363,95 +11409,18 @@ export class AppServerHost {
       thread.harnessId,
       thread.transportModelId,
     );
-    const wasPreserving = thread.preserveStoredModelOnFallback;
-    if (thread.preserveStoredModelOnFallback) {
-      if (
-        state.effectiveModel &&
-        storedSelection?.model &&
-        sameHarnessModelRef(state.effectiveModel, storedSelection.model)
-      ) {
-        thread.preserveStoredModelOnFallback = false;
-      } else {
-        if (
-          storedSelection?.model &&
-          state.effectivePermissionModeId &&
-          state.effectivePermissionModeId !== storedSelection.permissionModeId
-        ) {
-          const previousLiveTransportModelId = thread.transportModelId;
-          const previousRecordTransportModelId = thread.record.transportModelId;
-          const persistedTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
-            ...storedSelection,
-            permissionModeId: state.effectivePermissionModeId,
-          });
-          if (persistedTransportModelId !== previousRecordTransportModelId) {
-            try {
-              const record = await this.#repository.setTransportModelId(
-                thread.record.hostThreadId,
-                persistedTransportModelId,
-              );
-              if (
-                this.#externalRuntime.get(thread.id) !== thread ||
-                thread.transportModelId !== previousLiveTransportModelId ||
-                thread.record.transportModelId !== previousRecordTransportModelId
-              ) {
-                return;
-              }
-              thread.record = record;
-            } catch (error) {
-              this.#diagnose(error);
-              return;
-            }
-          }
-        }
-        const liveModel = state.effectiveModel ?? liveSelection?.model ?? thread.requestedModel;
-        const liveThinkingOptionId =
-          state.effectiveThinkingOptionId ??
-          (sameHarnessModelRef(liveModel, liveSelection?.model)
-            ? liveSelection?.thinkingOptionId
-            : undefined);
-        const livePermissionModeId =
-          state.effectivePermissionModeId ?? liveSelection?.permissionModeId;
-        const liveTransportModelId = liveModel
-          ? encodeExternalTransportSelection(thread.harnessId, {
-              model: liveModel,
-              ...(liveThinkingOptionId ? { thinkingOptionId: liveThinkingOptionId } : {}),
-              ...(livePermissionModeId ? { permissionModeId: livePermissionModeId } : {}),
-            })
-          : thread.transportModelId;
-        if (
-          liveTransportModelId !== thread.transportModelId ||
-          (livePermissionModeId && thread.requestedPermissionModeId !== livePermissionModeId)
-        ) {
-          thread.transportModelId = liveTransportModelId;
-          if (liveModel) thread.requestedModel = liveModel;
-          if (liveThinkingOptionId) {
-            thread.requestedThinkingOptionId = liveThinkingOptionId;
-          } else {
-            delete thread.requestedThinkingOptionId;
-          }
-          if (livePermissionModeId) {
-            thread.requestedPermissionModeId = livePermissionModeId;
-          }
-          thread.thread = externalThreadValue({
-            record: { ...thread.record, transportModelId: liveTransportModelId },
-            turns: thread.turns,
-            sessionId: thread.sessionId,
-            running: this.#threadStatusActive(thread),
-            activeFlags: this.#activeFlagsForThread(thread),
-          });
-        }
-        return;
-      }
-    }
-    const previousSelection = wasPreserving
-      ? (storedSelection ?? liveSelection)
-      : (liveSelection ?? storedSelection);
+    const wasPreserving = thread.pendingStoredModel || thread.pendingStoredThinkingOptionId;
+    this.#confirmStoredSelection(thread, state);
+    const previousSelection =
+      wasPreserving && !thread.pendingStoredModel && !thread.pendingStoredThinkingOptionId
+        ? (storedSelection ?? liveSelection)
+        : (liveSelection ?? storedSelection);
     const effectiveModel =
       state.effectiveModel ?? thread.requestedModel ?? previousSelection?.model;
-    if (!effectiveModel) return;
+    if (!effectiveModel && !state.effectiveThinkingOptionId) return;
     const nextSelection = {
       ...(previousSelection ?? {}),
-      model: effectiveModel,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       ...(state.effectiveThinkingOptionId
         ? { thinkingOptionId: state.effectiveThinkingOptionId }
         : {}),
@@ -11468,46 +11437,40 @@ export class AppServerHost {
     const previousLiveTransportModelId = thread.transportModelId;
     const previousRecordTransportModelId = thread.record.transportModelId;
     const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
-    if (transportModelId === previousRecordTransportModelId) {
-      if (transportModelId !== previousLiveTransportModelId) {
-        thread.transportModelId = transportModelId;
-        thread.requestedModel = effectiveModel;
-        if (nextSelection.thinkingOptionId) {
-          thread.requestedThinkingOptionId = nextSelection.thinkingOptionId;
-        } else {
-          delete thread.requestedThinkingOptionId;
-        }
-        if (nextSelection.permissionModeId) {
-          thread.requestedPermissionModeId = nextSelection.permissionModeId;
-        }
-        thread.thread = externalThreadValue({
-          record: thread.record,
-          turns: thread.turns,
-          sessionId: thread.sessionId,
-          running: this.#threadStatusActive(thread),
-          activeFlags: this.#activeFlagsForThread(thread),
-        });
-      }
+    const persistedTransportModelId =
+      thread.pendingStoredModel || thread.pendingStoredThinkingOptionId
+        ? encodeExternalTransportSelection(thread.harnessId, {
+            ...storedSelection,
+            ...(state.effectivePermissionModeId
+              ? { permissionModeId: state.effectivePermissionModeId }
+              : {}),
+          })
+        : transportModelId;
+    if (
+      persistedTransportModelId === previousRecordTransportModelId &&
+      transportModelId === previousLiveTransportModelId
+    )
       return;
-    }
-    try {
-      const record = await this.#repository.setTransportModelId(
-        thread.record.hostThreadId,
-        transportModelId,
-      );
-      if (
-        this.#externalRuntime.get(thread.id) !== thread ||
-        thread.transportModelId !== previousLiveTransportModelId ||
-        thread.record.transportModelId !== previousRecordTransportModelId
-      )
+    if (persistedTransportModelId !== previousRecordTransportModelId) {
+      try {
+        const record = await this.#repository.setTransportModelId(
+          thread.record.hostThreadId,
+          persistedTransportModelId,
+        );
+        if (
+          this.#externalRuntime.get(thread.id) !== thread ||
+          thread.transportModelId !== previousLiveTransportModelId ||
+          thread.record.transportModelId !== previousRecordTransportModelId
+        )
+          return;
+        thread.record = record;
+      } catch (error) {
+        this.#diagnose(error);
         return;
-      thread.record = record;
-    } catch (error) {
-      this.#diagnose(error);
-      return;
+      }
     }
     thread.transportModelId = transportModelId;
-    thread.requestedModel = effectiveModel;
+    if (effectiveModel) thread.requestedModel = effectiveModel;
     if (nextSelection.thinkingOptionId) {
       thread.requestedThinkingOptionId = nextSelection.thinkingOptionId;
     } else {
@@ -11517,7 +11480,7 @@ export class AppServerHost {
       thread.requestedPermissionModeId = nextSelection.permissionModeId;
     }
     thread.thread = externalThreadValue({
-      record: thread.record,
+      record: { ...thread.record, transportModelId },
       turns: thread.turns,
       sessionId: thread.sessionId,
       running: this.#threadStatusActive(thread),
@@ -11531,9 +11494,11 @@ export class AppServerHost {
     role?: AgentRole,
     group?: {
       title: string;
+      storedModel: boolean;
       projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
       reply: (value: JsonObject) => Promise<void>;
     },
+    inheritedRoleModel = false,
   ): Promise<void> {
     const write = group?.reply ?? ((value) => this.#writer.json(value));
     await this.#waitForPlugins();
@@ -11547,15 +11512,6 @@ export class AppServerHost {
     const route = decodeCreateRoute(request);
     // Renderer-side prewarms mark the request; main-process prewarms can mark only the Model.
     const prewarm = params[EXTERNAL_THREAD_PREWARM_PARAM] === true || route?.prewarm === true;
-    const requestedModel = route && route.harnessId !== "codex" ? route.model : undefined;
-    const requestedThinkingOptionId =
-      route && route.harnessId !== "codex" ? route.thinkingOptionId : undefined;
-    const requestedPermissionModeId =
-      route && route.harnessId !== "codex" ? route.permissionModeId : undefined;
-    const transportModelId =
-      route && route.harnessId === harnessId
-        ? route.transportModelId
-        : transportModelIdForHarness(harnessId);
     const project = storedThreadMetadataV1Schema.shape.projectId.safeParse(
       params.projectId ?? undefined,
     );
@@ -11650,6 +11606,25 @@ export class AppServerHost {
       attachedToThreadId = parsedParent.data;
     }
 
+    const external = route && route.harnessId !== "codex" ? route : undefined;
+    const requestedPermissionModeId = external?.permissionModeId;
+    // Direct Model commands may encode session parameters that only the native Adapter can apply.
+    const stored = group ? group.storedModel : inheritedRoleModel;
+    const selection =
+      stored || external?.thinkingOptionId
+        ? await normalizeAdapterSelection(adapter, external ?? {}, cwd, undefined, stored)
+        : external;
+    const requestedModel = stored ? selection?.model : external?.model;
+    const requestedThinkingOptionId = selection?.thinkingOptionId;
+    const transportModelId =
+      !sameHarnessModelRef(requestedModel, external?.model) ||
+      requestedThinkingOptionId !== external?.thinkingOptionId
+        ? encodeExternalTransportSelection(harnessId, {
+            ...(requestedModel ? { model: requestedModel } : {}),
+            ...(requestedThinkingOptionId ? { thinkingOptionId: requestedThinkingOptionId } : {}),
+            ...(requestedPermissionModeId ? { permissionModeId: requestedPermissionModeId } : {}),
+          })
+        : (external?.transportModelId ?? transportModelIdForHarness(harnessId));
     const recordInput = createExternalThreadRecordInput({
       harnessId: adapter.harnessId,
       cwd,

@@ -51,6 +51,8 @@ import {
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
   HARNESS_PREFERENCES_GET_METHOD,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
+  harnessNormalizeSelectionParamsSchema,
   HARNESS_PREFERENCES_PATCH_METHOD,
   harnessAccountInspectParamsSchema,
   harnessAccountInspectResultSchema,
@@ -110,6 +112,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import type { CodexAuthCapability } from "./account/codex-auth.js";
+import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
 import { DelegationControlError } from "./delegation-types.js";
 import { handleRoleRequest, isRoleMethod } from "./roles-host.js";
@@ -192,6 +195,7 @@ export interface DesktopControlRequestHost {
   readonly environment: NodeJS.ProcessEnv;
   readonly hostExtensions: HostExtensionManager | undefined;
   readonly preferences: HarnessPreferencesStore;
+  sessionCatalog?(threadId: string, harnessId: string): HarnessModelCatalog | undefined;
   inspectCodexModels(): Promise<HarnessModelCatalog | undefined>;
   readonly displaySettings: HarnessDisplaySettingsStore;
   readonly launchSettings: HarnessLaunchSettingsStore;
@@ -325,6 +329,10 @@ function shouldPrepareAuthSessionInterrupt(
  */
 export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
+  readonly #migrationCatalogs = new WeakMap<
+    HarnessAdapter,
+    { catalog: HarnessModelCatalog; until: number }
+  >();
   readonly #installationTasks = new HarnessInstallationTasks();
   readonly #codexInstallationTasks = new CodexInstallationTasks();
   readonly #authAuthenticated = new Map<string, boolean>();
@@ -495,6 +503,35 @@ export class DesktopControlRequests {
       });
       return true;
     }
+    if (request.method === HARNESS_NORMALIZE_SELECTION_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const parsed = harnessNormalizeSelectionParamsSchema.safeParse(request.params);
+        if (!parsed.success) {
+          await this.#host.writeJson(rpcError(request, -32602, "Invalid Harness selection"));
+          return;
+        }
+        const { harnessId, threadId, cwd, ...saved } = parsed.data;
+        await this.#host.waitForPlugins();
+        const adapter = this.#host.externalAdapters.get(harnessId as ExternalHarnessId);
+        const selection = await normalizeAdapterSelection(
+          adapter,
+          saved,
+          cwd,
+          threadId ? this.#host.sessionCatalog?.(threadId, harnessId) : undefined,
+        );
+        await this.#host.writeJson(
+          rpcEnvelope(request, {
+            result: jsonValueSchema.parse({
+              ...(selection.model ? { model: selection.model } : {}),
+              ...(selection.thinkingOptionId
+                ? { thinkingOptionId: selection.thinkingOptionId }
+                : {}),
+            }),
+          }),
+        );
+      });
+      return true;
+    }
     if (
       request.method === HARNESS_PREFERENCES_GET_METHOD ||
       request.method === HARNESS_PREFERENCES_PATCH_METHOD
@@ -502,6 +539,7 @@ export class DesktopControlRequests {
       this.#host.dispatchReply(request, async () => {
         try {
           const migrateModels = storedPreferenceModelMigration({
+            catalogs: this.#migrationCatalogs,
             adapters: this.#host.externalAdapters,
             loadAdapters: () => this.#host.waitForPlugins(),
             inspectCodex: () => this.#host.inspectCodexModels(),

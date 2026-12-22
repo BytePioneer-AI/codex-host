@@ -530,18 +530,16 @@ export function RoleEditorDrawer({
     setSaveError(null);
     setSaving(true);
     try {
-      const trimmedModel = model.trim();
-      const trimmedThinking = thinkingOptionId.trim();
       const parsedThinking =
-        trimmedThinking.length > 0
-          ? harnessThinkingOptionIdSchema.parse(trimmedThinking)
+        thinkingOptionId.trim().length > 0
+          ? harnessThinkingOptionIdSchema.parse(thinkingOptionId)
           : undefined;
       const payload: SaveAgentRoleInput = {
         ...(isEdit && !externallyDeleted ? { slug: renderTarget.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
         harnessId: parsedHarness.data,
-        ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
+        ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
         ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
         avatar,
         accentColor,

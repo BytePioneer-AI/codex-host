@@ -174,6 +174,45 @@ describe("delegation mention carrier", () => {
     }
   });
 
+  it.each([
+    "high effort",
+    "  高强度  ",
+    "/",
+    "@",
+    "：",
+    ":",
+    "effort=high,thinking=true",
+    "%",
+    "%2F",
+    ".",
+    "..",
+    "()",
+    "`",
+    "'\"",
+    "😀".repeat(64),
+  ])("round-trips native Thinking %j through local and remote paths exactly once", (thinking) => {
+    const local = { harnessId: "pi", label: "Pi", thinking };
+    const remote = { ...local, hostId: "remote-peer:studio", label: "Studio" };
+    for (const mention of [local, remote]) {
+      const link = formatDelegationMentionLink(mention);
+      const suffix = link.slice(link.indexOf("/t/"), -1);
+      expect(suffix).toMatch(/^\/t\/[A-Za-z0-9._~%-]+$/u);
+      expect(isValidDelegationMentionConfigSuffix(suffix)).toBe(true);
+      expect(decodeURIComponent(suffix.slice(3))).toBe(thinking);
+      expect(stripDelegationMentions(link).mentions).toEqual([mention]);
+    }
+  });
+
+  it.each(["", "  ", "\u3000", "a\nb", "a\u0085b", "\uD800", "\uDC00", "😀".repeat(64) + "a"])(
+    "rejects invalid Thinking %j before encoding local and remote paths",
+    (thinking) => {
+      expect(() => delegationMentionPath("pi", { thinking })).toThrow(/Invalid.*Thinking/u);
+      expect(() => remoteDelegationMentionPath("remote-peer:studio", "pi", { thinking })).toThrow(
+        /Invalid.*Thinking/u,
+      );
+    },
+  );
+
   it("encodes, strips, deduplicates, and round-trips Model and Thinking on local and remote carriers", () => {
     const opusFast = formatDelegationModelRef({ id: "claude-opus-4-6", serviceTier: "priority" });
     expect(opusFast).toBe("claude-opus-4-6~fast");
@@ -269,11 +308,10 @@ describe("delegation mention carrier", () => {
     expect(() =>
       remoteDelegationMentionPath("remote-peer:ok", undefined, { model: "gpt-5" }),
     ).toThrow();
-    expect(() => delegationMentionPath("codex", { model: "bad`tick" })).toThrow();
-    expect(() => delegationMentionPath("codex", { thinking: "bad thinking" })).toThrow();
+    expect(() => delegationMentionPath("codex", { model: "bad\ntick" })).toThrow();
     for (const invalid of [
       "[@bad](subagent://codexhost.codex/m/%ZZ)",
-      "[@bad](subagent://codexhost.codex/t/bad%20space)",
+      "[@bad](subagent://codexhost.codex/t/bad%00space)",
       "[@bad](subagent://codexhost.codex/x/unknown)",
     ]) {
       expect(stripDelegationMentions(invalid)).toEqual({ text: invalid, mentions: [] });
@@ -345,8 +383,17 @@ describe("delegation mention carrier", () => {
       true,
     );
     expect(isValidDelegationMentionConfigSuffix("/m/%ZZ")).toBe(false);
-    expect(isValidDelegationMentionConfigSuffix("/m/%60bad")).toBe(false);
-    expect(isValidDelegationMentionConfigSuffix("/t/bad%20id")).toBe(false);
+    expect(isValidDelegationMentionConfigSuffix("/m/%60bad")).toBe(true);
+    expect(isValidDelegationMentionConfigSuffix("/t/bad%20id")).toBe(true);
+    for (const suffix of [
+      "/t/raw id",
+      "/t/%20",
+      "/t/%C2%85",
+      "/t/%ED%A0%80",
+      "/t/" + "a".repeat(129),
+    ]) {
+      expect(isValidDelegationMentionConfigSuffix(suffix)).toBe(false);
+    }
     expect(isValidDelegationMentionConfigSuffix("/x/unknown")).toBe(false);
   });
 });

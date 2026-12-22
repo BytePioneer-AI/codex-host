@@ -390,7 +390,10 @@ export {
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureExactBlockHeight,
+  measureVirtualRowHeight,
   OLDER_HISTORY_PREFETCH_PX,
+  readResizeObserverBoxSize,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
 } from "./chat-scroll/virtual-helpers.ts";
+export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";

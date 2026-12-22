@@ -171,47 +171,178 @@ describe("official Codex passthrough", () => {
     }
   });
 
-  it.each<{ label: string; config: JsonObject; threadSource?: string; ephemeral?: boolean }>([
-    {
-      label: "ordinary thread",
-      threadSource: "user",
-      config: { mcp_servers: { server: { enabled: false } } },
-    },
-    {
-      label: "non-ephemeral title",
-      ephemeral: false,
-      config: { mcp_servers: { server: { enabled: false } } },
-    },
-    {
-      label: "dot in name",
-      config: { mcp_servers: { safe: { enabled: false }, "has.dot": { enabled: false } } },
-    },
-    {
-      label: "extra fields",
-      config: {
-        mcp_servers: { safe: { enabled: false }, server: { enabled: false, command: "fixture" } },
+  it("flattens a Desktop provider test MCP disable table before forwarding to the native runtime", async () => {
+    const fixture = createFixture();
+    try {
+      await initialize(fixture);
+      const request = {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "thread/start",
+        params: {
+          ephemeral: true,
+          cwd: "/synthetic",
+          config: {
+            mcp_servers: {
+              codex_app: { enabled: false },
+              cua_repl: { enabled: false },
+              "user-http": { enabled: false },
+              "user-stdio": { enabled: false },
+            },
+            "features.plugins": false,
+          },
+        },
+      } satisfies JsonObject;
+      writeRequest(fixture.desktopInput, request);
+      const configRead = await readJsonLine(fixture.official.stdin);
+      expect(configRead).toMatchObject({
+        method: "config/read",
+        params: { includeLayers: false, cwd: "/synthetic" },
+      });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(configRead),
+        result: {
+          config: {
+            mcp_servers: {
+              codex_app: { command: "codex-app-tools", enabled: true },
+              "user-http": { url: "https://example.com/mcp", enabled: true },
+              "user-stdio": { command: "echo", enabled: true },
+            },
+          },
+        },
+      });
+      const forwarded = await readJsonLine(fixture.official.stdin);
+      expect({ ...forwarded, id: 2 }).toEqual({
+        ...request,
+        params: {
+          ...request.params,
+          config: {
+            "mcp_servers.codex_app.enabled": false,
+            "mcp_servers.cua_repl": { enabled: false, command: "" },
+            "mcp_servers.user-http.enabled": false,
+            "mcp_servers.user-stdio.enabled": false,
+            "features.plugins": false,
+          },
+        },
+      });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(forwarded),
+        result: { thread: { id: "native-provider-test" } },
+      });
+      expect(await fixture.collector.waitFor((message) => requestId(message, 2))).toEqual({
+        id: 2,
+        result: { thread: { id: "native-provider-test" } },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("falls back to dotted MCP disables when config/read fails on a Desktop provider test request", async () => {
+    const fixture = createFixture();
+    try {
+      await initialize(fixture);
+      const request = {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "thread/start",
+        params: {
+          ephemeral: true,
+          cwd: "/synthetic",
+          config: {
+            mcp_servers: {
+              codex_app: { enabled: false },
+              "other-mcp": { enabled: false },
+            },
+            "features.plugins": false,
+          },
+        },
+      } satisfies JsonObject;
+      writeRequest(fixture.desktopInput, request);
+      const configRead = await readJsonLine(fixture.official.stdin);
+      expect(configRead).toMatchObject({ method: "config/read" });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(configRead),
+        error: { code: -32601, message: "method not found" },
+      });
+      const forwarded = await readJsonLine(fixture.official.stdin);
+      expect({ ...forwarded, id: 2 }).toEqual({
+        ...request,
+        params: {
+          ...request.params,
+          config: {
+            "mcp_servers.codex_app.enabled": false,
+            "mcp_servers.other-mcp.enabled": false,
+            "features.plugins": false,
+          },
+        },
+      });
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(forwarded),
+        result: { thread: { id: "native-provider-test" } },
+      });
+      expect(await fixture.collector.waitFor((message) => requestId(message, 2))).toEqual({
+        id: 2,
+        result: { thread: { id: "native-provider-test" } },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it.each<{ label: string; config: JsonObject; threadSource?: string | null; ephemeral?: boolean }>(
+    [
+      {
+        label: "ordinary thread",
+        threadSource: "user",
+        config: { mcp_servers: { server: { enabled: false } } },
       },
-    },
-    {
-      label: "enabled server",
-      config: { mcp_servers: { safe: { enabled: false }, server: { enabled: true } } },
-    },
-    {
-      label: "conflicting override",
-      config: {
-        mcp_servers: { server: { enabled: false } },
-        "mcp_servers.server": { command: "fixture" },
+      {
+        label: "ephemeral user thread with plugins disabled",
+        threadSource: "user",
+        config: { mcp_servers: { server: { enabled: false } }, "features.plugins": false },
       },
-    },
-    {
-      label: "conflicting dotted enable",
-      config: {
-        mcp_servers: { server: { enabled: false } },
-        "mcp_servers.server.enabled": true,
+      {
+        label: "ephemeral request without thread_title or plugins disabled",
+        threadSource: null,
+        config: { mcp_servers: { server: { enabled: false } } },
       },
-    },
-    { label: "empty table", config: { mcp_servers: {} } },
-  ])(
+      {
+        label: "non-ephemeral title",
+        ephemeral: false,
+        config: { mcp_servers: { server: { enabled: false } } },
+      },
+      {
+        label: "dot in name",
+        config: { mcp_servers: { safe: { enabled: false }, "has.dot": { enabled: false } } },
+      },
+      {
+        label: "extra fields",
+        config: {
+          mcp_servers: { safe: { enabled: false }, server: { enabled: false, command: "fixture" } },
+        },
+      },
+      {
+        label: "enabled server",
+        config: { mcp_servers: { safe: { enabled: false }, server: { enabled: true } } },
+      },
+      {
+        label: "conflicting override",
+        config: {
+          mcp_servers: { server: { enabled: false } },
+          "mcp_servers.server": { command: "fixture" },
+        },
+      },
+      {
+        label: "conflicting dotted enable",
+        config: {
+          mcp_servers: { server: { enabled: false } },
+          "mcp_servers.server.enabled": true,
+        },
+      },
+      { label: "empty table", config: { mcp_servers: {} } },
+    ],
+  )(
     "leaves the MCP overrides unchanged: $label",
     async ({ config, threadSource = "thread_title", ephemeral = true }) => {
       const fixture = createFixture();
@@ -220,7 +351,11 @@ describe("official Codex passthrough", () => {
         await expectForwardedUnchanged(fixture, {
           id: 2,
           method: "thread/start",
-          params: { threadSource, ephemeral, config },
+          params: {
+            ...(threadSource === null ? {} : { threadSource }),
+            ephemeral,
+            config,
+          },
         });
       } finally {
         await stopFixture(fixture);

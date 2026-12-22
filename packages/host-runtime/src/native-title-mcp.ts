@@ -30,8 +30,23 @@ function isExplicitDisableOverride(config: JsonObject, name: string): boolean {
   return isObject(table) && table.enabled === false;
 }
 
+function isDesktopEphemeralMcpDisableRequest(params: JsonObject, config: JsonObject): boolean {
+  if (params.ephemeral !== true) return false;
+  if (params.threadSource === "thread_title") return true;
+  if (params.threadSource === "user") return false;
+  if (
+    params.threadSource !== undefined &&
+    params.threadSource !== null &&
+    typeof params.threadSource !== "string"
+  )
+    return false;
+  return config["features.plugins"] === false;
+}
+
 /**
- * Flatten only the official Desktop title request's pure MCP disable table.
+ * Flatten pure MCP disable tables on ephemeral Desktop helper `thread/start` requests
+ * (`threadSource === "thread_title"`, or non-`"user"` ephemeral requests with
+ * `"features.plugins": false` such as provider connection tests).
  * Servers present in base/session config use dotted `.enabled = false` to avoid colliding with
  * `config.toml` HTTP `url` entries or wiping startup `-c` transports; servers absent from
  * `configuredServers` (such as plugin-injected MCP servers when plugins are disabled) use a
@@ -45,10 +60,9 @@ export function normalizeDesktopTitleMcp(
   if (
     method !== "thread/start" ||
     !isObject(params) ||
-    params.threadSource !== "thread_title" ||
-    params.ephemeral !== true ||
     !isObject(params.config) ||
-    !isObject(params.config.mcp_servers)
+    !isObject(params.config.mcp_servers) ||
+    !isDesktopEphemeralMcpDisableRequest(params, params.config)
   )
     return undefined;
 

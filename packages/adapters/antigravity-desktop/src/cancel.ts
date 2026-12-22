@@ -90,6 +90,17 @@ function termination(data: Uint8Array) {
   if (lastStep !== undefined) return { reason, lastStep };
 }
 
+function systemMessage(payload: Uint8Array) {
+  const system = metadataFields(payload, [114], true)?.get(114);
+  const fields = system && metadataFields(system, [1, 3], true);
+  if (!fields) return;
+  const kind = fields.get(3);
+  return {
+    message: fields.get(1),
+    peer: !!kind && Buffer.from(kind).equals(Buffer.from("agent_message")),
+  };
+}
+
 // Match the native event type and the same header as the transcript.
 // The visible body can be truncated. Quoted text in other fields is irrelevant.
 function confirmedPeer(db: DatabaseSync, step: number, header: string) {
@@ -105,16 +116,8 @@ function confirmedPeer(db: DatabaseSync, step: number, header: string) {
     !(row.step_payload instanceof Uint8Array)
   )
     return false;
-  const system = metadataFields(row.step_payload, [114], true)?.get(114);
-  const fields = system && metadataFields(system, [1, 3], true);
-  const message = fields?.get(1);
-  const kind = fields?.get(3);
-  return !!(
-    message &&
-    kind &&
-    Buffer.from(kind).equals(Buffer.from("agent_message")) &&
-    Buffer.from(message).indexOf(header) === 0
-  );
+  const event = systemMessage(row.step_payload);
+  return !!(event?.peer && event.message && Buffer.from(event.message).indexOf(header) === 0);
 }
 
 // Desktop counts post-invocation SDK steps in both the executor and the summary.
@@ -171,16 +174,28 @@ export async function latestInput(
   const { conversationId, marker } = pending;
   if (pending.executorBoundary === undefined && (await transcriptOnly(home, conversationId)))
     return true;
-  const matched = await withConversation(home, conversationId, (db) =>
-    db
+  const matched = await withConversation(home, conversationId, (db) => {
+    // Inspect the original marker and all subsequent inputs in one SQLite snapshot.
+    const rows = db
       .prepare(
-        "SELECT 1 FROM steps WHERE idx = ? AND step_type IN (14,101) AND instr(step_payload, ?) > 0 " +
-          "AND NOT EXISTS (SELECT 1 FROM steps WHERE idx > ? AND " +
-          "(step_type = 14 OR (step_type = 101 AND instr(step_payload, ?) > 0)))",
+        "SELECT idx, step_type, CASE WHEN length(step_payload) <= 1048576 THEN step_payload END AS payload " +
+          "FROM steps WHERE idx >= ? AND step_type IN (14,101) AND (idx > ? OR instr(step_payload, ?) > 0)",
       )
-      .get(inputStep, Buffer.from(marker), inputStep, Buffer.from("[codexhost:")),
-  );
-  return matched !== undefined;
+      .iterate(inputStep, inputStep, Buffer.from(marker));
+    let found = false;
+    for (const row of rows) {
+      if (row.idx === inputStep) found = true;
+      else if (
+        row.step_type === 14 ||
+        !(row.payload instanceof Uint8Array) ||
+        Buffer.from(row.payload).includes("[codexhost:") ||
+        systemMessage(row.payload)?.peer !== false
+      )
+        return false;
+    }
+    return found;
+  });
+  return matched === true;
 }
 
 async function idleAt(home: string, id: string, step: number) {
@@ -202,6 +217,41 @@ async function idleAt(home: string, id: string, step: number) {
   } finally {
     db.close();
   }
+}
+
+// App turns have no Host marker. Only split at a peer if Desktop records
+// a separate executor ending at the preceding answer (plus any SDK tail).
+export function peerAfterAnswer(
+  home: string,
+  id: string,
+  step: number,
+  header: string,
+  planner: number,
+  reminders: number[],
+) {
+  if (planner < 0 || step !== planner + reminders.length + 1) return false;
+  return withConversation(home, id, (db) => {
+    const rows = db
+      .prepare(
+        "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data, " +
+          "(SELECT status FROM steps WHERE idx = ? AND step_type = 15) AS status " +
+          "FROM executor_metadata ORDER BY idx DESC",
+      )
+      .iterate(planner);
+    for (const row of rows) {
+      if (row.status !== 3 || !(row.data instanceof Uint8Array)) return false;
+      const end = termination(row.data);
+      if (!end) return false;
+      if (end.lastStep >= step) continue;
+      return (
+        end.lastStep === step - 1 &&
+        (end.reason === 4 || end.reason === 8) &&
+        confirmedReminders(db, planner, reminders) &&
+        confirmedPeer(db, step, header)
+      );
+    }
+    return false;
+  });
 }
 
 export async function executorConfirms(

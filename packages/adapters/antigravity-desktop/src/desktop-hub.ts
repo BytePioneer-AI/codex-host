@@ -35,10 +35,10 @@ type Method =
   | "CancelCascadeInvocation";
 export type HubCall = (method: Method, body?: object) => Promise<unknown>;
 
-// Connect's HTTP 400 application codes do not establish when the Hub
-// enqueued the input. Release only a refusal at the request boundary.
+// Connect rejects the HTTP method or media type before invoking the RPC.
+// Authentication and permission errors can also come from the handler.
 function refused(status: number | undefined) {
-  return status === 401 || status === 403 || status === 405 || status === 415;
+  return status === 405 || status === 415;
 }
 
 // The Sidecar is a child of the Desktop hub. Ignore stale discovery files and CLI hubs.

@@ -17,7 +17,8 @@ import { result } from "./receipt.js";
 import { recheckStop } from "./stop.js";
 import { savedPrompts } from "./submission.js";
 import { toolNames } from "./tool-calls.js";
-import { matchesInput, taskNotification } from "./transcript-step.js";
+import { matchesInput, peerHeader, sdkReminder, taskNotification } from "./transcript-step.js";
+import { peerAfterAnswer } from "./cancel.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -170,7 +171,12 @@ export async function snapshotHistory(
   const visible = turns.map((turn) => ({ ...turn, ...receipts.get(turn.requestId) }));
   // Reverting in Desktop rewrites the branch from step zero. Old receipts
   // absent from that branch must not reappear alongside its replacement.
-  if (firstStep === 0) return visible;
+  if (firstStep === 0) {
+    // Numbering can restart. A Sidecar-created conversation begins with its
+    // original Host input. Without that anchor we cannot safely align a rewrite.
+    if (mode === "align" && turns[0]?.requestId !== history[0]?.requestId) throw busy();
+    return visible;
+  }
 
   // In a clipped log only a matching suffix of the receipt journal can
   // place the missing prefix before App turns without guessing their order.
@@ -208,6 +214,9 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
     const turns: DesktopTurn[] = [];
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
+    let planner = -1;
+    const reminders: number[] = [];
+    let hiddenPeer = false;
     let pending: "input" | "active" | undefined;
     let afterLines = 0;
     let firstStep = -1;
@@ -251,6 +260,10 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           }
           turnSteps.add(s.step_index);
         }
+        if (sdkReminder(s) && planner >= 0) {
+          reminders.push(s.step_index);
+          continue;
+        }
         if (system || user) {
           const wrapper = system
             ? /<SYSTEM_MESSAGE>\r?\n?([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u
@@ -262,11 +275,32 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           const marked = key && matchesInput(s, "[codexhost:" + key + "]");
           const receipt = marked ? await importedReceipt(home, id, key) : undefined;
           if (system && !receipt) {
-            // A task can wake the planner again after an apparent final answer.
-            if (turn && !hasReceipt && taskNotification(s, id)) {
+            const peer = peerHeader(s);
+            if (peer && (turn || hiddenPeer)) {
+              if (
+                turn &&
+                !hasReceipt &&
+                (pending ||
+                  !(await peerAfterAnswer(home, id, s.step_index, peer, planner, reminders)))
+              )
+                throw busy();
+              // Keep the preceding answer and usage separate. Peer work
+              // is hidden, so the user-visible turns cannot supply full totals.
+              finishUsage();
+              if (turn) turn.incompleteUsage = true;
+              turn = undefined;
+              hiddenPeer = true;
               pending = "active";
-              turn.reply = "";
-              turn.status = "failed";
+              continue;
+            }
+            // A task can wake the planner again after an apparent final answer.
+            if (taskNotification(s, id)) {
+              if (hiddenPeer) pending = "active";
+              if (turn && !hasReceipt) {
+                pending = "active";
+                turn.reply = "";
+                turn.status = "failed";
+              }
             }
             // An unpaired request's output must not be attributed to the previous turn.
             if (key) {
@@ -275,11 +309,17 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
               turn = undefined;
               // No visible item exists for this input until its Stop arrives.
               // Keep alignment blocked without hiding the preceding settled turn.
-              if (marked) pending = "active";
+              if (marked) {
+                hiddenPeer = false;
+                pending = "active";
+              }
             }
             continue;
           }
           finishUsage();
+          hiddenPeer = false;
+          planner = -1;
+          reminders.length = 0;
           // The request marker identifies the turn even before Stop publishes its receipt.
           const base = key ?? "step-" + s.step_index;
           const count = (occurrences.get(base) ?? 0) + 1;
@@ -302,7 +342,19 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
             text: text.trim() ? text : s.media?.length ? "[Attachment]" : "[Empty message]",
           };
           turns.push(turn);
+        } else if (hiddenPeer) {
+          if (s.type === "PLANNER_RESPONSE" && s.source === "MODEL")
+            pending =
+              s.status === "CANCELED" ||
+              s.status === "ERROR" ||
+              (s.status === "DONE" && !s.tool_calls?.length)
+                ? undefined
+                : "active";
+          else if (s.type === "TOOL_RESULT") pending = "active";
+          else if (s.type === "ERROR_MESSAGE") pending = undefined;
         } else if (turn && s.type === "PLANNER_RESPONSE" && s.source === "MODEL") {
+          planner = s.step_index;
+          reminders.length = 0;
           for (const name of freshTools(s.step_index, s.tool_calls)) (turn.tools ??= []).push(name);
           const cached = s.cache_read_tokens ?? 0;
           if (
@@ -347,7 +399,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
       stream.destroy();
     }
     finishUsage();
-    if (snapshot && turn?.status === "succeeded" && !hasReceipt) {
+    if (snapshot && (hiddenPeer || (turn?.status === "succeeded" && !hasReceipt))) {
       // A planner can finish while background work continues. A transcript-only
       // profile has no summary, so the visible answer remains the best evidence.
       const [row] = await summaries(home, id).catch(() => []);

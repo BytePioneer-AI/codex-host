@@ -478,6 +478,31 @@ it.each([
       message("agent_message");
       await recheck();
       expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+
+      // A manual App input has no Host receipt. Its answer, tools and usage
+      // still end at this native invocation boundary.
+      const client = await connect(home, home, conversationId);
+      const manual = { ...input, content: "original" };
+      const answer = { ...model, input_tokens: 3, output_tokens: 1 };
+      const later = { ...model, content: "other answer", input_tokens: 6, output_tokens: 2 };
+      db.exec("UPDATE steps SET step_payload='original' WHERE idx=1");
+      await steps(model, manual, answer, next, { ...later, status: "RUNNING" });
+      await expect(client.history(conversationId, home, "align")).rejects.toMatchObject({
+        code: "sessionBusy",
+      });
+      await steps(model, manual, answer, next, later);
+      expect.soft(await client.history(conversationId, home, "align")).toMatchObject([
+        {
+          text: "original",
+          reply: "answer",
+          incompleteUsage: true,
+          requests: [{ requestId: "step-1/0", inputTokens: 3, outputTokens: 1 }],
+        },
+      ]);
+      put.run(1, Buffer.from([24, 2]));
+      await expect(client.history(conversationId, home, "align")).rejects.toMatchObject({
+        code: "sessionBusy",
+      });
       return;
     }
     if (when === "SDK reminders" || when === "SDK reminders before a later App input") {

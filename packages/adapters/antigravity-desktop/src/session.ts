@@ -138,7 +138,7 @@ export class DesktopSession implements HarnessSession {
   #closing: Promise<void> | undefined;
   readonly #meteredRequests = new Map<string, HostUsageRequest>();
   readonly #observedTurns = new Set<string>();
-  #acceptedTurns = 0;
+  #historyVersion = 0;
   #usageComplete: boolean | undefined;
   #active: { turnId: HostTurnId; requestId: string; cancellation?: Promise<void> } | undefined;
   #ref: NativeSessionRef | undefined;
@@ -172,13 +172,14 @@ export class DesktopSession implements HarnessSession {
     }
     const ref = this.#ref;
     if (!ref) return { ok: true, value: { turns: [] } };
-    const accepted = this.#acceptedTurns;
+    // A newer read or a newly accepted turn supersedes this snapshot, including
+    // a late busy response that would otherwise invalidate settled usage.
+    const version = ++this.#historyVersion;
     try {
       const history = await this.bridge.history(ref.nativeSessionId, this.cwd, "align");
       if (this.#lifetime.signal.aborted)
         return failure("invalidState", "Desktop session is closed.");
-      // An older read can finish after an entire intervening turn.
-      if (this.#starting || this.#acceptedTurns !== accepted)
+      if (this.#starting || this.#historyVersion !== version)
         return failure("sessionBusy", "Desktop history changed. Retry shortly.", true);
       const turns = history.map((turn) => projectTurn(ref, turn));
       this.#meter(history, true);
@@ -190,7 +191,19 @@ export class DesktopSession implements HarnessSession {
         },
       };
     } catch (cause) {
-      return { ok: false, error: bridgeError(cause) };
+      const error = bridgeError(cause);
+      if (
+        error.code === "sessionBusy" &&
+        !this.#lifetime.signal.aborted &&
+        !this.#starting &&
+        this.#historyVersion === version &&
+        this.#usageComplete
+      ) {
+        // Only a complete replay can restore totals after work started in the App.
+        this.#usageComplete = false;
+        this.#emit({ type: "usage.history", complete: false });
+      }
+      return { ok: false, error };
     }
   }
 
@@ -289,7 +302,7 @@ export class DesktopSession implements HarnessSession {
         return failure("protocolError", "Unexpected Antigravity Desktop submission identity.");
       }
       this.#active = { turnId, requestId };
-      this.#acceptedTurns++;
+      this.#historyVersion++;
       this.#emit({ type: "turn.started", turnId });
       if (!this.#ref) {
         this.#ref = { harnessId, formatVersion: 1, nativeSessionId: conversationId };

@@ -615,6 +615,10 @@ it("retains App history across a clipped prefix without resurrecting a reverted 
   ]);
   expect.soft(await client.history(app, home, "align")).toMatchObject([previous, extra]);
 
+  // An apparent step zero does not prove the missing initial request was reverted.
+  await save(0, [...manual, { ...input, content: prompts[1] }, { ...done, content: "last reply" }]);
+  await expect(client.history(app, home, "align")).rejects.toMatchObject({ code: "sessionBusy" });
+
   // Stop also recognizes a lone marker and a single newline after the user text.
   await save(0, [
     { ...input, content: "[codexhost:" + first.requestId + "]" },
@@ -920,7 +924,20 @@ it.each(["first", "follow-up"])(
       db.exec("BEGIN EXCLUSIVE");
       await refused();
       db.exec("COMMIT");
-      db.prepare("INSERT INTO steps VALUES(?, 'task notification', 101)").run(idx + 1);
+      // SQLite can contain a new peer invocation before it appears in the log.
+      const system = db.prepare("INSERT OR REPLACE INTO steps VALUES(?, ?, 101)");
+      const message = (text: string, kind?: string) => {
+        const body = Buffer.concat([
+          Buffer.from([10, text.length]),
+          Buffer.from(text),
+          ...(kind ? [Buffer.from([26, kind.length]), Buffer.from(kind)] : []),
+        ]);
+        return Buffer.concat([Buffer.from([146, 7, body.length]), body]);
+      };
+      system.run(idx + 1, message("[Message] sender=peer content=next", "agent_message"));
+      system.run(idx + 2, message("mentions agent_message", "task_notification"));
+      await refused();
+      system.run(idx + 1, message("SDK reminder"));
       await client.cancel(turn.requestId, signal);
       expect(requests).toEqual([{ method: "CancelCascadeInvocation", body: { cascadeId: app } }]);
     } finally {
@@ -1636,8 +1653,6 @@ it("releases only definite refusals when the Hub declines a message", async () =
     const input = { cwd: home, text: "test", model: "orchestrator", planner: "opus-low" };
     const client = await connect(home, home, undefined, randomUUID());
     for (const pair of [
-      [403, "permission_denied"],
-      [401, "unauthenticated"],
       [405, "unimplemented"],
       [415, "unknown"],
     ] as const) {
@@ -1651,6 +1666,8 @@ it("releases only definite refusals when the Hub declines a message", async () =
     }
     for (const pair of [
       [500, "internal"],
+      [403, "permission_denied"],
+      [401, "unauthenticated"],
       [400, "invalid_argument"],
       [400, "failed_precondition"],
       [400, "unknown"],
@@ -1664,7 +1681,7 @@ it("releases only definite refusals when the Hub declines a message", async () =
       expect(pending).toHaveLength(prior.length + 1);
       await expect(other.start(input, signal)).rejects.toThrow(/unconfirmed/iu);
       expect(await readdir(join(dataRoot(home), "pending"))).toEqual(pending);
-      if (status === 400) {
+      if (status === 400 || status === 401 || status === 403) {
         // The Hub can publish the input after the client sees a response.
         const start = requests.at(-1) as { body: { cascadeId: string } };
         const id = start.body.cascadeId;

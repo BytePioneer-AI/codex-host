@@ -332,6 +332,40 @@ describe("Antigravity Desktop public session", () => {
     await adapter.close();
   });
 
+  it("invalidates usage once for a busy App and restores it only from a current snapshot", async () => {
+    const { adapter, bridge, ref } = desktop();
+    const session = accepted(await adapter.open({ kind: "resume", nativeRef: ref, cwd }));
+    const idle = bridge.history;
+    const busy = Object.assign(new Error("App is active"), { code: "sessionBusy" });
+    const retry = { ok: false, error: { code: busy.code, retryable: true } };
+    const reading = Promise.withResolvers<DesktopTurn[]>();
+    bridge.history = () => reading.promise;
+    const staleIdle = session.readSnapshot();
+    bridge.history = async () => {
+      throw busy;
+    };
+    expect(await session.readSnapshot()).toMatchObject(retry);
+    expect(await session.readSnapshot()).toMatchObject(retry);
+    reading.resolve([]);
+    expect.soft(await staleIdle).toMatchObject(retry);
+    // Even unchanged usage can be confirmed again after the App settles.
+    const late = Promise.withResolvers<DesktopTurn[]>();
+    bridge.history = () => late.promise;
+    const staleBusy = session.readSnapshot();
+    bridge.history = idle;
+    accepted(await session.readSnapshot());
+    late.reject(busy);
+    expect(await staleBusy).toMatchObject(retry);
+    await adapter.close();
+    const output = [];
+    for await (const entry of session.outputs) if (entry.kind === "event") output.push(entry.event);
+    expect(output).toEqual([
+      { type: "usage.history", complete: true },
+      { type: "usage.history", complete: false },
+      { type: "usage.history", complete: true },
+    ]);
+  });
+
   it("meters only new requests on snapshot refresh and reconciles missing native usage", async () => {
     const { adapter, bridge, ref } = desktop();
     const metered = (requestId: string, outputTokens = 3): DesktopTurn => ({

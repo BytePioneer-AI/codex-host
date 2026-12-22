@@ -300,19 +300,15 @@ describe("storage-worktrees-controls", () => {
     );
     expect(deletingBtn?.disabled).toBe(true);
     expect(deletingBtn?.getAttribute("aria-busy")).toBe("true");
+    expect(deletingBtn?.dataset.loading).toBe("true");
     expect(deletingBtn?.textContent).toContain("删除中…");
-    const modalThinking = manageDialog!.querySelector<HTMLElement>(
-      '[data-storage-thinking="true"]',
-    );
-    expect(modalThinking?.hidden).toBe(false);
-    expect(modalThinking?.textContent).toContain("删除中…");
-    expect(modalThinking?.querySelector('[data-settings-board-dots="true"]')).not.toBeNull();
+    expect(deletingBtn?.querySelector('[data-settings-board-dots="true"]')).not.toBeNull();
 
     releaseClean!();
     await flushMicrotasks();
     await flushMicrotasks();
-    expect(modalThinking?.hidden).toBe(true);
     expect(measureBtn?.textContent).toContain("统计空间");
+    expect(measureBtn?.querySelector('[data-settings-board-dots="true"]')).toBeNull();
 
     expect(cleanManagedWorktrees).toHaveBeenCalledWith({
       paths: [fixture.listFast.entries[1]!.path],
@@ -492,29 +488,35 @@ describe("storage-worktrees-controls", () => {
     expect(openDirBtn?.disabled).toBe(false);
     expect(cleanCacheBtn?.disabled).toBe(false);
 
-    // Immediately click Delete on B while A is still pending
+    // Immediately click Delete on B while A is still pending: both buttons show in-place #5 dots
     btnB!.click();
     await flushMicrotasks();
 
-    const modalThinking = manageDialog.querySelector<HTMLElement>('[data-storage-thinking="true"]');
-    expect(modalThinking?.hidden).toBe(false);
-    expect(modalThinking?.textContent).toContain("正在删除 2 个…");
+    const btnAAfter = manageDialog.querySelector<HTMLButtonElement>(
+      `[data-worktree-delete="${pathA}"]`,
+    );
+    const btnBAfter = manageDialog.querySelector<HTMLButtonElement>(
+      `[data-worktree-delete="${pathB}"]`,
+    );
+    expect(btnAAfter?.querySelector('[data-settings-board-dots="true"]')).not.toBeNull();
+    expect(btnBAfter?.querySelector('[data-settings-board-dots="true"]')).not.toBeNull();
+    expect(btnBAfter?.textContent).toContain("删除中…");
     expect(cleanManagedWorktrees).toHaveBeenCalledTimes(2);
 
-    // Resolve A first: A disappears optimistically while B stays in-flight
+    // Resolve A first: A disappears optimistically while B keeps its in-place loader
     resolvers.get(pathA)!();
     await flushMicrotasks();
     expect(manageDialog.querySelector(`[data-worktree-delete="${pathA}"]`)).toBeNull();
-    expect(
-      manageDialog.querySelector<HTMLButtonElement>(`[data-worktree-delete="${pathB}"]`)?.disabled,
-    ).toBe(true);
-    expect(modalThinking?.textContent).toContain("删除中…");
+    const btnBStillDeleting = manageDialog.querySelector<HTMLButtonElement>(
+      `[data-worktree-delete="${pathB}"]`,
+    );
+    expect(btnBStillDeleting?.disabled).toBe(true);
+    expect(btnBStillDeleting?.querySelector('[data-settings-board-dots="true"]')).not.toBeNull();
 
-    // Resolve B: thinking stops and batch success is shown
+    // Resolve B: batch success is shown
     resolvers.get(pathB)!();
     await flushMicrotasks();
     await flushMicrotasks();
-    expect(modalThinking?.hidden).toBe(true);
     expect(host.textContent).toContain("已删除 2 个 Worktree");
 
     dispose();

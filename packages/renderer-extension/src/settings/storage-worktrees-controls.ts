@@ -132,18 +132,19 @@ function setButtonLabel(button: HTMLButtonElement, label: string): void {
   else button.textContent = label;
 }
 
-type ThinkingTone = "accent" | "warning" | "danger" | "neutral";
+type ThinkingTone = "accent" | "warning" | "danger" | "primary" | "neutral";
 
 const THINKING_TONE_VARS: Record<ThinkingTone, string> = {
   accent: "var(--settings-focus)",
   warning: "var(--settings-warning)",
   danger: "var(--settings-danger)",
+  primary: "var(--settings-primary-text)",
   neutral: "var(--settings-muted)",
 };
 
 /**
- * Compact 3x3 diagonal-wave dot indicator with shimmering status label and live elapsed timer,
- * adapted from BoardUI AgentThinking (MIT — https://github.com/BoardUI/boardui).
+ * Compact 3x3 diagonal-wave dot indicator adapted from
+ * BoardUI AgentThinking (MIT — https://github.com/BoardUI/boardui).
  */
 function createBoardDotsGrid(document: Document): HTMLElement {
   const grid = document.createElement("span");
@@ -161,70 +162,36 @@ function createBoardDotsGrid(document: Document): HTMLElement {
   return grid;
 }
 
-interface ThinkingIndicatorHandle {
-  readonly root: HTMLElement;
-  start(label: string, tone?: ThinkingTone): void;
-  stop(): void;
-  dispose(): void;
-}
-
-function createThinkingIndicator(document: Document, owner: Window): ThinkingIndicatorHandle {
-  const root = document.createElement("div");
-  root.className = "codexhost-thinking";
-  root.setAttribute("role", "status");
-  root.dataset.storageThinking = "true";
-  root.hidden = true;
-
-  const dots = createBoardDotsGrid(document);
-  const labelEl = document.createElement("span");
-  labelEl.className = "codexhost-thinking__label";
-  const timerEl = document.createElement("span");
-  timerEl.className = "codexhost-thinking__timer";
-  root.append(dots, labelEl, timerEl);
-
-  let timerId: number | undefined;
-  let startedAt = 0;
-
-  const stopTimer = (): void => {
-    if (timerId !== undefined) {
-      owner.clearInterval(timerId);
-      timerId = undefined;
-    }
-  };
-
-  return {
-    root,
-    start(label, tone = "accent") {
-      root.style.setProperty("--codexhost-thinking-tone", THINKING_TONE_VARS[tone]);
-      labelEl.textContent = label;
-      root.hidden = false;
-      if (timerId === undefined) {
-        startedAt = Date.now();
-        timerEl.textContent = "0.0s";
-        timerId = owner.setInterval(() => {
-          const elapsed = (Date.now() - startedAt) / 1000;
-          timerEl.textContent = `${elapsed.toFixed(1)}s`;
-        }, 100);
-      }
-    },
-    stop() {
-      stopTimer();
-      root.hidden = true;
-      labelEl.textContent = "";
-      timerEl.textContent = "";
-    },
-    dispose() {
-      stopTimer();
-    },
-  };
-}
-
-function setButtonLoading(button: HTMLButtonElement, loading: boolean, label: string): void {
+function setButtonLoading(
+  button: HTMLButtonElement,
+  loading: boolean,
+  label: string,
+  tone: ThinkingTone = "accent",
+): void {
+  const doc = button.ownerDocument;
+  const labelEl = button.querySelector<HTMLElement>('[data-button-label="true"]');
   setButtonLabel(button, label);
+  const existingDots = button.querySelector<HTMLElement>('[data-settings-board-dots="true"]');
+  const existingIcon = button.querySelector<SVGSVGElement>(":scope > svg");
   if (loading) {
     button.setAttribute("aria-busy", "true");
+    button.dataset.loading = "true";
+    button.style.setProperty("--codexhost-thinking-tone", THINKING_TONE_VARS[tone]);
+    labelEl?.classList.add("codexhost-thinking__label");
+    existingIcon?.remove();
+    if (!existingDots) {
+      button.prepend(createBoardDotsGrid(doc));
+    }
   } else {
     button.removeAttribute("aria-busy");
+    delete button.dataset.loading;
+    button.style.removeProperty("--codexhost-thinking-tone");
+    labelEl?.classList.remove("codexhost-thinking__label");
+    existingDots?.remove();
+    const iconName = button.dataset.buttonIcon as RendererSettingsIconName | undefined;
+    if (iconName && !existingIcon) {
+      button.prepend(createRendererSettingsIcon(iconName, 14));
+    }
   }
 }
 
@@ -362,10 +329,9 @@ export function mountStorageWorktreesControls(
   card.className = "rounded-[12px] border border-settings-border bg-settings-panel";
   group.dataset.storageWorktreesSection = "true";
 
-  // Transient inline status feedback + BoardUI live thinking status + on-demand space measure trigger.
+  // Transient inline status feedback + on-demand space measure trigger.
   const headerRight = document.createElement("div");
   headerRight.className = "ml-auto flex min-w-0 items-center gap-2";
-  const headerThinking = createThinkingIndicator(document, owner);
   const feedback = document.createElement("div");
   feedback.setAttribute("role", "status");
   feedback.className =
@@ -374,7 +340,7 @@ export function mountStorageWorktreesControls(
   const measureSizesButton = makeButton(document, copy.measureSizesButton, BTN_GHOST, "refresh");
   measureSizesButton.dataset.storageAction = "measure-sizes";
   measureSizesButton.disabled = true;
-  headerRight.append(headerThinking.root, feedback, measureSizesButton);
+  headerRight.append(feedback, measureSizesButton);
   header.append(headerRight);
 
   let disposed = false;
@@ -552,44 +518,6 @@ export function mountStorageWorktreesControls(
     };
   };
 
-  const resolveActiveThinking = (
-    scope: "header" | "modal",
-  ): { readonly label: string; readonly tone: ThinkingTone } | null => {
-    if (deletingPaths.size === 1) {
-      const only = deletingPaths.values().next().value!;
-      return {
-        label: `${copy.deletingButton} ${only.label}`.trim(),
-        tone: only.tone,
-      };
-    }
-    if (deletingPaths.size > 1) {
-      let hasDanger = false;
-      for (const item of deletingPaths.values()) {
-        if (item.tone === "danger") {
-          hasDanger = true;
-          break;
-        }
-      }
-      return {
-        label: copy.deletingMultiple(deletingPaths.size),
-        tone: hasDanger ? "danger" : "warning",
-      };
-    }
-    if (cleaningSafe) {
-      return { label: copy.cleaningButton, tone: "warning" };
-    }
-    if (scope === "header" && cleaningCache) {
-      return { label: copy.cleaningCacheButton, tone: "warning" };
-    }
-    if (sizingInProgress) {
-      return { label: copy.measuringSizesButton, tone: "accent" };
-    }
-    if (scope === "header" && restoringDefault) {
-      return { label: copy.restoringDefault, tone: "accent" };
-    }
-    return null;
-  };
-
   const openOrCopyPath = async (targetPath: string): Promise<void> => {
     if (!localMode) {
       const copied = await copyTextToClipboard(owner, targetPath);
@@ -651,29 +579,40 @@ export function mountStorageWorktreesControls(
       }
     }
 
-    // Sync header live thinking status (BoardUI #5 3x3 wave + shimmer + timer, colored by operation tone)
-    const headerStatus = resolveActiveThinking("header");
-    if (headerStatus) {
-      feedback.hidden = true;
-      headerThinking.start(headerStatus.label, headerStatus.tone);
-    } else {
-      headerThinking.stop();
-    }
-
-    // Header "Measure space" button (hidden while live thinking indicator is active to avoid duplicate status)
+    // Header "Measure space" button shows #5 wave dots + shimmer in-place while measuring
     const hasMeasuredSizes = Boolean(worktrees?.sizesIncluded || summary?.sizesIncluded);
     measureSizesButton.disabled =
       sizingInProgress || cleaningSafe || hasDeleting || (!worktrees && !summary);
-    measureSizesButton.hidden = sizingInProgress;
-    setButtonLabel(
+    setButtonLoading(
       measureSizesButton,
-      hasMeasuredSizes ? copy.remeasureSizesButton : copy.measureSizesButton,
+      sizingInProgress,
+      sizingInProgress
+        ? copy.measuringSizesButton
+        : hasMeasuredSizes
+          ? copy.remeasureSizesButton
+          : copy.measureSizesButton,
+      "accent",
     );
 
-    // Sync row busy attributes cleanly (single #5 live thinking status lives in the section header)
-    setButtonLoading(restoreDirButton, restoringDefault, copy.restoreDefault);
-    setButtonLoading(cleanAllButton, cleaningSafe, copy.cleanAllButton);
-    setButtonLoading(cleanCacheButton, cleaningCache, copy.cleanCacheButton);
+    // Row action buttons show #5 wave dots + shimmer in-place while running
+    setButtonLoading(
+      restoreDirButton,
+      restoringDefault,
+      restoringDefault ? copy.restoringDefault : copy.restoreDefault,
+      "accent",
+    );
+    setButtonLoading(
+      cleanAllButton,
+      cleaningSafe,
+      cleaningSafe ? copy.cleaningButton : copy.cleanAllButton,
+      "primary",
+    );
+    setButtonLoading(
+      cleanCacheButton,
+      cleaningCache,
+      cleaningCache ? copy.cleaningCacheButton : copy.cleanCacheButton,
+      "warning",
+    );
 
     // Row 2
     if (worktrees) {
@@ -700,9 +639,6 @@ export function mountStorageWorktreesControls(
         const parts = [copy.worktreesSummary(worktrees.totalCount, totalLabel)];
         if (worktrees.cleanableCount > 0) {
           parts.push(copy.worktreesCleanableSummary(worktrees.cleanableCount, cleanableLabel));
-        }
-        if (sizingInProgress && !worktrees.sizesIncluded) {
-          parts.push(copy.worktreesSizing);
         }
         wtSummaryEl.textContent = parts.join(" · ");
 
@@ -758,9 +694,7 @@ export function mountStorageWorktreesControls(
           tone: "warning",
         });
       } else {
-        dataSummaryEl.textContent = sizingInProgress
-          ? `${copy.dataFastSummary(summary.cleanableCacheCount)} · ${copy.worktreesSizing}`
-          : copy.dataFastSummary(summary.cleanableCacheCount);
+        dataSummaryEl.textContent = copy.dataFastSummary(summary.cleanableCacheCount);
         dataMeter.update({ visible: false, label: "", value: 0, max: 1, tone: "neutral" });
       }
     }
@@ -997,7 +931,7 @@ export function mountStorageWorktreesControls(
       if (!client?.setWorktreeStorageSettings) return;
       saveBtn.disabled = true;
       cancelBtn.disabled = true;
-      setButtonLoading(saveBtn, true, copy.changeDialogSaving);
+      setButtonLoading(saveBtn, true, copy.changeDialogSaving, "primary");
       err.hidden = true;
       try {
         settings = await client.setWorktreeStorageSettings({ worktreesDir: raw });
@@ -1010,7 +944,7 @@ export function mountStorageWorktreesControls(
         err.hidden = false;
         saveBtn.disabled = false;
         cancelBtn.disabled = false;
-        setButtonLoading(saveBtn, false, copy.changeDialogSave);
+        setButtonLoading(saveBtn, false, copy.changeDialogSave, "primary");
       }
     };
 
@@ -1230,19 +1164,15 @@ export function mountStorageWorktreesControls(
     const modalFooter = document.createElement("div");
     modalFooter.className =
       "flex flex-wrap items-center justify-between gap-2 border-t border-settings-divider px-5 py-3";
-    const modalThinking = createThinkingIndicator(document, owner);
     const footerHint = document.createElement("span");
     footerHint.className = "text-xs text-settings-muted";
     footerHint.textContent = copy.cleanConfirmKeepBranches;
-    const footerLeft = document.createElement("div");
-    footerLeft.className = "flex min-w-0 flex-1 items-center";
-    footerLeft.append(modalThinking.root, footerHint);
     const footerActions = document.createElement("div");
     footerActions.className = "flex items-center gap-2";
     const modalCleanBtn = makeButton(document, copy.cleanAllButton, BTN_PRIMARY, "trash");
     const modalCloseBtn = makeButton(document, copy.manageDialogClose, BTN_SECONDARY);
     footerActions.append(modalCleanBtn, modalCloseBtn);
-    modalFooter.append(footerLeft, footerActions);
+    modalFooter.append(footerHint, footerActions);
 
     wrapper.append(modalHeader, listBody, modalFooter);
     dialog.append(wrapper);
@@ -1259,22 +1189,24 @@ export function mountStorageWorktreesControls(
       const prevScrollTop = listBody.scrollTop;
 
       refreshBtn.disabled = sizingInProgress || cleaningSafe || hasDeleting;
-      refreshBtn.hidden = sizingInProgress;
-      setButtonLabel(
+      setButtonLoading(
         refreshBtn,
-        worktrees?.sizesIncluded ? copy.manageDialogRefresh : copy.measureSizesButton,
+        sizingInProgress,
+        sizingInProgress
+          ? copy.measuringSizesButton
+          : worktrees?.sizesIncluded
+            ? copy.manageDialogRefresh
+            : copy.measureSizesButton,
+        "accent",
       );
       modalCleanBtn.disabled =
         cleaningSafe || hasDeleting || !worktrees || worktrees.cleanableCount === 0;
-      setButtonLoading(modalCleanBtn, cleaningSafe, copy.cleanAllButton);
-      const modalStatus = resolveActiveThinking("modal");
-      if (modalStatus) {
-        footerHint.hidden = true;
-        modalThinking.start(modalStatus.label, modalStatus.tone);
-      } else {
-        modalThinking.stop();
-        footerHint.hidden = false;
-      }
+      setButtonLoading(
+        modalCleanBtn,
+        cleaningSafe,
+        cleaningSafe ? copy.cleaningButton : copy.cleanAllButton,
+        "primary",
+      );
       if (!worktrees) {
         modalSummary.textContent = copy.worktreesLoading;
         listBody.replaceChildren();
@@ -1287,7 +1219,7 @@ export function mountStorageWorktreesControls(
       modalSummary.textContent =
         worktrees.totalCount === 0
           ? copy.worktreesEmpty
-          : `${copy.worktreesSummary(worktrees.totalCount, totalLabel)}${sizingInProgress && !worktrees.sizesIncluded ? ` · ${copy.worktreesSizing}` : ""}`;
+          : copy.worktreesSummary(worktrees.totalCount, totalLabel);
 
       if (worktrees.entries.length === 0) {
         const empty = document.createElement("p");
@@ -1332,7 +1264,8 @@ export function mountStorageWorktreesControls(
         listCard.className = "rounded-xl border border-settings-border bg-settings-surface";
 
         for (const entry of entries) {
-          const isDeletingThis = deletingPaths.has(entry.path);
+          const deletingState = deletingPaths.get(entry.path);
+          const isDeletingThis = deletingState !== undefined;
           const item = document.createElement("div");
           item.className = `flex flex-col gap-2 border-t border-settings-divider px-3 py-2.5 first:border-t-0 transition-opacity sm:flex-row sm:items-center sm:justify-between sm:gap-3${isDeletingThis ? " opacity-65" : ""}`;
           item.dataset.worktreeStatus = entry.status;
@@ -1382,11 +1315,7 @@ export function mountStorageWorktreesControls(
           const sizeSpan = document.createElement("span");
           sizeSpan.className = "shrink-0 tabular-nums";
           sizeSpan.textContent =
-            entry.sizeBytes !== null
-              ? formatStorageBytes(entry.sizeBytes)
-              : sizingInProgress
-                ? copy.worktreesSizing
-                : "—";
+            entry.sizeBytes !== null ? formatStorageBytes(entry.sizeBytes) : "—";
           metaLine.append(pathSpan, sizeSpan);
           left.append(topLine, metaLine);
 
@@ -1409,7 +1338,7 @@ export function mountStorageWorktreesControls(
           delBtn.dataset.worktreeDelete = entry.path;
           if (isDeletingThis) {
             delBtn.disabled = true;
-            setButtonLoading(delBtn, true, copy.deletingButton);
+            setButtonLoading(delBtn, true, copy.deletingButton, deletingState.tone);
           } else if (entry.status === "active") {
             delBtn.disabled = true;
             delBtn.title = entry.activeReason ?? copy.activeDeleteHint;
@@ -1449,7 +1378,6 @@ export function mountStorageWorktreesControls(
       "close",
       () => {
         signal.removeEventListener("abort", onAbort);
-        modalThinking.dispose();
         activeManageDialog = null;
         dialog.remove();
       },
@@ -1538,7 +1466,6 @@ export function mountStorageWorktreesControls(
   return () => {
     disposed = true;
     owner.clearTimeout(feedbackTimer);
-    headerThinking.dispose();
     activeManageDialog?.close();
   };
 }

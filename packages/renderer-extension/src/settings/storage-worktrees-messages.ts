@@ -69,7 +69,6 @@ export interface StorageWorktreesMessages {
   readonly badgeDangling: string;
   readonly deleteButton: string;
   readonly deletingButton: string;
-  readonly deletingMultiple: (count: number) => string;
   readonly activeDeleteHint: string;
   readonly dirtyDeleteTitle: string;
   readonly dirtyDeleteDetail: (branchOrName: string) => string;
@@ -171,7 +170,6 @@ export const storageWorktreesEnglish: StorageWorktreesMessages =
     badgeDangling: "Orphaned",
     deleteButton: "Remove",
     deletingButton: "Removing…",
-    deletingMultiple: (count) => `Removing ${count}…`,
     activeDeleteHint: "In use by an active session or process",
     dirtyDeleteTitle: "Remove worktree with uncommitted changes?",
     dirtyDeleteDetail: (branchOrName) =>
@@ -280,7 +278,6 @@ export const storageWorktreesChinese: StorageWorktreesMessages =
     badgeDangling: "孤立目录",
     deleteButton: "删除",
     deletingButton: "删除中…",
-    deletingMultiple: (count) => `正在删除 ${count} 个…`,
     activeDeleteHint: "存在活跃会话或运行中进程，禁止删除",
     dirtyDeleteTitle: "删除含未提交改动的 Worktree？",
     dirtyDeleteDetail: (branchOrName) =>

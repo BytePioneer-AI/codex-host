@@ -3044,19 +3044,25 @@
  * 3x3 diagonal wavefront dot grid + sweeping shimmer label adapted from
  * BoardUI AgentThinking (MIT License — https://github.com/BoardUI/boardui).
  */
-.codexhost-thinking {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  color: var(--codexhost-thinking-tone, var(--settings-focus));
-}
-
 .codexhost-thinking__dots {
   display: grid;
   flex: none;
   grid-template-columns: repeat(3, 3.5px);
   gap: 1.5px;
+}
+
+button[data-loading="true"]:disabled {
+  opacity: 1;
+  cursor: progress;
+  border-color: color-mix(
+    in srgb,
+    var(--codexhost-thinking-tone, var(--settings-border)) 36%,
+    var(--settings-border)
+  );
+}
+
+button[data-loading="true"] .codexhost-thinking__dots {
+  color: var(--codexhost-thinking-tone, currentColor);
 }
 
 .codexhost-thinking__dot {
@@ -3088,14 +3094,6 @@
   background-clip: text;
   color: transparent;
   animation: codexhost-thinking-shimmer 2s ease-in-out infinite;
-}
-
-.codexhost-thinking__timer {
-  flex: none;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--settings-subtle);
-  font-variant-numeric: tabular-nums;
 }
 
 @keyframes codexhost-dot-wave {

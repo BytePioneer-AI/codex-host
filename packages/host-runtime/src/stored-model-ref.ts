@@ -26,7 +26,6 @@ export async function normalizeStoredModelRef(
 
 export async function storedModelCatalog(adapter: HarnessAdapter, input?: InspectHarnessInput) {
   const inspection = await adapter.inspect(input).catch(() => undefined);
-  return inspection?.status === "ready" && !inspection.catalog.partial
-    ? inspection.catalog
-    : undefined;
+  const catalog = inspection?.status === "ready" ? inspection.catalog : undefined;
+  return catalog?.partial ? undefined : catalog;
 }

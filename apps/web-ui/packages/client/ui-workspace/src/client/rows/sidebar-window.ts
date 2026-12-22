@@ -146,22 +146,53 @@ export function recentDragOrder(
   const insertAt = targetIndex + (over.half === "after" ? 1 : 0);
   if (insertAt === sourceIndex) return undefined;
 
-  const reorderedBucket = withoutSource.map((entry) => entry.key);
-  reorderedBucket.splice(insertAt, 0, source.key);
-
-  const inBucket = new Set(reorderedBucket);
-  const remaining: string[] = [];
-  let insertSavedAt: number | null = null;
+  const normalizedSaved: string[] = [];
+  const seen = new Set<string>();
   for (const rawKey of savedOrder) {
     const normalized = rawKey.startsWith("s:") || rawKey.startsWith("g:") ? rawKey : `s:${rawKey}`;
-    if (inBucket.has(normalized)) {
-      if (insertSavedAt === null) insertSavedAt = remaining.length;
-      continue;
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      normalizedSaved.push(normalized);
     }
-    if (!remaining.includes(normalized)) remaining.push(normalized);
   }
-  const spliceAt = insertSavedAt ?? 0;
-  return [...remaining.slice(0, spliceAt), ...reorderedBucket, ...remaining.slice(spliceAt)];
+
+  // Ensure every visible entry in the active bucket has an anchor in the saved
+  // sequence without disturbing unrelated or hidden entries already persisted.
+  const merged = [...normalizedSaved];
+  let lastAnchoredKey: string | null = null;
+  let pendingLeading: string[] = [];
+  for (const entry of bucket) {
+    const key = entry.key;
+    if (seen.has(key)) {
+      if (pendingLeading.length > 0) {
+        const anchorIndex = merged.indexOf(key);
+        merged.splice(anchorIndex, 0, ...pendingLeading);
+        pendingLeading = [];
+      }
+      lastAnchoredKey = key;
+    } else if (lastAnchoredKey === null) {
+      pendingLeading.push(key);
+      seen.add(key);
+    } else {
+      const prevIndex = merged.indexOf(lastAnchoredKey);
+      merged.splice(prevIndex + 1, 0, key);
+      seen.add(key);
+      lastAnchoredKey = key;
+    }
+  }
+  if (pendingLeading.length > 0) {
+    merged.splice(0, 0, ...pendingLeading);
+  }
+
+  // Move only the dragged source relative to the target so untouched entries
+  // keep their anchors across hidden items.
+  const currentSourceIndex = merged.indexOf(source.key);
+  if (currentSourceIndex !== -1) merged.splice(currentSourceIndex, 1);
+  const currentTargetIndex = merged.indexOf(target.key);
+  if (currentTargetIndex === -1) return undefined;
+  const moveInsertAt = currentTargetIndex + (over.half === "after" ? 1 : 0);
+  merged.splice(moveInsertAt, 0, source.key);
+  return merged;
 }
 
 export const GROUP_INITIAL_ROWS = 5;
@@ -526,9 +557,10 @@ export function recentExpandCrossesWatermark<
   rooms: readonly R[],
   nextLimit: number,
   watermark: number | undefined,
+  options?: { readonly manualOrder?: readonly string[] | undefined },
 ): boolean {
   if (watermark === undefined) return true;
-  const nextWindow = recentSidebarWindow(sessions, rooms, nextLimit);
+  const nextWindow = recentSidebarWindow(sessions, rooms, nextLimit, undefined, undefined, options);
   if (nextWindow.hiddenCount === 0) return true;
   let oldestOrdinary = Infinity;
   for (const entry of nextWindow.entries) {

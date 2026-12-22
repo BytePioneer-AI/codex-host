@@ -829,3 +829,40 @@ it("keeps intermediate unranked overflow rows below manual order when dragging a
     ],
   );
 });
+
+it("preserves hidden entry anchors when merging Recents drag order under a filtered view", () => {
+  const saved = ["s:A", "s:X", "s:B", "s:Y", "s:E"];
+  const visible = [
+    { key: "s:A", priority: 2 as const },
+    { key: "s:B", priority: 2 as const },
+    { key: "s:E", priority: 2 as const },
+  ];
+
+  // Dragging B before A keeps untouched E after hidden X and Y.
+  assert.deepEqual(
+    recentDragOrder(visible, saved, { key: "s:B", priority: 2 }, { key: "s:A", half: "before" }),
+    ["s:B", "s:A", "s:X", "s:Y", "s:E"],
+  );
+
+  // Dragging A after B keeps hidden X before B and hidden Y before E.
+  assert.deepEqual(
+    recentDragOrder(visible, saved, { key: "s:A", priority: 2 }, { key: "s:B", half: "after" }),
+    ["s:X", "s:B", "s:A", "s:Y", "s:E"],
+  );
+});
+
+it("uses manual Recents order when checking whether expansion crosses the server watermark", () => {
+  const sessions = Array.from({ length: 20 }, (_, i) => recentRow(`s-${i + 1}`, 2000 - i * 100));
+  const rooms = [{ roomId: "old-room", updatedAt: 50, memberThreadIds: [] }];
+
+  // Without manual order, expanding to 15 stops at s-15 (600) and does not cross watermark 100.
+  assert.equal(recentExpandCrossesWatermark(sessions, rooms, 15, 100), false);
+
+  // With old-room manually dragged to the top, expanding to 15 includes old-room (50) <= 100.
+  assert.equal(
+    recentExpandCrossesWatermark(sessions, rooms, 15, 100, {
+      manualOrder: ["g:old-room", "s:s-1"],
+    }),
+    true,
+  );
+});

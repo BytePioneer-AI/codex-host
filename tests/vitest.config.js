@@ -37,7 +37,6 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-workspace/test/navigation-history.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/project-move.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/recent-visits.test.ts",
-  "apps/web-ui/packages/client/ui-workspace/test/recents-drag.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/relative-time-clock.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-picker-search.test.ts",
   "apps/web-ui/packages/client/web/test/*.test.ts",

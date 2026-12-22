@@ -528,7 +528,9 @@ function useStableRecentDragRegistry(
   liveById: SessionListState["byId"],
 ) {
   const ctxRef = useRef(context);
-  ctxRef.current = context;
+  useLayoutEffect(() => {
+    ctxRef.current = context;
+  });
   const metaRef = useRef(new Map<string, StableRecentDragMeta>());
   const handlersRef = useRef(new Map<string, StableRecentDragHandlers>());
   const cacheRef = useRef(new Map<string, CachedStableRecentDrag>());
@@ -536,6 +538,9 @@ function useStableRecentDragRegistry(
   useEffect(() => {
     for (const [key, meta] of metaRef.current) {
       if (liveById[meta.sessionId] === undefined) {
+        if (ctxRef.current.recentDragRef.current?.key === meta.entryKey) {
+          ctxRef.current.updateRecentDrag(null);
+        }
         metaRef.current.delete(key);
         handlersRef.current.delete(key);
         cacheRef.current.delete(key);
@@ -1124,6 +1129,13 @@ function SessionTree({
     },
     [],
   );
+  const clearRecentDragOver = useCallback((): void => {
+    updateRecentDrag((currentDrag) =>
+      currentDrag === null || currentDrag.over === null
+        ? currentDrag
+        : { ...currentDrag, over: null },
+    );
+  }, [updateRecentDrag]);
   const recentDragActive = recentDrag !== null;
   useEffect(() => {
     if (!recentDragActive) return;
@@ -1181,6 +1193,11 @@ function SessionTree({
     () => new Map(groupRooms.map((room) => [room.roomId, room])),
     [groupRooms],
   );
+  useEffect(() => {
+    const active = recentDragRef.current;
+    if (active === null || !active.key.startsWith("g:")) return;
+    if (!groupRoomById.has(active.key.slice(2))) updateRecentDrag(null);
+  }, [groupRoomById, updateRecentDrag]);
   const visibleForestRoots = useMemo(
     () =>
       hiddenGroupMemberIds.size === 0
@@ -2129,7 +2146,10 @@ function SessionTree({
                     const active = recentDragRef.current;
                     if (active === null) return;
                     const over = recentReorderGapTarget(event, active.priority);
-                    if (over === null) return;
+                    if (over === null) {
+                      clearRecentDragOver();
+                      return;
+                    }
                     sectionDrag.clearHover();
                     updateRecentDrag((currentDrag) => {
                       if (currentDrag === null) return null;
@@ -2157,6 +2177,21 @@ function SessionTree({
                       event.dataTransfer.dropEffect = "move";
                     }
                   : undefined
+            }
+            onDragLeave={
+              isRecentGroup
+                ? (event) => {
+                    if (
+                      recentDragRef.current !== null &&
+                      !(
+                        event.relatedTarget instanceof Node &&
+                        event.currentTarget.contains(event.relatedTarget)
+                      )
+                    ) {
+                      clearRecentDragOver();
+                    }
+                  }
+                : undefined
             }
             onDrop={
               isRecentGroup
@@ -2267,7 +2302,11 @@ function SessionTree({
                           ? {
                               onDragOver: (event) => {
                                 const active = recentDragRef.current;
-                                if (active === null || active.priority !== entryPriority) return;
+                                if (active === null) return;
+                                if (active.priority !== entryPriority) {
+                                  clearRecentDragOver();
+                                  return;
+                                }
                                 sectionDrag.clearHover();
                                 updateRecentDrag((currentDrag) => {
                                   if (
@@ -2332,7 +2371,7 @@ function SessionTree({
                   shownIds === undefined
                     ? entry.members
                     : entry.members.filter((m) => !shownIds.has(m.id));
-                const canReorderRecentGroup = !group.remote;
+                const canReorderRecentGroup = entry.room.remote === undefined;
                 return (
                   <div
                     key={groupKey}
@@ -2369,7 +2408,11 @@ function SessionTree({
                       canReorderRecentGroup
                         ? (event) => {
                             const active = recentDragRef.current;
-                            if (active === null || active.priority !== entryPriority) return;
+                            if (active === null) return;
+                            if (active.priority !== entryPriority) {
+                              clearRecentDragOver();
+                              return;
+                            }
                             const rect = event.currentTarget.getBoundingClientRect();
                             const half: "before" | "after" =
                               event.clientY < rect.top + rect.height / 2 ? "before" : "after";
@@ -2512,6 +2555,7 @@ function SessionTree({
                       rowState.archivedFilter === "only" ? [] : recentGroupRooms,
                       nextLimit,
                       recentCatalogWatermark,
+                      { manualOrder: recentOrder },
                     )
                   ) {
                     loadMoreSessions();

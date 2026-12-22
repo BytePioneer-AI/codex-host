@@ -1,4 +1,5 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
+import { DELEGATED_THREAD_ACTIVITY_METHOD } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 
@@ -262,6 +263,11 @@ export class ChRealtime {
           this.timers.delete(event.threadId);
         }
         this.callbacks.deleted?.(event.threadId);
+      } else if (event.method === DELEGATED_THREAD_ACTIVITY_METHOD) {
+        this.callbacks.catalogInvalidated?.();
+        this.catalogReason = "changed";
+        this.schedule("", DEFAULT_DEBOUNCE_MS);
+        return;
       } else if (this.watched.has(event.threadId)) {
         if (event.method === "turn/started") {
           this.mergeTrigger(event.threadId, { turnStarted: true });

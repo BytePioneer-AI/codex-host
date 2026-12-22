@@ -867,7 +867,31 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(cdnMarked.reloadCount, 1);
 
-  // 6. Shells with native recovery skip the web watchdog completely.
+  // 6. Android host switcher bridge adds a Switch computer button to the boot recovery overlay.
+  let switchedHost = 0;
+  const androidSession = new Map<string, string>([["codexhost.boot.recovery.v1", "1"]]);
+  const androidHarness = runHarness({
+    sessionData: androidSession,
+    desktopGlobals: {
+      __codexhostAndroidHostSwitcher: {
+        openHostSwitcher: () => {
+          switchedHost += 1;
+        },
+      },
+    },
+  });
+  androidHarness.emitScriptError("./assets/index-stale.js");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const androidOverlay = findById(androidHarness.documentElement, "codexhost-boot-recovery");
+  assert.ok(androidOverlay);
+  const switchButton = androidOverlay.children[0]?.children.find(
+    (child) => child.attrs.get("data-boot-recovery-action") === "switch-host",
+  );
+  assert.ok(switchButton, "Android WebView overlay must expose a Switch computer action");
+  for (const click of switchButton.listeners.get("click") ?? []) click();
+  assert.equal(switchedHost, 1);
+
+  // 7. Shells with native recovery skip the web watchdog completely.
   for (const desktopGlobals of [
     { dshDesktop: {} },
     { dshDesktopBoot: {} },

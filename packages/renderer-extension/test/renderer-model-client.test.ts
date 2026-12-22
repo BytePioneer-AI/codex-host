@@ -745,6 +745,7 @@ describe("Renderer fixed Model request client", () => {
       "readHostExtensionAsset",
       "readHostExtensionCatalogIcon",
       "readHostExtensionCatalogScreenshot",
+      "readThreadCwd",
       "readUpdateStatus",
       "recoverHostExtensions",
       "refreshCodexAccounts",
@@ -1828,5 +1829,25 @@ describe("Renderer fixed Model request client", () => {
       name: "RendererMethodUnavailableError",
       code: -32601,
     });
+  });
+
+  it("reads an existing thread's cwd via metadata-only thread/read", async () => {
+    const threadId = hostThreadIdSchema.parse("thread-cwd-1");
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ thread: { id: threadId, cwd: "/repo/project-a" } })
+      .mockResolvedValueOnce({ thread: { id: "other-thread", cwd: "/repo/wrong" } })
+      .mockResolvedValueOnce({ thread: { id: threadId, cwd: "   " } });
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client?.readThreadCwd) throw new Error("Missing readThreadCwd");
+
+    await expect(client.readThreadCwd(threadId)).resolves.toBe("/repo/project-a");
+    await expect(client.readThreadCwd(threadId)).resolves.toBeNull();
+    await expect(client.readThreadCwd(threadId)).resolves.toBeNull();
+    expect(sendRequest.mock.calls).toEqual([
+      ["thread/read", { threadId, includeTurns: false }],
+      ["thread/read", { threadId, includeTurns: false }],
+      ["thread/read", { threadId, includeTurns: false }],
+    ]);
   });
 });

@@ -691,7 +691,7 @@ describe("Antigravity usage statistics", () => {
       {
         conversationId: "conv-title-norm",
         workspaceUris: JSON.stringify(["file:///Users/alice/Code/app"]),
-        title: "  Fix\u0000 Antigravity\n\tUsage   Title  ",
+        title: "  Fix Antigravity\n\tUsage   Title  ",
         preview: "[System Instruction: hidden]",
       },
       {
@@ -700,7 +700,7 @@ describe("Antigravity usage statistics", () => {
       },
       {
         conversationId: "conv-title-blank",
-        title: "   \n\t\u0000  ",
+        title: "   \n\t  ",
         preview: "<codexhost_role>do not use preview</codexhost_role>",
       },
       {
@@ -744,7 +744,7 @@ describe("Antigravity usage statistics", () => {
     expect(
       await readAntigravityUsage(normalizedFile, signal, {
         cwd: "/workspace/override",
-        title: "  Direct\nTitle  ",
+        title: "  Direct\u0000\nTitle  ",
       }),
     ).toMatchObject([
       {

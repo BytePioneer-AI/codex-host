@@ -36,7 +36,13 @@ export async function runCursorForkTerminal(
   // argv stays positional so command paths and arguments never become shell code.
   const child = spawn("/bin/sh", ["-c", 'cat | /usr/bin/script "$@"', "cursor-fork", ...args], {
     cwd: options.cwd,
-    env: { ...options.environment, TERM: "xterm-256color", COLUMNS: "140", LINES: "40" },
+    env: {
+      ...options.environment,
+      TERM: "xterm-256color",
+      COLUMNS: "140",
+      LINES: "40",
+      NO_OPEN_BROWSER: "1",
+    },
     stdio: "pipe",
     detached: true,
   });

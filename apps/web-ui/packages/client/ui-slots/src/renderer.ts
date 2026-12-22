@@ -197,6 +197,12 @@ export interface SlotRendererHost {
    */
   isLive(entry: StoredEntry): boolean;
   /**
+   * Whether a registered entry has already abdicated from its cell after crashing.
+   * @param entry - a previously rendered entry.
+   * @returns true if the entry retired via abdication.
+   */
+  isAbdicated?(entry: StoredEntry): boolean;
+  /**
    * Resolve (create or return cached) the store instance for an entry's
    * declared handle under a scope key; lifecycle rides the ledger axis.
    * @param entry - entry whose declaration carries the handle.

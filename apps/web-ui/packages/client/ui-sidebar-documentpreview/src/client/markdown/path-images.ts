@@ -5,6 +5,24 @@ import {
   pathPartsOf,
 } from "@deepseek-ai/dsh-util-workspace-path";
 
+function collapseAbsoluteDots(raw: string): string {
+  const unix = raw.replaceAll("\\", "/");
+  const drive = /^([A-Za-z]:)(\/|$)/u.exec(unix);
+  const prefix = drive ? `${drive[1]}/` : unix.startsWith("/") ? "/" : "";
+  if (prefix === "") return raw;
+  const rest = drive ? unix.slice(drive[0].length) : unix.slice(1);
+  const parts: string[] = [];
+  for (const segment of rest.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (parts.length > 0) parts.pop();
+    } else {
+      parts.push(segment);
+    }
+  }
+  return `${prefix}${parts.join("/")}`;
+}
+
 /**
  * Build a file URL, resolving relative destinations beside the previewed file.
  * @param base - document base URI, including any deployment prefix.
@@ -31,7 +49,9 @@ export function markdownImageUrl(
   if (!windowsDrive && /^[a-z][a-z\d+.-]*:/iu.test(path)) return undefined;
   if (!isAbsoluteWorkspacePath(path)) {
     if (documentPath === undefined) return undefined;
-    path = pathPartsOf(documentPath).directory + path;
+    path = collapseAbsoluteDots(pathPartsOf(documentPath).directory + path);
+  } else {
+    path = collapseAbsoluteDots(path);
   }
   if (sessionId?.startsWith("web-remote:")) {
     const url = new URL("/api/remote-peer/file", base);

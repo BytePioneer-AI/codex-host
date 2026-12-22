@@ -286,10 +286,10 @@ const IconSwapOutlineArtwork = ({ size = 16, className, strokeWidth }: WeightedI
     strokeLinecap="round"
     strokeLinejoin="round"
   >
-    <path d="M5.5 2.75L2.75 5.25L5.5 7.75" stroke="currentColor" />
-    <path d="M2.75 5.25H13.25" stroke="currentColor" />
-    <path d="M10.5 8.25L13.25 10.75L10.5 13.25" stroke="currentColor" />
-    <path d="M13.25 10.75H2.75" stroke="currentColor" />
+    <path d="M5 2L2.5 4.5L5 7" stroke="currentColor" />
+    <path d="M2.5 4.5H13.5" stroke="currentColor" />
+    <path d="M11 9L13.5 11.5L11 14" stroke="currentColor" />
+    <path d="M13.5 11.5H2.5" stroke="currentColor" />
   </svg>
 );
 

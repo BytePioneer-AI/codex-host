@@ -19,7 +19,9 @@ import { localHub, sendHubTurn, readMenu, type HubCall } from "./desktop-hub.js"
 import { discardAbandonedPreparations, publish, submission } from "./submission.js";
 import { hasSkillReference, type ConversationMetadata } from "./skills.js";
 import { executorBoundary, transcriptOnly } from "./cancel.js";
-import { interrupt, finishBinding, recheckStop } from "./stop.js";
+import { activeInputStep, interrupt, finishBinding, recheckStop } from "./stop.js";
+import { answerQuestion, readQuestion, type NativeQuestion } from "./native-questions.js";
+import type { HostQuestionResponse } from "@codexhost/harness-adapter";
 import { pipeVersion } from "./pipe.js";
 import { result } from "./receipt.js";
 import { boundImport, resumeSource, importedBoundary } from "./native-import.js";
@@ -422,26 +424,43 @@ export async function serve(
     }
   }
 
-  async function cancel(
-    { conversationId, requestId, cwd }: Receipt & { cwd: string },
+  async function control(
+    path: "/cancel" | "/question" | "/answer",
+    data: Receipt & {
+      cwd: string;
+      expected?: Omit<NativeQuestion, "questions">;
+      response?: HostQuestionResponse;
+    },
     closed: () => boolean,
   ) {
+    const { conversationId, requestId, cwd } = data;
     if (!isId(conversationId) || !isId(requestId) || typeof cwd !== "string" || !isAbsolute(cwd))
       throw failure("invalidRequest");
-    // Serialize with follow-ups until the Hub has answered. An old interrupt
-    // must never overtake the next submission on the same conversation.
+    // Serialize mutations with follow-ups. A read must not block Stop.
     if (sending.has(conversationId)) throw failure("sessionBusy");
-    sending.add(conversationId);
+    if (path !== "/question") sending.add(conversationId);
     try {
       const session = await conversation(home, conversationId, cwd);
       if (session.turns.at(-1)?.requestId !== requestId) throw failure("invalidState");
       const receipt = { conversationId, requestId };
       await recheckStop(home, receipt);
       const call = hub ?? (await localHub(home));
-      if (!(await interrupt(home, receipt, call, closed))) throw failure("invalidState");
+      if (path === "/cancel") {
+        if (!(await interrupt(home, receipt, call, closed))) throw failure("invalidState");
+        return receipt;
+      }
+      const inputStep = await activeInputStep(home, receipt);
+      if (path === "/question") {
+        const question =
+          inputStep === undefined ? undefined : await readQuestion(call, conversationId, inputStep);
+        return { ...receipt, question };
+      }
+      if (inputStep === undefined || closed()) throw failure("invalidState");
+      if (!data.expected || !data.response) throw failure("invalidRequest");
+      await answerQuestion(call, conversationId, inputStep, data.expected, data.response, closed);
       return receipt;
     } finally {
-      sending.delete(conversationId);
+      if (path !== "/question") sending.delete(conversationId);
     }
   }
 
@@ -454,7 +473,10 @@ export async function serve(
       return;
     }
     try {
-      if (req.method !== "POST" || !["/ping", "/start", "/cancel", "/idle"].includes(req.url ?? ""))
+      if (
+        req.method !== "POST" ||
+        !["/ping", "/start", "/cancel", "/idle", "/question", "/answer"].includes(req.url ?? "")
+      )
         throw failure("invalidRequest");
       let raw = "";
       for await (const chunk of req.setEncoding("utf8")) {
@@ -482,8 +504,8 @@ export async function serve(
       const output =
         req.url === "/ping"
           ? { version: pipeVersion, menu: await probeMenu(home, hub) }
-          : req.url === "/cancel"
-            ? await cancel(data, () => res.destroyed)
+          : req.url === "/cancel" || req.url === "/question" || req.url === "/answer"
+            ? await control(req.url, data, () => res.destroyed)
             : await submit(data, projectId);
       res.end(JSON.stringify(output));
     } catch (err) {

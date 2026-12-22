@@ -33,6 +33,7 @@ type Method =
   | "GetSlashCommands"
   | "StartCascade"
   | "SendUserCascadeMessage"
+  | "HandleCascadeUserInteraction"
   | "CancelCascadeSteps"
   | "CancelCascadeInvocation";
 export type HubCall = (method: Method, body?: object) => Promise<unknown>;

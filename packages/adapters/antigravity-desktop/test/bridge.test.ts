@@ -25,7 +25,7 @@ import {
   harnessThinkingOptionIdSchema,
   hostTurnIdSchema,
 } from "@codexhost/shared-contracts";
-import { connect, pipeName } from "../src/bridge.js";
+import { connect, pipeName, type PendingQuestion } from "../src/bridge.js";
 import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
 import { nativeApi, serve } from "../src/sidecar.js";
 import { bridgeError, harnessId, projectTurn } from "../src/session.js";
@@ -174,7 +174,13 @@ function startSidecar(
             ],
           },
         };
-      if ((method === "SendUserCascadeMessage" || method === "CancelCascadeInvocation") && send)
+      if (
+        (method === "SendUserCascadeMessage" ||
+          method === "CancelCascadeInvocation" ||
+          method === "GetAllCascadeTrajectories" ||
+          method === "HandleCascadeUserInteraction") &&
+        send
+      )
         return send(method, body);
       requests.push({ method, body });
       if (method === "GetSlashCommands") return { commands: [{ info: exampleSkill }] };
@@ -860,6 +866,132 @@ it("extends a live turn on task progress and reconciles a late Stop after an idl
   expect(prompts).toHaveLength(2);
 });
 
+it("keeps a native question open across idle time and revalidates the binding before answering", async () => {
+  await close();
+  const trajectoryId = randomUUID();
+  const stepIndex = 3;
+  const waiting = {
+    stepIndex,
+    step: {
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_WAITING",
+      metadata: {
+        toolCall: { name: "ask_question" },
+        sourceTrajectoryStepInfo: { cascadeId: app, trajectoryId, stepIndex },
+      },
+      requestedInteraction: {
+        askQuestion: {
+          questions: [
+            {
+              question: "Pick",
+              options: [
+                { id: "1", text: "A" },
+                { id: "2", text: "B" },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  };
+  const summary = {
+    trajectoryId,
+    status: "CASCADE_RUN_STATUS_RUNNING",
+    stepCount: 4,
+    trajectoryMetadata: { rootConversationId: app },
+    lastUserInputStepIndex: 1,
+    waitingSteps: [waiting],
+  };
+  const stillWaiting = Promise.withResolvers<void>();
+  let afterDeadline = false;
+  close = await startSidecar(undefined, undefined, async (method, body) => {
+    if (method === "GetAllCascadeTrajectories") {
+      if (afterDeadline) stillWaiting.resolve();
+      return { trajectorySummaries: { [app]: summary } };
+    }
+    requests.push({ method, body });
+    return {};
+  });
+  const client = await connect(home, home);
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(8000)]);
+  const first = await client.start({ cwd: home, text: "test" }, signal);
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const user = { type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0], step_index: 1 };
+  const planner = {
+    type: "PLANNER_RESPONSE",
+    source: "MODEL",
+    status: "DONE",
+    step_index: 2,
+    tool_calls: [{ name: "ask_question" }],
+  };
+  const log = [user, planner].map((row) => JSON.stringify(row)).join("\n");
+  await writeFile(file, log);
+  const cards: (PendingQuestion | undefined)[] = [];
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const wait = client
+    .wait(first.requestId, signal, undefined, (card) => cards.push(card))
+    .catch((e: unknown) => e);
+  try {
+    await expect
+      .poll(() => cards[0], { timeout: 1600 })
+      .toMatchObject({ stepIndex, questions: [{ prompt: "Pick" }] });
+    now += 31 * 60_000;
+    afterDeadline = true;
+    await stillWaiting.promise;
+    expect(cards).toHaveLength(1);
+    // A missing index snapshot can be followed by the same waiting step
+    // without another planner line. Only the replacement card may answer.
+    summary.waitingSteps = [];
+    now += 3000;
+    await expect.poll(() => cards.length, { timeout: 1800 }).toBe(2);
+    expect(cards[1]).toBeUndefined();
+    summary.waitingSteps = [waiting];
+    now += 16_000;
+    await expect.poll(() => cards[2]?.stepIndex, { timeout: 1800 }).toBe(stepIndex);
+    const response = { type: "question" as const, answers: { q1: ["B"] } };
+    await expect(cards[0]!.respond(response)).rejects.toMatchObject({ code: "invalidState" });
+    await writeFile(
+      file,
+      log + "\n" + JSON.stringify({ ...user, content: "manual", step_index: 4 }),
+    );
+    await expect(cards[2]!.respond(response)).rejects.toMatchObject({ code: "invalidState" });
+    expect(requests).toEqual([]);
+    await writeFile(file, log);
+    now += 10_000;
+    await expect
+      .poll(() => cards.at(-1) !== cards[2] && cards.at(-1)?.stepIndex, { timeout: 1800 })
+      .toBe(stepIndex);
+    const current = cards.at(-1)!;
+    await current.respond(response);
+    await expect(current.respond(response)).rejects.toMatchObject({ code: "invalidState" });
+    expect(requests).toMatchObject([
+      {
+        method: "HandleCascadeUserInteraction",
+        body: {
+          cascadeId: app,
+          interaction: {
+            trajectoryId,
+            stepIndex,
+            askQuestion: {
+              responses: [{ selectedOptionIds: ["2"] }],
+            },
+          },
+        },
+      },
+    ]);
+    await finish();
+    expect(await wait).toMatchObject({ reply: "answer 0" });
+    expect(prompts).toHaveLength(1);
+  } finally {
+    abort.abort();
+    await wait;
+    clock.mockRestore();
+  }
+});
+
 it("cancels a bound request through the Hub and resumes after its Stop without replaying it", async () => {
   const client = await connect(home, home);
   const signal = AbortSignal.timeout(6000);
@@ -1227,7 +1359,7 @@ it("explains how to reload a stale Sidecar without sending a prompt", async () =
     const client = await connect(home, home);
     await expect(client.ping()).rejects.toMatchObject({
       code: "configurationRequired",
-      message: expect.stringMatching(/Sidecar.*v2.*v7.*restart.*Antigravity Desktop/i),
+      message: expect.stringMatching(/Sidecar.*v2.*v8.*restart.*Antigravity Desktop/i),
     });
   } finally {
     await new Promise<void>((ok) => server.close(() => ok()));

@@ -371,8 +371,12 @@ async function interruptState(home: string, receipt: Receipt) {
 }
 
 export async function canCancel(home: string, receipt: Receipt) {
+  return (await activeInputStep(home, receipt)) !== undefined;
+}
+
+export async function activeInputStep(home: string, receipt: Receipt) {
   const state = await interruptState(home, receipt);
-  return !!state && state.active;
+  if (state && state.active) return state.turn.inputStep;
 }
 
 export async function interrupt(

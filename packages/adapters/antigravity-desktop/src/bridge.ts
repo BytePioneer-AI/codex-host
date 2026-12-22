@@ -1,4 +1,8 @@
-import type { HostUsageRequest } from "@codexhost/harness-adapter";
+import type {
+  HostQuestion,
+  HostQuestionResponse,
+  HostUsageRequest,
+} from "@codexhost/harness-adapter";
 import { createHash, randomUUID } from "node:crypto";
 import { stat, realpath, open } from "node:fs/promises";
 import { relative, isAbsolute } from "node:path";
@@ -10,6 +14,7 @@ import { storedSession, recoverThread, submission } from "./submission.js";
 import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
 import { toolNames } from "./tool-calls.js";
+import { isQuestionTool, type NativeQuestion } from "./native-questions.js";
 import { peerHeader, turnInput } from "./transcript-step.js";
 import { snapshotHistory, visibleHistory } from "./native-import.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
@@ -36,6 +41,11 @@ export type Start = {
 };
 export type Receipt = { conversationId: string; requestId: string };
 export type Conversation = { cwd: string; turns: Pick<DesktopTurn, "requestId" | "text">[] };
+export type PendingQuestion = {
+  stepIndex: number;
+  questions: HostQuestion[];
+  respond: (response: HostQuestionResponse) => Promise<void>;
+};
 
 export interface Bridge {
   ping(): Promise<Menu>;
@@ -46,6 +56,7 @@ export interface Bridge {
     requestId: string,
     signal: AbortSignal,
     onTool?: (name: string) => void,
+    onQuestion?: (question: PendingQuestion | undefined) => void,
   ): Promise<DesktopTurn>;
   history(conversationId: string, cwd: string, mode?: "align"): Promise<DesktopTurn[]>;
 }
@@ -211,6 +222,88 @@ function turnProgress(
   };
 }
 
+// A planner call is a hint. Only project the live, bound Hub question.
+// Keep polling while waiting so answers made in Desktop also dismiss the card.
+function watchQuestions(
+  root: string,
+  target: Receipt & { cwd: string },
+  signal: AbortSignal,
+  notify: (question: PendingQuestion | undefined) => void,
+) {
+  let shown: NativeQuestion | undefined;
+  let submitting = false;
+  let nextCheck = Infinity;
+  const accepted = new Set<string>();
+  const matches = (value: Receipt) =>
+    value?.requestId === target.requestId && value.conversationId === target.conversationId;
+
+  return {
+    observe(name: string) {
+      if (isQuestionTool(name)) nextCheck = 0;
+    },
+    async poll() {
+      if (submitting || Date.now() < nextCheck) return false;
+      nextCheck = Date.now() + 2000;
+      const previous = shown;
+      const reply = (await call(root, "/question", target, signal).catch(() => undefined)) as
+        (Receipt & { question?: NativeQuestion }) | undefined;
+      if (!reply || !matches(reply) || signal.aborted || submitting || previous !== shown)
+        return false;
+      const current = reply.question;
+      if (!current) {
+        // The native index can briefly lag the transcript. Keep a slow
+        // fallback probe even if the same call won't be logged again.
+        if (shown || accepted.size) nextCheck = Date.now() + 15_000;
+        if (shown) {
+          shown = undefined;
+          notify(undefined);
+          return true;
+        }
+        return false;
+      }
+      const { trajectoryId, stepIndex, fingerprint, questions } = current;
+      const key = trajectoryId + ":" + stepIndex + ":" + fingerprint;
+      if (accepted.has(key)) return false;
+      if (
+        shown?.stepIndex === stepIndex &&
+        shown.trajectoryId === trajectoryId &&
+        shown.fingerprint === fingerprint
+      )
+        return true;
+      shown = current;
+      notify({
+        stepIndex,
+        questions,
+        async respond(response) {
+          if (signal.aborted || submitting || shown !== current) throw failure("invalidState");
+          submitting = true;
+          try {
+            const ack = (await call(
+              root,
+              "/answer",
+              {
+                ...target,
+                expected: { trajectoryId, stepIndex, fingerprint },
+                response,
+              },
+              signal,
+            )) as Receipt;
+            if (!matches(ack)) throw failure("protocolError");
+            accepted.add(key);
+          } finally {
+            // The Host consumes a card on submit. On failure, re-read before
+            // offering a fresh card. Never retry the user's answer automatically.
+            shown = undefined;
+            submitting = false;
+            nextCheck = 0;
+          }
+        },
+      });
+      return true;
+    },
+  };
+}
+
 export async function connect(
   home: string,
   cwd?: string,
@@ -295,12 +388,17 @@ export async function connect(
       if (ack?.requestId !== requestId || ack.conversationId !== conversationId)
         throw failure("protocolError");
     },
-    async wait(requestId, signal, onTool) {
+    async wait(requestId, signal, onTool, onQuestion) {
       const active = live.get(requestId);
       if (!active) throw failure("invalidState");
       try {
         const receipt = { requestId, conversationId: active.conversationId };
-        const progress = turnProgress(home, active.conversationId, requestId, onTool);
+        const questions =
+          onQuestion && watchQuestions(root, { ...receipt, cwd: active.cwd }, signal, onQuestion);
+        const progress = turnProgress(home, active.conversationId, requestId, (name) => {
+          questions?.observe(name);
+          onTool?.(name);
+        });
         const idleTimeout = 30 * 60_000;
         let deadline = Date.now() + idleTimeout;
         for (;;) {
@@ -314,6 +412,7 @@ export async function connect(
             return native ? { ...native, ...turn } : turn;
           }
           if (await progress().catch(() => false)) deadline = Date.now() + idleTimeout;
+          if (await questions?.poll()) deadline = Date.now() + idleTimeout;
           if (Date.now() >= deadline)
             throw Object.assign(
               new Error(

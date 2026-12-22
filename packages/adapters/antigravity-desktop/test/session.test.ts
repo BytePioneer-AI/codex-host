@@ -6,6 +6,7 @@ import type {
   HarnessOutput,
   HarnessResult,
   HostEvent,
+  HostQuestionResponse,
   TurnStartCommand,
 } from "@codexhost/harness-adapter";
 import {
@@ -17,7 +18,7 @@ import {
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 
-import type { Bridge, DesktopTurn } from "../src/bridge.js";
+import type { Bridge, DesktopTurn, PendingQuestion } from "../src/bridge.js";
 import { DesktopAdapter } from "../src/plugin.js";
 
 const cwd = process.cwd();
@@ -109,6 +110,48 @@ function desktop(home = cwd) {
     formatVersion: 1,
   };
   return { bridge, adapter, conversationId, ref, submissions, pending };
+}
+
+async function questioning() {
+  const { adapter, bridge, pending } = desktop();
+  const wait = bridge.wait;
+  let notify!: (question: PendingQuestion | undefined) => void;
+  bridge.wait = (id, signal, onTool, onQuestion) => {
+    notify = onQuestion!;
+    return wait(id, signal, onTool);
+  };
+  const session = accepted(await adapter.open({ kind: "create", cwd }));
+  const out = session.outputs[Symbol.asyncIterator]();
+  accepted(await session.execute(prompt));
+  const read = async () => {
+    for (;;) {
+      const { value, done } = await out.next();
+      if (done) throw new Error("Missing Desktop question");
+      if (value.kind === "interaction") return value.interaction;
+      if (value.event.type === "interaction.closed" || value.event.type === "turn.completed")
+        throw new Error("Unexpected Desktop closure");
+    }
+  };
+  const replies: HostQuestionResponse[] = [];
+  const question: PendingQuestion = {
+    stepIndex: 3,
+    questions: [
+      {
+        type: "choice",
+        id: "q1",
+        prompt: "Which color?",
+        options: ["Blue", "Green"].map((label) => ({ label, value: label })),
+        multiple: false,
+        optional: false,
+        allowOther: false,
+      },
+      { type: "text", id: "q2", prompt: "Why?", multiline: true, optional: true, secret: false },
+    ],
+    async respond(response) {
+      replies.push(response);
+    },
+  };
+  return { adapter, bridge, pending, session, out, read, notify, question, replies };
 }
 
 describe("Antigravity Desktop public session", () => {
@@ -496,6 +539,133 @@ describe("Antigravity Desktop public session", () => {
     expect(await output.next()).toMatchObject({ done: true });
     expect(submissions).toEqual([]);
   });
+
+  it("forwards a grouped Desktop question once and waits for the real turn result", async () => {
+    const { adapter, pending, session, out, read, notify, question, replies } = await questioning();
+    const ack = Promise.withResolvers<void>();
+    notify({
+      ...question,
+      respond: async (response) => {
+        await question.respond(response);
+        return ack.promise;
+      },
+    });
+    const interaction = await read();
+    expect(interaction).toMatchObject({
+      type: "question",
+      turnId: prompt.turnId,
+      questions: question.questions,
+    });
+    const { interactionId } = interaction;
+    const command = { type: "interaction.respond", interactionId } as const;
+    const invalid = { type: "question" as const, answers: { q1: ["Missing"] } };
+    expect(await session.execute({ ...command, response: invalid })).toMatchObject({
+      error: { code: "invalidRequest" },
+    });
+    const response = { type: "question" as const, answers: { q1: ["Blue"], q2: ["Cool"] } };
+    const send = () => session.execute({ ...command, response });
+    const first = send();
+    expect(await send()).toMatchObject({ ok: false });
+    ack.resolve();
+    expect(accepted(await first)).toEqual({ accepted: true });
+    expect(await send()).toMatchObject({ error: { code: "invalidState" } });
+    expect(replies).toEqual([response]);
+    expect(await session.execute(prompt)).toMatchObject({ error: { code: "sessionBusy" } });
+    pending.resolve({ status: "succeeded", reply: "Done" });
+    const turn = await events(out);
+    expect(turn[0]).toEqual({
+      type: "interaction.closed",
+      turnId: prompt.turnId,
+      interactionId,
+      reason: "responded",
+    });
+    expect(turn.at(-1)).toMatchObject({ outcome: { status: "succeeded" } });
+    await adapter.close();
+  });
+
+  it("retires failed and externally answered cards and rejects late replies", async () => {
+    const { adapter, pending, session, out, read, notify, question, replies } = await questioning();
+    const failure = Promise.withResolvers<void>();
+    notify({ ...question, respond: () => failure.promise });
+    const { interactionId } = await read();
+    const response = { type: "question" as const, answers: {}, cancelled: true };
+    const dismiss = (id: typeof interactionId) =>
+      session.execute({ type: "interaction.respond", interactionId: id, response });
+    const failed = dismiss(interactionId);
+    failure.reject(Object.assign(new Error("Offline"), { code: "unavailable" }));
+    expect(await failed).toMatchObject({ error: { code: "unavailable" } });
+    expect((await out.next()).value).toMatchObject({
+      event: { type: "interaction.closed", interactionId },
+    });
+    notify(question);
+    const retry = await read();
+    expect(await dismiss(interactionId)).toMatchObject({ error: { code: "invalidState" } });
+    notify(undefined);
+    expect((await out.next()).value).toMatchObject({
+      event: { type: "interaction.closed", interactionId: retry.interactionId },
+    });
+    expect(await dismiss(retry.interactionId)).toMatchObject({ error: { code: "invalidState" } });
+    notify({ ...question, stepIndex: 5 });
+    const next = await read();
+    accepted(await dismiss(next.interactionId));
+    expect(replies).toEqual([response]);
+    pending.resolve({ status: "succeeded", reply: "Done" });
+    expect((await events(out))[0]).toMatchObject({
+      type: "interaction.closed",
+      reason: "cancelled",
+    });
+    await adapter.close();
+  });
+
+  it("preserves an answer submitted during a refused stop", async () => {
+    const { adapter, bridge, pending, session, read, notify, question, replies } =
+      await questioning();
+    notify(question);
+    const { interactionId } = await read();
+    const veto = Promise.withResolvers<void>();
+    bridge.cancel = () => veto.promise;
+    const cancel = session.execute({ type: "turn.cancel", turnId: prompt.turnId });
+    const response = { type: "question" as const, answers: { q1: ["Blue"] } };
+    const reply = session.execute({ type: "interaction.respond", interactionId, response });
+    expect(replies).toEqual([]);
+    veto.reject(new Error("Refused"));
+    expect(await cancel).toMatchObject({ ok: false });
+    expect(accepted(await reply)).toEqual({ accepted: true });
+    expect(replies).toEqual([response]);
+    pending.resolve({ status: "succeeded", reply: "Done" });
+    await adapter.close();
+  });
+
+  it.each(["cancel", "close"] as const)(
+    "closes an unanswered card before %s ends a turn",
+    async (action) => {
+      const { adapter, pending, session, out, read, notify, question, replies } =
+        await questioning();
+      notify(question);
+      const { interactionId } = await read();
+      if (action === "cancel") {
+        accepted(await session.execute({ type: "turn.cancel", turnId: prompt.turnId }));
+      } else await session.close();
+      expect(
+        await session.execute({
+          type: "interaction.respond",
+          interactionId,
+          response: { type: "question", answers: { q1: ["Blue"] } },
+        }),
+      ).toMatchObject({ error: { code: "invalidState" } });
+      pending.resolve({ status: "cancelled", reply: "" });
+      const turn = await events(out);
+      expect(turn).toMatchObject([
+        { type: "interaction.closed", interactionId, reason: "cancelled" },
+        {
+          type: "turn.completed",
+          outcome: { status: action === "cancel" ? "cancelled" : "failed" },
+        },
+      ]);
+      expect(replies).toEqual([]);
+      await adapter.close();
+    },
+  );
 
   it("targets only the active turn, retries a refused cancel and waits for native confirmation", async () => {
     const { adapter, bridge, pending } = desktop();

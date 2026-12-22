@@ -132,7 +132,11 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, args: Record<string, unknown>): Promise<T> {
+async function call<T>(
+  method: string,
+  args: Record<string, unknown>,
+  options?: { readonly signal?: AbortSignal },
+): Promise<T> {
   const response = await fetch(`api/${method}`, {
     method: "POST",
     credentials: "same-origin",
@@ -143,6 +147,7 @@ async function call<T>(method: string, args: Record<string, unknown>): Promise<T
       method,
       payload: { args },
     }),
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
@@ -927,8 +932,11 @@ export const remotePeersApi = {
     ),
   setLocalName: async (name: string | null): Promise<RemotePeerSetLocalNameResult> =>
     call<RemotePeerSetLocalNameResult>(REMOTE_PEERS_METHODS.setLocalName, { name }),
-  switchTarget: async (peerId: string): Promise<RemotePeerSwitchTargetResult> =>
-    call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }),
+  switchTarget: async (
+    peerId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<RemotePeerSwitchTargetResult> =>
+    call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }, options),
   upgrade: async (input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult> =>
     call<RemotePeerUpgradeResult>(
       REMOTE_PEERS_METHODS.upgrade,

@@ -220,7 +220,7 @@ import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
 import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
-import { configuredMcpServerNames, normalizeDesktopTitleMcp } from "./native-title-mcp.js";
+import { configuredMcpServerNames, normalizeDesktopMcp } from "./native-title-mcp.js";
 import {
   THREAD_REFERENCE_SOURCE_HOST_PARAM,
   threadReferenceSourceHost,
@@ -4698,8 +4698,8 @@ export class AppServerHost {
       const options = isRecord(request.params)
         ? this.#observedSessionUsage.requestOptions(request.method, request.params)
         : null;
-      let titleParams = normalizeDesktopTitleMcp(request.method, request.params);
-      if (titleParams) {
+      let normalizedParams = normalizeDesktopMcp(request.method, request.params);
+      if (normalizedParams) {
         const cwd =
           isRecord(request.params) && typeof request.params.cwd === "string" && request.params.cwd
             ? request.params.cwd
@@ -4710,16 +4710,16 @@ export class AppServerHost {
         }).catch(() => undefined);
         const configuredServers = configuredMcpServerNames(configResponse);
         if (configuredServers) {
-          titleParams = normalizeDesktopTitleMcp(request.method, request.params, configuredServers);
+          normalizedParams = normalizeDesktopMcp(request.method, request.params, configuredServers);
         }
       }
-      if (options || titleParams) {
+      if (options || normalizedParams) {
         const original = parseJsonFrame(frame);
         if (isRecord(original))
           frame = encodeJsonFrame({
             ...original,
             params: {
-              ...(titleParams ?? (isRecord(original.params) ? original.params : {})),
+              ...(normalizedParams ?? (isRecord(original.params) ? original.params : {})),
               ...options,
             },
           });

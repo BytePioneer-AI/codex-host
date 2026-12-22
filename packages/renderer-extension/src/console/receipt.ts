@@ -44,6 +44,7 @@ export type ReceiptBreakdownMode = "model" | "harness";
 export interface RunReceiptLineItem {
   readonly label: string;
   readonly amount: string;
+  readonly extraAmounts?: readonly string[];
   readonly detail?: string;
   readonly accent?: boolean;
   readonly muted?: boolean;
@@ -236,6 +237,7 @@ function formatItemAmount(
   },
 ): {
   amount: string;
+  extraAmounts?: readonly string[];
   muted: boolean;
 } {
   const usd = cost(totals);
@@ -244,7 +246,14 @@ function formatItemAmount(
   }
   const resolved = costWithCredits(totals, creditRows, options);
   if (resolved.credits.length > 0) {
-    return { amount: resolved.credits[0]!.amount, muted: false };
+    const lines = resolved.credits.map((entry) =>
+      entry.label ? `${entry.label} ${entry.amount}` : entry.amount,
+    );
+    return {
+      amount: lines[0]!,
+      ...(lines.length > 1 ? { extraAmounts: lines.slice(1) } : {}),
+      muted: false,
+    };
   }
   return { amount: "—", muted: true };
 }
@@ -337,6 +346,7 @@ export function buildPeriodRunReceipt(input: PeriodReceiptBuildInput): RunReceip
     return {
       label: entry.label,
       amount: priced.amount,
+      ...(priced.extraAmounts ? { extraAmounts: priced.extraAmounts } : {}),
       detail: formatItemDetail(entry.totals, messages, locale),
       muted: priced.muted,
     };
@@ -358,6 +368,7 @@ export function buildPeriodRunReceipt(input: PeriodReceiptBuildInput): RunReceip
     items.push({
       label: fill(receipt.othersLabel, { count: exactInteger(overflowEntries.length, locale) }),
       amount: priced.amount,
+      ...(priced.extraAmounts ? { extraAmounts: priced.extraAmounts } : {}),
       detail: formatItemDetail(restTotals, messages, locale),
       muted: priced.muted,
     });
@@ -613,7 +624,17 @@ export function renderRunReceiptCard(
               "div",
               { className: "console-receipt__item-main" },
               h(document, "span", { className: "console-receipt__item-label" }, item.label),
-              h(document, "span", { className: "console-receipt__item-amount" }, item.amount),
+              item.extraAmounts?.length
+                ? h(
+                    document,
+                    "div",
+                    { className: "console-receipt__item-amounts" },
+                    h(document, "span", { className: "console-receipt__item-amount" }, item.amount),
+                    ...item.extraAmounts.map((line) =>
+                      h(document, "span", { className: "console-receipt__item-amount" }, line),
+                    ),
+                  )
+                : h(document, "span", { className: "console-receipt__item-amount" }, item.amount),
             ),
             item.detail
               ? h(
@@ -988,13 +1009,17 @@ export function createUsageReceiptDialog(
         const clipboard =
           document.defaultView?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
         if (!clipboard?.write || typeof globalThis.ClipboardItem !== "function") return;
-        void renderRunReceiptPngBlob({
+        // Pass the PNG Blob Promise synchronously inside the click gesture so Safari/WebKit
+        // preserves clipboard activation across async canvas encoding.
+        const blobPromise = renderRunReceiptPngBlob({
           receipt: target,
           theme: resolveReceiptTheme(dialog),
           scale: 2,
           document,
-        })
-          .then((blob) => clipboard.write([new globalThis.ClipboardItem({ "image/png": blob })]))
+        });
+        void blobPromise.catch(() => undefined);
+        void clipboard
+          .write([new globalThis.ClipboardItem({ "image/png": blobPromise })])
           .then(() => {
             if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
             copyImageBtn?.replaceChildren(

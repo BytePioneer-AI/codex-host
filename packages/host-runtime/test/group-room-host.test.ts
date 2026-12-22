@@ -6622,6 +6622,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     }
 
     // 1. Protected directories (/, $HOME, os.tmpdir(), dataDir, and symlinks to them) must never be auto-initialized.
+    mkdirSync(worktreeDataDir, { recursive: true });
     const tmpSymlink = path.join(baseTmp, "tmp-link");
     symlinkSync(tmpdir(), tmpSymlink, "dir");
     const rootFsPath = path.parse(baseTmp).root;
@@ -6725,7 +6726,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
 
       // Conversely, a read-only managed worktrees root must fail preflight BEFORE writing `.git`.
       const roDataDir = path.join(baseTmp, "readonly-data-dir");
-      const roWorktreesRoot = path.join(roDataDir, "worktrees");
+      const roWorktreesRoot = managedWorktreesRoot({ CODEXHOST_DATA_DIR: roDataDir });
       mkdirSync(roWorktreesRoot, { recursive: true });
       const blockedByRoRoot = path.join(baseTmp, "blocked-by-ro-managed-root");
       mkdirSync(blockedByRoRoot);
@@ -7124,9 +7125,12 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       const spacedDataDir = path.join(baseTmp, "host-data ");
       const spacedEnv: NodeJS.ProcessEnv = { CODEXHOST_DATA_DIR: spacedDataDir };
       expect(managedWorktreesRoot(spacedEnv)).toBe(
-        path.join(codexhostDataDirectory(spacedEnv), "worktrees"),
+        `${codexhostDataDirectory(spacedEnv)}-worktrees`,
       );
       expect(await isProtectedAutoInitDirectory(spacedDataDir, spacedEnv)).toBe(true);
+      expect(await isProtectedAutoInitDirectory(managedWorktreesRoot(spacedEnv), spacedEnv)).toBe(
+        true,
+      );
       expect(
         await isProtectedAutoInitDirectory(path.join(spacedDataDir, "worktrees"), spacedEnv),
       ).toBe(true);

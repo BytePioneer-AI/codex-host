@@ -55,6 +55,11 @@ import {
   startWithDelegationWorktree,
   type VolumeStatInfo,
 } from "../src/delegation-worktree.js";
+import {
+  defaultManagedWorktreesRoot,
+  legacyManagedWorktreesRoot,
+  worktreeStorageSettingsPath,
+} from "../src/delegation-worktree-paths.js";
 
 const execFileAsync = promisify(execFile);
 let temporary: string;
@@ -364,13 +369,13 @@ describe("delegate start --worktree", () => {
       return { dev: isOnExtVol(dir) ? 202n : 101n, mode: 0o040755 };
     };
 
-    // 1. Cross-volume with writable volume root -> <extVol>/.codexhost/worktrees/<bucket>/<branch>.
+    // 1. Cross-volume with writable volume root -> <extVol>/.codexhost-worktrees/<bucket>/<branch>.
     const volTarget = await delegationWorktreeTarget(extRepo, "feat-vol", worktreeEnv, {
       statDir: crossVolStat,
       isWritable: async () => true,
     });
-    expect(volTarget.root).toBe(path.join(extVol, ".codexhost", "worktrees"));
-    expect(volTarget.hiddenRoot).toBe(path.join(extVol, ".codexhost"));
+    expect(volTarget.root).toBe(path.join(extVol, ".codexhost-worktrees"));
+    expect(volTarget.hiddenRoot).toBe(path.join(extVol, ".codexhost-worktrees"));
 
     // 2. Explicit CODEXHOST_WORKTREES_DIR overrides cross-volume routing without fallback.
     const explicitRoot = path.join(temporary, "explicit-wt");
@@ -387,7 +392,7 @@ describe("delegate start --worktree", () => {
     const parentFallback = await delegationWorktreeTarget(extRepo, "feat-parent", worktreeEnv, {
       statDir: crossVolStat,
       isWritable: async (candidate) =>
-        !candidate.startsWith(path.join(extVol, ".codexhost", "worktrees")),
+        !candidate.startsWith(path.join(extVol, ".codexhost-worktrees")),
     });
     expect(parentFallback.root).toBe(path.join(extProjects, ".codexhost-worktrees"));
     expect(parentFallback.hiddenRoot).toBe(path.join(extProjects, ".codexhost-worktrees"));
@@ -526,7 +531,7 @@ describe("delegate start --worktree", () => {
       const escapeRepo = path.join(escapeProjects, "app");
       const insideRepoTarget = path.join(escapeRepo, "trapped");
       await mkdir(insideRepoTarget, { recursive: true });
-      await symlink(insideRepoTarget, path.join(escapeVol, ".codexhost"));
+      await symlink(insideRepoTarget, path.join(escapeVol, ".codexhost-worktrees"));
       const escapeStat = async (dir: string): Promise<VolumeStatInfo | undefined> => {
         const info = await lstat(dir).catch(() => undefined);
         if (!info) return undefined;
@@ -826,5 +831,66 @@ describe("delegate start --worktree", () => {
     expect(code).toBe(0);
     expect(result.cwd).toBe(temporary);
     expect(result).not.toHaveProperty("worktree");
+  });
+
+  it("defaults to ${dataDir}-worktrees, honors persisted worktree-storage-v1.json priority, and still protects legacy pools", async () => {
+    expect(defaultManagedWorktreesRoot(worktreeEnv)).toBe(
+      `${worktreeEnv.CODEXHOST_DATA_DIR}-worktrees`,
+    );
+    expect(managedWorktreesRoot(worktreeEnv)).toBe(`${worktreeEnv.CODEXHOST_DATA_DIR}-worktrees`);
+    expect(defaultManagedWorktreesRoot({})).toBe(path.join(os.homedir(), ".codexhost-worktrees"));
+
+    const customPersisted = path.join(temporary, "persisted-wt-root");
+    await mkdir(worktreeEnv.CODEXHOST_DATA_DIR!, { recursive: true });
+    await writeFile(
+      worktreeStorageSettingsPath(worktreeEnv),
+      JSON.stringify({ version: 1, worktreesDir: customPersisted }),
+    );
+    expect(managedWorktreesRoot(worktreeEnv)).toBe(customPersisted);
+
+    const extVol = path.join(temporary, "persisted-ext-vol");
+    const extRepo = path.join(extVol, "projects", "repo");
+    await mkdir(extRepo, { recursive: true });
+    const crossVolStat = async (dir: string): Promise<VolumeStatInfo | undefined> => {
+      const info = await lstat(dir).catch(() => undefined);
+      if (!info) return undefined;
+      return { dev: dir === extVol || dir.startsWith(`${extVol}${path.sep}`) ? 505n : 101n };
+    };
+
+    // Persisted custom dir unifies cross-volume targets.
+    const persistedTarget = await delegationWorktreeTarget(extRepo, "feat-persisted", worktreeEnv, {
+      statDir: crossVolStat,
+      isWritable: async () => true,
+    });
+    expect(persistedTarget.root).toBe(customPersisted);
+
+    // Explicit CODEXHOST_WORKTREES_DIR still beats persisted setting.
+    const envOverride = path.join(temporary, "env-wins-root");
+    const envTarget = await delegationWorktreeTarget(
+      extRepo,
+      "feat-env",
+      { ...worktreeEnv, [CODEXHOST_WORKTREES_DIR_ENV]: envOverride },
+      { statDir: crossVolStat, isWritable: async () => true },
+    );
+    expect(envTarget.root).toBe(envOverride);
+
+    // Legacy <dataDir>/worktrees and <volumeRoot>/.codexhost/worktrees remain protected against nesting/auto-init.
+    const legacySameVol = legacyManagedWorktreesRoot(worktreeEnv);
+    const legacySameVolBucket = path.join(legacySameVol, "app-deadbeef1234");
+    const legacyCrossVol = path.join(extVol, ".codexhost", "worktrees");
+    const legacyCrossVolBucket = path.join(legacyCrossVol, "app-deadbeef1234");
+    await mkdir(legacySameVolBucket, { recursive: true });
+    await mkdir(legacyCrossVolBucket, { recursive: true });
+
+    expect(await isWorktreeContainerDirectory(legacySameVol, worktreeEnv)).toBe(true);
+    expect(await isWorktreeContainerDirectory(legacySameVolBucket, worktreeEnv)).toBe(true);
+    expect(await isProtectedAutoInitDirectory(legacySameVol, worktreeEnv)).toBe(true);
+    expect(await isProtectedAutoInitDirectory(legacySameVolBucket, worktreeEnv)).toBe(true);
+    expect(await isWorktreeContainerDirectory(legacyCrossVol, worktreeEnv)).toBe(true);
+    expect(await isWorktreeContainerDirectory(legacyCrossVolBucket, worktreeEnv)).toBe(true);
+    expect(await isProtectedAutoInitDirectory(legacyCrossVol, worktreeEnv)).toBe(true);
+    expect(await isProtectedAutoInitDirectory(legacyCrossVolBucket, worktreeEnv)).toBe(true);
+    expect(await isWorktreeContainerDirectory(customPersisted, worktreeEnv)).toBe(true);
+    expect(await isProtectedAutoInitDirectory(customPersisted, worktreeEnv)).toBe(true);
   });
 });

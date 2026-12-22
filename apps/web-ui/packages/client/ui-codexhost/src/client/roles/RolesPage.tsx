@@ -981,17 +981,11 @@ export function RolesPage({
         description={t("delete.body")}
         footer={
           <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={deleting}
-              onClick={() => setDeleteTarget(null)}
-            >
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>
               {t("cancel")}
             </Button>
             <Button
               variant="primary"
-              size="sm"
               className={css.deleteConfirmButton}
               disabled={deleting}
               onClick={() => void handleConfirmDelete()}

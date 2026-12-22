@@ -500,18 +500,23 @@ describe("usage statistics page performance & lifecycle", () => {
     const { content, dispose } = mountPage(request, hosts);
     try {
       await vi.advanceTimersByTimeAsync(0);
+      const receiptBtn = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
+      )!;
       // Local renders immediately, flaky transport AbortError enters error notice immediately (not stuck pending).
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$4.00");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain("Flaky Box");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain(
         "Loading Hung Box",
       );
+      expect(receiptBtn.disabled).toBe(true);
 
-      // Advance past 20s per-host read timeout: Hung Box transitions to timeout error.
+      // Advance past 20s per-host read timeout: Hung Box transitions to timeout error, receipt unlocks.
       await vi.advanceTimersByTimeAsync(20_000);
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$4.00");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain("Hung Box");
       expect(content.querySelector(".console-usage-notices")?.textContent).toContain("20s");
+      expect(receiptBtn.disabled).toBe(false);
 
       // Late resolution from the timed-out attempt must be ignored.
       lateHungReply.resolve(makeResult({ totals: totals(9, 999.0, 900) }));
@@ -682,6 +687,80 @@ describe("usage statistics page performance & lifecycle", () => {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(hostsCall).toBe(3);
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$10.00");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("blocks period receipt while reading.complete is false and unlocks once reading completes", async () => {
+    vi.useFakeTimers();
+    const request: RendererUsageStatisticsRequest = async (method, params) => {
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+      const complete = (params as UsageStatisticsParams).waitForRefresh === true;
+      return makeResult({
+        reading: { complete, sources: 4, read: complete ? 4 : 1 },
+        totals: complete ? totals(2, 4) : totals(1, 2),
+      });
+    };
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const receiptBtn = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
+      )!;
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog")!;
+      expect(receiptBtn.disabled).toBe(true);
+      receiptBtn.disabled = false;
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(false);
+
+      // A completed refresh should unlock the receipt without waiting for the next two-second tick.
+      await vi.advanceTimersByTimeAsync(150);
+      expect(receiptBtn.disabled).toBe(false);
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("blocks period receipt while a new filter query has not published its current generation", async () => {
+    const replies: ReturnType<typeof deferred<UsageStatisticsResult>>[] = [];
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      const d = deferred<UsageStatisticsResult>();
+      replies.push(d);
+      return d.promise;
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      const receiptBtn = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
+      )!;
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog")!;
+      expect(receiptBtn.disabled).toBe(true);
+
+      replies[0]!.resolve(makeResult({ range: "30d", totals: totals(1, 2.0) }));
+      await flushMicrotasks();
+      expect(receiptBtn.disabled).toBe(false);
+
+      // Switch to 7d: previous 30d data stays dimmed, but period receipt is disabled & blocked.
+      content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+      await flushMicrotasks();
+      expect(receiptBtn.disabled).toBe(true);
+      receiptBtn.disabled = false;
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(false);
+
+      // Once 7d resolves, period receipt unlocks and opens the current generation.
+      replies[1]!.resolve(makeResult({ range: "7d", totals: totals(1, 9.0) }));
+      await flushMicrotasks();
+      expect(receiptBtn.disabled).toBe(false);
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(true);
     } finally {
       dispose();
     }
@@ -1232,13 +1311,16 @@ describe("usage statistics run receipt", () => {
   });
 
   it("opens the TUFFUI thermal period receipt without CSV/timezone/filler subtitle, caps default rows at 6, renders barcode & GitHub link, and exports/copies PNG", async () => {
-    const clipboardWrite = vi.fn(async () => undefined);
+    const clipboardWrite = vi.fn(async (items: FakeClipboardItem[]) => {
+      const png = items[0]?.items["image/png"];
+      if (png) await png;
+    });
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { write: clipboardWrite },
     });
     class FakeClipboardItem {
-      constructor(readonly items: Record<string, Blob>) {}
+      constructor(readonly items: Record<string, Blob | Promise<Blob>>) {}
     }
     vi.stubGlobal("ClipboardItem", FakeClipboardItem);
 
@@ -1408,8 +1490,11 @@ describe("usage statistics run receipt", () => {
       expect(createObjectUrl).toHaveBeenCalledTimes(1);
 
       dialog?.querySelector<HTMLButtonElement>('[data-receipt-copy-image="true"]')?.click();
-      await flushMicrotasks();
+      // Clipboard write must start synchronously inside the click gesture with a PNG Blob Promise.
       expect(clipboardWrite).toHaveBeenCalledTimes(1);
+      const writtenItem = clipboardWrite.mock.calls[0]?.[0]?.[0];
+      expect(writtenItem?.items["image/png"]).toBeInstanceOf(Promise);
+      await flushMicrotasks();
 
       // Escape closes the dialog.
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -1461,6 +1546,69 @@ describe("usage statistics run receipt", () => {
     expect(lightCanvas.width).toBe((360 + 28 * 2) * 2);
     expect(lightCanvas.height).toBeGreaterThan(0);
     expect(darkCanvas.width).toBe(lightCanvas.width);
+  });
+
+  it("keeps all Harness credit lines and source labels for a shared unpriced model", () => {
+    const sharedTotals = {
+      ...emptyTotals(),
+      requests: 3,
+      inputTokens: 10_000,
+      outputTokens: 1_000,
+      unpricedRequests: 3,
+    };
+    const multiData = makeResult({
+      totals: sharedTotals,
+      byModel: [
+        { model: "shared-auto", harnessPricedRequests: 0, ...sharedTotals },
+        { model: "solo-auto", harnessPricedRequests: 0, ...sharedTotals },
+      ],
+      credits: [
+        {
+          harness: "workbuddy",
+          model: "shared-auto",
+          credits: 14.81,
+          reportedRequests: 2,
+          requests: 2,
+        },
+        {
+          harness: "codebuddy",
+          model: "shared-auto",
+          credits: 2,
+          reportedRequests: 1,
+          requests: 1,
+        },
+        {
+          harness: "workbuddy",
+          model: "solo-auto",
+          credits: 5.5,
+          reportedRequests: 1,
+          requests: 1,
+        },
+      ],
+    });
+    const receipt = buildPeriodRunReceipt({
+      result: multiData,
+      messages: consoleMessages("en").usageStatistics,
+      locale: "en",
+      timeZone: "UTC",
+      harnessName: (id) => (id === "workbuddy" ? "WorkBuddy" : "CodeBuddy"),
+      modelName: (key) => key,
+      projectName: (key) => key,
+      creditsIndex: indexUsageCredits(multiData.credits),
+    });
+
+    expect(receipt.items[0]).toMatchObject({
+      label: "shared-auto",
+      amount: "WorkBuddy 14.81 credits",
+      extraAmounts: ["CodeBuddy 2 credits"],
+      muted: false,
+    });
+    expect(receipt.items[1]).toMatchObject({
+      label: "solo-auto",
+      amount: "WorkBuddy 5.5 credits",
+      muted: false,
+    });
+    expect(receipt.items[1]?.extraAmounts).toBeUndefined();
   });
 
   it("opens single-session receipts with real token breakdown and honest unpriced state", async () => {
@@ -1797,6 +1945,112 @@ describe("usage statistics 4-zone ledger overhaul", () => {
       expect(content.querySelectorAll(".console-usage-hours__column")).toHaveLength(24);
     } finally {
       dispose();
+    }
+  });
+
+  it("disconnects previous ResizeObservers when sliding tab panels re-render or harnessSlot is replaced or cleared", async () => {
+    const observers: Array<{
+      elements: Element[];
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const OriginalResizeObserver = window.ResizeObserver;
+    class TrackingResizeObserver {
+      elements: Element[] = [];
+      disconnect = vi.fn();
+      observe(el: Element) {
+        this.elements.push(el);
+      }
+      unobserve() {}
+    }
+    window.ResizeObserver = class {
+      private inner = new TrackingResizeObserver();
+      constructor() {
+        observers.push(this.inner);
+      }
+      observe(el: Element) {
+        this.inner.observe(el);
+      }
+      unobserve() {
+        this.inner.unobserve();
+      }
+      disconnect() {
+        this.inner.disconnect();
+      }
+    } as unknown as typeof ResizeObserver;
+
+    const isBreakdownTabs = (el: Element) =>
+      el.matches(".console-usage-tabs") && el.closest('[data-usage-zone="breakdown"]') !== null;
+    const isSessionsTabs = (el: Element) =>
+      el.matches(".console-usage-tabs") && el.closest('[data-usage-zone="sessions"]') !== null;
+    const isHarnessSegmented = (el: Element) => el.matches('[data-segmented-key="harness"]');
+
+    const findActiveObservers = (match: (el: Element) => boolean) =>
+      observers.filter((obs) => obs.elements.some(match));
+
+    let harnesses = ["claude-code", "codex"];
+    let failNext = false;
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
+      if (failNext) return Promise.reject(new Error("boom"));
+      return Promise.resolve(
+        makeResult({
+          options: {
+            harnesses,
+            models: ["claude-sonnet-4"],
+            projects: ["/workspace/alpha"],
+          },
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+
+      const breakdownObs1 = findActiveObservers(isBreakdownTabs);
+      const sessionsObs1 = findActiveObservers(isSessionsTabs);
+      const harnessObs1 = findActiveObservers(isHarnessSegmented);
+      expect(breakdownObs1).toHaveLength(1);
+      expect(sessionsObs1).toHaveLength(1);
+      expect(harnessObs1).toHaveLength(1);
+
+      // Re-rendering breakdown tabs disconnects the previous breakdown ResizeObserver only.
+      content.querySelector<HTMLButtonElement>('[data-breakdown-tab="harness"]')!.click();
+      expect(breakdownObs1[0]!.disconnect).toHaveBeenCalledTimes(1);
+      expect(sessionsObs1[0]!.disconnect).toHaveBeenCalledTimes(0);
+      expect(harnessObs1[0]!.disconnect).toHaveBeenCalledTimes(0);
+      const breakdownObs2 = findActiveObservers(isBreakdownTabs).at(-1)!;
+      expect(breakdownObs2.disconnect).toHaveBeenCalledTimes(0);
+
+      // Re-rendering sessions tabs disconnects the previous sessions ResizeObserver only.
+      content.querySelector<HTMLButtonElement>('[data-sessions-tab="recent"]')!.click();
+      expect(sessionsObs1[0]!.disconnect).toHaveBeenCalledTimes(1);
+      expect(breakdownObs2.disconnect).toHaveBeenCalledTimes(0);
+      expect(harnessObs1[0]!.disconnect).toHaveBeenCalledTimes(0);
+      const sessionsObs2 = findActiveObservers(isSessionsTabs).at(-1)!;
+
+      // Replacing harnessSlot options disconnects the previous harness ResizeObserver and attaches a new one.
+      harnesses = ["claude-code", "codex", "gemini"];
+      content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+      await flushMicrotasks();
+      expect(harnessObs1[0]!.disconnect).toHaveBeenCalledTimes(1);
+      const harnessObs2 = findActiveObservers(isHarnessSegmented).at(-1)!;
+      expect(harnessObs2).not.toBe(harnessObs1[0]);
+      expect(harnessObs2.disconnect).toHaveBeenCalledTimes(0);
+
+      // Clearing result (result === null) disconnects the active harness and tab ResizeObservers.
+      const latestBreakdown = findActiveObservers(isBreakdownTabs).at(-1)!;
+      const latestSessions = findActiveObservers(isSessionsTabs).at(-1)!;
+      failNext = true;
+      content.querySelector<HTMLButtonElement>('[data-focus-key="range:90d"]')!.click();
+      await flushMicrotasks();
+      expect(harnessObs2.disconnect).toHaveBeenCalledTimes(1);
+      expect(latestBreakdown.disconnect).toHaveBeenCalledTimes(1);
+      expect(latestSessions.disconnect).toHaveBeenCalledTimes(1);
+      expect(sessionsObs2.disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      window.ResizeObserver = OriginalResizeObserver;
     }
   });
 });

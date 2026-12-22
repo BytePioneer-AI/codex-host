@@ -273,7 +273,25 @@ export function ChatView({
           return remotePeerFileMediaUrl(document.baseURI, sessionId, path);
         }
         if (isRemote) return undefined;
-        const local = resolveWorkspacePath(cwd, path);
+        let local = resolveWorkspacePath(cwd, path);
+        if (/(?:^|[/\\])\.\.(?:[/\\]|$)/u.test(local)) {
+          const unix = local.replaceAll("\\", "/");
+          const drive = /^([A-Za-z]:)(\/|$)/u.exec(unix);
+          const prefix = drive ? `${drive[1]}/` : unix.startsWith("/") ? "/" : "";
+          if (prefix !== "") {
+            const rest = drive ? unix.slice(drive[0].length) : unix.slice(1);
+            const parts: string[] = [];
+            for (const segment of rest.split("/")) {
+              if (segment === "" || segment === ".") continue;
+              if (segment === "..") {
+                if (parts.length > 0) parts.pop();
+              } else {
+                parts.push(segment);
+              }
+            }
+            local = `${prefix}${parts.join("/")}`;
+          }
+        }
         const url = fileMediaUrl(document.baseURI, local);
         // Let the Host verify Windows project links against the loaded Thread.
         return url && /^\/?[a-z]:[/\\]/i.test(local)

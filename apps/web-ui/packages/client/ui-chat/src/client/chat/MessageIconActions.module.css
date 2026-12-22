@@ -63,6 +63,69 @@
   [data-actions-reveal="hover"]:focus-within .actions,
   [data-actions-reveal="hover"][data-actions-hovered] .actions,
   [data-actions-reveal="hover"] .actions[data-actions-busy],
+  :is(
+      [data-chat-flow-kind="assistant-step"],
+      [data-chat-flow-kind="turn-process"],
+      [data-chat-flow-kind="tool-call"],
+      [data-chat-group-key]
+    ):hover
+    + [data-chat-flow-kind="turn-tail"]
+    [data-actions-reveal="hover"]
+    .actions,
+  :is(
+      [data-chat-flow-kind="assistant-step"],
+      [data-chat-flow-kind="turn-process"],
+      [data-chat-flow-kind="tool-call"],
+      [data-chat-group-key]
+    ):hover
+    + :is(
+      [hidden],
+      [data-chat-empty],
+      [data-chat-flow-kind="turn-max-tokens"],
+      [data-chat-flow-kind="tool-call"],
+      [data-chat-flow-kind="turn-process"],
+      [data-chat-group-key]
+    )
+    + [data-chat-flow-kind="turn-tail"]
+    [data-actions-reveal="hover"]
+    .actions,
+  [data-chat-virtualized]
+    [data-index]:has(
+      > :is(
+        [data-chat-flow-kind="assistant-step"],
+        [data-chat-flow-kind="turn-process"],
+        [data-chat-flow-kind="tool-call"],
+        [data-chat-group-key]
+      )
+    ):hover
+    + [data-index]:has(> [data-chat-flow-kind="turn-tail"])
+    [data-actions-reveal="hover"]
+    .actions,
+  [data-chat-virtualized]
+    [data-index]:has(
+      > :is(
+        [data-chat-flow-kind="assistant-step"],
+        [data-chat-flow-kind="turn-process"],
+        [data-chat-flow-kind="tool-call"],
+        [data-chat-group-key]
+      )
+    ):hover
+    + :is(
+      [data-virtual-spacer="gap"],
+      [data-index]:has(
+        > :is(
+          [hidden],
+          [data-chat-empty],
+          [data-chat-flow-kind="turn-max-tokens"],
+          [data-chat-flow-kind="tool-call"],
+          [data-chat-flow-kind="turn-process"],
+          [data-chat-group-key]
+        )
+      )
+    )
+    + [data-index]:has(> [data-chat-flow-kind="turn-tail"])
+    [data-actions-reveal="hover"]
+    .actions,
   :not([data-chat-virtualized])
     > *
     :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(

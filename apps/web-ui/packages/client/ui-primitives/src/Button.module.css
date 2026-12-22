@@ -63,6 +63,16 @@
   box-shadow: var(--dsw-control-shadow-active);
 }
 
+.tinted {
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+  font-weight: 500;
+}
+
+.tinted:active:not(:disabled) {
+  background: var(--dsw-alias-button-tinted-hover);
+}
+
 .ghost:active:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-active);
 }
@@ -94,6 +104,10 @@
 @media (hover: hover) and (pointer: fine) {
   .primary:hover:not(:disabled) {
     background: var(--dsw-alias-button-primary-hover);
+  }
+
+  .tinted:hover:not(:disabled) {
+    background: var(--dsw-alias-button-tinted-hover);
   }
 
   .ghost:hover:not(:disabled) {

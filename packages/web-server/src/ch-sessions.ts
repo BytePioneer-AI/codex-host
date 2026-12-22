@@ -60,7 +60,7 @@ import {
 import type { ChHostClient, ChProjectSnapshot } from "./ch-host-client.ts";
 import { ChHarnessCatalog, type ModelSelection } from "./ch-harness-catalog.ts";
 import type { ChItemDeltaEvent, ChThread, ChTurn } from "./ch-thread-view.ts";
-import { EXTERNAL_RESUME_TEXT, RESUME_INSTRUCTION } from "./ch-resume.ts";
+import { EXTERNAL_RESUME_TEXT, NATIVE_RESUME_INPUT } from "./ch-resume.ts";
 import type { Inspection } from "./harnesses.ts";
 import { nativePermissionView } from "./session-presentation.ts";
 import {
@@ -157,6 +157,13 @@ function globalProjectionValues(values: Record<string, unknown>): Record<string,
   return Object.fromEntries(
     Object.entries(values).filter(([key]) => !WEB_FOLLOW_PROJECTION_KEYS.has(key)),
   );
+}
+
+/** Host active-state flags for list rows; empty for idle, failed, or loadless Threads. */
+function activeFlagsOf(status: ChThread["status"]): readonly string[] {
+  return Array.isArray(status.activeFlags)
+    ? status.activeFlags.filter((flag): flag is string => typeof flag === "string")
+    : [];
 }
 
 interface Draft {
@@ -1261,6 +1268,7 @@ export class ChSessions {
       row.cwd,
       threadRecencyMs(row),
       row.status.type,
+      activeFlagsOf(row.status),
       row.parentThreadId ?? null,
       this.tree.parent(row.id),
       descendantCounts?.get(row.id) ?? 0,
@@ -1285,6 +1293,7 @@ export class ChSessions {
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
+      activeFlags: activeFlagsOf(row.status),
     };
   }
   private publishDroppedCatalog(
@@ -1969,6 +1978,7 @@ export class ChSessions {
       codexhostHandoffTarget: this.tree.continuation(row.id),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
+      activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
     };
@@ -3156,18 +3166,11 @@ export class ChSessions {
       await this.host.request("turn/start", {
         threadId,
         turnTrigger: "resume_interrupted_task",
-        ...(this.threads.harnessId(threadId) === "codex"
-          ? {
-              input: [],
-              toolOutput: {
-                namespace: "codexhost",
-                name: "resume_interrupted_task",
-                output: RESUME_INSTRUCTION,
-              },
-            }
-          : {
-              input: [{ type: "text", text: EXTERNAL_RESUME_TEXT, text_elements: [] }],
-            }),
+        input: [
+          this.threads.harnessId(threadId) === "codex"
+            ? NATIVE_RESUME_INPUT
+            : { type: "text", text: EXTERNAL_RESUME_TEXT, text_elements: [] },
+        ],
       });
       if (view.log.projections.codexhostResumableTurnId === turnId)
         view.log.setProjection("codexhostResumableTurnId", null);

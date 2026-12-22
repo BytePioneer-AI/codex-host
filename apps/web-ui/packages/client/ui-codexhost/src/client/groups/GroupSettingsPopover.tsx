@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ChevronRight, Users } from "lucide-react";
+import { ChevronRight, ExternalLink, Users } from "lucide-react";
 import {
   MAX_GROUP_AGENT_HOPS,
   resolveGroupMaxAgentHops,
@@ -40,6 +40,7 @@ import {
   type PendingReplyPolicy,
   type ReplyPolicySelectionId,
 } from "./reply-target.ts";
+import { buildGroupRoomWindowRoute, openRouteInNewWindow } from "../open-in-new-window.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupSettingsPopover.module.css";
 
@@ -747,6 +748,24 @@ export function GroupSettingsContent({
           >
             {room.pinned ? <IconPinFillRegular size={13} /> : <IconPinOutlineRegular size={13} />}
             <span>{room.pinned ? t("settings.unpin") : t("settings.pin")}</span>
+          </button>
+
+          <button
+            type="button"
+            className={css.pinBtn}
+            onClick={() => {
+              handleClose();
+              void openRouteInNewWindow(buildGroupRoomWindowRoute(room.roomId), room.title).then(
+                (result) => {
+                  if (!result.ok) {
+                    onNotify(t("settings.openInNewWindowFailed", { message: result.error }));
+                  }
+                },
+              );
+            }}
+          >
+            <ExternalLink size={13} strokeWidth={1.7} aria-hidden="true" />
+            <span>{t("settings.openInNewWindow")}</span>
           </button>
 
           <button

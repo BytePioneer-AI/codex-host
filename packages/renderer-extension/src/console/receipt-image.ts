@@ -313,6 +313,7 @@ export function renderRunReceiptToCanvas(options: RenderReceiptCanvasOptions): H
     for (let i = 0; i < receipt.items.length; i++) {
       const item = receipt.items[i]!;
       bodyH += 18;
+      if (item.extraAmounts?.length) bodyH += item.extraAmounts.length * 16;
       if (item.detail) bodyH += 15;
       if (i < receipt.items.length - 1) bodyH += 8;
     }
@@ -442,6 +443,12 @@ export function renderRunReceiptToCanvas(options: RenderReceiptCanvasOptions): H
       ctx.textAlign = "right";
       ctx.fillText(item.amount, rightX, y);
       y += 18;
+      if (item.extraAmounts?.length) {
+        for (const extra of item.extraAmounts) {
+          ctx.fillText(extra, rightX, y);
+          y += 16;
+        }
+      }
 
       if (item.detail) {
         ctx.fillStyle = palette.muted;

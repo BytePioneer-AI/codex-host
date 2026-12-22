@@ -557,8 +557,18 @@ export function createUsageStatisticsPage(
         createRendererSettingsIcon("receipt", 14),
         h(document, "span", {}, messages.receipt.trigger),
       );
+      function canOpenPeriodReceipt(): boolean {
+        return (
+          result !== null &&
+          result.totals.requests > 0 &&
+          result.reading.complete &&
+          activeSession !== null &&
+          activeSession.hasPublished &&
+          pendingHostIds.length === 0
+        );
+      }
       receiptButton.addEventListener("click", () => {
-        if (!result || result.totals.requests === 0) return;
+        if (!canOpenPeriodReceipt() || !result) return;
         receiptDialog.openPeriod({
           result,
           locale,
@@ -571,7 +581,7 @@ export function createUsageStatisticsPage(
         });
       });
       function updateReceiptState(): void {
-        receiptButton.disabled = result === null || result.totals.requests === 0;
+        receiptButton.disabled = !canOpenPeriodReceipt();
       }
       const header = h(
         document,
@@ -664,6 +674,9 @@ export function createUsageStatisticsPage(
       let hasDashboardLayout = false;
       let trendController: AbortController | null = null;
       let hourlyController: AbortController | null = null;
+      let breakdownController: AbortController | null = null;
+      let sessionsController: AbortController | null = null;
+      let harnessController: AbortController | null = null;
 
       function createChartSignal(previous: AbortController | null): AbortController {
         previous?.abort();
@@ -672,13 +685,29 @@ export function createUsageStatisticsPage(
         return controller;
       }
 
+      function abortHarnessController(): void {
+        harnessController?.abort();
+        harnessController = null;
+      }
+
       function abortChartControllers(): void {
         trendController?.abort();
         trendController = null;
         hourlyController?.abort();
         hourlyController = null;
+        breakdownController?.abort();
+        breakdownController = null;
+        sessionsController?.abort();
+        sessionsController = null;
       }
-      mountController.signal.addEventListener("abort", abortChartControllers, { once: true });
+      mountController.signal.addEventListener(
+        "abort",
+        () => {
+          abortChartControllers();
+          abortHarnessController();
+        },
+        { once: true },
+      );
 
       /** A filter changed: reflect selection immediately, keep previous data dimmed, then fetch. */
       function changed(): void {
@@ -775,7 +804,8 @@ export function createUsageStatisticsPage(
       }
 
       function renderBreakdownPanel(data: UsageStatisticsResult): void {
-        rebuildKeepingFocus(breakdownSlot, [breakdownPanel(data)]);
+        breakdownController = createChartSignal(breakdownController);
+        rebuildKeepingFocus(breakdownSlot, [breakdownPanel(data, breakdownController.signal)]);
       }
 
       function renderHourlyPanel(data: UsageStatisticsResult): void {
@@ -784,7 +814,8 @@ export function createUsageStatisticsPage(
       }
 
       function renderSessionsPanel(data: UsageStatisticsResult): void {
-        rebuildKeepingFocus(sessionsSlot, [mergedSessionsPanel(data)]);
+        sessionsController = createChartSignal(sessionsController);
+        rebuildKeepingFocus(sessionsSlot, [mergedSessionsPanel(data, sessionsController.signal)]);
       }
 
       function renderMeasureDependentPanels(data: UsageStatisticsResult): void {
@@ -835,6 +866,7 @@ export function createUsageStatisticsPage(
         updateReceiptState();
         if (!result) {
           abortChartControllers();
+          abortHarnessController();
           hasDashboardLayout = false;
           body.classList.remove("is-pending");
           rebuildKeepingFocus(harnessSlot, []);
@@ -881,9 +913,13 @@ export function createUsageStatisticsPage(
               changed();
             },
             "harness",
-            mountController.signal,
+            () => {
+              harnessController = createChartSignal(harnessController);
+              return harnessController.signal;
+            },
           );
         } else {
+          abortHarnessController();
           rebuildKeepingFocus(harnessSlot, []);
           harnessSlot.hidden = true;
         }
@@ -1429,7 +1465,7 @@ export function createUsageStatisticsPage(
         });
       }
 
-      function breakdownPanel(data: UsageStatisticsResult): HTMLElement {
+      function breakdownPanel(data: UsageStatisticsResult, signal: AbortSignal): HTMLElement {
         const anyUnpriced = data.byModel.some((row) => row.unpricedRequests > 0);
         if (!anyUnpriced) unpricedOnly = false;
 
@@ -1501,7 +1537,7 @@ export function createUsageStatisticsPage(
           activeSelector: '.console-usage-tab[aria-selected="true"]',
           thumbClass: "console-usage-tabs__indicator",
           mode: "underline",
-          signal: mountController.signal,
+          signal,
         });
 
         let extra: Node | null = null;
@@ -1699,7 +1735,7 @@ export function createUsageStatisticsPage(
         );
       }
 
-      function mergedSessionsPanel(data: UsageStatisticsResult): HTMLElement {
+      function mergedSessionsPanel(data: UsageStatisticsResult, signal: AbortSignal): HTMLElement {
         const hasRecent = data.recentSessions !== undefined;
         const activeTab: "sessions" | "recent" =
           hasRecent && sessionsTab === "recent" ? "recent" : "sessions";
@@ -1882,7 +1918,7 @@ export function createUsageStatisticsPage(
             activeSelector: '.console-usage-tab[aria-selected="true"]',
             thumbClass: "console-usage-tabs__indicator",
             mode: "underline",
-            signal: mountController.signal,
+            signal,
           });
         }
 

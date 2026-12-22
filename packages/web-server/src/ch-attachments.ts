@@ -13,6 +13,8 @@ import {
 import {
   type WebImages,
   inspectImage,
+  isReadableLocalImagePath,
+  normalizeLocalImagePath,
   readImageFile,
   readImageFileAsync,
   WEB_IMAGE_LIMITS,
@@ -47,20 +49,6 @@ interface CachedPathInspection {
 
 const MAX_INSPECTED_PATHS = 256;
 const PREWARM_CONCURRENCY = 4;
-
-function normalizeLocalPath(path: string): string {
-  return process.platform === "win32" ? path.replace(/^\/(?=[A-Za-z]:[/\\])/u, "") : path;
-}
-
-function isSafePrewarmPath(path: string): boolean {
-  return (
-    isAbsolute(path) &&
-    !path.startsWith("\\\\") &&
-    !path.startsWith("//") &&
-    !/[\u0000-\u001f\u007f]/u.test(path) &&
-    !path.split(/[\\/]/u).includes("..")
-  );
-}
 
 function statMatchesInspection(
   info: { isFile(): boolean; ino: number; mtimeMs: number; ctimeMs: number; size: number },
@@ -160,8 +148,8 @@ export class ChAttachments {
       while (index < tasks.length) {
         const task = tasks[index++];
         if (!task) break;
-        const normalizedPath = normalizeLocalPath(task.path);
-        if (!isSafePrewarmPath(normalizedPath)) {
+        const normalizedPath = normalizeLocalImagePath(task.path);
+        if (!isReadableLocalImagePath(normalizedPath)) {
           if (task.kind === "user") this.invalidatePathCache(task.path);
           continue;
         }
@@ -279,7 +267,7 @@ export class ChAttachments {
       if (prewarmed) {
         let fresh = false;
         try {
-          const info = statSync(normalizeLocalPath(path));
+          const info = statSync(normalizeLocalImagePath(path));
           fresh = statMatchesInspection(info, prewarmed);
         } catch {
           fresh = false;

@@ -295,6 +295,13 @@
   white-space: nowrap;
 }
 
+.console-receipt__item-amounts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+
 .console-receipt__item-amount {
   color: var(--settings-text);
   font-weight: 500;

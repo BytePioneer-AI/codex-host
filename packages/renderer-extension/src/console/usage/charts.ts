@@ -63,7 +63,7 @@ export interface TrendOptions {
   series: Series[];
   measure: Measure;
   labels: Record<"cost" | "tokens" | "hint", string> & { todayPartial?: string };
-  /** Bucket key representing the current in-progress period; renders a -45deg diagonal hatch. */
+  /** Bucket key representing the current in-progress period; renders solid and is marked with data-today. */
   todayKey?: string | null;
   /** Bucket key that is selected, if any; other buckets dim. */
   selected: string | null;

@@ -316,7 +316,7 @@ export class CursorAuthController implements HarnessAuthCapability {
       (async (environment) => {
         const invocation = cursorInvocation(environment, this.#command, ["logout"]);
         await execFileAsync(invocation.command, invocation.arguments, {
-          env: environment,
+          env: { ...environment, NO_OPEN_BROWSER: "1" },
           timeout: COMMAND_TIMEOUT_MS,
           maxBuffer: 256 * 1024,
           windowsHide: true,

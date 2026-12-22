@@ -67,6 +67,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
+  margin-bottom: 12px;
 }
 
 .console-usage-header .settings-section-label {
@@ -94,8 +95,8 @@
 .console-usage-icon-button {
   display: inline-grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   color: var(--usage-ink-secondary);
   background: var(--usage-card-bg);
@@ -1645,7 +1646,7 @@ th[aria-sort] .console-usage-sort__mark {
   align-items: center;
   gap: 16px 24px;
   min-width: 0;
-  padding: 18px 20px;
+  padding: 16px 18px;
   overflow: hidden;
   background: var(--usage-card-bg);
   border: 0;
@@ -1994,6 +1995,21 @@ th[aria-sort] .console-usage-sort__mark {
 @media (max-width: 640px), (pointer: coarse) {
   .console-usage-combo__search {
     font-size: 16px;
+  }
+}
+
+@media (pointer: coarse) {
+  .console-usage-icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .console-usage-combo__button,
+  .console-usage-toolbar .console-usage-combo__button,
+  .console-usage-segment,
+  .console-usage-chip {
+    min-height: 44px;
+    height: 44px;
   }
 }
 

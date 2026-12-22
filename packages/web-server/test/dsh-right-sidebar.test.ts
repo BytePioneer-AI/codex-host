@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "node:test";
@@ -133,11 +133,68 @@ it("serves the right Sidebar file tree from a local Thread's Host directory", as
     draftListing.envelope?.result.value?.entries,
     listing.envelope?.result.value?.entries,
   );
+  const outsideRoot = mkdtempSync(join(tmpdir(), "codexhost-right-sidebar-outside-"));
+  t.after(() => rmSync(outsideRoot, { recursive: true, force: true }));
+  mkdirSync(join(outsideRoot, "nested"));
+  writeFileSync(join(outsideRoot, "note.txt"), "outside text\n");
+  writeFileSync(join(outsideRoot, "nested", "child.txt"), "nested text\n");
+  if (process.platform !== "win32") {
+    symlinkSync(join(outsideRoot, "note.txt"), join(workspace, "linked-outside.txt"));
+    symlinkSync(outsideRoot, join(workspace, "linked-outside-dir"));
+    symlinkSync(join(outsideRoot, "missing.txt"), join(workspace, "broken-link.txt"));
+  }
+
   const outside = await call("workspaceFiles/list", {
+    workspaceFileScopeId: draftId,
+    path: outsideRoot,
+  });
+  assert.equal(outside.envelope?.result.ok, true, JSON.stringify(outside.envelope));
+  const expectedOutsidePath =
+    process.platform === "win32"
+      ? realpathSync(outsideRoot).replaceAll("\\", "/")
+      : realpathSync(outsideRoot);
+  assert.equal(outside.envelope?.result.value?.path, expectedOutsidePath);
+  assert.deepEqual(outside.envelope?.result.value?.entries, [
+    { name: "nested", type: "directory" },
+    { name: "note.txt", type: "file", size: 13 },
+  ]);
+
+  const parentOutside = await call("workspaceFiles/list", {
     workspaceFileScopeId: draftId,
     path: "../",
   });
-  assert.equal(outside.envelope?.result.error?.code, "workspace-file/outside-workspace");
+  assert.equal(parentOutside.envelope?.result.ok, true, JSON.stringify(parentOutside.envelope));
+
+  if (process.platform !== "win32") {
+    const symlinkRead = await call("workspaceFiles/read", {
+      workspaceFileScopeId: draftId,
+      path: "linked-outside.txt",
+      range: {},
+    });
+    assert.equal(symlinkRead.envelope?.result.ok, true, JSON.stringify(symlinkRead.envelope));
+    assert.equal(symlinkRead.envelope?.result.value?.text, "outside text");
+
+    const symlinkDirList = await call("workspaceFiles/list", {
+      workspaceFileScopeId: draftId,
+      path: "linked-outside-dir",
+    });
+    assert.equal(symlinkDirList.envelope?.result.ok, true, JSON.stringify(symlinkDirList.envelope));
+    assert.equal(symlinkDirList.envelope?.result.value?.path, expectedOutsidePath);
+
+    const symlinkDirStat = await call("workspaceFiles/stat", {
+      workspaceFileScopeId: draftId,
+      path: "linked-outside-dir",
+    });
+    assert.equal(symlinkDirStat.envelope?.result.ok, false);
+    assert.equal(symlinkDirStat.envelope?.result.error?.code, "workspace-file/not-regular-file");
+
+    const brokenStat = await call("workspaceFiles/stat", {
+      workspaceFileScopeId: draftId,
+      path: "broken-link.txt",
+    });
+    assert.equal(brokenStat.envelope?.result.ok, false);
+    assert.equal(brokenStat.envelope?.result.error?.code, "workspace-file/not-found");
+  }
   const terminal = await call("terminal/shells", { agentId: draftId });
   assert.equal(terminal.envelope?.result.ok, true);
   const terminalEnvironment = await call("terminal/environment", { agentId: draftId });
@@ -198,6 +255,22 @@ it("serves the right Sidebar file tree from a local Thread's Host directory", as
   assert.deepEqual(JSON.parse(String(frame)), {
     type: "item",
     streamId: "right-sidebar-stream",
+    value: { kind: "ready" },
+  });
+
+  // Watching a directory outside the workspace also succeeds.
+  socket.send(
+    JSON.stringify({
+      type: "open",
+      streamId: "right-sidebar-outside-stream",
+      endpoint: "workspaceFiles/changes",
+      payload: { args: { workspaceFileScopeId: "local-thread", path: outsideRoot } },
+    }),
+  );
+  const [outsideFrame] = (await once(socket, "message")) as [WebSocket.RawData];
+  assert.deepEqual(JSON.parse(String(outsideFrame)), {
+    type: "item",
+    streamId: "right-sidebar-outside-stream",
     value: { kind: "ready" },
   });
 });

@@ -1,4 +1,5 @@
 import {
+  EXPLICIT_DELEGATION_CONFIG_GUIDANCE,
   ROLE_DELEGATION_MENTION_PATH_PREFIX,
   stripDelegationMentions,
   type DelegationMention,
@@ -78,7 +79,14 @@ export async function roleDescriptionResolver(
 function mentionKey(mention: DelegationMention): string {
   if (mention.roleSlug !== undefined) return `role:${mention.roleSlug}`;
   const host = isRemoteTarget(mention) ? mention.hostId : "";
-  return `${host ?? ""}::${mention.harnessId ?? ""}`;
+  return `${host ?? ""}\0${mention.harnessId ?? ""}\0${mention.model ?? ""}\0${mention.thinking ?? ""}`;
+}
+
+function formatExplicitConfigSuffix(model?: string, thinking?: string): string {
+  let suffix = "";
+  if (model !== undefined) suffix += `, Model \`${model}\``;
+  if (thinking !== undefined) suffix += `, Thinking \`${thinking}\``;
+  return suffix;
 }
 
 function describeTargets(
@@ -86,17 +94,18 @@ function describeTargets(
   describeRole?: RoleDescriptionResolver,
 ): string {
   return mentions
-    .map(({ hostId, harnessId, label, roleSlug }) => {
+    .map(({ hostId, harnessId, label, roleSlug, model, thinking }) => {
       if (roleSlug !== undefined) {
         const description = describeRole?.(roleSlug)?.replace(/\s+/gu, " ").trim();
         return `@${label} (Role \`${roleSlug}\`${description ? `: ${description}` : ""})`;
       }
+      const configSuffix = formatExplicitConfigSuffix(model, thinking);
       if (hostId !== undefined && hostId !== "local") {
         return harnessId !== undefined
-          ? `@${label} (remote Host \`${hostId}\`, Harness \`${harnessId}\`)`
+          ? `@${label} (remote Host \`${hostId}\`, Harness \`${harnessId}\`${configSuffix})`
           : `@${label} (remote Host \`${hostId}\`, Harness unspecified)`;
       }
-      return `@${label} (Harness \`${harnessId ?? ""}\`)`;
+      return `@${label} (Harness \`${harnessId ?? ""}\`${configSuffix})`;
     })
     .join(", ");
 }
@@ -114,12 +123,17 @@ export function delegationMentionInstruction(
     roleSlug === undefined ? [] : [`\`delegate start --role ${roleSlug}\``],
   );
   const hasRemote = mentions.some(isRemoteTarget);
+  const hasExplicitConfig = mentions.some(
+    (mention) => mention.model !== undefined || mention.thinking !== undefined,
+  );
   if (!hasRemote && roleCommands.length === 0) {
-    return [
+    const parts = [
       `[codexhost delegation] The user mentioned ${describeTargets(mentions)}.`,
       `Use the ${DELEGATION_SKILL_NAME} skill to delegate this request to ${plural ? "each mentioned Harness" : "that Harness"}`,
       "with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.",
-    ].join(" ");
+    ];
+    if (hasExplicitConfig) parts.push(EXPLICIT_DELEGATION_CONFIG_GUIDANCE);
+    return parts.join(" ");
   }
   const hasRemoteWithHarness = mentions.some((m) => isRemoteTarget(m) && m.harnessId !== undefined);
   const hasRemoteHostOnly = mentions.some((m) => isRemoteTarget(m) && m.harnessId === undefined);
@@ -145,6 +159,9 @@ export function delegationMentionInstruction(
   }
   if (hasLocal) {
     parts.push("For local targets, run `delegate start --harness <id>`.");
+  }
+  if (hasExplicitConfig) {
+    parts.push(EXPLICIT_DELEGATION_CONFIG_GUIDANCE);
   }
   return parts.join(" ");
 }

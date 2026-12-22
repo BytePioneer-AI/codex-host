@@ -63,22 +63,28 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const data = node.data;
   const nodeStore = useChat((snapshot) => snapshot.nodes);
   const hasLaterChatNode = useChat(
-    (snapshot) =>
-      (lastContent(snapshot, data.turn, true)?.anchorSeq ?? -1) >
-      (data.closing?.finalNode.seq ?? data.seq),
+    (snapshot) => (lastContent(snapshot, data.turn, true)?.anchorSeq ?? -1) > data.seq,
   );
-  const endsWithResponse = useChat((snapshot) => {
-    if (snapshot.timeline.turnOrder.at(-1) !== data.turn) return false;
+  const isLatestCompletedTurn = useChat((snapshot) => {
+    let latestCompletedTurn: number | undefined;
+    for (let index = snapshot.timeline.turnOrder.length - 1; index >= 0; index -= 1) {
+      const candidateTurn = snapshot.timeline.turnOrder[index];
+      if (candidateTurn === undefined) continue;
+      if (snapshot.timeline.turns.get(candidateTurn)?.data.get("turn-tail") !== undefined) {
+        latestCompletedTurn = candidateTurn;
+        break;
+      }
+    }
+    if (latestCompletedTurn !== data.turn) return false;
+    if (data.closing === null) return !data.branchUnavailable;
     const last = lastContent(snapshot, data.turn, false);
-    const block =
-      last?.kind === "assistant-step"
-        ? last.data.blocks.findLast(
-            (candidate) =>
-              (candidate.kind !== "text" && candidate.kind !== "reasoning") ||
-              candidate.text.trim() !== "",
-          )
-        : undefined;
-    return block !== undefined && hasAssistantReplyContent([block]);
+    if (last?.kind !== "assistant-step") return !data.branchUnavailable;
+    const block = last.data.blocks.findLast(
+      (candidate) =>
+        (candidate.kind !== "text" && candidate.kind !== "reasoning") ||
+        candidate.text.trim() !== "",
+    );
+    return !data.branchUnavailable || (block !== undefined && hasAssistantReplyContent([block]));
   });
   const turn =
     node.location.kind === "turn" || node.location.kind === "step" ? node.location.turn : undefined;
@@ -87,7 +93,10 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const closing = data.closing;
   const owner: TurnTailOwnerProps = { turn, seq: closing?.finalNode.seq ?? data.seq, openFile };
   const tail = readOnly === true ? null : renderSlot("conversation.chat.turnTail", owner);
-  if (closing === null)
+  const canFork = messageFork !== undefined || forkAt !== undefined;
+  const canShowTurnBoundaryActions =
+    closing !== null || (!data.branchUnavailable && (canFork || handoffAt !== undefined));
+  if (!canShowTurnBoundaryActions)
     return tail === null ? null : (
       <div className={css.root} data-turn-tail={data.turn}>
         {tail}
@@ -95,13 +104,12 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
     );
   // Interruption-frozen partials carry no messageId, so they address no
   // durable message and contribute no per-message actions.
-  const messageId = closing.finalNode.messageId;
+  const messageId = closing?.finalNode.messageId;
   const assistantActions =
     readOnly === true || messageId === undefined
       ? null
       : renderSlot("conversation.chat.assistant-actions", { messageId });
-  const replyText = assistantText(closing.blocks);
-  const canFork = messageFork !== undefined || forkAt !== undefined;
+  const replyText = closing === null ? undefined : assistantText(closing.blocks);
   const branchPending =
     messageFork !== undefined ? messageFork.pendingSeq === data.seq : localForkPending;
   const branchDisabled =
@@ -118,7 +126,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
     <div
       className={css.root}
       data-turn-tail={data.turn}
-      data-actions-reveal={endsWithResponse ? "always" : "hover"}
+      data-actions-reveal={isLatestCompletedTurn ? "always" : "hover"}
     >
       <TurnChangesCard
         nodeStore={nodeStore}
@@ -134,7 +142,10 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
         time={time}
         clock="end"
         onBringToMain={
-          bringToMain !== undefined && messageId !== undefined && replyText.trim().length > 0
+          bringToMain !== undefined &&
+          messageId !== undefined &&
+          replyText !== undefined &&
+          replyText.trim().length > 0
             ? () => bringToMain(replyText)
             : undefined
         }

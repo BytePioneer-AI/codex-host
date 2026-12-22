@@ -111,6 +111,9 @@ export function attachSlidingIndicator(
   container: HTMLElement,
   options: SlidingOptions,
 ): { update: (animate: boolean) => void } {
+  if (options.signal?.aborted) {
+    return { update: () => undefined };
+  }
   const thumb = h(document, "span", {
     className: options.thumbClass,
     "aria-hidden": "true",
@@ -285,7 +288,7 @@ export function renderSegmentedInSlot<T extends string>(
   value: T,
   onChange: (value: T) => void,
   key: string,
-  signal?: AbortSignal,
+  signal?: AbortSignal | (() => AbortSignal),
 ): void {
   const existing = slot.firstElementChild as LiveSegmentedHost<T> | null;
   if (
@@ -295,7 +298,10 @@ export function renderSegmentedInSlot<T extends string>(
   ) {
     return;
   }
-  rebuildKeepingFocus(slot, [segmented(document, label, options, value, onChange, key, signal)]);
+  const nextSignal = typeof signal === "function" ? signal() : signal;
+  rebuildKeepingFocus(slot, [
+    segmented(document, label, options, value, onChange, key, nextSignal),
+  ]);
 }
 
 export interface ComboOption {

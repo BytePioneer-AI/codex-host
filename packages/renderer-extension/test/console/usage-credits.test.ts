@@ -78,3 +78,18 @@ it("caps fractional native credits at two decimal places", () => {
     costWithCredits(totals, [{ ...row, credits: 303.821164 }], options).credits[0]?.amount,
   ).toBe("303.82 credits");
 });
+
+it("keeps tiny non-zero native credits visible instead of rounding to zero", () => {
+  expect(costWithCredits(totals, [{ ...row, credits: 0.004 }], options).credits[0]?.amount).toBe(
+    "<0.01 credits",
+  );
+  expect(costWithCredits(totals, [{ ...row, credits: -0.004 }], options).credits[0]?.amount).toBe(
+    ">-0.01 credits",
+  );
+  expect(costWithCredits(totals, [{ ...row, credits: -0 }], options).credits[0]?.amount).toBe(
+    "0 credits",
+  );
+  expect(costWithCredits(totals, [{ ...row, credits: 0.005 }], options).credits[0]?.amount).toBe(
+    "0.01 credits",
+  );
+});

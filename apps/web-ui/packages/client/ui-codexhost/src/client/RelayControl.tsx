@@ -10,7 +10,12 @@ import {
   RefreshCw,
   Zap,
 } from "lucide-react";
-import { Button, DisclosureRow } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  DisclosureRow,
+  Tag,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   webRelayHostSchema,
@@ -413,7 +418,7 @@ export function RelayControl({
   };
 
   const officialMultiNodeSection = showOfficialMultiNodeStatus ? (
-    <div className={css.v2NodesSection} data-relay-v2-nodes="">
+    <div className={css.stackSm} data-relay-v2-nodes="">
       <button
         type="button"
         className={css.v2NodesSummaryBtn}
@@ -436,8 +441,8 @@ export function RelayControl({
         />
       </button>
       {nodesOpen && (
-        <div id={nodesPanelId} className={css.v2NodesPanel} data-relay-v2-nodes-panel="">
-          <ul className={css.v2NodesList}>
+        <div id={nodesPanelId} className={css.subpanel} data-relay-v2-nodes-panel="">
+          <ul className={css.subpanelList}>
             {officialNodes.map((node) => {
               const isCurrentNode = activeNode?.id === node.id;
               const nodeStatus = resolveDisplayNodeStatus(node, isCurrentNode);
@@ -455,17 +460,15 @@ export function RelayControl({
                   data-relay-v2-node-row={node.id}
                   data-current={isCurrentNode ? "true" : undefined}
                 >
-                  <div className={css.v2NodeInfo}>
+                  <div className={css.rowFlex}>
                     <span
                       className={css.v2NodeStatusDot}
                       data-node-status={nodeStatus}
                       aria-hidden="true"
                     />
-                    <span className={css.v2NodeName}>{node.label ?? node.region ?? node.id}</span>
+                    <span className={css.itemName}>{node.label ?? node.region ?? node.id}</span>
                     {isCurrentNode && (
-                      <span className={css.v2NodeCurrentPill}>
-                        {t("connectDevices.relay.v2NodeCurrent")}
-                      </span>
+                      <Tag tone="success">{t("connectDevices.relay.v2NodeCurrent")}</Tag>
                     )}
                     <span className={css.v2NodeStatusText} data-node-status={nodeStatus}>
                       {statusLabel}
@@ -499,14 +502,11 @@ export function RelayControl({
             })}
           </ul>
           <div className={css.v2NodesFooter} data-relay-v2-nodes-footer="">
-            <span className={css.v2NodesFooterNote}>
-              {t("connectDevices.relay.v2NodesAutoNote")}
-            </span>
+            <span className={css.meta}>{t("connectDevices.relay.v2NodesAutoNote")}</span>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className={css.v2NodesRetestBtn}
               disabled={busy || probingNodes}
               aria-busy={probingNodes}
               data-relay-v2-retest=""
@@ -515,7 +515,7 @@ export function RelayControl({
               <RefreshCw
                 size={12}
                 strokeWidth={1.7}
-                className={probingNodes ? css.v2NodeSpin : undefined}
+                className={probingNodes ? css.spin : undefined}
                 aria-hidden="true"
               />
               <span>{t("connectDevices.relay.v2NodesRetest")}</span>
@@ -527,12 +527,8 @@ export function RelayControl({
   ) : null;
 
   return (
-    <div
-      className={css.connectionHelp}
-      data-relay-status={state.status}
-      data-relay-protocol={protocol}
-    >
-      <div className={css.connectionHelp}>
+    <div className={css.stackSm} data-relay-status={state.status} data-relay-protocol={protocol}>
+      <div className={css.stackSm}>
         {activeAddressLabel && (
           <p className={css.meta}>
             {t("connectDevices.selfRelay.address", { host: activeAddressLabel })}
@@ -559,7 +555,7 @@ export function RelayControl({
         {officialMultiNodeSection}
         {state.status === "off" ? (
           <form
-            className={css.connectionHelp}
+            className={css.stackSm}
             onSubmit={(event) => {
               event.preventDefault();
               if (isV2) {
@@ -591,13 +587,13 @@ export function RelayControl({
             }}
           >
             {isV2 && !official && (
-              <div className={css.v2SetupFlow} data-self-relay-v2-setup="">
-                <div className={css.v2SetupStep}>
-                  <div className={css.v2StepHeader}>
+              <div className={css.stack} data-self-relay-v2-setup="">
+                <div className={css.stackSm}>
+                  <div className={css.rowInline}>
                     <span className={css.v2StepBadge} aria-hidden="true">
                       1
                     </span>
-                    <span className={css.v2StepTitle}>
+                    <span className={css.itemName}>
                       {t("connectDevices.selfRelay.v2Step1Title")}
                     </span>
                   </div>
@@ -609,7 +605,6 @@ export function RelayControl({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className={css.v2CmdCopyBtn}
                       disabled={busy}
                       onClick={() => {
                         void adapter.copyText(SELF_HOSTED_V2_INSTALL_CMD).then(
@@ -653,19 +648,19 @@ export function RelayControl({
                   </p>
                 </div>
 
-                <div className={css.v2SetupStep}>
-                  <label className={css.v2StepHeader} htmlFor={v2UrlInputId}>
+                <div className={css.stackSm}>
+                  <label className={css.rowInline} htmlFor={v2UrlInputId}>
                     <span className={css.v2StepBadge} aria-hidden="true">
                       2
                     </span>
-                    <span className={css.v2StepTitle}>
+                    <span className={css.itemName}>
                       {t("connectDevices.selfRelay.v2Step2Title")}
                     </span>
                   </label>
-                  <div className={css.v2LinkRow}>
+                  <div className={css.actions}>
                     <input
                       id={v2UrlInputId}
-                      className={css.input}
+                      className={`${settingsControlStyles.input} ${css.addressInput}`}
                       value={v2UrlInput}
                       placeholder="https://...#accessKey=chrv2_..."
                       onChange={(event) => handleV2UrlChange(event.target.value)}
@@ -677,7 +672,8 @@ export function RelayControl({
                     />
                     <Button
                       type="submit"
-                      variant="primary"
+                      variant="tinted"
+                      className={settingsControlStyles.tintedAction}
                       disabled={busy || blocked || !validV2Url || invalidV2Pin}
                       aria-busy={busy}
                     >
@@ -701,7 +697,7 @@ export function RelayControl({
                       {t("connectDevices.selfRelay.v2InvalidUrl")}
                     </p>
                   )}
-                  <div className={css.v2ManualDisclosure} data-self-relay-manual-toggle="">
+                  <div className={css.stackSm} data-self-relay-manual-toggle="">
                     <DisclosureRow
                       icon={<KeyRound size={13} strokeWidth={1.7} />}
                       title={t("connectDevices.selfRelay.v2ManualKeyToggle")}
@@ -709,15 +705,15 @@ export function RelayControl({
                       expandable
                       expandOnRowClick
                       onToggle={() => setV2ManualOpen((open) => !open)}
-                      rowClassName={css.v2ManualRow}
-                      titleClassName={css.v2ManualTitle}
+                      rowClassName={css.compactDisclosureRow}
+                      titleClassName={css.compactDisclosureTitle}
                     >
                       <div className={css.v2ManualFields}>
-                        <label className={`${css.relayField} ${css.notice}`}>
+                        <label className={`${css.routeText} ${css.notice}`}>
                           {t("connectDevices.selfRelay.v2AccessKey")}
                           <input
                             type="password"
-                            className={css.input}
+                            className={settingsControlStyles.input}
                             value={v2AccessKey}
                             placeholder={t(
                               relay.v2AccessKeyConfigured
@@ -733,10 +729,10 @@ export function RelayControl({
                         </label>
                         {showV2PinField && (
                           <>
-                            <label className={`${css.relayField} ${css.notice}`}>
+                            <label className={`${css.routeText} ${css.notice}`}>
                               {t("connectDevices.selfRelay.v2Pin")}
                               <input
-                                className={css.input}
+                                className={settingsControlStyles.input}
                                 value={v2Pin}
                                 placeholder="base64url SPKI SHA-256 (43 chars)"
                                 onChange={(event) => setV2Pin(event.target.value)}
@@ -768,11 +764,11 @@ export function RelayControl({
             )}
 
             {!isV2 && !official && (
-              <div className={css.relayFields}>
-                <label className={`${css.relayField} ${css.notice}`}>
+              <div className={css.stackSm}>
+                <label className={`${css.routeText} ${css.notice}`}>
                   {t("connectDevices.selfRelay.host")}
                   <input
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={domain}
                     placeholder="example.com"
                     onChange={(event) => setDomain(event.target.value.toLowerCase())}
@@ -794,10 +790,10 @@ export function RelayControl({
                       : "connectDevices.selfRelay.hostHint",
                   )}
                 </p>
-                <label className={`${css.relayField} ${css.notice}`}>
+                <label className={`${css.routeText} ${css.notice}`}>
                   {t("connectDevices.selfRelay.name")}
                   <input
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={name}
                     placeholder="mycomputer"
                     onChange={(event) => setName(event.target.value.toLowerCase())}
@@ -841,7 +837,7 @@ export function RelayControl({
             )}
 
             {!isV2 && official && hostname === undefined && (
-              <div className={css.relayFields}>
+              <div className={css.stackSm}>
                 {showInvite && (
                   <p className={css.meta}>
                     {t("connectDevices.relay.beta")}{" "}
@@ -855,10 +851,10 @@ export function RelayControl({
                     </a>
                   </p>
                 )}
-                <label className={`${css.relayField} ${css.notice}`}>
+                <label className={`${css.routeText} ${css.notice}`}>
                   {t("connectDevices.relay.name")}
                   <input
-                    className={css.input}
+                    className={settingsControlStyles.input}
                     value={name}
                     onChange={(event) => setName(event.target.value)}
                     pattern="[a-z0-9]{4,20}"
@@ -873,10 +869,10 @@ export function RelayControl({
                   {t("connectDevices.relay.nameHint")}
                 </p>
                 {showInvite && (
-                  <label className={`${css.relayField} ${css.notice}`}>
+                  <label className={`${css.routeText} ${css.notice}`}>
                     {t("connectDevices.relay.inviteLabel")}
                     <input
-                      className={css.input}
+                      className={settingsControlStyles.input}
                       value={invite}
                       onChange={(event) => setInvite(event.target.value)}
                       autoCapitalize="none"
@@ -892,7 +888,8 @@ export function RelayControl({
               <div className={css.actions}>
                 <Button
                   type="submit"
-                  variant="primary"
+                  variant="tinted"
+                  className={settingsControlStyles.tintedAction}
                   disabled={
                     busy ||
                     blocked ||
@@ -919,7 +916,7 @@ export function RelayControl({
           <>
             {children}
             {usable ? (
-              <div className={css.relayFooterActions}>
+              <div className={css.actions}>
                 <button
                   type="button"
                   className={css.quietDangerButton}
@@ -932,10 +929,20 @@ export function RelayControl({
               </div>
             ) : (
               <div className={css.actions}>
-                <Button variant="outline" disabled={busy} onClick={onRefresh}>
+                <Button
+                  variant="outline"
+                  className={css.inlineAction}
+                  disabled={busy}
+                  onClick={onRefresh}
+                >
                   {t("connectDevices.refresh")}
                 </Button>
-                <Button variant="outline" disabled={busy} onClick={() => onChange(false, { kind })}>
+                <Button
+                  variant="outline"
+                  className={css.inlineAction}
+                  disabled={busy}
+                  onClick={() => onChange(false, { kind })}
+                >
                   {t("connectDevices.relay.disable")}
                 </Button>
               </div>
@@ -945,7 +952,7 @@ export function RelayControl({
               !isV2 &&
               state.status === "connected" &&
               onOpenV2Migration !== undefined && (
-                <div className={css.v2UpgradeCard} data-relay-v2-upgrade-card="">
+                <div className={css.subpanel} data-relay-v2-upgrade-card="">
                   <div className={css.v2UpgradeHeader}>
                     <Zap
                       size={15}
@@ -955,13 +962,11 @@ export function RelayControl({
                     />
                     <span>{t("connectDevices.relay.v2Upgrade.title")}</span>
                   </div>
-                  <p className={css.v2UpgradeDescription}>
-                    {t("connectDevices.relay.v2Upgrade.description")}
-                  </p>
+                  <p className={css.notice}>{t("connectDevices.relay.v2Upgrade.description")}</p>
                   {v2MigrationPeerHint !== undefined && (
-                    <p className={css.v2UpgradePeerNote}>{v2MigrationPeerHint}</p>
+                    <p className={`${css.meta} ${css.tabular}`}>{v2MigrationPeerHint}</p>
                   )}
-                  <div className={css.v2UpgradeActions}>
+                  <div className={css.actions}>
                     <Button variant="outline" size="sm" disabled={busy} onClick={onOpenV2Migration}>
                       <span>{t("connectDevices.relay.v2Upgrade.cta")}</span>
                       <ExternalLink size={13} strokeWidth={1.7} />

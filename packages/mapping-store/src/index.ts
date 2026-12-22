@@ -42,10 +42,12 @@ export { storedSectionDefinitionsFileV1Schema } from "./section-definitions.js";
 export type { SectionDefinitionPatch } from "./section-definitions.js";
 export { storedSectionPlacementV1Schema, storedThreadSectionSchema } from "./section-placements.js";
 export { storedThreadHandoffV1Schema } from "./thread-handoffs.js";
+export { storedThreadTreePlacementV1Schema } from "./thread-tree-placements.js";
 export { SUPERSEDED_SESSIONS_MAX } from "./superseded-sessions.js";
 export type { StoredSupersededSessionV1 } from "./superseded-sessions.js";
 export type { StoredSectionPlacementV1, StoredThreadSection } from "./section-placements.js";
 export type { StoredThreadHandoffV1 } from "./thread-handoffs.js";
+export type { StoredThreadTreePlacementV1 } from "./thread-tree-placements.js";
 
 export const packageMetadata = {
   name: "@codexhost/mapping-store",

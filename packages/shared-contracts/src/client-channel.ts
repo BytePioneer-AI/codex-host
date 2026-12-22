@@ -241,6 +241,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "project/delete",
   "project/move",
   "codexhost/thread/tree/read",
+  "codexhost/thread/tree/attach",
   "codexhost/thread/tree/detach",
   "codexhost/thread/pins/list",
   "codexhost/thread/sections/list",
@@ -379,6 +380,26 @@ export const clientThreadTreeSchema = z
   })
   .strict();
 export type ClientThreadTree = z.infer<typeof clientThreadTreeSchema>;
+
+export const THREAD_TREE_ATTACH_METHOD = "codexhost/thread/tree/attach";
+
+export const clientThreadTreeAttachParamsSchema = z
+  .strictObject({
+    threadId: hostThreadIdSchema,
+    parentThreadId: hostThreadIdSchema,
+  })
+  .refine((value) => value.threadId !== value.parentThreadId, {
+    path: ["parentThreadId"],
+    message: "A Thread cannot be attached under itself",
+  });
+export type ClientThreadTreeAttachParams = z.infer<typeof clientThreadTreeAttachParamsSchema>;
+
+export const clientThreadTreeAttachResultSchema = z.strictObject({
+  attached: z.boolean(),
+  parentThreadId: hostThreadIdSchema,
+  previousParentThreadId: hostThreadIdSchema.nullable(),
+});
+export type ClientThreadTreeAttachResult = z.infer<typeof clientThreadTreeAttachResultSchema>;
 
 export const THREAD_TREE_DETACH_METHOD = "codexhost/thread/tree/detach";
 

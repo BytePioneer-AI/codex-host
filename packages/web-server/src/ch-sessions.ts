@@ -12,6 +12,7 @@ import {
   CLIENT_THREAD_SECTION_MUTATIONS,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
   THREAD_SECTION_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_FIELD,
@@ -25,8 +26,10 @@ import {
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
   clientThreadSectionMutationResultSchema,
+  clientThreadTreeAttachResultSchema,
   clientThreadTreeDetachResultSchema,
   webThreadMarkdownRequestSchema,
+  webThreadTreeAttachRequestSchema,
   webThreadTreeDetachRequestSchema,
   webTurnDiffsRequestSchema,
   webToolOutputReferenceSchema,
@@ -3066,6 +3069,125 @@ export class ChSessions {
       if (this.drafts.has(id)) return { markdown: "", turnCount: 0 };
       await this.readOwnership(id);
       return readThreadMarkdown(this.host, id);
+    });
+    rpc.register("codexhost/attachThreadParent", async (args) => {
+      const parsed = webThreadTreeAttachRequestSchema.safeParse(requestOf(args));
+      if (!parsed.success)
+        throw new RpcError("session/attach-invalid", "Invalid attach Thread request.");
+      const id = this.id(parsed.data.sessionId);
+      const parentId = this.id(parsed.data.parentSessionId);
+      if (id === parentId)
+        throw new RpcError("session/attach-invalid", "Session cannot be attached under itself.");
+      if (this.drafts.has(id) || this.drafts.has(parentId)) {
+        return { attached: false, parentThreadId: parentId, previousParentThreadId: null };
+      }
+      const oldAncestors = this.tree.ancestorsOf(id);
+      const parentAncestors = this.tree.ancestorsOf(parentId);
+      const priorSnapshots = new Map<
+        string,
+        { row: ChThread | undefined; harness: string | undefined }
+      >();
+      for (const targetId of new Set([id, parentId, ...oldAncestors, ...parentAncestors])) {
+        priorSnapshots.set(targetId, {
+          row: this.rows.get(targetId),
+          harness: this.threads.harnessId(targetId),
+        });
+      }
+      let raw: unknown;
+      try {
+        raw = await this.host.request(THREAD_TREE_ATTACH_METHOD, {
+          threadId: id,
+          parentThreadId: parentId,
+        });
+      } catch (error) {
+        if (error instanceof RpcError) {
+          const hostCode = (error.details as { hostCode?: unknown } | undefined)?.hostCode;
+          if (hostCode === -32601)
+            throw new RpcError(
+              "session/attach-unsupported",
+              "Host does not support attaching Threads.",
+            );
+          if (/descendants|itself/i.test(error.message))
+            throw new RpcError("session/attach-cycle", error.message);
+          if (/remote peer/i.test(error.message))
+            throw new RpcError("session/attach-peer-forbidden", error.message);
+        }
+        throw error;
+      }
+      const result = clientThreadTreeAttachResultSchema.parse(raw);
+      for (const targetId of new Set([
+        id,
+        parentId,
+        ...oldAncestors,
+        ...(result.previousParentThreadId ? [result.previousParentThreadId] : []),
+      ])) {
+        const existing = priorSnapshots.get(targetId);
+        priorSnapshots.set(targetId, {
+          row: this.rows.get(targetId) ?? existing?.row,
+          harness: this.threads.harnessId(targetId) ?? existing?.harness,
+        });
+      }
+      const hadCatalog = this.publishedCatalog !== undefined;
+      let refreshed = false;
+      await this.refreshProjects()
+        .then(() => {
+          refreshed = true;
+        })
+        .catch(() => undefined);
+      if (result.attached && refreshed && !this.closed) {
+        const archived = new Set(this.workspaces.localArchivedSessionIds());
+        const newAncestors = this.tree.ancestorsOf(id);
+        const affectedIds = new Set<string>([
+          id,
+          parentId,
+          ...oldAncestors,
+          ...newAncestors,
+          ...(result.previousParentThreadId ? [result.previousParentThreadId] : []),
+        ]);
+        const publishFallbackRow = async (
+          targetId: string,
+          fallbackRow: ChThread | undefined,
+          fallbackHarness: string | undefined,
+        ) => {
+          if (archived.has(targetId) || (hadCatalog && this.publishedCatalog?.has(targetId)))
+            return;
+          let row = this.rows.get(targetId) ?? fallbackRow;
+          let harnessId = this.threads.harnessId(targetId) ?? fallbackHarness;
+          if (!row || !harnessId) {
+            const loaded = await this.readThread(targetId).catch(() => undefined);
+            if (loaded && loaded.thread.archived !== true) {
+              row = loaded.thread;
+              harnessId = loaded.harnessId;
+            }
+          }
+          if (!row || !harnessId || this.closed) return;
+          const restored = !this.rows.has(targetId);
+          if (restored) this.setRow(targetId, row);
+          if (!this.threads.hasHarness(targetId)) this.threads.setHarness(targetId, harnessId);
+          if (restored) await this.syncWorkspace().catch(() => undefined);
+          const currentArchived = new Set(this.workspaces.localArchivedSessionIds());
+          if (this.closed || currentArchived.has(targetId)) return;
+          const descendantCounts = this.computeDescendantCounts(currentArchived);
+          const log = this.threads.view(targetId)?.log;
+          if (log) {
+            for (const [key, value] of Object.entries(
+              this.catalogProjections(row, descendantCounts),
+            ))
+              log.setProjection(key, value);
+          } else {
+            this.publishDroppedCatalog(row, descendantCounts);
+          }
+          this.events.emit(
+            "api-session/added",
+            await this.summary(row, harnessId, descendantCounts),
+          );
+        };
+        for (const targetId of affectedIds) {
+          const prior = priorSnapshots.get(targetId);
+          await publishFallbackRow(targetId, prior?.row, prior?.harness);
+        }
+      }
+      return result;
     });
     rpc.register("codexhost/detachThreadParent", async (args) => {
       const parsed = webThreadTreeDetachRequestSchema.safeParse(requestOf(args));

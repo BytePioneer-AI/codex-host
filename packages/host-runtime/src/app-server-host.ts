@@ -148,7 +148,9 @@ import {
   isArchivedOfficialThread,
   relatedThreadHostReadParamsSchema,
   relatedThreadHostReadResultSchema,
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
+  clientThreadTreeAttachParamsSchema,
   clientThreadTreeDetachParamsSchema,
   SESSIONS_RECYCLE_METHOD,
   groupMemberThreadKey,
@@ -255,6 +257,7 @@ import type {
   HarnessUsageStatisticsAdapter,
 } from "@codexhost/harness-adapter/plugin";
 import {
+  MappingStoreError,
   storedThreadMetadataV1Schema,
   type StoredSectionPlacementV1,
   type StoredThreadSection,
@@ -3323,19 +3326,22 @@ export class AppServerHost {
     this.#announcedOfficialThreadIds.delete(threadId);
     this.#groups.forgetThread(threadId);
     const id = hostThreadIdSchema.parse(threadId);
-    const own = await this.#repository.getDelegationByChild(id, { includeDetached: true });
-    if (own) await this.#repository.removeDelegation(own.delegationId);
-    for (const child of await this.#repository.listDelegations(id)) {
-      await this.#repository.removeDelegation(child.delegationId);
-    }
-    try {
-      await Promise.all([
-        this.#repository.removeThreadHandoff(threadId),
-        this.#repository.removeOfficialRoleSnapshot(threadId),
-      ]);
-    } catch (error) {
-      this.#diagnose(error);
-    }
+    await this.#runSectionOperation(async () => {
+      const own = await this.#repository.getDelegationByChild(id, { includeDetached: true });
+      if (own) await this.#repository.removeDelegation(own.delegationId);
+      for (const child of await this.#repository.listDelegations(id)) {
+        await this.#repository.removeDelegation(child.delegationId);
+      }
+      try {
+        await Promise.all([
+          this.#repository.removeThreadHandoff(threadId),
+          this.#repository.removeOfficialRoleSnapshot(threadId),
+          this.#repository.removeThreadTreePlacementsForThread?.(id),
+        ]);
+      } catch (error) {
+        this.#diagnose(error);
+      }
+    });
     this.#treeWatch.forget(threadId);
     this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
   }
@@ -4346,6 +4352,14 @@ export class AppServerHost {
       });
       return;
     }
+    if (request.method === THREAD_TREE_ATTACH_METHOD) {
+      this.#dispatchDesktopReply(request, async () => {
+        await this.#waitForPlugins();
+        await this.#writer.json(await this.#handleThreadTreeAttach(request));
+      });
+      return;
+    }
+
     if (request.method === THREAD_TREE_DETACH_METHOD) {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();
@@ -9406,6 +9420,296 @@ export class AppServerHost {
     return current === undefined ? "local" : "unverified";
   }
 
+  #hasNativeSubagentSource(thread: Record<string, unknown>): boolean {
+    if (typeof thread.parentThreadId === "string" && thread.parentThreadId.length > 0) return true;
+    const source = isRecord(thread.source) ? thread.source : undefined;
+    const subAgent =
+      source && isRecord(source.subAgent)
+        ? source.subAgent
+        : source && isRecord(source.subagent)
+          ? source.subagent
+          : undefined;
+    const spawn =
+      subAgent && isRecord(subAgent.thread_spawn)
+        ? subAgent.thread_spawn
+        : subAgent && isRecord(subAgent.threadSpawn)
+          ? subAgent.threadSpawn
+          : undefined;
+    return Boolean(
+      spawn &&
+      ((typeof spawn.parent_thread_id === "string" && spawn.parent_thread_id.length > 0) ||
+        (typeof spawn.parentThreadId === "string" && spawn.parentThreadId.length > 0)),
+    );
+  }
+
+  async #readAttachableThreadInfo(
+    threadId: HostThreadId,
+  ): Promise<
+    | { ok: true; kind: "external" | "native"; sectionId: string | null }
+    | { ok: false; code: number; message: string }
+  > {
+    const record = await this.#repository.find(threadId);
+    if (record) {
+      if (record.archived) {
+        return {
+          ok: false,
+          code: -32078,
+          message: "Archived Threads cannot be moved in the tree.",
+        };
+      }
+      if (record.subagent) {
+        return {
+          ok: false,
+          code: -32078,
+          message: "Native subagent Threads cannot be moved in the tree.",
+        };
+      }
+      if (record.attachedToThreadId) {
+        return {
+          ok: false,
+          code: -32078,
+          message: "Side Chat Threads cannot be moved in the tree.",
+        };
+      }
+      const placements = await this.#repository.listSectionPlacements();
+      const sectionId =
+        placements.find((entry) => entry.hostThreadId === threadId)?.section.id ?? null;
+      return { ok: true, kind: "external", sectionId };
+    }
+    let response: JsonObject;
+    try {
+      response = await this.#requestOfficial("thread/read", { threadId, includeTurns: false });
+    } catch (error) {
+      if (isOfficialRuntimeUnavailableError(error)) {
+        return { ok: false, code: -32081, message: "Native Threads are unavailable." };
+      }
+      throw error;
+    }
+    const thread = (response.result as JsonObject | undefined)?.thread;
+    if (!isRecord(thread) || thread.id !== threadId) {
+      return { ok: false, code: -32078, message: "Thread was not found." };
+    }
+    if (isArchivedOfficialThread(thread)) {
+      return { ok: false, code: -32078, message: "Archived Threads cannot be moved in the tree." };
+    }
+    if (this.#hasNativeSubagentSource(thread)) {
+      return {
+        ok: false,
+        code: -32078,
+        message: "Native subagent Threads cannot be moved in the tree.",
+      };
+    }
+    if (typeof thread.attachedToThreadId === "string" && thread.attachedToThreadId.length > 0) {
+      return {
+        ok: false,
+        code: -32078,
+        message: "Side Chat Threads cannot be moved in the tree.",
+      };
+    }
+    const section = isRecord(thread.section) ? thread.section : null;
+    const sectionId = typeof section?.id === "string" ? section.id : null;
+    return { ok: true, kind: "native", sectionId };
+  }
+
+  async #validateAttachDelegationEndpoint(
+    endpointId: HostThreadId,
+  ): Promise<{ ok: true } | { ok: false; code: number; message: string }> {
+    const delegation = await this.#repository.getDelegationByChild(endpointId);
+    if (!delegation) return { ok: true };
+    const lineage = await this.#delegationLineage(delegation.parentHostThreadId);
+    if (lineage === "unverified") {
+      return { ok: false, code: -32078, message: "Cannot verify delegation lineage." };
+    }
+    if (lineage === "peer") {
+      return {
+        ok: false,
+        code: -32078,
+        message: "Remote peer-originated Threads cannot be moved.",
+      };
+    }
+    if (delegation.status === "creating") {
+      return {
+        ok: false,
+        code: -32078,
+        message: "Delegated Thread is still starting; retry once ready.",
+      };
+    }
+    return { ok: true };
+  }
+
+  async #clearCustomSectionForAttach(
+    threadId: HostThreadId,
+    sectionId: string,
+    movingExternal: boolean,
+  ): Promise<boolean> {
+    const [records, placements, localDefinitionsList] = await Promise.all([
+      this.#repository.listSummaries(),
+      this.#repository.listSectionPlacements(),
+      movingExternal
+        ? this.#repository.listSectionDefinitions()
+        : Promise.resolve<StoredThreadSection[]>([]),
+    ]);
+    const localDefinitions =
+      localDefinitionsList.length > 0
+        ? new Map(localDefinitionsList.map((section) => [section.id, section]))
+        : undefined;
+    const skipOfficialOrder = movingExternal
+      ? (id: string) =>
+          (localDefinitions?.has(id) ?? false) || this.#officialRuntimeScope.gate.phase !== "ready"
+      : undefined;
+    const preserveSourceAnchors =
+      movingExternal &&
+      this.#officialRuntimeScope.gate.phase !== "ready" &&
+      !(localDefinitions?.has(sectionId) ?? false);
+    const outcome = await moveThreadSection({
+      move: { threadId, sectionId: null, beforeThreadId: null },
+      custom: { currentSectionId: sectionId },
+      movingExternal,
+      externalThreadIds: new Set(records.map((record) => record.hostThreadId)),
+      placements,
+      ...(localDefinitions ? { localDefinitions } : {}),
+      ...(skipOfficialOrder ? { skipOfficialOrder } : {}),
+      ...(preserveSourceAnchors ? { preserveSourceAnchors: true } : {}),
+      requestOfficial: (method, params) => this.#requestOfficial(method, params),
+      savePlacements: (next) => this.#repository.replaceSectionPlacements(next),
+      now: new Date(),
+    });
+    if (outcome.kind === "unchanged") return false;
+    if (outcome.kind === "error") {
+      throw new Error(String(outcome.error.message));
+    }
+    if (outcome.kind === "forward") {
+      const response = await this.#requestOfficial("thread/section/move", {
+        threadId,
+        sectionId: null,
+      });
+      if (response.error) throw new Error(errorMessage(response.error));
+      this.#pendingSectionMoves.delete(threadId);
+      return true;
+    }
+    if (outcome.kind === "needs-readback") {
+      const recovered = await outcome
+        .recover(() => this.#repository.listSectionPlacements())
+        .catch(() => false);
+      if (!recovered) {
+        throw new Error("Section move outcome is unknown; refresh before retrying", {
+          cause: outcome.cause,
+        });
+      }
+      this.#pendingSectionMoves.delete(threadId);
+      return true;
+    }
+    if (outcome.persistError !== undefined) this.#diagnose(outcome.persistError);
+    this.#pendingSectionMoves.delete(threadId);
+    return true;
+  }
+
+  async #handleThreadTreeAttach(request: JsonRpcRequest): Promise<JsonObject> {
+    const parsed = clientThreadTreeAttachParamsSchema.safeParse(request.params ?? {});
+    if (
+      !parsed.success ||
+      isSyntheticOrigin(parsed.data.threadId) ||
+      isSyntheticOrigin(parsed.data.parentThreadId)
+    ) {
+      return rpcError(request, -32602, "Invalid Thread attach parameters.");
+    }
+    const { threadId, parentThreadId } = parsed.data;
+    const setPlacement = this.#repository.setThreadTreePlacement?.bind(this.#repository);
+    if (!setPlacement) {
+      return rpcError(request, -32601, "Host does not support attaching Threads.");
+    }
+    try {
+      return await this.#runSectionOperation(async () => {
+        const [childInfo, parentInfo, childDelegationCheck, parentDelegationCheck] =
+          await Promise.all([
+            this.#readAttachableThreadInfo(threadId),
+            this.#readAttachableThreadInfo(parentThreadId),
+            this.#validateAttachDelegationEndpoint(threadId),
+            this.#validateAttachDelegationEndpoint(parentThreadId),
+          ]);
+        if (!childInfo.ok) return rpcError(request, childInfo.code, childInfo.message);
+        if (!parentInfo.ok) return rpcError(request, parentInfo.code, parentInfo.message);
+        if (!childDelegationCheck.ok) {
+          return rpcError(request, childDelegationCheck.code, childDelegationCheck.message);
+        }
+        if (!parentDelegationCheck.ok) {
+          return rpcError(request, parentDelegationCheck.code, parentDelegationCheck.message);
+        }
+
+        const [pinnedIds, previousPlacement] = await Promise.all([
+          this.#threadPins.list({ forceRefresh: true }),
+          this.#repository.getThreadTreePlacement?.(threadId) ?? Promise.resolve(null),
+        ]);
+        const isPinned =
+          childInfo.sectionId === PINNED_THREAD_SECTION_ID || pinnedIds.includes(threadId);
+        const customSectionId =
+          !isPinned && childInfo.sectionId !== null ? childInfo.sectionId : null;
+
+        // Write manual placement FIRST while pin/section still masks the child; if placement
+        // fails (cycle or I/O), pin and custom section stay untouched. If unpin/unsection
+        // subsequently fails, roll back the local placement cleanly.
+        const { placed, previousParentThreadId } = await setPlacement(threadId, parentThreadId);
+
+        let unpinned = false;
+        let sectionCleared = false;
+        try {
+          if (isPinned) {
+            await this.#threadPins.set(threadId, false);
+            unpinned = true;
+          } else if (customSectionId !== null) {
+            sectionCleared = await this.#clearCustomSectionForAttach(
+              threadId,
+              customSectionId,
+              childInfo.kind === "external",
+            );
+          }
+        } catch (sectionError) {
+          if (placed) {
+            try {
+              if (previousPlacement) {
+                await setPlacement(threadId, previousPlacement.parentThreadId);
+              } else {
+                await this.#repository.removeThreadTreePlacement?.(threadId);
+              }
+            } catch (rollbackError) {
+              this.#diagnose(rollbackError);
+              this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
+            }
+          }
+          throw sectionError;
+        }
+
+        if (unpinned) {
+          this.clientEvents.changed(threadId, "codexhost/thread/pins/changed");
+        }
+        if (sectionCleared) {
+          await this.#publishSectionsChanged();
+        }
+        const attached = placed || unpinned || sectionCleared;
+        if (attached) {
+          this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
+        }
+        return rpcEnvelope(request, {
+          result: {
+            attached,
+            parentThreadId,
+            previousParentThreadId,
+          },
+        });
+      });
+    } catch (error) {
+      if (error instanceof MappingStoreError && error.code === "MAPPING_CONFLICT") {
+        return rpcError(
+          request,
+          -32078,
+          "Cannot attach a Thread under itself or one of its descendants.",
+        );
+      }
+      this.#diagnose(error);
+      return rpcError(request, -32603, errorMessage(error));
+    }
+  }
+
   async #handleThreadTreeDetach(request: JsonRpcRequest): Promise<JsonObject> {
     const parsed = clientThreadTreeDetachParamsSchema.safeParse(request.params ?? {});
     if (!parsed.success || isSyntheticOrigin(parsed.data.threadId)) {
@@ -9413,42 +9717,63 @@ export class AppServerHost {
     }
     const { threadId } = parsed.data;
     try {
-      const record = await this.#repository.find(threadId);
-      if (record?.subagent) {
-        return rpcError(request, -32078, "Native subagent Threads cannot be detached.");
-      }
-      const delegation = await this.#repository.getDelegationByChild(threadId);
-      if (!delegation) {
+      return await this.#runSectionOperation(async () => {
+        const record = await this.#repository.find(threadId);
+        if (record?.subagent) {
+          return rpcError(request, -32078, "Native subagent Threads cannot be detached.");
+        }
+        const [delegation, placement] = await Promise.all([
+          this.#repository.getDelegationByChild(threadId),
+          this.#repository.getThreadTreePlacement?.(threadId) ?? Promise.resolve(null),
+        ]);
+        if (!delegation && !placement) {
+          return rpcEnvelope(request, {
+            result: { detached: false, previousParentThreadId: null },
+          });
+        }
+        if (delegation) {
+          const lineage = await this.#delegationLineage(delegation.parentHostThreadId);
+          if (lineage === "unverified") {
+            return rpcError(request, -32078, "Cannot verify delegation lineage.");
+          }
+          if (lineage === "peer") {
+            return rpcError(request, -32078, "Remote peer-originated Threads cannot be detached.");
+          }
+          if (delegation.status === "creating") {
+            return rpcError(
+              request,
+              -32078,
+              "Delegated Thread is still starting; retry once ready.",
+            );
+          }
+        }
+        const hasLiveDelegationParent =
+          delegation !== null && !isSyntheticOrigin(delegation.parentHostThreadId);
+        if (!hasLiveDelegationParent && !placement) {
+          return rpcEnvelope(request, {
+            result: { detached: false, previousParentThreadId: null },
+          });
+        }
+        const removedPlacement = placement
+          ? await this.#repository.removeThreadTreePlacement?.(threadId)
+          : null;
+        const detachedDelegation = hasLiveDelegationParent
+          ? await this.#repository.detachDelegation(delegation.delegationId)
+          : false;
+        if (!removedPlacement && !detachedDelegation) {
+          return rpcEnvelope(request, {
+            result: { detached: false, previousParentThreadId: null },
+          });
+        }
+        this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
         return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
+          result: {
+            detached: true,
+            previousParentThreadId:
+              removedPlacement?.parentThreadId ??
+              (hasLiveDelegationParent ? delegation.parentHostThreadId : null),
+          },
         });
-      }
-      const lineage = await this.#delegationLineage(delegation.parentHostThreadId);
-      if (lineage === "unverified") {
-        return rpcError(request, -32078, "Cannot verify delegation lineage.");
-      }
-      if (lineage === "peer") {
-        return rpcError(request, -32078, "Remote peer-originated Threads cannot be detached.");
-      }
-      if (isSyntheticOrigin(delegation.parentHostThreadId)) {
-        return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
-        });
-      }
-      if (delegation.status === "creating") {
-        return rpcError(request, -32078, "Delegated Thread is still starting; retry once ready.");
-      }
-      if (!(await this.#repository.detachDelegation(delegation.delegationId))) {
-        return rpcEnvelope(request, {
-          result: { detached: false, previousParentThreadId: null },
-        });
-      }
-      this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
-      return rpcEnvelope(request, {
-        result: {
-          detached: true,
-          previousParentThreadId: delegation.parentHostThreadId,
-        },
       });
     } catch (error) {
       this.#diagnose(error);

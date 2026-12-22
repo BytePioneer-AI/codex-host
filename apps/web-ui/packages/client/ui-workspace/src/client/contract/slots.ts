@@ -495,6 +495,8 @@ export type WorkspaceBrowserInjected = {
   moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
   /** Move a Thread into a local Codex project (dropping its row on the project); failures raise a notice. */
   moveSessionToProject?: (sessionId: SessionId, workspaceId: WorkspaceId) => void;
+  /** Attach a local Session under a target parent Session via sidebar drag-and-drop. */
+  attachSessionToParent?: (sessionId: SessionId, parentSessionId: SessionId) => Promise<boolean>;
   /** Publish the sidebar's active Host/Workspace-filtered session IDs for row menu actions. */
   setScopedSessionIds?: (ids: ReadonlySet<SessionId> | null) => void;
 };
@@ -543,6 +545,11 @@ export type RowToast =
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }
   | { kind: "sectionMoveFailed"; message: string }
+  | { kind: "threadAttached" }
+  | {
+      kind: "threadAttachFailed";
+      reason: "cycle" | "peerForbidden" | "unsupported" | "failed";
+    }
   | {
       kind: "projectMoveFailed";
       /** See ProjectMoveError; `unknown` means the section write was not confirmed. */

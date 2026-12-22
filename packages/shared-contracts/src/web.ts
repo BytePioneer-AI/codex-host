@@ -41,6 +41,22 @@ export const webThreadMarkdownResultSchema = z.object({
 });
 export type WebThreadMarkdownResult = z.infer<typeof webThreadMarkdownResultSchema>;
 
+export const webThreadTreeAttachRequestSchema = z
+  .object({
+    sessionId: z.string().trim().min(1),
+    parentSessionId: z.string().trim().min(1),
+  })
+  .refine((value) => value.sessionId !== value.parentSessionId, {
+    path: ["parentSessionId"],
+    message: "Session cannot be attached under itself",
+  });
+export const webThreadTreeAttachResultSchema = z.object({
+  attached: z.boolean(),
+  parentThreadId: z.string().min(1),
+  previousParentThreadId: z.string().min(1).nullable(),
+});
+export type WebThreadTreeAttachResult = z.infer<typeof webThreadTreeAttachResultSchema>;
+
 export const webThreadTreeDetachRequestSchema = z.object({
   sessionId: z.string().trim().min(1),
 });

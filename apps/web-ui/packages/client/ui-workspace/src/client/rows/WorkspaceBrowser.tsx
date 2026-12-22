@@ -36,8 +36,10 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import clsx from "clsx";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import {
   Archive,
   ArchiveRestore,
@@ -148,6 +150,12 @@ import {
   type SectionMovePayload,
 } from "./section-dnd.ts";
 import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
+import { canAttachSessionToParent, canDragSessionForNest } from "./thread-nest-drop.ts";
+import {
+  ThreadNestDragContext,
+  type ThreadNestDragController,
+  type ThreadNestDragState,
+} from "./ThreadNestDragContext.tsx";
 import { touchWorkspaceDropHalf } from "./use-touch-workspace-drag.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
@@ -445,6 +453,7 @@ interface StableRowDragMeta {
 interface StableRowDragHandlers {
   readonly start: () => void;
   readonly hover: (half: "before" | "after") => void;
+  readonly clearHover: () => void;
   readonly drop: (half: "before" | "after") => void;
   readonly end: (copied?: boolean) => void;
 }
@@ -534,6 +543,10 @@ function useStableRowDragRegistry(
               },
         );
       },
+      clearHover: () => {
+        const ctx = ctxRef.current;
+        ctx.setDrag((current) => (current?.over ? { ...current, over: null } : current));
+      },
       drop: (half) => {
         const meta = metaRef.current.get(key);
         if (meta === undefined || !meta.canLocalReorder) return;
@@ -595,6 +608,7 @@ function useStableRowDragRegistry(
       active: effectiveActive,
       marker: effectiveMarker,
       hover: handlers.hover,
+      clearHover: handlers.clearHover,
       drop: handlers.drop,
       end: handlers.end,
     };
@@ -649,6 +663,7 @@ type SessionTreeProps = Pick<
   | "insertWorkspaceBefore"
   | "moveWorkspaceToSection"
   | "moveSessionToProject"
+  | "attachSessionToParent"
   | "setWorkspacePinned"
   | "reorderPinnedSession"
   | "loadMoreSessions"
@@ -833,6 +848,7 @@ function SessionTree({
   moveSessionToSection,
   reorderPinnedSession,
   moveSessionToProject,
+  attachSessionToParent,
   finePointer,
   sectionOrderMouseEnabled,
   canPruneNativeSections = false,
@@ -1013,11 +1029,25 @@ function SessionTree({
       setDrag(null);
     },
   });
+  const nestDragStore = useMemo(
+    () => createSnapshotStore<ThreadNestDragState>({ sourceId: null, overTargetId: null }),
+    [],
+  );
+  const nestDragActive = useSyncExternalStore(
+    nestDragStore.subscribe,
+    () => nestDragStore.getSnapshot().sourceId !== null,
+    () => false,
+  );
   const sectionOrderState = useSidebarSectionOrder({
     persistedOrder: sectionOrder,
     keys: sectionOrderKeys,
     setOrder: setSectionOrder,
-    enabled: workspaceReady && drag === null && workspaceDrag === null && !sectionDrag.active,
+    enabled:
+      workspaceReady &&
+      drag === null &&
+      workspaceDrag === null &&
+      !sectionDrag.active &&
+      !nestDragActive,
     ready: workspaceReady,
     canPruneNativeSections,
   });
@@ -1050,9 +1080,144 @@ function SessionTree({
           ),
     [allWorkspaces, nativeSections, projectDragSessionId, projectWorkspaces],
   );
-  const nativeDragActive = drag !== null || workspaceDrag !== null || sectionDrag.active;
+  const archivedIdSet = useMemo(
+    () => new Set(rowState.archivedSessionIds),
+    [rowState.archivedSessionIds],
+  );
+  const nestEnabled = attachSessionToParent !== undefined && workspaceReady;
+  const nestDepsRef = useRef({
+    list,
+    archivedIdSet,
+    sectionedSessionIds: rowState.sectionedSessionIds,
+    sectionDrag,
+    threadView,
+    attachSessionToParent,
+  });
+  nestDepsRef.current = {
+    list,
+    archivedIdSet,
+    sectionedSessionIds: rowState.sectionedSessionIds,
+    sectionDrag,
+    threadView,
+    attachSessionToParent,
+  };
+  useEffect(() => {
+    if (nestEnabled) return;
+    const current = nestDragStore.getSnapshot();
+    if (current.sourceId !== null || current.overTargetId !== null) {
+      nestDragStore.set({ sourceId: null, overTargetId: null });
+    }
+  }, [nestEnabled, nestDragStore]);
+  useEffect(() => {
+    if (!nestDragActive) return;
+    const sourceId = nestDragStore.getSnapshot().sourceId;
+    if (sourceId !== null && list.byId[sourceId] === undefined) {
+      nestDragStore.set({ sourceId: null, overTargetId: null });
+    }
+  }, [nestDragActive, nestDragStore, list.byId]);
+  useEffect(() => {
+    if (!nestDragActive) return;
+    const cancel = (): void => {
+      const current = nestDragStore.getSnapshot();
+      if (current.sourceId !== null || current.overTargetId !== null) {
+        nestDragStore.set({ sourceId: null, overTargetId: null });
+      }
+      sessionDropCommitted.current = true;
+      setDrag(null);
+      setProjectDrag(null);
+      nestDepsRef.current.sectionDrag.end();
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") cancel();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [nestDragActive, nestDragStore]);
+  const nestDragController = useMemo<ThreadNestDragController | null>(() => {
+    if (!nestEnabled) return null;
+    const clearNest = (): void => {
+      const current = nestDragStore.getSnapshot();
+      if (current.sourceId !== null || current.overTargetId !== null) {
+        nestDragStore.set({ sourceId: null, overTargetId: null });
+      }
+    };
+    return {
+      state: nestDragStore,
+      canDrag: (node) => {
+        const deps = nestDepsRef.current;
+        return canDragSessionForNest({
+          sessionId: node.id,
+          list: deps.list,
+          archivedSet: deps.archivedIdSet,
+        });
+      },
+      canDropUnder: (targetNode) => {
+        const sourceId = nestDragStore.getSnapshot().sourceId;
+        if (sourceId === null) return false;
+        const deps = nestDepsRef.current;
+        return canAttachSessionToParent({
+          sourceId,
+          targetId: targetNode.id,
+          list: deps.list,
+          archivedSet: deps.archivedIdSet,
+          ...(deps.sectionedSessionIds ? { sectionedSet: deps.sectionedSessionIds } : {}),
+        });
+      },
+      start: (sessionId) => {
+        nestDragStore.set({ sourceId: sessionId, overTargetId: null });
+      },
+      hover: (targetId) => {
+        const current = nestDragStore.getSnapshot();
+        if (current.sourceId === null) return;
+        if (targetId !== null) {
+          // Clear competing hover indicators so hovering a nested child row
+          // (where per-row reorder drag is undefined) cannot leave stale markers.
+          setDrag((active) => (active?.over ? { ...active, over: null } : active));
+          setProjectDrag((active) => (active?.over ? { ...active, over: null } : active));
+          nestDepsRef.current.sectionDrag.clearHover();
+        }
+        if (current.overTargetId === targetId) return;
+        nestDragStore.set({ sourceId: current.sourceId, overTargetId: targetId });
+      },
+      drop: (targetId, dropEffect) => {
+        const sourceId = nestDragStore.getSnapshot().sourceId;
+        clearNest();
+        if (sourceId === null || dropEffect === "copy") return;
+        const deps = nestDepsRef.current;
+        if (
+          !canAttachSessionToParent({
+            sourceId,
+            targetId,
+            list: deps.list,
+            archivedSet: deps.archivedIdSet,
+            ...(deps.sectionedSessionIds ? { sectionedSet: deps.sectionedSessionIds } : {}),
+          })
+        ) {
+          return;
+        }
+        // Cancel competing sidebar drags so dragend cannot commit a stale reorder.
+        sessionDropCommitted.current = true;
+        setDrag(null);
+        setProjectDrag(null);
+        deps.sectionDrag.end();
+        void deps.attachSessionToParent?.(sourceId, targetId).then((attached) => {
+          if (attached) deps.threadView.toggle(targetId, true);
+        });
+      },
+      end: clearNest,
+    };
+  }, [nestEnabled, nestDragStore]);
+  const nativeDragActive =
+    drag !== null || workspaceDrag !== null || sectionDrag.active || nestDragActive;
   useNativeDragAcceptance(
-    workspaceDrag !== null || drag !== null || sectionOrderState.draggingKey !== null,
+    workspaceDrag !== null ||
+      drag !== null ||
+      sectionOrderState.draggingKey !== null ||
+      nestDragActive,
   );
   const currentGroup =
     current === undefined || !workspaceReady
@@ -2150,146 +2315,163 @@ function SessionTree({
     <div
       ref={treeBody}
       className={clsx(css.treeBody, css.wide)}
-      onDragOver={sectionDrag.active ? sectionDrag.clearHover : undefined}
+      onDragOver={
+        sectionDrag.active || nestDragActive
+          ? () => {
+              if (sectionDrag.active) sectionDrag.clearHover();
+              const current = nestDragStore.getSnapshot();
+              if (current.overTargetId !== null) {
+                nestDragStore.set({ sourceId: current.sourceId, overTargetId: null });
+              }
+            }
+          : undefined
+      }
       onDragLeave={
-        sectionDrag.active
+        sectionDrag.active || nestDragActive
           ? (event) => {
               if (
                 !(event.relatedTarget instanceof Node) ||
                 !event.currentTarget.contains(event.relatedTarget)
-              )
-                sectionDrag.clearHover();
+              ) {
+                if (sectionDrag.active) sectionDrag.clearHover();
+                const current = nestDragStore.getSnapshot();
+                if (current.overTargetId !== null) {
+                  nestDragStore.set({ sourceId: current.sourceId, overTargetId: null });
+                }
+              }
             }
           : undefined
       }
     >
       {workspaceDropAtListStart && <span className={css.listTopDropIndicator} aria-hidden="true" />}
-      <AnimatedRows
-        className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
-        label={t("section.sessions")}
-        rowKeys={rowKeys}
-        scrollRef={scrollRef}
-        onScroll={onScroll}
-        ready={list.phase === "ready" && workspaceReady && !nativeDragActive}
-        resetKey={JSON.stringify([
-          animationResetKey,
-          sessionLimits,
-          allWorkspacesShown,
-          pinnedSectionExpanded,
-          groupsSectionExpanded,
-          workspacesSectionExpanded,
-        ])}
-      >
-        <PinnedSection
-          rows={pinnedRows}
-          reorderPinnedSession={workspaceReady ? reorderPinnedSession : undefined}
-          hasWorkspaces={pinnedGroups.length > 0}
-          hasExtraItems={pinnedGroupRooms.length > 0}
-          leadingChildren={
-            pinnedGroupRooms.length > 0
-              ? pinnedGroupRooms.map((room) => {
-                  const groupKey = `pinned-group:${room.roomId}`;
-                  const memberNodes = resolveGroupMemberNodes(
-                    room,
-                    groupKey,
-                    forestById,
-                    memberTreeContext,
-                  );
-                  const expandedGroup = memberNodes.length > 0 && isGroupRowExpanded(groupKey);
-                  return (
-                    <GroupThreadTreeBranch
-                      key={groupKey}
-                      groupKey={groupKey}
-                      memberNodes={memberNodes}
-                      expanded={expandedGroup}
-                      rowKeyOf={(id) => `${groupKey}:${id}`}
-                      header={renderSlot("sidebar.workspaces.groups.row", {
-                        roomId: room.roomId,
-                        rowKey: groupKey,
-                        placement: "pinned",
-                        showHost: !singleRemoteHostScoped,
-                        memberExpand: {
-                          expanded: expandedGroup,
-                          hasMembers: memberNodes.length > 0,
-                          roving: true,
-                          onToggle: () => toggleGroupRowExpanded(groupKey),
-                        },
-                      })}
-                      renderMemberRow={(node) =>
-                        renderGroupMemberSession(room.roomId, groupKey, node)
-                      }
-                    />
-                  );
-                })
-              : undefined
-          }
-          sectionDrag={sectionDrag.interaction}
-          currentId={current}
-          showHost={!singleRemoteHostScoped}
-          onOpen={open}
-          onRenameRequest={onSessionRenameRequest}
-          renderSlot={renderSlot}
-          useMovingSectionSessions={useMovingSectionSessions}
-          revealSessionId={revealSessionId}
-          onSessionRevealed={onSessionRevealed}
-          expanded={pinnedSectionExpanded}
-          onToggle={() => {
-            setSectionExpanded(PINNED_SECTION_KEY, !pinnedSectionExpanded);
-          }}
-          t={t}
+      <ThreadNestDragContext.Provider value={nestDragController}>
+        <AnimatedRows
+          className={clsx(css.list, workspaceDropAtListStart && css.listTopDropActive)}
+          label={t("section.sessions")}
+          rowKeys={rowKeys}
+          scrollRef={scrollRef}
+          onScroll={onScroll}
+          ready={list.phase === "ready" && workspaceReady && !nativeDragActive}
+          resetKey={JSON.stringify([
+            animationResetKey,
+            sessionLimits,
+            allWorkspacesShown,
+            pinnedSectionExpanded,
+            groupsSectionExpanded,
+            workspacesSectionExpanded,
+          ])}
         >
-          {pinnedGroupRows}
-        </PinnedSection>
-        {(orderedSectionBlocks.length > 0 || sectionDrag.canDropToUnsectioned) && (
-          <div
-            className={clsx(
-              css.unsectionedZone,
-              sectionDrag.isUnsectionedTarget && css.unsectionedDropTarget,
-            )}
-            data-section-drop-unsectioned=""
-            onDragOver={
-              sectionDrag.canDropToUnsectioned
-                ? (event) => {
-                    if (isInsideSectionDropExclusion(event.target)) {
-                      sectionDrag.clearHover();
-                      return;
-                    }
-                    event.preventDefault();
-                    event.stopPropagation();
-                    event.dataTransfer.dropEffect = "move";
-                    sectionDrag.hoverUnsectioned();
-                  }
+          <PinnedSection
+            rows={pinnedRows}
+            reorderPinnedSession={workspaceReady ? reorderPinnedSession : undefined}
+            hasWorkspaces={pinnedGroups.length > 0}
+            hasExtraItems={pinnedGroupRooms.length > 0}
+            leadingChildren={
+              pinnedGroupRooms.length > 0
+                ? pinnedGroupRooms.map((room) => {
+                    const groupKey = `pinned-group:${room.roomId}`;
+                    const memberNodes = resolveGroupMemberNodes(
+                      room,
+                      groupKey,
+                      forestById,
+                      memberTreeContext,
+                    );
+                    const expandedGroup = memberNodes.length > 0 && isGroupRowExpanded(groupKey);
+                    return (
+                      <GroupThreadTreeBranch
+                        key={groupKey}
+                        groupKey={groupKey}
+                        memberNodes={memberNodes}
+                        expanded={expandedGroup}
+                        rowKeyOf={(id) => `${groupKey}:${id}`}
+                        header={renderSlot("sidebar.workspaces.groups.row", {
+                          roomId: room.roomId,
+                          rowKey: groupKey,
+                          placement: "pinned",
+                          showHost: !singleRemoteHostScoped,
+                          memberExpand: {
+                            expanded: expandedGroup,
+                            hasMembers: memberNodes.length > 0,
+                            roving: true,
+                            onToggle: () => toggleGroupRowExpanded(groupKey),
+                          },
+                        })}
+                        renderMemberRow={(node) =>
+                          renderGroupMemberSession(room.roomId, groupKey, node)
+                        }
+                      />
+                    );
+                  })
                 : undefined
             }
-            onDrop={
-              sectionDrag.canDropToUnsectioned
-                ? (event) => {
-                    if (isInsideSectionDropExclusion(event.target)) return;
-                    if (event.dataTransfer.dropEffect === "copy") return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    sectionDrag.dropUnsectioned(event.dataTransfer.dropEffect);
-                  }
-                : undefined
-            }
-          >
-            {orderedSectionBlocks}
-            {!showWorkspacesSection &&
-              recentsRows === undefined &&
-              sectionDrag.canDropToUnsectioned && (
-                <div className={css.unsectionedDropHint}>{t("section.unsectioned")}</div>
-              )}
-          </div>
-        )}
-        {emptyKeys.length > 0 && (
-          <EmptySessions
-            rowState={rowState}
-            onLeaveArchivedOnly={onLeaveArchivedOnly}
-            partial={list.hasMore}
+            sectionDrag={sectionDrag.interaction}
+            currentId={current}
+            showHost={!singleRemoteHostScoped}
+            onOpen={open}
+            onRenameRequest={onSessionRenameRequest}
+            renderSlot={renderSlot}
+            useMovingSectionSessions={useMovingSectionSessions}
+            revealSessionId={revealSessionId}
+            onSessionRevealed={onSessionRevealed}
+            expanded={pinnedSectionExpanded}
+            onToggle={() => {
+              setSectionExpanded(PINNED_SECTION_KEY, !pinnedSectionExpanded);
+            }}
             t={t}
-          />
-        )}
-      </AnimatedRows>
+          >
+            {pinnedGroupRows}
+          </PinnedSection>
+          {(orderedSectionBlocks.length > 0 || sectionDrag.canDropToUnsectioned) && (
+            <div
+              className={clsx(
+                css.unsectionedZone,
+                sectionDrag.isUnsectionedTarget && css.unsectionedDropTarget,
+              )}
+              data-section-drop-unsectioned=""
+              onDragOver={
+                sectionDrag.canDropToUnsectioned
+                  ? (event) => {
+                      if (isInsideSectionDropExclusion(event.target)) {
+                        sectionDrag.clearHover();
+                        return;
+                      }
+                      event.preventDefault();
+                      event.stopPropagation();
+                      event.dataTransfer.dropEffect = "move";
+                      sectionDrag.hoverUnsectioned();
+                    }
+                  : undefined
+              }
+              onDrop={
+                sectionDrag.canDropToUnsectioned
+                  ? (event) => {
+                      if (isInsideSectionDropExclusion(event.target)) return;
+                      if (event.dataTransfer.dropEffect === "copy") return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      sectionDrag.dropUnsectioned(event.dataTransfer.dropEffect);
+                    }
+                  : undefined
+              }
+            >
+              {orderedSectionBlocks}
+              {!showWorkspacesSection &&
+                recentsRows === undefined &&
+                sectionDrag.canDropToUnsectioned && (
+                  <div className={css.unsectionedDropHint}>{t("section.unsectioned")}</div>
+                )}
+            </div>
+          )}
+          {emptyKeys.length > 0 && (
+            <EmptySessions
+              rowState={rowState}
+              onLeaveArchivedOnly={onLeaveArchivedOnly}
+              partial={list.hasMore}
+              t={t}
+            />
+          )}
+        </AnimatedRows>
+      </ThreadNestDragContext.Provider>
       <span className={css.fade} />
       {sectionMoveId && sectionProjects.has(sectionMoveId) && moveWorkspaceToSection && (
         <MoveSectionForm
@@ -2623,6 +2805,7 @@ function WorkspaceBrowserContent({
   moveSessionToSection,
   reorderPinnedSession,
   moveSessionToProject,
+  attachSessionToParent,
   setScopedSessionIds,
   setHostScopeFilter,
   searchSessions,
@@ -4086,6 +4269,7 @@ function WorkspaceBrowserContent({
               insertWorkspaceBefore={insertWorkspaceBefore}
               moveWorkspaceToSection={moveWorkspaceToSection}
               moveSessionToProject={moveSessionToProject}
+              attachSessionToParent={attachSessionToParent}
               projectWorkspaces={storedWorkspaces}
               revealSessionId={revealSessionId}
               onSessionRevealed={acknowledgeSessionReveal}

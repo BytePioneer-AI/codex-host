@@ -1131,6 +1131,17 @@
   bottom: -7px;
 }
 
+/* Session drag-to-nest target: inset accent border + subtle tint on the parent row. */
+.sessionRow.dropUnder {
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 12%,
+    var(--dsw-specific-sidebar-fill)
+  );
+  background: var(--dsh-row-surface);
+  box-shadow: inset 0 0 0 1.5px var(--dsw-alias-state-business-primary);
+}
+
 /* Hover-card body (figma 169:16903): dark surface, fixed colors both themes. */
 .hoverContent {
   display: flex;

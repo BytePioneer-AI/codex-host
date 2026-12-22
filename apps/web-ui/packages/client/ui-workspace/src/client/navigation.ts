@@ -257,6 +257,20 @@ export interface UiWorkspace {
    * (falls back to inline sidebar search when unregistered). Returns a disposer.
    */
   setGlobalSearchHandler?(handler: () => void): () => void;
+  /**
+   * Register the Host-backed handler that attaches a local Session under a target parent Session.
+   */
+  setThreadParentAttachHandler?(
+    handler: (
+      sessionId: SessionId,
+      parentSessionId: SessionId,
+    ) => Promise<"attached" | "unchanged" | "cycle" | "peerForbidden" | "unsupported" | "failed">,
+  ): () => void;
+  /** Attach a local Session under a target parent Session when a handler is registered. */
+  attachThreadParent?(
+    sessionId: SessionId,
+    parentSessionId: SessionId,
+  ): Promise<"attached" | "unchanged" | "cycle" | "peerForbidden" | "unsupported" | "failed">;
   /** Whether global Back and Forward have a target. */
   readonly navigationHistory?: ObservableSnapshot<NavigationHistoryState>;
   /** Show the previous main-view location (Thread, draft, or global panel). */
@@ -329,6 +343,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private disposeGroupRoomsSource: (() => void) | undefined;
   private groupMemberOpener: ((roomId: string, threadId: SessionId) => void) | undefined;
   private groupRoomsReadMarker: ((roomIds: readonly string[]) => void) | undefined;
+  private threadParentAttachHandler:
+    | ((
+        sessionId: SessionId,
+        parentSessionId: SessionId,
+      ) => Promise<"attached" | "unchanged" | "cycle" | "peerForbidden" | "unsupported" | "failed">)
+    | undefined;
   /** Blanks this client pointed at a section, keyed to their target sectionId for draft handoffs. */
   private readonly sectionTargetedDrafts = new Map<SessionId, string>();
   /** Pending sectionId for an in-flight or failed creation before mainReference is established. */
@@ -716,6 +736,26 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return () => {
       if (this.globalSearchHandler === handler) this.globalSearchHandler = undefined;
     };
+  }
+
+  setThreadParentAttachHandler(
+    handler: (
+      sessionId: SessionId,
+      parentSessionId: SessionId,
+    ) => Promise<"attached" | "unchanged" | "cycle" | "peerForbidden" | "unsupported" | "failed">,
+  ): () => void {
+    this.threadParentAttachHandler = handler;
+    return () => {
+      if (this.threadParentAttachHandler === handler) this.threadParentAttachHandler = undefined;
+    };
+  }
+
+  async attachThreadParent(
+    sessionId: SessionId,
+    parentSessionId: SessionId,
+  ): Promise<"attached" | "unchanged" | "cycle" | "peerForbidden" | "unsupported" | "failed"> {
+    if (this.threadParentAttachHandler === undefined) return "unsupported";
+    return this.threadParentAttachHandler(sessionId, parentSessionId);
   }
 
   get navigationHistory(): ObservableSnapshot<NavigationHistoryState> {

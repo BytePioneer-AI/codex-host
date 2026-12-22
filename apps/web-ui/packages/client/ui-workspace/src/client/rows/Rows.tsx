@@ -64,6 +64,8 @@ import {
   threadTreeSummary,
 } from "./thread-tree-presentation.ts";
 import { isSectionRowMoving } from "./section-dnd.ts";
+import { rowDropZone } from "./thread-nest-drop.ts";
+import { useThreadNestDrag, useThreadNestDropUnder } from "./ThreadNestDragContext.tsx";
 import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 
 /**
@@ -201,6 +203,8 @@ export interface RowDragProps {
   marker: "before" | "after" | null;
   /** Report the hovered half while a compatible drag passes over this row. */
   hover: (half: "before" | "after") => void;
+  /** Clear any active reorder marker when pointer moves into the middle nest zone. */
+  clearHover?: () => void;
   drop: (half: "before" | "after", dropEffect?: string | null) => void;
   end: (copied?: boolean) => void;
 }
@@ -215,12 +219,6 @@ interface WorkspaceRowDragProps {
     finish: (clientX: number, clientY: number) => void;
     cancel: () => void;
   };
-}
-
-/** Pointer-position half of a row (insert line above or below). */
-function rowHalf(e: { clientY: number; currentTarget: HTMLElement }): "before" | "after" {
-  const rect = e.currentTarget.getBoundingClientRect();
-  return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
 /** Mini globe overlay pinned to the bottom-right corner of remote folder/session icons. */
@@ -797,6 +795,7 @@ export const SessionNodeItem = memo(
       prewarmSession,
       cancelPrewarmSession,
     } = useThreadTreeView();
+    const nestDrag = useThreadNestDrag();
     const childGroupId = useThreadChildGroup();
     const tree = node.tree;
     const depth = tree?.depth ?? 0;
@@ -838,8 +837,16 @@ export const SessionNodeItem = memo(
       !row.blank &&
       !disabled &&
       !row.archived;
+    const nestDraggable =
+      nestDrag !== null &&
+      !sectionMoving &&
+      !row.blank &&
+      !disabled &&
+      !row.archived &&
+      nestDrag.canDrag(node);
+    const isDropUnder = useThreadNestDropUnder(node.id);
     const reference = !row.blank && !disabled ? row.reference : undefined;
-    const draggable = reorderable || reference !== undefined;
+    const draggable = reorderable || nestDraggable || reference !== undefined;
     const dragged = useRef(false);
     // See inverted-click.ts: recovers first presses whose events arrive in
     // inverted order in the macOS desktop shell.
@@ -887,6 +894,7 @@ export const SessionNodeItem = memo(
         data-thread-depth={depth}
         data-thread-sortable={String(reorderable)}
         data-thread-pinned={String(node.pinned)}
+        data-thread-drop-under={isDropUnder ? "true" : undefined}
         data-touch-dragging={drag?.touchDragging || undefined}
         data-section-moving={sectionMoving ? "true" : undefined}
         style={{ "--dsh-thread-indent": `${Math.min(depth, 3) * 24}px` } as CSSProperties}
@@ -897,8 +905,9 @@ export const SessionNodeItem = memo(
           row.archived && css.archived,
           disabled && css.disabledMember,
           sectionMoving && css.sectionMoving,
-          drag?.marker === "before" && css.dropBefore,
-          drag?.marker === "after" && css.dropAfter,
+          isDropUnder && css.dropUnder,
+          !isDropUnder && drag?.marker === "before" && css.dropBefore,
+          !isDropUnder && drag?.marker === "after" && css.dropAfter,
         )}
         role="treeitem"
         aria-selected={selected}
@@ -936,7 +945,8 @@ export const SessionNodeItem = memo(
             row.blank ||
             disabled ||
             menuOpen ||
-            drag?.active === true
+            drag?.active === true ||
+            (nestDrag?.state.getSnapshot().sourceId ?? null) !== null
           ) {
             return;
           }
@@ -1029,7 +1039,11 @@ export const SessionNodeItem = memo(
                 // state machine cannot swallow the next inverted click.
                 clickGuard.current.cancel();
                 e.dataTransfer.effectAllowed =
-                  reference === undefined ? "move" : reorderable ? "copyMove" : "copy";
+                  reference === undefined
+                    ? "move"
+                    : reorderable || nestDraggable
+                      ? "copyMove"
+                      : "copy";
                 e.dataTransfer.setData(
                   "text/plain",
                   reference === undefined
@@ -1039,29 +1053,84 @@ export const SessionNodeItem = memo(
                 if (reference !== undefined)
                   e.dataTransfer.setData(THREAD_REFERENCE_MIME, JSON.stringify(reference));
                 if (reorderable) drag?.start();
+                if (nestDraggable) nestDrag?.start(node.id);
               }
         }
-        onDragEnd={!draggable ? undefined : (e) => drag?.end(e.dataTransfer.dropEffect === "copy")}
-        onDragOver={
-          drag === undefined
+        onDragEnd={
+          !draggable
             ? undefined
             : (e) => {
-                if (!drag.active) return;
+                const copied = e.dataTransfer.dropEffect === "copy";
+                nestDrag?.end();
+                drag?.end(copied);
+              }
+        }
+        onDragOver={
+          drag === undefined && nestDrag === null
+            ? undefined
+            : (e) => {
+                const reorderActive = drag?.active === true;
+                const nestAllowed =
+                  nestDrag !== null &&
+                  nestDrag.state.getSnapshot().sourceId !== null &&
+                  nestDrag.canDropUnder(node);
+                const zone = rowDropZone(
+                  e.clientY,
+                  e.currentTarget.getBoundingClientRect(),
+                  reorderActive,
+                  nestAllowed,
+                );
+                if (zone === null) return;
                 e.preventDefault();
                 e.stopPropagation();
                 e.dataTransfer.dropEffect = "move";
-                drag.hover(rowHalf(e));
+                if (zone === "under") {
+                  drag?.clearHover?.();
+                  nestDrag?.hover(node.id);
+                } else {
+                  nestDrag?.hover(null);
+                  drag?.hover(zone);
+                }
+              }
+        }
+        onDragLeave={
+          nestDrag === null
+            ? undefined
+            : (e) => {
+                if (
+                  nestDrag.state.getSnapshot().overTargetId === node.id &&
+                  !e.currentTarget.contains(e.relatedTarget as Node | null)
+                ) {
+                  nestDrag.hover(null);
+                }
               }
         }
         onDrop={
-          drag === undefined
+          drag === undefined && nestDrag === null
             ? undefined
             : (e) => {
-                if (!drag.active) return;
+                const reorderActive = drag?.active === true;
+                const nestAllowed =
+                  nestDrag !== null &&
+                  nestDrag.state.getSnapshot().sourceId !== null &&
+                  nestDrag.canDropUnder(node);
+                const zone = rowDropZone(
+                  e.clientY,
+                  e.currentTarget.getBoundingClientRect(),
+                  reorderActive,
+                  nestAllowed,
+                );
+                if (zone === null) return;
                 if (e.dataTransfer.dropEffect === "copy") return;
                 e.preventDefault();
                 e.stopPropagation();
-                drag.drop(rowHalf(e), e.dataTransfer.dropEffect);
+                if (zone === "under") {
+                  drag?.clearHover?.();
+                  nestDrag?.drop(node.id, e.dataTransfer.dropEffect);
+                } else {
+                  nestDrag?.end();
+                  drag?.drop(zone, e.dataTransfer.dropEffect);
+                }
               }
         }
       >

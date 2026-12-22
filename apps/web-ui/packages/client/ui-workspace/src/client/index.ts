@@ -802,6 +802,16 @@ export function apply(ctx: Context): void {
       ? (payload) => sectionMoveCoordinator.move(payload)
       : undefined,
     moveSessionToProject,
+    attachSessionToParent: async (sessionId, parentSessionId) => {
+      const outcome = await uiWorkspace.attachThreadParent(sessionId, parentSessionId);
+      if (outcome === "attached") {
+        notify({ kind: "threadAttached" });
+        return true;
+      }
+      if (outcome === "unchanged") return false;
+      notify({ kind: "threadAttachFailed", reason: outcome });
+      return false;
+    },
     setScopedSessionIds: (ids) => {
       scopedSessionIdsStore.set(ids);
     },

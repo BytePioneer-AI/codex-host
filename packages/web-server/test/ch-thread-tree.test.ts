@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { THREAD_TREE_DETACH_METHOD } from "@codexhost/shared-contracts";
+import { THREAD_TREE_ATTACH_METHOD, THREAD_TREE_DETACH_METHOD } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { THREAD_TREE_ANCESTOR_LIMIT } from "../src/ch-thread-tree.ts";
 import { DataDir } from "../src/store.ts";
@@ -34,6 +34,32 @@ class TreeHost extends FakeChChannel {
           Object.entries(this.parents).filter(([id]) => !this.pinnedIds.includes(id)),
         ),
         ...(params.includeHandoffs === true ? { handoffs: this.handoffs } : {}),
+      } as T;
+    }
+    if (method === THREAD_TREE_ATTACH_METHOD) {
+      this.requests.push({ method, params: structuredClone(params) });
+      const id = String(params.threadId);
+      const parentId = String(params.parentThreadId);
+      if (this.failures.has(id)) {
+        throw new RpcError("host/rejected", "Remote peer-originated Threads cannot be moved.", {
+          hostCode: -32078,
+        });
+      }
+      if (id === parentId || this.parents[parentId] === id) {
+        throw new RpcError(
+          "host/rejected",
+          "Cannot attach a Thread under itself or one of its descendants.",
+          { hostCode: -32078 },
+        );
+      }
+      const previous = this.parents[id] ?? null;
+      const wasPinned = this.pinnedIds.includes(id);
+      if (wasPinned) this.pinnedIds = this.pinnedIds.filter((entry) => entry !== id);
+      this.parents[id] = parentId;
+      return {
+        attached: previous !== parentId || wasPinned,
+        parentThreadId: parentId,
+        previousParentThreadId: previous,
       } as T;
     }
     if (method === THREAD_TREE_DETACH_METHOD) {
@@ -944,4 +970,126 @@ it("publishes top-level summaries when detaching unopened non-first-page native 
       ),
     false,
   );
+});
+
+it("attaches a thread under another parent via codexhost/attachThreadParent, refreshes tree/pins, and maps Host errors", async (t) => {
+  const { host, dispatch, call, list, add } = fixture(t);
+  const rootA = add("root-a");
+  const standalone = add("standalone");
+  const child = add("child");
+  const peerChild = add("peer-child");
+  host.pinnedIds = [rootA.id, standalone.id];
+  host.parents = { [child.id]: rootA.id };
+
+  const before = new Map(
+    (await list()).items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(before.get(standalone.id)?.threadTreeParent, null);
+  assert.equal(before.get(rootA.id)?.threadTreeDescendantCount, 1);
+
+  const attached = await call<{
+    attached: boolean;
+    parentThreadId: string;
+    previousParentThreadId: string | null;
+  }>("codexhost/attachThreadParent", {
+    sessionId: standalone.id,
+    parentSessionId: rootA.id,
+  });
+  assert.deepEqual(attached, {
+    attached: true,
+    parentThreadId: rootA.id,
+    previousParentThreadId: null,
+  });
+
+  const after = new Map(
+    (await list()).items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(after.get(standalone.id)?.threadTreeParent, rootA.id);
+  assert.equal(after.get(rootA.id)?.threadTreeDescendantCount, 2);
+
+  // Cycle refusal maps to session/attach-cycle.
+  const cycleRefused = await dispatch("codexhost/attachThreadParent", {
+    sessionId: rootA.id,
+    parentSessionId: standalone.id,
+  });
+  assert.equal(cycleRefused.ok, false);
+  if (!cycleRefused.ok) assert.equal(cycleRefused.error.code, "session/attach-cycle");
+
+  // Remote peer refusal maps to session/attach-peer-forbidden.
+  host.failures.add(peerChild.id);
+  const peerRefused = await dispatch("codexhost/attachThreadParent", {
+    sessionId: peerChild.id,
+    parentSessionId: rootA.id,
+  });
+  assert.equal(peerRefused.ok, false);
+  if (!peerRefused.ok) assert.equal(peerRefused.error.code, "session/attach-peer-forbidden");
+
+  // Legacy Host (-32601) maps to session/attach-unsupported.
+  const origRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === THREAD_TREE_ATTACH_METHOD) {
+      throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+    }
+    return origRequest(method, params);
+  };
+  const unsupported = await dispatch("codexhost/attachThreadParent", {
+    sessionId: child.id,
+    parentSessionId: standalone.id,
+  });
+  assert.equal(unsupported.ok, false);
+  if (!unsupported.ok) assert.equal(unsupported.error.code, "session/attach-unsupported");
+});
+
+it("publishes updated descendant counts for off-page unopened ancestors when attaching across trees", async (t) => {
+  const { host, events, call, list, add } = fixture(t);
+  nativeCodex(host);
+  const firstPage = add("first-page-only");
+  const oldGrandparent = add("old-grandparent");
+  const oldParent = add("old-parent");
+  const child = add("moving-child");
+  const newGrandparent = add("new-grandparent");
+  const newParent = add("new-parent");
+  host.parents = {
+    [oldParent.id]: oldGrandparent.id,
+    [child.id]: oldParent.id,
+    [newParent.id]: newGrandparent.id,
+  };
+  host.pageIds = new Set([firstPage.id]);
+
+  // Head page contains only firstPage; load old/new chains purely via targeted reads (unopened).
+  await list();
+  await list({ sessionId: oldParent.id });
+  await list({ sessionId: newParent.id });
+  await list({ parentSessionId: oldParent.id, limit: 20 });
+
+  const emitted = t.mock.method(events, "emit");
+  const start = emitted.mock.calls.length;
+  const attached = await call<{
+    attached: boolean;
+    parentThreadId: string;
+    previousParentThreadId: string | null;
+  }>("codexhost/attachThreadParent", {
+    sessionId: child.id,
+    parentSessionId: newParent.id,
+  });
+  assert.deepEqual(attached, {
+    attached: true,
+    parentThreadId: newParent.id,
+    previousParentThreadId: oldParent.id,
+  });
+
+  // Without calling list(), fallback publishes must update the moved child and both ancestor chains.
+  const latestById = new Map<string, Summary>();
+  for (const callInfo of emitted.mock.calls.slice(start)) {
+    const [event, value] = callInfo.arguments;
+    if (event === "api-session/added") {
+      const summary = value as Summary;
+      latestById.set(summary.sessionId, summary);
+    }
+  }
+  assert.equal(latestById.get(child.id)?.projections.values.threadTreeParent, newParent.id);
+  assert.equal(latestById.get(oldParent.id)?.projections.values.threadTreeDescendantCount, 0);
+  assert.equal(latestById.get(oldGrandparent.id)?.projections.values.threadTreeDescendantCount, 1);
+  assert.equal(latestById.get(newParent.id)?.projections.values.threadTreeDescendantCount, 1);
+  assert.equal(latestById.get(newGrandparent.id)?.projections.values.threadTreeDescendantCount, 2);
 });

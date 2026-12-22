@@ -162,6 +162,30 @@ export function registerDetachThreadParentAction(ctx: Context): void {
       });
   };
 
+  const attachInFlight = new Set<SessionId>();
+  ctx.inject(["uiWorkspace"], (scope) => {
+    scope.effect(() => {
+      if (typeof scope.uiWorkspace.setThreadParentAttachHandler !== "function") return;
+      return scope.uiWorkspace.setThreadParentAttachHandler(async (sessionId, parentSessionId) => {
+        if (attachInFlight.has(sessionId)) return "unchanged";
+        attachInFlight.add(sessionId);
+        try {
+          const result = await threadTreeApi.attachParent(sessionId, parentSessionId);
+          return result.attached ? "attached" : "unchanged";
+        } catch (error: unknown) {
+          if (error instanceof ApiError) {
+            if (error.code === "session/attach-cycle") return "cycle";
+            if (error.code === "session/attach-peer-forbidden") return "peerForbidden";
+            if (error.code === "session/attach-unsupported") return "unsupported";
+          }
+          return "failed";
+        } finally {
+          attachInFlight.delete(sessionId);
+        }
+      });
+    }, "ui-codexhost: thread parent drag attach handler");
+  });
+
   ctx.slots.inject("sidebar.workspaces.session.menu.item", () =>
     ctx.slots.register(
       {

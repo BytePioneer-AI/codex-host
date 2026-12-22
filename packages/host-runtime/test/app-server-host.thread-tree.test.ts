@@ -1,6 +1,8 @@
 import {
   HOST_EXTENSIONS_RPC,
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
+  clientThreadTreeAttachResultSchema,
   clientThreadTreeDetachResultSchema,
   harnessIdSchema,
   hostThreadIdSchema,
@@ -1036,4 +1038,402 @@ it("keeps a running child and its request identity across concurrent detach and 
   expect(retry).toMatchObject({ threadId, delegationId, status: "completed" });
   expect(retry.parentThreadId).toBeUndefined();
   expect((await api.list({ parentThreadId, limit: 20, sort: "created-asc" })).threads).toEqual([]);
+});
+
+it("attaches standalone, pinned, and delegated threads under a target parent, blocks cycles/peers, and supports detach", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  nativePins([]);
+
+  const start = async () => {
+    const started = await fixture.host.handleClientRequest("thread/start", {
+      model: "codexhost/pi-native",
+      cwd: "/synthetic",
+    });
+    if (!("result" in started)) throw new Error(started.error.message);
+    return String(((started.result as JsonObject).thread as JsonObject).id);
+  };
+  const rootA = await start();
+  const rootB = await start();
+  const standalone = await start();
+  const delegatedChild = await start();
+  const grandchild = await start();
+  const peerRoot = await start();
+  const archivedThread = await start();
+
+  await fixture.mappingStore.setArchived(hostThreadIdSchema.parse(archivedThread), true);
+  const link = async (delegationId: string, parentId: string, childId: string) =>
+    fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse(delegationId),
+      parentHostThreadId: hostThreadIdSchema.parse(parentId),
+      childHostThreadId: hostThreadIdSchema.parse(childId),
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "e".repeat(64),
+    });
+  await link("del-child", rootA, delegatedChild);
+  await link("del-grandchild", delegatedChild, grandchild);
+  await link("del-peer", "peer:remote-host-1", peerRoot);
+
+  // Pin both rootA and standalone (reproduces dragging a pinned thread under a pinned parent).
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: rootA,
+    pinned: true,
+  });
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: standalone,
+    pinned: true,
+  });
+
+  // 1. Attach pinned standalone thread under pinned rootA -> auto-unpins standalone and nests it under rootA.
+  const attachStandalone = await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+    threadId: standalone,
+    parentThreadId: rootA,
+  });
+  expect("result" in attachStandalone).toBe(true);
+  expect(
+    clientThreadTreeAttachResultSchema.parse((attachStandalone as { result: unknown }).result),
+  ).toEqual({
+    attached: true,
+    parentThreadId: rootA,
+    previousParentThreadId: null,
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/pins/list", {})).toEqual({
+    result: { threadIds: [rootA] },
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: {
+      parents: {
+        [standalone]: rootA,
+        [delegatedChild]: rootA,
+        [grandchild]: delegatedChild,
+      },
+    },
+  });
+
+  // 2. Move delegatedChild under rootB (grandchild stays under delegatedChild).
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: delegatedChild,
+      parentThreadId: rootB,
+    }),
+  ).toEqual({
+    result: {
+      attached: true,
+      parentThreadId: rootB,
+      previousParentThreadId: rootA,
+    },
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: {
+      parents: {
+        [standalone]: rootA,
+        [delegatedChild]: rootB,
+        [grandchild]: delegatedChild,
+      },
+    },
+  });
+
+  // 3. Reject cycles (rootB -> grandchild), self-attach, archived, and peer-originated threads.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: rootB,
+      parentThreadId: grandchild,
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: rootB,
+      parentThreadId: rootB,
+    }),
+  ).toMatchObject({ error: { code: -32602 } });
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: archivedThread,
+      parentThreadId: rootA,
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: peerRoot,
+      parentThreadId: rootA,
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+
+  // 4. Detach the manually placed standalone thread -> promoted back to top level cleanly.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, {
+      threadId: standalone,
+    }),
+  ).toEqual({
+    result: { detached: true, previousParentThreadId: rootA },
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: {
+      parents: {
+        [delegatedChild]: rootB,
+        [grandchild]: delegatedChild,
+      },
+    },
+  });
+
+  // 5. Re-attach standalone under rootA, then pin standalone -> pinning temporarily masks
+  // the manual parent without deleting it, and unpinning restores standalone under rootA.
+  await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+    threadId: standalone,
+    parentThreadId: rootA,
+  });
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: standalone,
+    pinned: true,
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: {
+      parents: {
+        [delegatedChild]: rootB,
+        [grandchild]: delegatedChild,
+      },
+    },
+  });
+  await expect(
+    fixture.mappingStore.getThreadTreePlacement?.(hostThreadIdSchema.parse(standalone)),
+  ).resolves.toMatchObject({ hostThreadId: standalone, parentThreadId: rootA });
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: standalone,
+    pinned: false,
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: {
+      parents: {
+        [standalone]: rootA,
+        [delegatedChild]: rootB,
+        [grandchild]: delegatedChild,
+      },
+    },
+  });
+});
+
+it("rejects attaching across peer-originated targets, creating delegations, path-archived native threads, and source-only native subagents", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+
+  const start = async () => {
+    const started = await fixture.host.handleClientRequest("thread/start", {
+      model: "codexhost/pi-native",
+      cwd: "/synthetic",
+    });
+    if (!("result" in started)) throw new Error(started.error.message);
+    return String(((started.result as JsonObject).thread as JsonObject).id);
+  };
+  const localA = await start();
+  const localB = await start();
+  const peerChild = await start();
+  const peerGrandchild = await start();
+  const creatingChild = await start();
+
+  const link = async (
+    delegationId: string,
+    parentId: string,
+    childId: string,
+    status: "creating" | "completed" = "completed",
+  ) =>
+    fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse(delegationId),
+      parentHostThreadId: hostThreadIdSchema.parse(parentId),
+      childHostThreadId: hostThreadIdSchema.parse(childId),
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status,
+      taskDigest: "f".repeat(64),
+    });
+  await link("del-peer-1", "peer:remote-host-1", peerChild);
+  await link("del-peer-2", peerChild, peerGrandchild);
+  await link("del-creating", localA, creatingChild, "creating");
+
+  vi.spyOn(OfficialRuntimeClient.prototype, "request").mockImplementation(
+    async (method, params) => {
+      if (method === "threadSection/list") {
+        return {
+          result: { data: [{ id: PINNED, name: "Pinned", appearance: null }], nextCursor: null },
+        };
+      }
+      if (method === "thread/list") {
+        return { result: { data: [], nextCursor: null } };
+      }
+      if (method === "thread/read") {
+        const id = String(params.threadId);
+        if (id === "native-archived-path") {
+          return {
+            result: {
+              thread: {
+                id,
+                path: "/tmp/.codex/archived_sessions/2026/rollout-native-archived-path.jsonl",
+                section: null,
+              },
+            },
+          };
+        }
+        if (id === "native-source-subagent") {
+          return {
+            result: {
+              thread: {
+                id,
+                source: { subAgent: { thread_spawn: { parent_thread_id: localA } } },
+                section: null,
+              },
+            },
+          };
+        }
+        return { result: { thread: { id, section: null } } };
+      }
+      return { result: {} };
+    },
+  );
+
+  for (const [threadId, parentThreadId] of [
+    [localB, peerChild],
+    [localB, peerGrandchild],
+    [localB, creatingChild],
+    [creatingChild, localB],
+    ["native-archived-path", localA],
+    [localA, "native-archived-path"],
+    ["native-source-subagent", localA],
+    [localA, "native-source-subagent"],
+  ] as const) {
+    expect(
+      await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+        threadId,
+        parentThreadId,
+      }),
+    ).toMatchObject({ error: { code: -32078 } });
+  }
+});
+
+it("preserves custom section anchors when attaching out of a mixed section and rolls back manual placement if unpinning fails", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+
+  const start = async () => {
+    const started = await fixture.host.handleClientRequest("thread/start", {
+      model: "codexhost/pi-native",
+      cwd: "/synthetic",
+    });
+    if (!("result" in started)) throw new Error(started.error.message);
+    return String(((started.result as JsonObject).thread as JsonObject).id);
+  };
+  const extA = await start();
+  const extB = await start();
+  const targetRoot = await start();
+  const customSection = { id: "sec-work", name: "Work", appearance: null };
+
+  await fixture.mappingStore.replaceSectionPlacements([
+    {
+      hostThreadId: hostThreadIdSchema.parse(extA),
+      section: customSection,
+      enteredAt: "2026-01-01T00:00:01.000Z",
+      beforeThreadId: hostThreadIdSchema.parse(extB),
+    },
+    {
+      hostThreadId: hostThreadIdSchema.parse(extB),
+      section: customSection,
+      enteredAt: "2026-01-01T00:00:00.000Z",
+      beforeThreadId: hostThreadIdSchema.parse("native-c"),
+    },
+  ]);
+
+  vi.spyOn(OfficialRuntimeClient.prototype, "request").mockImplementation(
+    async (method, params) => {
+      if (method === "threadSection/list") {
+        return {
+          result: {
+            data: [{ id: PINNED, name: "Pinned", appearance: null }, customSection],
+            nextCursor: null,
+          },
+        };
+      }
+      if (method === "thread/list") {
+        const sectionId = typeof params.sectionId === "string" ? params.sectionId : null;
+        return {
+          result: {
+            data: sectionId === customSection.id ? [{ id: "native-c" }] : [],
+            nextCursor: null,
+          },
+        };
+      }
+      if (method === "thread/read") {
+        return { result: { thread: { id: String(params.threadId), section: null } } };
+      }
+      return { result: {} };
+    },
+  );
+
+  // Attaching extB out of sec-work rewrites extA's anchor to point before native-c instead of dangling on extB.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: extB,
+      parentThreadId: targetRoot,
+    }),
+  ).toEqual({
+    result: { attached: true, parentThreadId: targetRoot, previousParentThreadId: null },
+  });
+  expect(await fixture.mappingStore.listSectionPlacements()).toEqual([
+    expect.objectContaining({
+      hostThreadId: extA,
+      beforeThreadId: "native-c",
+      section: expect.objectContaining({ id: customSection.id }),
+    }),
+  ]);
+
+  // Pin extA, then simulate unpin failure during attach -> manual placement must roll back cleanly.
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: extA,
+    pinned: true,
+  });
+  const replaceSpy = vi
+    .spyOn(fixture.mappingStore, "replaceSectionPlacements")
+    .mockRejectedValueOnce(new Error("Simulated unpin persistence failure"));
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: extA,
+      parentThreadId: targetRoot,
+    }),
+  ).toMatchObject({ error: { code: -32603 } });
+  expect(replaceSpy).toHaveBeenCalledTimes(1);
+  await expect(
+    fixture.mappingStore.getThreadTreePlacement?.(hostThreadIdSchema.parse(extA)),
+  ).resolves.toBeNull();
+  expect(await fixture.host.handleClientRequest("codexhost/thread/pins/list", {})).toEqual({
+    result: { threadIds: [extA] },
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: { parents: { [extB]: targetRoot } },
+  });
+
+  // Also verify rollback restores a prior manual placement if unpin fails on reparent.
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: extA,
+    pinned: false,
+  });
+  await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+    threadId: extA,
+    parentThreadId: extB,
+  });
+  await fixture.host.handleClientRequest("codexhost/thread/pins/set", {
+    threadId: extA,
+    pinned: true,
+  });
+  replaceSpy.mockRejectedValueOnce(new Error("Simulated reparent unpin failure"));
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_ATTACH_METHOD, {
+      threadId: extA,
+      parentThreadId: targetRoot,
+    }),
+  ).toMatchObject({ error: { code: -32603 } });
+  await expect(
+    fixture.mappingStore.getThreadTreePlacement?.(hostThreadIdSchema.parse(extA)),
+  ).resolves.toMatchObject({ hostThreadId: extA, parentThreadId: extB });
 });

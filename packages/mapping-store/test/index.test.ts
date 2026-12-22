@@ -358,6 +358,191 @@ describe("mapping-store package", () => {
     },
   );
 
+  it("persists manual thread tree placements, prevents cycles across delegations, and cleans up on removal", async () => {
+    const directory = await temporaryStoreDirectory();
+    const store = new MappingStore({ directory });
+    await store.initialize();
+    const rootA = hostThreadIdSchema.parse("root-a");
+    const rootB = hostThreadIdSchema.parse("root-b");
+    const child = hostThreadIdSchema.parse("child-1");
+    const grandchild = hostThreadIdSchema.parse("grandchild-1");
+
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-1"),
+      childHostThreadId: grandchild,
+      parentHostThreadId: child,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "c".repeat(64),
+    });
+
+    // Attach standalone child under rootA and verify idempotency.
+    await expect(store.setThreadTreePlacement(child, rootA)).resolves.toEqual({
+      placed: true,
+      previousParentThreadId: null,
+    });
+    await expect(store.setThreadTreePlacement(child, rootA)).resolves.toEqual({
+      placed: false,
+      previousParentThreadId: rootA,
+    });
+
+    // Self-attach and cycles (including across delegation + placement) are rejected.
+    await expect(store.setThreadTreePlacement(rootA, rootA)).rejects.toMatchObject({
+      code: "MAPPING_CONFLICT",
+    });
+    await expect(store.setThreadTreePlacement(rootA, child)).rejects.toMatchObject({
+      code: "MAPPING_CONFLICT",
+    });
+    await expect(store.setThreadTreePlacement(rootA, grandchild)).rejects.toMatchObject({
+      code: "MAPPING_CONFLICT",
+    });
+
+    // Move child under rootB and verify reload persistence.
+    await expect(store.setThreadTreePlacement(child, rootB)).resolves.toEqual({
+      placed: true,
+      previousParentThreadId: rootA,
+    });
+    await store.close();
+
+    const reopened = new MappingStore({ directory });
+    await reopened.initialize();
+    expect(await reopened.getThreadTreePlacement(child)).toMatchObject({
+      hostThreadId: child,
+      parentThreadId: rootB,
+    });
+
+    // Moving delegated grandchild under rootA overrides delegation, then moving back under child clears override.
+    await expect(reopened.setThreadTreePlacement(grandchild, rootA)).resolves.toEqual({
+      placed: true,
+      previousParentThreadId: child,
+    });
+    await expect(reopened.setThreadTreePlacement(grandchild, child)).resolves.toEqual({
+      placed: true,
+      previousParentThreadId: rootA,
+    });
+    expect(await reopened.getThreadTreePlacement(grandchild)).toBeNull();
+
+    // Deleting a parent thread cleans up any placements pointing to it.
+    await expect(reopened.removeThreadTreePlacementsForThread(rootB)).resolves.toBe(true);
+    expect(await reopened.listThreadTreePlacements()).toEqual([]);
+    await reopened.close();
+  });
+
+  it("detaches superseded delegations when removing a manual placement would resurrect a cycle", async () => {
+    const directory = await temporaryStoreDirectory();
+    const store = new MappingStore({ directory });
+    await store.initialize();
+    const threadA = hostThreadIdSchema.parse("cycle-a");
+    const threadB = hostThreadIdSchema.parse("cycle-b");
+    const threadC = hostThreadIdSchema.parse("cycle-c");
+
+    // 1. Delegation A -> B, override B -> C, then place A -> B (acyclic: C -> B -> A).
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-ab"),
+      parentHostThreadId: threadA,
+      childHostThreadId: threadB,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "d".repeat(64),
+    });
+    await store.setThreadTreePlacement(threadB, threadC);
+    await store.setThreadTreePlacement(threadA, threadB);
+
+    // Deleting C removes placement B -> C; without detaching superseded delegation A -> B,
+    // B -> A and A -> B would form a persistent cycle on reload.
+    await expect(store.removeThreadTreePlacementsForThread(threadC)).resolves.toBe(true);
+    expect(await store.getDelegationByChild(threadB)).toBeNull();
+    expect(await store.listThreadTreePlacements()).toEqual([
+      expect.objectContaining({ hostThreadId: threadA, parentThreadId: threadB }),
+    ]);
+
+    // 2. Same check for direct removeThreadTreePlacement(child).
+    const threadA2 = hostThreadIdSchema.parse("cycle-a2");
+    const threadB2 = hostThreadIdSchema.parse("cycle-b2");
+    const threadC2 = hostThreadIdSchema.parse("cycle-c2");
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-a2b2"),
+      parentHostThreadId: threadA2,
+      childHostThreadId: threadB2,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "e".repeat(64),
+    });
+    await store.setThreadTreePlacement(threadB2, threadC2);
+    await store.setThreadTreePlacement(threadA2, threadB2);
+    await expect(store.removeThreadTreePlacement(threadB2)).resolves.toMatchObject({
+      hostThreadId: threadB2,
+      parentThreadId: threadC2,
+    });
+    expect(await store.getDelegationByChild(threadB2)).toBeNull();
+    await store.close();
+
+    // Reopening preserves the acyclic effective parent graph.
+    const reopened = new MappingStore({ directory });
+    await reopened.initialize();
+    expect(await reopened.getDelegationByChild(threadB)).toBeNull();
+    expect(await reopened.getDelegationByChild(threadB2)).toBeNull();
+    expect(await reopened.getThreadTreePlacement(threadA)).toMatchObject({
+      hostThreadId: threadA,
+      parentThreadId: threadB,
+    });
+    expect(await reopened.getThreadTreePlacement(threadA2)).toMatchObject({
+      hostThreadId: threadA2,
+      parentThreadId: threadB2,
+    });
+    await reopened.close();
+  });
+
+  it("ignores legacy thread-tree-placements.json, quarantines corrupt manual parents JSON, and propagates OS I/O errors", async () => {
+    const directory = await temporaryStoreDirectory();
+    const legacyFile = path.join(directory, "thread-tree-placements.json");
+    const legacyPayload = `${JSON.stringify(
+      {
+        formatVersion: 1,
+        placements: [
+          {
+            hostThreadId: "legacy-child",
+            parentThreadId: "legacy-parent",
+            placedAt: new Date(0).toISOString(),
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`;
+    await writeFile(legacyFile, legacyPayload, "utf8");
+
+    const store = new MappingStore({ directory });
+    await store.initialize();
+    expect(await store.listThreadTreePlacements()).toEqual([]);
+    expect(await readFile(legacyFile, "utf8")).toBe(legacyPayload);
+    await store.close();
+
+    // Corrupt manual parents JSON is quarantined rather than blocking startup.
+    const manualParentsFile = path.join(directory, "thread-tree-manual-parents.json");
+    await writeFile(manualParentsFile, "{not valid json", "utf8");
+    const recovered = new MappingStore({ directory });
+    await recovered.initialize();
+    expect(await recovered.listThreadTreePlacements()).toEqual([]);
+    const quarantineEntries = await readdir(path.join(directory, "quarantine"));
+    expect(
+      quarantineEntries.some(
+        (name) => name.startsWith("thread-tree-manual-parents.json.") && name.endsWith(".invalid"),
+      ),
+    ).toBe(true);
+    await recovered.close();
+
+    // Non-parse OS I/O failure (EISDIR) is NOT silently quarantined and must surface.
+    await rm(manualParentsFile, { force: true });
+    await mkdir(manualParentsFile);
+    const brokenIo = new MappingStore({ directory });
+    await expect(brokenIo.initialize()).rejects.toThrow();
+    await brokenIo.close();
+  });
+
   it("finds recent implicit Delegation duplicates by parent, target and task digest", async () => {
     const directory = await temporaryStoreDirectory();
     let now = new Date("2026-01-01T00:00:00.000Z");

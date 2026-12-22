@@ -149,7 +149,7 @@ export function RowActionToast({
     <Toast
       key={`toast-${String(toast.seq)}`}
       text={plainNoticeText(toast, t)}
-      {...(toast.kind === "workingDirectoryCopied"
+      {...(toast.kind === "workingDirectoryCopied" || toast.kind === "threadAttached"
         ? { tone: "success" as const }
         : { icon: <IconWarningOutlineRegular /> })}
       onDone={dismissToast}
@@ -205,6 +205,19 @@ function plainNoticeText(
       return t("section.outcomeUnknown");
     case "sectionMoveFailed":
       return t("toast.sectionMoveFailed", { message: toast.message });
+    case "threadAttached":
+      return t("toast.threadAttached");
+    case "threadAttachFailed":
+      switch (toast.reason) {
+        case "cycle":
+          return t("toast.threadAttachCycle");
+        case "peerForbidden":
+          return t("toast.threadAttachPeerForbidden");
+        case "unsupported":
+          return t("toast.threadAttachUnsupported");
+        default:
+          return t("toast.threadAttachFailed");
+      }
     case "projectMoveFailed":
       switch (toast.stage) {
         case "unavailable":

@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState, type HTMLAttributes } from "react";
+import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceReorderPinnedSessionRequest as Move } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { SessionNode } from "../tree.ts";
 import type { RowDragProps } from "./Rows.tsx";
+import { useThreadNestDrag } from "./ThreadNestDragContext.tsx";
 import { touchWorkspaceDropHalf, useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
 
 type Source = Pick<Move, "sessionId" | "expectedSessionIds">;
@@ -38,6 +39,15 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
   const [pending, setPending] = useState(false);
   const press = useRef<SessionId | null>(null);
   const section = useRef<HTMLElement | null>(null);
+  const nestDrag = useThreadNestDrag();
+  useEffect(() => {
+    if (!source || !nestDrag) return;
+    return nestDrag.state.subscribe(() => {
+      if (nestDrag.state.getSnapshot().overTargetId !== null) {
+        setOver((old) => (old === null ? old : null));
+      }
+    });
+  }, [source, nestDrag]);
 
   function start(sessionId: SessionId) {
     const expectedSessionIds = groups.get(sessionId);
@@ -152,6 +162,7 @@ export function usePinnedDrag(rows: readonly SessionNode[], reorder: Reorder | u
       marker: over?.targetSessionId === node.id ? over.position : null,
       touchDragging: touch.dragging && source?.sessionId === node.id,
       hover: (position) => hover({ targetSessionId: node.id, position }),
+      clearHover: () => hover(null),
       drop: (position) => drop({ targetSessionId: node.id, position }),
       end,
     };

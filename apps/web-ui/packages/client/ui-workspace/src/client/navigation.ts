@@ -41,6 +41,31 @@ import { NavigationHistoryController, type PanelSubView } from "./navigation-his
 import type { NavigationHistoryState } from "./navigation-history.ts";
 import { archiveParentOutcome } from "./thread-tree-catalog.ts";
 
+/**
+ * Clone a partial archive failure without the stale Host confirmation of an archived
+ * parent, keeping the error class, message, code, and failed descendants intact.
+ */
+function withoutParentArchivedConfirmation(error: WorkspaceArchiveError): WorkspaceArchiveError {
+  const rpcError = error.rpcError as { code: string; message?: string; details?: unknown };
+  const { parentArchived: _parentArchived, ...details } = (rpcError.details ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const clone = Object.assign(
+    Object.create(Object.getPrototypeOf(error) as object) as Error,
+    error,
+    {
+      rpcError: { ...rpcError, details },
+    },
+  );
+  Object.defineProperty(clone, "message", {
+    value: error.message,
+    writable: true,
+    configurable: true,
+  });
+  return clone as WorkspaceArchiveError;
+}
+
 type HiddenRelatedThread =
   | {
       readonly hostId: string;
@@ -1267,16 +1292,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     try {
       await this.workspaces.archiveSession(sessionId, options);
     } catch (reason: unknown) {
+      const partial =
+        reason instanceof Error &&
+        reason.name === "WorkspaceArchiveError" &&
+        (reason as WorkspaceArchiveError).rpcError.code === "session/archive-partial";
+      const restored = this.restoredSince(sessionId, restoreSeq);
       // A tree cascade can confirm the parent while some descendants fail; the
       // parent is still archived, so its open view clears before the partial error surfaces.
       // That confirmation is stale once the parent was restored after this write began, and
       // a newer tree archive still protecting the root owns its view.
       if (
         this.mainReference?.sessionId === sessionId &&
-        reason instanceof Error &&
-        reason.name === "WorkspaceArchiveError" &&
-        (reason as WorkspaceArchiveError).rpcError.code === "session/archive-partial" &&
-        !this.restoredSince(sessionId, restoreSeq) &&
+        partial &&
+        !restored &&
         archiveParentOutcome(
           reason,
           sessionId,
@@ -1291,7 +1319,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           this.clearMain();
         });
       }
-      throw reason;
+      // A restore that settled after this write began supersedes the Host's parent
+      // confirmation; dropping it lets callers judge the parent from their own snapshot.
+      throw partial && restored
+        ? withoutParentArchivedConfirmation(reason as WorkspaceArchiveError)
+        : reason;
     } finally {
       if (tree) this.releaseTreeArchive(sessionId);
     }

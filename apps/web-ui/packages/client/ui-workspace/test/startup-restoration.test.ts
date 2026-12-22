@@ -9,6 +9,7 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type {
   IWorkspaces,
+  WorkspaceArchiveError,
   WorkspaceSnapshot,
   WorkspaceView,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
@@ -29,6 +30,11 @@ import type {
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { UiWorkspaceService } from "../src/client/navigation.ts";
+import {
+  archiveCompletionNotice,
+  archiveParentOutcome,
+  archivePartialFailureCount,
+} from "../src/client/thread-tree-catalog.ts";
 import {
   MAX_BACKGROUND_RUNNING_SESSIONS,
   MAX_STOPPED_WARM_BYTES,
@@ -358,7 +364,28 @@ it("keeps a restored root view when a stale tree archive partial failure reports
     // The root is restored before the partial failure reply arrives.
     await h.service.unarchiveSession(root);
     rejectArchive(partialArchived);
-    await assert.rejects(tree, (error) => error === partialArchived);
+    await assert.rejects(tree, (error) => {
+      assert.equal(error instanceof Error, true);
+      assert.equal((error as Error).name, "WorkspaceArchiveError");
+      const rpcError = (error as WorkspaceArchiveError).rpcError;
+      assert.equal(rpcError.code, "session/archive-partial");
+      assert.deepEqual(rpcError.details, { failedSessionIds: [child] });
+      const outcome = archiveParentOutcome(
+        error,
+        root,
+        h.listStore.getSnapshot(),
+        h.workspacesStore.getSnapshot().archivedSessionIds.includes(root),
+      );
+      assert.equal(outcome, "restored");
+      assert.deepEqual(
+        archiveCompletionNotice(root, outcome, {
+          stopActivity: false,
+          failedChildren: archivePartialFailureCount(error) ?? 0,
+        }),
+        { kind: "restored", failedChildren: 1 },
+      );
+      return true;
+    });
     assert.deepEqual(h.releasedMain, []);
 
     // Without a later restore, the same reply still closes the view before the push lands.

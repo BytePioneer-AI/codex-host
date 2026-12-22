@@ -3056,6 +3056,10 @@ export class ChSessions {
       this.publishedCatalog?.delete(id);
     } else {
       ids.delete(id);
+      // A restored Thread that stayed cached from an earlier archived page must not keep
+      // looking archived to count and catalog projections that read the row as a fallback.
+      const row = this.rows.get(id);
+      if (row?.archived === true) row.archived = false;
       if (this.rows.has(id)) this.headCatalog?.headIds.add(id);
     }
     this.workspaces.setReferenceArchives([...ids].sort());

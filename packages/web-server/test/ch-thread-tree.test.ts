@@ -783,6 +783,31 @@ it("projects the archive descendant count across archived bridges, limited pages
   );
 });
 
+it("clears a cached archived row when a paginated-out Codex descendant is restored", async (t) => {
+  const { host, add, list, call } = fixture(t);
+  nativeCodex(host);
+  add("native-root");
+  const child = add("native-child");
+  host.parents = { "native-child": "native-root" };
+  host.archivedIds.add("native-child");
+  child.archived = true;
+  host.pageIds = new Set(["native-root", "native-child"]);
+  const initial = await list({ includeArchived: true });
+  assert.equal(
+    initial.items.find((row) => row.sessionId === "native-root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    0,
+  );
+
+  // The child stays cached from the archived page while the head page no longer lists it.
+  host.pageIds = new Set(["native-root"]);
+  await call("session/unarchive", { sessionId: "native-child" });
+  const restored = await list();
+  const root = restored.items.find((row) => row.sessionId === "native-root");
+  assert.equal(root?.projections.values.threadTreeArchiveDescendantCount, 1);
+  assert.equal(root?.projections.values.threadTreeDescendantCount, 1);
+});
+
 it("updates an existing Fork parent's archive count when a direct load discovers the Fork", async (t) => {
   const { host, add, list, call, events, sessions } = fixture(t);
   nativeCodex(host);

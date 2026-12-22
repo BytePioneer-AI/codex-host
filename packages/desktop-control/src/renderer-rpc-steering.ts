@@ -20,6 +20,10 @@ const RETRY_BASE_MS = 5_000;
 const MAX_DISCOVERY_ATTEMPTS = 3;
 const DISCOVERY_LEASE_MS = 60_000;
 
+// A page can outlive its CDP client. Keep lost reservation receipts until
+// their own page acknowledges recovery, regardless of other pages' probes.
+const unclaimedReservations = new Set<string>();
+
 /** The Controller reconciles every monitor tick and discovery walks the heap, so failures back
  * off. A failure keeps external submission gated and must not tear down the Renderer Session:
  * official Codex submission does not depend on this binding. */
@@ -29,8 +33,23 @@ export async function installRendererRpcSteeringDirect(
 ): Promise<boolean> {
   try {
     const token = crypto.randomUUID();
+    if (unclaimedReservations.size) {
+      const recovered = await client.evaluate<string | null>(`(() => {
+        const previous = window.__codexhostRpcSteeringDiscoveryV1;
+        if (!previous || !${JSON.stringify([...unclaimedReservations])}.includes(previous.token)) return null;
+        if (!previous.refunded) {
+          previous.attempts--;
+          previous.nextAt = 0;
+          previous.refunded = true;
+        }
+        return previous.token;
+      })()`);
+      if (recovered !== null) unclaimedReservations.delete(recovered);
+    }
     // The page owns the budget so a new document or Realm permits discovery again.
-    const attempt = await client.evaluate<number>(`(() => {
+    let attempt: number;
+    try {
+      attempt = await client.evaluate<number>(`(() => {
       const steering = window.__codexhostRpcSteeringV1;
       if (steering && steering.controller.forHost === steering.forHost) return 0;
       steering?.release();
@@ -48,6 +67,12 @@ export async function installRendererRpcSteeringDirect(
       };
       return attempts;
     })()`);
+    } catch {
+      // A reservation is provisional until the Controller receives the reply.
+      // No discovery can start for a token whose receipt was lost.
+      unclaimedReservations.add(token);
+      return false;
+    }
     if (!attempt) return false;
     try {
       await discoverAndInstall(client, token);
@@ -58,14 +83,17 @@ export async function installRendererRpcSteeringDirect(
         error instanceof Error ? error.message : String(error),
       );
       const delay = RETRY_BASE_MS * 2 ** (attempt - 1);
-      await client
-        .evaluate(
-          `(() => {
+      const backoff = `(() => {
         const discovery = window.__codexhostRpcSteeringDiscoveryV1;
-        if (discovery?.token !== ${JSON.stringify(token)}) return;
+        if (discovery?.token !== ${JSON.stringify(token)}) return false;
         discovery.nextAt = ${now() + delay};
-      })()`,
-        )
+        return true;
+      })()`;
+      // Retry only the token-guarded write, keeping the original deadline.
+      // If both writes fail, the page's discovery lease remains the fallback.
+      await client
+        .evaluate(backoff)
+        .catch(() => client.evaluate(backoff))
         .catch(() => undefined);
       return false;
     }

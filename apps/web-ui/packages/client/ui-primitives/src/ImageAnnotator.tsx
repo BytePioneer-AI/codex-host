@@ -103,6 +103,8 @@ export interface ImageAnnotatorProps {
   readonly onClose: () => void;
   /** Notify the enclosing lightbox when the annotator owns active canvas gestures (tool !== "view"). */
   readonly onActiveToolChange?: ((tool: AnnotationTool) => void) | undefined;
+  /** Notify the enclosing lightbox while an export/replace commit is in flight so slide navigation locks. */
+  readonly onCommittingChange?: ((committing: boolean) => void) | undefined;
 }
 
 /** Unified high-clarity image reader + floating annotation dock. */
@@ -117,6 +119,7 @@ export default function ImageAnnotator({
   onReplace,
   onClose,
   onActiveToolChange,
+  onCommittingChange,
 }: ImageAnnotatorProps): ReactNode {
   const labels = useMemo(() => resolveImageAnnotatorLabels(partialLabels), [partialLabels]);
   const popoverId = useId();
@@ -1008,6 +1011,7 @@ export default function ImageAnnotator({
     async (mode: "insert" | "replace") => {
       if (committingRef.current || !mountedRef.current) return;
       committingRef.current = true;
+      onCommittingChange?.(true);
       setCommitting(true);
       setStyleOpen(false);
       const hadActiveDraft = activeDraftRef.current !== null;
@@ -1037,6 +1041,7 @@ export default function ImageAnnotator({
         if (mountedRef.current) handleExportError(error);
       } finally {
         committingRef.current = false;
+        onCommittingChange?.(false);
         if (mountedRef.current) setCommitting(false);
       }
     },
@@ -1046,6 +1051,7 @@ export default function ImageAnnotator({
       handleExportError,
       labels.toastFallbackCopy,
       onClose,
+      onCommittingChange,
       onInsert,
       onReplace,
       redrawCanvas,

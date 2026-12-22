@@ -167,6 +167,7 @@ export function extractMarkdownImages(
     (!markdown.includes("](") &&
       !markdown.includes("][") &&
       !markdown.includes("![") &&
+      !markdown.includes("]:") &&
       !markdown.includes(":codex-file-citation"))
   ) {
     return [];

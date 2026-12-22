@@ -817,7 +817,10 @@ export function useImageAnnotatorPointer({
             : true;
 
       if (meaningful) {
-        setItems((prev) => [...prev, draft]);
+        setItems((prev) => [
+          ...prev,
+          draft.type === "number" ? { ...draft, num: nextAnnotationNumber(prev) } : draft,
+        ]);
         setRedoStack([]);
       } else {
         redrawCanvas();

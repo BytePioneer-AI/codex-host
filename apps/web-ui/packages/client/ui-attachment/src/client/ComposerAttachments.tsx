@@ -207,6 +207,7 @@ export function ComposerAttachments({
         navigation={
           previewIndex !== -1 && imageAttachments.length > 1
             ? {
+                itemKey: preview?.id,
                 previousLabel: t("image.previous"),
                 nextLabel: t("image.next"),
                 counter: `${previewIndex + 1} / ${imageAttachments.length}`,

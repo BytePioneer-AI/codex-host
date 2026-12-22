@@ -101,7 +101,7 @@
   font-size: var(--dsw-font-xs-13-font-size);
   line-height: var(--dsw-font-xs-13-line-height);
   text-align: center;
-  word-break: break-word;
+  overflow-wrap: break-word;
   box-shadow: var(--dsw-elevation-panel);
 }
 

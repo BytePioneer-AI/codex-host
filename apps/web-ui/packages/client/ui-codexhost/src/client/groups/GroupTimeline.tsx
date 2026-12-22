@@ -37,11 +37,7 @@ import {
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
-import {
-  loadGroupAttachmentImage,
-  peekGroupAttachmentImage,
-  type GroupAttachmentImageSource,
-} from "./attachment-images.ts";
+import type { GroupAttachmentImageSource } from "./attachment-images.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -59,7 +55,11 @@ import {
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
-import { collectGroupLightboxEntries, resolveGroupGalleryFileEntry } from "./group-gallery.ts";
+import {
+  collectGroupLightboxEntries,
+  leaseGroupAttachmentImage,
+  resolveGroupGalleryFileEntry,
+} from "./group-gallery.ts";
 import {
   formatGroupPrivateVisibilityLabel,
   GroupTimelineRow,
@@ -437,8 +437,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   );
   const openPreviewInGallery = useCallback((image: GroupPreviewImageState): void => {
     const rpcSource = image.rpcSource;
-    const cachedUrl =
-      image.url ?? (rpcSource !== undefined ? peekGroupAttachmentImage(rpcSource) : undefined);
+    const directUrl = rpcSource !== undefined ? undefined : image.url;
     const fallbackKey =
       image.galleryKey ??
       (rpcSource !== undefined
@@ -450,18 +449,18 @@ export const GroupTimeline = memo(function GroupTimeline({
           : `group-name:${image.name}`);
     galleryRef.current?.openImage({
       key: image.galleryKey,
-      src: cachedUrl,
+      src: directUrl,
       alt: image.name,
       fileName: image.name,
       filePath: image.filePath,
       returnFocusTarget: image.returnFocusTarget,
       fallbackEntry: {
         key: fallbackKey,
-        src: cachedUrl ?? "",
+        src: directUrl ?? "",
         alt: image.name,
         fileName: image.name,
         filePath: image.filePath,
-        loadUrl: rpcSource !== undefined ? () => loadGroupAttachmentImage(rpcSource) : undefined,
+        loadUrl: rpcSource !== undefined ? () => leaseGroupAttachmentImage(rpcSource) : undefined,
         returnFocusTarget: image.returnFocusTarget,
       },
     });
@@ -992,6 +991,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   return (
     <ImageLightboxGalleryProvider
+      scopeKey={room.roomId}
       containerRef={timelineFrameRef}
       galleryRef={galleryRef}
       collectItems={collectGalleryItems}

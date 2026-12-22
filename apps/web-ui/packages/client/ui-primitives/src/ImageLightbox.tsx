@@ -28,6 +28,8 @@ export interface ImageLightboxLabels {
 
 /** Optional multi-image gallery navigation controls rendered inside the lightbox. */
 export interface ImageLightboxNavigation {
+  /** Stable identifier of the currently displayed item so async URL upgrades preserve annotator state. */
+  itemKey?: string | undefined;
   /** Accessible label for the previous-image button. */
   previousLabel: string;
   /** Accessible label for the next-image button. */
@@ -175,6 +177,12 @@ export function ImageLightbox({
   }
   const activeOpenRef = useRef(activeOpen);
   const sessionIdRef = useRef(sessionId);
+  const [annotatorCommitting, setAnnotatorCommitting] = useState(false);
+  const annotatorCommittingRef = useRef(false);
+  const handleAnnotatorCommittingChange = (next: boolean): void => {
+    annotatorCommittingRef.current = next;
+    setAnnotatorCommitting(next);
+  };
   const { mounted, leaving } = usePresenceExit(activeOpen, LIGHTBOX_EXIT_MS);
 
   interface LightboxSnapshot {
@@ -198,7 +206,11 @@ export function ImageLightbox({
     }
   });
   useEffect(() => {
-    if (!mounted) lastSnapshotRef.current = null;
+    if (!mounted) {
+      lastSnapshotRef.current = null;
+      annotatorCommittingRef.current = false;
+      setAnnotatorCommitting(false);
+    }
   }, [mounted]);
 
   const snapshot = activeOpen
@@ -232,6 +244,7 @@ export function ImageLightbox({
       if (
         (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
         navigationRef.current !== undefined &&
+        !annotatorCommittingRef.current &&
         !deepActiveElement(document)?.matches("[data-image-annotator-text-editor]")
       ) {
         event.preventDefault();
@@ -340,7 +353,7 @@ export function ImageLightbox({
           />
           {snapshot.annotate !== undefined && (
             <ImageAnnotatorOverlay
-              key={nav !== undefined ? `${sessionId}:${snapshot.src}` : sessionId}
+              key={nav !== undefined ? `${sessionId}:${nav.itemKey ?? snapshot.src}` : sessionId}
               imageRef={imageRef}
               dialogRef={viewRef}
               src={snapshot.src}
@@ -349,6 +362,7 @@ export function ImageLightbox({
               hasNavigation={nav !== undefined}
               onInsert={snapshot.annotate.onInsert}
               onReplace={snapshot.annotate.onReplace}
+              onCommittingChange={handleAnnotatorCommittingChange}
               onClose={() => {
                 if (activeOpenRef.current && sessionIdRef.current === sessionId) {
                   onCloseRef.current();
@@ -377,7 +391,8 @@ export function ImageLightbox({
             className={clsx(css.navButton, css.navPrev)}
             aria-label={nav.previousLabel}
             title={nav.previousLabel}
-            onClick={leaving ? undefined : nav.onPrevious}
+            disabled={annotatorCommitting}
+            onClick={leaving || annotatorCommitting ? undefined : nav.onPrevious}
           >
             <IconChevronLeftOutlineRegular size={18} />
           </button>
@@ -386,7 +401,8 @@ export function ImageLightbox({
             className={clsx(css.navButton, css.navNext)}
             aria-label={nav.nextLabel}
             title={nav.nextLabel}
-            onClick={leaving ? undefined : nav.onNext}
+            disabled={annotatorCommitting}
+            onClick={leaving || annotatorCommitting ? undefined : nav.onNext}
           >
             <IconChevronRightOutlineRegular size={18} />
           </button>

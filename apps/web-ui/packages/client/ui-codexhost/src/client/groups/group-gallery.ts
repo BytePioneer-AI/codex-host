@@ -5,7 +5,12 @@
  * media URLs as well as Desktop Host RPC image loading (`loadGroupAttachmentImage`).
  */
 
-import type { GroupAttachment, GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  GroupRoom,
+} from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import {
@@ -15,6 +20,7 @@ import {
   normalizeGalleryFilePath,
   normalizeLightboxImageUrl,
   type LightboxGalleryEntry,
+  type LightboxOriginalLease,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   groupAttachmentImageUrl,
@@ -23,7 +29,7 @@ import {
 } from "./api.ts";
 import {
   loadGroupAttachmentImage,
-  peekGroupAttachmentImage,
+  retainGroupAttachmentImage,
   type GroupAttachmentImageSource,
 } from "./attachment-images.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
@@ -47,6 +53,20 @@ export interface CollectGroupGalleryOptions {
   readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
   readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly baseUri: string | undefined;
+}
+
+/** Retain and load an RPC-backed Group Chat image so LRU eviction cannot revoke it while shown. */
+export function leaseGroupAttachmentImage(
+  source: GroupAttachmentImageSource,
+): Promise<LightboxOriginalLease> {
+  const release = retainGroupAttachmentImage(source);
+  return loadGroupAttachmentImage(source).then(
+    (url) => ({ url, release }),
+    (error: unknown) => {
+      release();
+      throw error;
+    },
+  );
 }
 
 function resolveAttachmentRpcSource(
@@ -85,14 +105,13 @@ function entryForGroupAttachment(
   if (useCustomRpc && !isRemoteRoom) {
     const source = resolveAttachmentRpcSource(roomId, item);
     if (source === null) return undefined;
-    const cached = peekGroupAttachmentImage(source);
     return {
       key: `group-att:${item.attachmentId}`,
-      src: cached ?? "",
+      src: "",
       alt: item.name,
       fileName: item.name,
       ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
-      loadUrl: () => loadGroupAttachmentImage(source),
+      loadUrl: () => leaseGroupAttachmentImage(source),
     };
   }
   const url = isRemoteRoom
@@ -117,12 +136,78 @@ function entryForGroupAttachment(
   };
 }
 
+function resolveSenderRemoteContext(options: {
+  readonly room: GroupRoom;
+  readonly member?: GroupMember | undefined;
+  readonly threadId?: string | undefined;
+  readonly senderHostId?: string | undefined;
+  readonly isRemoteRoom: boolean;
+  readonly remoteFilePreview: boolean;
+  readonly remoteProxySessionId: string | undefined;
+  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
+}): {
+  readonly isRemoteContext: boolean;
+  readonly effectiveRoom: Parameters<typeof resolveGroupFileImageUrl>[0]["room"];
+  readonly effectiveRemoteProxySessionId: string | undefined;
+} {
+  const {
+    room,
+    member,
+    threadId,
+    senderHostId,
+    isRemoteRoom,
+    remoteFilePreview,
+    remoteProxySessionId,
+    workspacesSnapshot,
+    peersByHostId,
+  } = options;
+  const matchedMember =
+    member ??
+    (threadId !== undefined ? room.members.find((m) => m.threadId === threadId) : undefined);
+  const matchedMemberHost =
+    matchedMember !== undefined
+      ? resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId)
+      : undefined;
+  const threadRemoteHostId = threadId ? remoteSessionHostIdOf(threadId) : undefined;
+  const isRemoteContext =
+    isRemoteRoom ||
+    senderHostId !== undefined ||
+    threadRemoteHostId !== undefined ||
+    matchedMemberHost?.isRemote === true;
+  const effectiveRemoteFilePreview = isRemoteRoom
+    ? remoteFilePreview
+    : matchedMemberHost?.filePreview === true;
+  const effectiveRoom: Parameters<typeof resolveGroupFileImageUrl>[0]["room"] = {
+    defaultCwd: room.defaultCwd,
+    ...(isRemoteContext
+      ? {
+          remote: {
+            hostId: senderHostId ?? threadRemoteHostId ?? matchedMemberHost?.hostId ?? "",
+            displayName: "",
+            state: "connected",
+            ...(effectiveRemoteFilePreview ? { filePreview: true } : {}),
+          },
+        }
+      : {}),
+  };
+  return {
+    isRemoteContext,
+    effectiveRoom,
+    effectiveRemoteProxySessionId: isRemoteContext
+      ? (threadId ?? remoteProxySessionId)
+      : remoteProxySessionId,
+  };
+}
+
 /** Resolve a local/remote file path for a Group Chat message into a lightbox gallery entry. */
 export function resolveGroupGalleryFileEntry(options: {
   readonly room: GroupRoom;
   readonly rawPath: string;
   readonly effectiveCwd?: string | undefined;
+  readonly member?: GroupMember | undefined;
   readonly threadId?: string | undefined;
+  readonly senderHostId?: string | undefined;
   readonly isRemoteRoom: boolean;
   readonly remoteFilePreview: boolean;
   readonly remoteProxySessionId: string | undefined;
@@ -134,7 +219,9 @@ export function resolveGroupGalleryFileEntry(options: {
     room,
     rawPath,
     effectiveCwd,
+    member,
     threadId,
+    senderHostId,
     isRemoteRoom,
     remoteFilePreview,
     remoteProxySessionId,
@@ -146,55 +233,40 @@ export function resolveGroupGalleryFileEntry(options: {
     return undefined;
   }
   const cwd = effectiveCwd || room.defaultCwd;
-  const matchedMember =
-    threadId !== undefined ? room.members.find((m) => m.threadId === threadId) : undefined;
-  const matchedMemberHost =
-    matchedMember !== undefined
-      ? resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId)
-      : undefined;
-  const threadRemoteHostId = threadId ? remoteSessionHostIdOf(threadId) : undefined;
-  const isRemoteContext =
-    isRemoteRoom || threadRemoteHostId !== undefined || matchedMemberHost?.isRemote === true;
+  const { isRemoteContext, effectiveRoom, effectiveRemoteProxySessionId } =
+    resolveSenderRemoteContext({
+      room,
+      member,
+      threadId,
+      senderHostId,
+      isRemoteRoom,
+      remoteFilePreview,
+      remoteProxySessionId,
+      workspacesSnapshot,
+      peersByHostId,
+    });
   const useCustomRpc = hasCustomGroupRpcTransport();
 
   if (useCustomRpc && !isRemoteContext) {
     const resolvedPath = resolveWorkspacePath(cwd, rawPath);
     if (!isSafeGroupFilePath(resolvedPath)) return undefined;
     const rpcSource: GroupAttachmentImageSource = { roomId: room.roomId, path: resolvedPath };
-    const cached = peekGroupAttachmentImage(rpcSource);
     const name = fileNameOfPath(rawPath);
     return {
       key: `group-path:${normalizeGalleryFilePath(resolvedPath)}`,
-      src: cached ?? "",
+      src: "",
       alt: name,
       fileName: name,
       filePath: resolvedPath,
-      loadUrl: () => loadGroupAttachmentImage(rpcSource),
+      loadUrl: () => leaseGroupAttachmentImage(rpcSource),
     };
   }
 
-  const effectiveRemoteFilePreview = isRemoteRoom
-    ? remoteFilePreview
-    : matchedMemberHost?.filePreview === true;
   const url = resolveGroupFileImageUrl({
     baseUri,
-    room: {
-      defaultCwd: room.defaultCwd,
-      ...(isRemoteContext
-        ? {
-            remote: {
-              hostId: threadRemoteHostId ?? "",
-              displayName: "",
-              state: "connected",
-              ...(effectiveRemoteFilePreview ? { filePreview: true } : {}),
-            },
-          }
-        : {}),
-    },
+    room: effectiveRoom,
     senderThreadId: threadId,
-    remoteProxySessionId: isRemoteContext
-      ? (threadId ?? remoteProxySessionId)
-      : remoteProxySessionId,
+    remoteProxySessionId: effectiveRemoteProxySessionId,
     cwd,
     rawPath,
   });
@@ -214,7 +286,9 @@ function collectGroupMarkdownImages(
   context: {
     readonly room: GroupRoom;
     readonly effectiveCwd: string;
+    readonly member?: GroupMember | undefined;
     readonly threadId: string | undefined;
+    readonly senderHostId?: string | undefined;
     readonly isRemoteRoom: boolean;
     readonly remoteFilePreview: boolean;
     readonly remoteProxySessionId: string | undefined;
@@ -229,7 +303,9 @@ function collectGroupMarkdownImages(
   const {
     room,
     effectiveCwd,
+    member,
     threadId,
+    senderHostId,
     isRemoteRoom,
     remoteFilePreview,
     remoteProxySessionId,
@@ -238,21 +314,32 @@ function collectGroupMarkdownImages(
     peersByHostId,
     baseUri,
   } = context;
+  const { isRemoteContext, effectiveRoom, effectiveRemoteProxySessionId } =
+    resolveSenderRemoteContext({
+      room,
+      member,
+      threadId,
+      senderHostId,
+      isRemoteRoom,
+      remoteFilePreview,
+      remoteProxySessionId,
+      workspacesSnapshot,
+      peersByHostId,
+    });
+  const deferLocalRpc = useCustomRpc && !isRemoteContext;
 
   const resolveFile = (rawPath: string): string | undefined => {
-    if (useCustomRpc && !isRemoteRoom) {
+    if (deferLocalRpc) {
       if (!isSafeGroupFilePath(rawPath) || !isLightboxRenderableImagePath(rawPath)) {
         return undefined;
       }
-      const resolved = resolveWorkspacePath(effectiveCwd, rawPath);
-      if (!isSafeGroupFilePath(resolved)) return undefined;
-      return peekGroupAttachmentImage({ roomId: room.roomId, path: resolved });
+      return undefined;
     }
     return resolveGroupFileImageUrl({
       baseUri,
-      room,
+      room: effectiveRoom,
       senderThreadId: threadId,
-      remoteProxySessionId,
+      remoteProxySessionId: effectiveRemoteProxySessionId,
       cwd: effectiveCwd,
       rawPath,
     });
@@ -270,16 +357,18 @@ function collectGroupMarkdownImages(
       return resolveFile(decoded);
     },
     includeFileLinks: true,
-    allowDeferredFilePath: useCustomRpc && !isRemoteRoom,
+    allowDeferredFilePath: deferLocalRpc,
   });
 
   for (const item of extracted) {
-    if (item.filePath !== undefined && useCustomRpc && !isRemoteRoom) {
+    if (item.filePath !== undefined && deferLocalRpc) {
       const resolvedEntry = resolveGroupGalleryFileEntry({
         room,
         rawPath: item.filePath,
         effectiveCwd,
+        member,
         threadId,
+        senderHostId,
         isRemoteRoom,
         remoteFilePreview,
         remoteProxySessionId,
@@ -323,7 +412,7 @@ export function collectGroupLightboxEntries({
 }: CollectGroupGalleryOptions): LightboxGalleryEntry[] {
   const out: LightboxGalleryEntry[] = [];
   const useCustomRpc = hasCustomGroupRpcTransport();
-  const memberThreadById = new Map(room.members.map((m) => [m.memberId, m.threadId]));
+  const memberById = new Map(room.members.map((m) => [m.memberId, m]));
 
   for (const msg of messages) {
     if (Array.isArray(msg.attachments)) {
@@ -341,15 +430,20 @@ export function collectGroupLightboxEntries({
       }
     }
     if (msg.content) {
-      const senderThreadId = msg.senderId ? memberThreadById.get(msg.senderId) : undefined;
+      const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
+      const senderThreadId = msg.senderThreadId ?? member?.threadId;
       const effectiveCwd =
-        (senderThreadId ? cwdOfThread?.(senderThreadId) : undefined) ?? room.defaultCwd;
+        (senderThreadId ? cwdOfThread?.(senderThreadId) : undefined) ??
+        member?.cwd ??
+        room.defaultCwd;
       collectGroupMarkdownImages(
         msg.content,
         {
           room,
           effectiveCwd,
+          member,
           threadId: senderThreadId,
+          senderHostId: msg.senderHostId,
           isRemoteRoom,
           remoteFilePreview,
           remoteProxySessionId,
@@ -365,14 +459,17 @@ export function collectGroupLightboxEntries({
 
   if (liveEntries !== undefined) {
     for (const live of liveEntries) {
-      if (!live.streamingText) continue;
-      const effectiveCwd = cwdOfThread?.(live.threadId) ?? room.defaultCwd;
+      const streamingText = live.activity.streamingText;
+      if (!streamingText) continue;
+      const threadId = live.member.threadId;
+      const effectiveCwd = cwdOfThread?.(threadId) ?? live.member.cwd ?? room.defaultCwd;
       collectGroupMarkdownImages(
-        live.streamingText,
+        streamingText,
         {
           room,
           effectiveCwd,
-          threadId: live.threadId,
+          member: live.member,
+          threadId,
           isRemoteRoom,
           remoteFilePreview,
           remoteProxySessionId,

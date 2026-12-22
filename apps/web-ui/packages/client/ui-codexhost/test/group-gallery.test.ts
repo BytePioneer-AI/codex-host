@@ -53,7 +53,8 @@ describe("collectGroupLightboxEntries & resolveGroupGalleryFileEntry", () => {
         roomId: "room-1",
         seq: 2,
         senderType: "agent",
-        senderId: "m1",
+        senderMemberId: "m1",
+        senderThreadId: "t1",
         content:
           "Compare ![plot](https://example.com/plot.png) and [desktop](file:///F:/demo/desktop.png) and [raw](file:///F:/demo/raw.tiff).",
         createdAt: 2,
@@ -65,9 +66,11 @@ describe("collectGroupLightboxEntries & resolveGroupGalleryFileEntry", () => {
       messages,
       liveEntries: [
         {
-          memberId: "m1",
-          threadId: "t1",
-          streamingText: "Live preview ![live](https://example.com/live.webp)",
+          member: baseRoom.members[0]!,
+          activity: {
+            streamingText: "Live preview ![live](https://example.com/live.webp)",
+          },
+          inGracePeriod: false,
         } as never,
       ],
       isRemoteRoom: false,
@@ -81,6 +84,89 @@ describe("collectGroupLightboxEntries & resolveGroupGalleryFileEntry", () => {
     expect(entries[0]?.key).toBe("group-att:web-image:1");
     expect(entries[2]?.filePath).toBe("F:/demo/desktop.png");
     expect(entries[3]?.src).toBe("https://example.com/live.webp");
+  });
+
+  it("uses senderThreadId/senderMemberId cwd and enforces per-sender remote preview rules in local groups", () => {
+    const mixedRoom: GroupRoom = {
+      ...baseRoom,
+      members: [
+        {
+          memberId: "m-local",
+          displayName: "Local",
+          harnessId: "codex",
+          threadId: "t-local",
+          status: "idle",
+          cwd: "F:/member-cwd",
+        } as never,
+        {
+          memberId: "m-remote-denied",
+          displayName: "RemoteDenied",
+          harnessId: "codex",
+          hostId: "remote-peer:peer-a",
+          remote: { hostId: "remote-peer:peer-a", filePreview: false },
+          threadId: "t-remote-1",
+          status: "idle",
+          cwd: "/srv/remote",
+        } as never,
+        {
+          memberId: "m-remote-allowed",
+          displayName: "RemoteAllowed",
+          harnessId: "codex",
+          hostId: "remote-peer:peer-b",
+          remote: { hostId: "remote-peer:peer-b", filePreview: true },
+          threadId: "t-remote-2",
+          status: "idle",
+          cwd: "/srv/remote",
+        } as never,
+      ],
+    };
+
+    const messages: GroupMessage[] = [
+      {
+        roomId: "room-1",
+        seq: 1,
+        senderType: "agent",
+        senderMemberId: "m-local",
+        content: "![local](shot.png)",
+        createdAt: 1,
+      } as unknown as GroupMessage,
+      {
+        roomId: "room-1",
+        seq: 2,
+        senderType: "agent",
+        senderMemberId: "m-remote-denied",
+        senderThreadId: "t-remote-1",
+        content: "![remote](/tmp/secret.png)",
+        createdAt: 2,
+      } as unknown as GroupMessage,
+      {
+        roomId: "room-1",
+        seq: 3,
+        senderType: "agent",
+        senderMemberId: "m-remote-allowed",
+        senderThreadId: "t-remote-2",
+        content: "![allowed](/tmp/ok.png)",
+        createdAt: 3,
+      } as unknown as GroupMessage,
+    ];
+
+    const entries = collectGroupLightboxEntries({
+      room: mixedRoom,
+      messages,
+      isRemoteRoom: false,
+      remoteAttachments: false,
+      remoteFilePreview: false,
+      remoteProxySessionId: undefined,
+      baseUri: "http://127.0.0.1:4400/",
+    });
+
+    // Local member resolves relative path against member cwd (not room.defaultCwd)
+    // Remote sender without filePreview is omitted; remote sender with filePreview uses remote proxy
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.src).toContain(encodeURIComponent("F:/member-cwd/shot.png"));
+    expect(entries.some((e) => e.src.includes("secret.png"))).toBe(false);
+    expect(entries[1]?.src).toContain("sessionId=t-remote-2");
+    expect(entries[1]?.src).toContain(encodeURIComponent("/tmp/ok.png"));
   });
 
   it("rejects unsafe or non-renderable file paths in resolveGroupGalleryFileEntry", () => {

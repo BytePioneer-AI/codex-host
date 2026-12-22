@@ -59,6 +59,16 @@ describe("extractMarkdownImages & path helpers", () => {
     expect(items[2]?.filePath).toBe("F:/demo/dark.png");
   });
 
+  it("extracts shortcut reference links pointing to local image files", () => {
+    const md = "See [shot]\n\n[shot]: file:///F:/demo/shot.png";
+    const items = extractMarkdownImages(md, {
+      resolveFileImage: (p) => `http://localhost:4400/api/file?path=${encodeURIComponent(p)}`,
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.filePath).toBe("F:/demo/shot.png");
+    expect(items[0]?.alt).toBe("shot");
+  });
+
   it("deduplicates adjacent identical gallery entries and matches by key, filePath, or URL", () => {
     const entries: LightboxGalleryEntry[] = [
       { key: "att:1", src: "blob:one", alt: "one" },

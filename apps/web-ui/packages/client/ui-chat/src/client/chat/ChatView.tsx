@@ -966,6 +966,7 @@ export function ChatView({
 
   return (
     <ImageLightboxGalleryProvider
+      scopeKey={sessionId}
       containerRef={frameRef}
       collectItems={collectGalleryItems}
       resolveFilePath={resolveGalleryFilePath}

@@ -10,6 +10,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -66,7 +67,7 @@ export interface LightboxGalleryEntry {
   /** Optional local/workspace file path for cross-entry matching. */
   readonly filePath?: string | undefined;
   /** Optional lazy URL loader when `src` is initially empty (e.g. scrolled-out history or RPC cache). */
-  readonly loadUrl?: (() => Promise<string>) | undefined;
+  readonly loadUrl?: (() => Promise<string | LightboxOriginalLease>) | undefined;
   /** Optional high-resolution original loader with deterministic lease cleanup. */
   readonly loadOriginal?: (() => Promise<LightboxOriginalLease>) | undefined;
   /** Optional element receiving focus when the lightbox closes. */
@@ -173,6 +174,8 @@ interface GallerySession {
 }
 
 export interface ImageLightboxGalleryProviderProps {
+  /** Optional conversation/room scope key; changing it closes any open lightbox session. */
+  readonly scopeKey?: string | undefined;
   /** Owning conversation/timeline root element monitored for `dsh:open-image-lightbox` events. */
   readonly containerRef?: RefObject<HTMLElement | null> | undefined;
   /** Optional imperative handle allowing the provider's owner to open images directly. */
@@ -193,6 +196,7 @@ export interface ImageLightboxGalleryProviderProps {
 }
 
 export function ImageLightboxGalleryProvider({
+  scopeKey,
   containerRef,
   galleryRef,
   collectItems,
@@ -208,11 +212,12 @@ export function ImageLightboxGalleryProvider({
   const [loadStatus, setLoadStatus] = useState<"idle" | "loading" | "error">("idle");
 
   const collectItemsRef = useRef(collectItems);
-  collectItemsRef.current = collectItems;
   const resolveFilePathRef = useRef(resolveFilePath);
-  resolveFilePathRef.current = resolveFilePath;
   const onInsertRef = useRef(onInsertAnnotatedImage);
-  onInsertRef.current = onInsertAnnotatedImage;
+
+  useEffect(() => {
+    setSession(null);
+  }, [scopeKey]);
 
   const openImage = useCallback((request: OpenLightboxImageRequest): boolean => {
     const collected = dedupeAdjacentGalleryEntries(collectItemsRef.current());
@@ -251,8 +256,20 @@ export function ImageLightboxGalleryProvider({
       return true;
     }
 
-    const candidate: LightboxGalleryEntry | undefined =
-      resolvedFromPath !== undefined
+    const hasExplicitFallbackSource =
+      request.fallbackEntry !== undefined &&
+      (request.fallbackEntry.src !== "" ||
+        request.fallbackEntry.loadUrl !== undefined ||
+        request.fallbackEntry.loadOriginal !== undefined);
+
+    const candidate: LightboxGalleryEntry | undefined = hasExplicitFallbackSource
+      ? {
+          ...request.fallbackEntry!,
+          alt: request.alt && request.alt !== "" ? request.alt : request.fallbackEntry!.alt,
+          fileName: request.fileName ?? request.fallbackEntry!.fileName,
+          returnFocusTarget: openerFocusTarget ?? request.fallbackEntry!.returnFocusTarget,
+        }
+      : resolvedFromPath !== undefined
         ? {
             ...resolvedFromPath,
             alt: request.alt && request.alt !== "" ? request.alt : resolvedFromPath.alt,
@@ -347,15 +364,26 @@ export function ImageLightboxGalleryProvider({
     }
 
     let alive = true;
-    let lease: LightboxOriginalLease | null = null;
+    let urlLease: LightboxOriginalLease | null = null;
+    let originalLease: LightboxOriginalLease | null = null;
 
     if (activeEntry.src === "" && activeEntry.loadUrl !== undefined) {
       setLoadStatus("loading");
       void activeEntry
         .loadUrl()
-        .then((url) => {
-          if (!alive) return;
-          setResolvedUrl(url);
+        .then((result) => {
+          if (typeof result === "string") {
+            if (!alive) return;
+            setResolvedUrl(result);
+            setLoadStatus("idle");
+            return;
+          }
+          if (!alive) {
+            result.release();
+            return;
+          }
+          urlLease = result;
+          setResolvedUrl(result.url);
           setLoadStatus("idle");
         })
         .catch(() => {
@@ -376,7 +404,7 @@ export function ImageLightboxGalleryProvider({
             resolved.release();
             return;
           }
-          lease = resolved;
+          originalLease = resolved;
           setOriginalUrl(resolved.url);
         })
         .catch(() => {
@@ -386,9 +414,13 @@ export function ImageLightboxGalleryProvider({
 
     return () => {
       alive = false;
-      if (lease !== null) {
-        lease.release();
-        lease = null;
+      if (urlLease !== null) {
+        urlLease.release();
+        urlLease = null;
+      }
+      if (originalLease !== null) {
+        originalLease.release();
+        originalLease = null;
       }
     };
   }, [activeEntry]);
@@ -416,11 +448,11 @@ export function ImageLightboxGalleryProvider({
       const ownerInsert = onInsertRef.current;
       if (ownerInsert === null) return false;
       if (ownerInsert !== undefined) return ownerInsert(file);
+      const candidateOrigin = activeEntry?.returnFocusTarget ?? session?.openerFocusTarget ?? null;
       const origin =
-        activeEntry?.returnFocusTarget ??
-        session?.openerFocusTarget ??
-        containerRef?.current ??
-        null;
+        candidateOrigin !== null && candidateOrigin.isConnected
+          ? candidateOrigin
+          : (containerRef?.current ?? candidateOrigin);
       return routeAnnotatedFileToComposer(file, origin);
     },
     [activeEntry, containerRef, session],
@@ -434,9 +466,14 @@ export function ImageLightboxGalleryProvider({
     () => ({ openImage }),
     [openImage],
   );
-  if (galleryRef !== undefined) {
-    galleryRef.current = contextValue;
-  }
+  useLayoutEffect(() => {
+    collectItemsRef.current = collectItems;
+    resolveFilePathRef.current = resolveFilePath;
+    onInsertRef.current = onInsertAnnotatedImage;
+    if (galleryRef !== undefined) {
+      galleryRef.current = contextValue;
+    }
+  });
 
   const totalCount = session?.items.length ?? 0;
   const displayAlt = activeEntry?.alt ?? "";
@@ -461,8 +498,9 @@ export function ImageLightboxGalleryProvider({
         labels={labels}
         onClose={close}
         navigation={
-          session !== null && totalCount > 1
+          session !== null && totalCount > 1 && activeEntry !== null
             ? {
+                itemKey: activeEntry.key,
                 previousLabel: labels.previous,
                 nextLabel: labels.next,
                 counter: `${session.index + 1} / ${totalCount}`,

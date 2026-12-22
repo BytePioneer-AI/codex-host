@@ -2066,6 +2066,7 @@ export const GroupComposer = memo(function GroupComposer({
             navigation={
               previewAttachmentIndex !== -1 && imageAttachments.length > 1
                 ? {
+                    itemKey: previewAttachment.id,
                     previousLabel: t("markdown.image.previous"),
                     nextLabel: t("markdown.image.next"),
                     counter: `${previewAttachmentIndex + 1} / ${imageAttachments.length}`,

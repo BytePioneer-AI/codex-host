@@ -200,7 +200,7 @@ describe("native RPC steering owner discovery", () => {
     expect(discoveries()).toBe(2);
     logged.mockRestore();
   });
-  it("stops heap discovery after repeated failures until the page or RPC owner changes", async () => {
+  it("stops heap discovery after repeated failures until the page changes", async () => {
     const f = fixture({ ambiguous: true });
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     let now = 1_000;
@@ -219,9 +219,12 @@ describe("native RPC steering owner discovery", () => {
 
       f.replaceManager();
       await discover();
-      expect(discoveries()).toBe(4);
+      expect(discoveries()).toBe(3);
 
       f.navigate();
+      await discover();
+      expect(discoveries()).toBe(4);
+      now += 5_000;
       await discover();
       expect(discoveries()).toBe(5);
     } finally {

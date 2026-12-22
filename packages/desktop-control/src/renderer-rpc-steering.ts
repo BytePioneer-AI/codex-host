@@ -29,24 +29,22 @@ export async function installRendererRpcSteeringDirect(
 ): Promise<boolean> {
   try {
     const token = crypto.randomUUID();
-    // The page owns the budget so a navigation or a new RPC manager permits discovery again.
+    // The page owns the budget so a new document or Realm permits discovery again.
     const attempt = await client.evaluate<number>(`(() => {
       const steering = window.__codexhostRpcSteeringV1;
       if (steering && steering.controller.forHost === steering.forHost) return 0;
       steering?.release();
       const routing=window.__codexhostHostRoutingV1;
-      const owners = [...new Set(['local', ...(routing?.knownHostIds?.() ?? [])])].sort()
-        .map(id => [id, routing?.forHost(id)?.manager])
-        .filter(([, manager]) => manager?.kind === 'main-process-rpc');
-      if (!owners.length) return 0;
+      const needed = ['local', ...(routing?.knownHostIds?.() ?? [])].some(
+        id => routing?.forHost(id)?.manager.kind === 'main-process-rpc'
+      );
+      if (!needed) return 0;
       const previous = window.__codexhostRpcSteeringDiscoveryV1;
-      const same = previous && previous.owners.length === owners.length &&
-        owners.every(([id, manager], index) => previous.owners[index][0] === id && previous.owners[index][1] === manager);
       const time = ${now()};
-      if (same && (previous.attempts >= ${MAX_DISCOVERY_ATTEMPTS} || time < previous.nextAt)) return 0;
-      const attempts = same ? previous.attempts + 1 : 1;
+      if (previous && (previous.attempts >= ${MAX_DISCOVERY_ATTEMPTS} || time < previous.nextAt)) return 0;
+      const attempts = previous ? previous.attempts + 1 : 1;
       window.__codexhostRpcSteeringDiscoveryV1 = {
-        owners, attempts, token: ${JSON.stringify(token)}, nextAt: time + ${DISCOVERY_LEASE_MS}
+        attempts, token: ${JSON.stringify(token)}, nextAt: time + ${DISCOVERY_LEASE_MS}
       };
       return attempts;
     })()`);

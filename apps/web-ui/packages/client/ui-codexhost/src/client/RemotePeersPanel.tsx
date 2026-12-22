@@ -1,9 +1,8 @@
 /** Remote peer host management: pair, test, reconnect, edit, and remove remote CodexHost peers. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Globe, Link2, Network, Pencil, Terminal } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, Globe, Link2, Pencil, Terminal } from "lucide-react";
 import {
   Button,
-  DisclosureRow,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconLoadingOutlineRegular,
@@ -12,8 +11,12 @@ import {
   IconTrashOutlineRegular,
   Menu,
   MenuItemButton,
+  SettingsGroup,
+  SettingsRow,
   Switch,
+  Tag,
   Tooltip,
+  settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   REMOTE_PEER_COLORS,
@@ -272,6 +275,7 @@ export function RemotePeersPanel({
   const [addModalTab, setAddModalTab] = useState<"standard" | "ssh" | null>(null);
   const [syncMeshOpen, setSyncMeshOpen] = useState(false);
   const [topologyExpanded, setTopologyExpanded] = useState(false);
+  const topologyPanelId = useId();
   const [openMenuPeerId, setOpenMenuPeerId] = useState<string | null>(null);
 
   const [reconnectingIds, setReconnectingIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -739,7 +743,7 @@ export function RemotePeersPanel({
           <Tooltip label={t("remotePeers.refresh")} side="bottom" delayMs={400}>
             <button
               type="button"
-              className={css.iconButton}
+              className={settingsControlStyles.iconButton}
               aria-label={t("remotePeers.refresh")}
               disabled={refreshing}
               onClick={() => void loadPeers("background", true, true)}
@@ -756,7 +760,7 @@ export function RemotePeersPanel({
           {hasEnabledPeers && (
             <Button
               variant="outline"
-              size="sm"
+              className={css.inlineAction}
               icon={<BidirectionalIcon size={14} />}
               onClick={() => setSyncMeshOpen(true)}
             >
@@ -764,8 +768,8 @@ export function RemotePeersPanel({
             </Button>
           )}
           <Button
-            variant="primary"
-            size="sm"
+            variant="tinted"
+            className={settingsControlStyles.tintedAction}
             icon={<IconPlusOutlineRegular size={14} />}
             onClick={() => setAddModalTab("standard")}
           >
@@ -795,28 +799,36 @@ export function RemotePeersPanel({
       )}
 
       {view.kind === "loading" ? (
-        <div role="status" aria-busy="true" className={css.surface}>
-          <span className={css.srOnly}>{t("remotePeers.loading")}</span>
-          {[0, 1].map((idx) => (
-            <div key={idx} className={css.peerSkeletonRow} aria-hidden="true">
-              <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonDot}`} />
-              <div className={css.peerSkeletonText}>
-                <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonName}`} />
-                <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonMeta}`} />
+        <SettingsGroup aria-label={t("remotePeers.loading")}>
+          <div role="status" aria-busy="true">
+            <span className={css.srOnly}>{t("remotePeers.loading")}</span>
+            {[0, 1].map((idx) => (
+              <div key={idx} className={css.peerSkeletonRow} aria-hidden="true">
+                <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonDot}`} />
+                <div className={css.peerSkeletonText}>
+                  <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonName}`} />
+                  <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonMeta}`} />
+                </div>
+                <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonToggle}`} />
               </div>
-              <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonToggle}`} />
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        </SettingsGroup>
       ) : view.kind === "failed" ? (
-        <div className={css.errorRow} role="alert">
-          <p className={css.error}>{t("remotePeers.loadFailed", { message: view.message })}</p>
-          <Button variant="outline" size="sm" onClick={() => void loadPeers("initial")}>
-            {t("remotePeers.retry")}
-          </Button>
-        </div>
+        <SettingsGroup aria-label={t("remotePeers.listTitle")}>
+          <div className={css.errorRow} role="alert">
+            <p className={css.error}>{t("remotePeers.loadFailed", { message: view.message })}</p>
+            <Button
+              variant="outline"
+              className={css.inlineAction}
+              onClick={() => void loadPeers("initial")}
+            >
+              {t("remotePeers.retry")}
+            </Button>
+          </div>
+        </SettingsGroup>
       ) : (
-        <section className={css.surface} aria-label={t("remotePeers.listTitle")}>
+        <SettingsGroup aria-label={t("remotePeers.listTitle")}>
           {(() => {
             const localDisplayName = view.localHostname?.trim() || t("remotePeers.local.badge");
             const localDefaultName = view.localDefaultHostname?.trim() ?? "";
@@ -833,59 +845,62 @@ export function RemotePeersPanel({
               .filter(Boolean)
               .join(" · ");
             return (
-              <div className={css.peerRow} data-local-computer-row>
-                <div className={css.peerMain}>
-                  <div className={css.peerIdentity}>
-                    <div className={css.peerNameRow}>
+              <SettingsRow
+                data-local-computer-row=""
+                title={
+                  <span className={css.peerTitleCore}>
+                    <span
+                      className={css.colorDot}
+                      data-color="green"
+                      data-state="connected"
+                      aria-hidden="true"
+                    />
+                    <span className={css.peerName}>{localDisplayName}</span>
+                  </span>
+                }
+                titleAccessory={
+                  <>
+                    {localOsKind !== "unknown" && localOsLabel !== undefined && (
                       <span
-                        className={css.colorDot}
-                        data-color="green"
-                        data-state="connected"
-                        aria-hidden="true"
-                      />
-                      <span className={css.peerName}>{localDisplayName}</span>
-                      {localOsKind !== "unknown" && localOsLabel !== undefined && (
-                        <span
-                          className={css.peerOsIcon}
-                          data-os={localOsKind}
-                          role="img"
-                          aria-label={localOsLabel}
-                          title={localOsLabel}
-                        >
-                          <PlatformOsIcon
-                            platform={view.localPlatform}
-                            size={localOsKind === "win32" ? 11 : 12}
-                          />
-                        </span>
-                      )}
-                      <span className={css.pairedBadge} data-local-badge="true">
-                        {t("remotePeers.local.badge")}
-                      </span>
-                    </div>
-                    {localMetaLine !== "" && (
-                      <div className={css.peerMetaRow}>
-                        <span className={css.peerMeta}>{localMetaLine}</span>
-                      </div>
-                    )}
-                  </div>
-                  <div className={css.peerActions}>
-                    <Tooltip label={t("remotePeers.action.edit")} side="top" delayMs={250}>
-                      <button
-                        type="button"
-                        className={css.iconButton}
-                        data-local-computer-edit
-                        aria-label={t("remotePeers.local.editAction", { name: localDisplayName })}
-                        onClick={() => {
-                          setActionError(null);
-                          setEditingLocal(true);
-                        }}
+                        className={css.peerOsIcon}
+                        data-os={localOsKind}
+                        role="img"
+                        aria-label={localOsLabel}
+                        title={localOsLabel}
                       >
-                        <Pencil size={14} strokeWidth={1.7} />
-                      </button>
-                    </Tooltip>
-                  </div>
-                </div>
-              </div>
+                        <PlatformOsIcon
+                          platform={view.localPlatform}
+                          size={localOsKind === "win32" ? 11 : 12}
+                        />
+                      </span>
+                    )}
+                    <Tag tone="neutral" className={css.peerTag}>
+                      <span data-local-badge="true">{t("remotePeers.local.badge")}</span>
+                    </Tag>
+                  </>
+                }
+                description={
+                  localMetaLine !== "" ? (
+                    <span className={css.peerMetaRow}>{localMetaLine}</span>
+                  ) : undefined
+                }
+                control={
+                  <Tooltip label={t("remotePeers.action.edit")} side="top" delayMs={250}>
+                    <button
+                      type="button"
+                      className={css.iconButton}
+                      data-local-computer-edit
+                      aria-label={t("remotePeers.local.editAction", { name: localDisplayName })}
+                      onClick={() => {
+                        setActionError(null);
+                        setEditingLocal(true);
+                      }}
+                    >
+                      <Pencil size={14} strokeWidth={1.7} />
+                    </button>
+                  </Tooltip>
+                }
+              />
             );
           })()}
           {view.peers.length === 0 ? (
@@ -895,8 +910,8 @@ export function RemotePeersPanel({
               <p className={css.emptyDescription}>{t("remotePeers.emptyDescription")}</p>
               <div className={css.emptyActions}>
                 <Button
-                  variant="primary"
-                  size="sm"
+                  variant="tinted"
+                  className={settingsControlStyles.tintedAction}
                   icon={<Link2 size={14} strokeWidth={1.7} />}
                   onClick={() => setAddModalTab("standard")}
                 >
@@ -904,7 +919,7 @@ export function RemotePeersPanel({
                 </Button>
                 <Button
                   variant="outline"
-                  size="sm"
+                  className={css.inlineAction}
                   icon={<Terminal size={14} strokeWidth={1.7} />}
                   onClick={() => setAddModalTab("ssh")}
                 >
@@ -968,341 +983,357 @@ export function RemotePeersPanel({
               const dotDescription = `${t(PEER_COLOR_LABEL[peerColor])} · ${t(STATE_LABEL[peer.state])}`;
               const hasUpgradeSlot = upgrading || upgradeSucceeded || outdated;
 
-              return (
-                <div
-                  key={peer.peerId}
-                  className={css.peerRow}
-                  data-peer-id={peer.peerId}
-                  data-peer-state={peer.state}
-                  data-recent={recentPeerIds.has(peer.peerId) || undefined}
-                >
-                  <div className={css.peerMain} data-has-upgrade={hasUpgradeSlot || undefined}>
-                    <div className={css.peerIdentity}>
-                      <div className={css.peerNameRow}>
-                        <span
-                          className={css.colorDot}
-                          data-color={peerColor}
-                          data-state={peer.state}
-                          role="img"
-                          aria-label={dotDescription}
-                          title={dotDescription}
-                        />
-                        <span className={css.peerName}>{peer.name}</span>
-                        {peerOsKind !== "unknown" && peerOsLabel !== undefined && (
-                          <span
-                            className={css.peerOsIcon}
-                            data-os={peerOsKind}
-                            role="img"
-                            aria-label={peerOsLabel}
-                            title={peerOsLabel}
-                          >
-                            <PlatformOsIcon
-                              platform={peer.platform}
-                              size={peerOsKind === "win32" ? 11 : 12}
-                            />
-                          </span>
-                        )}
-                        {sshPeer ? (
-                          <Tooltip
-                            label={t("remotePeers.ssh.encryptedTooltip")}
-                            side="top"
-                            delayMs={250}
-                          >
-                            <span className={css.sshTransportBadge} data-transport="ssh">
-                              <LockIcon size={10} />
-                              <span>{t(TRANSPORT_LABEL[peer.transportKind])}</span>
-                            </span>
-                          </Tooltip>
-                        ) : (
-                          <span className={css.transportWord}>
-                            {t(TRANSPORT_LABEL[peer.transportKind])}
-                          </span>
-                        )}
-                        {connected && peer.pairedBack === true && (
-                          <Tooltip
-                            label={t("remotePeers.pairedBack.tooltip")}
-                            side="top"
-                            delayMs={250}
-                          >
-                            <span className={css.pairedBadge} data-paired-back="true">
-                              <BidirectionalIcon size={11} />
-                              <span>{t("remotePeers.pairedBack.badge")}</span>
-                            </span>
-                          </Tooltip>
-                        )}
-                        {!connected && (
-                          <span className={css.stateText} data-state={peer.state}>
-                            {t(STATE_LABEL[peer.state])}
-                          </span>
-                        )}
-                      </div>
-                      <div className={css.peerMetaRow}>
-                        <span className={css.peerMeta} title={endpointDisplay}>
-                          {metaLine}
+              const rowIssues =
+                showLastError || (upgradeFailed && upgrade?.error) ? (
+                  <div className={css.peerIssues}>
+                    {showLastError && (
+                      <p className={css.peerErrorNote} role="alert" title={peer.lastError}>
+                        {peer.lastError}
+                      </p>
+                    )}
+                    {upgradeFailed && upgrade?.error && (
+                      <div
+                        className={css.peerUpdateFailureRow}
+                        role="alert"
+                        data-peer-upgrade-state="failed"
+                      >
+                        <span className={css.peerUpdateFailureText} title={upgrade.error}>
+                          {upgrade.error}
                         </span>
-                        {!sshPeer && !peer.encrypted && (
-                          <Tooltip
-                            label={t("remotePeers.plainHttpTooltip")}
-                            side="top"
-                            delayMs={250}
-                          >
-                            <span
-                              className={css.unlockIcon}
-                              role="img"
-                              aria-label={t("remotePeers.plainHttpTooltip")}
-                            >
-                              <UnlockIcon />
-                            </span>
-                          </Tooltip>
-                        )}
-                      </div>
-                    </div>
-
-                    {hasUpgradeSlot && (
-                      <div className={css.peerUpdateSlot}>
-                        {upgrading ? (
-                          <span
-                            className={css.updateStatusPill}
-                            data-tone="active"
-                            role="status"
-                            data-peer-upgrade-state={upgrade?.phase ?? "starting"}
-                          >
-                            <span className={css.spinner}>
-                              <IconLoadingOutlineRegular size={12} />
-                            </span>
-                            <span>{upgradePhaseLabel(upgrade, t)}</span>
-                          </span>
-                        ) : upgradeSucceeded ? (
-                          <Tooltip
-                            label={t("remotePeers.upgrade.succeededTooltip", {
-                              version:
-                                upgrade?.updatedVersion ?? peerVersion ?? latestVersion ?? "",
-                            })}
-                            side="top"
-                            delayMs={250}
-                          >
-                            <span
-                              className={css.updateStatusPill}
-                              data-tone="success"
-                              role="status"
-                              data-peer-upgrade-state="succeeded"
-                            >
-                              <CheckMarkIcon className={css.updateSuccessIcon} />
-                              <span>{t("remotePeers.upgrade.succeeded")}</span>
-                            </span>
-                          </Tooltip>
-                        ) : outdated && latestVersion ? (
-                          <Tooltip
-                            label={t("remotePeers.upgrade.tooltip", {
-                              current: peerVersion ?? "",
-                              latest: latestVersion,
-                            })}
-                            side="top"
-                            delayMs={250}
-                          >
+                        <div className={css.peerUpdateFailureActions}>
+                          {connected && (
                             <button
                               type="button"
-                              className={css.updateActionButton}
-                              data-peer-upgrade-action={peer.peerId}
-                              disabled={toggling || upgrading}
+                              className={css.peerUpdateRetryBtn}
+                              disabled={upgrading || toggling}
                               onClick={() => void handleUpgradePeer(peer)}
                             >
-                              <UpgradeArrowIcon size={12} />
-                              <span>
-                                {t("remotePeers.upgrade.buttonVersion", { version: latestVersion })}
-                              </span>
+                              {t("remotePeers.upgrade.retry")}
                             </button>
-                          </Tooltip>
-                        ) : null}
-                      </div>
-                    )}
-
-                    <div className={css.peerActions}>
-                      <Menu
-                        open={menuOpen}
-                        onClose={() => setOpenMenuPeerId(null)}
-                        portal
-                        align="end"
-                        autoFocus
-                        anchor={
+                          )}
                           <button
                             type="button"
-                            className={css.iconButton}
-                            aria-label={t("remotePeers.action.moreActions")}
-                            aria-haspopup="menu"
-                            aria-expanded={menuOpen}
+                            className={css.peerUpdateDismissBtn}
+                            aria-label={t("remotePeers.upgrade.dismiss")}
                             onClick={() =>
-                              setOpenMenuPeerId((current) =>
-                                current === peer.peerId ? null : peer.peerId,
+                              setDismissedUpgradeKeys((prev) =>
+                                new Set(prev).add(upgradeDismissKey),
                               )
                             }
                           >
-                            <IconEllipsisOutlineRegular size={16} />
+                            <CloseIcon size={11} />
                           </button>
-                        }
-                      >
-                        <div className={css.menuColorSection}>
-                          <span className={css.menuColorLabel}>{t("remotePeers.field.color")}</span>
-                          <PeerColorPicker
-                            value={peerColor}
-                            size="sm"
-                            disabled={toggling}
-                            t={t}
-                            onChange={(nextColor) => {
-                              setOpenMenuPeerId(null);
-                              void handleColorChange(peer, nextColor);
-                            }}
-                          />
                         </div>
-                        <div className={css.menuColorDivider} role="separator" />
-                        {adapter.canAddRemoteWorkspace && (
-                          <MenuItemButton
-                            icon={<IconPlusOutlineRegular size={14} />}
-                            disabled={!connected || toggling}
-                            onSelect={() => {
-                              setOpenMenuPeerId(null);
-                              dispatchOpenAddRemoteWorkspace(peer.hostId);
-                            }}
+                      </div>
+                    )}
+                  </div>
+                ) : undefined;
+
+              return (
+                <SettingsRow
+                  key={peer.peerId}
+                  className={css.peerSettingsRow}
+                  data-peer-id={peer.peerId}
+                  data-peer-state={peer.state}
+                  data-recent={recentPeerIds.has(peer.peerId) || undefined}
+                  title={
+                    <span className={css.peerTitleCore}>
+                      <span
+                        className={css.colorDot}
+                        data-color={peerColor}
+                        data-state={peer.state}
+                        role="img"
+                        aria-label={dotDescription}
+                        title={dotDescription}
+                      />
+                      <span className={css.peerName}>{peer.name}</span>
+                    </span>
+                  }
+                  titleAccessory={
+                    <>
+                      {peerOsKind !== "unknown" && peerOsLabel !== undefined && (
+                        <span
+                          className={css.peerOsIcon}
+                          data-os={peerOsKind}
+                          role="img"
+                          aria-label={peerOsLabel}
+                          title={peerOsLabel}
+                        >
+                          <PlatformOsIcon
+                            platform={peer.platform}
+                            size={peerOsKind === "win32" ? 11 : 12}
+                          />
+                        </span>
+                      )}
+                      {sshPeer ? (
+                        <Tooltip
+                          label={t("remotePeers.ssh.encryptedTooltip")}
+                          side="top"
+                          delayMs={250}
+                        >
+                          <Tag tone="neutral" className={css.peerTag}>
+                            <span className={css.tagInner} data-transport="ssh">
+                              <LockIcon size={10} />
+                              <span>{t(TRANSPORT_LABEL[peer.transportKind])}</span>
+                            </span>
+                          </Tag>
+                        </Tooltip>
+                      ) : (
+                        <span className={css.transportWord}>
+                          {t(TRANSPORT_LABEL[peer.transportKind])}
+                        </span>
+                      )}
+                      {connected && peer.pairedBack === true && (
+                        <Tooltip
+                          label={t("remotePeers.pairedBack.tooltip")}
+                          side="top"
+                          delayMs={250}
+                        >
+                          <Tag tone="neutral" className={css.peerTag}>
+                            <span className={css.tagInner} data-paired-back="true">
+                              <BidirectionalIcon size={11} />
+                              <span>{t("remotePeers.pairedBack.badge")}</span>
+                            </span>
+                          </Tag>
+                        </Tooltip>
+                      )}
+                      {!connected && (
+                        <span className={css.stateText} data-state={peer.state}>
+                          {t(STATE_LABEL[peer.state])}
+                        </span>
+                      )}
+                    </>
+                  }
+                  description={
+                    <span className={css.peerMetaRow}>
+                      <span className={css.peerMeta} title={endpointDisplay}>
+                        {metaLine}
+                      </span>
+                      {!sshPeer && !peer.encrypted && (
+                        <Tooltip label={t("remotePeers.plainHttpTooltip")} side="top" delayMs={250}>
+                          <span
+                            className={css.unlockIcon}
+                            role="img"
+                            aria-label={t("remotePeers.plainHttpTooltip")}
                           >
-                            {t("remotePeers.action.addWorkspace")}
-                          </MenuItemButton>
-                        )}
-                        {outdated && latestVersion && (
-                          <MenuItemButton
-                            icon={<UpgradeArrowIcon size={14} />}
-                            disabled={toggling || upgrading}
-                            onSelect={() => {
-                              setOpenMenuPeerId(null);
-                              void handleUpgradePeer(peer);
-                            }}
-                          >
-                            {t("remotePeers.upgrade.menuAction", { version: latestVersion })}
-                          </MenuItemButton>
-                        )}
-                        {canQuickPairBack && (
+                            <UnlockIcon />
+                          </span>
+                        </Tooltip>
+                      )}
+                    </span>
+                  }
+                  control={
+                    <div className={css.peerControls}>
+                      {hasUpgradeSlot && (
+                        <div className={css.peerUpdateSlot}>
+                          {upgrading ? (
+                            <span
+                              className={css.updateStatusPill}
+                              data-tone="active"
+                              role="status"
+                              data-peer-upgrade-state={upgrade?.phase ?? "starting"}
+                            >
+                              <span className={css.spinner}>
+                                <IconLoadingOutlineRegular size={12} />
+                              </span>
+                              <span>{upgradePhaseLabel(upgrade, t)}</span>
+                            </span>
+                          ) : upgradeSucceeded ? (
+                            <Tooltip
+                              label={t("remotePeers.upgrade.succeededTooltip", {
+                                version:
+                                  upgrade?.updatedVersion ?? peerVersion ?? latestVersion ?? "",
+                              })}
+                              side="top"
+                              delayMs={250}
+                            >
+                              <span
+                                className={css.updateStatusPill}
+                                data-tone="success"
+                                role="status"
+                                data-peer-upgrade-state="succeeded"
+                              >
+                                <CheckMarkIcon className={css.updateSuccessIcon} />
+                                <span>{t("remotePeers.upgrade.succeeded")}</span>
+                              </span>
+                            </Tooltip>
+                          ) : outdated && latestVersion ? (
+                            <Tooltip
+                              label={t("remotePeers.upgrade.tooltip", {
+                                current: peerVersion ?? "",
+                                latest: latestVersion,
+                              })}
+                              side="top"
+                              delayMs={250}
+                            >
+                              <button
+                                type="button"
+                                className={css.updateActionButton}
+                                data-peer-upgrade-action={peer.peerId}
+                                disabled={toggling || upgrading}
+                                onClick={() => void handleUpgradePeer(peer)}
+                              >
+                                <UpgradeArrowIcon size={12} />
+                                <span>
+                                  {t("remotePeers.upgrade.buttonVersion", {
+                                    version: latestVersion,
+                                  })}
+                                </span>
+                              </button>
+                            </Tooltip>
+                          ) : null}
+                        </div>
+                      )}
+                      <div className={css.peerActions}>
+                        <Menu
+                          open={menuOpen}
+                          onClose={() => setOpenMenuPeerId(null)}
+                          portal
+                          align="end"
+                          autoFocus
+                          anchor={
+                            <button
+                              type="button"
+                              className={css.iconButton}
+                              aria-label={t("remotePeers.action.moreActions")}
+                              aria-haspopup="menu"
+                              aria-expanded={menuOpen}
+                              onClick={() =>
+                                setOpenMenuPeerId((current) =>
+                                  current === peer.peerId ? null : peer.peerId,
+                                )
+                              }
+                            >
+                              <IconEllipsisOutlineRegular size={16} />
+                            </button>
+                          }
+                        >
+                          <div className={css.menuColorSection}>
+                            <span className={css.menuColorLabel}>
+                              {t("remotePeers.field.color")}
+                            </span>
+                            <PeerColorPicker
+                              value={peerColor}
+                              size="sm"
+                              disabled={toggling}
+                              t={t}
+                              onChange={(nextColor) => {
+                                setOpenMenuPeerId(null);
+                                void handleColorChange(peer, nextColor);
+                              }}
+                            />
+                          </div>
+                          <div className={css.menuColorDivider} role="separator" />
+                          {adapter.canAddRemoteWorkspace && (
+                            <MenuItemButton
+                              icon={<IconPlusOutlineRegular size={14} />}
+                              disabled={!connected || toggling}
+                              onSelect={() => {
+                                setOpenMenuPeerId(null);
+                                dispatchOpenAddRemoteWorkspace(peer.hostId);
+                              }}
+                            >
+                              {t("remotePeers.action.addWorkspace")}
+                            </MenuItemButton>
+                          )}
+                          {outdated && latestVersion && (
+                            <MenuItemButton
+                              icon={<UpgradeArrowIcon size={14} />}
+                              disabled={toggling || upgrading}
+                              onSelect={() => {
+                                setOpenMenuPeerId(null);
+                                void handleUpgradePeer(peer);
+                              }}
+                            >
+                              {t("remotePeers.upgrade.menuAction", { version: latestVersion })}
+                            </MenuItemButton>
+                          )}
+                          {canQuickPairBack && (
+                            <MenuItemButton
+                              icon={
+                                pairingBack ? (
+                                  <span className={css.spinner}>
+                                    <IconLoadingOutlineRegular size={14} />
+                                  </span>
+                                ) : (
+                                  <BidirectionalIcon size={14} />
+                                )
+                              }
+                              disabled={pairingBack || toggling}
+                              onSelect={() => {
+                                setOpenMenuPeerId(null);
+                                void handlePairBack(peer);
+                              }}
+                            >
+                              {t(
+                                pairingBack
+                                  ? "remotePeers.action.pairingBack"
+                                  : "remotePeers.action.pairBack",
+                              )}
+                            </MenuItemButton>
+                          )}
                           <MenuItemButton
                             icon={
-                              pairingBack ? (
+                              reconnecting ? (
                                 <span className={css.spinner}>
                                   <IconLoadingOutlineRegular size={14} />
                                 </span>
                               ) : (
-                                <BidirectionalIcon size={14} />
+                                <IconRefreshOutlineRegular size={14} />
                               )
                             }
-                            disabled={pairingBack || toggling}
+                            disabled={reconnecting || toggling || !peer.enabled}
                             onSelect={() => {
                               setOpenMenuPeerId(null);
-                              void handlePairBack(peer);
+                              void handleReconnect(peer);
                             }}
                           >
                             {t(
-                              pairingBack
-                                ? "remotePeers.action.pairingBack"
-                                : "remotePeers.action.pairBack",
+                              reconnecting
+                                ? "remotePeers.action.reconnecting"
+                                : "remotePeers.action.reconnect",
                             )}
                           </MenuItemButton>
-                        )}
-                        <MenuItemButton
-                          icon={
-                            reconnecting ? (
-                              <span className={css.spinner}>
-                                <IconLoadingOutlineRegular size={14} />
-                              </span>
-                            ) : (
-                              <IconRefreshOutlineRegular size={14} />
-                            )
-                          }
-                          disabled={reconnecting || toggling || !peer.enabled}
-                          onSelect={() => {
-                            setOpenMenuPeerId(null);
-                            void handleReconnect(peer);
-                          }}
-                        >
-                          {t(
-                            reconnecting
-                              ? "remotePeers.action.reconnecting"
-                              : "remotePeers.action.reconnect",
-                          )}
-                        </MenuItemButton>
-                        <MenuItemButton
-                          icon={<IconEditOutlineRegular size={14} />}
-                          onSelect={() => {
-                            setOpenMenuPeerId(null);
-                            setActionError(null);
-                            setEditingPeer(peer);
-                          }}
-                        >
-                          {t("remotePeers.action.edit")}
-                        </MenuItemButton>
-                        <MenuItemButton
-                          separatorBefore
-                          danger
-                          icon={<IconTrashOutlineRegular size={14} />}
-                          onSelect={() => {
-                            setOpenMenuPeerId(null);
-                            setRemoveError(null);
-                            setRemovingPeer(peer);
-                          }}
-                        >
-                          {t("remotePeers.action.remove")}
-                        </MenuItemButton>
-                      </Menu>
-                      <Switch
-                        checked={peer.enabled}
-                        disabled={toggling}
-                        label={toggleLabel}
-                        title={toggleLabel}
-                        className={css.peerSwitch}
-                        onChange={(next) => void handleToggleEnabled(peer, next)}
-                      />
-                    </div>
-                  </div>
-
-                  {showLastError && (
-                    <p className={css.peerErrorNote} role="alert" title={peer.lastError}>
-                      {peer.lastError}
-                    </p>
-                  )}
-
-                  {upgradeFailed && upgrade?.error && (
-                    <div
-                      className={css.peerUpdateFailureRow}
-                      role="alert"
-                      data-peer-upgrade-state="failed"
-                    >
-                      <span className={css.peerUpdateFailureText} title={upgrade.error}>
-                        {upgrade.error}
-                      </span>
-                      <div className={css.peerUpdateFailureActions}>
-                        {connected && (
-                          <button
-                            type="button"
-                            className={css.peerUpdateRetryBtn}
-                            disabled={upgrading || toggling}
-                            onClick={() => void handleUpgradePeer(peer)}
+                          <MenuItemButton
+                            icon={<IconEditOutlineRegular size={14} />}
+                            onSelect={() => {
+                              setOpenMenuPeerId(null);
+                              setActionError(null);
+                              setEditingPeer(peer);
+                            }}
                           >
-                            {t("remotePeers.upgrade.retry")}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className={css.peerUpdateDismissBtn}
-                          aria-label={t("remotePeers.upgrade.dismiss")}
-                          onClick={() =>
-                            setDismissedUpgradeKeys((prev) => new Set(prev).add(upgradeDismissKey))
-                          }
-                        >
-                          <CloseIcon size={11} />
-                        </button>
+                            {t("remotePeers.action.edit")}
+                          </MenuItemButton>
+                          <MenuItemButton
+                            separatorBefore
+                            danger
+                            icon={<IconTrashOutlineRegular size={14} />}
+                            onSelect={() => {
+                              setOpenMenuPeerId(null);
+                              setRemoveError(null);
+                              setRemovingPeer(peer);
+                            }}
+                          >
+                            {t("remotePeers.action.remove")}
+                          </MenuItemButton>
+                        </Menu>
+                        <Switch
+                          checked={peer.enabled}
+                          disabled={toggling}
+                          label={toggleLabel}
+                          title={toggleLabel}
+                          className={css.peerSwitch}
+                          onChange={(next) => void handleToggleEnabled(peer, next)}
+                        />
                       </div>
                     </div>
-                  )}
-                </div>
+                  }
+                  expanded={rowIssues}
+                />
               );
             })
           )}
-        </section>
+        </SettingsGroup>
       )}
 
       {view.kind === "ready" &&
@@ -1315,27 +1346,51 @@ export function RemotePeersPanel({
             t={t}
           />
         ) : (
-          <section className={css.topologyDisclosure} data-remote-peers-topology-disclosure>
-            <DisclosureRow
-              icon={<Network size={15} strokeWidth={1.7} />}
+          <SettingsGroup
+            aria-label={t("remotePeers.topology.title")}
+            data-remote-peers-topology-disclosure=""
+          >
+            <SettingsRow
               title={t("remotePeers.topology.title")}
-              open={topologyExpanded}
-              expandable
-              expandOnRowClick
-              onToggle={() => setTopologyExpanded((open) => !open)}
-              rowClassName={css.topologyDisclosureHeader}
-              titleClassName={css.topologyDisclosureTitle}
-            >
-              <div className={css.topologyDisclosureBody}>
-                <RemotePeersTopology
-                  peers={view.peers}
-                  {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
-                  recentEdgeKeys={recentEdgeKeys}
-                  t={t}
-                />
-              </div>
-            </DisclosureRow>
-          </section>
+              mainClassName={css.expandableRowMain}
+              onClick={(event) => {
+                if ((event.target as HTMLElement).closest("button, a, input")) return;
+                setTopologyExpanded((open) => !open);
+              }}
+              control={
+                <button
+                  type="button"
+                  className={css.rowChevronButton}
+                  aria-expanded={topologyExpanded}
+                  aria-controls={topologyPanelId}
+                  aria-label={t("remotePeers.topology.title")}
+                  onClick={() => setTopologyExpanded((open) => !open)}
+                >
+                  <ChevronDown
+                    size={15}
+                    strokeWidth={1.7}
+                    className={
+                      topologyExpanded
+                        ? settingsControlStyles.chevronOpen
+                        : settingsControlStyles.chevron
+                    }
+                  />
+                </button>
+              }
+              expanded={
+                topologyExpanded ? (
+                  <div id={topologyPanelId} className={css.topologyDisclosureBody}>
+                    <RemotePeersTopology
+                      peers={view.peers}
+                      {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
+                      recentEdgeKeys={recentEdgeKeys}
+                      t={t}
+                    />
+                  </div>
+                ) : undefined
+              }
+            />
+          </SettingsGroup>
         ))}
 
       {addModalTab !== null && (

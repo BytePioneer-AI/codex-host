@@ -812,8 +812,8 @@
       "font-size": 2
     },
     "apps/web-ui/packages/client/ui-primitives/src/SelectionCommentCard.module.css": {
-      "radius": 3,
-      "font-size": 7
+      "font-size": 7,
+      "radius": 2
     },
     "apps/web-ui/packages/client/ui-primitives/src/ShortcutKeys.module.css": {
       "font-size": 2,

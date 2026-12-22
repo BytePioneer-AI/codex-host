@@ -97,9 +97,9 @@ export const storageWorktreesEnglish: StorageWorktreesMessages =
     directoryTitle: "Worktree directory",
     directoryHelpLabel: "About managed worktree storage",
     directoryHelpLines: Object.freeze([
-      "New managed Git worktrees are stored outside the CodexHost data directory so build artifacts and dependencies do not bloat ~/.codexhost.",
-      "Repositories on another disk automatically stay on their own volume unless a unified custom directory or CODEXHOST_WORKTREES_DIR is set.",
-      "Changing this path applies to newly created worktrees only; existing worktrees and Threads remain untouched.",
+      "Stored outside ~/.codexhost by default so project dependencies don't bloat app data.",
+      "Cross-disk repos stay on their own drive unless a custom path is set.",
+      "Changes apply only to new worktrees; existing ones stay untouched.",
     ]),
     directoryEnvOverrideBadge: "CODEXHOST_WORKTREES_DIR",
     directoryEnvOverrideHint:
@@ -207,9 +207,9 @@ export const storageWorktreesChinese: StorageWorktreesMessages =
     directoryTitle: "Worktree 目录",
     directoryHelpLabel: "了解托管 Worktree 存储目录",
     directoryHelpLines: Object.freeze([
-      "新建托管 Git worktree 默认存放在 CodexHost 数据目录之外，避免项目依赖与构建产物撑大 ~/.codexhost。",
-      "位于其他磁盘或卷的仓库默认自动留在源卷（<卷根>/.codexhost-worktrees），设置自定义目录或 CODEXHOST_WORKTREES_DIR 后将统一使用指定目录。",
-      "更改目录仅影响之后新建的 worktree，不会移动已有 worktree 或影响既有会话。",
+      "默认独立存放在数据目录之外，避免项目依赖撑大 ~/.codexhost。",
+      "跨盘仓库默认留在各自磁盘，自定义目录后会统一存放。",
+      "更改路径仅对新建 Worktree 生效，不影响已有目录和会话。",
     ]),
     directoryEnvOverrideBadge: "CODEXHOST_WORKTREES_DIR",
     directoryEnvOverrideHint: "当前由环境变量 CODEXHOST_WORKTREES_DIR 接管，仅支持只读查看。",

@@ -223,9 +223,12 @@ function parseSshConfigFile(
         }
         case "port": {
           if (entry.port === undefined) {
-            const parsed = Number.parseInt(directive.args[0]!, 10);
-            if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
-              entry.port = parsed;
+            const rawPort = directive.args[0]!;
+            if (/^\d+$/u.test(rawPort)) {
+              const parsed = Number.parseInt(rawPort, 10);
+              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+                entry.port = parsed;
+              }
             }
           }
           break;

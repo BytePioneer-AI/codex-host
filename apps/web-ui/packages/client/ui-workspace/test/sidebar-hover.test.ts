@@ -257,6 +257,9 @@ describe("AnimatedRows stationary pointer hover recovery", () => {
       expect(rowA.dataset.hovered).toBe("true");
 
       // Pointer leaves the list before the row is removed (React synthesizes onPointerLeave from pointerout)
+      const rowB = rows[1]!;
+      env.document.elementFromPoint = () => rowB;
+
       act(() => {
         list.dispatchEvent(
           new env.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: null }),
@@ -264,13 +267,112 @@ describe("AnimatedRows stationary pointer hover recovery", () => {
       });
 
       renderList(["session:b"]);
-      const after = mockRowRects(container);
-      const rowB = after.rows[0]!;
-      env.document.elementFromPoint = () => rowB;
+      mockRowRects(container);
 
       act(() => {
         env.flushRaf();
       });
+      expect(rowB.dataset.hovered).toBeUndefined();
+    } finally {
+      act(() => root.unmount());
+      env.cleanup();
+    }
+  });
+
+  it("preserves restored hover across the scroll event caused by scroll compensation, while user scroll clears it", () => {
+    const env = setupDom(`<div id="root"></div>`);
+    const container = env.document.getElementById("root") as HTMLElement;
+    const root = createRoot(container);
+    let scrollCallbacks = 0;
+
+    const renderList = (keys: string[]) => {
+      act(() => {
+        root.render(
+          createElement(
+            AnimatedRows,
+            {
+              className: "list",
+              label: "Sessions",
+              rowKeys: keys,
+              ready: true,
+              resetKey: "r1",
+              onScroll: () => {
+                scrollCallbacks += 1;
+              },
+            },
+            keys.map((key) =>
+              createElement(
+                "div",
+                { key, "data-row-key": key },
+                createElement("button", { type: "button" }, key),
+              ),
+            ),
+          ),
+        );
+      });
+    };
+
+    try {
+      renderList(["session:above", "session:a", "session:b"]);
+      const { list, rows } = mockRowRects(container);
+      Object.defineProperty(list, "scrollHeight", { value: 600, configurable: true });
+      Object.defineProperty(list, "clientHeight", { value: 400, configurable: true });
+      list.scrollTop = 100;
+
+      const rowAbove = rows[0]!;
+      const rowA = rows[1]!;
+      const rowB = rows[2]!;
+      // Place rowAbove offscreen above viewport, rowA at viewport top=0 (anchor), rowB at top=36
+      rowAbove.getBoundingClientRect = () =>
+        ({ top: -36, bottom: 0, left: 0, right: 260, width: 260, height: 36 }) as DOMRect;
+      let rowARectReads = 0;
+      rowA.getBoundingClientRect = () => {
+        rowARectReads += 1;
+        // Before commit: top=0; after removing rowAbove (before scrollTop compensation): top=-36
+        const top = rowARectReads === 1 ? 0 : -36;
+        return { top, bottom: top + 36, left: 0, right: 260, width: 260, height: 36 } as DOMRect;
+      };
+      rowB.getBoundingClientRect = () =>
+        ({ top: 36, bottom: 72, left: 0, right: 260, width: 260, height: 36 }) as DOMRect;
+
+      act(() => {
+        const move = new env.window.MouseEvent("pointermove", {
+          bubbles: true,
+          clientX: 200,
+          clientY: 54,
+          buttons: 0,
+        });
+        Object.defineProperty(move, "pointerType", { value: "mouse" });
+        rowB.dispatchEvent(move);
+      });
+      expect(rowB.dataset.hovered).toBe("true");
+
+      env.document.elementFromPoint = () => rowB.querySelector("button");
+      renderList(["session:a", "session:b"]);
+
+      // restoreScroll compensated scrollTop from 100 -> 64 and restored hover on rowB
+      expect(list.scrollTop).toBe(64);
+      expect(rowB.dataset.hovered).toBe("true");
+
+      // Browser asynchronously fires scroll for the programmatic scrollTop compensation
+      act(() => {
+        list.dispatchEvent(new env.window.Event("scroll"));
+      });
+      expect(scrollCallbacks).toBe(1);
+      expect(rowB.dataset.hovered).toBe("true");
+      expect(list.dataset.glideActive).toBe("true");
+
+      // Subsequent user scroll moves scrollTop and clears hover + lastPointer
+      list.scrollTop = 120;
+      act(() => {
+        list.dispatchEvent(new env.window.Event("scroll"));
+      });
+      expect(scrollCallbacks).toBe(2);
+      expect(rowB.dataset.hovered).toBeUndefined();
+      expect(list.dataset.glideActive).toBeUndefined();
+
+      // A later list update does not resurrect hover after user scroll
+      renderList(["session:b"]);
       expect(rowB.dataset.hovered).toBeUndefined();
     } finally {
       act(() => root.unmount());

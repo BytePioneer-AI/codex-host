@@ -59,6 +59,8 @@ interface RowSnapshot {
   /** Viewport-space top of the anchor row before the commit, used to cancel scroll drift. */
   anchorViewportTop: number;
   anchorKey: string | null;
+  /** Scroll offset before the commit, used to recognize commit-induced scroll events. */
+  scrollTop: number;
   /** False before the first interaction or under prefers-reduced-motion: scroll still compensates, motion does not run. */
   animate: boolean;
 }
@@ -109,6 +111,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private glideVisible = false;
   private lastPointer: HoverPoint | null = null;
   private hoverSyncFrame: number | null = null;
+  private compensatedScrollTop: number | null = null;
 
   private get list(): RefObject<HTMLDivElement | null> {
     return this.props.scrollRef ?? this.localList;
@@ -142,6 +145,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       shouldAnimateFlip(previous.rowKeys.length, this.props.rowKeys.length) &&
       !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+    const scrollTop = list.scrollTop;
     const viewport = list.getBoundingClientRect();
     const nextKeys = new Set(this.props.rowKeys);
     if (!animate) {
@@ -151,6 +155,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         removed: new Map(),
         anchorViewportTop: anchor?.viewportTop ?? 0,
         anchorKey: anchor?.key ?? null,
+        scrollTop,
         animate: false,
       };
     }
@@ -186,7 +191,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       anchorViewportTop = row.rect.top - viewport.top;
       break;
     }
-    return { positions, removed, anchorViewportTop, anchorKey, animate };
+    return { positions, removed, anchorViewportTop, anchorKey, scrollTop, animate };
   }
 
   override componentDidUpdate(
@@ -319,18 +324,24 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
    * time and slide the anchor row out of view.
    */
   private restoreScroll(snapshot: RowSnapshot, list: HTMLDivElement): void {
-    if (snapshot.anchorKey === null) return;
-    const anchor = list.querySelector<HTMLElement>(
-      `[data-row-key="${CSS.escape(snapshot.anchorKey)}"]`,
-    );
-    if (anchor === null) return;
-    const delta =
-      anchor.getBoundingClientRect().top -
-      list.getBoundingClientRect().top -
-      snapshot.anchorViewportTop;
-    if (delta === 0) return;
-    const max = list.scrollHeight - list.clientHeight;
-    list.scrollTop = Math.min(Math.max(list.scrollTop + delta, 0), max);
+    if (snapshot.anchorKey !== null) {
+      const anchor = list.querySelector<HTMLElement>(
+        `[data-row-key="${CSS.escape(snapshot.anchorKey)}"]`,
+      );
+      if (anchor !== null) {
+        const delta =
+          anchor.getBoundingClientRect().top -
+          list.getBoundingClientRect().top -
+          snapshot.anchorViewportTop;
+        if (delta !== 0) {
+          const max = Math.max(0, list.scrollHeight - list.clientHeight);
+          list.scrollTop = Math.min(Math.max(list.scrollTop + delta, 0), max);
+        }
+      }
+    }
+    if (list.scrollTop !== snapshot.scrollTop) {
+      this.compensatedScrollTop = list.scrollTop;
+    }
   }
 
   /** Stop at the first surviving row intersecting the viewport instead of measuring every row in a large list. */
@@ -431,6 +442,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   private clearPointerAndHideGlide = (): void => {
     this.lastPointer = null;
+    this.compensatedScrollTop = null;
     this.hideGlide();
   };
 
@@ -531,6 +543,17 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   };
 
   private handleScroll: UIEventHandler<HTMLDivElement> = (event) => {
+    const compensatedScrollTop = this.compensatedScrollTop;
+    this.compensatedScrollTop = null;
+    if (
+      compensatedScrollTop !== null &&
+      this.list.current !== null &&
+      Math.abs(this.list.current.scrollTop - compensatedScrollTop) <= 0.5
+    ) {
+      if (this.lastPointer !== null) this.syncHoverAtLastPointer();
+      this.props.onScroll?.(event);
+      return;
+    }
     this.lastPointer = null;
     if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
     this.props.onScroll?.(event);

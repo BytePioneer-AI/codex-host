@@ -175,6 +175,7 @@ describe("InputTriggerController lexicon notifications", () => {
   it("clears launcher search query on refresh drill without modifying the Composer draft", async () => {
     let level: "root" | "model" | "thinking" = "root";
     const queries: string[] = [];
+    const seenLaunchers: Array<string | undefined> = [];
     const source: InputTriggerSource = {
       trigger: "#",
       name: "agents",
@@ -210,7 +211,8 @@ describe("InputTriggerController lexicon notifications", () => {
           item.label.toLowerCase().includes(q),
         );
       },
-      onPick: ({ action, candidate }) => {
+      onPick: ({ action, candidate, launcher }) => {
+        seenLaunchers.push(launcher);
         if (action === "drill") {
           if (candidate.value === "claude-code") level = "model";
           else if (candidate.value === "opus") level = "thinking";
@@ -246,6 +248,7 @@ describe("InputTriggerController lexicon notifications", () => {
       await Promise.resolve();
       await Promise.resolve();
 
+      expect(seenLaunchers).toEqual(["command"]);
       expect(controller.menu.getSnapshot().hit?.query).toBe("");
       expect(queries.at(-1)).toBe("");
       const modelGroup = controller.menu.getSnapshot().groups.find((g) => g.source === "agents");
@@ -259,6 +262,7 @@ describe("InputTriggerController lexicon notifications", () => {
       await Promise.resolve();
       await Promise.resolve();
 
+      expect(seenLaunchers).toEqual(["command", "command"]);
       expect(controller.menu.getSnapshot().hit?.query).toBe("");
       const thinkingGroup = controller.menu.getSnapshot().groups.find((g) => g.source === "agents");
       expect(thinkingGroup?.status).toBe("ready");

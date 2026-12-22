@@ -372,7 +372,7 @@ export function registerRemoteHostDelegation(ctx: Context, deps: RemoteHostDeleg
           const value = pick.candidate.value ?? "";
           const trigger = pick.trigger === "#" ? "#" : "@";
           const drillTransition = () =>
-            pick.span.end - pick.span.start > 1
+            pick.launcher === undefined && pick.span.end - pick.span.start > 1
               ? ({ text: trigger, continue: true } as const)
               : ("refresh" as const);
 

@@ -1296,6 +1296,33 @@ it("drills from Delegation Agents into on-demand Models (including Fast) and Thi
         "[@Claude Code · Sonnet 4.6](subagent://codexhost.claude-code/m/claude-sonnet-4-6)",
     },
   });
+
+  // 8. Drilling via command launcher with a non-empty text selection preserves the selection ("refresh").
+  expect(
+    agents.onPick({
+      trigger: "/",
+      launcher: "command",
+      candidate: rootRows[0]!,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "drill",
+      span: { start: 2, end: 9, draftRev: 4 },
+    }),
+  ).toBe("refresh");
+  expect(
+    agents.onPick({
+      trigger: "/",
+      launcher: "command",
+      candidate: { name: "Agents", value: "__agents_root__" },
+      session,
+      position: "inline",
+      via: "menu",
+      action: "drill",
+      span: { start: 2, end: 9, draftRev: 4 },
+    }),
+  ).toBe("refresh");
+  expect(inspectCalls).toHaveLength(2);
 });
 
 it("drills from Remote Hosts through Agent, Model, and Thinking without leaking local cwd", async () => {
@@ -1392,15 +1419,18 @@ it("drills from Remote Hosts through Agent, Model, and Thinking without leaking 
   const hosts = await remote.candidates(session, req());
   expect(hosts.map((item) => item.value)).toEqual(["host:remote-peer:peer-studio"]);
 
-  remote.onPick({
-    trigger: "@",
-    candidate: hosts[0]!,
-    session,
-    position: "inline",
-    via: "menu",
-    action: "drill",
-    span: { start: 0, end: 1, draftRev: 1 },
-  });
+  expect(
+    remote.onPick({
+      trigger: "/",
+      launcher: "command",
+      candidate: hosts[0]!,
+      session,
+      position: "inline",
+      via: "menu",
+      action: "drill",
+      span: { start: 2, end: 9, draftRev: 1 },
+    }),
+  ).toBe("refresh");
   const remoteAgents = await remote.candidates(session, req("", true));
   const piRow = remoteAgents.find((item) => item.value === "harness:remote-peer:peer-studio:pi")!;
   expect(piRow.drill).toBe(true);

@@ -744,6 +744,7 @@ export class InputTriggerController {
     if (candidate.disabledReason !== undefined) return;
     const outcome = src.onPick({
       trigger: hit.trigger,
+      launcher: this.launcher.getSnapshot() ?? undefined,
       candidate,
       session: this.project(),
       position: hit.position,

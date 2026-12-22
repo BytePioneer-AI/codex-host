@@ -122,11 +122,12 @@ export function dedupeAdjacentGalleryEntries(
     const prev = out.at(-1);
     if (prev !== undefined) {
       const sameKey = prev.key === entry.key;
-      const sameUrl =
-        prev.src !== "" &&
-        entry.src !== "" &&
-        normalizeLightboxImageUrl(prev.src) === normalizeLightboxImageUrl(entry.src);
+      const prevUrl = prev.src !== "" ? normalizeLightboxImageUrl(prev.src) : "";
+      const entryUrl = entry.src !== "" ? normalizeLightboxImageUrl(entry.src) : "";
+      const sameUrl = prevUrl !== "" && entryUrl !== "" && prevUrl === entryUrl;
+      const hasDistinctUrls = prevUrl !== "" && entryUrl !== "" && prevUrl !== entryUrl;
       const samePath =
+        !hasDistinctUrls &&
         prev.filePath !== undefined &&
         entry.filePath !== undefined &&
         normalizeGalleryFilePath(prev.filePath) === normalizeGalleryFilePath(entry.filePath);

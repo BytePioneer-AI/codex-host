@@ -163,8 +163,11 @@ function resolveSenderRemoteContext(options: {
     peersByHostId,
   } = options;
   const matchedMember =
-    member ??
-    (threadId !== undefined ? room.members.find((m) => m.threadId === threadId) : undefined);
+    member !== undefined && (threadId === undefined || member.threadId === threadId)
+      ? member
+      : threadId !== undefined
+        ? room.members.find((m) => m.threadId === threadId)
+        : undefined;
   const matchedMemberHost =
     matchedMember !== undefined
       ? resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId)
@@ -432,9 +435,11 @@ export function collectGroupLightboxEntries({
     if (msg.content) {
       const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
       const senderThreadId = msg.senderThreadId ?? member?.threadId;
+      const memberMatchesSenderThread =
+        !msg.senderThreadId || member?.threadId === msg.senderThreadId;
       const effectiveCwd =
         (senderThreadId ? cwdOfThread?.(senderThreadId) : undefined) ??
-        member?.cwd ??
+        (memberMatchesSenderThread ? member?.cwd : undefined) ??
         room.defaultCwd;
       collectGroupMarkdownImages(
         msg.content,

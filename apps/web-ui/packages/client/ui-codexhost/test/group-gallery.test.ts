@@ -169,6 +169,51 @@ describe("collectGroupLightboxEntries & resolveGroupGalleryFileEntry", () => {
     expect(entries[1]?.src).toContain(encodeURIComponent("/tmp/ok.png"));
   });
 
+  it("keeps historical local message images when senderMemberId was rebound to a remote host", () => {
+    const reboundRoom: GroupRoom = {
+      ...baseRoom,
+      defaultCwd: "F:/room-local",
+      members: [
+        {
+          memberId: "m-rebound",
+          displayName: "Rebound",
+          harnessId: "codex",
+          hostId: "remote-peer:peer-x",
+          remote: { hostId: "remote-peer:peer-x", filePreview: false },
+          threadId: "t-remote-new",
+          status: "idle",
+          cwd: "/srv/remote-new",
+        } as never,
+      ],
+    };
+
+    const messages: GroupMessage[] = [
+      {
+        roomId: "room-1",
+        seq: 1,
+        senderType: "agent",
+        senderMemberId: "m-rebound",
+        senderThreadId: "t-local-old",
+        content: "![history](shot.png)",
+        createdAt: 1,
+      } as unknown as GroupMessage,
+    ];
+
+    const entries = collectGroupLightboxEntries({
+      room: reboundRoom,
+      messages,
+      isRemoteRoom: false,
+      remoteAttachments: false,
+      remoteFilePreview: false,
+      remoteProxySessionId: undefined,
+      baseUri: "http://127.0.0.1:4400/",
+    });
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.src).toContain(encodeURIComponent("F:/room-local/shot.png"));
+    expect(entries[0]?.src).not.toContain(encodeURIComponent("/srv/remote-new"));
+  });
+
   it("rejects unsafe or non-renderable file paths in resolveGroupGalleryFileEntry", () => {
     const ok = resolveGroupGalleryFileEntry({
       room: baseRoom,

@@ -179,7 +179,9 @@ export function ImageLightbox({
   const sessionIdRef = useRef(sessionId);
   const [annotatorCommitting, setAnnotatorCommitting] = useState(false);
   const annotatorCommittingRef = useRef(false);
-  const handleAnnotatorCommittingChange = (next: boolean): void => {
+  const overlayKeyRef = useRef<string | number | null>(null);
+  const handleAnnotatorCommittingChange = (ownerKey: string | number, next: boolean): void => {
+    if (!activeOpenRef.current || overlayKeyRef.current !== ownerKey) return;
     annotatorCommittingRef.current = next;
     setAnnotatorCommitting(next);
   };
@@ -195,28 +197,40 @@ export function ImageLightbox({
   }
 
   const lastSnapshotRef = useRef<LightboxSnapshot | null>(null);
+  const snapshot = activeOpen
+    ? { src, alt, labels, annotate, navigation, fallback }
+    : lastSnapshotRef.current;
+  const annotatable = snapshot?.annotate !== undefined && snapshot.src !== "";
+  const nav = snapshot?.navigation;
+  const overlayKey =
+    snapshot === null
+      ? null
+      : nav !== undefined
+        ? `${sessionId}:${nav.itemKey ?? snapshot.src}`
+        : sessionId;
   useLayoutEffect(() => {
     returnFocusTargetRef.current = returnFocusTarget ?? null;
     navigationRef.current = navigation;
     onCloseRef.current = onClose;
     activeOpenRef.current = activeOpen;
     sessionIdRef.current = sessionId;
+    if (overlayKeyRef.current !== overlayKey || !activeOpen) {
+      annotatorCommittingRef.current = false;
+    }
+    overlayKeyRef.current = overlayKey;
     if (activeOpen) {
       lastSnapshotRef.current = { src, alt, labels, annotate, navigation, fallback };
     }
   });
   useEffect(() => {
+    annotatorCommittingRef.current = false;
+    setAnnotatorCommitting(false);
+  }, [activeOpen, overlayKey]);
+  useEffect(() => {
     if (!mounted) {
       lastSnapshotRef.current = null;
-      annotatorCommittingRef.current = false;
-      setAnnotatorCommitting(false);
     }
   }, [mounted]);
-
-  const snapshot = activeOpen
-    ? { src, alt, labels, annotate, navigation, fallback }
-    : lastSnapshotRef.current;
-  const annotatable = snapshot?.annotate !== undefined && snapshot.src !== "";
 
   useBackDismiss(closeRef, activeOpen, onClose);
 
@@ -315,7 +329,7 @@ export function ImageLightbox({
   const portalContainer = usePortalContainer();
   if (!mounted || snapshot === null) return null;
 
-  const nav = snapshot.navigation;
+  const activeOverlayKey = overlayKey ?? sessionId;
 
   return createPortal(
     <div
@@ -353,7 +367,7 @@ export function ImageLightbox({
           />
           {snapshot.annotate !== undefined && (
             <ImageAnnotatorOverlay
-              key={nav !== undefined ? `${sessionId}:${nav.itemKey ?? snapshot.src}` : sessionId}
+              key={activeOverlayKey}
               imageRef={imageRef}
               dialogRef={viewRef}
               src={snapshot.src}
@@ -362,7 +376,7 @@ export function ImageLightbox({
               hasNavigation={nav !== undefined}
               onInsert={snapshot.annotate.onInsert}
               onReplace={snapshot.annotate.onReplace}
-              onCommittingChange={handleAnnotatorCommittingChange}
+              onCommittingChange={(next) => handleAnnotatorCommittingChange(activeOverlayKey, next)}
               onClose={() => {
                 if (activeOpenRef.current && sessionIdRef.current === sessionId) {
                   onCloseRef.current();

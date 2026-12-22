@@ -88,6 +88,32 @@ describe("extractMarkdownImages & path helpers", () => {
       findGalleryEntryIndex(deduped, { src: "http://localhost/api/file?path=F%3A%2Fa.png&load=5" }),
     ).toBe(1);
   });
+
+  it("preserves adjacent entries sharing a relative filePath when both have distinct URLs", () => {
+    const entries: LightboxGalleryEntry[] = [
+      {
+        key: "url:http://localhost/api/file?path=F%3A%2Fmember-a%2Fshot.png",
+        src: "http://localhost/api/file?path=F%3A%2Fmember-a%2Fshot.png",
+        alt: "member-a shot",
+        filePath: "shot.png",
+      },
+      {
+        key: "url:http://localhost/api/file?path=F%3A%2Fmember-b%2Fshot.png",
+        src: "http://localhost/api/file?path=F%3A%2Fmember-b%2Fshot.png",
+        alt: "member-b shot",
+        filePath: "shot.png",
+      },
+      {
+        key: "group-path:shot.png",
+        src: "",
+        alt: "lazy shot",
+        filePath: "shot.png",
+      },
+    ];
+    const deduped = dedupeAdjacentGalleryEntries(entries);
+    expect(deduped).toHaveLength(2);
+    expect(deduped.map((e) => e.alt)).toEqual(["member-a shot", "member-b shot"]);
+  });
 });
 
 function GalleryTrigger() {

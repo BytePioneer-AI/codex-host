@@ -897,7 +897,6 @@ export default function ImageAnnotator({
     imageRef,
     probePixelReadability,
     src,
-    styleOpen,
     syncViewportCanvasAndImage,
   ]);
 
@@ -1041,8 +1040,10 @@ export default function ImageAnnotator({
         if (mountedRef.current) handleExportError(error);
       } finally {
         committingRef.current = false;
-        onCommittingChange?.(false);
-        if (mountedRef.current) setCommitting(false);
+        if (mountedRef.current) {
+          onCommittingChange?.(false);
+          setCommitting(false);
+        }
       }
     },
     [

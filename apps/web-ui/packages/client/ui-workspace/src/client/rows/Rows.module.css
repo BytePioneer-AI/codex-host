@@ -958,6 +958,9 @@
     .time:not(.timeStatus):not(:has([data-host-id])) {
     max-width: 56px;
     opacity: 0.78;
+    /* Keep clipped while max-width transitions from 0 so the timestamp cannot
+       overflow the row edge and flash a horizontal scrollbar on .list. */
+    overflow: hidden;
     pointer-events: none;
   }
 

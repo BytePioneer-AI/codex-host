@@ -5312,14 +5312,40 @@ export function installRendererBindingProbe(
   window.addEventListener("codexhost:draft-workspace", onDraftWorkspace);
   window.addEventListener("codexhost:renderer-adapter-status", onAdapterStatus);
   window.addEventListener("focus", onWindowFocus);
-  const mentionHostIdForEditor = (editor: HTMLElement): string | null => {
+  const mentionContextForEditor = (
+    editor: HTMLElement,
+  ): {
+    readonly hostId: string | null;
+    readonly threadId: HostThreadId | null;
+    readonly draftCwd: string | undefined;
+    readonly scopeKey: string;
+  } => {
     const composer = composerForElement(editor);
     const mounted = composer ? mountedByComposer.get(composer) : undefined;
-    if (mounted && threadIdFromComposerModelTarget(mounted.modelTarget)) {
-      return mounted.hostId;
+    const threadId = mounted ? threadIdFromComposerModelTarget(mounted.modelTarget) : null;
+    const hostId = mounted && threadId ? mounted.hostId : activeModelHostId(composer ?? undefined);
+    if (threadId) {
+      return {
+        hostId,
+        threadId,
+        draftCwd: undefined,
+        scopeKey: `${hostId ?? "local"}\0thread:${threadId}`,
+      };
     }
-    return activeModelHostId(composer ?? undefined);
+    const draftId = mounted ? draftIdFromComposerModelTarget(mounted.modelTarget) : null;
+    const draftCwd =
+      mounted && composer
+        ? nativeDraftWorkspaces.resolve({ composer, hostId, draftId })?.cwd
+        : undefined;
+    return {
+      hostId,
+      threadId: null,
+      draftCwd,
+      scopeKey: `${hostId ?? "local"}\0draft:${draftId ?? ""}\0${draftCwd ?? ""}`,
+    };
   };
+  const mentionHostIdForEditor = (editor: HTMLElement): string | null =>
+    mentionContextForEditor(editor).hostId;
   delegationMention = installRendererDelegationMention(document, {
     readSkills: (editor) => skillLibrary.read(editor),
     onClose: () => skillLibrary.close(),
@@ -5359,6 +5385,23 @@ export function installRendererBindingProbe(
           const plugin = mounted?.hostId ? pluginForHost(mounted.hostId, agent) : undefined;
           return { agent, label: rendererAgentLabel(agent, plugin), ...(plugin ? { plugin } : {}) };
         });
+    },
+    readTargetScopeKey: (editor) => mentionContextForEditor(editor).scopeKey,
+    inspectTarget: async (editor, target, inspectOptions) => {
+      const context = mentionContextForEditor(editor);
+      if (!context.hostId) throw new Error("Host unavailable");
+      const client = modelClientForHost(context.hostId);
+      if (!client) throw new Error("Host client unavailable");
+      // Existing threads resolve their own cwd via `thread/read`; drafts use
+      // only a confirmed per-draft workspace so another thread's cwd cannot leak.
+      const cwd = context.threadId
+        ? ((await client.readThreadCwd?.(context.threadId).catch(() => null)) ?? undefined)
+        : context.draftCwd;
+      return await client.inspectHarness({
+        harnessId: harnessIdSchema.parse(target.agent),
+        ...(cwd ? { cwd } : {}),
+        ...(inspectOptions?.refresh ? { refresh: true } : {}),
+      });
     },
     isComposerEditor: (editor) => {
       const composer = composerForElement(editor);

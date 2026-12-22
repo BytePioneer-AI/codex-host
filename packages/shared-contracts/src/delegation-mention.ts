@@ -16,16 +16,114 @@ export const REMOTE_DELEGATION_MENTION_PATH_PREFIX = "subagent://codexhost-remot
 
 const HARNESS_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
 const DELEGATION_HOST_ID_PATTERN = /^(?:local|remote-peer:[a-zA-Z0-9_-]{1,64})$/u;
+const DELEGATION_MODEL_MAX_LENGTH = 512;
+const DELEGATION_THINKING_MAX_LENGTH = 128;
+const DELEGATION_MODEL_INVALID_RE = /[`\u0000-\u001f\u007f]/u;
+const DELEGATION_THINKING_PATTERN = /^[A-Za-z0-9._~-]+$/u;
 const MENTION_LINK_PATTERN =
-  /\[@([^\]\n]+)\]\((<)?(?:subagent:\/\/codexhost\.([a-z0-9][a-z0-9-]*)|subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*))?|subagent:\/\/codexhost-role\/([a-z0-9][a-z0-9-]{0,63}))(>)?\)/gu;
+  /\[@([^\]\n]+)\]\((<)?(?:subagent:\/\/codexhost\.([a-z0-9][a-z0-9-]*)(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?|subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*)(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?)?|subagent:\/\/codexhost-role\/([a-z0-9][a-z0-9-]{0,63}))(>)?\)/gu;
 
-export interface DelegationMention {
+export interface DelegationMentionPathOptions {
+  /** Explicit Model Ref string passed to `--model` (e.g. `claude-opus-4-6`, `gpt-5.4~fast`). */
+  model?: string;
+  /** Explicit Thinking Option ID passed to `--thinking` (e.g. `high`, `xhigh`). */
+  thinking?: string;
+}
+
+export interface DelegationMention extends DelegationMentionPathOptions {
   /** Target Harness ID; omitted for host-only remote delegation mentions. */
   harnessId?: string;
   /** Target remote Host ID (`remote-peer:<peerId>` or `local` before peer translation); omitted for current-host mentions. */
   hostId?: string;
   roleSlug?: string;
   label: string;
+}
+
+export function isValidDelegationModel(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= DELEGATION_MODEL_MAX_LENGTH &&
+    value.trim().length > 0 &&
+    !DELEGATION_MODEL_INVALID_RE.test(value)
+  );
+}
+
+export function isValidDelegationThinking(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= DELEGATION_THINKING_MAX_LENGTH &&
+    DELEGATION_THINKING_PATTERN.test(value)
+  );
+}
+
+/** Pure browser-safe Model Ref formatter (`id`, `id~fast`, or `id~ultrafast`) matching CLI `--model`. */
+export function formatDelegationModelRef(ref: {
+  readonly id: string;
+  readonly serviceTier?: "priority" | "ultrafast" | undefined;
+}): string {
+  const formatted =
+    ref.serviceTier === "priority"
+      ? `${ref.id}~fast`
+      : ref.serviceTier === "ultrafast"
+        ? `${ref.id}~ultrafast`
+        : ref.id;
+  if (!isValidDelegationModel(formatted)) {
+    throw new Error(`Invalid delegation mention Model: ${formatted}`);
+  }
+  return formatted;
+}
+
+function encodeMentionPathSegment(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/gu,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function delegationMentionOptionsSuffix(options?: DelegationMentionPathOptions): string {
+  if (!options) return "";
+  let suffix = "";
+  if (options.model !== undefined) {
+    if (!isValidDelegationModel(options.model)) {
+      throw new Error(`Invalid delegation mention Model: ${options.model}`);
+    }
+    suffix += `/m/${encodeMentionPathSegment(options.model)}`;
+  }
+  if (options.thinking !== undefined) {
+    if (!isValidDelegationThinking(options.thinking)) {
+      throw new Error(`Invalid delegation mention Thinking: ${options.thinking}`);
+    }
+    suffix += `/t/${encodeMentionPathSegment(options.thinking)}`;
+  }
+  return suffix;
+}
+
+function decodeMentionOptions(
+  rawModel: string | undefined,
+  rawThinking: string | undefined,
+): DelegationMentionPathOptions | null {
+  let model: string | undefined;
+  let thinking: string | undefined;
+  if (rawModel !== undefined) {
+    try {
+      model = decodeURIComponent(rawModel);
+    } catch {
+      return null;
+    }
+    if (!isValidDelegationModel(model)) return null;
+  }
+  if (rawThinking !== undefined) {
+    try {
+      thinking = decodeURIComponent(rawThinking);
+    } catch {
+      return null;
+    }
+    if (!isValidDelegationThinking(thinking)) return null;
+  }
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(thinking === undefined ? {} : { thinking }),
+  };
 }
 
 export function roleDelegationMentionPath(roleSlug: string): string {
@@ -35,27 +133,38 @@ export function roleDelegationMentionPath(roleSlug: string): string {
   return `${ROLE_DELEGATION_MENTION_PATH_PREFIX}${roleSlug}`;
 }
 
-export function delegationMentionPath(harnessId: string): string {
+export function delegationMentionPath(
+  harnessId: string,
+  options?: DelegationMentionPathOptions,
+): string {
   if (!HARNESS_ID_PATTERN.test(harnessId)) {
     throw new Error(`Invalid delegation mention Harness id: ${harnessId}`);
   }
-  return `${DELEGATION_MENTION_PATH_PREFIX}${harnessId}`;
+  return `${DELEGATION_MENTION_PATH_PREFIX}${harnessId}${delegationMentionOptionsSuffix(options)}`;
 }
 
-export function remoteDelegationMentionPath(hostId: string, harnessId?: string): string {
+export function remoteDelegationMentionPath(
+  hostId: string,
+  harnessId?: string,
+  options?: DelegationMentionPathOptions,
+): string {
   if (!DELEGATION_HOST_ID_PATTERN.test(hostId)) {
     throw new Error(`Invalid delegation mention Host id: ${hostId}`);
   }
-  if (harnessId !== undefined && !HARNESS_ID_PATTERN.test(harnessId)) {
+  if (harnessId === undefined) {
+    if (options?.model !== undefined || options?.thinking !== undefined) {
+      throw new Error("Delegation mention model/thinking requires harnessId");
+    }
+    return `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodeURIComponent(hostId)}`;
+  }
+  if (!HARNESS_ID_PATTERN.test(harnessId)) {
     throw new Error(`Invalid delegation mention Harness id: ${harnessId}`);
   }
   const encodedHost = encodeURIComponent(hostId);
-  return harnessId === undefined
-    ? `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodedHost}`
-    : `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodedHost}/${harnessId}`;
+  return `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodedHost}/${harnessId}${delegationMentionOptionsSuffix(options)}`;
 }
 
-function sanitizeLabel(label: string): string {
+export function sanitizeDelegationMentionLabel(label: string): string {
   const cleaned = label
     .replace(/[[\]()\n\r]+/gu, " ")
     .replace(/\s+/gu, " ")
@@ -63,15 +172,62 @@ function sanitizeLabel(label: string): string {
   return cleaned.length > 0 ? cleaned : "agent";
 }
 
+/**
+ * Disambiguate colliding sanitized display labels within one Harness catalog by
+ * appending the Model Ref only to colliding entries, so multiple configurations
+ * of the same Harness keep unique `@Label` chips that round-trip cleanly on edit.
+ */
+export function disambiguateDelegationModelLabels<
+  T extends { readonly label: string; readonly ref: string },
+>(models: readonly T[]): T[] {
+  const counts = new Map<string, number>();
+  for (const model of models) {
+    const key = sanitizeDelegationMentionLabel(model.label);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const hasCollision = [...counts.values()].some((count) => count > 1);
+  if (!hasCollision) return [...models];
+  const withRef = models.map((model) => {
+    const key = sanitizeDelegationMentionLabel(model.label);
+    if ((counts.get(key) ?? 0) <= 1) return model;
+    return { ...model, label: `${model.label} · ${model.ref}` };
+  });
+  // Guard against adversarial refs that collide again after label sanitization (e.g. `a(1)` vs `a[1]`).
+  const seen = new Map<string, number>();
+  return withRef.map((model) => {
+    const key = sanitizeDelegationMentionLabel(model.label);
+    const ordinal = (seen.get(key) ?? 0) + 1;
+    seen.set(key, ordinal);
+    return ordinal === 1 ? model : { ...model, label: `${model.label} #${ordinal}` };
+  });
+}
+
+const CONFIG_SUFFIX_PATTERN = /^(?:\/m\/([A-Za-z0-9._~%-]+))?(?:\/t\/([A-Za-z0-9._~%-]+))?$/u;
+
+/** Validate an optional `/m/<encModel>` and/or `/t/<encThinking>` carrier suffix. */
+export function isValidDelegationMentionConfigSuffix(suffix: string): boolean {
+  if (suffix === "") return true;
+  const match = CONFIG_SUFFIX_PATTERN.exec(suffix);
+  if (!match) return false;
+  return decodeMentionOptions(match[1], match[2]) !== null;
+}
+
 /** Markdown carrier Desktop restores into a native agent mention chip. */
 export function formatDelegationMentionLink(mention: DelegationMention): string {
   let path: string;
-  if (mention.roleSlug !== undefined) path = roleDelegationMentionPath(mention.roleSlug);
-  else if (mention.hostId !== undefined)
-    path = remoteDelegationMentionPath(mention.hostId, mention.harnessId);
-  else if (mention.harnessId !== undefined) path = delegationMentionPath(mention.harnessId);
-  else throw new Error("Delegation mention requires harnessId, hostId, or roleSlug");
-  return `[@${sanitizeLabel(mention.label)}](${path})`;
+  if (mention.roleSlug !== undefined) {
+    if (mention.model !== undefined || mention.thinking !== undefined) {
+      throw new Error("Role delegation mentions cannot override model or thinking");
+    }
+    path = roleDelegationMentionPath(mention.roleSlug);
+  } else if (mention.hostId !== undefined) {
+    path = remoteDelegationMentionPath(mention.hostId, mention.harnessId, mention);
+  } else if (mention.harnessId !== undefined) {
+    path = delegationMentionPath(mention.harnessId, mention);
+  } else {
+    throw new Error("Delegation mention requires harnessId, hostId, or roleSlug");
+  }
+  return `[@${sanitizeDelegationMentionLabel(mention.label)}](${path})`;
 }
 
 export interface DelegationMentionRewrite {
@@ -114,6 +270,43 @@ function findNextTargetMarker(
   return best;
 }
 
+export const EXPLICIT_DELEGATION_CONFIG_GUIDANCE =
+  "For targets with an explicit Model or Thinking, pass the exact `--model <model>` and/or `--thinking <thinking>` flags directly without running `harness inspect` first; if `delegate start` returns `INVALID_ARGUMENT`, report the error verbatim and do not silently fall back to another model or default configuration.";
+
+const MODEL_TARGET_MARKER = ", Model `";
+const THINKING_TARGET_MARKER = ", Thinking `";
+
+function parseOptionalFooterModelThinking(
+  text: string,
+  afterHarnessTick: number,
+): { readonly model?: string; readonly thinking?: string; readonly endPos: number } | null {
+  let cursor = afterHarnessTick;
+  let model: string | undefined;
+  let thinking: string | undefined;
+  if (text.startsWith(MODEL_TARGET_MARKER, cursor)) {
+    const modelStart = cursor + MODEL_TARGET_MARKER.length;
+    const modelEnd = text.indexOf("`", modelStart);
+    if (modelEnd < 0) return null;
+    model = text.slice(modelStart, modelEnd);
+    if (!isValidDelegationModel(model)) return null;
+    cursor = modelEnd + 1;
+  }
+  if (text.startsWith(THINKING_TARGET_MARKER, cursor)) {
+    const thinkingStart = cursor + THINKING_TARGET_MARKER.length;
+    const thinkingEnd = text.indexOf("`", thinkingStart);
+    if (thinkingEnd < 0) return null;
+    thinking = text.slice(thinkingStart, thinkingEnd);
+    if (!isValidDelegationThinking(thinking)) return null;
+    cursor = thinkingEnd + 1;
+  }
+  if (text[cursor] !== ")") return null;
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(thinking === undefined ? {} : { thinking }),
+    endPos: cursor + 1,
+  };
+}
+
 function hasValidTargetHeaderAt(text: string, pos: number): boolean {
   if (text[pos] !== "@") return false;
   const marker = findNextTargetMarker(text, pos + 1);
@@ -122,9 +315,11 @@ function hasValidTargetHeaderAt(text: string, pos: number): boolean {
   if (label !== label.trim() || INVALID_FOOTER_LABEL_RE.test(label)) return false;
   if (marker.kind === "harness") {
     const idStart = marker.index + HARNESS_TARGET_MARKER.length;
-    const idEnd = text.indexOf("`)", idStart);
+    const idEnd = text.indexOf("`", idStart);
     if (idEnd < 0 || !HARNESS_ID_PATTERN.test(text.slice(idStart, idEnd))) return false;
-    const nextPos = idEnd + 2;
+    const suffix = parseOptionalFooterModelThinking(text, idEnd + 1);
+    if (suffix === null) return false;
+    const nextPos = suffix.endPos;
     return nextPos === text.length || text.startsWith(", @", nextPos);
   }
   if (marker.kind === "remote") {
@@ -139,9 +334,11 @@ function hasValidTargetHeaderAt(text: string, pos: number): boolean {
       return nextPos === text.length || text.startsWith(", @", nextPos);
     }
     if (text[afterHost] !== "`") return false;
-    const hEnd = text.indexOf("`)", afterHost + 1);
+    const hEnd = text.indexOf("`", afterHost + 1);
     if (hEnd < 0 || !HARNESS_ID_PATTERN.test(text.slice(afterHost + 1, hEnd))) return false;
-    const nextPos = hEnd + 2;
+    const suffix = parseOptionalFooterModelThinking(text, hEnd + 1);
+    if (suffix === null) return false;
+    const nextPos = suffix.endPos;
     return nextPos === text.length || text.startsWith(", @", nextPos);
   }
   const slugStart = marker.index + ROLE_TARGET_MARKER.length;
@@ -163,12 +360,19 @@ function parseDelegationTargets(targetsText: string): DelegationMention[] | null
     let nextPos: number;
     if (marker.kind === "harness") {
       const idStart = marker.index + HARNESS_TARGET_MARKER.length;
-      const idEnd = targetsText.indexOf("`)", idStart);
+      const idEnd = targetsText.indexOf("`", idStart);
       if (idEnd < 0) return null;
       const harnessId = targetsText.slice(idStart, idEnd);
       if (!HARNESS_ID_PATTERN.test(harnessId)) return null;
-      mentions.push({ harnessId, label });
-      nextPos = idEnd + 2;
+      const suffix = parseOptionalFooterModelThinking(targetsText, idEnd + 1);
+      if (suffix === null) return null;
+      mentions.push({
+        harnessId,
+        ...(suffix.model === undefined ? {} : { model: suffix.model }),
+        ...(suffix.thinking === undefined ? {} : { thinking: suffix.thinking }),
+        label,
+      });
+      nextPos = suffix.endPos;
     } else if (marker.kind === "remote") {
       const hostStart = marker.index + REMOTE_TARGET_MARKER.length;
       const hostEnd = targetsText.indexOf("`, Harness ", hostStart);
@@ -181,12 +385,20 @@ function parseDelegationTargets(targetsText: string): DelegationMention[] | null
         nextPos = afterHost + "unspecified)".length;
       } else if (targetsText[afterHost] === "`") {
         const hStart = afterHost + 1;
-        const hEnd = targetsText.indexOf("`)", hStart);
+        const hEnd = targetsText.indexOf("`", hStart);
         if (hEnd < 0) return null;
         const harnessId = targetsText.slice(hStart, hEnd);
         if (!HARNESS_ID_PATTERN.test(harnessId)) return null;
-        mentions.push({ hostId, harnessId, label });
-        nextPos = hEnd + 2;
+        const suffix = parseOptionalFooterModelThinking(targetsText, hEnd + 1);
+        if (suffix === null) return null;
+        mentions.push({
+          hostId,
+          harnessId,
+          ...(suffix.model === undefined ? {} : { model: suffix.model }),
+          ...(suffix.thinking === undefined ? {} : { thinking: suffix.thinking }),
+          label,
+        });
+        nextPos = suffix.endPos;
       } else {
         return null;
       }
@@ -240,8 +452,12 @@ function expectedDelegationFooterTail(mentions: readonly DelegationMention[]): s
     roleSlug === undefined ? [] : [`\`delegate start --role ${roleSlug}\``],
   );
   const hasRemote = mentions.some(isRemoteDelegationTarget);
+  const hasExplicitConfig = mentions.some(
+    (mention) => mention.model !== undefined || mention.thinking !== undefined,
+  );
   if (!hasRemote && roleCommands.length === 0) {
-    return `${plural ? "each mentioned Harness" : "that Harness"} with \`delegate start --harness <id>\` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.`;
+    const base = `${plural ? "each mentioned Harness" : "that Harness"} with \`delegate start --harness <id>\` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.`;
+    return hasExplicitConfig ? `${base} ${EXPLICIT_DELEGATION_CONFIG_GUIDANCE}` : base;
   }
   const hasRemoteWithHarness = mentions.some(
     (mention) => isRemoteDelegationTarget(mention) && mention.harnessId !== undefined,
@@ -272,6 +488,9 @@ function expectedDelegationFooterTail(mentions: readonly DelegationMention[]): s
   }
   if (hasLocal) {
     parts.push("For local targets, run `delegate start --harness <id>`.");
+  }
+  if (hasExplicitConfig) {
+    parts.push(EXPLICIT_DELEGATION_CONFIG_GUIDANCE);
   }
   return parts.join(" ");
 }
@@ -459,8 +678,12 @@ export function stripDelegationMentions(text: string): DelegationMentionRewrite 
       label: string,
       openAngle: string | undefined,
       localHarnessId: string | undefined,
+      rawLocalModel: string | undefined,
+      rawLocalThinking: string | undefined,
       rawRemoteHostId: string | undefined,
       remoteHarnessId: string | undefined,
+      rawRemoteModel: string | undefined,
+      rawRemoteThinking: string | undefined,
       roleSlug: string | undefined,
       closeAngle: string | undefined,
     ) => {
@@ -482,22 +705,27 @@ export function stripDelegationMentions(text: string): DelegationMentionRewrite 
           return fullMatch;
         }
         if (!DELEGATION_HOST_ID_PATTERN.test(hostId)) return fullMatch;
-        const key = `remote:${hostId}:${remoteHarnessId ?? ""}`;
+        const options = decodeMentionOptions(rawRemoteModel, rawRemoteThinking);
+        if (options === null) return fullMatch;
+        const key = `remote:${hostId}\0${remoteHarnessId ?? ""}\0${options.model ?? ""}\0${options.thinking ?? ""}`;
         if (!seen.has(key)) {
           seen.add(key);
           mentions.push({
             hostId,
             ...(remoteHarnessId === undefined ? {} : { harnessId: remoteHarnessId }),
+            ...options,
             label: trimmed,
           });
         }
         return `@${trimmed}`;
       }
       if (localHarnessId === undefined) return fullMatch;
-      const key = `local:${localHarnessId}`;
+      const options = decodeMentionOptions(rawLocalModel, rawLocalThinking);
+      if (options === null) return fullMatch;
+      const key = `local:${localHarnessId}\0${options.model ?? ""}\0${options.thinking ?? ""}`;
       if (!seen.has(key)) {
         seen.add(key);
-        mentions.push({ harnessId: localHarnessId, label: trimmed });
+        mentions.push({ harnessId: localHarnessId, ...options, label: trimmed });
       }
       return `@${trimmed}`;
     },

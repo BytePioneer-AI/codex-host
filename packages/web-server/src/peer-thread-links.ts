@@ -2,6 +2,7 @@
 import {
   DELEGATION_MENTION_PATH_PREFIX,
   REMOTE_DELEGATION_MENTION_PATH_PREFIX,
+  isValidDelegationMentionConfigSuffix,
   peerIdFromRemoteHostId,
 } from "@codexhost/shared-contracts";
 
@@ -13,7 +14,7 @@ const THREAD_HOST_LINK_RE =
   /(?<![\w:/])thread:\/\/([^/?#\s<>()[\]`"'，。！？；：、]+)\?hostId=([^\s<>()[\]`"'，。！？；：、]+(?<![.,;]))/gu;
 
 const REMOTE_DELEGATION_LINK_RE =
-  /\[@([^\]\n]+)\]\((<)?subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*))?(>)?\)/gu;
+  /\[@([^\]\n]+)\]\((<)?subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*)((?:\/m\/[A-Za-z0-9._~%-]+)?(?:\/t\/[A-Za-z0-9._~%-]+)?))?(>)?\)/gu;
 
 export interface PeerOutboundLinkContext {
   /** Target Peer's hostId in the sender's (Hub A) perspective (`remote-peer:<peerB_on_A>`). */
@@ -79,6 +80,7 @@ function rewriteRemoteDelegationLinks(
       openAngle: string | undefined,
       rawHostId: string,
       harnessId: string | undefined,
+      configSuffix: string | undefined,
       closeAngle: string | undefined,
     ): string => {
       if (Boolean(openAngle) !== Boolean(closeAngle)) return fullMatch;
@@ -95,13 +97,15 @@ function rewriteRemoteDelegationLinks(
       if (!mapped || mapped === decodedHostId) return fullMatch;
       const open = openAngle ?? "";
       const close = closeAngle ?? "";
+      const suffix = configSuffix ?? "";
+      if (suffix && !isValidDelegationMentionConfigSuffix(suffix)) return fullMatch;
       if (collapseLocalWithHarness && mapped === "local" && harnessId !== undefined) {
-        return `[@${label}](${open}${DELEGATION_MENTION_PATH_PREFIX}${harnessId}${close})`;
+        return `[@${label}](${open}${DELEGATION_MENTION_PATH_PREFIX}${harnessId}${suffix}${close})`;
       }
       const path =
         harnessId === undefined
           ? `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodeURIComponent(mapped)}`
-          : `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodeURIComponent(mapped)}/${harnessId}`;
+          : `${REMOTE_DELEGATION_MENTION_PATH_PREFIX}${encodeURIComponent(mapped)}/${harnessId}${suffix}`;
       return `[@${label}](${open}${path}${close})`;
     },
   );

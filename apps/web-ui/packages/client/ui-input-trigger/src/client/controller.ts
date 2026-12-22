@@ -765,7 +765,7 @@ export class InputTriggerController {
           this.scopedSource = hasHeader ? src.name : null;
         }
       }
-      if (this.scopedSource !== prevScoped) {
+      if (action === "drill" || this.scopedSource !== prevScoped) {
         const roster = this.menuSources(hit);
         this.menu.set(seedGroups(this.menu.getSnapshot(), roster));
         this.reduce({ type: "hit", hit });

@@ -21,6 +21,7 @@ import EyeOff from "lucide/dist/esm/icons/eye-off.mjs";
 import Ellipsis from "lucide/dist/esm/icons/ellipsis.mjs";
 import FileArchive from "lucide/dist/esm/icons/file-archive.mjs";
 import FolderInput from "lucide/dist/esm/icons/folder-input.mjs";
+import FolderOpen from "lucide/dist/esm/icons/folder-open.mjs";
 import GitPullRequest from "lucide/dist/esm/icons/git-pull-request.mjs";
 import Globe from "lucide/dist/esm/icons/globe.mjs";
 import GripVertical from "lucide/dist/esm/icons/grip-vertical.mjs";
@@ -117,6 +118,7 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "shield-check",
   "upload",
   "file-archive",
+  "folder-open",
   "link",
   "globe",
   "palette",
@@ -218,6 +220,7 @@ const iconNodes = {
   sliders: SlidersHorizontal,
   upload: Upload,
   "file-archive": FileArchive,
+  "folder-open": FolderOpen,
   link: Link,
   globe: Globe,
   palette: Palette,

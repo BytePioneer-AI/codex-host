@@ -662,7 +662,6 @@ export class UsageStatistics {
   }
 
   async #readCaches(): Promise<void> {
-    await this.#removeOutdatedCaches();
     let names: string[];
     try {
       names = await readdir(this.#directory);
@@ -683,11 +682,12 @@ export class UsageStatistics {
       }
       await yieldToEventLoop();
     }
+    await this.#removeOutdatedCaches();
   }
 
   /**
-   * Caches of older formats are never read again. The previous format is kept so a
-   * downgraded or concurrently running older Host still starts warm; newer ones are left alone.
+   * Remove caches of all versions older than `USAGE_CACHE_VERSION` once the current cache
+   * version directory is ready; newer format directories are left untouched.
    */
   async #removeOutdatedCaches(): Promise<void> {
     let names: string[];
@@ -698,7 +698,7 @@ export class UsageStatistics {
     }
     for (const name of names) {
       const version = /^v(\d+)$/.exec(name)?.[1];
-      if (version === undefined || Number(version) >= USAGE_CACHE_VERSION - 1) continue;
+      if (version === undefined || Number(version) >= USAGE_CACHE_VERSION) continue;
       await rm(path.join(this.#options.directory, name), { recursive: true, force: true }).catch(
         (error: unknown) =>
           this.#options.diagnose?.(`Usage statistics old cache ${name}: ${message(error)}`),
@@ -710,6 +710,7 @@ export class UsageStatistics {
     if (!cache.dirty) return;
     try {
       await persistHarnessCache(this.#file(harness), cache, this.#now());
+      await this.#removeOutdatedCaches();
     } catch (error) {
       cache.dirty = true;
       cache.lastPersistFailed = true;

@@ -213,6 +213,7 @@ export {
   loadedSessionsSchema,
   type LoadedSession,
 } from "./loaded-sessions.js";
+export * from "./worktree-storage.js";
 export {
   SESSIONS_RECYCLE_METHOD,
   sessionRecycleHarnessOutcomeSchema,

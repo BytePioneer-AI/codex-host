@@ -1,0 +1,1087 @@
+import {
+  isAbsoluteStoragePath,
+  type ManagedWorktreeEntry,
+  type ManagedWorktreeStatus,
+  type StorageCacheCleanParams,
+  type StorageCacheCleanResult,
+  type StorageOpenFolderParams,
+  type StorageOpenFolderResult,
+  type StorageSummaryResult,
+  type WorktreeStorageCleanParams,
+  type WorktreeStorageCleanResult,
+  type WorktreeStorageListParams,
+  type WorktreeStorageListResult,
+  type WorktreeStorageSettings,
+  type WorktreeStorageSettingsSetParams,
+} from "@codexhost/shared-contracts";
+import { RendererMethodUnavailableError } from "../renderer-request-sender.js";
+import type { RendererSettingsPageMountContext } from "./core.js";
+import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
+import type { RendererSettingsMessages } from "./localization.js";
+import { createHelpTooltip, createPreferenceGroup, preferenceId } from "./preference-ui.js";
+
+export interface StorageWorktreesClient {
+  getWorktreeStorageSettings?(): Promise<WorktreeStorageSettings>;
+  setWorktreeStorageSettings?(
+    input: WorktreeStorageSettingsSetParams,
+  ): Promise<WorktreeStorageSettings>;
+  listManagedWorktrees?(input?: WorktreeStorageListParams): Promise<WorktreeStorageListResult>;
+  cleanManagedWorktrees?(input: WorktreeStorageCleanParams): Promise<WorktreeStorageCleanResult>;
+  getStorageSummary?(): Promise<StorageSummaryResult>;
+  cleanStorageCache?(input?: StorageCacheCleanParams): Promise<StorageCacheCleanResult>;
+  openStorageFolder?(input: StorageOpenFolderParams): Promise<StorageOpenFolderResult>;
+}
+
+const BTN_SECONDARY =
+  "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-surface px-2.5 text-xs leading-4 font-medium text-settings-text transition-colors hover:bg-settings-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+const BTN_PRIMARY =
+  "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-settings-primary px-2.5 text-xs leading-4 font-medium text-settings-primary-text transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+const BTN_DANGER =
+  "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-settings-danger px-2.5 text-xs leading-4 font-medium text-white transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+const BTN_ICON =
+  "inline-flex size-8 pointer-coarse:size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-settings-border bg-settings-surface text-settings-muted transition-colors hover:bg-settings-surface-hover hover:text-settings-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+const DIALOG_CLASS =
+  "m-auto w-[min(640px,calc(100vw-24px))] max-h-[82vh] overflow-hidden rounded-2xl border border-settings-border bg-settings-panel p-0 text-settings-text shadow-[0_20px_50px_rgb(0_0_0/0.35)] backdrop:bg-black/50";
+const DIALOG_SMALL_CLASS =
+  "m-auto w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-settings-border bg-settings-panel p-0 text-settings-text shadow-[0_20px_50px_rgb(0_0_0/0.35)] backdrop:bg-black/50";
+
+const STATUS_BADGE_CLASSES: Record<ManagedWorktreeStatus, string> = {
+  active:
+    "inline-flex items-center rounded-full bg-settings-focus/15 px-2 py-0.5 text-[11px] font-medium text-settings-focus",
+  dirty:
+    "inline-flex items-center rounded-full bg-settings-warning/15 px-2 py-0.5 text-[11px] font-medium text-settings-warning",
+  "clean-merged":
+    "inline-flex items-center rounded-full bg-settings-success/15 px-2 py-0.5 text-[11px] font-medium text-settings-success",
+  clean:
+    "inline-flex items-center rounded-full bg-settings-surface px-2 py-0.5 text-[11px] font-medium text-settings-muted ring-1 ring-settings-border ring-inset",
+};
+
+/**
+ * Determine whether the current client is running locally (Codex Desktop, Tauri, or loopback Web)
+ * so "Open folder" only triggers native OS folder opening on the local machine and gracefully
+ * degrades to "Copy path" on remote/LAN/relay Web access.
+ */
+export function canOpenLocalFolder(owner: Window): boolean {
+  const hostHints = owner as Window & {
+    __TAURI__?: unknown;
+    __TAURI_INTERNALS__?: unknown;
+    electronBridge?: unknown;
+  };
+  if (hostHints.__TAURI__ || hostHints.__TAURI_INTERNALS__ || hostHints.electronBridge) {
+    return true;
+  }
+  const protocol = owner.location?.protocol?.toLowerCase() ?? "";
+  if (
+    protocol === "file:" ||
+    protocol === "app:" ||
+    protocol === "tauri:" ||
+    protocol === "codex:"
+  ) {
+    return true;
+  }
+  const rawHost = (owner.location?.hostname ?? "").toLowerCase().replace(/^\[|\]$/gu, "");
+  return (
+    rawHost === "localhost" ||
+    rawHost === "127.0.0.1" ||
+    rawHost === "::1" ||
+    rawHost === "0.0.0.0" ||
+    rawHost.endsWith(".localhost")
+  );
+}
+
+export function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  const decimals = index === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(decimals)} ${units[index]}`;
+}
+
+function makeButton(
+  document: Document,
+  label: string,
+  className: string,
+  icon?: RendererSettingsIconName,
+): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  if (icon) button.append(createRendererSettingsIcon(icon, 14));
+  const span = document.createElement("span");
+  span.textContent = label;
+  button.append(span);
+  return button;
+}
+
+function setButtonLabel(button: HTMLButtonElement, label: string): void {
+  const span = button.querySelector("span");
+  if (span) span.textContent = label;
+  else button.textContent = label;
+}
+
+function openDialogModal(dialog: HTMLDialogElement): void {
+  if (typeof dialog.showModal === "function") {
+    dialog.showModal();
+  } else {
+    dialog.setAttribute("open", "");
+  }
+}
+
+function closeDialogModal(dialog: HTMLDialogElement): void {
+  if (typeof dialog.close === "function") {
+    dialog.close();
+  } else {
+    dialog.removeAttribute("open");
+    dialog.dispatchEvent(new Event("close"));
+  }
+}
+
+async function copyTextToClipboard(owner: Window, text: string): Promise<boolean> {
+  try {
+    if (owner.navigator?.clipboard?.writeText) {
+      await owner.navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below.
+  }
+  try {
+    const doc = owner.document;
+    const area = doc.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    doc.body.append(area);
+    area.select();
+    const ok = doc.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function mountStorageWorktreesControls(
+  context: RendererSettingsPageMountContext,
+  messages: RendererSettingsMessages,
+  getClient: () => StorageWorktreesClient | null,
+): () => void {
+  const { content, signal } = context;
+  const document = content.ownerDocument;
+  const owner = document.defaultView;
+  if (!owner) return () => undefined;
+
+  const clientCheck = getClient();
+  if (clientCheck && typeof clientCheck.getWorktreeStorageSettings !== "function") {
+    // Minimal test stubs that only implement LoadedSessionsClient do not render storage controls.
+    return () => undefined;
+  }
+
+  const copy = messages.storageWorktrees;
+  const localMode = canOpenLocalFolder(owner);
+  const openOrCopyLabel = localMode ? copy.openFolder : copy.copyPath;
+  const openOrCopyIcon: RendererSettingsIconName = localMode ? "folder-open" : "copy";
+
+  const { group, header, card } = createPreferenceGroup(document, copy.sectionTitle);
+  group.dataset.storageWorktreesSection = "true";
+
+  // Transient inline status feedback in the section header (hidden when idle).
+  const feedback = document.createElement("div");
+  feedback.setAttribute("role", "status");
+  feedback.className =
+    "ml-auto min-w-0 truncate text-xs leading-[18px] text-settings-muted data-[tone=error]:text-settings-danger data-[tone=success]:text-settings-success";
+  feedback.hidden = true;
+  header.append(feedback);
+
+  let disposed = false;
+  let feedbackTimer: number | undefined;
+  const showFeedback = (text: string, tone: "neutral" | "success" | "error" = "neutral"): void => {
+    if (disposed) return;
+    feedback.dataset.tone = tone;
+    feedback.textContent = text;
+    feedback.title = text;
+    feedback.hidden = text.length === 0;
+    owner.clearTimeout(feedbackTimer);
+    if (text.length > 0 && tone !== "error") {
+      feedbackTimer = owner.setTimeout(() => {
+        if (!disposed) feedback.hidden = true;
+      }, 6_000);
+    }
+  };
+
+  // --- Row 1: Worktree directory ---
+  const rowDir = document.createElement("div");
+  rowDir.className =
+    "flex flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4";
+  const dirCopy = document.createElement("div");
+  dirCopy.className = "flex min-w-0 flex-1 flex-col gap-1";
+  const dirHeader = document.createElement("div");
+  dirHeader.className = "flex flex-wrap items-center gap-1.5";
+  const dirTitle = document.createElement("span");
+  dirTitle.className = "text-[13px] leading-5 font-medium text-settings-text";
+  dirTitle.textContent = copy.directoryTitle;
+  const dirBadge = document.createElement("span");
+  dirBadge.className =
+    "inline-flex items-center rounded-full bg-settings-surface px-2 py-0.5 text-[11px] font-medium text-settings-muted ring-1 ring-settings-border ring-inset data-[kind=env]:bg-settings-warning/15 data-[kind=env]:text-settings-warning data-[kind=env]:ring-transparent";
+  dirBadge.hidden = true;
+  dirHeader.append(
+    dirTitle,
+    createHelpTooltip(document, copy.directoryHelpLabel, copy.directoryHelpLines),
+    dirBadge,
+  );
+  const dirPathEl = document.createElement("div");
+  dirPathEl.className = "min-w-0 truncate font-mono text-xs leading-[18px] text-settings-muted";
+  dirPathEl.textContent = "—";
+  dirCopy.append(dirHeader, dirPathEl);
+
+  const dirActions = document.createElement("div");
+  dirActions.className = "flex shrink-0 flex-wrap items-center gap-1.5";
+  const openDirButton = makeButton(document, openOrCopyLabel, BTN_SECONDARY, openOrCopyIcon);
+  openDirButton.dataset.storageAction = "open-worktrees-dir";
+  openDirButton.disabled = true;
+  const changeDirButton = makeButton(document, copy.changeDir, BTN_SECONDARY);
+  changeDirButton.dataset.storageAction = "change-worktrees-dir";
+  changeDirButton.disabled = true;
+  const restoreDirButton = makeButton(document, copy.restoreDefault, BTN_SECONDARY, "undo");
+  restoreDirButton.dataset.storageAction = "restore-worktrees-dir";
+  restoreDirButton.hidden = true;
+  dirActions.append(openDirButton, changeDirButton, restoreDirButton);
+  rowDir.append(dirCopy, dirActions);
+
+  // --- Row 2: Managed worktrees ---
+  const rowWorktrees = document.createElement("div");
+  rowWorktrees.className =
+    "flex flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4";
+  const wtCopy = document.createElement("div");
+  wtCopy.className = "flex min-w-0 flex-1 flex-col gap-1";
+  const wtHeader = document.createElement("div");
+  wtHeader.className = "flex flex-wrap items-center gap-1.5";
+  const wtTitle = document.createElement("span");
+  wtTitle.className = "text-[13px] leading-5 font-medium text-settings-text";
+  wtTitle.textContent = copy.worktreesTitle;
+  const wtLegacyBadge = document.createElement("span");
+  wtLegacyBadge.className =
+    "inline-flex items-center rounded-full bg-settings-warning/15 px-2 py-0.5 text-[11px] font-medium text-settings-warning tabular-nums";
+  wtLegacyBadge.hidden = true;
+  wtHeader.append(wtTitle, wtLegacyBadge);
+  const wtSummaryEl = document.createElement("div");
+  wtSummaryEl.className = "text-xs leading-[18px] text-settings-muted tabular-nums";
+  wtSummaryEl.textContent = copy.worktreesLoading;
+  wtCopy.append(wtHeader, wtSummaryEl);
+
+  const wtActions = document.createElement("div");
+  wtActions.className = "flex shrink-0 flex-wrap items-center gap-1.5";
+  const manageButton = makeButton(document, copy.manageButton, BTN_SECONDARY);
+  manageButton.dataset.storageAction = "manage-worktrees";
+  manageButton.disabled = true;
+  const cleanAllButton = makeButton(document, copy.cleanAllButton, BTN_PRIMARY, "trash");
+  cleanAllButton.dataset.storageAction = "clean-worktrees";
+  cleanAllButton.disabled = true;
+  wtActions.append(manageButton, cleanAllButton);
+  rowWorktrees.append(wtCopy, wtActions);
+
+  // --- Row 3: CodexHost data & cache ---
+  const rowData = document.createElement("div");
+  rowData.className =
+    "flex flex-col gap-3 border-t border-settings-divider px-4 py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4";
+  const dataCopy = document.createElement("div");
+  dataCopy.className = "flex min-w-0 flex-1 flex-col gap-1";
+  const dataTitle = document.createElement("span");
+  dataTitle.className = "text-[13px] leading-5 font-medium text-settings-text";
+  dataTitle.textContent = copy.dataTitle;
+  const dataSummaryEl = document.createElement("div");
+  dataSummaryEl.className = "text-xs leading-[18px] text-settings-muted tabular-nums";
+  dataSummaryEl.textContent = copy.dataLoading;
+  dataCopy.append(dataTitle, dataSummaryEl);
+
+  const dataActions = document.createElement("div");
+  dataActions.className = "flex shrink-0 flex-wrap items-center gap-1.5";
+  const openDataButton = makeButton(document, openOrCopyLabel, BTN_SECONDARY, openOrCopyIcon);
+  openDataButton.dataset.storageAction = "open-data-dir";
+  openDataButton.disabled = true;
+  const cleanCacheButton = makeButton(document, copy.cleanCacheButton, BTN_SECONDARY, "trash");
+  cleanCacheButton.dataset.storageAction = "clean-cache";
+  cleanCacheButton.disabled = true;
+  dataActions.append(openDataButton, cleanCacheButton);
+  rowData.append(dataCopy, dataActions);
+
+  card.append(rowDir, rowWorktrees, rowData);
+  content.append(group);
+
+  // --- State ---
+  let settings: WorktreeStorageSettings | null = null;
+  let worktrees: WorktreeStorageListResult | null = null;
+  let summary: StorageSummaryResult | null = null;
+  let sizingInProgress = false;
+  let busy = false;
+  let scanGeneration = 0;
+  let activeManageDialog: { render: () => void; close: () => void } | null = null;
+
+  const openOrCopyPath = async (targetPath: string): Promise<void> => {
+    if (!localMode) {
+      const copied = await copyTextToClipboard(owner, targetPath);
+      showFeedback(copied ? copy.copiedPath : copy.copyPathFailed, copied ? "success" : "error");
+      return;
+    }
+    const client = getClient();
+    if (!client?.openStorageFolder) {
+      const copied = await copyTextToClipboard(owner, targetPath);
+      showFeedback(copied ? copy.copiedPath : copy.copyPathFailed, copied ? "success" : "error");
+      return;
+    }
+    try {
+      const res = await client.openStorageFolder({ path: targetPath });
+      if (!res.opened && res.reason === "not-found") {
+        showFeedback(copy.folderNotFound, "neutral");
+      }
+    } catch (error) {
+      showFeedback(
+        `${copy.openFolderFailed} ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    }
+  };
+
+  const renderRows = (): void => {
+    // Row 1
+    if (settings) {
+      dirPathEl.textContent = settings.effectiveDir;
+      dirPathEl.title = settings.effectiveDir;
+      openDirButton.disabled = busy;
+      if (settings.envOverrideDir) {
+        dirBadge.textContent = copy.directoryEnvOverrideBadge;
+        dirBadge.dataset.kind = "env";
+        dirBadge.title = copy.directoryEnvOverrideHint;
+        dirBadge.hidden = false;
+        changeDirButton.disabled = true;
+        changeDirButton.title = copy.directoryEnvOverrideHint;
+        restoreDirButton.hidden = true;
+      } else if (settings.configuredDir) {
+        dirBadge.textContent = copy.directoryCustomBadge;
+        dirBadge.dataset.kind = "custom";
+        dirBadge.title = "";
+        dirBadge.hidden = false;
+        changeDirButton.disabled = busy;
+        changeDirButton.title = "";
+        restoreDirButton.hidden = false;
+        restoreDirButton.disabled = busy;
+      } else {
+        dirBadge.textContent = copy.directoryDefaultBadge;
+        dirBadge.dataset.kind = "default";
+        dirBadge.title = "";
+        dirBadge.hidden = false;
+        changeDirButton.disabled = busy;
+        changeDirButton.title = "";
+        restoreDirButton.hidden = true;
+      }
+    }
+
+    // Row 2
+    if (worktrees) {
+      manageButton.disabled = busy;
+      cleanAllButton.disabled = busy || worktrees.cleanableCount === 0;
+      if (worktrees.legacyCount > 0) {
+        wtLegacyBadge.textContent = copy.worktreesLegacyBadge(worktrees.legacyCount);
+        wtLegacyBadge.hidden = false;
+      } else {
+        wtLegacyBadge.hidden = true;
+      }
+      if (worktrees.totalCount === 0) {
+        wtSummaryEl.textContent = copy.worktreesEmpty;
+      } else {
+        const totalLabel =
+          worktrees.sizesIncluded && worktrees.totalBytes !== null
+            ? formatStorageBytes(worktrees.totalBytes)
+            : null;
+        const cleanableLabel =
+          worktrees.sizesIncluded && worktrees.cleanableBytes !== null
+            ? formatStorageBytes(worktrees.cleanableBytes)
+            : null;
+        const parts = [copy.worktreesSummary(worktrees.totalCount, totalLabel)];
+        if (worktrees.cleanableCount > 0) {
+          parts.push(copy.worktreesCleanableSummary(worktrees.cleanableCount, cleanableLabel));
+        }
+        if (sizingInProgress && !worktrees.sizesIncluded) {
+          parts.push(copy.worktreesSizing);
+        }
+        wtSummaryEl.textContent = parts.join(" · ");
+      }
+    }
+
+    // Row 3
+    if (summary) {
+      dataSummaryEl.title = summary.dataDir;
+      openDataButton.disabled = busy;
+      cleanCacheButton.disabled = busy || summary.cleanableCacheCount === 0;
+      const dataSize = formatStorageBytes(summary.dataDirBytes);
+      const cacheSize =
+        summary.cleanableCacheCount > 0 ? formatStorageBytes(summary.cleanableCacheBytes) : null;
+      dataSummaryEl.textContent = cacheSize
+        ? copy.dataSummary(dataSize, cacheSize)
+        : `${copy.dataSummary(dataSize, null)} · ${copy.dataNoCache}`;
+    }
+
+    activeManageDialog?.render();
+  };
+
+  const refreshWorktrees = async (fetchSizes = true): Promise<void> => {
+    const client = getClient();
+    if (!client?.listManagedWorktrees) return;
+    const generation = ++scanGeneration;
+    sizingInProgress = false;
+    const fast = await client.listManagedWorktrees({ includeSizes: false });
+    if (disposed || signal.aborted || generation !== scanGeneration) return;
+    worktrees = fast;
+    if (fetchSizes && fast.totalCount > 0) {
+      sizingInProgress = true;
+      renderRows();
+      try {
+        const sized = await client.listManagedWorktrees({ includeSizes: true });
+        if (disposed || signal.aborted || generation !== scanGeneration) return;
+        worktrees = sized;
+      } catch {
+        // Keep fast status snapshot if sizing fails.
+      } finally {
+        if (generation === scanGeneration) {
+          sizingInProgress = false;
+          renderRows();
+        }
+      }
+    } else {
+      renderRows();
+    }
+  };
+
+  const refreshSummary = async (): Promise<void> => {
+    const client = getClient();
+    if (!client?.getStorageSummary) return;
+    const next = await client.getStorageSummary();
+    if (disposed || signal.aborted) return;
+    summary = next;
+    renderRows();
+  };
+
+  const refreshAll = async (): Promise<void> => {
+    const client = getClient();
+    if (!client?.getWorktreeStorageSettings) {
+      wtSummaryEl.textContent = copy.worktreesUnavailable;
+      dataSummaryEl.textContent = copy.worktreesUnavailable;
+      return;
+    }
+    try {
+      const [nextSettings] = await Promise.all([
+        client.getWorktreeStorageSettings(),
+        refreshWorktrees(true),
+        refreshSummary(),
+      ]);
+      if (disposed || signal.aborted) return;
+      settings = nextSettings;
+      renderRows();
+    } catch (error) {
+      if (disposed || signal.aborted) return;
+      const unavailable = error instanceof RendererMethodUnavailableError;
+      wtSummaryEl.textContent = unavailable
+        ? copy.worktreesUnavailable
+        : `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`;
+      dataSummaryEl.textContent = unavailable ? copy.worktreesUnavailable : "—";
+    }
+  };
+
+  // --- Confirmation helper dialog ---
+  const showConfirmDialog = (opts: {
+    readonly title: string;
+    readonly detail: string;
+    readonly note?: string;
+    readonly confirmLabel: string;
+    readonly cancelLabel: string;
+    readonly danger?: boolean;
+  }): Promise<boolean> => {
+    if (disposed || signal.aborted) return Promise.resolve(false);
+    const dialog = document.createElement("dialog");
+    dialog.className = DIALOG_SMALL_CLASS;
+    const body = document.createElement("div");
+    body.className = "flex flex-col gap-3 p-5";
+    const heading = document.createElement("h2");
+    heading.id = preferenceId("storage-confirm-title");
+    heading.className = "m-0 text-sm leading-5 font-semibold text-settings-text";
+    heading.textContent = opts.title;
+    dialog.setAttribute("aria-labelledby", heading.id);
+
+    const detail = document.createElement("p");
+    detail.id = preferenceId("storage-confirm-detail");
+    detail.className = "m-0 text-xs leading-5 text-settings-muted tabular-nums";
+    detail.textContent = opts.detail;
+    dialog.setAttribute("aria-describedby", detail.id);
+    body.append(heading, detail);
+
+    if (opts.note) {
+      const note = document.createElement("p");
+      note.className =
+        "m-0 rounded-lg border border-settings-border bg-settings-surface px-3 py-2 text-xs leading-5 text-settings-text";
+      note.textContent = opts.note;
+      body.append(note);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "mt-1 flex items-center justify-end gap-2";
+    const cancelBtn = makeButton(document, opts.cancelLabel, BTN_SECONDARY);
+    const confirmBtn = makeButton(
+      document,
+      opts.confirmLabel,
+      opts.danger ? BTN_DANGER : BTN_PRIMARY,
+    );
+    confirmBtn.dataset.confirmProceed = "true";
+    actions.append(cancelBtn, confirmBtn);
+    body.append(actions);
+    dialog.append(body);
+
+    return new Promise((resolve) => {
+      let confirmed = false;
+      const onAbort = (): void => closeDialogModal(dialog);
+      cancelBtn.addEventListener("click", () => closeDialogModal(dialog));
+      confirmBtn.addEventListener("click", () => {
+        confirmed = true;
+        closeDialogModal(dialog);
+      });
+      dialog.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeDialogModal(dialog);
+        }
+      });
+      dialog.addEventListener(
+        "close",
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          dialog.remove();
+          resolve(confirmed && !signal.aborted);
+        },
+        { once: true },
+      );
+      signal.addEventListener("abort", onAbort, { once: true });
+      group.append(dialog);
+      openDialogModal(dialog);
+    });
+  };
+
+  // --- Change directory dialog ---
+  const openChangeDirDialog = (): void => {
+    if (!settings || settings.envOverrideDir || disposed) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = DIALOG_SMALL_CLASS;
+    const body = document.createElement("div");
+    body.className = "flex flex-col gap-3 p-5";
+    const heading = document.createElement("h2");
+    heading.id = preferenceId("storage-change-dir-title");
+    heading.className = "m-0 text-sm leading-5 font-semibold text-settings-text";
+    heading.textContent = copy.changeDialogTitle;
+    dialog.setAttribute("aria-labelledby", heading.id);
+
+    const desc = document.createElement("p");
+    desc.className = "m-0 text-xs leading-5 text-settings-muted";
+    desc.textContent = copy.changeDialogDescription;
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = settings.configuredDir ?? settings.defaultDir;
+    input.placeholder = copy.changeDialogPlaceholder;
+    input.className =
+      "w-full min-w-0 rounded-lg border border-settings-border bg-settings-surface px-3 py-2 font-mono text-[13px] max-sm:text-base pointer-coarse:text-base text-settings-text outline-none focus:border-settings-focus";
+
+    const err = document.createElement("div");
+    err.className = "text-xs leading-[18px] text-settings-danger";
+    err.hidden = true;
+
+    const actions = document.createElement("div");
+    actions.className = "mt-1 flex items-center justify-end gap-2";
+    const cancelBtn = makeButton(document, copy.changeDialogCancel, BTN_SECONDARY);
+    const saveBtn = makeButton(document, copy.changeDialogSave, BTN_PRIMARY);
+    actions.append(cancelBtn, saveBtn);
+    body.append(heading, desc, input, err, actions);
+    dialog.append(body);
+
+    let isComposing = false;
+    input.addEventListener("compositionstart", () => {
+      isComposing = true;
+    });
+    input.addEventListener("compositionend", () => {
+      isComposing = false;
+    });
+
+    const submit = async (): Promise<void> => {
+      const raw = input.value.trim();
+      if (!isAbsoluteStoragePath(raw)) {
+        err.textContent = copy.changeDialogInvalidPath;
+        err.hidden = false;
+        return;
+      }
+      const client = getClient();
+      if (!client?.setWorktreeStorageSettings) return;
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      setButtonLabel(saveBtn, copy.changeDialogSaving);
+      err.hidden = true;
+      try {
+        settings = await client.setWorktreeStorageSettings({ worktreesDir: raw });
+        closeDialogModal(dialog);
+        showFeedback(copy.changeDialogSaved, "success");
+        renderRows();
+        void refreshWorktrees(true);
+      } catch (error) {
+        err.textContent = error instanceof Error ? error.message : String(error);
+        err.hidden = false;
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+        setButtonLabel(saveBtn, copy.changeDialogSave);
+      }
+    };
+
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !isComposing && !event.isComposing) {
+        event.preventDefault();
+        void submit();
+      }
+    });
+    cancelBtn.addEventListener("click", () => closeDialogModal(dialog));
+    saveBtn.addEventListener("click", () => void submit());
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDialogModal(dialog);
+      }
+    });
+    const onAbort = (): void => closeDialogModal(dialog);
+    dialog.addEventListener(
+      "close",
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        dialog.remove();
+      },
+      { once: true },
+    );
+    signal.addEventListener("abort", onAbort, { once: true });
+    group.append(dialog);
+    openDialogModal(dialog);
+    input.focus();
+    input.select();
+  };
+
+  // --- Safe bulk cleanup ---
+  const triggerSafeClean = async (): Promise<void> => {
+    const client = getClient();
+    if (!client?.cleanManagedWorktrees || !worktrees || worktrees.cleanableCount === 0 || busy) {
+      return;
+    }
+    const skippedCount = worktrees.totalCount - worktrees.cleanableCount;
+    const freedLabel =
+      worktrees.sizesIncluded && worktrees.cleanableBytes !== null
+        ? formatStorageBytes(worktrees.cleanableBytes)
+        : null;
+    const confirmed = await showConfirmDialog({
+      title: copy.cleanConfirmTitle,
+      detail: copy.cleanConfirmDetail(worktrees.cleanableCount, freedLabel, skippedCount),
+      note: copy.cleanConfirmKeepBranches,
+      confirmLabel: copy.cleanConfirmProceed,
+      cancelLabel: copy.cleanConfirmCancel,
+    });
+    if (!confirmed || disposed || signal.aborted) return;
+
+    busy = true;
+    setButtonLabel(cleanAllButton, copy.cleaningButton);
+    renderRows();
+    try {
+      const result = await client.cleanManagedWorktrees({ mode: "safe" });
+      if (disposed || signal.aborted) return;
+      if (result.removedCount === 0 && result.failedCount === 0) {
+        showFeedback(copy.cleanResultNone, "neutral");
+      } else if (result.failedCount > 0) {
+        showFeedback(
+          copy.cleanResultPartial(
+            result.removedCount,
+            result.failedCount,
+            formatStorageBytes(result.freedBytes),
+          ),
+          "error",
+        );
+      } else {
+        showFeedback(
+          copy.cleanResultSuccess(result.removedCount, formatStorageBytes(result.freedBytes)),
+          "success",
+        );
+      }
+      await Promise.all([refreshWorktrees(true), refreshSummary()]);
+    } catch (error) {
+      showFeedback(
+        `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      busy = false;
+      setButtonLabel(cleanAllButton, copy.cleanAllButton);
+      renderRows();
+    }
+  };
+
+  // --- Single entry delete ---
+  const deleteSingleEntry = async (entry: ManagedWorktreeEntry): Promise<void> => {
+    const client = getClient();
+    if (!client?.cleanManagedWorktrees || entry.status === "active" || busy) return;
+    const label = entry.branch ?? entry.path.split(/[\\/]/u).at(-1) ?? entry.path;
+    let forceDirty = false;
+    if (entry.status === "dirty") {
+      const confirmed = await showConfirmDialog({
+        title: copy.dirtyDeleteTitle,
+        detail: copy.dirtyDeleteDetail(label),
+        confirmLabel: copy.dirtyDeleteProceed,
+        cancelLabel: copy.dirtyDeleteCancel,
+        danger: true,
+      });
+      if (!confirmed || disposed || signal.aborted) return;
+      forceDirty = true;
+    }
+
+    busy = true;
+    renderRows();
+    try {
+      await client.cleanManagedWorktrees({
+        paths: [entry.path],
+        ...(forceDirty ? { forceDirty: true } : {}),
+      });
+      if (disposed || signal.aborted) return;
+      showFeedback(copy.deleteSuccess, "success");
+      await Promise.all([refreshWorktrees(true), refreshSummary()]);
+    } catch (error) {
+      showFeedback(
+        `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      busy = false;
+      renderRows();
+    }
+  };
+
+  // --- Manage worktrees modal ---
+  const openManageDialog = (): void => {
+    if (disposed) return;
+    if (activeManageDialog) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = DIALOG_CLASS;
+    dialog.dataset.storageManageDialog = "true";
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "flex max-h-[82vh] flex-col";
+
+    const modalHeader = document.createElement("div");
+    modalHeader.className =
+      "flex items-center justify-between gap-3 border-b border-settings-divider px-5 py-3.5";
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "flex min-w-0 flex-col gap-0.5";
+    const heading = document.createElement("h2");
+    heading.id = preferenceId("storage-manage-title");
+    heading.className = "m-0 text-sm leading-5 font-semibold text-settings-text";
+    heading.textContent = copy.manageDialogTitle;
+    dialog.setAttribute("aria-labelledby", heading.id);
+    const modalSummary = document.createElement("div");
+    modalSummary.className = "text-xs leading-[18px] text-settings-muted tabular-nums";
+    titleWrap.append(heading, modalSummary);
+
+    const headerActions = document.createElement("div");
+    headerActions.className = "flex shrink-0 items-center gap-1.5";
+    const refreshBtn = makeButton(document, copy.manageDialogRefresh, BTN_SECONDARY, "refresh");
+    const closeIconBtn = document.createElement("button");
+    closeIconBtn.type = "button";
+    closeIconBtn.className = BTN_ICON;
+    closeIconBtn.setAttribute("aria-label", copy.manageDialogClose);
+    closeIconBtn.append(createRendererSettingsIcon("close", 15));
+    headerActions.append(refreshBtn, closeIconBtn);
+    modalHeader.append(titleWrap, headerActions);
+
+    const listBody = document.createElement("div");
+    listBody.className = "flex-1 overflow-y-auto px-5 py-3";
+
+    const modalFooter = document.createElement("div");
+    modalFooter.className =
+      "flex flex-wrap items-center justify-between gap-2 border-t border-settings-divider px-5 py-3";
+    const footerHint = document.createElement("span");
+    footerHint.className = "text-xs text-settings-muted";
+    footerHint.textContent = copy.cleanConfirmKeepBranches;
+    const footerActions = document.createElement("div");
+    footerActions.className = "flex items-center gap-2";
+    const modalCleanBtn = makeButton(document, copy.cleanAllButton, BTN_PRIMARY, "trash");
+    const modalCloseBtn = makeButton(document, copy.manageDialogClose, BTN_SECONDARY);
+    footerActions.append(modalCleanBtn, modalCloseBtn);
+    modalFooter.append(footerHint, footerActions);
+
+    wrapper.append(modalHeader, listBody, modalFooter);
+    dialog.append(wrapper);
+
+    const statusLabel: Record<ManagedWorktreeStatus, string> = {
+      active: copy.statusActive,
+      dirty: copy.statusDirty,
+      "clean-merged": copy.statusCleanMerged,
+      clean: copy.statusClean,
+    };
+
+    const renderModal = (): void => {
+      refreshBtn.disabled = busy;
+      modalCleanBtn.disabled = busy || !worktrees || worktrees.cleanableCount === 0;
+      if (!worktrees) {
+        modalSummary.textContent = copy.worktreesLoading;
+        listBody.replaceChildren();
+        return;
+      }
+      const totalLabel =
+        worktrees.sizesIncluded && worktrees.totalBytes !== null
+          ? formatStorageBytes(worktrees.totalBytes)
+          : null;
+      modalSummary.textContent =
+        worktrees.totalCount === 0
+          ? copy.worktreesEmpty
+          : `${copy.worktreesSummary(worktrees.totalCount, totalLabel)}${sizingInProgress && !worktrees.sizesIncluded ? ` · ${copy.worktreesSizing}` : ""}`;
+
+      if (worktrees.entries.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "m-0 py-8 text-center text-xs text-settings-muted";
+        empty.textContent = copy.manageDialogEmpty;
+        listBody.replaceChildren(empty);
+        return;
+      }
+
+      const groups = new Map<string, ManagedWorktreeEntry[]>();
+      for (const entry of worktrees.entries) {
+        const key = entry.repoRoot ?? entry.repoBucket;
+        const list = groups.get(key) ?? [];
+        list.push(entry);
+        groups.set(key, list);
+      }
+
+      const fragment = document.createDocumentFragment();
+      for (const entries of groups.values()) {
+        const first = entries[0]!;
+        const section = document.createElement("section");
+        section.className = "mb-4 last:mb-0";
+
+        const repoHeader = document.createElement("div");
+        repoHeader.className = "mb-1.5 flex items-center justify-between gap-2 px-1";
+        const repoTitle = document.createElement("div");
+        repoTitle.className = "min-w-0 truncate text-xs font-semibold text-settings-text";
+        repoTitle.textContent = first.repoName;
+        repoTitle.title = first.repoRoot ?? first.repoBucket;
+        const groupBytes = entries.every((e) => e.sizeBytes !== null)
+          ? entries.reduce((sum, e) => sum + (e.sizeBytes ?? 0), 0)
+          : null;
+        const repoMeta = document.createElement("span");
+        repoMeta.className = "shrink-0 text-[11px] text-settings-muted tabular-nums";
+        repoMeta.textContent =
+          groupBytes !== null
+            ? `${copy.manageRepoCount(entries.length)} · ${formatStorageBytes(groupBytes)}`
+            : copy.manageRepoCount(entries.length);
+        repoHeader.append(repoTitle, repoMeta);
+
+        const listCard = document.createElement("div");
+        listCard.className = "rounded-xl border border-settings-border bg-settings-surface";
+
+        for (const entry of entries) {
+          const item = document.createElement("div");
+          item.className =
+            "flex flex-col gap-2 border-t border-settings-divider px-3 py-2.5 first:border-t-0 sm:flex-row sm:items-center sm:justify-between sm:gap-3";
+          item.dataset.worktreeStatus = entry.status;
+
+          const left = document.createElement("div");
+          left.className = "flex min-w-0 flex-1 flex-col gap-1";
+          const topLine = document.createElement("div");
+          topLine.className = "flex flex-wrap items-center gap-1.5";
+          const branchEl = document.createElement("span");
+          branchEl.className = "min-w-0 truncate text-xs font-medium text-settings-text";
+          branchEl.textContent = entry.branch ?? entry.path.split(/[\\/]/u).at(-1) ?? entry.path;
+          topLine.append(branchEl);
+
+          const statusPill = document.createElement("span");
+          statusPill.className = STATUS_BADGE_CLASSES[entry.status];
+          statusPill.textContent = statusLabel[entry.status];
+          topLine.append(statusPill);
+
+          if (entry.isLegacyLocation) {
+            const legacyPill = document.createElement("span");
+            legacyPill.className =
+              "inline-flex items-center rounded-full bg-settings-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-settings-warning";
+            legacyPill.textContent = copy.badgeLegacy;
+            topLine.append(legacyPill);
+          }
+          if (entry.isRecent) {
+            const recentPill = document.createElement("span");
+            recentPill.className =
+              "inline-flex items-center rounded-full bg-settings-panel px-1.5 py-0.5 text-[11px] font-medium text-settings-muted ring-1 ring-settings-border ring-inset";
+            recentPill.textContent = copy.badgeRecent;
+            topLine.append(recentPill);
+          }
+          if (entry.isDangling) {
+            const danglingPill = document.createElement("span");
+            danglingPill.className =
+              "inline-flex items-center rounded-full bg-settings-danger/15 px-1.5 py-0.5 text-[11px] font-medium text-settings-danger";
+            danglingPill.textContent = copy.badgeDangling;
+            topLine.append(danglingPill);
+          }
+
+          const metaLine = document.createElement("div");
+          metaLine.className = "flex min-w-0 items-center gap-2 text-[11px] text-settings-muted";
+          const pathSpan = document.createElement("span");
+          pathSpan.className = "min-w-0 flex-1 truncate font-mono";
+          pathSpan.textContent = entry.path;
+          pathSpan.title = entry.path;
+          const sizeSpan = document.createElement("span");
+          sizeSpan.className = "shrink-0 tabular-nums";
+          sizeSpan.textContent =
+            entry.sizeBytes !== null
+              ? formatStorageBytes(entry.sizeBytes)
+              : sizingInProgress
+                ? copy.worktreesSizing
+                : "—";
+          metaLine.append(pathSpan, sizeSpan);
+          left.append(topLine, metaLine);
+
+          const rowActions = document.createElement("div");
+          rowActions.className = "flex shrink-0 items-center gap-1.5";
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = BTN_ICON;
+          openBtn.title = openOrCopyLabel;
+          openBtn.setAttribute("aria-label", openOrCopyLabel);
+          openBtn.append(createRendererSettingsIcon(openOrCopyIcon, 14));
+          openBtn.addEventListener("click", () => void openOrCopyPath(entry.path));
+
+          const delBtn = makeButton(document, copy.deleteButton, BTN_SECONDARY, "trash");
+          delBtn.dataset.worktreeDelete = entry.path;
+          if (entry.status === "active") {
+            delBtn.disabled = true;
+            delBtn.title = entry.activeReason ?? copy.activeDeleteHint;
+          } else {
+            delBtn.disabled = busy;
+            delBtn.addEventListener("click", () => void deleteSingleEntry(entry));
+          }
+
+          rowActions.append(openBtn, delBtn);
+          item.append(left, rowActions);
+          listCard.append(item);
+        }
+
+        section.append(repoHeader, listCard);
+        fragment.append(section);
+      }
+      listBody.replaceChildren(fragment);
+    };
+
+    refreshBtn.addEventListener("click", () => void refreshWorktrees(true));
+    modalCleanBtn.addEventListener("click", () => void triggerSafeClean());
+    closeIconBtn.addEventListener("click", () => closeDialogModal(dialog));
+    modalCloseBtn.addEventListener("click", () => closeDialogModal(dialog));
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDialogModal(dialog);
+      }
+    });
+    const onAbort = (): void => closeDialogModal(dialog);
+    dialog.addEventListener(
+      "close",
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        activeManageDialog = null;
+        dialog.remove();
+      },
+      { once: true },
+    );
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    activeManageDialog = {
+      render: renderModal,
+      close: () => closeDialogModal(dialog),
+    };
+    group.append(dialog);
+    renderModal();
+    openDialogModal(dialog);
+    if (!worktrees?.sizesIncluded && !sizingInProgress) {
+      void refreshWorktrees(true);
+    }
+  };
+
+  // --- Wire row events ---
+  openDirButton.addEventListener("click", () => {
+    if (settings) void openOrCopyPath(settings.effectiveDir);
+  });
+  changeDirButton.addEventListener("click", () => openChangeDirDialog());
+  restoreDirButton.addEventListener("click", async () => {
+    const client = getClient();
+    if (!client?.setWorktreeStorageSettings || busy) return;
+    busy = true;
+    setButtonLabel(restoreDirButton, copy.restoringDefault);
+    renderRows();
+    try {
+      settings = await client.setWorktreeStorageSettings({ worktreesDir: null });
+      showFeedback(copy.restoredDefault, "success");
+      await refreshWorktrees(true);
+    } catch (error) {
+      showFeedback(
+        `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      busy = false;
+      setButtonLabel(restoreDirButton, copy.restoreDefault);
+      renderRows();
+    }
+  });
+  manageButton.addEventListener("click", () => openManageDialog());
+  cleanAllButton.addEventListener("click", () => void triggerSafeClean());
+  openDataButton.addEventListener("click", () => {
+    if (summary) void openOrCopyPath(summary.dataDir);
+  });
+  cleanCacheButton.addEventListener("click", async () => {
+    const client = getClient();
+    if (!client?.cleanStorageCache || !summary || summary.cleanableCacheCount === 0 || busy) {
+      return;
+    }
+    busy = true;
+    setButtonLabel(cleanCacheButton, copy.cleaningCacheButton);
+    renderRows();
+    try {
+      const result = await client.cleanStorageCache({});
+      if (disposed || signal.aborted) return;
+      if (result.removedCount === 0) {
+        showFeedback(copy.cleanCacheNone, "neutral");
+      } else {
+        showFeedback(
+          copy.cleanCacheSuccess(result.removedCount, formatStorageBytes(result.freedBytes)),
+          "success",
+        );
+      }
+      await refreshSummary();
+    } catch (error) {
+      showFeedback(
+        `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      busy = false;
+      setButtonLabel(cleanCacheButton, copy.cleanCacheButton);
+      renderRows();
+    }
+  });
+
+  void refreshAll();
+  return () => {
+    disposed = true;
+    owner.clearTimeout(feedbackTimer);
+    activeManageDialog?.close();
+  };
+}

@@ -79,7 +79,7 @@ export function createHelpTooltip(
   tooltip.id = preferenceId("preference-tooltip");
   tooltip.setAttribute("role", "tooltip");
   tooltip.className =
-    "pointer-events-none invisible absolute top-full left-0 z-20 mt-2 w-max max-w-[min(300px,calc(100vw-48px))] rounded-lg border border-settings-border bg-settings-panel px-3 py-2.5 text-xs leading-[18px] font-normal text-settings-text opacity-0 shadow-[0_10px_30px_rgb(0_0_0/0.22)] transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 group-data-[open=true]:visible group-data-[open=true]:opacity-100";
+    "pointer-events-none hidden absolute top-full left-0 max-sm:-left-20 z-20 mt-2 w-max max-w-[min(300px,calc(100vw-48px))] rounded-lg border border-settings-border bg-settings-panel px-3 py-2.5 text-xs leading-[18px] font-normal text-settings-text shadow-[0_10px_30px_rgb(0_0_0/0.22)] group-hover:block group-focus-within:block group-data-[open=true]:block";
   const list = document.createElement("ul");
   list.className = "m-0 grid list-disc gap-1 pl-4 marker:text-settings-subtle";
   for (const line of lines) {

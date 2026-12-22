@@ -100,6 +100,7 @@ function isOfficialDirectInputMethod(method: string): boolean {
 import {
   isConsoleHostMethod,
   isHostExtensionManagementMethod,
+  isStorageRpcMethod,
   consoleOpenParamsSchema,
   consoleOpenResultSchema,
   desktopShellOpenParamsSchema,
@@ -570,6 +571,7 @@ import { HostExtensionManager } from "./host-extension-manager.js";
 import { ExtensionActivity, type ExtensionActivityMetadata } from "./extension-activity.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { codexhostDataDirectory } from "./external-clients.js";
+import { readNativeWorkspaceSnapshot } from "./native-workspace-snapshot.js";
 import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
@@ -2570,6 +2572,37 @@ export class AppServerHost {
         ...this.#externalRuntime.idleRelease.list(),
         ...(this.#nativeIdleRelease?.list() ?? []),
       ],
+      listActiveWorktreePaths: () => {
+        const paths = new Set<string>();
+        for (const thread of this.#externalRuntime.values()) {
+          if (thread.cwd) paths.add(thread.cwd);
+        }
+        return [...paths];
+      },
+      listKnownRepoPaths: async () => {
+        const paths = new Set<string>();
+        const env = this.#options.environment ?? process.env;
+        const [snapshot, summaries, rooms] = await Promise.all([
+          readNativeWorkspaceSnapshot(env).catch(() => null),
+          this.#repository.listSummaries().catch(() => []),
+          this.#repository.listGroupRooms().catch(() => []),
+        ]);
+        for (const project of snapshot?.projects ?? []) {
+          for (const root of project.rootPaths) {
+            if (root) paths.add(root);
+          }
+        }
+        for (const record of summaries) {
+          if (record.cwd) paths.add(record.cwd);
+        }
+        for (const room of rooms) {
+          if (room.defaultCwd) paths.add(room.defaultCwd);
+          for (const member of room.members) {
+            if (member.cwd) paths.add(member.cwd);
+          }
+        }
+        return [...paths];
+      },
       applyHarnessPreferences: (snapshot) => this.#applyHarnessPreferences(snapshot),
       attachUsageStatistics: () => this.#attachUsageStatistics(),
       inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
@@ -4330,7 +4363,8 @@ export class AppServerHost {
         isModelPriceOverridesMethod(request.method) ||
         isRoleMethod(request.method) ||
         isGroupMethod(request.method) ||
-        isHostExtensionManagementMethod(request.method)
+        isHostExtensionManagementMethod(request.method) ||
+        isStorageRpcMethod(request.method)
       )
     ) {
       await this.#writer.json(

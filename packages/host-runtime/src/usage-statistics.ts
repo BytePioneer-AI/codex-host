@@ -191,10 +191,8 @@ function addEntry(totals: UsageStatisticsTotals, entry: UsageEntryView, cost: nu
   if (entry.cachedInputTokens !== undefined) {
     totals.cacheHitCachedInputTokens += entry.cachedInputTokens;
     totals.cacheHitInputTokens += entry.inputTokens;
-  }
-  if (entry.cachedInputTokens !== undefined && entry.cacheWriteInputTokens !== undefined) {
     totals.cachedInputTokens += entry.cachedInputTokens;
-    totals.cacheWriteInputTokens += entry.cacheWriteInputTokens;
+    totals.cacheWriteInputTokens += entry.cacheWriteInputTokens ?? 0;
     totals.cacheKnownInputTokens += entry.inputTokens;
   }
   if (cost === null) totals.unpricedRequests += 1;
@@ -241,18 +239,19 @@ const RANGE_DAYS: Record<UsageStatisticsRange, number | null> = {
 };
 
 /**
- * One request's API-equivalent cost at `price`, with the same formula and the same "unknown is
- * not zero" rule as the per-Thread meter; null when it cannot be priced.
+ * One request's API-equivalent cost at `price`; null when it cannot be priced.
+ * Requires `cachedInputTokens` to be known; missing `cacheWriteInputTokens` is treated as 0
+ * (no cache write surcharge).
  */
 export function usageEntryCostUsd(
   price: ModelPrice | null,
   entry: HarnessUsageEntry | UsageEntryView,
 ): number | null {
   const cacheRead = entry.cachedInputTokens;
-  const cacheWrite = entry.cacheWriteInputTokens;
-  if (!price || cacheRead === undefined || cacheWrite === undefined) return null;
-  const cacheWrite1h = entry.cacheWrite1hInputTokens ?? 0;
-  const cacheWrite5m = cacheWrite - cacheWrite1h;
+  if (!price || cacheRead === undefined) return null;
+  const cacheWrite = entry.cacheWriteInputTokens ?? 0;
+  const cacheWrite1h = cacheWrite > 0 ? (entry.cacheWrite1hInputTokens ?? 0) : 0;
+  const cacheWrite5m = Math.max(0, cacheWrite - cacheWrite1h);
   if (
     (cacheRead > 0 && price.cacheRead === undefined) ||
     (cacheWrite5m > 0 && price.cacheWrite === undefined)

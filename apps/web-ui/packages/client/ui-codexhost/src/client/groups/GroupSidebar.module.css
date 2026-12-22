@@ -5,24 +5,36 @@
 }
 
 .heading {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 5px;
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 8px;
-  border-radius: var(--dsw-radius-sm);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
   line-height: 20px;
-  letter-spacing: -0.006em;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) ease,
+    box-shadow var(--dsw-duration-fast) ease;
 }
 
-.heading:hover {
+.heading:not([data-row-key]):hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .heading[data-row-key][data-hovered="true"] {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .heading:focus-visible,
@@ -51,7 +63,9 @@
 
 .chevron {
   flex-shrink: 0;
-  transition: transform 140ms ease;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.78;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .chevronCollapsed {
@@ -85,7 +99,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   /* Invisible actions should not truncate the heading in a narrow sidebar. */
-  .heading:not(:hover, :focus-within) .headingActions {
+  .heading:not(:hover, :focus-within, [data-hovered="true"]) .headingActions {
     max-width: 0;
     overflow: hidden;
   }
@@ -95,7 +109,7 @@
     pointer-events: none;
   }
 
-  .heading:is(:hover, :focus-within) .addButton {
+  .heading:is(:hover, :focus-within, [data-hovered="true"]) .addButton {
     opacity: 1;
     pointer-events: auto;
   }
@@ -569,7 +583,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .heading,
   .chevron,
+  .addButton,
   .expandChevron {
     animation: none;
     transition: none;

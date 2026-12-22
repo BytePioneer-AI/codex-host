@@ -116,7 +116,7 @@ export const GroupUsagePopover = memo(function GroupUsagePopover({
   };
 
   const anchor = (
-    <Tooltip label={triggerTooltip} side="bottom" align="end">
+    <Tooltip label={triggerTooltip} side="bottom" align="end" portal>
       <button
         type="button"
         className={clsx(

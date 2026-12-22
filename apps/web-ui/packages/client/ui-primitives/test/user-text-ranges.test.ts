@@ -381,9 +381,17 @@ describe("planUserTextRanges", () => {
       },
     ]);
     expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/m/%ZZ)", [])).toEqual([]);
-    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/t/bad%20thinking)", [])).toEqual(
-      [],
-    );
+    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/t/%00)", [])).toEqual([]);
+    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/t/%20)", [])).toEqual([]);
+    expect(planUserTextRanges("[@Good](subagent://codexhost.codex/t/high%20effort)", [])).toEqual([
+      {
+        start: 0,
+        end: "[@Good](subagent://codexhost.codex/t/high%20effort)".length,
+        label: "[@Good](subagent://codexhost.codex/t/high%20effort)",
+        kind: "harness",
+        display: "Good",
+      },
+    ]);
   });
 });
 

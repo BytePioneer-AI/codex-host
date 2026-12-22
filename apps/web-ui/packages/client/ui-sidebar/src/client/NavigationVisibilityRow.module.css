@@ -1,57 +1,24 @@
-.section {
-  padding: 16px 0;
-}
-
-.header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px 16px;
-}
-
-.headerText {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.title {
-  color: var(--dsw-alias-label-primary);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 22px;
-}
-
-.description {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 18px;
-}
-
 .resetButton {
   flex: 0 0 auto;
   appearance: none;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-sm);
   padding: 2px 8px;
   margin: -1px -8px 0 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 500;
-  line-height: 20px;
+  line-height: var(--dsw-font-xs-13-line-height);
   white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .resetButton:active {
@@ -60,7 +27,8 @@
 }
 
 .resetButton:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
 
@@ -68,7 +36,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
 }
 
 .pill {
@@ -79,21 +46,21 @@
   max-width: 100%;
   padding: 5px 12px 5px 10px;
   border: 1px dashed var(--dsw-alias-border-l3);
-  border-radius: 999px;
+  border-radius: var(--dsw-radius-pill);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--dsw-font-xs-13-font-size);
   font-weight: 400;
-  line-height: 20px;
+  line-height: var(--dsw-font-xs-13-line-height);
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .pill[aria-pressed="true"] {
@@ -109,7 +76,8 @@
 }
 
 .pill:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
 
@@ -154,19 +122,13 @@
 }
 
 @media (max-width: 640px) {
-  .section {
-    padding: 12px 0;
-  }
-
   .pills {
     gap: 8px;
-    margin-top: 10px;
   }
 
   .pill {
     min-height: 36px;
     padding: 6px 12px 6px 10px;
-    font-size: 13.5px;
   }
 }
 

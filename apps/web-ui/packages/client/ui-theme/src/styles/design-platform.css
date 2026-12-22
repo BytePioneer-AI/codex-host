@@ -300,6 +300,9 @@ body {
   --dsw-alias-menu-group-header-fill: rgba(255, 255, 255, 0.96);
   --dsw-specific-menu: var(--dsw-menu-surface-fill);
   --dsw-specific-selector: var(--dsw-static-neutral-bluish-60);
+  --dsw-alias-settings-control-fill: var(--dsw-alias-bg-layer-2);
+  --dsw-alias-settings-subpanel-fill: var(--dsw-static-neutral-50);
+  --dsw-specific-settings-nav-fill: rgb(247, 247, 247);
   --dsw-specific-sidebar-fill: var(--dsw-static-neutral-bluish-50);
   --dsw-specific-sidebar-text-primary: color-mix(in oklab, #1a1c1f 88%, transparent);
   --dsw-specific-sidebar-text-selected: #1a1c1f;
@@ -450,6 +453,9 @@ body[data-ds-dark-theme] {
   --dsw-alias-menu-group-header-fill: rgba(38, 38, 38, 0.96);
   --dsw-specific-menu: var(--dsw-menu-surface-fill);
   --dsw-specific-selector: var(--dsw-static-neutral-bluish-800);
+  --dsw-alias-settings-control-fill: var(--dsw-alias-bg-layer-3);
+  --dsw-alias-settings-subpanel-fill: var(--dsw-alias-bg-layer-1);
+  --dsw-specific-settings-nav-fill: var(--dsw-specific-sidebar-fill);
   --dsw-specific-sidebar-fill: var(--dsw-static-neutral-bluish-900);
   --dsw-specific-sidebar-text-primary: color-mix(in oklab, #ffffff 82%, transparent);
   --dsw-specific-sidebar-text-selected: #ffffff;

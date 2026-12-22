@@ -29,6 +29,11 @@ body {
     0 0 12px 0 rgba(13, 13, 13, 0.025);
   --dsw-elevation-composer-shadow:
     0 2px 8px 0 rgba(0, 0, 0, 0.04), 0 4px 48px 4px rgba(0, 0, 0, 0.025);
+  --dsw-elevation-settings-card: 0 0 0 0.5px var(--dsw-alias-border-l2), 0 1px 2px rgb(0 0 0 / 4%);
+  --dsw-elevation-settings-control:
+    0 0 0 0.5px var(--dsw-alias-border-l3), 0 1px 1px rgb(0 0 0 / 4%);
+  --dsw-elevation-settings-control-hover:
+    0 0 0 0.5px rgba(13, 13, 13, 0.24), 0 1px 1px rgb(0 0 0 / 4%);
   /* Blocking masks dim the page; menu backgrounds retain their blur. */
   --dsw-mask-blur: none;
   --dsw-menu-backdrop-filter: blur(40px) saturate(150%);
@@ -78,6 +83,9 @@ body[data-ds-dark-theme] {
     0 8px 24px -4px rgba(0, 0, 0, 0.34), 0 2px 8px -1px rgba(0, 0, 0, 0.2);
   --dsw-elevation-soft-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.32);
   --dsw-elevation-composer-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.36);
+  --dsw-elevation-settings-card: 0 0 0 0.5px rgb(255 255 255 / 10%);
+  --dsw-elevation-settings-control: 0 0 0 0.5px rgb(255 255 255 / 10%);
+  --dsw-elevation-settings-control-hover: 0 0 0 0.5px rgb(255 255 255 / 18%);
 }
 
 /* ---------- 字体 ---------- */

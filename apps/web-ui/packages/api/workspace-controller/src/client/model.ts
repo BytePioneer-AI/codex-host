@@ -123,8 +123,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       observed: boolean;
       scope: "single" | "tree";
       stopActivity: boolean;
-      /** An unarchive cancelled this request's root overlay; confirmed descendants still merge. */
-      detachedByRestore?: boolean;
+      /** A restore or root deletion cancelled this request's root overlay; confirmed descendants still merge. */
+      detached?: boolean;
       promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
     }
   >();
@@ -289,7 +289,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       observed: boolean;
       scope: "single" | "tree";
       stopActivity: boolean;
-      detachedByRestore?: boolean;
+      detached?: boolean;
       promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
     } = {
       observed: false,
@@ -303,9 +303,9 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
             ...(stopActivity ? { stopActivity: true } : {}),
           });
           const active = this.pendingArchives.get(sessionId) === request;
-          // Restoring the root cancels only its optimistic overlay; a detached tree request
-          // still reconciles the descendants it confirmed.
-          const detachedTree = !active && scope === "tree" && request.detachedByRestore === true;
+          // Restoring or deleting the root cancels only its optimistic overlay; a detached tree
+          // request still reconciles the descendants it confirmed.
+          const detachedTree = !active && scope === "tree" && request.detached === true;
           if (result.ok && (active || detachedTree)) {
             // Apply this write only: complete unary sets can predate other writes or frames.
             if (scope === "tree") {
@@ -373,7 +373,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
     const requestSeq = ++this.archiveRequestSeq;
     const pending = this.pendingArchives.get(sessionId);
-    if (pending !== undefined) pending.detachedByRestore = true;
+    if (pending !== undefined) pending.detached = true;
     this.pendingArchives.delete(sessionId);
     this.invalidate();
     const result = await this.remote.unarchiveSession({ sessionId, scope: "single" });
@@ -393,6 +393,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     const result = await this.remote.deleteSession({ sessionId });
     if (result.ok) {
       this.deletedArchiveSeq.set(sessionId, ++this.deletedRequestSeq);
+      const pending = this.pendingArchives.get(sessionId);
+      if (pending !== undefined) pending.detached = true;
       this.pendingArchives.delete(sessionId);
       if (this.archivedSessionIds.includes(sessionId)) {
         this.installArchived(this.archivedSessionIds.filter((id) => id !== sessionId));

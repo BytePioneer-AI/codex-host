@@ -516,6 +516,41 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
   });
 
+  it("merges tree descendants confirmed after the root was deleted while the archive was in flight", async () => {
+    let resolveArchive!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveArchive = resolve;
+        }),
+    );
+    const deleteSessionMock = vi.fn(async () => ({ ok: true as const, value: {} }));
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+        deleteSession: deleteSessionMock as unknown as WorkspaceRemote["deleteSession"],
+      }),
+    );
+    const kept = "kept" as WorkspaceArchiveSessionRequest["sessionId"];
+    model.replaceBaseline({
+      items: [],
+      archivedSessionIds: [],
+      pinnedSessionIds: [child, kept],
+    });
+
+    const pending = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    await model.deleteSession(root);
+    expect(model.getSnapshot().archivedSessionIds).toEqual([]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([child, kept]);
+
+    // The Host confirmed descendants before the root deletion; the root itself stays deleted.
+    resolveArchive({ ok: true, value: { archivedSessionIds: ["root", "child", "kept"] } });
+    await pending;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["child", "kept"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
+  });
+
   it("keeps a newer restore record when a superseded unarchive resolves later", async () => {
     let resolveArchive!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
     const archiveSessionMock = vi.fn(

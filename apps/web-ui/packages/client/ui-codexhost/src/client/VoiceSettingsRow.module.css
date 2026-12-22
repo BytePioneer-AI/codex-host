@@ -98,15 +98,13 @@
 }
 
 .selector:focus-visible,
-.clearKeyButton:focus-visible,
-.saveButton:focus-visible {
+.clearKeyButton:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
 
 .selector:disabled,
-.clearKeyButton:disabled,
-.saveButton:disabled {
+.clearKeyButton:disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -289,38 +287,12 @@
 
 .saveButton {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   height: 34px;
   padding: 0 16px;
-  border: none;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-label-primary-foreground);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
+  border-radius: var(--dsw-radius-sm);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
   white-space: nowrap;
-  cursor: pointer;
-  touch-action: manipulation;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .saveButton:hover:not(:disabled) {
-    opacity: 0.88;
-  }
-}
-
-.saveButton:active:not(:disabled) {
-  opacity: 0.8;
-  transform: scale(var(--dsw-press-scale));
 }
 
 @media (max-width: 640px) {
@@ -395,8 +367,7 @@
   .panelWrap,
   .panelInner,
   .input,
-  .clearKeyButton,
-  .saveButton {
+  .clearKeyButton {
     transition: none;
   }
 }

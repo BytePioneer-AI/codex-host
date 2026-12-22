@@ -15,7 +15,7 @@ import {
   type VoiceProviderConfigSnapshot,
   type VoiceProviderMode,
 } from "@codexhost/shared-contracts";
-import { IconChevronDownOutlineRegular, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, IconChevronDownOutlineRegular, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { ApiError, voiceApi } from "./api.ts";
@@ -549,14 +549,15 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
                 >
                   {feedback?.text ?? ""}
                 </div>
-                <button
+                <Button
                   type="submit"
+                  variant="tinted"
                   className={css.saveButton}
                   disabled={saving || panelPhase === "closing"}
                   data-voice-save
                 >
                   {t(saving ? "voiceSettings.saving" : "voiceSettings.save")}
-                </button>
+                </Button>
               </div>
             </form>
           </div>

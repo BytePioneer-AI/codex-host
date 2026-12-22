@@ -120,9 +120,16 @@ function makeButton(
     button.append(createRendererSettingsIcon(icon, 14));
   }
   const span = document.createElement("span");
+  span.dataset.buttonLabel = "true";
   span.textContent = label;
   button.append(span);
   return button;
+}
+
+function setButtonLabel(button: HTMLButtonElement, label: string): void {
+  const span = button.querySelector<HTMLElement>('[data-button-label="true"]');
+  if (span) span.textContent = label;
+  else button.textContent = label;
 }
 
 type ThinkingTone = "accent" | "warning" | "danger" | "neutral";
@@ -213,35 +220,11 @@ function createThinkingIndicator(document: Document, owner: Window): ThinkingInd
 }
 
 function setButtonLoading(button: HTMLButtonElement, loading: boolean, label: string): void {
-  const doc = button.ownerDocument;
-  const span = button.querySelector("span");
-  if (span) span.textContent = label;
-  else button.textContent = label;
-
-  const existingDots = button.querySelector('[data-settings-board-dots="true"]');
-  const existingSpinner = button.querySelector('[data-settings-spinner="true"]');
-  const existingIcon = button.querySelector("[data-settings-icon]");
+  setButtonLabel(button, label);
   if (loading) {
     button.setAttribute("aria-busy", "true");
-    if (!existingDots && !existingSpinner) {
-      const indicator = createBoardDotsGrid(doc);
-      if (existingIcon) {
-        existingIcon.replaceWith(indicator);
-      } else {
-        button.prepend(indicator);
-      }
-    }
   } else {
     button.removeAttribute("aria-busy");
-    const activeLoader = existingDots ?? existingSpinner;
-    if (activeLoader) {
-      const iconName = button.dataset.buttonIcon as RendererSettingsIconName | undefined;
-      if (iconName) {
-        activeLoader.replaceWith(createRendererSettingsIcon(iconName, 14));
-      } else {
-        activeLoader.remove();
-      }
-    }
   }
 }
 
@@ -605,36 +588,19 @@ export function mountStorageWorktreesControls(
       headerThinking.stop();
     }
 
-    // Header "Measure space" button
+    // Header "Measure space" button (hidden while live thinking indicator is active to avoid duplicate status)
     const hasMeasuredSizes = Boolean(worktrees?.sizesIncluded || summary?.sizesIncluded);
     measureSizesButton.disabled = busy || sizingInProgress || (!worktrees && !summary);
     measureSizesButton.hidden = sizingInProgress;
-    setButtonLoading(
+    setButtonLabel(
       measureSizesButton,
-      sizingInProgress,
-      sizingInProgress
-        ? copy.measuringSizesButton
-        : hasMeasuredSizes
-          ? copy.remeasureSizesButton
-          : copy.measureSizesButton,
+      hasMeasuredSizes ? copy.remeasureSizesButton : copy.measureSizesButton,
     );
 
-    // Sync row loading states
-    setButtonLoading(
-      restoreDirButton,
-      restoringDefault,
-      restoringDefault ? copy.restoringDefault : copy.restoreDefault,
-    );
-    setButtonLoading(
-      cleanAllButton,
-      cleaningSafe,
-      cleaningSafe ? copy.cleaningButton : copy.cleanAllButton,
-    );
-    setButtonLoading(
-      cleanCacheButton,
-      cleaningCache,
-      cleaningCache ? copy.cleaningCacheButton : copy.cleanCacheButton,
-    );
+    // Sync row busy attributes cleanly (single #5 live thinking status lives in the section header)
+    setButtonLoading(restoreDirButton, restoringDefault, copy.restoreDefault);
+    setButtonLoading(cleanAllButton, cleaningSafe, copy.cleanAllButton);
+    setButtonLoading(cleanCacheButton, cleaningCache, copy.cleanCacheButton);
 
     // Row 2
     if (worktrees) {
@@ -1170,21 +1136,13 @@ export function mountStorageWorktreesControls(
 
     const renderModal = (): void => {
       refreshBtn.disabled = busy || sizingInProgress;
-      setButtonLoading(
+      refreshBtn.hidden = sizingInProgress;
+      setButtonLabel(
         refreshBtn,
-        sizingInProgress,
-        sizingInProgress
-          ? copy.measuringSizesButton
-          : worktrees?.sizesIncluded
-            ? copy.manageDialogRefresh
-            : copy.measureSizesButton,
+        worktrees?.sizesIncluded ? copy.manageDialogRefresh : copy.measureSizesButton,
       );
       modalCleanBtn.disabled = busy || !worktrees || worktrees.cleanableCount === 0;
-      setButtonLoading(
-        modalCleanBtn,
-        cleaningSafe,
-        cleaningSafe ? copy.cleaningButton : copy.cleanAllButton,
-      );
+      setButtonLoading(modalCleanBtn, cleaningSafe, copy.cleanAllButton);
       if (deletingPath) {
         footerHint.hidden = true;
         modalThinking.start(`${copy.deletingButton} ${deletingLabel}`.trim(), deletingTone);

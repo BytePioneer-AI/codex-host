@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
-import type { HarnessAdapter } from "@codexhost/harness-adapter";
+import type { HarnessAdapter, HarnessSessionState } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
 import { MappingStore } from "@codexhost/mapping-store";
@@ -30,7 +30,10 @@ import { describe, expect, it, vi } from "vitest";
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
-import { HarnessDelegationCoordinator } from "../src/harness-delegation-coordinator.js";
+import {
+  DEFAULT_NATIVE_REF_TIMEOUT_MS,
+  HarnessDelegationCoordinator,
+} from "../src/harness-delegation-coordinator.js";
 import type { DelegationPendingQuestion, DelegationStartInput } from "../src/delegation-types.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { ExternalThreadRuntime, type ExternalThread } from "../src/external-thread-runtime.js";
@@ -2331,6 +2334,130 @@ describe("HarnessDelegationCoordinator", () => {
       const afterStateless = await store.getThread(hostThreadIdSchema.parse(started.threadId));
       expect(afterStateless?.turnMappings).toHaveLength(2);
       expect(afterStateless?.updatedAt).toBe(before.updatedAt);
+    } finally {
+      runtime.clear();
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("uses a 30s default nativeRef wait budget and cleans up provisional state when nativeRef times out", async () => {
+    expect(DEFAULT_NATIVE_REF_TIMEOUT_MS).toBe(30_000);
+
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-delegation-native-ref-"));
+    const store = new MappingStore({ directory });
+    await store.initialize();
+    const repository = new ExternalThreadRepository(store);
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const adapters = new Map<ExternalHarnessId, HarnessAdapter>([
+      [adapter.harnessId as ExternalHarnessId, adapter],
+    ]);
+    const runtime = new ExternalThreadRuntime({
+      adapters,
+      environment: {},
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+
+    let emitDelayMs: number | null = 25;
+    const realOpen = adapter.open.bind(adapter);
+    vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+      const opened = await realOpen(input);
+      if (!opened.ok || input.kind !== "create") return opened;
+      const deferredRef = opened.value.initialState.nativeRef;
+      if (!deferredRef) throw new Error("missing fake nativeRef");
+      Object.defineProperty(opened.value, "initialState", {
+        value: {
+          ...opened.value.initialState,
+          nativeRef: undefined,
+        },
+        configurable: true,
+      });
+      return {
+        ok: true,
+        value: Object.assign(opened.value, {
+          __deferredRef: deferredRef,
+        }),
+      };
+    });
+
+    const coordinator = new HarnessDelegationCoordinator({
+      adapters,
+      environment: {},
+      externalRuntime: runtime,
+      repository,
+      registerExternalThread: (input) => runtime.register(input),
+      startExternalTurn: async (thread, text, turnId) => {
+        thread.running = true;
+        thread.activeTurnId = hostTurnIdSchema.parse(turnId);
+        const result = await thread.session.execute({
+          type: "turn.start",
+          turnId: hostTurnIdSchema.parse(turnId),
+          input: [{ type: "text", text }],
+        });
+        if (!result.ok) throw new Error(result.error.message);
+        if (emitDelayMs !== null) {
+          const delay = emitDelayMs;
+          const nativeRef = (
+            thread.session as unknown as {
+              __deferredRef: NonNullable<HarnessSessionState["nativeRef"]>;
+            }
+          ).__deferredRef;
+          setTimeout(() => {
+            void repository.commitNative(thread.id, nativeRef).then((committed) => {
+              thread.record = committed;
+              thread.stateObserver.update({
+                ...thread.stateObserver.state,
+                nativeRef,
+              });
+            });
+          }, delay);
+        }
+      },
+      steerExternalTurn: async () => {
+        throw new Error("unused");
+      },
+      notifyThreadStarted: async () => undefined,
+      notifyTreeChanged: () => undefined,
+      inspectOfficial: vi.fn(),
+      readOfficial: vi.fn(),
+      sendOfficial: vi.fn(),
+      cancelOfficial: vi.fn(),
+      startOfficial: vi.fn(),
+      listOfficial: vi.fn(async () => ({ threads: [], nextCursor: null })),
+      officialThreadMetadata: async () => ({ cwd: directory }),
+      activeOfficialParents: () => [],
+      externalThreadBusy: (thread) => thread.running,
+      externalQueueWaiting: () => false,
+      pendingQuestions: () => [],
+      nativeRefTimeoutMs: 120,
+    });
+
+    try {
+      // Succeeds when a deferred nativeRef arrives within the configured budget.
+      const started = await coordinator.start({
+        parentThreadId: "client:local-cli",
+        harnessId: "pi",
+        cwd: directory,
+        task: "hello after cold startup",
+        requestId: "req-slow-startup-ok",
+      });
+      expect(started.status).toBe("running");
+
+      // Fails cleanly and removes the provisional thread/delegation when nativeRef never arrives.
+      emitDelayMs = null;
+      await expect(
+        coordinator.start({
+          parentThreadId: "client:local-cli",
+          harnessId: "pi",
+          cwd: directory,
+          task: "never commits nativeRef",
+          requestId: "req-slow-startup-timeout",
+        }),
+      ).rejects.toThrow(/Timed out waiting for Harness Session state/u);
+
+      expect(await repository.findDelegationByRequest("req-slow-startup-timeout")).toBeNull();
     } finally {
       runtime.clear();
       await repository.close();

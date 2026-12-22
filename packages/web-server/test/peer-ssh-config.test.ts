@@ -180,6 +180,9 @@ it("ignores non-integer or out-of-range Port directives instead of truncating th
       "  Port 0",
       "Host high-port",
       "  Port 70000",
+      "Host invalid-then-valid",
+      "  Port 2222abc",
+      "  Port 2200",
       "Host valid-port",
       "  Port 2222",
     ].join("\n"),
@@ -191,6 +194,7 @@ it("ignores non-integer or out-of-range Port directives instead of truncating th
     { alias: "decimal-port" },
     { alias: "zero-port" },
     { alias: "high-port" },
+    { alias: "invalid-then-valid" },
     { alias: "valid-port", port: 2222 },
   ]);
 });

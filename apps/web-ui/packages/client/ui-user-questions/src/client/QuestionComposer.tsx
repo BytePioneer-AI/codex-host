@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
   type FocusEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import clsx from "clsx";
 import {
@@ -188,10 +189,13 @@ function AnswerField(props: AnswerFieldProps) {
  */
 export function QuestionComposer(props: QuestionComposerProps) {
   const question = props.matched;
+  const cards = props.useQuestionList((list) => list);
+  const activeIndex = cards.findIndex((card) => card.key === question.key);
   const review = useMemo(() => planReviewOf(question.questions), [question]);
   const approval = useMemo(() => approvalReviewOf(question.questions), [question]);
+  let content: ReactNode;
   if (review !== undefined) {
-    return (
+    content = (
       <PlanReviewPanel
         key={question.key}
         pending={question}
@@ -200,21 +204,59 @@ export function QuestionComposer(props: QuestionComposerProps) {
         renderSlot={props.renderSlot}
       />
     );
-  }
-  if (approval !== undefined) {
-    return (
+  } else if (approval !== undefined) {
+    content = (
       <ApprovalReviewPanel key={question.key} pending={question} review={approval} t={props.t} />
     );
+  } else {
+    content = (
+      <QuestionFlow
+        key={question.key}
+        pending={question}
+        t={props.t}
+        useStore={props.useStore}
+        useQuestionCard={props.useQuestionCard}
+        actions={props.actions}
+      />
+    );
   }
+  if (question.review !== undefined || activeIndex < 0 || cards.length <= 1) return content;
+  const previous = cards[activeIndex - 1];
+  const next = cards[activeIndex + 1];
   return (
-    <QuestionFlow
-      key={question.key}
-      pending={question}
-      t={props.t}
-      useStore={props.useStore}
-      useQuestionCard={props.useQuestionCard}
-      actions={props.actions}
-    />
+    <>
+      <div className={css.switcher} role="group" aria-label={props.t("switcher.label")}>
+        <button
+          type="button"
+          className={css.iconButton}
+          aria-label={props.t("switcher.prev")}
+          disabled={previous === undefined}
+          onClick={() => {
+            if (previous !== undefined) props.activateQuestion(previous.key);
+          }}
+        >
+          <IconChevronLeftOutlineRegular size={14} />
+        </button>
+        <span className={css.switcherProgress} aria-live="polite">
+          {props.t("switcher.position", {
+            current: activeIndex + 1,
+            total: cards.length,
+          })}
+        </span>
+        <button
+          type="button"
+          className={css.iconButton}
+          aria-label={props.t("switcher.next")}
+          disabled={next === undefined}
+          onClick={() => {
+            if (next !== undefined) props.activateQuestion(next.key);
+          }}
+        >
+          <IconChevronRightOutlineRegular size={14} />
+        </button>
+      </div>
+      {content}
+    </>
   );
 }
 

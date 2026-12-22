@@ -823,9 +823,13 @@
   .root:not(.rail) .sectionHeader {
     height: 44px;
   }
-  .searchInput,
+  .searchInput {
+    font-size: var(--dsw-font-base-16-font-size);
+  }
   .renameInput {
-    font-size: 16px;
+    min-height: 44px;
+    height: 44px;
+    font-size: var(--dsw-font-base-16-font-size);
   }
 }
 
@@ -952,24 +956,53 @@
   line-height: 18px;
 }
 
-/* Rename dialog form (same figma dialog family as the create modals). */
+/* Rename dialog form matching raised form-control tokens. */
 .renameInput {
   box-sizing: border-box;
   width: 100%;
-  height: 44px;
-  padding: 7px 14px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-lg);
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
   outline: none;
-  background: transparent;
-  font-size: 14px;
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-settings-control);
+  font-family: inherit;
+  font-size: var(--dsw-font-xs-13-font-size);
   font-weight: 400;
-  line-height: 22px;
+  line-height: var(--dsw-font-xs-13-line-height);
   color: var(--dsw-alias-label-primary);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.renameInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .renameInput:hover:not(:disabled):not(:focus) {
+    box-shadow: var(--dsw-elevation-settings-control-hover);
+  }
+}
+
+.renameInput:focus {
+  box-shadow:
+    0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
+      color-mix(
+        in srgb,
+        var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)) 16%,
+        transparent
+      );
+}
+
+.renameInput[aria-invalid="true"] {
+  box-shadow: 0 0 0 1px var(--dsw-alias-state-error-primary);
 }
 
 .renameInput:disabled {
-  color: var(--dsw-alias-label-dimmed);
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .defaultHarnessOptions {
@@ -1054,19 +1087,30 @@
 }
 
 .renameError {
-  margin-top: 8px;
-  font-size: 12px;
-  line-height: 18px;
+  margin-top: 6px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   color: var(--dsw-alias-state-error-primary);
 }
 
-.deleteAction:not(:disabled) {
-  color: var(--dsw-alias-state-error-primary);
+.deleteAction {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .deleteAction:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-state-error-primary) 88%,
+      var(--dsw-alias-label-primary)
+    );
+  }
 }
 
 .deleteStatus {
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   color: var(--dsw-alias-label-secondary);
 }
 

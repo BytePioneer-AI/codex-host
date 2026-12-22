@@ -243,7 +243,7 @@ test("Peer workspace-files RPC serves confined read, stat, list, baseFile readBy
         assert.equal(unknownJson.result.ok, false);
         assert.equal(unknownJson.result.error?.code, "gateway/lookup-not-found");
 
-        // 8. Allows regular files outside workspaceRoot (matching local preview), while rejecting UNC paths and outside directory listing
+        // 8. Allows regular files and directories outside workspaceRoot, while rejecting UNC paths
         for (const args of [
           { workspaceFileScopeId: "thread-1", path: outsideFile },
           { workspaceFileScopeId: "thread-1", path: "../secret.txt" },
@@ -263,10 +263,23 @@ test("Peer workspace-files RPC serves confined read, stat, list, baseFile readBy
           workspaceFileScopeId: "thread-1",
           path: "..",
         });
+        const outsideListJson = (await outsideList.json()) as {
+          result: {
+            ok: boolean;
+            value?: { path: string; entries: Array<{ name: string; type: string }> };
+          };
+        };
+        assert.equal(outsideListJson.result.ok, true);
         assert.equal(
-          ((await outsideList.json()) as { result: { error?: { code: string } } }).result.error
-            ?.code,
-          "workspace-file/outside-workspace",
+          outsideListJson.result.value?.path,
+          process.platform === "win32"
+            ? (await realpath(outer)).replaceAll("\\", "/")
+            : await realpath(outer),
+        );
+        assert.ok(
+          outsideListJson.result.value?.entries.some(
+            (entry) => entry.name === "secret.txt" && entry.type === "file",
+          ),
         );
 
         for (const args of [
@@ -276,7 +289,7 @@ test("Peer workspace-files RPC serves confined read, stat, list, baseFile readBy
           const res = await rpcCall("rpc-unc", "workspaceFiles/stat", args);
           const json = (await res.json()) as { result: { ok: boolean; error?: { code: string } } };
           assert.equal(json.result.ok, false);
-          assert.equal(json.result.error?.code, "workspace-file/outside-workspace");
+          assert.equal(json.result.error?.code, "gateway/bad-request");
         }
 
         // 9. Allows baseFile outside workspaceRoot & relative reads from it (e.g. artifact HTML assets)
@@ -351,18 +364,15 @@ test("Peer workspace-files RPC serves confined read, stat, list, baseFile readBy
 });
 
 test(
-  "TOCTOU regression: parent directory swapped to outside symlink between validation and list is rejected",
+  "directory replaced by a regular file between validation and list returns not-directory",
   { skip: process.platform === "win32" },
   async () => {
-    const outer = await mkdtemp(join(tmpdir(), "codexhost-peer-toctou-"));
+    const outer = await mkdtemp(join(tmpdir(), "codexhost-peer-swap-"));
     const workspace = join(outer, "workspace");
-    const outsideDir = join(outer, "outside");
     const subDir = join(workspace, "sub");
     const backupDir = join(outer, "sub-backup");
     await mkdir(subDir, { recursive: true });
-    await mkdir(outsideDir, { recursive: true });
     await writeFile(join(subDir, "doc.docx"), "safe-inside-content");
-    await writeFile(join(outsideDir, "doc.docx"), "SECRET-OUTSIDE-CONTENT");
 
     let swapped = false;
     const fsOps: PeerWorkspaceFsOps = {
@@ -375,7 +385,7 @@ test(
       async beforeOpen() {
         if (!swapped) {
           await rename(subDir, backupDir);
-          await symlink(outsideDir, subDir);
+          await writeFile(subDir, "now-a-regular-file");
           swapped = true;
         }
       },
@@ -393,7 +403,7 @@ test(
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               type: "client-request",
-              rpcId: "toctou-list",
+              rpcId: "swap-list",
               method: "workspaceFiles/list",
               payload: { args: { workspaceFileScopeId: "thread-1", path: "sub" } },
             }),
@@ -402,7 +412,7 @@ test(
             result: { ok: boolean; error?: { code: string } };
           };
           assert.equal(listJson.result.ok, false);
-          assert.equal(listJson.result.error?.code, "workspace-file/outside-workspace");
+          assert.equal(listJson.result.error?.code, "workspace-file/not-directory");
         },
       );
     } finally {
@@ -540,7 +550,7 @@ test("Peer early abort cancels resolveWorkspaceRoot before starting Office conve
 });
 
 test(
-  "Peer workspace-files rejects direct file symlinks while keeping directory listing confined",
+  "Peer workspace-files resolves symlinks to regular files and outside directories while rejecting broken links",
   { skip: process.platform === "win32" },
   async () => {
     const outer = await mkdtemp(join(tmpdir(), "codexhost-peer-symlink-"));
@@ -555,49 +565,102 @@ test(
       await symlink(join(outsideDir, "leak.docx"), join(workspace, "file-escape.docx"));
       await symlink(outsideDir, join(workspace, "dir-escape"));
       await symlink(join(workspace, "real.txt"), join(workspace, "internal-link.txt"));
+      await symlink(join(outsideDir, "missing.txt"), join(workspace, "broken-link.txt"));
 
       await withServer(
         {
           resolveWorkspaceRoot: (id) => (id === "thread-1" ? workspace : undefined),
           dsh: {
-            async convertOffice() {
+            async convertOffice(request, signal) {
               officeCalled += 1;
-              throw new Error("should not convert");
+              await request.source.read(signal, 1024);
+              return {
+                pdf: Buffer.from("%PDF-1.4\nsymlink"),
+                missingFonts: [],
+                generation: "gen-symlink",
+              };
             },
           },
         },
         async (baseUrl) => {
-          // Direct file symlinks (final component) are rejected as not-regular-file
-          for (const [method, target] of [
-            ["workspaceFiles/stat", "file-escape.docx"],
-            ["workspaceFiles/stat", "internal-link.txt"],
-            ["officeToPdf/render", "file-escape.docx"],
-          ] as const) {
+          // Symlinks resolving to regular files succeed for stat, read, download, and Office conversion
+          for (const target of ["file-escape.docx", "internal-link.txt"] as const) {
             const res = await fetch(`${baseUrl}/api/peer/v1/workspace-files/rpc`, {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({
                 type: "client-request",
                 rpcId: "sym-file",
-                method,
+                method: "workspaceFiles/stat",
                 payload: {
                   args: {
                     workspaceFileScopeId: "thread-1",
                     path: target,
-                    priority: "foreground",
                   },
                 },
               }),
             });
-            const json = (await res.json()) as {
-              result: { ok: boolean; error?: { code: string } };
-            };
-            assert.equal(json.result.ok, false);
-            assert.equal(json.result.error?.code, "workspace-file/not-regular-file");
+            const json = (await res.json()) as { result: { ok: boolean } };
+            assert.equal(json.result.ok, true);
           }
-          assert.equal(officeCalled, 0, "Office converter must not convert direct symlinks");
 
-          // Directory listing still confines symlinked directories outside workspace
+          const officeRes = await fetch(`${baseUrl}/api/peer/v1/workspace-files/rpc`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              type: "client-request",
+              rpcId: "sym-office",
+              method: "officeToPdf/render",
+              payload: {
+                args: {
+                  workspaceFileScopeId: "thread-1",
+                  path: "file-escape.docx",
+                  priority: "foreground",
+                },
+              },
+            }),
+          });
+          assert.equal(officeRes.status, 200);
+          assert.equal(officeCalled, 1);
+          assert.match(officeRes.headers.get("content-type") ?? "", /^multipart\/form-data;/u);
+          const officeForm = await officeRes.formData();
+          const officeMeta = JSON.parse(String(officeForm.get("metadata"))) as {
+            result: { ok: boolean; value?: { generation: string } };
+            attachments: Array<{ path: string[]; codec: string; part: string }>;
+          };
+          assert.equal(officeMeta.result.ok, true);
+          assert.equal(officeMeta.result.value?.generation, "gen-symlink");
+          const officePart = officeMeta.attachments[0];
+          assert.ok(officePart);
+          assert.deepEqual(officePart.path, ["data"]);
+          assert.equal(officePart.codec, "bytes");
+          const officePdf = officeForm.get(officePart.part);
+          assert.ok(officePdf instanceof Blob);
+          assert.equal(await officePdf.text(), "%PDF-1.4\nsymlink");
+
+          // Listing workspace root reports symlinked entries by resolved target type
+          const rootList = await fetch(`${baseUrl}/api/peer/v1/workspace-files/rpc`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              type: "client-request",
+              rpcId: "sym-root",
+              method: "workspaceFiles/list",
+              payload: { args: { workspaceFileScopeId: "thread-1", path: "." } },
+            }),
+          });
+          const rootListJson = (await rootList.json()) as {
+            result: { ok: boolean; value?: { entries: Array<{ name: string; type: string }> } };
+          };
+          assert.equal(rootListJson.result.ok, true);
+          const byName = new Map(
+            (rootListJson.result.value?.entries ?? []).map((e) => [e.name, e.type]),
+          );
+          assert.equal(byName.get("file-escape.docx"), "file");
+          assert.equal(byName.get("dir-escape"), "directory");
+          assert.equal(byName.get("broken-link.txt"), "other");
+
+          // Listing a symlinked directory pointing outside workspace succeeds with canonical absolute path
           const escapedList = await fetch(`${baseUrl}/api/peer/v1/workspace-files/rpc`, {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -608,16 +671,58 @@ test(
               payload: { args: { workspaceFileScopeId: "thread-1", path: "dir-escape" } },
             }),
           });
+          const escapedListJson = (await escapedList.json()) as {
+            result: {
+              ok: boolean;
+              value?: { path: string; entries: Array<{ name: string; type: string }> };
+            };
+          };
+          assert.equal(escapedListJson.result.ok, true);
+          assert.equal(escapedListJson.result.value?.path, await realpath(outsideDir));
+          assert.deepEqual(escapedListJson.result.value?.entries, [
+            { name: "leak.docx", type: "file", size: 11 },
+          ]);
+
+          // Stat on a symlinked directory reports not-regular-file with kind: "directory"
+          const dirStat = await fetch(`${baseUrl}/api/peer/v1/workspace-files/rpc`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              type: "client-request",
+              rpcId: "sym-dir-stat",
+              method: "workspaceFiles/stat",
+              payload: { args: { workspaceFileScopeId: "thread-1", path: "dir-escape" } },
+            }),
+          });
+          const dirStatJson = (await dirStat.json()) as {
+            result: { ok: boolean; error?: { code: string; details?: { kind?: string } } };
+          };
+          assert.equal(dirStatJson.result.ok, false);
+          assert.equal(dirStatJson.result.error?.code, "workspace-file/not-regular-file");
+          assert.equal(dirStatJson.result.error?.details?.kind, "directory");
+
+          // Broken symlink returns not-found
+          const brokenStat = await fetch(`${baseUrl}/api/peer/v1/workspace-files/rpc`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              type: "client-request",
+              rpcId: "sym-broken",
+              method: "workspaceFiles/stat",
+              payload: { args: { workspaceFileScopeId: "thread-1", path: "broken-link.txt" } },
+            }),
+          });
           assert.equal(
-            ((await escapedList.json()) as { result: { error?: { code: string } } }).result.error
+            ((await brokenStat.json()) as { result: { error?: { code: string } } }).result.error
               ?.code,
-            "workspace-file/outside-workspace",
+            "workspace-file/not-found",
           );
 
           const internalDl = await fetch(
             `${baseUrl}/api/peer/v1/workspace-files/download?${new URLSearchParams({ threadId: "thread-1", path: "internal-link.txt" })}`,
           );
-          assert.equal(internalDl.status, 404);
+          assert.equal(internalDl.status, 200);
+          assert.equal(await internalDl.text(), "safe");
         },
       );
     } finally {
@@ -626,8 +731,8 @@ test(
   },
 );
 
-test("validatePeerWorkspacePath handles Windows /D:/... drive prefix, allows cross-drive regular files, and rejects UNC and drive-relative paths", async () => {
-  const dirs = new Set(["D:\\", "D:\\work", "D:\\work\\docs"]);
+test("validatePeerWorkspacePath handles Windows /D:/... drive prefix, allows cross-drive files and directories, and rejects UNC and drive-relative paths", async () => {
+  const dirs = new Set(["D:\\", "D:\\work", "D:\\work\\docs", "C:\\Windows"]);
   const files = new Set([
     "D:\\work\\docs\\report.docx",
     "D:\\work\\docs\\img.png",
@@ -701,8 +806,8 @@ test("validatePeerWorkspacePath handles Windows /D:/... drive prefix, allows cro
     kind: "directory",
     fsOps,
   });
-  assert.equal(crossDriveDir.ok, false);
-  if (!crossDriveDir.ok) assert.equal(crossDriveDir.code, "workspace-file/outside-workspace");
+  assert.equal(crossDriveDir.ok, true);
+  if (crossDriveDir.ok) assert.equal(crossDriveDir.realPath, "C:\\Windows");
 
   for (const unc of ["\\\\fileserver\\share\\doc.docx", "//fileserver/share/doc.docx"]) {
     const res = await validatePeerWorkspacePath({
@@ -712,7 +817,7 @@ test("validatePeerWorkspacePath handles Windows /D:/... drive prefix, allows cro
       fsOps,
     });
     assert.equal(res.ok, false);
-    if (!res.ok) assert.equal(res.code, "workspace-file/outside-workspace");
+    if (!res.ok) assert.equal(res.code, "gateway/bad-request");
   }
 
   const driveRelative = await validatePeerWorkspacePath({
@@ -725,6 +830,111 @@ test("validatePeerWorkspacePath handles Windows /D:/... drive prefix, allows cro
   if (!driveRelative.ok) assert.equal(driveRelative.code, "gateway/bad-request");
 
   assert.equal(posix.join("/a", "b"), "/a/b");
+});
+
+test("Peer workspace-files serves absolute paths for projectless or deleted-cwd threads while rejecting relative paths and unknown threads", async () => {
+  const outer = await mkdtemp(join(tmpdir(), "codexhost-peer-no-cwd-"));
+  const deletedCwd = join(outer, "removed-worktree");
+  const targetDir = join(outer, "logs");
+  const targetFile = join(targetDir, "run.log");
+  try {
+    await mkdir(targetDir, { recursive: true });
+    await writeFile(targetFile, "log line 1\n");
+
+    await withServer(
+      {
+        resolveWorkspaceRoot: (threadId) => {
+          if (threadId === "projectless-thread") return "";
+          if (threadId === "deleted-cwd-thread") return deletedCwd;
+          return undefined;
+        },
+      },
+      async (baseUrl) => {
+        const rpcCall = (method: string, args: Record<string, unknown>) =>
+          fetch(`${baseUrl}/api/peer/v1/workspace-files/rpc`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              type: "client-request",
+              rpcId: "no-cwd",
+              method,
+              payload: { args },
+            }),
+          });
+
+        const expectedDirPath =
+          process.platform === "win32"
+            ? (await realpath(targetDir)).replaceAll("\\", "/")
+            : await realpath(targetDir);
+
+        for (const threadId of ["projectless-thread", "deleted-cwd-thread"] as const) {
+          const readRes = await rpcCall("workspaceFiles/read", {
+            workspaceFileScopeId: threadId,
+            path: targetFile,
+            range: {},
+          });
+          const readJson = (await readRes.json()) as {
+            result: { ok: boolean; value?: { text: string } };
+          };
+          assert.equal(readJson.result.ok, true);
+          assert.equal(readJson.result.value?.text, "log line 1");
+
+          const listRes = await rpcCall("workspaceFiles/list", {
+            workspaceFileScopeId: threadId,
+            path: targetDir,
+          });
+          const listJson = (await listRes.json()) as {
+            result: {
+              ok: boolean;
+              value?: { path: string; entries: Array<{ name: string; type: string }> };
+            };
+          };
+          assert.equal(listJson.result.ok, true);
+          assert.equal(listJson.result.value?.path, expectedDirPath);
+          assert.deepEqual(listJson.result.value?.entries, [
+            { name: "run.log", type: "file", size: 11 },
+          ]);
+
+          const dlRes = await fetch(
+            `${baseUrl}/api/peer/v1/workspace-files/download?${new URLSearchParams({ threadId, path: targetFile })}`,
+          );
+          assert.equal(dlRes.status, 200);
+          assert.equal(await dlRes.text(), "log line 1\n");
+
+          // Relative paths still require an existing workspace root
+          const relRes = await rpcCall("workspaceFiles/read", {
+            workspaceFileScopeId: threadId,
+            path: "run.log",
+            range: {},
+          });
+          const relJson = (await relRes.json()) as {
+            result: { ok: boolean; error?: { code: string } };
+          };
+          assert.equal(relJson.result.ok, false);
+          assert.equal(relJson.result.error?.code, "workspace-file/not-found");
+        }
+
+        // Unknown threadId is still rejected even for an absolute path
+        const unknownRpc = await rpcCall("workspaceFiles/read", {
+          workspaceFileScopeId: "unknown-thread",
+          path: targetFile,
+          range: {},
+        });
+        const unknownJson = (await unknownRpc.json()) as {
+          result: { ok: boolean; error?: { code: string } };
+        };
+        assert.equal(unknownJson.result.ok, false);
+        assert.equal(unknownJson.result.error?.code, "gateway/lookup-not-found");
+
+        const unknownDl = await fetch(
+          `${baseUrl}/api/peer/v1/workspace-files/download?${new URLSearchParams({ threadId: "unknown-thread", path: targetFile })}`,
+        );
+        assert.equal(unknownDl.status, 404);
+      },
+    );
+  } finally {
+    await rm(outer, { recursive: true, force: true });
+  }
 });
 
 test("Peer workspace-files /search lists matching workspace paths, excludes .git/node_modules, and rejects unknown threads and invalid queries", async () => {
@@ -771,12 +981,22 @@ test("Peer workspace-files /search lists matching workspace paths, excludes .git
           { path: "README.md", kind: "file" },
         ]);
 
-        // 3. Excluded directories (.git / node_modules) and traversal are not returned
-        for (const q of ["config", "node_modules", "pkg", "../outside"]) {
+        // 3. Bare global queries exclude .git / node_modules, while explicit prefixes allow them and ../
+        for (const q of ["config", "node_modules", "pkg"]) {
           const res = await search({ threadId: "thread-1", q });
           assert.equal(res.status, 200);
           assert.deepEqual(await res.json(), { items: [] });
         }
+        const outsideRes = await search({ threadId: "thread-1", q: "../outside" });
+        assert.equal(outsideRes.status, 200);
+        assert.deepEqual(await outsideRes.json(), {
+          items: [{ path: "../outside.txt", kind: "file" }],
+        });
+        const excludedDirRes = await search({ threadId: "thread-1", q: "node_modules/pkg/" });
+        assert.equal(excludedDirRes.status, 200);
+        assert.deepEqual(await excludedDirRes.json(), {
+          items: [{ path: "node_modules/pkg/index.js", kind: "file" }],
+        });
 
         // 4. Unknown threadId returns 404 with peer workspace header
         const unknownRes = await search({ threadId: "unknown-thread", q: "app" });

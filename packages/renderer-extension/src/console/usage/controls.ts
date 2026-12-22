@@ -33,7 +33,171 @@ export interface SegmentOption<T extends string> {
   title?: string;
 }
 
-/** A row of toggle buttons where exactly one is pressed. */
+interface IndicatorRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface SlidingOptions {
+  key: string;
+  activeSelector: string;
+  thumbClass: string;
+  mode: "pill" | "underline";
+  signal?: AbortSignal;
+}
+
+/**
+ * Remembers the last active indicator geometry per control key so full panel re-renders can
+ * still slide smoothly from the previous tab/segment position to the new one.
+ */
+const slidingRectCache = new Map<string, IndicatorRect>();
+
+function sameRect(a: IndicatorRect | undefined, b: IndicatorRect): boolean {
+  if (!a) return false;
+  return (
+    Math.abs(a.left - b.left) < 0.5 &&
+    Math.abs(a.top - b.top) < 0.5 &&
+    Math.abs(a.width - b.width) < 0.5 &&
+    Math.abs(a.height - b.height) < 0.5
+  );
+}
+
+function measureIndicatorRect(
+  container: HTMLElement,
+  active: HTMLElement,
+  mode: "pill" | "underline",
+): IndicatorRect | null {
+  const width = active.offsetWidth;
+  const height = active.offsetHeight;
+  if (width <= 0 || height <= 0) return null;
+  let left = active.offsetLeft;
+  let top = active.offsetTop;
+  // Fall back to bounding rects when offsetParent is not the container itself.
+  if (active.offsetParent !== container) {
+    const containerRect = container.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    if (activeRect.width <= 0 || activeRect.height <= 0) return null;
+    left = activeRect.left - containerRect.left + container.scrollLeft;
+    top = activeRect.top - containerRect.top + container.scrollTop;
+  }
+  return mode === "underline"
+    ? { left, top: top + height - 2, width, height: 2 }
+    : { left, top, width, height };
+}
+
+function applyIndicatorRect(thumb: HTMLElement, rect: IndicatorRect): void {
+  thumb.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
+  thumb.style.width = `${rect.width}px`;
+  thumb.style.height = `${rect.height}px`;
+}
+
+function prefersReducedMotion(document: Document): boolean {
+  try {
+    return document.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Attaches an animated sliding highlight thumb (pill or underline) to a segmented group or tablist.
+ * Supports both in-place updates (zero DOM teardown) and FLIP transitions across full re-renders,
+ * including wrapped multi-row containers.
+ */
+export function attachSlidingIndicator(
+  document: Document,
+  container: HTMLElement,
+  options: SlidingOptions,
+): { update: (animate: boolean) => void } {
+  if (options.signal?.aborted) {
+    return { update: () => undefined };
+  }
+  const thumb = h(document, "span", {
+    className: options.thumbClass,
+    "aria-hidden": "true",
+  });
+  container.prepend(thumb);
+
+  let rafId = 0;
+
+  const position = (animate: boolean): void => {
+    if (!container.isConnected) return;
+    const active = container.querySelector<HTMLElement>(options.activeSelector);
+    if (!active) {
+      thumb.style.opacity = "0";
+      return;
+    }
+    const next = measureIndicatorRect(container, active, options.mode);
+    if (!next) return;
+
+    const prev = slidingRectCache.get(options.key);
+    slidingRectCache.set(options.key, next);
+    container.classList.add("has-sliding-thumb");
+
+    const shouldAnimate =
+      animate && prev !== undefined && !sameRect(prev, next) && !prefersReducedMotion(document);
+
+    if (shouldAnimate) {
+      thumb.classList.remove("is-animated");
+      applyIndicatorRect(thumb, prev);
+      thumb.style.opacity = "1";
+      // Commit start frame so the browser animates from prev to next.
+      void thumb.offsetWidth;
+      thumb.classList.add("is-animated");
+      applyIndicatorRect(thumb, next);
+      return;
+    }
+
+    thumb.classList.remove("is-animated");
+    applyIndicatorRect(thumb, next);
+    thumb.style.opacity = "1";
+  };
+
+  const scheduleInitial = (): void => {
+    const view = document.defaultView;
+    if (view?.requestAnimationFrame) {
+      rafId = view.requestAnimationFrame(() => {
+        rafId = 0;
+        position(true);
+      });
+    } else {
+      position(false);
+    }
+  };
+  scheduleInitial();
+
+  let resizeObserver: ResizeObserver | null = null;
+  const ResizeObserverCtor = document.defaultView?.ResizeObserver;
+  if (ResizeObserverCtor) {
+    resizeObserver = new ResizeObserverCtor(() => {
+      position(false);
+    });
+    resizeObserver.observe(container);
+  }
+
+  options.signal?.addEventListener(
+    "abort",
+    () => {
+      if (rafId) document.defaultView?.cancelAnimationFrame?.(rafId);
+      resizeObserver?.disconnect();
+    },
+    { once: true },
+  );
+
+  return { update: position };
+}
+
+interface LiveSegmentedHost<T extends string> extends HTMLElement {
+  __segmentedUpdate?: (
+    options: readonly SegmentOption<T>[],
+    value: T,
+    onChange: (value: T) => void,
+  ) => boolean;
+}
+
+/** A row (or wrapped group) of toggle buttons where exactly one is pressed, with a sliding pill. */
 export function segmented<T extends string>(
   document: Document,
   label: string,
@@ -41,29 +205,103 @@ export function segmented<T extends string>(
   value: T,
   onChange: (value: T) => void,
   key: string,
+  signal?: AbortSignal,
 ): HTMLElement {
-  return h(
-    document,
-    "div",
-    { className: "console-usage-segmented", role: "group", "aria-label": label },
-    ...options.map((option) => {
-      const item = h(
-        document,
-        "button",
-        {
-          type: "button",
-          className: "console-usage-segment",
-          "aria-pressed": option.value === value ? "true" : "false",
-          title: option.title,
-        },
-        option.label,
-      );
-      item.addEventListener("click", () => {
-        if (option.value !== value) onChange(option.value);
-      });
-      return focusKey(item, `${key}:${option.value}`);
-    }),
-  );
+  let currentValue = value;
+  let currentOptions = options;
+  let currentOnChange = onChange;
+
+  const container = h(document, "div", {
+    className: "console-usage-segmented",
+    role: "group",
+    "aria-label": label,
+  }) as LiveSegmentedHost<T>;
+  container.dataset.segmentedKey = key;
+
+  const buttons: HTMLButtonElement[] = options.map((option) => {
+    const item = h(
+      document,
+      "button",
+      {
+        type: "button",
+        className: "console-usage-segment",
+        "aria-pressed": option.value === value ? "true" : "false",
+        title: option.title,
+      },
+      option.label,
+    );
+    item.dataset.segmentValue = option.value;
+    item.addEventListener("click", () => {
+      if (option.value === currentValue) return;
+      // Refresh cached origin right before state updates so layout changes since mount stay accurate.
+      const prevActive = container.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if (prevActive) {
+        const rect = measureIndicatorRect(container, prevActive, "pill");
+        if (rect) slidingRectCache.set(key, rect);
+      }
+      currentOnChange(option.value);
+    });
+    return focusKey(item, `${key}:${option.value}`);
+  });
+  container.append(...buttons);
+
+  const slider = attachSlidingIndicator(document, container, {
+    key,
+    activeSelector: '.console-usage-segment[aria-pressed="true"]',
+    thumbClass: "console-usage-segmented__thumb",
+    mode: "pill",
+    ...(signal ? { signal } : {}),
+  });
+
+  container.__segmentedUpdate = (nextOptions, nextValue, nextOnChange) => {
+    if (nextOptions.length !== currentOptions.length) return false;
+    for (let index = 0; index < nextOptions.length; index++) {
+      const a = nextOptions[index]!;
+      const b = currentOptions[index]!;
+      if (a.value !== b.value || a.label !== b.label || a.title !== b.title) return false;
+    }
+    currentOptions = nextOptions;
+    currentOnChange = nextOnChange;
+    if (nextValue === currentValue) return true;
+    currentValue = nextValue;
+    for (let index = 0; index < buttons.length; index++) {
+      const button = buttons[index]!;
+      const opt = nextOptions[index]!;
+      button.setAttribute("aria-pressed", opt.value === nextValue ? "true" : "false");
+    }
+    slider.update(true);
+    return true;
+  };
+
+  return container;
+}
+
+/**
+ * Updates an existing segmented control in place when its option list is unchanged so ongoing
+ * sliding transitions are never interrupted by polling or async response re-renders.
+ */
+export function renderSegmentedInSlot<T extends string>(
+  slot: HTMLElement,
+  document: Document,
+  label: string,
+  options: readonly SegmentOption<T>[],
+  value: T,
+  onChange: (value: T) => void,
+  key: string,
+  signal?: AbortSignal | (() => AbortSignal),
+): void {
+  const existing = slot.firstElementChild as LiveSegmentedHost<T> | null;
+  if (
+    existing &&
+    existing.dataset.segmentedKey === key &&
+    existing.__segmentedUpdate?.(options, value, onChange)
+  ) {
+    return;
+  }
+  const nextSignal = typeof signal === "function" ? signal() : signal;
+  rebuildKeepingFocus(slot, [
+    segmented(document, label, options, value, onChange, key, nextSignal),
+  ]);
 }
 
 export interface ComboOption {
@@ -602,6 +840,8 @@ export function dataTable<Row>(
     lessLabel: string;
     onState: (state: TableState) => void;
     rowClass?: (row: Row) => string | undefined;
+    /** Optional unframed summary footer row keyed by column key (coss-ui Framed Table tfoot). */
+    footerRow?: Readonly<Record<string, Node | string>>;
   },
 ): HTMLElement {
   const { columns, state } = options;
@@ -699,6 +939,26 @@ export function dataTable<Row>(
         ),
       ),
     ),
+    options.footerRow && shown.length > 0
+      ? h(
+          document,
+          "tfoot",
+          {},
+          h(
+            document,
+            "tr",
+            {},
+            ...columns.map((column, index) =>
+              h(
+                document,
+                index === 0 ? "th" : "td",
+                { scope: index === 0 ? "row" : undefined, className: column.className },
+                options.footerRow?.[column.key] ?? "",
+              ),
+            ),
+          ),
+        )
+      : null,
   );
   let footer: HTMLElement | null = null;
   if (rows.length > options.limit) {
@@ -859,14 +1119,4 @@ export function tooltipLine(
     name,
     h(document, "span", {}, value),
   );
-}
-
-/** Saves `text` as a file the viewer downloads. */
-export function download(document: Document, name: string, text: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = h(document, "a", { href: url, download: name });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }

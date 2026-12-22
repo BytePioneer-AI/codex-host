@@ -1,6 +1,7 @@
 import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   harnessIdSchema,
+  harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
   type HarnessInspection,
   type HarnessModelCatalog,
@@ -498,7 +499,11 @@ export function installRendererHandoffControl(
         targetHarnessId: parsedHarness.data,
         ...(state.selectedModelId ? { targetModel: state.selectedModelId } : {}),
         ...(state.selectedThinkingOptionId
-          ? { targetThinkingOptionId: state.selectedThinkingOptionId }
+          ? {
+              targetThinkingOptionId: harnessThinkingOptionIdSchema.parse(
+                state.selectedThinkingOptionId,
+              ),
+            }
           : {}),
         ...(rebindWatches ? { rebindWatches: true } : {}),
       });

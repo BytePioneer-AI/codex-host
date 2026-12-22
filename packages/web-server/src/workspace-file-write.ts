@@ -1,4 +1,4 @@
-/** Confined local workspace text file writer with optimistic locking and atomic replacement. */
+/** Local text file writer with optimistic locking and atomic replacement. */
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats, type Stats } from "node:fs";
 import { lstat, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
@@ -124,60 +124,6 @@ function statKind(info: Stats | BigIntStats): "directory" | "symlink" | "other" 
   return "other";
 }
 
-function isPathWithinRoot(
-  candidate: string,
-  root: string,
-  platform: NodeJS.Platform,
-  pathOps: PathOps,
-  allowEqual: boolean,
-): boolean {
-  const normCandidate = platform === "win32" ? candidate.toLowerCase() : candidate;
-  const normRoot = platform === "win32" ? root.toLowerCase() : root;
-  const rel = pathOps.relative(normRoot, normCandidate);
-  if (rel === "") return allowEqual;
-  return !rel.startsWith("..") && !pathOps.isAbsolute(rel);
-}
-
-async function hasNoSymlinkComponentsFromRoot(
-  canonicalPath: string,
-  pathOps: PathOps,
-  fsOps: WorkspaceFileWriteFsOps,
-): Promise<boolean> {
-  const parsed = pathOps.parse(canonicalPath);
-  if (!parsed.root) return false;
-  const rel = pathOps.relative(parsed.root, canonicalPath);
-  const segments = rel.split(/[\\/]/u).filter((segment) => segment.length > 0);
-  let cursor = parsed.root;
-  for (const segment of segments) {
-    if (segment === "." || segment === "..") return false;
-    cursor = pathOps.join(cursor, segment);
-    const entryStat = await fsOps.lstat(cursor);
-    if (entryStat.isSymbolicLink()) return false;
-  }
-  return true;
-}
-
-async function hasNoSymlinkComponentsUnderRoot(
-  canonicalTarget: string,
-  realRoot: string,
-  pathOps: PathOps,
-  fsOps: WorkspaceFileWriteFsOps,
-): Promise<boolean> {
-  if (!isPathWithinRoot(canonicalTarget, realRoot, fsOps.platform, pathOps, false)) {
-    return false;
-  }
-  const rel = pathOps.relative(realRoot, canonicalTarget);
-  const segments = rel.split(/[\\/]/u).filter((segment) => segment.length > 0);
-  let cursor = realRoot;
-  for (const segment of segments) {
-    if (segment === "." || segment === "..") return false;
-    cursor = pathOps.join(cursor, segment);
-    const entryStat = await fsOps.lstat(cursor);
-    if (entryStat.isSymbolicLink()) return false;
-  }
-  return true;
-}
-
 function isRemoteSessionId(sessionId: string): boolean {
   return sessionId.startsWith("web-remote:") || sessionId.startsWith("remote-control:");
 }
@@ -191,13 +137,9 @@ function sanitizeInputPath(rawPath: unknown, platform: NodeJS.Platform): string 
   }
   const normalized = platform === "win32" ? rawPath.replace(/^\/(?=[A-Za-z]:[/\\])/u, "") : rawPath;
   if (normalized.startsWith("\\\\") || normalized.startsWith("//")) {
-    throw new RpcError(
-      "workspace-file/outside-workspace",
-      `"${rawPath}" is outside the workspace`,
-      {
-        path: rawPath,
-      },
-    );
+    throw new RpcError("gateway/bad-request", "UNC and network paths are not supported", {
+      path: rawPath,
+    });
   }
   if (platform === "win32" && /^[A-Za-z]:(?![/\\])/u.test(normalized)) {
     throw new RpcError("gateway/bad-request", "drive-relative paths are not supported");
@@ -209,7 +151,7 @@ function sha256Hex(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
-async function resolveConfinedWritableFile(input: {
+async function resolveWritableFile(input: {
   workspaceRoot: string;
   rawPath: string;
   fsOps: WorkspaceFileWriteFsOps;
@@ -220,143 +162,64 @@ async function resolveConfinedWritableFile(input: {
     throw new RpcError("gateway/cancelled", "The request was cancelled.");
   }
   const pathOps = pathOpsFor(fsOps.platform);
-  if (
-    !workspaceRoot ||
-    /[\u0000-\u001f\u007f]/u.test(workspaceRoot) ||
-    !pathOps.isAbsolute(workspaceRoot)
-  ) {
-    throw new RpcError("workspace-file/not-found", "Workspace root is unavailable", {
-      path: rawPath,
-    });
-  }
+  const normalized = sanitizeInputPath(rawPath, fsOps.platform);
+  let realRoot = "";
+  let candidate: string;
 
-  const resolvedRoot = pathOps.resolve(workspaceRoot);
-  let realRoot: string;
-  try {
-    realRoot = await fsOps.realpath(resolvedRoot);
-    const rootStat = await fsOps.lstat(realRoot, { bigint: true });
+  if (pathOps.isAbsolute(normalized)) {
+    candidate = pathOps.resolve(normalized);
+  } else {
     if (
-      rootStat.isSymbolicLink() ||
-      !rootStat.isDirectory() ||
-      !(await hasNoSymlinkComponentsFromRoot(realRoot, pathOps, fsOps))
+      !workspaceRoot ||
+      /[\u0000-\u001f\u007f]/u.test(workspaceRoot) ||
+      !pathOps.isAbsolute(workspaceRoot)
     ) {
       throw new RpcError("workspace-file/not-found", "Workspace root is unavailable", {
         path: rawPath,
       });
     }
-  } catch (error) {
-    if (error instanceof RpcError) throw error;
-    throw new RpcError("workspace-file/not-found", "Workspace root is unavailable", {
-      path: rawPath,
-    });
-  }
-
-  const normalized = sanitizeInputPath(rawPath, fsOps.platform);
-  let mappedCandidate: string;
-  if (pathOps.isAbsolute(normalized)) {
-    const candidate = pathOps.resolve(normalized);
-    if (isPathWithinRoot(candidate, realRoot, fsOps.platform, pathOps, false)) {
-      mappedCandidate = candidate;
-    } else if (isPathWithinRoot(candidate, resolvedRoot, fsOps.platform, pathOps, false)) {
-      const rel = pathOps.relative(resolvedRoot, candidate);
-      mappedCandidate = pathOps.join(realRoot, rel);
-    } else {
-      throw new RpcError(
-        "workspace-file/outside-workspace",
-        `"${rawPath}" is outside the workspace`,
-        { path: rawPath },
-      );
-    }
-  } else {
-    const candidate = pathOps.resolve(realRoot, normalized);
-    if (!isPathWithinRoot(candidate, realRoot, fsOps.platform, pathOps, false)) {
-      throw new RpcError(
-        "workspace-file/outside-workspace",
-        `"${rawPath}" is outside the workspace`,
-        { path: rawPath },
-      );
-    }
-    mappedCandidate = candidate;
-  }
-
-  // Walk every segment under realRoot to detect symlink escapes and non-regular final targets.
-  const relFromRoot = pathOps.relative(realRoot, mappedCandidate);
-  const segments = relFromRoot.split(/[\\/]/u).filter(Boolean);
-  if (segments.length === 0) {
-    throw new RpcError("workspace-file/not-regular-file", `"${rawPath}" is a directory`, {
-      path: rawPath,
-      kind: "directory",
-    });
-  }
-
-  let cursor = realRoot;
-  for (let index = 0; index < segments.length; index += 1) {
-    if (signal?.aborted) {
-      throw new RpcError("gateway/cancelled", "The request was cancelled.");
-    }
-    const segment = segments[index];
-    if (!segment || segment === "." || segment === "..") {
-      throw new RpcError(
-        "workspace-file/outside-workspace",
-        `"${rawPath}" is outside the workspace`,
-        { path: rawPath },
-      );
-    }
-    cursor = pathOps.join(cursor, segment);
-    let entryStat: Stats;
+    const resolvedRoot = pathOps.resolve(workspaceRoot);
     try {
-      entryStat = await fsOps.lstat(cursor);
+      realRoot = await fsOps.realpath(resolvedRoot);
+      const rootStat = await fsOps.lstat(realRoot, { bigint: true });
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        throw new RpcError("workspace-file/not-found", "Workspace root is unavailable", {
+          path: rawPath,
+        });
+      }
     } catch (error) {
-      if (isErrnoCode(error, "ENOENT", "ENOTDIR")) {
-        throw new RpcError("workspace-file/not-found", `no entry at "${rawPath}"`, {
-          path: rawPath,
-        });
-      }
-      throw error;
-    }
-
-    const isLast = index === segments.length - 1;
-    if (entryStat.isSymbolicLink()) {
-      const linkReal = await fsOps.realpath(cursor).catch(() => null);
-      if (
-        linkReal === null ||
-        !isPathWithinRoot(linkReal, realRoot, fsOps.platform, pathOps, !isLast)
-      ) {
-        throw new RpcError(
-          "workspace-file/outside-workspace",
-          `"${rawPath}" is outside the workspace`,
-          { path: rawPath },
-        );
-      }
-      if (isLast) {
-        throw new RpcError("workspace-file/not-regular-file", `"${rawPath}" is a symlink`, {
-          path: rawPath,
-          kind: "symlink",
-        });
-      }
-    } else if (isLast && !entryStat.isFile()) {
-      const kind = statKind(entryStat);
-      throw new RpcError("workspace-file/not-regular-file", `"${rawPath}" is a ${kind}`, {
+      if (error instanceof RpcError) throw error;
+      throw new RpcError("workspace-file/not-found", "Workspace root is unavailable", {
         path: rawPath,
-        kind,
       });
     }
+    candidate = pathOps.resolve(realRoot, normalized);
+  }
+
+  let entryStat: Stats;
+  try {
+    entryStat = await fsOps.lstat(candidate);
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT", "ENOTDIR")) {
+      throw new RpcError("workspace-file/not-found", `no entry at "${rawPath}"`, {
+        path: rawPath,
+      });
+    }
+    throw error;
+  }
+
+  const entryKind = statKind(entryStat);
+  if (entryKind !== "file" && entryKind !== "symlink") {
+    throw new RpcError("workspace-file/not-regular-file", `"${rawPath}" is a ${entryKind}`, {
+      path: rawPath,
+      kind: entryKind,
+    });
   }
 
   let realPath: string;
   let finalStat: Stats;
   try {
-    realPath = await fsOps.realpath(mappedCandidate);
-    if (
-      !isPathWithinRoot(realPath, realRoot, fsOps.platform, pathOps, false) ||
-      !(await hasNoSymlinkComponentsUnderRoot(realPath, realRoot, pathOps, fsOps))
-    ) {
-      throw new RpcError(
-        "workspace-file/outside-workspace",
-        `"${rawPath}" is outside the workspace`,
-        { path: rawPath },
-      );
-    }
+    realPath = await fsOps.realpath(candidate);
     finalStat = await fsOps.lstat(realPath);
   } catch (error) {
     if (error instanceof RpcError) throw error;
@@ -420,15 +283,6 @@ async function readCurrentFileSnapshot(
 ): Promise<FileSnapshot> {
   let handle: FileHandle | undefined;
   try {
-    // A queued write may have waited while a target's parent was replaced by a symlink.
-    const pathOps = pathOpsFor(fsOps.platform);
-    if (!(await hasNoSymlinkComponentsFromRoot(pathOps.dirname(realPath), pathOps, fsOps))) {
-      throw new RpcError(
-        "workspace-file/outside-workspace",
-        `"${displayPath}" is outside the workspace`,
-        { path: displayPath },
-      );
-    }
     const preStat = await fsOps.lstat(realPath, { bigint: true });
     if (preStat.isSymbolicLink() || !preStat.isFile()) {
       const kind = statKind(preStat);
@@ -624,8 +478,10 @@ export function parseWorkspaceFileWriteParams(
 }
 
 /**
- * Write UTF-8 text content to an existing regular file confined to `workspaceRoot`,
- * enforcing optimistic concurrency checks unless `force === true` and replacing atomically.
+ * Write UTF-8 text content to an existing local regular file (resolving relative
+ * paths against `workspaceRoot` and allowing paths outside the workspace as well
+ * as symlinks resolving to regular files), enforcing optimistic concurrency checks
+ * unless `force === true` and replacing atomically.
  */
 export async function writeConfinedWorkspaceFile(input: {
   workspaceRoot: string;
@@ -656,7 +512,7 @@ export async function writeConfinedWorkspaceFile(input: {
     );
   }
 
-  const { realPath } = await resolveConfinedWritableFile({
+  const { realPath } = await resolveWritableFile({
     workspaceRoot: input.workspaceRoot,
     rawPath: input.path,
     fsOps,
@@ -753,7 +609,7 @@ export function registerWorkspaceFileWrite(
       );
     }
     const workspaceRoot = await resolveWorkspaceRoot(params.sessionId, context.signal);
-    if (!workspaceRoot) {
+    if (workspaceRoot === undefined) {
       throw new RpcError("workspace-file/not-found", "Workspace root is unavailable", {
         path: params.path,
       });

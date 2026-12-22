@@ -1,7 +1,15 @@
-use tauri::menu::{Menu, MenuItem};
-use tauri::{LogicalPosition, Manager, WebviewWindow};
+use std::collections::HashMap;
+use std::sync::Mutex;
 
-struct PageMenu(Menu<tauri::Wry>);
+use tauri::menu::{Menu, MenuItem};
+use tauri::{AppHandle, LogicalPosition, Manager, WebviewWindow};
+
+#[derive(Default)]
+struct PageMenus(Mutex<HashMap<String, Menu<tauri::Wry>>>);
+
+fn reload_menu_id(label: &str) -> String {
+    format!("reload-page:{label}")
+}
 
 pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     // Use the same system translation as WebKit's native page menu.
@@ -18,18 +26,32 @@ pub(crate) fn install(window: &WebviewWindow) -> tauri::Result<()> {
     };
     #[cfg(not(target_os = "macos"))]
     let label = "Reload";
-    let reload = MenuItem::with_id(window, "reload-page", label, true, None::<&str>)?;
+    let window_label = window.label().to_owned();
+    let expected_id = reload_menu_id(&window_label);
+    let reload = MenuItem::with_id(window, &expected_id, label, true, None::<&str>)?;
     let menu = Menu::with_items(window, &[&reload])?;
-    window.app_handle().manage(PageMenu(menu));
+    let app = window.app_handle();
+    let _ = app.manage(PageMenus::default());
+    app.state::<PageMenus>()
+        .0
+        .lock()
+        .unwrap()
+        .insert(window_label, menu);
     let target = window.clone();
     window.on_menu_event(move |_, event| {
-        if event.id().as_ref() == "reload-page" {
-            if let Err(error) = target.reload() {
-                eprintln!("CodexHost: could not reload the desktop page: {error}");
-            }
+        if event.id().as_ref() == expected_id
+            && let Err(error) = target.reload()
+        {
+            eprintln!("CodexHost: could not reload the desktop page: {error}");
         }
     });
     Ok(())
+}
+
+pub(crate) fn remove(app: &AppHandle, label: &str) {
+    if let Some(menus) = app.try_state::<PageMenus>() {
+        menus.0.lock().unwrap().remove(label);
+    }
 }
 
 #[tauri::command]
@@ -40,10 +62,26 @@ pub(crate) fn show_page_menu(
     y: f64,
 ) -> Result<(), String> {
     crate::require_window_chrome_window(&webview, &shell)?;
-    let menu = webview.state::<PageMenu>();
+    let menu = webview
+        .try_state::<PageMenus>()
+        .and_then(|menus| menus.0.lock().unwrap().get(webview.label()).cloned())
+        .ok_or_else(|| "Page context menu is not available for this window".to_owned())?;
     let scale = shell.zoom.lock().unwrap().scale();
     webview
         .window()
-        .popup_menu_at(&menu.0, LogicalPosition::new(x * scale, y * scale))
+        .popup_menu_at(&menu, LogicalPosition::new(x * scale, y * scale))
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reload_menu_id;
+
+    #[test]
+    fn reload_menu_ids_are_scoped_per_window() {
+        assert_eq!(reload_menu_id("main"), "reload-page:main");
+        assert_eq!(reload_menu_id("session-1"), "reload-page:session-1");
+        assert_ne!(reload_menu_id("main"), reload_menu_id("session-1"));
+        assert_ne!(reload_menu_id("session-1"), reload_menu_id("session-2"));
+    }
 }

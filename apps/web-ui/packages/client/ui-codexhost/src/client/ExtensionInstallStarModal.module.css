@@ -13,15 +13,12 @@
   min-width: 0;
 }
 
-.targetCard {
-  display: flex;
+.targetHeader {
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
-  padding: 10px 12px;
-  background: var(--dsw-alias-bg-module-platform);
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 10px;
+  max-width: 100%;
 }
 
 .targetIcon {
@@ -29,37 +26,24 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  color: var(--dsw-alias-label-warning, #b7791f);
-  background: color-mix(in srgb, var(--dsw-alias-label-warning, #b7791f) 14%, transparent);
-  border-radius: 9px;
-}
-
-.targetMeta {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-state-warn-label);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
 }
 
 .targetName {
   overflow: hidden;
-  color: var(--dsw-alias-label-primary);
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 19px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .targetRepo {
+  display: block;
   overflow: hidden;
-  color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px;
-  line-height: 17px;
+  padding-left: 42px;
+  font-family: var(--ds-font-family-code);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -67,21 +51,21 @@
 .description {
   margin: 0;
   color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
 }
 
 .rememberCheckbox {
   align-self: flex-start;
   color: var(--dsw-alias-label-primary);
-  font-size: 13px;
+  font-size: var(--dsw-font-xs-13-font-size);
 }
 
 .error {
   margin: 0;
-  color: var(--dsw-alias-label-error);
-  font-size: 12.5px;
-  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
 .footer {
@@ -91,12 +75,6 @@
   justify-content: flex-end;
   gap: 8px;
   width: 100%;
-}
-
-.primaryLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 @media (max-width: 480px) {

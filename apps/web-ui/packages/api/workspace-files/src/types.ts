@@ -99,8 +99,7 @@ export interface WorkspaceDirectoryEntry {
   /**
    * What the child resolves to. A symlink reports the type of its destination,
    * and `other` covers everything that is neither a regular file nor a
-   * directory; `read` still refuses a symlink, so `file` here is a listing fact,
-   * not a promise that the content is readable.
+   * directory (including broken symlinks).
    */
   readonly type: "file" | "directory" | "other";
   /** Byte size, present only for a regular file whose backend reports it. */
@@ -110,9 +109,9 @@ export interface WorkspaceDirectoryEntry {
 /** Direct children of one workspace directory. */
 export interface WorkspaceDirectoryListing {
   /**
-   * The listed directory as a workspace path, relative to the workspace root
-   * and empty for the root itself. A child's path is this value joined with
-   * {@link WorkspaceDirectoryEntry.name} by `/`.
+   * The listed directory: a `/`-joined workspace-relative path (empty for the
+   * workspace root) when inside the workspace, or the canonical `/`-separated
+   * absolute path when outside the workspace.
    */
   readonly path: string;
   /**

@@ -1,0 +1,10 @@
+{
+  "identifier": "window-foreground",
+  "description": "Allow the focused main desktop shell window on the local loopback Web UI to hand off Windows foreground activation to an external app or folder opened by the local Host.",
+  "webviews": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*", "http://[\\:\\:1]:*/*"]
+  },
+  "permissions": ["allow-window-allow-foreground"]
+}

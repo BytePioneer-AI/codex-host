@@ -10,6 +10,8 @@ import {
   ColorPickerPanel,
   IconChevronDownOutlineRegular,
   MenuSurface,
+  SettingsRow,
+  settingsControlStyles,
   useDismissOnOutsidePointer,
   usePortalContainer,
   usePresenceExit,
@@ -174,37 +176,39 @@ export function AccentColorRow({ t, setAccentColor, useStore }: AccentColorRowCo
       : MEASURE_STYLE;
 
   return (
-    <div className={css.wrapper}>
-      <div className={css.row}>
-        <div className={css.rowText}>
-          <div className={css.title}>{t("accentColor.title")}</div>
-          <div className={css.desc}>{t("accentColor.description")}</div>
-        </div>
-        <button
-          ref={triggerRef}
-          type="button"
-          className={clsx(css.trigger, open && css.triggerOpen)}
-          aria-label={t("accentColor.ariaLabel")}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen((value) => !value);
-          }}
-        >
-          <span
-            className={css.swatch}
-            style={{ backgroundColor: currentSwatch }}
-            aria-hidden="true"
-          />
-          <span className={clsx(css.triggerLabel, isCustom && css.triggerLabelHex)}>
-            {displayLabel}
-          </span>
-          <IconChevronDownOutlineRegular
-            size={12}
-            className={clsx(css.chevron, open && css.chevronOpen)}
-          />
-        </button>
-      </div>
+    <>
+      <SettingsRow
+        title={t("accentColor.title")}
+        description={t("accentColor.description")}
+        control={
+          <button
+            ref={triggerRef}
+            type="button"
+            className={clsx(settingsControlStyles.trigger, css.trigger, open && css.triggerOpen)}
+            aria-label={t("accentColor.ariaLabel")}
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen((value) => !value);
+            }}
+          >
+            <span
+              className={css.swatch}
+              style={{ backgroundColor: currentSwatch }}
+              aria-hidden="true"
+            />
+            <span
+              className={clsx(settingsControlStyles.triggerLabel, isCustom && css.triggerLabelHex)}
+            >
+              {displayLabel}
+            </span>
+            <IconChevronDownOutlineRegular
+              size={12}
+              className={open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron}
+            />
+          </button>
+        }
+      />
       {mounted &&
         createPortal(
           <MenuSurface
@@ -236,6 +240,6 @@ export function AccentColorRow({ t, setAccentColor, useStore }: AccentColorRowCo
           </MenuSurface>,
           portalContainer,
         )}
-    </div>
+    </>
   );
 }

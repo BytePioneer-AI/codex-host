@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { webToolOutputPreviews } from "@codexhost/shared-contracts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
-import { EXTERNAL_RESUME_TEXT } from "../src/ch-resume.ts";
+import { formatThreadAsMarkdown } from "../src/ch-thread-markdown.ts";
+import { EXTERNAL_RESUME_TEXT, NATIVE_RESUME_INPUT } from "../src/ch-resume.ts";
 import { RpcError } from "../src/transport.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
@@ -44,6 +45,62 @@ function fixture(count = 205) {
   const view = new ChThreadHistory(host, row, "fake", () => {});
   return { host, row, view };
 }
+
+it("hides marked native resume input in live history, reopened pages, and Markdown", async () => {
+  const { host, row } = fixture(7);
+  row.modelProvider = "openai";
+  const history = new ChThreadHistory(host, row, "codex", () => {});
+  const earlierInstruction = "Continue the interrupted task.";
+  defined(row.turns[0]?.items[0]).content = [
+    {
+      ...NATIVE_RESUME_INPUT,
+      text: earlierInstruction,
+      text_elements: [
+        {
+          ...NATIVE_RESUME_INPUT.text_elements[0],
+          byteRange: { start: 0, end: Buffer.byteLength(earlierInstruction) },
+        },
+      ],
+    },
+  ];
+  defined(row.turns[6]?.items[0]).content = [NATIVE_RESUME_INPUT];
+  const plainText = NATIVE_RESUME_INPUT.text;
+  defined(row.turns[5]?.items[0]).content = [{ type: "text", text: plainText }];
+  const resumed = defined(row.turns[6]);
+  resumed.status = "inProgress";
+  row.status = { type: "active" };
+
+  const messages = (view: ChThreadHistory) =>
+    view.log.events.filter((event) => event.type === "user/message");
+  await history.refresh();
+  assert.equal(messages(history).length, 4);
+  assert.equal(
+    messages(history).filter((event) => JSON.stringify(event.data).includes(plainText)).length,
+    1,
+  );
+
+  resumed.status = "completed";
+  row.status = { type: "idle" };
+  const reopened = new ChThreadHistory(host, row, "codex", () => {});
+  await reopened.refresh();
+  await reopened.loadOlder();
+  assert.equal(messages(reopened).length, 5);
+  assert.equal(
+    messages(reopened).filter((event) => JSON.stringify(event.data).includes(plainText)).length,
+    1,
+  );
+  for (const answer of ["Answer 0", "Answer 6"])
+    assert.ok(
+      reopened.log.events.some(
+        (event) =>
+          event.type === "assistant/message" && JSON.stringify(event.data).includes(answer),
+      ),
+    );
+  const { markdown } = formatThreadAsMarkdown(row, row.turns);
+  assert.equal(markdown.split(plainText).length - 1, 1);
+  assert.ok(!markdown.includes(earlierInstruction));
+  assert.match(markdown, /Answer 6/u);
+});
 
 it("opens only the latest five full Turns, then pages backwards without renumbering the tail", async () => {
   const { host, row, view } = fixture();

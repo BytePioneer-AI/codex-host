@@ -599,18 +599,23 @@
   height: 24px;
   gap: 3px;
   padding: 0 5px;
-  border-radius: 6px;
-  border-color: transparent;
+  border-radius: var(--dsw-radius-xs);
+  border: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 450;
-  line-height: 16px;
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
-.section .inlineSelect button[aria-haspopup="listbox"]:hover:not(:disabled) {
-  border-color: transparent;
+.section
+  .inlineSelect
+  button[aria-haspopup="listbox"]:hover:not(:disabled):not(:focus-visible):not(
+    [aria-expanded="true"]
+  ) {
   background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow: none;
   color: var(--dsw-alias-label-primary);
 }
 

@@ -22,6 +22,7 @@ import {
   SESSIONS_RECYCLE_METHOD,
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
+  isStorageRpcMethod,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
   THREAD_HANDOFF_METHOD,
@@ -489,18 +490,19 @@ export class SharedThreadBridge {
   handlesControl(method: string): boolean {
     return (
       this.options.delegateCreates &&
-      [
-        LOADED_SESSIONS_METHOD,
-        IDLE_RELEASE_SETTINGS_METHOD,
-        SESSIONS_RECYCLE_METHOD,
-        USAGE_STATISTICS_METHOD,
-        SKILLS_LIST_METHOD,
-        THREAD_HANDOFF_METHOD,
-        THREAD_HANDOFF_CAPABILITIES_METHOD,
-        THREAD_HANDOFF_HISTORY_METHOD,
-        THREAD_TREE_DETACH_METHOD,
-        THREAD_QUESTIONS_PENDING_METHOD,
-      ].some((value) => value === method)
+      (isStorageRpcMethod(method) ||
+        [
+          LOADED_SESSIONS_METHOD,
+          IDLE_RELEASE_SETTINGS_METHOD,
+          SESSIONS_RECYCLE_METHOD,
+          USAGE_STATISTICS_METHOD,
+          SKILLS_LIST_METHOD,
+          THREAD_HANDOFF_METHOD,
+          THREAD_HANDOFF_CAPABILITIES_METHOD,
+          THREAD_HANDOFF_HISTORY_METHOD,
+          THREAD_TREE_DETACH_METHOD,
+          THREAD_QUESTIONS_PENDING_METHOD,
+        ].some((value) => value === method))
     );
   }
 

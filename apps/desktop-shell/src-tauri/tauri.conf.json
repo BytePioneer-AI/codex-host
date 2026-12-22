@@ -13,6 +13,8 @@
       "capabilities": [
         "embedded-pages",
         "window-chrome",
+        "session-window-chrome",
+        "window-foreground",
         "desktop-notifications",
         "host-navigation",
         "startup-diagnostics",

@@ -1184,8 +1184,19 @@
   }
 }
 
-.dangerTextBtn {
-  color: var(--dsw-alias-state-error-primary);
+.dangerConfirmBtn {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dangerConfirmBtn:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-state-error-primary) 88%,
+      var(--dsw-alias-label-primary)
+    );
+  }
 }
 
 .modalError {

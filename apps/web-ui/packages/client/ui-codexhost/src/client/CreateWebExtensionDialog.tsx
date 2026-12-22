@@ -6,6 +6,8 @@ import {
   IconCopyOutlineRegular,
   IconRightUpOutlineRegular,
   Modal,
+  SettingsGroup,
+  SettingsRow,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { copyTextToClipboard, type ExtensionLocale } from "./web-extensions-helpers.ts";
 import css from "./CreateWebExtensionDialog.module.css";
@@ -184,29 +186,35 @@ export function CreateWebExtensionDialog({ open, onClose, contentLocale }: Props
           <li>{copy("extensions.create.step3")}</li>
         </ol>
 
-        <div className={css.field}>
-          <label htmlFor={promptId} className={css.label}>
-            {copy("extensions.create.promptLabel")}
-          </label>
-          <textarea
-            id={promptId}
-            className={css.textarea}
-            rows={10}
-            spellCheck={false}
-            value={prompt}
-            onChange={(event) => setPrompt(event.currentTarget.value)}
-          />
-          {copyState === "copied" && (
-            <p className={css.status} data-tone="success" role="status">
-              {copy("extensions.create.copiedHint")}
-            </p>
-          )}
-          {copyState === "failed" && (
-            <p className={css.status} data-tone="danger" role="alert">
-              {copy("extensions.create.copyFailed")}
-            </p>
-          )}
-        </div>
+        <SettingsGroup aria-label={copy("extensions.create.promptLabel")}>
+          <SettingsRow
+            layout="vertical"
+            title={
+              <label htmlFor={promptId} className={css.label}>
+                {copy("extensions.create.promptLabel")}
+              </label>
+            }
+          >
+            <textarea
+              id={promptId}
+              className={css.textarea}
+              rows={10}
+              spellCheck={false}
+              value={prompt}
+              onChange={(event) => setPrompt(event.currentTarget.value)}
+            />
+            {copyState === "copied" && (
+              <p className={css.status} data-tone="success" role="status">
+                {copy("extensions.create.copiedHint")}
+              </p>
+            )}
+            {copyState === "failed" && (
+              <p className={css.status} data-tone="danger" role="alert">
+                {copy("extensions.create.copyFailed")}
+              </p>
+            )}
+          </SettingsRow>
+        </SettingsGroup>
       </div>
     </Modal>
   );

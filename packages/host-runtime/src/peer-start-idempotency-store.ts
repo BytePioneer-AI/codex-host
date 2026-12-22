@@ -19,6 +19,10 @@ const persistedPeerStartRecordSchema = z
     requestId: z.string().min(1),
     parentThreadId: z.string().min(1),
     configHash: z.string().regex(/^[a-f0-9]{64}$/u),
+    rawConfigHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .optional(),
     state: z.enum(["pending", "completed"]),
     worktree: persistedWorktreeSchema.optional(),
     result: jsonValueSchema.optional(),

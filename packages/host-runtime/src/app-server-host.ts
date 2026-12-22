@@ -1,3 +1,4 @@
+import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { formatUpdateError } from "@codexhost/update-manager";
 import { harnessInspectionChangedParamsSchema } from "@codexhost/shared-contracts";
@@ -33,6 +34,7 @@ import {
   THREAD_CATALOG_READ_METHOD,
   threadCatalogReadParamsSchema,
   threadArchiveConfirmParamsSchema,
+  DELEGATED_THREAD_ACTIVITY_METHOD,
 } from "@codexhost/shared-contracts";
 import { isSystemProxyVariable, requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
@@ -40,6 +42,12 @@ import { invalidateHarnessInstallationCache } from "./harness-installation.js";
 import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
+import {
+  delegatedThreadActiveFlags,
+  overlayDelegatedOfficialRows,
+  type DelegatedThreadActivity,
+  type DelegatedThreadPendingKind,
+} from "./delegated-thread-activity.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
 import { hasCompletedOfficialTurn, isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
@@ -100,6 +108,7 @@ function isOfficialDirectInputMethod(method: string): boolean {
 import {
   isConsoleHostMethod,
   isHostExtensionManagementMethod,
+  isStorageRpcMethod,
   consoleOpenParamsSchema,
   consoleOpenResultSchema,
   desktopShellOpenParamsSchema,
@@ -220,7 +229,7 @@ import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
 import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
-import { configuredMcpServerNames, normalizeDesktopTitleMcp } from "./native-title-mcp.js";
+import { configuredMcpServerNames, normalizeDesktopMcp } from "./native-title-mcp.js";
 import {
   THREAD_REFERENCE_SOURCE_HOST_PARAM,
   threadReferenceSourceHost,
@@ -570,6 +579,7 @@ import { HostExtensionManager } from "./host-extension-manager.js";
 import { ExtensionActivity, type ExtensionActivityMetadata } from "./extension-activity.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { codexhostDataDirectory } from "./external-clients.js";
+import { readNativeWorkspaceSnapshot } from "./native-workspace-snapshot.js";
 import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
@@ -728,6 +738,12 @@ export interface AppServerHostOptions {
   };
   /** In-process SSH fronts send external Delegations to the same owner as GUI requests. */
   sharedDelegation?: DelegationControlRegistration;
+  /**
+   * Live activity of delegated child Threads shared by sibling Host connections that serve
+   * the same runtime store. A connection without the child's runtime still projects its
+   * running and pending-interaction state into list rows.
+   */
+  delegatedThreadActivity?: DelegatedThreadActivity;
   stockCodexPath: string;
   arguments: string[];
   environment?: NodeJS.ProcessEnv;
@@ -1506,6 +1522,15 @@ export class AppServerHost {
   #routeObservationTracker = new RequestRouteObservationTracker();
   #officialServerRequests = new Map<JsonRpcId, JsonRpcId>();
   #officialBlockingRequests = new Map<JsonRpcId, string>();
+  #officialPendingInteractionKinds = new Map<
+    JsonRpcId,
+    { threadId: string; kind: DelegatedThreadPendingKind }
+  >();
+  #delegationChildMembership = new Map<string, Promise<boolean>>();
+  #delegatedActivityOwned = new Set<string>();
+  #delegatedActivityClosed = false;
+  #delegatedActivitySeq = new Map<string, number>();
+  #unsubscribeDelegatedThreadActivity: () => void = () => {};
   #nextOfficialServerRequestId = 0;
   #writer: OrderedWriter;
   readonly clientEvents = new ClientChannelEvents();
@@ -1794,6 +1819,17 @@ export class AppServerHost {
         this.#extensionActivity?.resetNative();
         this.#pendingOfficialTurnStarts.clear();
         this.#pendingOfficialDeletes.clear();
+        for (const threadId of this.#activeOfficialTurns.keys())
+          this.#clearDelegatedActivity(threadId);
+        for (const entry of this.#officialPendingInteractionKinds.values())
+          this.#clearDelegatedActivity(entry.threadId);
+        for (const threadId of this.#asyncQuestions.pendingThreadIds(this.#asyncQuestionPrefix()))
+          this.#clearDelegatedActivity(threadId);
+        for (const threadId of this.#client.pendingNativeInteractionThreadIds())
+          this.#clearDelegatedActivity(threadId);
+        for (const threadId of [...this.#delegatedActivityOwned]) {
+          if (!this.#externalRuntime.get(threadId)) this.#clearDelegatedActivity(threadId);
+        }
         this.#activeOfficialTurns.clear();
         this.#announcedOfficialThreadIds.clear();
         this.#threadPins?.invalidate();
@@ -1803,6 +1839,7 @@ export class AppServerHost {
         for (const listener of this.#nativeSettingsNotifications) listener(null);
         this.#signalActiveWorkChanged();
         // A retired process can neither answer nor resolve its server requests.
+        this.#officialPendingInteractionKinds.clear();
         this.#officialServerRequests.clear();
         this.#officialBlockingRequests.clear();
         this.#groups?.releaseFlights(
@@ -1953,6 +1990,10 @@ export class AppServerHost {
       },
     });
     this.#externalRuntime = new ExternalThreadRuntime({
+      cachedCatalog: async (id) => {
+        const cached = await this.#options.availabilityCache?.get(id);
+        return cached?.inspection.status === "ready" ? cached.inspection.catalog : undefined;
+      },
       adapters: this.#externalAdapters,
       environment: this.#options.environment ?? process.env,
       repository: this.#repository,
@@ -2043,6 +2084,10 @@ export class AppServerHost {
       },
       notifyTreeChanged: (threadId) =>
         this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
+      notifyThreadRemoved: (threadId) => {
+        this.#clearDelegatedActivity(threadId);
+        this.#delegationChildMembership.delete(threadId);
+      },
       roles: this.#roles,
       readDelegationDefault: async (harnessId) =>
         (await this.#preferences.get("external")).values.delegation?.byHarness[harnessId],
@@ -2353,6 +2398,10 @@ export class AppServerHost {
         wait: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.wait(input)),
         answer: (input) => this.#waitForPlugins().then(() => this.#answerDelegationQuestion(input)),
         list: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.list(input)),
+        normalizeStartSelection: async (input) => {
+          await this.#waitForPlugins();
+          return this.#delegationCoordinator.normalizeStartSelection(input);
+        },
         roleHarness: async (slug) => (await this.#roles.get(slug))?.harnessId,
         canHandleStart: (input) => this.#canHandleDelegationStart(input),
         ownsThread: (threadId) => this.#ownsDelegationThread(threadId),
@@ -2403,6 +2452,26 @@ export class AppServerHost {
       options.externalOnly ? options.sharedThreads : undefined,
     );
     const unregisterDelegationApi = options.onDelegationApi?.(this.#delegationApi);
+    const stopSharedActivity =
+      options.delegatedThreadActivity?.subscribe((threadId) => {
+        this.clientEvents.changed(threadId, DELEGATED_THREAD_ACTIVITY_METHOD);
+      }) ?? (() => {});
+    const stopLocalInteractionSync = options.delegatedThreadActivity
+      ? this.clientEvents.subscribe((event) => {
+          if (
+            event.type === "changed" &&
+            (event.method === "codexhost/thread/questions/updated" ||
+              event.method === "serverRequest/resolved") &&
+            !this.#externalRuntime.get(event.threadId)
+          ) {
+            this.#syncOfficialDelegatedActivity(event.threadId);
+          }
+        })
+      : () => {};
+    this.#unsubscribeDelegatedThreadActivity = () => {
+      stopSharedActivity();
+      stopLocalInteractionSync();
+    };
     this.#unregisterDelegationApi =
       typeof unregisterDelegationApi === "function" ? unregisterDelegationApi : undefined;
     this.#turnProjection = new ExternalTurnProjection({
@@ -2563,6 +2632,10 @@ export class AppServerHost {
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
+      sessionCatalog: (threadId, harnessId) => {
+        const live = this.#externalRuntime.get(threadId);
+        return live?.harnessId === harnessId ? live.session.modelCatalog?.() : undefined;
+      },
       ...(this.#options.codexAuth ? { codexAuth: this.#options.codexAuth } : {}),
       codexEngine: this.#codexEngine,
       pluginDescriptors: () => this.#pluginDescriptors,
@@ -2570,6 +2643,53 @@ export class AppServerHost {
         ...this.#externalRuntime.idleRelease.list(),
         ...(this.#nativeIdleRelease?.list() ?? []),
       ],
+      listActiveWorktreePaths: async () => {
+        const paths = new Set<string>();
+        for (const thread of this.#externalRuntime.values()) {
+          if (thread.cwd) paths.add(thread.cwd);
+        }
+        const nativeThreadIds = new Set<string>([
+          ...this.#activeOfficialTurns.keys(),
+          ...this.#activeOfficialThreadIds(),
+          ...this.#pendingOfficialDelegationThreads,
+        ]);
+        for (const { threadId } of this.#pendingOfficialTurnStarts.values()) {
+          if (threadId) nativeThreadIds.add(threadId);
+        }
+        if (nativeThreadIds.size > 0) {
+          await Promise.all(
+            [...nativeThreadIds].map(async (threadId) => {
+              const metadata = await this.#readThreadMetadata(threadId).catch(() => null);
+              if (metadata?.cwd) paths.add(metadata.cwd);
+            }),
+          );
+        }
+        return [...paths];
+      },
+      listKnownRepoPaths: async () => {
+        const paths = new Set<string>();
+        const env = this.#options.environment ?? process.env;
+        const [snapshot, summaries, rooms] = await Promise.all([
+          readNativeWorkspaceSnapshot(env).catch(() => null),
+          this.#repository.listSummaries().catch(() => []),
+          this.#repository.listGroupRooms().catch(() => []),
+        ]);
+        for (const project of snapshot?.projects ?? []) {
+          for (const root of project.rootPaths) {
+            if (root) paths.add(root);
+          }
+        }
+        for (const record of summaries) {
+          if (record.cwd) paths.add(record.cwd);
+        }
+        for (const room of rooms) {
+          if (room.defaultCwd) paths.add(room.defaultCwd);
+          for (const member of room.members) {
+            if (member.cwd) paths.add(member.cwd);
+          }
+        }
+        return [...paths];
+      },
       applyHarnessPreferences: (snapshot) => this.#applyHarnessPreferences(snapshot),
       attachUsageStatistics: () => this.#attachUsageStatistics(),
       inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
@@ -2607,8 +2727,8 @@ export class AppServerHost {
       forwardOfficialRequest: (request, frame) => this.#forwardOfficialRequest(request, frame),
       archiveOfficialThread: (request, frame, threadId) =>
         this.#archiveOfficialThread(request, frame, threadId),
-      startExternalThread: (request, harnessId, role) =>
-        this.#startExternalThread(request, harnessId, role),
+      startExternalThread: (request, harnessId, role, inheritedRoleModel) =>
+        this.#startExternalThread(request, harnessId, role, undefined, inheritedRoleModel),
       forkExternalThreadFromRenderer: (request) => this.#forkExternalThreadFromRenderer(request),
       handoffThread: (request) => this.#handoffThread(request),
       inspectThread: (request) => this.#inspectThread(request),
@@ -2694,6 +2814,7 @@ export class AppServerHost {
   close(): void {
     if (this.#closeRequested) return;
     this.#closeRequested = true;
+    this.#closeDelegatedActivity();
     this.#releaseExtensionActivity();
     clearTimeout(this.#sectionReconcileTimer);
     if (!this.#options.hostExtensions) void this.hostExtensions?.close();
@@ -3100,6 +3221,7 @@ export class AppServerHost {
       await this.#closeAdapters();
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
+      this.#closeDelegatedActivity();
       this.#unsubscribeOfficialState?.();
       this.#unsubscribeOfficialState = undefined;
       if (this.#options.closeMappingStoreOnExit !== false) {
@@ -3246,6 +3368,7 @@ export class AppServerHost {
       await seatBackfill;
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
+      this.#closeDelegatedActivity();
       this.#unsubscribeOfficialState?.();
       this.#unsubscribeOfficialState = undefined;
       if (this.#options.closeMappingStoreOnExit !== false) {
@@ -3359,6 +3482,8 @@ export class AppServerHost {
       this.#diagnose(error);
     }
     this.#treeWatch.forget(threadId);
+    this.#clearDelegatedActivity(threadId);
+    this.#delegationChildMembership.delete(threadId);
     this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
   }
 
@@ -4209,6 +4334,7 @@ export class AppServerHost {
       return;
     }
     let role: AgentRole | undefined;
+    let inheritedRoleModel = false;
     let externalDesktopRoleParams: JsonObject | undefined;
     if (request.method === "thread/start" && isRecord(request.params)) {
       let params = request.params as JsonObject;
@@ -4246,6 +4372,12 @@ export class AppServerHost {
             // Desktop already resolved the draft configuration, including native defaults.
             request.params = params;
           } else {
+            const route = decodeCreateRoute(request);
+            inheritedRoleModel =
+              !!role.model &&
+              (route && route.harnessId !== "codex"
+                ? !route.model && route.harnessId === role.harnessId
+                : params.model == null);
             request.params = roleThreadParams(request, params, role);
           }
         } catch (error) {
@@ -4330,7 +4462,8 @@ export class AppServerHost {
         isModelPriceOverridesMethod(request.method) ||
         isRoleMethod(request.method) ||
         isGroupMethod(request.method) ||
-        isHostExtensionManagementMethod(request.method)
+        isHostExtensionManagementMethod(request.method) ||
+        isStorageRpcMethod(request.method)
       )
     ) {
       await this.#writer.json(
@@ -4485,7 +4618,7 @@ export class AppServerHost {
       });
       return;
     }
-    if (await this.#threadRouting.handle(request, frame, origin, role)) return;
+    if (await this.#threadRouting.handle(request, frame, origin, role, inheritedRoleModel)) return;
     if (role) {
       const selectedRole = role;
       this.#dispatchDesktopReply(request, () =>
@@ -4658,8 +4791,11 @@ export class AppServerHost {
   ): Promise<boolean> {
     const original = this.#officialServerRequests.get(requestId);
     if (original === undefined) return false;
+    const threadId = this.#officialBlockingRequests.get(requestId);
     this.#officialServerRequests.delete(requestId);
     this.#officialBlockingRequests.delete(requestId);
+    this.#officialPendingInteractionKinds.delete(requestId);
+    if (threadId !== undefined) this.#syncOfficialDelegatedActivity(threadId);
     this.#treeWatch.resolveOfficial(original);
     await this.#officialRuntime.send({ ...response, id: original });
     return true;
@@ -4698,8 +4834,8 @@ export class AppServerHost {
       const options = isRecord(request.params)
         ? this.#observedSessionUsage.requestOptions(request.method, request.params)
         : null;
-      let titleParams = normalizeDesktopTitleMcp(request.method, request.params);
-      if (titleParams) {
+      let normalizedParams = normalizeDesktopMcp(request.method, request.params);
+      if (normalizedParams) {
         const cwd =
           isRecord(request.params) && typeof request.params.cwd === "string" && request.params.cwd
             ? request.params.cwd
@@ -4710,16 +4846,16 @@ export class AppServerHost {
         }).catch(() => undefined);
         const configuredServers = configuredMcpServerNames(configResponse);
         if (configuredServers) {
-          titleParams = normalizeDesktopTitleMcp(request.method, request.params, configuredServers);
+          normalizedParams = normalizeDesktopMcp(request.method, request.params, configuredServers);
         }
       }
-      if (options || titleParams) {
+      if (options || normalizedParams) {
         const original = parseJsonFrame(frame);
         if (isRecord(original))
           frame = encodeJsonFrame({
             ...original,
             params: {
-              ...(titleParams ?? (isRecord(original.params) ? original.params : {})),
+              ...(normalizedParams ?? (isRecord(original.params) ? original.params : {})),
               ...options,
             },
           });
@@ -4845,14 +4981,30 @@ export class AppServerHost {
     if (this.#options.externalOnly) {
       this.#observeOfficialUsage(input.value, Date.now());
       await this.#observeDeletedProject(input.value);
+      const beforeNativePending = this.#options.delegatedThreadActivity
+        ? this.#client.pendingNativeInteractionThreadIds()
+        : undefined;
       this.#client.observeNativeMessage(input.value);
+      if (beforeNativePending) {
+        for (const pendingThreadId of new Set([
+          ...beforeNativePending,
+          ...this.#client.pendingNativeInteractionThreadIds(),
+        ])) {
+          this.#syncOfficialDelegatedActivity(pendingThreadId);
+        }
+      }
       if (this.#nativeIdleRelease) {
         observeOfficialOutputForIdleRelease(this.#nativeIdleRelease, input.value);
       }
       // Native children created through Delegation still have a native owner
       // and lifecycle. Their rendering stays on the GUI's native connection.
-      await this.#observeOfficialTurnLifecycle(input.value);
-      this.#finishOfficialTurn(input.value);
+      try {
+        await this.#observeOfficialTurnLifecycle(input.value);
+      } catch (error) {
+        this.#diagnose(error);
+      } finally {
+        this.#finishOfficialTurn(input.value);
+      }
       return;
     }
     const parsed = input.value;
@@ -4864,8 +5016,12 @@ export class AppServerHost {
     ) {
       this.clientEvents.changed(parsed.params.threadId, parsed.method);
     }
-    if (isRecord(parsed) && typeof parsed.method === "string" && isRecord(parsed.params))
-      this.#asyncQuestions.observe(parsed.method, parsed.params as JsonObject);
+    if (isRecord(parsed) && typeof parsed.method === "string" && isRecord(parsed.params)) {
+      const asyncChanged = this.#asyncQuestions.observe(parsed.method, parsed.params as JsonObject);
+      if (asyncChanged && typeof parsed.params.threadId === "string") {
+        this.#syncOfficialDelegatedActivity(parsed.params.threadId);
+      }
+    }
     const observedAtMs = Date.now();
     let forwarded: JsonValue = parsed;
     if (isRecord(parsed) && typeof parsed.method === "string" && "id" in parsed) {
@@ -5001,7 +5157,10 @@ export class AppServerHost {
 
   #clearOfficialBlockingRequestsForThread(threadId: string): void {
     for (const [requestId, trackedThreadId] of this.#officialBlockingRequests) {
-      if (trackedThreadId === threadId) this.#officialBlockingRequests.delete(requestId);
+      if (trackedThreadId === threadId) {
+        this.#officialBlockingRequests.delete(requestId);
+        this.#officialPendingInteractionKinds.delete(requestId);
+      }
     }
   }
 
@@ -5015,6 +5174,7 @@ export class AppServerHost {
     if (this.#activeOfficialTurns.get(threadId) === turn.id)
       this.#activeOfficialTurns.delete(threadId);
     this.#signalActiveWorkChanged();
+    this.#syncOfficialDelegatedActivity(threadId);
   }
 
   #activeOfficialThreadIds(): string[] {
@@ -5176,6 +5336,21 @@ export class AppServerHost {
     if (!isRecord(forwarded)) return forwarded;
     const params = forwarded.params;
     if (
+      typeof forwarded.method === "string" &&
+      typeof forwarded.id === "string" &&
+      isRecord(params) &&
+      OFFICIAL_BLOCKING_SERVER_REQUEST_PATTERN.test(forwarded.method)
+    ) {
+      const threadId = officialServerRequestThreadId(params);
+      if (threadId !== undefined) {
+        this.#officialPendingInteractionKinds.set(forwarded.id, {
+          threadId,
+          kind: /requestApproval/iu.test(forwarded.method) ? "approval" : "question",
+        });
+        this.#syncOfficialDelegatedActivity(threadId);
+      }
+    }
+    if (
       (forwarded.method === "thread/closed" || forwarded.method === "thread/deleted") &&
       isRecord(params)
     ) {
@@ -5192,15 +5367,18 @@ export class AppServerHost {
       typeof params.turnId === "string"
     ) {
       const requestId = forwarded.id;
+      const threadId = params.threadId;
       this.#questions.register({
         requestId,
-        threadId: params.threadId,
+        threadId,
         turnId: params.turnId,
         harnessId: "codex",
         request: params as JsonObject,
         retire: () => {
           this.#officialServerRequests.delete(requestId);
           this.#officialBlockingRequests.delete(requestId);
+          this.#officialPendingInteractionKinds.delete(requestId);
+          this.#syncOfficialDelegatedActivity(threadId);
         },
         respond: async (reply) => {
           if (await this.#replyToOfficialServerRequest(requestId, reply)) {
@@ -5240,9 +5418,12 @@ export class AppServerHost {
       return forwarded;
     for (const [requestId, originalId] of this.#officialServerRequests) {
       if (originalId !== parsed.params.requestId) continue;
+      const threadId = this.#officialBlockingRequests.get(requestId);
       this.#officialServerRequests.delete(requestId);
       this.#officialBlockingRequests.delete(requestId);
+      this.#officialPendingInteractionKinds.delete(requestId);
       void this.#questions.close(requestId, false);
+      if (threadId !== undefined) this.#syncOfficialDelegatedActivity(threadId);
       return {
         ...forwarded,
         params: { ...(forwarded.params as JsonObject), requestId },
@@ -5523,6 +5704,7 @@ export class AppServerHost {
       this.#activeOfficialTurns.delete(params.threadId);
       this.#signalActiveWorkChanged();
       this.#groups.releaseFlights((threadId) => threadId === params.threadId);
+      this.#syncOfficialDelegatedActivity(params.threadId);
       return;
     }
     if (
@@ -5543,6 +5725,7 @@ export class AppServerHost {
       ) {
         this.#activeOfficialTurns.set(params.threadId, turn.id);
       }
+      this.#syncOfficialDelegatedActivity(params.threadId);
     }
     if (value.method === "turn/completed" && typeof params.threadId === "string") {
       const turn = isRecord(params.turn) ? params.turn : null;
@@ -5555,10 +5738,6 @@ export class AppServerHost {
       await this.#questions.closeWhere(
         (request) => request.threadId === params.threadId && request.turnId === turn?.id,
       );
-      const delegation = await this.#repository.getDelegationByChild(
-        hostThreadIdSchema.parse(params.threadId),
-        { includeDetached: true },
-      );
       const status =
         turn?.status === "failed"
           ? "failed"
@@ -5568,11 +5747,20 @@ export class AppServerHost {
       if (this.#pendingOfficialDelegationThreads.has(params.threadId)) {
         this.#pendingOfficialTerminalStatuses.set(params.threadId, status);
       }
-      if (delegation) {
-        await this.#repository.setDelegationStatus(delegation.delegationId, status);
-      } else if (status === "completed") {
-        this.#recordStarCompletedTurn();
+      try {
+        const delegation = await this.#repository.getDelegationByChild(
+          hostThreadIdSchema.parse(params.threadId),
+          { includeDetached: true },
+        );
+        if (delegation) {
+          await this.#repository.setDelegationStatus(delegation.delegationId, status);
+        } else if (status === "completed") {
+          this.#recordStarCompletedTurn();
+        }
+      } catch (error) {
+        this.#diagnose(error);
       }
+      this.#syncOfficialDelegatedActivity(params.threadId);
       this.#notifyThreadIdle(params.threadId);
     }
   }
@@ -5711,6 +5899,17 @@ export class AppServerHost {
     };
   }
 
+  async #storedThreadSelection(record: StoredThreadRecordV1) {
+    const id = record.harnessId as ExternalHarnessId;
+    const saved = decodeExternalTransportSelection(id, record.transportModelId);
+    return (
+      saved && {
+        ...saved,
+        ...(await normalizeAdapterSelection(this.#externalAdapters.get(id), saved, record.cwd)),
+      }
+    );
+  }
+
   #groupMemberConfigAccess(): GroupMemberConfigAccess {
     const unwrapReply = <T>(
       reply: ConsoleHostReply,
@@ -5726,6 +5925,18 @@ export class AppServerHost {
       return parse(reply.result);
     };
     return {
+      normalizeSelection: (member, selection) => {
+        const live = this.#externalRuntime.get(member.threadId);
+        const model = live?.stateObserver.state.effectiveModel ?? selection.model;
+        if (!live && !model) return Promise.resolve(selection);
+        return normalizeAdapterSelection(
+          this.#externalAdapters.get(member.harnessId as ExternalHarnessId),
+          { ...selection, model },
+          live?.record.cwd ?? member.cwd,
+          live?.session.modelCatalog?.(),
+          false,
+        );
+      },
       inspectThread: async (member: GroupMember): Promise<InspectedGroupMemberThread> => {
         if (member.hostId !== undefined) {
           return this.#remoteGroupMembers.inspectThread(member);
@@ -5761,10 +5972,7 @@ export class AppServerHost {
         }
         const record = await this.#repository.find(member.threadId);
         if (record) {
-          const saved = decodeExternalTransportSelection(
-            record.harnessId as ExternalHarnessId,
-            record.transportModelId,
-          );
+          const saved = await this.#storedThreadSelection(record);
           return {
             cwd: record.cwd,
             ...(saved?.model ? { effectiveModel: saved.model } : {}),
@@ -6074,6 +6282,7 @@ export class AppServerHost {
             throw new DelegationControlError("INVALID_ARGUMENT", errorMessage(error));
           } finally {
             this.clientEvents.changed(threadId, "codexhost/thread/questions/updated");
+            this.#syncOfficialDelegatedActivity(threadId);
           }
           if (accepted && pendingAsync) {
             const items = extractClientQuestionAnswerItems(
@@ -6300,6 +6509,7 @@ export class AppServerHost {
         role,
         {
           title,
+          storedModel: input.storedModel === true,
           ...(input.projectlessWorkspace
             ? { projectlessWorkspace: input.projectlessWorkspace }
             : {}),
@@ -6943,11 +7153,14 @@ export class AppServerHost {
       }
       if (role) await this.#repository.removeOfficialRoleSnapshot(threadId).catch(() => undefined);
       await this.#requestOfficial("thread/delete", { threadId }).catch(() => undefined);
+      this.#clearDelegatedActivity(threadId);
+      this.#delegationChildMembership.delete(threadId);
       throw error;
     }
     if (!this.#officialRuntimeScope.owner.isTurnCompleted(threadId, turnId)) {
       this.#activeOfficialTurns.set(threadId, turnId);
     }
+    this.#syncOfficialDelegatedActivity(threadId);
     try {
       const pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
       await this.#repository.setDelegationStatus(delegationId, pendingTerminal ?? "running");
@@ -7008,10 +7221,13 @@ export class AppServerHost {
       await this.#repository.removeDelegation(delegationId).catch(() => undefined);
       if (role) await this.#repository.removeOfficialRoleSnapshot(threadId).catch(() => undefined);
       await this.#requestOfficial("thread/delete", { threadId }).catch(() => undefined);
+      this.#clearDelegatedActivity(threadId);
+      this.#delegationChildMembership.delete(threadId);
       throw error;
     } finally {
       this.#pendingOfficialDelegationThreads.delete(threadId);
       this.#pendingOfficialTerminalStatuses.delete(threadId);
+      this.#syncOfficialDelegatedActivity(threadId);
     }
   }
 
@@ -7375,6 +7591,7 @@ export class AppServerHost {
       );
     } finally {
       this.clientEvents.changed(input.threadId, "codexhost/thread/questions/updated");
+      this.#syncOfficialDelegatedActivity(input.threadId);
     }
     if (!accepted)
       throw new DelegationControlError("QUESTION_NOT_PENDING", "Question is no longer pending");
@@ -7439,15 +7656,7 @@ export class AppServerHost {
       autoStateDbOnly,
       hasLegacyOfficialRollouts: () => this.#officialStateDbProbe.hasLegacyRollouts(),
       onStateDbFallback: () => this.#officialStateDbProbe.markFallback(officialGeneration),
-      runtimeFor: (threadId) => {
-        const thread = this.#externalRuntime.get(threadId);
-        if (!thread) return null;
-        const running = this.#threadStatusActive(thread);
-        return {
-          running,
-          ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
-        };
-      },
+      runtimeFor: (threadId) => this.#listRuntimeState(threadId),
       requestOfficialPage: async (params) => {
         const page = officialThreadListPageFromResponse(
           await this.#requestOfficial("thread/list", params),
@@ -7903,12 +8112,15 @@ export class AppServerHost {
     rows: readonly JsonObject[],
     snapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
   ): JsonObject[] {
-    if (snapshots.size === 0) return [...rows];
-    return rows.map((row) => {
-      if (typeof row.id !== "string") return row;
-      const snapshot = snapshots.get(row.id);
-      return snapshot ? { ...row, roleSnapshot: snapshot } : row;
-    });
+    const withRoles =
+      snapshots.size === 0
+        ? [...rows]
+        : rows.map((row) => {
+            if (typeof row.id !== "string") return row;
+            const snapshot = snapshots.get(row.id);
+            return snapshot ? { ...row, roleSnapshot: snapshot } : row;
+          });
+    return overlayDelegatedOfficialRows(withRoles, this.#options.delegatedThreadActivity);
   }
 
   #activeSharedExternalStoreOwner():
@@ -8061,11 +8273,170 @@ export class AppServerHost {
     );
   }
 
+  #isDelegationChildThread(threadId: string): Promise<boolean> {
+    const cached = this.#delegationChildMembership.get(threadId);
+    if (cached) return cached;
+    const parsed = hostThreadIdSchema.safeParse(threadId);
+    if (!parsed.success) return Promise.resolve(false);
+    const pending = this.#repository.getDelegationByChild(parsed.data).then(
+      (delegation) => delegation !== null,
+      () => false,
+    );
+    this.#delegationChildMembership.set(threadId, pending);
+    return pending;
+  }
+
+  #pendingDelegatedKindForExternalThread(
+    thread: ExternalThread,
+  ): DelegatedThreadPendingKind | undefined {
+    for (const pending of this.#pendingDesktopApprovals.values()) {
+      if (pending.thread === thread) return "approval";
+    }
+    for (const pending of this.#pendingDesktopQuestions.values()) {
+      if (pending.thread === thread) return "question";
+    }
+    if (this.#questions.read(thread.id).length > 0) return "question";
+    return undefined;
+  }
+
+  #bumpDelegatedActivitySeq(threadId: string): number {
+    const next = (this.#delegatedActivitySeq.get(threadId) ?? 0) + 1;
+    this.#delegatedActivitySeq.set(threadId, next);
+    return next;
+  }
+
+  #clearDelegatedActivity(threadId: string): void {
+    this.#bumpDelegatedActivitySeq(threadId);
+    this.#delegatedActivityOwned.delete(threadId);
+    this.#options.delegatedThreadActivity?.clear(threadId, this);
+  }
+
+  #closeDelegatedActivity(): void {
+    this.#delegatedActivityClosed = true;
+    this.#unsubscribeDelegatedThreadActivity();
+    this.#unsubscribeDelegatedThreadActivity = () => {};
+    for (const threadId of [...this.#delegatedActivityOwned]) {
+      this.#clearDelegatedActivity(threadId);
+    }
+  }
+
+  #publishDelegatedActivity(
+    threadId: string,
+    state: {
+      readonly running: boolean;
+      readonly pendingKind?: DelegatedThreadPendingKind | undefined;
+    },
+  ): void {
+    if (this.#closeRequested || this.#delegatedActivityClosed) return;
+    this.#options.delegatedThreadActivity?.update(threadId, state, this);
+    if (state.running || state.pendingKind !== undefined)
+      this.#delegatedActivityOwned.add(threadId);
+    else this.#delegatedActivityOwned.delete(threadId);
+  }
+
+  /** Publish this Host's live delegated-child state for sibling Host connections. */
+  #syncDelegatedThreadActivity(thread: ExternalThread): void {
+    const activity = this.#options.delegatedThreadActivity;
+    if (!activity || this.#closeRequested || this.#delegatedActivityClosed) return;
+    const seq = this.#bumpDelegatedActivitySeq(thread.id);
+    void this.#isDelegationChildThread(thread.id).then((delegated) => {
+      if (
+        !delegated ||
+        this.#closeRequested ||
+        this.#delegatedActivityClosed ||
+        this.#delegatedActivitySeq.get(thread.id) !== seq ||
+        this.#externalRuntime.get(thread.id) !== thread
+      ) {
+        return;
+      }
+      const running = this.#threadStatusActive(thread);
+      const pendingKind = running ? this.#pendingDelegatedKindForExternalThread(thread) : undefined;
+      this.#publishDelegatedActivity(thread.id, {
+        running,
+        ...(pendingKind === undefined ? {} : { pendingKind }),
+      });
+    });
+  }
+
+  #officialPendingKindForThread(threadId: string): DelegatedThreadPendingKind | undefined {
+    let best: DelegatedThreadPendingKind | undefined;
+    for (const entry of this.#officialPendingInteractionKinds.values()) {
+      if (entry.threadId !== threadId) continue;
+      if (entry.kind === "approval") return "approval";
+      if (entry.kind === "plan-review" || best === undefined) best = entry.kind;
+    }
+    if (best !== undefined) return best;
+    if (
+      !this.#options.externalOnly &&
+      this.#asyncQuestions.interactions(threadId, this.#asyncQuestionPrefix()).length > 0
+    ) {
+      return "question";
+    }
+    return this.#client.nativePendingInteractionKind(threadId);
+  }
+
+  /** Publish this Host's live official delegated-child state for sibling Host connections. */
+  #syncOfficialDelegatedActivity(threadId: string): void {
+    const activity = this.#options.delegatedThreadActivity;
+    if (!activity || this.#closeRequested || this.#delegatedActivityClosed) return;
+    const seq = this.#bumpDelegatedActivitySeq(threadId);
+    void this.#isDelegationChildThread(threadId).then((delegated) => {
+      if (
+        !delegated ||
+        this.#closeRequested ||
+        this.#delegatedActivityClosed ||
+        this.#delegatedActivitySeq.get(threadId) !== seq
+      ) {
+        return;
+      }
+      const pendingKind = this.#officialPendingKindForThread(threadId);
+      const running =
+        pendingKind !== undefined ||
+        this.#hasActiveOrPendingOfficialTurn(threadId) ||
+        this.#officialRuntimeScope.owner.hasActiveTurn(threadId);
+      this.#publishDelegatedActivity(threadId, {
+        running,
+        ...(pendingKind === undefined ? {} : { pendingKind }),
+      });
+    });
+  }
+
+  /** Fold pending interactions into the published activeThread flags without changing the Turn. */
+  #syncActiveFlagsForThread(thread: ExternalThread): void {
+    if (!this.#threadStatusActive(thread)) return;
+    const nextFlags = this.#activeFlagsForThread(thread);
+    const currentStatus = thread.thread.status;
+    const currentFlags =
+      isRecord(currentStatus) &&
+      currentStatus.type === "active" &&
+      Array.isArray(currentStatus.activeFlags)
+        ? currentStatus.activeFlags
+        : null;
+    if (
+      currentFlags !== null &&
+      currentFlags.length === nextFlags.length &&
+      nextFlags.every((flag, index) => currentFlags[index] === flag)
+    )
+      return;
+    void this.#setThreadStatus(thread, { type: "active", activeFlags: nextFlags }).catch(
+      (error: unknown) => this.#diagnose(error),
+    );
+  }
+
   #listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null {
     const subagentStatus = this.#subagentThreadStatuses.get(threadId);
     if (subagentStatus) return { running: subagentStatus === "active" };
     const thread = this.#externalRuntime.get(threadId);
     if (!thread) {
+      const shared = this.#options.delegatedThreadActivity?.get(threadId);
+      if (shared !== undefined) {
+        return {
+          running: true,
+          ...(shared.pendingKind === undefined
+            ? {}
+            : { activeFlags: delegatedThreadActiveFlags(shared) }),
+        };
+      }
       const preview = this.#externalRuntime.detachedPreview(threadId);
       return preview ? { running: false, loaded: false, preview } : null;
     }
@@ -9660,7 +10031,7 @@ export class AppServerHost {
     }
     // Cold Threads inspect persisted metadata without waking a released Native Session.
     const harnessId = location.record.harnessId as ExternalHarnessId;
-    const saved = decodeExternalTransportSelection(harnessId, location.record.transportModelId);
+    const saved = await this.#storedThreadSelection(location.record);
     const suspended = this.#externalPrewarms.getSuspended(location.record.hostThreadId);
     const effectiveModel = suspended?.requestedModel ?? saved?.model;
     const effectiveThinkingOptionId =
@@ -10636,6 +11007,17 @@ export class AppServerHost {
         if (!projected.effectiveModel) {
           throw new Error("Harness Session did not report an effective Model");
         }
+        // Reselecting the live Model does not confirm the fallback Thinking on disk.
+        if (
+          !thread.pendingStoredModel &&
+          thread.pendingStoredThinkingOptionId &&
+          sameHarnessModelRef(currentModel, projected.effectiveModel)
+        ) {
+          await this.#writer.json(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }),
+          );
+          return;
+        }
         // Resume and Fork read the saved selection, so keep it on the confirmed Model
         // and update or clear Thinking so incompatible options are not replayed on Resume.
         const nextSelection = {
@@ -10652,6 +11034,8 @@ export class AppServerHost {
         }
         const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
         thread.preserveStoredModelOnFallback = false;
+        thread.pendingStoredModel = undefined;
+        thread.pendingStoredThinkingOptionId = undefined;
         thread.transportModelId = transportModelId;
         thread.requestedModel = projected.effectiveModel;
         if (projected.effectiveThinkingOptionId) {
@@ -10731,17 +11115,32 @@ export class AppServerHost {
       return;
     }
     await this.#withConfigurationSelect(thread.id, async () => {
+      const selection = await normalizeAdapterSelection(
+        this.#externalAdapters.get(thread.harnessId),
+        {
+          model: thread.stateObserver.state.effectiveModel ?? thread.requestedModel,
+          thinkingOptionId: params.data.thinkingOptionId,
+        },
+        thread.record.cwd,
+        thread.session.modelCatalog?.(),
+      );
       const beforeRevision = thread.stateObserver.revision;
-      const result = await thread.session.execute({
-        type: "thinking.select",
-        thinkingOptionId: params.data.thinkingOptionId,
-      });
-      if (!result.ok) {
-        await this.#writer.json(rpcError(request, -32078, result.error.message));
-        return;
+      const thinkingOptionId = selection.thinkingOptionId ?? params.data.thinkingOptionId;
+      const unchanged =
+        thread.stateObserver.state.effectiveThinkingOptionId === thinkingOptionId &&
+        (beforeRevision > 0 ||
+          thread.session.initialState.effectiveThinkingOptionId === thinkingOptionId);
+      if (!unchanged) {
+        const result = await thread.session.execute({ type: "thinking.select", thinkingOptionId });
+        if (!result.ok) {
+          await this.#writer.json(rpcError(request, -32078, result.error.message));
+          return;
+        }
       }
       try {
-        const state = await thread.stateObserver.waitForChange(beforeRevision);
+        const state = unchanged
+          ? thread.stateObserver.state
+          : await thread.stateObserver.waitForChange(beforeRevision);
         const projected = harnessModelSelectionStateSchema.parse({
           ...(state.effectiveModel ? { effectiveModel: state.effectiveModel } : {}),
           ...(state.resolvedModelLabel ? { resolvedModelLabel: state.resolvedModelLabel } : {}),
@@ -10770,73 +11169,64 @@ export class AppServerHost {
           thread.harnessId,
           thread.record.transportModelId,
         );
-        if (
-          thread.preserveStoredModelOnFallback &&
-          projected.effectiveModel &&
-          storedSelection?.model &&
-          sameHarnessModelRef(projected.effectiveModel, storedSelection.model)
-        ) {
-          thread.preserveStoredModelOnFallback = false;
-        }
         const preserveStoredModel =
-          thread.preserveStoredModelOnFallback && Boolean(storedSelection?.model);
+          !!thread.pendingStoredModel || thread.preserveStoredModelOnFallback;
+        if (!preserveStoredModel) thread.pendingStoredThinkingOptionId = undefined;
         const liveModel =
           projected.effectiveModel ??
           thread.requestedModel ??
           livePreviousSelection?.model ??
           storedSelection?.model;
-        if (liveModel) {
-          const liveTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
-            ...(livePreviousSelection ?? {}),
-            model: liveModel,
-            thinkingOptionId: projected.effectiveThinkingOptionId,
-            ...(projected.effectivePermissionModeId
-              ? { permissionModeId: projected.effectivePermissionModeId }
-              : {}),
-          });
-          // When preserving an unavailable stored model on fallback, keep its stored model and
-          // stored Thinking untouched; only merge a confirmed Permission Mode update if changed.
-          const persistedTransportModelId = preserveStoredModel
-            ? projected.effectivePermissionModeId
-              ? encodeExternalTransportSelection(thread.harnessId, {
-                  ...storedSelection!,
-                  permissionModeId: projected.effectivePermissionModeId,
-                })
-              : thread.record.transportModelId
-            : liveTransportModelId;
-          thread.transportModelId = liveTransportModelId;
-          if (!preserveStoredModel) {
-            thread.requestedModel = liveModel;
-          }
-          try {
-            if (
-              !preserveStoredModel ||
-              persistedTransportModelId !== thread.record.transportModelId
-            ) {
-              thread.record = await this.#repository.setTransportModelId(
-                thread.record.hostThreadId,
-                persistedTransportModelId,
-              );
-            }
-          } catch (error) {
-            this.#diagnose(error);
-            await this.#writer.json(
-              rpcError(
-                request,
-                -32078,
-                `Thinking was applied but could not be saved: ${errorMessage(error)}`,
-              ),
+        const liveTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
+          ...(livePreviousSelection ?? {}),
+          ...(liveModel ? { model: liveModel } : {}),
+          thinkingOptionId: projected.effectiveThinkingOptionId,
+          ...(projected.effectivePermissionModeId
+            ? { permissionModeId: projected.effectivePermissionModeId }
+            : {}),
+        });
+        // When preserving an unavailable stored model on fallback, keep its stored model and
+        // stored Thinking untouched; only merge a confirmed Permission Mode update if changed.
+        const persistedTransportModelId = preserveStoredModel
+          ? projected.effectivePermissionModeId
+            ? encodeExternalTransportSelection(thread.harnessId, {
+                ...storedSelection!,
+                permissionModeId: projected.effectivePermissionModeId,
+              })
+            : thread.record.transportModelId
+          : liveTransportModelId;
+        thread.transportModelId = liveTransportModelId;
+        if (!preserveStoredModel && liveModel) {
+          thread.requestedModel = liveModel;
+        }
+        try {
+          if (
+            !preserveStoredModel ||
+            persistedTransportModelId !== thread.record.transportModelId
+          ) {
+            thread.record = await this.#repository.setTransportModelId(
+              thread.record.hostThreadId,
+              persistedTransportModelId,
             );
-            return;
-          } finally {
-            thread.thread = externalThreadValue({
-              record: { ...thread.record, transportModelId: liveTransportModelId },
-              turns: thread.turns,
-              sessionId: thread.sessionId,
-              running: this.#threadStatusActive(thread),
-              activeFlags: this.#activeFlagsForThread(thread),
-            });
           }
+        } catch (error) {
+          this.#diagnose(error);
+          await this.#writer.json(
+            rpcError(
+              request,
+              -32078,
+              `Thinking was applied but could not be saved: ${errorMessage(error)}`,
+            ),
+          );
+          return;
+        } finally {
+          thread.thread = externalThreadValue({
+            record: { ...thread.record, transportModelId: liveTransportModelId },
+            turns: thread.turns,
+            sessionId: thread.sessionId,
+            running: this.#threadStatusActive(thread),
+            activeFlags: this.#activeFlagsForThread(thread),
+          });
         }
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
         this.clientEvents.changed(thread.id, "thread/settings/updated");
@@ -10921,77 +11311,47 @@ export class AppServerHost {
           thread.harnessId,
           thread.record.transportModelId,
         );
-        const wasPreserving = thread.preserveStoredModelOnFallback;
-        if (
-          thread.preserveStoredModelOnFallback &&
-          projected.effectiveModel &&
-          storedSelection?.model &&
-          sameHarnessModelRef(projected.effectiveModel, storedSelection.model)
-        ) {
-          thread.preserveStoredModelOnFallback = false;
-        }
-        const preserveStoredModel =
-          thread.preserveStoredModelOnFallback && Boolean(storedSelection?.model);
         const liveModel =
-          projected.effectiveModel ??
-          thread.requestedModel ??
-          livePreviousSelection?.model ??
-          storedSelection?.model;
-        if (preserveStoredModel || liveModel) {
-          const sameLiveModel = sameHarnessModelRef(liveModel, livePreviousSelection?.model);
-          const liveThinkingOptionId = !sameLiveModel
-            ? projected.effectiveThinkingOptionId
-            : livePreviousSelection?.thinkingOptionId !== undefined || wasPreserving
-              ? (projected.effectiveThinkingOptionId ?? livePreviousSelection?.thinkingOptionId)
-              : undefined;
-          const liveTransportModelId = liveModel
-            ? encodeExternalTransportSelection(thread.harnessId, {
-                model: liveModel,
-                ...(liveThinkingOptionId ? { thinkingOptionId: liveThinkingOptionId } : {}),
-                permissionModeId: projected.effectivePermissionModeId,
-              })
-            : thread.transportModelId;
-          const persistedTransportModelId = preserveStoredModel
-            ? encodeExternalTransportSelection(thread.harnessId, {
-                ...storedSelection!,
-                permissionModeId: projected.effectivePermissionModeId,
-              })
-            : liveTransportModelId;
-          thread.transportModelId = liveTransportModelId;
-          if (!preserveStoredModel && liveModel) {
-            thread.requestedModel = liveModel;
-            if (liveThinkingOptionId) {
-              thread.requestedThinkingOptionId = liveThinkingOptionId;
-            } else {
-              delete thread.requestedThinkingOptionId;
-            }
-          }
-          // Resume restores the saved selection, so an unsaved change must not
-          // be reported as a completed selection.
-          try {
-            thread.record = await this.#repository.setTransportModelId(
-              thread.record.hostThreadId,
-              persistedTransportModelId,
-            );
-          } catch (error) {
-            this.#diagnose(error);
-            await this.#writer.json(
-              rpcError(
-                request,
-                -32078,
-                `Permission Mode was applied but could not be saved: ${errorMessage(error)}`,
-              ),
-            );
-            return;
-          } finally {
-            thread.thread = externalThreadValue({
-              record: { ...thread.record, transportModelId: liveTransportModelId },
-              turns: thread.turns,
-              sessionId: thread.sessionId,
-              running: this.#threadStatusActive(thread),
-              activeFlags: this.#activeFlagsForThread(thread),
-            });
-          }
+          projected.effectiveModel ?? thread.requestedModel ?? livePreviousSelection?.model;
+        const liveTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
+          ...livePreviousSelection,
+          ...(liveModel ? { model: liveModel } : {}),
+          ...(projected.effectiveThinkingOptionId
+            ? { thinkingOptionId: projected.effectiveThinkingOptionId }
+            : {}),
+          permissionModeId: projected.effectivePermissionModeId,
+        });
+        const persistedTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
+          ...storedSelection,
+          permissionModeId: projected.effectivePermissionModeId,
+        });
+        thread.transportModelId = liveTransportModelId;
+        this.#confirmStoredSelection(thread, state);
+        // Resume restores the saved selection, so an unsaved change must not
+        // be reported as a completed selection.
+        try {
+          thread.record = await this.#repository.setTransportModelId(
+            thread.record.hostThreadId,
+            persistedTransportModelId,
+          );
+        } catch (error) {
+          this.#diagnose(error);
+          await this.#writer.json(
+            rpcError(
+              request,
+              -32078,
+              `Permission Mode was applied but could not be saved: ${errorMessage(error)}`,
+            ),
+          );
+          return;
+        } finally {
+          thread.thread = externalThreadValue({
+            record: { ...thread.record, transportModelId: liveTransportModelId },
+            turns: thread.turns,
+            sessionId: thread.sessionId,
+            running: this.#threadStatusActive(thread),
+            activeFlags: this.#activeFlagsForThread(thread),
+          });
         }
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
         this.clientEvents.changed(thread.id, "thread/settings/updated");
@@ -11021,6 +11381,22 @@ export class AppServerHost {
     }
   }
 
+  #confirmStoredSelection(thread: ExternalThread, state: ExternalThread["stateObserver"]["state"]) {
+    if (
+      thread.pendingStoredModel &&
+      sameHarnessModelRef(state.effectiveModel, thread.pendingStoredModel)
+    ) {
+      thread.pendingStoredModel = undefined;
+      thread.preserveStoredModelOnFallback = false;
+    }
+    if (
+      !thread.pendingStoredModel &&
+      state.effectiveThinkingOptionId === thread.pendingStoredThinkingOptionId
+    ) {
+      thread.pendingStoredThinkingOptionId = undefined;
+    }
+  }
+
   async #persistObservedConfiguration(
     thread: ExternalThread,
     state: ExternalThread["stateObserver"]["state"],
@@ -11033,95 +11409,18 @@ export class AppServerHost {
       thread.harnessId,
       thread.transportModelId,
     );
-    const wasPreserving = thread.preserveStoredModelOnFallback;
-    if (thread.preserveStoredModelOnFallback) {
-      if (
-        state.effectiveModel &&
-        storedSelection?.model &&
-        sameHarnessModelRef(state.effectiveModel, storedSelection.model)
-      ) {
-        thread.preserveStoredModelOnFallback = false;
-      } else {
-        if (
-          storedSelection?.model &&
-          state.effectivePermissionModeId &&
-          state.effectivePermissionModeId !== storedSelection.permissionModeId
-        ) {
-          const previousLiveTransportModelId = thread.transportModelId;
-          const previousRecordTransportModelId = thread.record.transportModelId;
-          const persistedTransportModelId = encodeExternalTransportSelection(thread.harnessId, {
-            ...storedSelection,
-            permissionModeId: state.effectivePermissionModeId,
-          });
-          if (persistedTransportModelId !== previousRecordTransportModelId) {
-            try {
-              const record = await this.#repository.setTransportModelId(
-                thread.record.hostThreadId,
-                persistedTransportModelId,
-              );
-              if (
-                this.#externalRuntime.get(thread.id) !== thread ||
-                thread.transportModelId !== previousLiveTransportModelId ||
-                thread.record.transportModelId !== previousRecordTransportModelId
-              ) {
-                return;
-              }
-              thread.record = record;
-            } catch (error) {
-              this.#diagnose(error);
-              return;
-            }
-          }
-        }
-        const liveModel = state.effectiveModel ?? liveSelection?.model ?? thread.requestedModel;
-        const liveThinkingOptionId =
-          state.effectiveThinkingOptionId ??
-          (sameHarnessModelRef(liveModel, liveSelection?.model)
-            ? liveSelection?.thinkingOptionId
-            : undefined);
-        const livePermissionModeId =
-          state.effectivePermissionModeId ?? liveSelection?.permissionModeId;
-        const liveTransportModelId = liveModel
-          ? encodeExternalTransportSelection(thread.harnessId, {
-              model: liveModel,
-              ...(liveThinkingOptionId ? { thinkingOptionId: liveThinkingOptionId } : {}),
-              ...(livePermissionModeId ? { permissionModeId: livePermissionModeId } : {}),
-            })
-          : thread.transportModelId;
-        if (
-          liveTransportModelId !== thread.transportModelId ||
-          (livePermissionModeId && thread.requestedPermissionModeId !== livePermissionModeId)
-        ) {
-          thread.transportModelId = liveTransportModelId;
-          if (liveModel) thread.requestedModel = liveModel;
-          if (liveThinkingOptionId) {
-            thread.requestedThinkingOptionId = liveThinkingOptionId;
-          } else {
-            delete thread.requestedThinkingOptionId;
-          }
-          if (livePermissionModeId) {
-            thread.requestedPermissionModeId = livePermissionModeId;
-          }
-          thread.thread = externalThreadValue({
-            record: { ...thread.record, transportModelId: liveTransportModelId },
-            turns: thread.turns,
-            sessionId: thread.sessionId,
-            running: this.#threadStatusActive(thread),
-            activeFlags: this.#activeFlagsForThread(thread),
-          });
-        }
-        return;
-      }
-    }
-    const previousSelection = wasPreserving
-      ? (storedSelection ?? liveSelection)
-      : (liveSelection ?? storedSelection);
+    const wasPreserving = thread.pendingStoredModel || thread.pendingStoredThinkingOptionId;
+    this.#confirmStoredSelection(thread, state);
+    const previousSelection =
+      wasPreserving && !thread.pendingStoredModel && !thread.pendingStoredThinkingOptionId
+        ? (storedSelection ?? liveSelection)
+        : (liveSelection ?? storedSelection);
     const effectiveModel =
       state.effectiveModel ?? thread.requestedModel ?? previousSelection?.model;
-    if (!effectiveModel) return;
+    if (!effectiveModel && !state.effectiveThinkingOptionId) return;
     const nextSelection = {
       ...(previousSelection ?? {}),
-      model: effectiveModel,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       ...(state.effectiveThinkingOptionId
         ? { thinkingOptionId: state.effectiveThinkingOptionId }
         : {}),
@@ -11138,46 +11437,40 @@ export class AppServerHost {
     const previousLiveTransportModelId = thread.transportModelId;
     const previousRecordTransportModelId = thread.record.transportModelId;
     const transportModelId = encodeExternalTransportSelection(thread.harnessId, nextSelection);
-    if (transportModelId === previousRecordTransportModelId) {
-      if (transportModelId !== previousLiveTransportModelId) {
-        thread.transportModelId = transportModelId;
-        thread.requestedModel = effectiveModel;
-        if (nextSelection.thinkingOptionId) {
-          thread.requestedThinkingOptionId = nextSelection.thinkingOptionId;
-        } else {
-          delete thread.requestedThinkingOptionId;
-        }
-        if (nextSelection.permissionModeId) {
-          thread.requestedPermissionModeId = nextSelection.permissionModeId;
-        }
-        thread.thread = externalThreadValue({
-          record: thread.record,
-          turns: thread.turns,
-          sessionId: thread.sessionId,
-          running: this.#threadStatusActive(thread),
-          activeFlags: this.#activeFlagsForThread(thread),
-        });
-      }
+    const persistedTransportModelId =
+      thread.pendingStoredModel || thread.pendingStoredThinkingOptionId
+        ? encodeExternalTransportSelection(thread.harnessId, {
+            ...storedSelection,
+            ...(state.effectivePermissionModeId
+              ? { permissionModeId: state.effectivePermissionModeId }
+              : {}),
+          })
+        : transportModelId;
+    if (
+      persistedTransportModelId === previousRecordTransportModelId &&
+      transportModelId === previousLiveTransportModelId
+    )
       return;
-    }
-    try {
-      const record = await this.#repository.setTransportModelId(
-        thread.record.hostThreadId,
-        transportModelId,
-      );
-      if (
-        this.#externalRuntime.get(thread.id) !== thread ||
-        thread.transportModelId !== previousLiveTransportModelId ||
-        thread.record.transportModelId !== previousRecordTransportModelId
-      )
+    if (persistedTransportModelId !== previousRecordTransportModelId) {
+      try {
+        const record = await this.#repository.setTransportModelId(
+          thread.record.hostThreadId,
+          persistedTransportModelId,
+        );
+        if (
+          this.#externalRuntime.get(thread.id) !== thread ||
+          thread.transportModelId !== previousLiveTransportModelId ||
+          thread.record.transportModelId !== previousRecordTransportModelId
+        )
+          return;
+        thread.record = record;
+      } catch (error) {
+        this.#diagnose(error);
         return;
-      thread.record = record;
-    } catch (error) {
-      this.#diagnose(error);
-      return;
+      }
     }
     thread.transportModelId = transportModelId;
-    thread.requestedModel = effectiveModel;
+    if (effectiveModel) thread.requestedModel = effectiveModel;
     if (nextSelection.thinkingOptionId) {
       thread.requestedThinkingOptionId = nextSelection.thinkingOptionId;
     } else {
@@ -11187,7 +11480,7 @@ export class AppServerHost {
       thread.requestedPermissionModeId = nextSelection.permissionModeId;
     }
     thread.thread = externalThreadValue({
-      record: thread.record,
+      record: { ...thread.record, transportModelId },
       turns: thread.turns,
       sessionId: thread.sessionId,
       running: this.#threadStatusActive(thread),
@@ -11201,9 +11494,11 @@ export class AppServerHost {
     role?: AgentRole,
     group?: {
       title: string;
+      storedModel: boolean;
       projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
       reply: (value: JsonObject) => Promise<void>;
     },
+    inheritedRoleModel = false,
   ): Promise<void> {
     const write = group?.reply ?? ((value) => this.#writer.json(value));
     await this.#waitForPlugins();
@@ -11217,15 +11512,6 @@ export class AppServerHost {
     const route = decodeCreateRoute(request);
     // Renderer-side prewarms mark the request; main-process prewarms can mark only the Model.
     const prewarm = params[EXTERNAL_THREAD_PREWARM_PARAM] === true || route?.prewarm === true;
-    const requestedModel = route && route.harnessId !== "codex" ? route.model : undefined;
-    const requestedThinkingOptionId =
-      route && route.harnessId !== "codex" ? route.thinkingOptionId : undefined;
-    const requestedPermissionModeId =
-      route && route.harnessId !== "codex" ? route.permissionModeId : undefined;
-    const transportModelId =
-      route && route.harnessId === harnessId
-        ? route.transportModelId
-        : transportModelIdForHarness(harnessId);
     const project = storedThreadMetadataV1Schema.shape.projectId.safeParse(
       params.projectId ?? undefined,
     );
@@ -11320,6 +11606,25 @@ export class AppServerHost {
       attachedToThreadId = parsedParent.data;
     }
 
+    const external = route && route.harnessId !== "codex" ? route : undefined;
+    const requestedPermissionModeId = external?.permissionModeId;
+    // Direct Model commands may encode session parameters that only the native Adapter can apply.
+    const stored = group ? group.storedModel : inheritedRoleModel;
+    const selection =
+      stored || external?.thinkingOptionId
+        ? await normalizeAdapterSelection(adapter, external ?? {}, cwd, undefined, stored)
+        : external;
+    const requestedModel = stored ? selection?.model : external?.model;
+    const requestedThinkingOptionId = selection?.thinkingOptionId;
+    const transportModelId =
+      !sameHarnessModelRef(requestedModel, external?.model) ||
+      requestedThinkingOptionId !== external?.thinkingOptionId
+        ? encodeExternalTransportSelection(harnessId, {
+            ...(requestedModel ? { model: requestedModel } : {}),
+            ...(requestedThinkingOptionId ? { thinkingOptionId: requestedThinkingOptionId } : {}),
+            ...(requestedPermissionModeId ? { permissionModeId: requestedPermissionModeId } : {}),
+          })
+        : (external?.transportModelId ?? transportModelIdForHarness(harnessId));
     const recordInput = createExternalThreadRecordInput({
       harnessId: adapter.harnessId,
       cwd,
@@ -12728,6 +13033,7 @@ export class AppServerHost {
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
+      this.#syncDelegatedThreadActivity(thread);
       gate.resolve();
       await this.#releaseInjectedText(thread, turnId, injected);
     } catch (error) {
@@ -14638,6 +14944,8 @@ export class AppServerHost {
       projection: result.approvalRequest,
     };
     this.#pendingDesktopApprovals.set(requestId, pending);
+    this.#syncActiveFlagsForThread(thread);
+    this.#syncDelegatedThreadActivity(thread);
     try {
       await this.#writer.json({ id: requestId, ...result.approvalRequest.request });
     } catch (error) {
@@ -14736,6 +15044,8 @@ export class AppServerHost {
     }
     if (retiredShared) await this.#notifySharedQuestionsChanged(thread, false);
     await this.#questions.closeWhere((request) => request.threadId === thread.id);
+    this.#syncActiveFlagsForThread(thread);
+    this.#syncDelegatedThreadActivity(thread);
   }
 
   async #resolveDesktopApproval(
@@ -14746,6 +15056,8 @@ export class AppServerHost {
       if (pending.thread !== thread || pending.interaction.interactionId !== interactionId)
         continue;
       this.#pendingDesktopApprovals.delete(requestId);
+      this.#syncActiveFlagsForThread(pending.thread);
+      this.#syncDelegatedThreadActivity(pending.thread);
       await this.#writer.json({
         method: "serverRequest/resolved",
         params: { threadId: pending.thread.id, requestId },
@@ -14786,7 +15098,10 @@ export class AppServerHost {
         retired = true;
       }
     }
-    if (retired) await this.#notifySharedQuestionsChanged(thread, syncStatus);
+    if (retired) {
+      this.#syncDelegatedThreadActivity(thread);
+      await this.#notifySharedQuestionsChanged(thread, syncStatus);
+    }
   }
 
   async #closeTurnQuestions(
@@ -14803,6 +15118,8 @@ export class AppServerHost {
         this.#hasOpenDetachedQuestionOwner(thread, interaction)
       );
     });
+    this.#syncActiveFlagsForThread(thread);
+    this.#syncDelegatedThreadActivity(thread);
   }
 
   #hasOpenDetachedQuestionOwner(
@@ -14832,7 +15149,16 @@ export class AppServerHost {
   }
 
   #activeFlagsForThread(thread: ExternalThread): ExternalThreadActiveFlag[] {
-    return this.#pendingSharedQuestionsForThread(thread).length > 0 ? ["waitingOnUserInput"] : [];
+    const flags = new Set<ExternalThreadActiveFlag>();
+    if ([...this.#pendingDesktopApprovals.values()].some((pending) => pending.thread === thread))
+      flags.add("waitingOnApproval");
+    if (
+      this.#pendingSharedQuestionsForThread(thread).length > 0 ||
+      [...this.#pendingDesktopQuestions.values()].some((pending) => pending.thread === thread) ||
+      this.#questions.read(thread.id).length > 0
+    )
+      flags.add("waitingOnUserInput");
+    return [...flags];
   }
 
   #sharedQuestionsUpdatedPayload(thread: ExternalThread) {
@@ -15056,6 +15382,8 @@ export class AppServerHost {
         }, timeoutMs);
       }
       this.#pendingDesktopQuestions.set(requestId, pending);
+      this.#syncActiveFlagsForThread(thread);
+      this.#syncDelegatedThreadActivity(thread);
       // Multi-select groups have one owner/surface; never also publish a native single-choice card.
       await this.#notifySharedQuestionsChanged(thread, true);
       return;
@@ -15115,6 +15443,8 @@ export class AppServerHost {
         throw new DelegationControlError(code, submitted.error.message);
       },
     });
+    this.#syncActiveFlagsForThread(thread);
+    this.#syncDelegatedThreadActivity(thread);
     try {
       await this.#writer.json({ id: requestId, ...result.questionRequest.request });
     } catch (error) {
@@ -15236,7 +15566,13 @@ export class AppServerHost {
         params: { threadId: pending.thread.id, requestId },
       });
     }
-    if (resolvedShared) await this.#notifySharedQuestionsChanged(thread, true);
+    if (resolvedShared) {
+      this.#syncDelegatedThreadActivity(thread);
+      await this.#notifySharedQuestionsChanged(thread, true);
+    } else {
+      this.#syncActiveFlagsForThread(thread);
+      this.#syncDelegatedThreadActivity(thread);
+    }
   }
 
   #allocateQuestionRequestId(): HostQuestionRequestId {
@@ -15259,6 +15595,7 @@ export class AppServerHost {
           }
         : status;
     thread.thread.status = effective;
+    this.#syncDelegatedThreadActivity(thread);
     await this.#writer.json({
       method: "thread/status/changed",
       emittedAtMs: Date.now(),

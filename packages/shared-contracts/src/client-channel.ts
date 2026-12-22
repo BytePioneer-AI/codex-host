@@ -2,6 +2,7 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
+import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
@@ -93,6 +94,17 @@ import {
 import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
 import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
 
+export const HARNESS_NORMALIZE_SELECTION_METHOD = "codexhost/harness/selection/normalize";
+export const harnessStoredSelectionSchema = z.object({
+  model: harnessModelRefSchema.optional(),
+  thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+});
+export const harnessNormalizeSelectionParamsSchema = harnessStoredSelectionSchema.extend({
+  harnessId: harnessIdSchema,
+  threadId: hostThreadIdSchema.optional(),
+  cwd: z.string().min(1).optional(),
+});
+
 /** Authenticated local owner channel. Notifications invalidate state; they are
  * NOT appendable transcript deltas. Clients reconcile absolute snapshots. */
 export const CLIENT_CHANNEL_VERSION = 1;
@@ -155,6 +167,13 @@ export type ClientThreadSectionMutationResult = z.infer<
   typeof clientThreadSectionMutationResultSchema
 >;
 
+/**
+ * Catalog invalidation for a delegated child Thread whose live activity was observed by
+ * another Host connection in the same process. Readers should refresh the list row; the
+ * Thread itself is not resynchronized by this notification.
+ */
+export const DELEGATED_THREAD_ACTIVITY_METHOD = "codexhost/thread/delegation/activity";
+
 export const CLIENT_CHANNEL_METHODS = [
   "codexhost/skills/list",
   ROLES_LIST_METHOD,
@@ -201,6 +220,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   "experimentalFeature/list",
@@ -318,6 +338,7 @@ export const CLIENT_CHANNEL_METHODS = [
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   "codexhost/sessions/loaded/list",
+  ...STORAGE_RPC_METHODS,
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
 export const clientThreadSectionsSchema = z.object({

@@ -385,11 +385,17 @@
 
 .deleteConfirmButton {
   background: var(--dsw-alias-state-error-primary);
-  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-primary-foreground);
 }
 
-.deleteConfirmButton:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 88%, black);
+@media (hover: hover) and (pointer: fine) {
+  .deleteConfirmButton:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-state-error-primary) 88%,
+      var(--dsw-alias-label-primary)
+    );
+  }
 }
 
 /* ==================== DISCOVER TABS & TOOLBAR ==================== */

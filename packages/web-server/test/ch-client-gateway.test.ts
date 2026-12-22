@@ -26,6 +26,7 @@ import {
   PEER_WATCH_NUDGE_METHOD,
   RELATED_THREADS_CHANGED_CAPABILITY,
   RELATED_THREADS_HOST_READ_METHOD,
+  STORAGE_OPEN_FOLDER_METHOD,
   WATCH_SETS_CHANGED_CAPABILITY,
   WATCH_SETS_HOST_LIST_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -158,6 +159,15 @@ it(
     });
     assert.equal(deniedRelatedRead.status, 403);
     assert.match(await deniedRelatedRead.text(), /internal to the Web server/u);
+    const deniedRemoteOpenFolder = await fetch(`${origin}/api/ch/v1/rpc`, {
+      method: "POST",
+      headers: remoteHeaders,
+      body: JSON.stringify({ method: STORAGE_OPEN_FOLDER_METHOD, params: { path: directory } }),
+    });
+    assert.equal(deniedRemoteOpenFolder.status, 403);
+    assert.deepEqual(await deniedRemoteOpenFolder.json(), {
+      error: { code: -32003, message: "Opening local folders is restricted to local clients" },
+    });
     for (const method of [GITHUB_STAR_STATUS_METHOD, GITHUB_STAR_ADD_METHOD]) {
       for (const forwarded of [false, true]) {
         const reply = await fetch(`${origin}/api/ch/v1/rpc`, {

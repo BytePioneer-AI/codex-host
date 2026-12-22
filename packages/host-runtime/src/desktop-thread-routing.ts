@@ -120,6 +120,7 @@ export interface DesktopThreadRoutingHost {
     request: JsonRpcRequest,
     harnessId: ExternalHarnessId,
     role?: AgentRole,
+    inheritedRoleModel?: boolean,
   ): Promise<void>;
   forkExternalThreadFromRenderer(request: JsonRpcRequest): Promise<void>;
   handoffThread(request: JsonRpcRequest): Promise<void>;
@@ -261,6 +262,7 @@ export class DesktopThreadRouting {
     frame: Buffer<ArrayBufferLike>,
     origin: HostRequestOrigin,
     role?: AgentRole,
+    inheritedRoleModel?: boolean,
   ): Promise<boolean> {
     if (request.method === THREAD_ARCHIVE_CONFIRM_METHOD) {
       this.#host.dispatchReply(request, () => this.#host.confirmThreadArchived(request));
@@ -542,7 +544,12 @@ export class DesktopThreadRouting {
       );
     }
     if (createRoute && createRoute.selectedHarness !== "codex") {
-      await this.#host.startExternalThread(request, createRoute.selectedHarness, role);
+      await this.#host.startExternalThread(
+        request,
+        createRoute.selectedHarness,
+        role,
+        inheritedRoleModel,
+      );
       return true;
     }
     if (request.method === "thread/fork") {

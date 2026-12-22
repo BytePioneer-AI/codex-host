@@ -2101,8 +2101,8 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         Some("launch") => launch(parse_launch_options(&arguments[1..])?),
         Some("open-file") if arguments.len() == 2 => {
             let path = PathBuf::from(&arguments[1]).canonicalize()?;
-            if !path.is_file() {
-                return Err("native file opener requires a regular file".into());
+            if !path.is_file() && !path.is_dir() {
+                return Err("native file opener requires a regular file or directory".into());
             }
             let path = path.to_str().ok_or("file path must be valid UTF-8")?;
             codexhost_platform::open_external_url(path).map_err(Into::into)

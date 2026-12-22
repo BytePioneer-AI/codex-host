@@ -53,6 +53,7 @@
 body {
   --dsw-alias-settings-card-fill: var(--dsw-alias-bg-layer-2);
   --dsw-alias-settings-card-stroke: var(--dsw-alias-border-l4);
+  --dsw-alias-settings-card-radius: 12px;
 }
 
 [data-dsh-automatic-focus]:focus,

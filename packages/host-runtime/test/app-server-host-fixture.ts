@@ -279,6 +279,7 @@ export function createFixture(
     sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
     remoteControlGroupRooms?: AppServerHostOptions["remoteControlGroupRooms"];
     sharedDelegation?: DelegationControlRegistration;
+    delegatedThreadActivity?: AppServerHostOptions["delegatedThreadActivity"];
     externalOnly?: boolean;
     sharedHarnessEnablement?: AppServerHostOptions["sharedHarnessEnablement"];
     desktopConnected?: AppServerHostOptions["desktopConnected"];
@@ -355,6 +356,9 @@ export function createFixture(
       ? { remoteControlGroupRooms: options.remoteControlGroupRooms }
       : {}),
     ...(options.sharedDelegation ? { sharedDelegation: options.sharedDelegation } : {}),
+    ...(options.delegatedThreadActivity
+      ? { delegatedThreadActivity: options.delegatedThreadActivity }
+      : {}),
     stockCodexPath: "/synthetic/codex",
     arguments: ["app-server"],
     ...(options.externalOnly !== undefined ? { externalOnly: options.externalOnly } : {}),

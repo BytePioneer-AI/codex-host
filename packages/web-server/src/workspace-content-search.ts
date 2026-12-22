@@ -40,12 +40,17 @@ function isBinaryBuffer(buffer: Buffer): boolean {
 function formatLinePreview(line: string, matchIndex: number, matchLength: number): string {
   const clean = line.replace(/\r$/u, "");
   if (clean.length <= MAX_PREVIEW_CHARS) return clean.trimEnd();
-  const lead = Math.max(0, matchIndex - 48);
-  const tail = Math.min(
-    clean.length,
-    Math.max(lead + MAX_PREVIEW_CHARS, matchIndex + matchLength + 48),
+  // Spend the preview budget on the match first, then on surrounding context.
+  const leadingContext = Math.min(48, Math.max(0, MAX_PREVIEW_CHARS - matchLength));
+  let sliceStart = Math.max(
+    0,
+    Math.min(matchIndex - leadingContext, clean.length - MAX_PREVIEW_CHARS),
   );
-  const sliceStart = Math.max(0, tail - MAX_PREVIEW_CHARS);
+  let tail = sliceStart + MAX_PREVIEW_CHARS;
+  // Offsets are UTF-16 code units. Trim partial pairs at the window edges.
+  if (clean.charCodeAt(sliceStart) >= 0xdc00 && clean.charCodeAt(sliceStart) <= 0xdfff)
+    sliceStart++;
+  if (clean.charCodeAt(tail - 1) >= 0xd800 && clean.charCodeAt(tail - 1) <= 0xdbff) tail--;
   const prefix = sliceStart > 0 ? "…" : "";
   const suffix = tail < clean.length ? "…" : "";
   return `${prefix}${clean.slice(sliceStart, tail).trimEnd()}${suffix}`;

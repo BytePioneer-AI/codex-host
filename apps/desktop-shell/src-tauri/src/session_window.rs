@@ -102,13 +102,16 @@ pub(crate) fn open(
     let boot_id = shell.boot_id.clone();
     let home_origin_nonce = shell.home_origin_nonce.clone();
     let initial_home_origin = {
-        let view = shell.view.lock().unwrap();
+        let mut view = shell.view.lock().unwrap();
+        view.session_origins.insert(label.clone(), base_url.clone());
         view.home_login.as_ref().and_then(navigation::origin_string)
     };
     let theme: Option<Theme> = *shell.theme.lock().unwrap();
 
     let permission_app = app.clone();
+    let permission_label = label.clone();
     let navigation_app = app.clone();
+    let navigation_label = label.clone();
     let popup_app = app.clone();
     let popup_label = label.clone();
 
@@ -145,7 +148,7 @@ pub(crate) fn open(
                 return PermissionResponse::Deny;
             };
             if !matches!(
-                crate::navigation_for(&permission_app, &url),
+                crate::navigation_for_window(&permission_app, &permission_label, &url),
                 Navigation::Web | Navigation::WebPreviewResource
             ) {
                 return PermissionResponse::Deny;
@@ -154,18 +157,21 @@ pub(crate) fn open(
             let view = shell.view.lock().unwrap();
             crate::permission_response(&view.page, kind)
         })
-        .on_navigation(
-            move |url| match crate::navigation_for(&navigation_app, url) {
-                Navigation::Web | Navigation::WebPreviewResource => true,
-                Navigation::Browser => {
-                    open_browser(url);
-                    false
-                }
-                Navigation::Embedded | Navigation::Block => false,
-            },
-        )
+        .on_navigation(move |url| {
+            let decision = crate::navigation_for_window(&navigation_app, &navigation_label, url);
+            if matches!(decision, Navigation::Web | Navigation::WebPreviewResource) {
+                crate::release_shortcut_recording_for_window(&navigation_app, &navigation_label);
+                true
+            } else if matches!(decision, Navigation::Browser) {
+                open_browser(url);
+                false
+            } else {
+                false
+            }
+        })
         .on_new_window(move |url, features| {
-            let (action, login_url) = crate::new_window_action_for(&popup_app, &url);
+            let (action, login_url) =
+                crate::new_window_action_for_window(&popup_app, &popup_label, &url);
             match action {
                 NewWindowAction::Browser => {
                     open_browser(&url);
@@ -200,7 +206,10 @@ pub(crate) fn open(
         })
         .on_download(download::handler)
         .build()
-        .map_err(|error| format!("Could not open session window: {error}"))?;
+        .map_err(|error| {
+            shell.view.lock().unwrap().session_origins.remove(&label);
+            format!("Could not open session window: {error}")
+        })?;
 
     if let Err(error) = context_menu::install(&window) {
         eprintln!("CodexHost: could not install context menu on session window: {error}");

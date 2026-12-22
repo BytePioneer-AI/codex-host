@@ -28,6 +28,7 @@ mod window_state;
 mod windows_file_drop;
 mod zoom;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -143,6 +144,8 @@ struct View {
     installed_home_origin: Option<String>,
     home_nav_seq: u64,
     active_origin: Option<Url>,
+    session_origins: HashMap<String, Url>,
+    recording_shortcut_windows: HashSet<String>,
     home_meta: Option<HomeComputerMeta>,
     pending_route: Option<String>,
     host_route_revision: u64,
@@ -151,6 +154,16 @@ struct View {
 }
 
 impl View {
+    fn origin_for_window(&self, label: &str) -> Option<&Url> {
+        if label == MAIN {
+            self.active_origin.as_ref()
+        } else {
+            self.session_origins
+                .get(label)
+                .or(self.active_origin.as_ref())
+        }
+    }
+
     fn authorize_main_web(&self, label: &str, url: &Url) -> Result<(), String> {
         if label != MAIN {
             return Err("Desktop shell commands are only available on the main window".into());
@@ -219,6 +232,7 @@ struct Shell {
     zoom: Arc<Mutex<ZoomController>>,
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
+    session_window_op: tauri::async_runtime::Mutex<()>,
     notifications: Arc<Mutex<NotificationController>>,
     notifications_persist: Arc<Mutex<Option<NotificationRecord>>>,
     downloads: Arc<download::DownloadManager>,
@@ -252,12 +266,16 @@ fn allow_navigation(
 }
 
 fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
+    navigation_for_window(app, MAIN, url)
+}
+
+pub(crate) fn navigation_for_window(app: &AppHandle, label: &str, url: &Url) -> Navigation {
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
     allow_navigation(
         &view.page,
         view.home_login.as_ref(),
-        view.active_origin.as_ref(),
+        view.origin_for_window(label),
         url,
     )
 }
@@ -287,23 +305,27 @@ fn main_page_recovery_url(
 }
 
 fn new_window_action_for(app: &AppHandle, url: &Url) -> (NewWindowAction, Option<Url>) {
+    new_window_action_for_window(app, MAIN, url)
+}
+
+pub(crate) fn new_window_action_for_window(
+    app: &AppHandle,
+    label: &str,
+    url: &Url,
+) -> (NewWindowAction, Option<Url>) {
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
-    let action =
-        match classify_new_window(url, view.home_login.as_ref(), view.active_origin.as_ref()) {
-            NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
-                if !matches!(view.page, Page::Web) =>
-            {
-                NewWindowAction::Deny
-            }
-            decision => decision,
-        };
-    let preview_login = if view
-        .active_origin
-        .as_ref()
-        .is_some_and(|active| is_same_web_origin(url, active))
-    {
-        view.active_origin.clone()
+    let window_origin = view.origin_for_window(label);
+    let action = match classify_new_window(url, view.home_login.as_ref(), window_origin) {
+        NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
+            if !matches!(view.page, Page::Web) =>
+        {
+            NewWindowAction::Deny
+        }
+        decision => decision,
+    };
+    let preview_login = if window_origin.is_some_and(|active| is_same_web_origin(url, active)) {
+        window_origin.cloned()
     } else {
         view.home_login.clone()
     };
@@ -1013,10 +1035,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
                 return;
             }
             hibernate::navigation_started(&page_load_app);
-            #[cfg(target_os = "macos")]
-            if let Err(error) = menu::set_accelerators_suppressed(&page_load_app, false) {
-                eprintln!("CodexHost: could not restore menu accelerators: {error}");
-            }
+            release_shortcut_recording_for_window(&page_load_app, MAIN);
             let recovery = {
                 let shell = page_load_app.state::<Shell>();
                 shell.sidebar_browser.close_all(&page_load_app);
@@ -1530,7 +1549,7 @@ fn window_chrome_state(
 }
 
 #[tauri::command]
-fn window_open_session(
+async fn window_open_session(
     app: AppHandle,
     webview: tauri::Webview,
     shell: State<'_, Shell>,
@@ -1550,7 +1569,13 @@ fn window_open_session(
             current_url
         }
     };
-    session_window::open(&app, &base_url, route.trim(), title.as_deref())
+    let _guard = shell.session_window_op.lock().await;
+    let open_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        session_window::open(&open_app, &base_url, route.trim(), title.as_deref())
+    })
+    .await
+    .map_err(|error| format!("Could not open session window: {error}"))?
 }
 
 #[tauri::command]
@@ -1661,6 +1686,21 @@ async fn window_zoom_set(
     .await
 }
 
+pub(crate) fn release_shortcut_recording_for_window(app: &AppHandle, label: &str) {
+    let should_restore = {
+        let shell = app.state::<Shell>();
+        let mut view = shell.view.lock().unwrap();
+        let removed = view.recording_shortcut_windows.remove(label);
+        removed && view.recording_shortcut_windows.is_empty()
+    };
+    #[cfg(target_os = "macos")]
+    if should_restore && let Err(error) = menu::set_accelerators_suppressed(app, false) {
+        eprintln!("CodexHost: could not restore menu accelerators: {error}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = should_restore;
+}
+
 #[tauri::command]
 fn shortcut_recording_set(
     webview: tauri::Webview,
@@ -1668,11 +1708,21 @@ fn shortcut_recording_set(
     active: bool,
 ) -> Result<(), String> {
     require_shell_web_window(&webview, &shell)?;
+    let suppressed = {
+        let mut view = shell.view.lock().unwrap();
+        if active {
+            view.recording_shortcut_windows
+                .insert(webview.label().to_owned());
+        } else {
+            view.recording_shortcut_windows.remove(webview.label());
+        }
+        !view.recording_shortcut_windows.is_empty()
+    };
     #[cfg(target_os = "macos")]
-    return menu::set_accelerators_suppressed(webview.app_handle(), active);
+    return menu::set_accelerators_suppressed(webview.app_handle(), suppressed);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = active;
+        let _ = suppressed;
         Ok(())
     }
 }
@@ -1846,7 +1896,7 @@ fn require_shell_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<U
     authorize_active_web_command(
         &view.page,
         view.home_login.as_ref(),
-        view.active_origin.as_ref(),
+        view.origin_for_window(webview.label()),
         &current_url,
     )?;
     Ok(current_url)
@@ -1871,7 +1921,7 @@ pub(crate) fn require_window_chrome_window(
     authorize_window_chrome_command(
         &view.page,
         view.home_login.as_ref(),
-        view.active_origin.as_ref(),
+        view.origin_for_window(webview.label()),
         &current_url,
     )
 }
@@ -2384,6 +2434,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 installed_home_origin: None,
                 home_nav_seq: 0,
                 active_origin: None,
+                session_origins: HashMap::new(),
+                recording_shortcut_windows: HashSet::new(),
                 home_meta: None,
                 pending_route: options.route,
                 host_route_revision: 0,
@@ -2406,6 +2458,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             zoom,
             zoom_op: tauri::async_runtime::Mutex::new(()),
             zoom_persist,
+            session_window_op: tauri::async_runtime::Mutex::new(()),
             notifications,
             notifications_persist,
             downloads: Arc::new(download::DownloadManager::new()),
@@ -2459,29 +2512,36 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
-                #[cfg(target_os = "macos")]
-                if matches!(event, WindowEvent::Destroyed)
-                    && (preview_window::is_preview_window_label(window.label())
-                        || session_window::is_session_window_label(window.label()))
-                {
+                if matches!(event, WindowEvent::Destroyed) {
                     let app = window.app_handle();
-                    let main_visible = app
-                        .get_window(MAIN)
-                        .is_some_and(|main| main.is_visible().unwrap_or(false));
-                    if !main_visible
-                        && !preview_window::has_other_preview_windows(app, window.label())
-                        && !session_window::has_other_session_windows(app, window.label())
+                    if session_window::is_session_window_label(window.label()) {
+                        app.state::<Shell>()
+                            .view
+                            .lock()
+                            .unwrap()
+                            .session_origins
+                            .remove(window.label());
+                        release_shortcut_recording_for_window(app, window.label());
+                    }
+                    #[cfg(target_os = "macos")]
+                    if preview_window::is_preview_window_label(window.label())
+                        || session_window::is_session_window_label(window.label())
                     {
-                        apply_dock_policy_while_hidden(app);
+                        let main_visible = app
+                            .get_window(MAIN)
+                            .is_some_and(|main| main.is_visible().unwrap_or(false));
+                        if !main_visible
+                            && !preview_window::has_other_preview_windows(app, window.label())
+                            && !session_window::has_other_session_windows(app, window.label())
+                        {
+                            apply_dock_policy_while_hidden(app);
+                        }
                     }
                 }
                 return;
             }
-            #[cfg(target_os = "macos")]
-            if matches!(event, WindowEvent::Destroyed)
-                && let Err(error) = menu::set_accelerators_suppressed(window.app_handle(), false)
-            {
-                eprintln!("CodexHost: could not restore menu accelerators: {error}");
+            if matches!(event, WindowEvent::Destroyed) {
+                release_shortcut_recording_for_window(window.app_handle(), MAIN);
             }
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
@@ -2674,6 +2734,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
+
     use tauri::webview::{PermissionKind, PermissionResponse};
     use url::Url;
 
@@ -3000,6 +3062,8 @@ mod tests {
             installed_home_origin: None,
             home_nav_seq: 0,
             active_origin: None,
+            session_origins: HashMap::new(),
+            recording_shortcut_windows: HashSet::new(),
             home_meta: None,
             pending_route: None,
             host_route_revision: 0,
@@ -3291,5 +3355,94 @@ mod tests {
             main_page_recovery_url(&Page::Onboarding, Some(&login), None, &onboarding),
             None
         );
+    }
+
+    #[test]
+    fn declares_session_window_chrome_capability_in_tauri_config() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/session-window-chrome.json"))
+                .unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["identifier"], "session-window-chrome");
+        assert_eq!(capabilities["webviews"], serde_json::json!(["session-*"]));
+        let registered = config["app"]["security"]["capabilities"]
+            .as_array()
+            .expect("app.security.capabilities array");
+        assert!(
+            registered
+                .iter()
+                .any(|entry| entry.as_str() == Some("session-window-chrome")),
+            "session-window-chrome must be registered in tauri.conf.json"
+        );
+    }
+
+    #[test]
+    fn session_window_retains_its_own_origin_when_main_switches_or_returns_home() {
+        let local = Url::parse("http://127.0.0.1:4400/").unwrap();
+        let remote = Url::parse("https://remote.example.test:4443/").unwrap();
+        let mut view = super::View {
+            page: Page::Web,
+            idle: Default::default(),
+            wake_after_destroy: None,
+            memory_draft: false,
+            pending_notification: None,
+            home_login: Some(local.clone()),
+            installed_home_origin: None,
+            home_nav_seq: 0,
+            active_origin: Some(remote.clone()),
+            session_origins: HashMap::from([("session-1".to_string(), remote.clone())]),
+            recording_shortcut_windows: HashSet::new(),
+            home_meta: None,
+            pending_route: None,
+            host_route_revision: 0,
+            host_route_fallback: None,
+            web_content_recovery: Default::default(),
+        };
+
+        assert_eq!(view.origin_for_window(super::MAIN), Some(&remote));
+        assert_eq!(view.origin_for_window("session-1"), Some(&remote));
+
+        // Main window switches back to home (clears active_origin); session-1 keeps its remote origin.
+        view.active_origin = None;
+        assert_eq!(view.origin_for_window(super::MAIN), None);
+        assert_eq!(view.origin_for_window("session-1"), Some(&remote));
+        assert!(
+            authorize_active_web_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_window_chrome_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            allow_navigation(
+                &view.page,
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            ),
+            Navigation::Web
+        );
+
+        // A session opened on home keeps its own pinned origin even if main switches to another remote.
+        let other_remote = Url::parse("https://other.example.test:4443/").unwrap();
+        view.session_origins
+            .insert("session-2".to_string(), local.clone());
+        view.active_origin = Some(other_remote.clone());
+        assert_eq!(view.origin_for_window("session-2"), Some(&local));
+        assert_eq!(view.origin_for_window("session-1"), Some(&remote));
+        assert_eq!(view.origin_for_window(super::MAIN), Some(&other_remote));
     }
 }

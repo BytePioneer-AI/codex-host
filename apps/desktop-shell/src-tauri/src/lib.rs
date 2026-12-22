@@ -154,13 +154,23 @@ struct View {
 }
 
 impl View {
-    fn origin_for_window(&self, label: &str) -> Option<&Url> {
+    pub(crate) fn origin_for_window(&self, label: &str) -> Option<&Url> {
         if label == MAIN {
             self.active_origin.as_ref()
         } else {
             self.session_origins
                 .get(label)
                 .or(self.active_origin.as_ref())
+        }
+    }
+
+    pub(crate) fn page_for_window(&self, label: &str) -> &Page {
+        if label == MAIN {
+            &self.page
+        } else if self.session_origins.contains_key(label) {
+            &Page::Web
+        } else {
+            &self.page
         }
     }
 
@@ -273,7 +283,7 @@ pub(crate) fn navigation_for_window(app: &AppHandle, label: &str, url: &Url) -> 
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
     allow_navigation(
-        &view.page,
+        view.page_for_window(label),
         view.home_login.as_ref(),
         view.origin_for_window(label),
         url,
@@ -316,9 +326,10 @@ pub(crate) fn new_window_action_for_window(
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
     let window_origin = view.origin_for_window(label);
+    let window_page = view.page_for_window(label);
     let action = match classify_new_window(url, view.home_login.as_ref(), window_origin) {
         NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
-            if !matches!(view.page, Page::Web) =>
+            if !matches!(window_page, Page::Web) =>
         {
             NewWindowAction::Deny
         }
@@ -1894,7 +1905,7 @@ fn require_shell_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<U
     let current_url = webview.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_active_web_command(
-        &view.page,
+        view.page_for_window(webview.label()),
         view.home_login.as_ref(),
         view.origin_for_window(webview.label()),
         &current_url,
@@ -1919,7 +1930,7 @@ pub(crate) fn require_window_chrome_window(
     let current_url = webview.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_window_chrome_command(
-        &view.page,
+        view.page_for_window(webview.label()),
         view.home_login.as_ref(),
         view.origin_for_window(webview.label()),
         &current_url,
@@ -2512,6 +2523,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
+                if matches!(event, WindowEvent::Focused(false))
+                    && session_window::is_session_window_label(window.label())
+                {
+                    release_shortcut_recording_for_window(window.app_handle(), window.label());
+                }
                 if matches!(event, WindowEvent::Destroyed) {
                     let app = window.app_handle();
                     if session_window::is_session_window_label(window.label()) {
@@ -2521,6 +2537,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             .unwrap()
                             .session_origins
                             .remove(window.label());
+                        context_menu::remove(app, window.label());
                         release_shortcut_recording_for_window(app, window.label());
                     }
                     #[cfg(target_os = "macos")]
@@ -3444,5 +3461,40 @@ mod tests {
         assert_eq!(view.origin_for_window("session-2"), Some(&local));
         assert_eq!(view.origin_for_window("session-1"), Some(&remote));
         assert_eq!(view.origin_for_window(super::MAIN), Some(&other_remote));
+
+        // Main window entering Loading/Error must not block already-open session windows.
+        view.page = Page::Loading(Status::Reconnecting, None);
+        assert!(matches!(
+            view.page_for_window(super::MAIN),
+            Page::Loading(_, _)
+        ));
+        assert!(matches!(view.page_for_window("session-1"), Page::Web));
+        assert!(
+            authorize_active_web_command(
+                view.page_for_window("session-1"),
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_window_chrome_command(
+                view.page_for_window("session-1"),
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            allow_navigation(
+                view.page_for_window("session-1"),
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            ),
+            Navigation::Web
+        );
     }
 }

@@ -122,7 +122,7 @@ pub(crate) fn open(
         .min_inner_size(MIN_SESSION_WIDTH, MIN_SESSION_HEIGHT)
         .center()
         .disable_drag_drop_handler()
-        .initialization_script(navigation::initialization_script(
+        .initialization_script(navigation::session_initialization_script(
             initial_zoom_percent,
             &boot_id,
             initial_home_origin.as_deref(),
@@ -155,7 +155,7 @@ pub(crate) fn open(
             }
             let shell = permission_app.state::<Shell>();
             let view = shell.view.lock().unwrap();
-            crate::permission_response(&view.page, kind)
+            crate::permission_response(view.page_for_window(&permission_label), kind)
         })
         .on_navigation(move |url| {
             let decision = crate::navigation_for_window(&navigation_app, &navigation_label, url);

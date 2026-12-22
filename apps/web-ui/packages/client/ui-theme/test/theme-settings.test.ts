@@ -70,9 +70,16 @@ describe("ui-theme font settings", () => {
     );
     expect(buildUiFontFamilyStack("")).toBeUndefined();
     expect(buildCodeFontFamilyStack("   ")).toBeUndefined();
+    expect(DEFAULT_UI_FONT_STACK).toContain('"Segoe UI Variable"');
+    expect(DEFAULT_UI_FONT_STACK).toContain('"Segoe UI"');
     expect(DEFAULT_UI_FONT_STACK).toContain('"PingFang SC"');
+    expect(DEFAULT_UI_FONT_STACK).toContain('"Microsoft YaHei UI"');
     expect(DEFAULT_UI_FONT_STACK).toContain('"Microsoft YaHei"');
+    expect(DEFAULT_CODE_FONT_STACK.startsWith('"JetBrains Mono",')).toBe(true);
+    expect(DEFAULT_CODE_FONT_STACK).toContain('"Cascadia Mono"');
+    expect(DEFAULT_CODE_FONT_STACK).toContain("Consolas");
     expect(DEFAULT_CODE_FONT_STACK).toContain('"PingFang SC"');
+    expect(DEFAULT_CODE_FONT_STACK).toContain('"Microsoft YaHei UI"');
     expect(DEFAULT_CODE_FONT_STACK).toContain('"Microsoft YaHei"');
   });
 
@@ -215,6 +222,7 @@ describe("ui-theme font settings", () => {
     const defaultScript = bootThemeInjections("dark", 15)[1]?.text ?? "";
     expect(defaultScript).not.toContain("--dsw-font-family");
     expect(defaultScript).not.toContain("--dsh-ui-font-family");
+    expect(defaultScript).not.toContain("--dsw-font-mono");
     expect(defaultScript).not.toContain("--ds-font-family-code");
     expect(defaultScript).not.toContain("dshAccentColor");
 
@@ -223,6 +231,7 @@ describe("ui-theme font settings", () => {
     expect(customScript).toContain("--dsw-font-family");
     expect(customScript).toContain("--dsh-ui-font-family");
     expect(customScript).toContain('\\"Maple Mono\\"');
+    expect(customScript).toContain("--dsw-font-mono");
     expect(customScript).toContain("--ds-font-family-code");
     expect(customScript).toContain('\\"JetBrains Mono\\"');
     expect(customScript).toContain("dshAccentColor");

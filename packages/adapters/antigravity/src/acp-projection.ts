@@ -595,6 +595,18 @@ export class AntigravityToolTracker {
       : undefined;
   }
 
+  hasActiveNonDaemonTools(): boolean {
+    for (const state of this.#tools.values()) {
+      if (state.snapshot || state.detached) continue;
+      const compactName = compactToolName(state.event.name ?? state.event.title ?? "");
+      if (compactName === "schedule") continue;
+      const args = state.event.args ?? state.event.rawInput;
+      if (state.item?.type === "commandExecution" && isDaemonToolInput(args)) continue;
+      return true;
+    }
+    return false;
+  }
+
   handleToolEvent(event: ToolEvent): void {
     let state = this.#tools.get(event.toolCallId);
     if (state?.snapshot) return;

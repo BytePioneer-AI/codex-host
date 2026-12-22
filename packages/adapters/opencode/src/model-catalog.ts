@@ -20,7 +20,7 @@ const VARIANT_REF_PREFIX = "ocv.";
 const ESCAPED_VARIANT_PREFIX = "ocv.esc:";
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
 const HEX_BYTE_PATTERN = /^[0-9A-F]{2}$/u;
-const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export const OPENCODE_DEFAULT_VARIANT_ID = harnessThinkingOptionIdSchema.parse("ocv.default");
 const DEFAULT_VARIANT_ID = OPENCODE_DEFAULT_VARIANT_ID;

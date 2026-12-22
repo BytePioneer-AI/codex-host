@@ -403,6 +403,52 @@ describe("Cursor parameterized Thinking", () => {
     expect(() =>
       cursorModelSelection(info, legacyCursorModelRef("alpha[effort=low,effort=high]")),
     ).toThrow();
+    // Session-level `mode` and `model` selectors must never be injectable via legacy model params,
+    // even when targeting the currently active model whose live `configOptions` include them.
+    const activeAlphaInfo: CursorSessionInfo = {
+      ...info,
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "alpha",
+          options: [
+            { value: "alpha", name: "Alpha" },
+            { value: "beta", name: "Beta" },
+          ],
+        },
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "plan",
+          options: [
+            { value: "agent", name: "Agent" },
+            { value: "plan", name: "Plan" },
+          ],
+        },
+        {
+          id: "fast",
+          name: "Fast",
+          category: "model_config",
+          type: "select",
+          currentValue: "true",
+          options: [{ value: "true", name: "On" }],
+        },
+      ],
+    };
+    expect(() =>
+      cursorModelSelection(activeAlphaInfo, legacyCursorModelRef("alpha[mode=agent]")),
+    ).toThrow();
+    expect(() =>
+      cursorModelSelection(activeAlphaInfo, legacyCursorModelRef("alpha[model=beta]")),
+    ).toThrow();
+    expect(() =>
+      cursorModelSelection(activeAlphaInfo, legacyCursorModelRef("alpha[fast=true]")),
+    ).toThrow();
   });
 });
 
@@ -1152,6 +1198,51 @@ describe("Cursor catalog parameter defaults", () => {
         catalog,
       ),
     ).toEqual({ id: "grok" });
+
+    // Escaped reserved-suffix models (`foo~fast`) can be selected live in both normal and priority tiers.
+    const reservedInfo: CursorSessionInfo = {
+      sessionId: "cursor-reserved",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "grok",
+          options: [
+            { value: "grok", name: "Grok" },
+            { value: "foo~fast", name: "Foo Fast Literal" },
+          ],
+        },
+      ],
+      nativeModels: [
+        {
+          value: "foo~fast",
+          name: "Foo Fast Literal",
+          configOptions: [
+            {
+              id: "fast",
+              name: "Fast",
+              category: "model_config",
+              type: "select",
+              currentValue: "false",
+              options: [
+                { value: "false", name: "Off" },
+                { value: "true", name: "On" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    expect(cursorModelSelection(reservedInfo, literalFooFast)).toEqual([
+      ["model", "foo~fast"],
+      ["fast", "false"],
+    ]);
+    expect(cursorModelSelection(reservedInfo, literalFooFastPriority)).toEqual([
+      ["model", "foo~fast"],
+      ["fast", "true"],
+    ]);
 
     // Malformed, unknown, non-canonical, and unsupported-tier inputs return undefined.
     expect(

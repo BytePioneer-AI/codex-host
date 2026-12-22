@@ -399,10 +399,14 @@ export function resolveCursorModelSelection(
   if (!nativeModelEntry || !configOptions)
     throw new Error("Model is not in this Cursor session's native catalog");
   for (const [id, value] of bracketed.parameters) {
+    if (id === "model" || id === "mode")
+      throw new Error("Legacy Cursor model parameter is not selectable in the native catalog");
     const option = configOptions.find((option) => option.id === id);
     if (
       !option ||
       option.type !== "select" ||
+      (option.category !== "model_config" && option.category !== "thought_level") ||
+      (id === "fast" && !isCursorFastOption(option)) ||
       !option.options
         .flatMap((entry) => ("value" in entry ? [entry] : entry.options))
         .some((entry) => entry.value === value)

@@ -419,6 +419,43 @@ describe("Devin exact native history", () => {
     });
     await child.close();
 
+    // Escaped `devin.raw:...` thinking option also passes canonical rollback verification.
+    const baseConfigure = present(
+      vi.mocked(DevinTransport.prototype.configure).getMockImplementation(),
+    );
+    vi.spyOn(DevinTransport.prototype, "configure").mockImplementation(async function (
+      this: DevinTransport,
+      configId,
+      selected,
+    ) {
+      const response = await baseConfigure.call(this, configId, selected);
+      const effort = response.configOptions.find((option) => option.id === "effort");
+      if (effort?.type === "select") {
+        effort.options = [...effort.options, { value: "devin.aGlnaA", name: "Literal Legacy" }];
+        if (configId === "effort" && selected === "devin.aGlnaA") {
+          effort.currentValue = "devin.aGlnaA";
+        }
+      }
+      return response;
+    });
+    const escapedChild = await value(
+      await adapter.open({
+        kind: "rollbackLastTurn",
+        sourceRef,
+        cwd,
+        model: devinModelRef("b"),
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("devin.raw:devin.aGlnaA"),
+        permissionModeId: harnessPermissionModeIdSchema.parse("plan"),
+      }),
+    );
+    expect(escapedChild.initialState).toMatchObject({
+      effectiveModel: devinModelRef("b"),
+      effectiveThinkingOptionId: "devin.raw:devin.aGlnaA",
+      effectivePermissionModeId: "plan",
+    });
+    await escapedChild.close();
+    vi.mocked(DevinTransport.prototype.configure).mockImplementation(baseConfigure);
+
     // A later permission update that reverts thought_level still fails preservation check.
     const original = present(vi.mocked(DevinTransport.prototype.configure).getMockImplementation());
     vi.spyOn(DevinTransport.prototype, "configure").mockImplementation(async function (

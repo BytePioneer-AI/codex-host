@@ -22,6 +22,8 @@ export function isEscapedModelUnreservedByte(byte: number): boolean {
   return byte !== 0x7e && isRfc3986UnreservedByte(byte);
 }
 
+const UTF8_STRICT_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 export function encodePercentUtf8(
   value: string,
   isUnescapedByte: (byte: number) => boolean,
@@ -58,7 +60,7 @@ export function decodePercentUtf8(
     }
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes));
+    return UTF8_STRICT_DECODER.decode(Uint8Array.from(bytes));
   } catch {
     return undefined;
   }
@@ -69,7 +71,7 @@ export function decodeStrictBase64UrlUtf8(encoded: string): string | undefined {
   const bytes = Buffer.from(encoded, "base64url");
   if (bytes.toString("base64url") !== encoded) return undefined;
   try {
-    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const decoded = UTF8_STRICT_DECODER.decode(bytes);
     return Buffer.from(decoded, "utf8").toString("base64url") === encoded ? decoded : undefined;
   } catch {
     return undefined;

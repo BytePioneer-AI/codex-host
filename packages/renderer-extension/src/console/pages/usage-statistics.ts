@@ -535,8 +535,18 @@ export function createUsageStatisticsPage(
         createRendererSettingsIcon("receipt", 14),
         h(document, "span", {}, messages.receipt.trigger),
       );
+      function canOpenPeriodReceipt(): boolean {
+        return (
+          result !== null &&
+          result.totals.requests > 0 &&
+          result.reading.complete &&
+          activeSession !== null &&
+          activeSession.hasPublished &&
+          pendingHostIds.length === 0
+        );
+      }
       receiptButton.addEventListener("click", () => {
-        if (!result || result.totals.requests === 0) return;
+        if (!canOpenPeriodReceipt() || !result) return;
         receiptDialog.openPeriod({
           result,
           locale,
@@ -549,7 +559,7 @@ export function createUsageStatisticsPage(
         });
       });
       function updateExportState(): void {
-        receiptButton.disabled = result === null || result.totals.requests === 0;
+        receiptButton.disabled = !canOpenPeriodReceipt();
       }
       const header = h(
         document,

@@ -42,7 +42,7 @@ function tokenizeSshArgs(input: string): string[] {
     if (
       ch === "\\" &&
       next &&
-      (next === "\\" || next === '"' || next === "'" || (!quote && /\s/u.test(next)))
+      (next === "\\" || next === '"' || next === "'" || (!quote && next === " "))
     ) {
       current += next;
       i += 1;
@@ -60,10 +60,9 @@ function tokenizeSshArgs(input: string): string[] {
 }
 
 function parseDirective(rawLine: string): { key: string; args: string[] } | undefined {
-  const match = /^([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(.*)$/u.exec(rawLine.trim());
-  if (!match?.[1] || !match[2]) return undefined;
-  const args = tokenizeSshArgs(match[2]);
-  return args.length ? { key: match[1].toLowerCase(), args } : undefined;
+  const match = /^([A-Za-z][A-Za-z0-9]*)(?:(?:\s*=\s*|\s+)(.*))?$/u.exec(rawLine.trim());
+  if (!match?.[1]) return undefined;
+  return { key: match[1].toLowerCase(), args: tokenizeSshArgs(match[2] ?? "") };
 }
 
 function globSegmentToRegExp(segment: string): RegExp {
@@ -201,7 +200,7 @@ function parseSshConfigFile(
       continue;
     }
 
-    if (activeAliases.length === 0) continue;
+    if (activeAliases.length === 0 || directive.args.length === 0) continue;
 
     // OpenSSH uses first-match-wins per directive.
     for (const alias of activeAliases) {

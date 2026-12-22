@@ -6,12 +6,14 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -497,4 +499,341 @@ func TestStatusPageTokenAuth(t *testing.T) {
 	if res2.StatusCode != http.StatusOK || !strings.Contains(string(body2), "CodexHost Relay v2") {
 		t.Fatalf("expected 200 status page with cookie, got status=%d", res2.StatusCode)
 	}
+}
+
+func TestAdminNodesUnconfigured(t *testing.T) {
+	env := startTestRelay(t, Config{
+		Open:       true,
+		AdminToken: "nodes-admin-token",
+	})
+	adminTS := httptest.NewServer(env.srv.AdminHandler())
+	defer adminTS.Close()
+
+	// Missing Bearer token -> 401 on both GET and PUT.
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		req, _ := http.NewRequest(method, adminTS.URL+"/api/nodes", strings.NewReader(`{"nodes":[]}`))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s /api/nodes unauth: %v", method, err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s /api/nodes without token: got %d, want 401", method, res.StatusCode)
+		}
+	}
+
+	// Wrong Bearer token -> 401.
+	badReq, _ := http.NewRequest(http.MethodPut, adminTS.URL+"/api/nodes", strings.NewReader(`{"nodes":[]}`))
+	badReq.Header.Set("Authorization", "Bearer wrong-token")
+	badRes, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatalf("PUT /api/nodes wrong token: %v", err)
+	}
+	_ = badRes.Body.Close()
+	if badRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("PUT /api/nodes wrong token: got %d, want 401", badRes.StatusCode)
+	}
+
+	// GET /api/nodes when --nodes-file is not configured -> 200 {configured: false, version: 1, nodes: []}.
+	getReq, _ := http.NewRequest(http.MethodGet, adminTS.URL+"/api/nodes", nil)
+	getReq.Header.Set("Authorization", "Bearer nodes-admin-token")
+	getRes, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatalf("GET /api/nodes: %v", err)
+	}
+	rawGet, _ := io.ReadAll(getRes.Body)
+	_ = getRes.Body.Close()
+	if getRes.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/nodes unconfigured status=%d body=%s", getRes.StatusCode, string(rawGet))
+	}
+	var got AdminNodesResponse
+	if err := json.Unmarshal(rawGet, &got); err != nil {
+		t.Fatalf("decode GET /api/nodes: %v", err)
+	}
+	if got.Configured || got.Version != NodesCatalogVersion || got.Updated != "" || got.Nodes == nil || len(got.Nodes) != 0 {
+		t.Fatalf("unexpected unconfigured GET /api/nodes response: %+v (raw=%s)", got, string(rawGet))
+	}
+
+	// PUT /api/nodes when --nodes-file is not configured -> 409 Conflict.
+	putReq, _ := http.NewRequest(http.MethodPut, adminTS.URL+"/api/nodes", strings.NewReader(`{"nodes":[{"id":"us-1","url":"https://us-1.example.com"}]}`))
+	putReq.Header.Set("Authorization", "Bearer nodes-admin-token")
+	putReq.Header.Set("Content-Type", "application/json")
+	putRes, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatalf("PUT /api/nodes unconfigured: %v", err)
+	}
+	var errBody map[string]string
+	_ = json.NewDecoder(putRes.Body).Decode(&errBody)
+	_ = putRes.Body.Close()
+	if putRes.StatusCode != http.StatusConflict {
+		t.Fatalf("PUT /api/nodes unconfigured status=%d, want 409", putRes.StatusCode)
+	}
+	if !strings.Contains(errBody["error"], "--nodes-file") {
+		t.Fatalf("unexpected 409 error payload: %+v", errBody)
+	}
+}
+
+func TestAdminNodesGetPutValidationAndInstantReload(t *testing.T) {
+	dir := t.TempDir()
+	nodesPath := filepath.Join(dir, "nodes.json")
+	initial := `{
+  "version": 1,
+  "updated": "2026-12-01T00:00:00Z",
+  "nodes": [
+    { "id": "us-1", "url": "https://us-1.example.com/", "region": "us-west", "label": "US West", "tier": "official", "weight": 100, "healthy": true }
+  ]
+}
+`
+	if err := os.WriteFile(nodesPath, []byte(initial), 0o640); err != nil {
+		t.Fatalf("write initial nodes.json: %v", err)
+	}
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 21, 12, 30, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	env := startTestRelay(t, Config{
+		Open:       true,
+		NodesFile:  nodesPath,
+		AdminToken: "ops-nodes-secret",
+		Now:        clock,
+	})
+	adminTS := httptest.NewServer(env.srv.AdminHandler())
+	defer adminTS.Close()
+
+	adminDo := func(method, path, body string) (*http.Response, []byte) {
+		t.Helper()
+		var r io.Reader
+		if body != "" {
+			r = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(method, adminTS.URL+path, r)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer ops-nodes-secret")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		return res, raw
+	}
+
+	// 1. GET /api/nodes returns current configured catalog (and HEAD succeeds; POST -> 405).
+	getRes, getRaw := adminDo(http.MethodGet, "/api/nodes", "")
+	if getRes.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/nodes status=%d body=%s", getRes.StatusCode, string(getRaw))
+	}
+	var initialResp AdminNodesResponse
+	if err := json.Unmarshal(getRaw, &initialResp); err != nil {
+		t.Fatalf("decode GET /api/nodes: %v", err)
+	}
+	if !initialResp.Configured || initialResp.Version != 1 || initialResp.Updated != "2026-12-01T00:00:00Z" || len(initialResp.Nodes) != 1 || initialResp.Nodes[0].ID != "us-1" || initialResp.Nodes[0].URL != "https://us-1.example.com" {
+		t.Fatalf("unexpected initial GET /api/nodes: %+v", initialResp)
+	}
+	if strings.Contains(string(getRaw), nodesPath) {
+		t.Fatalf("GET /api/nodes must not leak host filesystem path %q", nodesPath)
+	}
+
+	headRes, headRaw := adminDo(http.MethodHead, "/api/nodes", "")
+	if headRes.StatusCode != http.StatusOK || len(headRaw) != 0 {
+		t.Fatalf("HEAD /api/nodes status=%d len=%d", headRes.StatusCode, len(headRaw))
+	}
+	postRes, _ := adminDo(http.MethodPost, "/api/nodes", `{}`)
+	if postRes.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/nodes status=%d, want 405", postRes.StatusCode)
+	}
+
+	// Capture initial /v2/nodes.json ETag so we can verify instant invalidation later (with frozen clock!).
+	pubInitialRes, err := http.Get(env.baseHTTP + "/v2/nodes.json")
+	if err != nil {
+		t.Fatalf("GET /v2/nodes.json: %v", err)
+	}
+	initialETag := pubInitialRes.Header.Get("ETag")
+	_ = pubInitialRes.Body.Close()
+	if initialETag == "" {
+		t.Fatalf("expected non-empty initial ETag")
+	}
+
+	// 2. Validation & safety guardrail rejections (must all return 400 and leave catalog untouched).
+	var tooManyNodes []string
+	for i := range MaxNodesCatalogEntries + 1 {
+		tooManyNodes = append(tooManyNodes, fmt.Sprintf(`{"id":"node-%02d","url":"https://n%02d.example.com"}`, i, i))
+	}
+	invalidCases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"malformed json", "/api/nodes", `{bad`},
+		{"trailing json", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com"}]}{}`},
+		{"unknown field", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com"}],"extra":1}`},
+		{"unknown node field", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com","health":true}]}`},
+		{"missing nodes field", "/api/nodes", `{}`},
+		{"unsupported version", "/api/nodes", `{"version":2,"nodes":[{"id":"a","url":"https://a.example.com"}]}`},
+		{"invalid id", "/api/nodes", `{"nodes":[{"id":"BAD ID!","url":"https://a.example.com"}]}`},
+		{"duplicate id", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com"},{"id":"A","url":"https://b.example.com"}]}`},
+		{"plaintext http", "/api/nodes", `{"nodes":[{"id":"a","url":"http://a.example.com"}]}`},
+		{"ws scheme", "/api/nodes", `{"nodes":[{"id":"a","url":"wss://a.example.com"}]}`},
+		{"userinfo in url", "/api/nodes", `{"nodes":[{"id":"a","url":"https://u:p@a.example.com"}]}`},
+		{"query in url", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com?foo=bar"}]}`},
+		{"fragment in url", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com#frag"}]}`},
+		{"unsupported tier", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com","tier":"community"}]}`},
+		{"negative weight", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com","weight":-1}]}`},
+		{"too many nodes", "/api/nodes", `{"nodes":[` + strings.Join(tooManyNodes, ",") + `]}`},
+		{"empty nodes without allowEmpty", "/api/nodes", `{"nodes":[]}`},
+		{"all unhealthy", "/api/nodes", `{"nodes":[{"id":"a","url":"https://a.example.com","healthy":false},{"id":"b","url":"https://b.example.com","healthy":false}]}`},
+		{"all unhealthy even with allowEmpty", "/api/nodes?allowEmpty=1", `{"nodes":[{"id":"a","url":"https://a.example.com","healthy":false}]}`},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, raw := adminDo(http.MethodPut, tc.path, tc.body)
+			if res.StatusCode != http.StatusBadRequest {
+				t.Fatalf("PUT %s (%s): status=%d want 400 (body=%s)", tc.path, tc.name, res.StatusCode, string(raw))
+			}
+		})
+	}
+
+	// Body exceeding 64 KiB -> 413 Request Entity Too Large.
+	oversized := `{"nodes":[{"id":"big","url":"https://big.example.com","label":"` + strings.Repeat("x", maxAdminBodyBytes) + `"}]}`
+	overRes, _ := adminDo(http.MethodPut, "/api/nodes", oversized)
+	if overRes.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized PUT /api/nodes status=%d, want 413", overRes.StatusCode)
+	}
+
+	// 3. Valid PUT /api/nodes: atomically persists, preserves permissions, and refreshes /v2/nodes.json IMMEDIATELY (clock NOT advanced!).
+	updateBody := `{
+		"nodes": [
+			{ "id": "HK-1", "url": "HTTPS://HK-1.EXAMPLE.COM/", "region": "hk", "label": "Hong Kong", "weight": 80, "healthy": true },
+			{ "id": "sg-1", "url": "https://sg-1.example.com:8443/", "region": "sg", "label": "Singapore", "healthy": false }
+		]
+	}`
+	putRes, putRaw := adminDo(http.MethodPut, "/api/nodes", updateBody)
+	if putRes.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/nodes valid status=%d body=%s", putRes.StatusCode, string(putRaw))
+	}
+	var saved AdminNodesResponse
+	if err := json.Unmarshal(putRaw, &saved); err != nil {
+		t.Fatalf("decode PUT /api/nodes response: %v", err)
+	}
+	wantUpdated := "2026-12-21T12:30:00Z"
+	if !saved.Configured || saved.Version != 1 || saved.Updated != wantUpdated || len(saved.Nodes) != 2 {
+		t.Fatalf("unexpected PUT /api/nodes response: %+v", saved)
+	}
+	if saved.Nodes[0].ID != "hk-1" || saved.Nodes[0].URL != "https://hk-1.example.com" || saved.Nodes[0].Tier != "official" || saved.Nodes[0].Weight != 80 || !saved.Nodes[0].Healthy {
+		t.Fatalf("unexpected normalized node[0]: %+v", saved.Nodes[0])
+	}
+	if saved.Nodes[1].ID != "sg-1" || saved.Nodes[1].URL != "https://sg-1.example.com:8443" || saved.Nodes[1].Weight != DefaultNodeWeight || saved.Nodes[1].Healthy {
+		t.Fatalf("unexpected normalized node[1]: %+v", saved.Nodes[1])
+	}
+
+	// Verify file on disk has formatted JSON, preserved permissions (0640), and parses back identically.
+	fi, err := os.Stat(nodesPath)
+	if err != nil {
+		t.Fatalf("stat updated nodes.json: %v", err)
+	}
+	if fi.Mode().Perm() != 0o640 {
+		t.Fatalf("expected preserved mode 0640, got %04o", fi.Mode().Perm())
+	}
+	diskRaw, err := os.ReadFile(nodesPath)
+	if err != nil {
+		t.Fatalf("read updated nodes.json: %v", err)
+	}
+	diskDoc, err := ParseNodesDocument(diskRaw)
+	if err != nil {
+		t.Fatalf("ParseNodesDocument(disk): %v", err)
+	}
+	if diskDoc.Updated != wantUpdated || len(diskDoc.Nodes) != 2 || diskDoc.Nodes[0].ID != "hk-1" {
+		t.Fatalf("unexpected disk doc: %+v", diskDoc)
+	}
+
+	// Verify GET /v2/nodes.json reflects the update INSTANTLY (clock still frozen at same timestamp, 0s elapsed!)
+	// and invalidates the old ETag.
+	pubReq, _ := http.NewRequest(http.MethodGet, env.baseHTTP+"/v2/nodes.json", nil)
+	pubReq.Header.Set("If-None-Match", initialETag)
+	pubRes, err := http.DefaultClient.Do(pubReq)
+	if err != nil {
+		t.Fatalf("GET /v2/nodes.json after PUT: %v", err)
+	}
+	var pubDoc NodesDocument
+	if err := json.NewDecoder(pubRes.Body).Decode(&pubDoc); err != nil {
+		t.Fatalf("decode public /v2/nodes.json: %v", err)
+	}
+	_ = pubRes.Body.Close()
+	if pubRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 (not 304) after PUT /api/nodes, got %d", pubRes.StatusCode)
+	}
+	if pubRes.Header.Get("ETag") == initialETag {
+		t.Fatalf("expected new ETag after PUT /api/nodes")
+	}
+	if pubDoc.Updated != wantUpdated || len(pubDoc.Nodes) != 2 || pubDoc.Nodes[0].ID != "hk-1" || pubDoc.Nodes[1].ID != "sg-1" {
+		t.Fatalf("GET /v2/nodes.json did not reflect update immediately: %+v", pubDoc)
+	}
+
+	// Verify GET /v2/info immediately reflects only healthy regions (["hk"], not unhealthy "sg").
+	infoRes, err := http.Get(env.baseHTTP + "/v2/info")
+	if err != nil {
+		t.Fatalf("GET /v2/info: %v", err)
+	}
+	var info InfoResponse
+	_ = json.NewDecoder(infoRes.Body).Decode(&info)
+	_ = infoRes.Body.Close()
+	if len(info.Regions) != 1 || info.Regions[0] != "hk" {
+		t.Fatalf("GET /v2/info regions=%v, want [hk]", info.Regions)
+	}
+
+	// 4. Intentional clear with ?allowEmpty=1 succeeds and immediately updates /v2/nodes.json.
+	clearRes, clearRaw := adminDo(http.MethodPut, "/api/nodes?allowEmpty=1", `{"nodes":[]}`)
+	if clearRes.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/nodes?allowEmpty=1 status=%d body=%s", clearRes.StatusCode, string(clearRaw))
+	}
+	var cleared AdminNodesResponse
+	_ = json.Unmarshal(clearRaw, &cleared)
+	if !cleared.Configured || len(cleared.Nodes) != 0 {
+		t.Fatalf("unexpected cleared response: %+v", cleared)
+	}
+	pubEmptyRes, err := http.Get(env.baseHTTP + "/v2/nodes.json")
+	if err != nil {
+		t.Fatalf("GET /v2/nodes.json after clear: %v", err)
+	}
+	var pubEmpty NodesDocument
+	_ = json.NewDecoder(pubEmptyRes.Body).Decode(&pubEmpty)
+	_ = pubEmptyRes.Body.Close()
+	if len(pubEmpty.Nodes) != 0 {
+		t.Fatalf("expected empty /v2/nodes.json after clear, got %+v", pubEmpty)
+	}
+
+	// 5. Concurrent reads and writes under -race.
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			payload := fmt.Sprintf(`{"nodes":[{"id":"node-%d","url":"https://n%d.example.com","region":"r%d","healthy":true}]}`, idx, idx, idx)
+			res, _ := adminDo(http.MethodPut, "/api/nodes", payload)
+			if res.StatusCode != http.StatusOK {
+				t.Errorf("concurrent PUT %d status=%d", idx, res.StatusCode)
+			}
+			gRes, _ := adminDo(http.MethodGet, "/api/nodes", "")
+			if gRes.StatusCode != http.StatusOK {
+				t.Errorf("concurrent GET /api/nodes %d status=%d", idx, gRes.StatusCode)
+			}
+			pRes, err := http.Get(env.baseHTTP + "/v2/nodes.json")
+			if err != nil {
+				t.Errorf("concurrent GET /v2/nodes.json %d: %v", idx, err)
+				return
+			}
+			_ = pRes.Body.Close()
+		}(i)
+	}
+	wg.Wait()
 }

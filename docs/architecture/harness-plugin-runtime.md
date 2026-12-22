@@ -204,7 +204,7 @@ RPC 的 `action: "install"` 调用可选 `HarnessAdapter.install()`，不会把 
 | CodeBuddy | `--version`；识别的 npm 安装查询 `@tencent-ai/codebuddy-code`，只有全局安装允许在原 prefix 更新。原生安装只显示已安装版本，最新版本和更新交给原安装器；macOS 受管远程 Broker 尚不转发该能力。 |
 | Doubao | 原生 `--version`；识别的 npm 安装查询 `@bytedance/doubao-cli`，只有全局安装允许在原 prefix 更新，并允许其下载原生运行时的安装脚本。其他安装只显示已安装版本，提示使用 `doubao update` 或原包管理器。 |
 | Command Code | 原生 `--version`；识别的全局 npm 安装查询 `command-code` 并更新原 prefix。其他安装只显示已安装版本，提示使用 `command-code update` 或原包管理器。 |
-| Kiro CLI | 只通过 `--version` 显示当前版本；最新版本未知，不检查更新源、不执行更新。Kiro 的更新策略与发布源选择交给原生安装器，设置页提示使用原生更新器或安装方式。 |
+| Kiro CLI | 原生 `--version`、`update --check` / `update`；可写独立安装支持直接更新并回读版本，包管理器或只读路径回退手动更新指引，检查失败返回 `latestVersionKind: "unknown"`。 |
 | DeepSeek Harness | 原生 `--version`，独立查询 npm `@deepseek-ai/dsh` 的 `latest`，不受安装渠道限制。识别的全局安装更新原 prefix；npx 安装下载明确的版本，验证离线启动后才保存该版本供后续进程使用。复用常驻进程的新会话可能继续使用旧版本，直到该进程重建。Python wheel、桌面载体及项目安装仍使用原安装方式更新，不创建或更新另一份全局安装。 |
 | Hermes | 原生 `--version`、`update --plan`、`update --check`；使用原生渠道判定和提交标识而非普通 SemVer 比较。仅可原地更新且能报告提交标识、支持非交互与 Gateway 重启延后的干净 Git 安装执行 `update --yes --no-gateway-restart`；桌面包、Docker、Nix 等仍由原生安装所有者更新。 |
 
@@ -273,6 +273,8 @@ Host 在现有每 Thread 请求队列内裁决接管与释放：Turn、原生命
 Qoder 以两个独立预装插件展示：`qoder`（海外版，保留原 ID）和 `qoder-cn`（中国版）。两者共用 `packages/adapters/qoder` 的 Adapter/Session 实现，中国版包只提供独立 Manifest 和工厂入口。插件固定选择各自的 SDK `1.0.58`：海外版 `@qoder-ai/qoder-agent-sdk`，中国版 `@qodercn-ai/qodercn-agent-sdk`；查询、认证、历史读取与 Fork 均使用同一版本对应的 SDK，不自动切换版本。SDK `1.0.58` 起，Qoder CLI `1.1.81+` 通过其 `--sdk` 工作进程协议执行会话（旧版 SDK worker 子进程协议已被 CLI 移除），SDK 在随包 worker runtime 不可用时自动回退到该协议。海外版发现 `qodercli` / `qoder`，中国版发现 `qoderclicn` / `qodercn`，显式命令覆盖分别为 `CODEXHOST_QODER_COMMAND` / `CODEXHOST_QODERCN_COMMAND`。SDK 默认用户目录分别是 `~/.qoder` / `~/.qoder-cn`，PAT 环境变量分别是 `QODER_PERSONAL_ACCESS_TOKEN` / `QODERCN_PERSONAL_ACCESS_TOKEN`；凭据和历史由各自原生 SDK 管理。Native Ref 使用对应 Harness ID，拒绝跨版本 Resume/Fork/Rollback；Desktop 的模型、Thinking、权限和偏好按两个 Agent 分别保存。公共 Adapter 契约和路由格式不变。
 
 Qoder 的启动认证失败或消息流意外结束会终结活动 Turn、发布 `session.faulted` 并关闭 Session，后续请求返回 `invalidState`。取消回执只表示受理；收到原生 Turn 结果前仍保持忙碌，迟到输出归属原 Turn。无人值守创建策略 `unattended-full-access` 映射为原生 `bypassPermissions`，与显式非 bypass 权限冲突时拒绝创建。
+
+Qoder 动态切换模型和 Thinking 要求 SDK 支持 `request`，设置前读取原生配置，设置后通过 `get_settings` 确认；快照缺少模型名时，通过 `getContextUsage()` 获取模型。模型选择未发送思考强度时不比较该值；单独切换 Thinking 时保持读回的原生模型，并按原生模型校验可用选项、同步会话和用量状态。配置切换期间新 Turn 等待切换结束，取消等待中的 Turn 或关闭 Session 会立即结束等待；其他模型、Thinking 切换返回繁忙。请求或确认失败时回滚并读回旧配置；回滚无法确认时清除有效配置、发布 `session.faulted` 并关闭 Session，避免继续使用未知配置。失败恢复保留用户选择的思考偏好，后续切换到兼容模型时继续使用该偏好。
 
 Qoder 沿用现有公共 Model Catalog 和工具投影契约，不增加专用分组、禁用状态或文件全文字段。模型目录保留 SDK 返回的模型及顺序，不因 `isEnabled` 字段过滤模型；模型选择是否成功由原生接口决定。两版 Adapter 均按工作目录缓存成功目录，不设时间有效期，显式 `refresh` 清除对应缓存；被替代的旧检查不能覆盖新缓存。未指定 `cwd` 的检查使用 Host 当前目录启动探测，但其缓存与显式项目目录分开；`open()` 始终读取或检查 `input.cwd` 对应的目录，不借用 Host 或其他项目的结果。首次检查和显式刷新均先等待 SDK Query 初始化完成，再通过一次 `fetchStrategy: "live"` 获取原生模型目录，不轮询或重试。初始化与模型查询共用 30 秒预算。超时返回可重试的不可用状态，不缓存失败结果，取消并释放探测资源。Qoder 向 Host 声明 60 秒的可用性检查预算，为冷启动和连接中断后的原生登录诊断留出时间。关闭 Adapter 会取消并等待全部在途检查（包括被刷新替代的旧检查），随后不会发布或缓存迟到结果。普通读取命中 Adapter 缓存时不启动 SDK 查询。不显式选择 Model 时，Session 的 `effectiveModel` 取项目目录的原生默认 Model，目录无默认值时才回落到 `auto`；启动 CLI 时仍省略 `model`，由 CLI 自己决定实际默认配置。Write/Edit 沿用 Pi/OMP 已使用的公共工具投影兼容路径，不增加 namespace 开关或原生 patch 门槛，也不改变其他 Harness 的历史状态投影。
 
@@ -357,6 +359,8 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 ## 无状态冷读历史
 
 `HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（当前包括 Pi、OMP、Antigravity、Claude Code）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
+
+Broker 打开会话时通过 `supportsIndependentSnapshotRead` 报告独立读取能力。底层 Adapter 提供独立读取方法且 Session 未显式禁用时，此字段为 `true`。旧 Broker 省略此字段时，Host 在启动新 Turn 前通过已打开的 Session 恢复历史。
 
 Web 右栏读取未加载的原生 Subagent 时，只有声明 `subagents.supportsAvailableOnly: true` 的 Adapter 才会收到 `readSnapshot({ ..., availableOnly: true })`。无论子任务是否仍在运行，Adapter 都只能读取已有的父进程或持久化记录；若需新建、恢复进程或写入状态，必须返回 `unsupported`，右栏仅显示摘要。旧版插件和未声明此能力的 Broker 不会被调用。子任务尚未映射的尾部 Turn 按子 Thread 和 Native Turn 身份在内存中生成稳定 ID；后续常规读取沿用相同 ID，已有 Host ID 不变。此规则不适用于 Side Chat 的继承边界。
 

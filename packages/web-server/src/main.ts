@@ -40,6 +40,12 @@ import qrcode from "qrcode-terminal";
 import { serveWorkspaceMedia } from "./workspace-video.ts";
 import { createBrowserWebSocketServer } from "./browser-websocket.ts";
 import { HotSwapListener, isBindConflictError } from "./hot-swap-listener.ts";
+import {
+  formatPortFallbackNotice,
+  formatWebListenError,
+  listenWithPortFallback,
+  type ListenWithPortFallbackResult,
+} from "./listen-port.ts";
 import { createWebServer } from "./http-server.ts";
 import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
@@ -168,6 +174,7 @@ import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
 import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-paths.ts";
 import { snapshotPackagedHost } from "./packaged-host.ts";
 import {
+  hasExplicitServicePort,
   publicAccessUrl,
   readLocalComputerName,
   readServiceOptions,
@@ -335,6 +342,9 @@ if (!values.background && values.relay !== undefined)
   saveServiceOptions(data, { relay: values.relay });
 const serviceOptions = readServiceOptions(data);
 const background = values.background ? serviceOptions : undefined;
+const explicitPort = background
+  ? hasExplicitServicePort(data)
+  : values.port !== undefined || process.env.CODEXHOST_WEB_PORT !== undefined;
 if (background) {
   values.host = background.host;
   values.port = String(background.port);
@@ -937,6 +947,9 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
       kind: tailscale.funnel ? "tailscale-funnel" : "tailscale-https",
       url: tailscale.url,
     });
+  }
+  if (relay.isOfficialV2DirectoryAllowed()) {
+    void relay.refreshV2Nodes(options?.forceRefresh === true);
   }
   return {
     host,
@@ -1800,20 +1813,42 @@ function shutdown(exitCode = 0): Promise<void> {
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
-let bound: { host: string; port: number };
+let bound: ListenWithPortFallbackResult;
+const requestedPort = Number(values.port);
+const serviceConfigPath = data.path("service.json");
+const listenMode = background ? "background" : "foreground";
 try {
-  bound = await listener.listen(Number(values.port), listenHost);
+  bound = await listenWithPortFallback(listener, {
+    port: requestedPort,
+    host: listenHost,
+    explicitPort,
+  });
 } catch (error) {
-  if (background) {
-    const errno = error as NodeJS.ErrnoException;
+  const errno = error as NodeJS.ErrnoException;
+  if (background || errno?.code === "EACCES") {
     console.error(
-      errno.code === "EADDRINUSE"
-        ? `Web port ${values.port} is in use; use --port to select another port`
-        : errno.message,
+      formatWebListenError(error, {
+        port: requestedPort,
+        host: listenHost,
+        mode: listenMode,
+        serviceConfigPath,
+      }),
     );
     process.exit(1);
   }
   throw error;
+}
+if (bound.fallbackFrom !== undefined) {
+  console.warn(
+    formatPortFallbackNotice({
+      requestedPort: bound.fallbackFrom.port,
+      boundPort: bound.port,
+      host: bound.host,
+      code: bound.fallbackFrom.code,
+      mode: listenMode,
+      serviceConfigPath,
+    }),
+  );
 }
 const { port, host } = bound;
 listeningPort = port;

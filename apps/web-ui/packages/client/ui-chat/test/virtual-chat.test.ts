@@ -18,6 +18,7 @@ import type {
 } from "../src/client/contract/snapshot.ts";
 import {
   buildVirtualRows,
+  estimateChatRowSize,
   findAnnotationRevealTarget,
   findMessageRevealTarget,
 } from "../src/client/chat/virtual-rows.ts";
@@ -27,6 +28,11 @@ import {
 } from "../src/client/chat/SideChatTurnNavigator.tsx";
 import { WideTableRegistry } from "../src/client/chat/wide-table-registry.ts";
 import { SessionRowSizeCache } from "../src/client/chat/session-row-sizes.ts";
+import {
+  measureVirtualRowHeight,
+  readResizeObserverBoxSize,
+  type VirtualRowMeasurerInstance,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 
 function makeNodeStore(
   nodes: ReadonlyMap<string, ChatNode>,
@@ -233,11 +239,13 @@ describe("virtual-rows semantic projection", () => {
       ["u1", userNode("u1", "msg-u1", 1, "Short", 10)],
       ["a1", assistantNode("a1", "msg-a1", 1, 1, shortReply, 11)],
       ["a2", assistantNode("a2", "msg-a2", 2, 1, longReply, 21)],
+      ["a3", assistantNode("a3", "msg-a3", 3, 1, "文字".repeat(22), 31)],
     ]);
     const entries: RenderEntry[] = [
       { kind: "node", key: "u1" as NodeKey },
       { kind: "node", key: "a1" as NodeKey, groupPart: "response" },
       { kind: "node", key: "a2" as NodeKey, groupPart: "response" },
+      { kind: "node", key: "a3" as NodeKey, groupPart: "response" },
     ];
     const rows = buildVirtualRows({
       sessionId: "s-est",
@@ -255,8 +263,18 @@ describe("virtual-rows semantic projection", () => {
       showSyncing: false,
       hasTopChrome: false,
     });
-    expect(rows[1]!.estimatedSize).toBeLessThan(160);
-    expect(rows[2]!.estimatedSize).toBeGreaterThan(500);
+    const desktop = { width: 748, fontSize: 14, coarsePointer: false };
+    const phone = { width: 326, fontSize: 14, coarsePointer: true };
+    expect(estimateChatRowSize(rows[0]!, phone)).toBeGreaterThan(
+      estimateChatRowSize(rows[0]!, desktop),
+    );
+    expect(estimateChatRowSize(rows[3]!, phone)).toBeGreaterThan(
+      estimateChatRowSize(rows[3]!, desktop),
+    );
+    // A plain reply has no action bar of its own. The turn tail is a separate row.
+    expect(estimateChatRowSize(rows[1]!, desktop)).toBe(rows[1]!.gapBefore + 23);
+    expect(estimateChatRowSize(rows[1]!, desktop)).toBeLessThan(160);
+    expect(estimateChatRowSize(rows[2]!, desktop)).toBeGreaterThan(500);
   });
 
   it("omits folded Turn-process members and hidden groups from virtual rows until the Turn is expanded", () => {
@@ -560,5 +578,95 @@ describe("SideChatTurnNavigator direct-DOM helpers & WideTableRegistry", () => {
     expect(cache.has("sess-a")).toBe(true);
     expect(cache.has("sess-b")).toBe(false);
     expect(cache.has("sess-c")).toBe(true);
+
+    // Excluded (unmeasured deferred) keys are never persisted, and namespaced seeding prefixes keys.
+    const excluded = new Set<string | number | bigint>(["sess-d:deferred"]);
+    cache.capture(
+      "sess-d",
+      720,
+      new Map([
+        ["sess-d:measured", 190],
+        ["sess-d:deferred", 96],
+      ]),
+      excluded,
+    );
+    expect(cache.getSize("sess-d", "measured", 720)).toBe(190);
+    expect(cache.getSize("sess-d", "deferred", 720)).toBeUndefined();
+    const namespacedTarget = new Map<string | number | bigint, number>();
+    expect(cache.seed("sess-d", 720, namespacedTarget, "sess-d:")).toBe(true);
+    expect(Array.from(namespacedTarget.entries())).toEqual([["sess-d:measured", 190]]);
+  });
+
+  it("defers uncached ref-mount row measurement to ResizeObserver without synchronous getBoundingClientRect", () => {
+    const dom = new JSDOM(`<div data-index="0">Row 0</div><div data-index="1">Row 1</div>`);
+    const row0 = dom.window.document.querySelector('[data-index="0"]') as HTMLElement;
+    const row1 = dom.window.document.querySelector('[data-index="1"]') as HTMLElement;
+    let rectCalls = 0;
+    const stubRect = (height: number) => () => {
+      rectCalls += 1;
+      return { height } as DOMRect;
+    };
+    row0.getBoundingClientRect = stubRect(240.5);
+    row1.getBoundingClientRect = stubRect(310);
+
+    const itemSizeCache = new Map<string | number | bigint, number>([["s1:row-1", 310]]);
+    const deferredKeys = new Set<string | number | bigint>();
+    const instance: VirtualRowMeasurerInstance<HTMLElement> = {
+      options: {
+        useCachedMeasurements: false,
+        getItemKey: (index) => `s1:row-${index}`,
+        estimateSize: () => 128,
+      },
+      itemSizeCache,
+      indexFromElement: (el) => Number(el.getAttribute("data-index")),
+    };
+
+    const previousRO = globalThis.ResizeObserver;
+    try {
+      // With ResizeObserver available, uncached sync ref-mount defers without reading layout.
+      globalThis.ResizeObserver = class {} as unknown as typeof ResizeObserver;
+      expect(measureVirtualRowHeight(row0, undefined, instance, deferredKeys, () => 0)).toBe(128);
+      expect(rectCalls).toBe(0);
+      expect(deferredKeys.has("s1:row-0")).toBe(true);
+      // Simulate TanStack recording the estimate in itemSizeCache when delta === 0.
+      itemSizeCache.set("s1:row-0", 128);
+
+      // Cached row returns its seeded size without reading layout or marking deferred.
+      expect(measureVirtualRowHeight(row1, undefined, instance, deferredKeys, () => 0)).toBe(310);
+      expect(rectCalls).toBe(0);
+      expect(deferredKeys.has("s1:row-1")).toBe(false);
+
+      // First real ResizeObserver delivery clears the deferred estimate so isFirstMeasure stays true.
+      const entry = {
+        borderBoxSize: [{ blockSize: 240.5, inlineSize: 640 }],
+        contentBoxSize: [{ blockSize: 224.5, inlineSize: 640 }],
+      } as unknown as ResizeObserverEntry;
+      expect(measureVirtualRowHeight(row0, entry, instance, deferredKeys, () => 0)).toBe(240.5);
+      expect(rectCalls).toBe(0);
+      expect(deferredKeys.has("s1:row-0")).toBe(false);
+      expect(itemSizeCache.has("s1:row-0")).toBe(false);
+
+      // Helper extracts border-box and content-box dimensions without DOM reads.
+      expect(readResizeObserverBoxSize(entry, "border-box")).toEqual({
+        inlineSize: 640,
+        blockSize: 240.5,
+      });
+      expect(readResizeObserverBoxSize(entry, "content-box")).toEqual({
+        inlineSize: 640,
+        blockSize: 224.5,
+      });
+
+      // Without ResizeObserver (e.g. jsdom), sync ref-mount falls back to getBoundingClientRect().
+      Reflect.deleteProperty(globalThis, "ResizeObserver");
+      expect(measureVirtualRowHeight(row0, undefined, instance, deferredKeys, () => 0)).toBe(240.5);
+      expect(rectCalls).toBe(1);
+    } finally {
+      if (previousRO === undefined) {
+        Reflect.deleteProperty(globalThis, "ResizeObserver");
+      } else {
+        globalThis.ResizeObserver = previousRO;
+      }
+      dom.window.close();
+    }
   });
 });

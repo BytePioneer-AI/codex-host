@@ -18,6 +18,8 @@ mod host_service;
 mod installation_layout;
 mod launch_preferences;
 mod loopback_http;
+#[cfg(any(target_os = "macos", test))]
+mod macos_desktop_screenshot;
 mod macos_signing;
 mod native_harness_broker;
 mod runtime_instance;
@@ -34,7 +36,7 @@ mod web_service;
 
 use std::env;
 use std::error::Error;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::fmt::{self, Display, Formatter};
 use std::io::{IsTerminal, Read, Write};
@@ -43,6 +45,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::process::ExitStatus;
 use std::process::{Command, ExitCode, Stdio};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -100,6 +104,17 @@ const REMOTE_SSH_MANAGED_ENV: &str = "CODEXHOST_REMOTE_SSH_MANAGED";
 const PI_COMMAND_ENV: &str = "CODEXHOST_PI_COMMAND";
 const LAUNCHER_PID_ENV: &str = "CODEXHOST_LAUNCHER_PID";
 const LAUNCHER_EXECUTABLE_ENV: &str = "CODEXHOST_LAUNCHER_EXECUTABLE";
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const LAUNCHER_EXEC_DISCLAIMED_ENV: &str = "CODEXHOST_LAUNCHER_EXEC_DISCLAIMED";
+#[cfg(any(target_os = "macos", test))]
+const UPDATE_RECOVERY_DISCLAIMED_SUBCOMMAND: &str = "update-recovery-disclaimed";
+#[cfg(target_os = "macos")]
+static UPDATE_RECOVERY_DISCLAIM_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn is_update_recovery_disclaim_active() -> bool {
+    UPDATE_RECOVERY_DISCLAIM_ACTIVE.load(Ordering::Relaxed)
+}
 const RUNTIME_DESCRIPTOR_PATH_ENV: &str = "CODEXHOST_RUNTIME_DESCRIPTOR_PATH";
 const CONTROL_PORT_ENV: &str = "CODEXHOST_CONTROL_PORT";
 const CONTROL_NONCE_ENV: &str = "CODEXHOST_CONTROL_NONCE";
@@ -1353,6 +1368,11 @@ fn desktop_environment(
             OsString::from(LAUNCHER_EXECUTABLE_ENV),
             launcher_executable.as_os_str().to_owned(),
         ),
+        #[cfg(target_os = "macos")]
+        (
+            OsString::from(LAUNCHER_EXEC_DISCLAIMED_ENV),
+            OsString::from("1"),
+        ),
         (
             OsString::from(RUNTIME_DESCRIPTOR_PATH_ENV),
             descriptor_path.as_os_str().to_owned(),
@@ -2138,21 +2158,27 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     match codexhost_platform::parse_desktop_screenshot_args(arguments)? {
         codexhost_platform::DesktopScreenshotCommand::ListDisplays => {
-            let displays = codexhost_platform::list_desktop_displays()?;
+            let displays = macos_desktop_screenshot::list_desktop_displays()?;
             let encoded = codexhost_platform::serialize_desktop_displays(&displays)?;
             std::io::stdout().lock().write_all(&encoded)?;
             Ok(())
         }
         codexhost_platform::DesktopScreenshotCommand::Capture { display_id } => {
-            let image = codexhost_platform::capture_desktop(display_id)?;
+            let image = macos_desktop_screenshot::capture_desktop(display_id)?;
             std::io::stdout().lock().write_all(&image)?;
             Ok(())
         }
     }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let _ = codexhost_platform::parse_desktop_screenshot_args(arguments)?;
+    Err(codexhost_platform::DesktopScreenshotError::Unsupported.into())
 }
 
 #[cfg(target_os = "windows")]
@@ -2209,8 +2235,184 @@ fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
 fn run_internal(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     match arguments.first().map(String::as_str) {
         Some("ssh-askpass") => ssh_askpass::run(&arguments[1..]),
-        _ => Err("usage: codexhost internal ssh-askpass [prompt...]".into()),
+        _ => Err(
+            "usage: codexhost internal <ssh-askpass [prompt...] | exec-disclaimed -- <absolute-program> [args...]>"
+                .into(),
+        ),
     }
+}
+
+fn parse_exec_disclaimed_args(arguments: &[OsString]) -> Result<(&Path, &[OsString]), String> {
+    let Some(separator) = arguments.first() else {
+        return Err(
+            "usage: codexhost internal exec-disclaimed -- <absolute-program> [args...]".into(),
+        );
+    };
+    if separator != OsStr::new("--") {
+        return Err(
+            "codexhost internal exec-disclaimed requires '--' before the target program".into(),
+        );
+    }
+    let Some(program) = arguments.get(1) else {
+        return Err("codexhost internal exec-disclaimed requires an absolute program path".into());
+    };
+    let program = Path::new(program);
+    if !program.is_absolute() {
+        return Err(format!(
+            "codexhost internal exec-disclaimed requires an absolute program path: {}",
+            program.display()
+        ));
+    }
+    Ok((program, &arguments[2..]))
+}
+
+fn run_exec_disclaimed(arguments: &[OsString]) -> Result<(), Box<dyn Error>> {
+    let (program, target_args) = parse_exec_disclaimed_args(arguments)?;
+    #[cfg(target_os = "macos")]
+    {
+        Err(codexhost_platform::exec_disclaimed_absolute(program, target_args).into())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(Command::new(program).args(target_args).exec().into())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let status = Command::new(program).args(target_args).status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_update_recovery_invocation(arguments: &[OsString]) -> bool {
+    let Some(first) = arguments.first().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    match first {
+        "app" => arguments.len() == 2 && arguments[1] == OsStr::new("--update-recovery"),
+        "launch" => {
+            let mut found = false;
+            let mut index = 1;
+            while index < arguments.len() {
+                match arguments[index].to_str() {
+                    Some("--help" | "-h") => return false,
+                    Some("--update-recovery") => found = true,
+                    Some(
+                        "--shim"
+                        | "--node"
+                        | "--host-runtime"
+                        | "--web-runtime"
+                        | "--desktop-controller"
+                        | "--renderer"
+                        | "--pi"
+                        | "--custom-install",
+                    ) => {
+                        index += 1;
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            found
+        }
+        "web" => {
+            let mut background = false;
+            let mut update_recovery = false;
+            let mut index = 1;
+            while index < arguments.len() {
+                match arguments[index].to_str() {
+                    Some("--help" | "-h" | "pair" | "--pair" | "ssh-handshake") => return false,
+                    Some("--background") => background = true,
+                    Some("--update-recovery") => update_recovery = true,
+                    Some(
+                        "--node" | "--host-runtime" | "--web-runtime" | "--data" | "--host"
+                        | "--port" | "--public-url" | "--trusted-proxy" | "--relay" | "--lang",
+                    ) => {
+                        index += 1;
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            background && update_recovery
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn should_disclaim_update_recovery(
+    arguments: &[OsString],
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
+    stderr_is_terminal: bool,
+) -> bool {
+    is_update_recovery_invocation(arguments)
+        && !stdin_is_terminal
+        && !stdout_is_terminal
+        && !stderr_is_terminal
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn strip_update_recovery_disclaimed_prefix(arguments: &[OsString]) -> Option<&[OsString]> {
+    if arguments.first().map(OsString::as_os_str) == Some(OsStr::new("internal"))
+        && arguments.get(1).map(OsString::as_os_str)
+            == Some(OsStr::new(UPDATE_RECOVERY_DISCLAIMED_SUBCOMMAND))
+        && arguments.get(2).map(OsString::as_os_str) == Some(OsStr::new("--"))
+    {
+        Some(&arguments[3..])
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn update_recovery_disclaimed_args(arguments: &[OsString]) -> Vec<OsString> {
+    let mut wrapped = Vec::with_capacity(arguments.len() + 3);
+    wrapped.push(OsString::from("internal"));
+    wrapped.push(OsString::from(UPDATE_RECOVERY_DISCLAIMED_SUBCOMMAND));
+    wrapped.push(OsString::from("--"));
+    wrapped.extend(arguments.iter().cloned());
+    wrapped
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum UpdateRecoveryDisclaimAction<'a> {
+    PassThrough(&'a [OsString]),
+    DisclaimInPlace(&'a [OsString]),
+    AlreadyDisclaimed(&'a [OsString]),
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn plan_update_recovery_disclaim(
+    raw_arguments: &[OsString],
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
+    stderr_is_terminal: bool,
+    current_pid: u32,
+    responsible_pid: Option<u32>,
+) -> UpdateRecoveryDisclaimAction<'_> {
+    if let Some(stripped) = strip_update_recovery_disclaimed_prefix(raw_arguments) {
+        return UpdateRecoveryDisclaimAction::AlreadyDisclaimed(stripped);
+    }
+    if should_disclaim_update_recovery(
+        raw_arguments,
+        stdin_is_terminal,
+        stdout_is_terminal,
+        stderr_is_terminal,
+    ) {
+        if responsible_pid.is_some_and(|responsible| responsible != current_pid) {
+            return UpdateRecoveryDisclaimAction::DisclaimInPlace(raw_arguments);
+        }
+        return UpdateRecoveryDisclaimAction::AlreadyDisclaimed(raw_arguments);
+    }
+    UpdateRecoveryDisclaimAction::PassThrough(raw_arguments)
 }
 
 fn is_delegation_cli_command(command: &str) -> bool {
@@ -2228,7 +2430,70 @@ fn is_delegation_host_command(arguments: &[String]) -> bool {
 }
 
 fn main() -> ExitCode {
-    let arguments = env::args().skip(1).collect::<Vec<_>>();
+    let raw_arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    // Handle `internal exec-disclaimed` before UTF-8 arg conversion so non-UTF-8
+    // target paths and arguments pass through intact.
+    if raw_arguments.first().map(OsString::as_os_str) == Some(OsStr::new("internal"))
+        && raw_arguments.get(1).map(OsString::as_os_str) == Some(OsStr::new("exec-disclaimed"))
+    {
+        return match run_exec_disclaimed(&raw_arguments[2..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("codexhost launcher: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(target_os = "macos")]
+    let effective_arguments: &[OsString] = {
+        let current_pid = std::process::id();
+        match plan_update_recovery_disclaim(
+            &raw_arguments,
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+            std::io::stderr().is_terminal(),
+            current_pid,
+            codexhost_platform::responsible_pid(current_pid),
+        ) {
+            UpdateRecoveryDisclaimAction::PassThrough(arguments) => arguments,
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(arguments) => {
+                UPDATE_RECOVERY_DISCLAIM_ACTIVE.store(true, Ordering::Relaxed);
+                arguments
+            }
+            UpdateRecoveryDisclaimAction::DisclaimInPlace(arguments) => {
+                UPDATE_RECOVERY_DISCLAIM_ACTIVE.store(true, Ordering::Relaxed);
+                match env::current_exe() {
+                    Ok(executable) => {
+                        let wrapped = update_recovery_disclaimed_args(arguments);
+                        let error =
+                            codexhost_platform::exec_disclaimed_absolute(&executable, &wrapped);
+                        eprintln!("codexhost launcher: update-recovery disclaim skipped: {error}");
+                    }
+                    Err(error) => {
+                        eprintln!("codexhost launcher: update-recovery disclaim skipped: {error}");
+                    }
+                }
+                arguments
+            }
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let effective_arguments: &[OsString] = &raw_arguments;
+    let arguments = match effective_arguments
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .map(str::to_owned)
+                .ok_or("launcher arguments must be valid UTF-8")
+        })
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            eprintln!("codexhost launcher: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     #[cfg(target_os = "macos")]
     if arguments.len() == 2 && arguments[0] == codexhost_platform::DETACHED_GUI_SPAWN_ARGUMENT {
         return match codexhost_platform::run_detached_gui_spawn_helper(Path::new(&arguments[1])) {
@@ -3065,6 +3330,13 @@ mod tests {
             value(LAUNCHER_EXECUTABLE_ENV),
             Some(&OsString::from("/opt/codexhost"))
         );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            value(super::LAUNCHER_EXEC_DISCLAIMED_ENV),
+            Some(&OsString::from("1"))
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(value(super::LAUNCHER_EXEC_DISCLAIMED_ENV), None);
         assert_eq!(
             value(RUNTIME_DESCRIPTOR_PATH_ENV),
             Some(&OsString::from(
@@ -3648,6 +3920,151 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_exec_disclaimed_args_requires_separator_and_absolute_program() {
+        let to_os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(super::parse_exec_disclaimed_args(&to_os(&[])).is_err());
+        assert!(super::parse_exec_disclaimed_args(&to_os(&["/bin/echo"])).is_err());
+        assert!(super::parse_exec_disclaimed_args(&to_os(&["--"])).is_err());
+        assert!(super::parse_exec_disclaimed_args(&to_os(&["--", "echo", "hi"])).is_err());
+
+        let absolute = if cfg!(windows) {
+            r"C:\Windows\System32\cmd.exe"
+        } else {
+            "/bin/echo"
+        };
+        let args = to_os(&["--", absolute, "--help", "hello"]);
+        let (program, rest) = super::parse_exec_disclaimed_args(&args).expect("valid args");
+        assert_eq!(program, Path::new(absolute));
+        assert_eq!(rest, &to_os(&["--help", "hello"])[..]);
+    }
+
+    #[test]
+    fn update_recovery_disclaim_only_triggers_for_non_terminal_recovery_invocations() {
+        let to_os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        for recovery in [
+            &[
+                "web",
+                "--background",
+                "--update-recovery",
+                "--data",
+                "/tmp/d",
+            ][..],
+            &["launch", "--update-recovery"][..],
+            &["launch", "--node", "/opt/node", "--update-recovery"][..],
+            &["app", "--update-recovery"][..],
+        ] {
+            let args = to_os(recovery);
+            assert!(
+                super::should_disclaim_update_recovery(&args, false, false, false),
+                "expected non-terminal recovery to trigger: {recovery:?}"
+            );
+            assert!(
+                !super::should_disclaim_update_recovery(&args, true, false, false),
+                "terminal stdin must never disclaim: {recovery:?}"
+            );
+            assert!(
+                !super::should_disclaim_update_recovery(&args, false, true, false),
+                "terminal stdout must never disclaim: {recovery:?}"
+            );
+            assert!(
+                !super::should_disclaim_update_recovery(&args, false, false, true),
+                "terminal stderr must never disclaim: {recovery:?}"
+            );
+        }
+
+        for non_recovery in [
+            &[][..],
+            &["web", "--background"][..],
+            &["web", "--update-recovery"][..],
+            &["web", "--background", "--update-recovery", "--help"][..],
+            &["web", "--data", "--update-recovery", "--background"][..],
+            &["launch"][..],
+            &["launch", "--pi", "--update-recovery"][..],
+            &["launch", "--update-recovery", "--help"][..],
+            &["app"][..],
+            &["app", "--onboarding"][..],
+            &[
+                "internal",
+                "exec-disclaimed",
+                "--",
+                "/bin/echo",
+                "--update-recovery",
+            ][..],
+        ] {
+            let args = to_os(non_recovery);
+            assert!(
+                !super::should_disclaim_update_recovery(&args, false, false, false),
+                "expected non-recovery not to trigger: {non_recovery:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_recovery_disclaimed_prefix_strips_once_and_prevents_reexec_loops() {
+        use super::UpdateRecoveryDisclaimAction;
+
+        let to_os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        let original = to_os(&[
+            "web",
+            "--background",
+            "--update-recovery",
+            "--data",
+            "/tmp/data",
+        ]);
+
+        // Different responsible PID triggers a single in-place re-exec with the internal prefix.
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&original, false, false, false, 200, Some(100)),
+            UpdateRecoveryDisclaimAction::DisclaimInPlace(&original)
+        );
+        let wrapped = super::update_recovery_disclaimed_args(&original);
+        assert_eq!(
+            wrapped,
+            to_os(&[
+                "internal",
+                "update-recovery-disclaimed",
+                "--",
+                "web",
+                "--background",
+                "--update-recovery",
+                "--data",
+                "/tmp/data",
+            ])
+        );
+
+        // Re-entry strips the 3 prefix arguments and never re-execs again even if responsible_pid != pid.
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&wrapped, false, false, false, 200, Some(100)),
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(&original)
+        );
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&wrapped, false, false, false, 200, Some(200)),
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(&original)
+        );
+
+        // Already responsible for itself (or symbol missing): skip re-exec, keep recovery mode active.
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&original, false, false, false, 200, Some(200)),
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(&original)
+        );
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&original, false, false, false, 200, None),
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(&original)
+        );
+
+        // Terminal or ordinary invocations pass through unchanged.
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&original, true, false, false, 200, Some(100)),
+            UpdateRecoveryDisclaimAction::PassThrough(&original)
+        );
+        let normal = to_os(&["launch"]);
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&normal, false, false, false, 200, Some(100)),
+            UpdateRecoveryDisclaimAction::PassThrough(&normal)
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn controller_must_emit_strict_json_readiness() {
@@ -3665,5 +4082,18 @@ mod tests {
             .expect("Controller ready");
         controller.wait().expect("wait fake Controller");
         controller.disarm_cleanup();
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[test]
+    fn non_macos_non_windows_desktop_screenshot_is_unsupported() {
+        for arguments in [
+            vec![],
+            vec!["--list-displays".into()],
+            vec!["--display".into(), "1".into()],
+        ] {
+            let error = super::run_desktop_screenshot(&arguments).expect_err("must be unsupported");
+            assert_eq!(error.to_string(), "desktop-screenshot/unsupported");
+        }
     }
 }

@@ -49,9 +49,25 @@
   line-height: 22px;
   cursor: pointer;
   white-space: nowrap;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
-.button:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+.button:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale));
+}
+.button:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .button:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 .dialog {
   box-sizing: border-box;
@@ -104,9 +120,20 @@
   background: transparent;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
-.close:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+.close:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale-sm));
+}
+@media (hover: hover) and (pointer: fine) {
+  .close:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 .searchRow {
   box-sizing: border-box;
@@ -179,9 +206,20 @@
   color: var(--dsw-alias-label-secondary);
   font: inherit;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
-.resetAll:enabled:hover {
-  color: var(--dsw-alias-label-secondary);
+.resetAll:enabled:active {
+  transform: scale(var(--dsw-press-scale));
+}
+@media (hover: hover) and (pointer: fine) {
+  .resetAll:enabled:hover {
+    color: var(--dsw-alias-label-primary);
+  }
 }
 .resetAll:focus-visible {
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -215,6 +253,7 @@
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
   line-height: 18px;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 .binding {
   position: relative;
@@ -250,6 +289,7 @@ p.hint {
   height: 26px;
   color: var(--dsw-alias-label-tertiary);
   opacity: 0;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 .row:hover .rowActions,
 .row:has(:focus-visible) .rowActions {
@@ -270,8 +310,13 @@ p.hint {
   background: transparent;
   cursor: pointer;
 }
-.row:has(.rowButton:enabled):hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+.row:has(.rowButton:enabled):active {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+@media (hover: hover) and (pointer: fine) {
+  .row:has(.rowButton:enabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 .rowButton:focus-visible {
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -349,6 +394,16 @@ p.hint {
   line-height: 18px;
   white-space: nowrap;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+.recorder:active:not([aria-disabled="true"]) {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale));
 }
 .recorder:focus-visible {
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -421,11 +476,80 @@ p.hint {
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
-.clearSearch:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .clearSearch:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 .clearSearch:focus-visible {
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .setting {
+    flex-wrap: wrap;
+    padding: 12px 0;
+    gap: 10px 12px;
+  }
+  .settingText {
+    padding-right: 0;
+  }
+  .close {
+    top: 16px;
+    right: 14px;
+    width: 32px;
+    height: 32px;
+  }
+  .searchRow {
+    flex: 0 0 auto;
+    padding: 12px 16px 10px;
+  }
+  .search {
+    font-size: var(--dsw-font-base-16-font-size);
+    line-height: var(--dsw-font-base-16-line-height);
+  }
+  .clearSearch {
+    position: relative;
+    width: 24px;
+    height: 24px;
+  }
+  .clearSearch::after {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .dialog {
+    width: calc(100vw - 24px);
+    height: min(88dvh, 600px);
+    max-height: 88dvh;
+    transform: none;
+  }
+  .header {
+    padding: 20px 58px 0 20px;
+  }
+  .footer {
+    padding: 0 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button,
+  .close,
+  .resetAll,
+  .row,
+  .rowActions,
+  .recorder,
+  .clearSearch {
+    transition: none;
+  }
 }

@@ -17,6 +17,7 @@ import {
   webAccessStateSchema,
   webAutostartStateSchema,
   webRelayStateSchema,
+  webRelayV2NodeSchema,
   webServeResultSchema,
   type RelayMigrateToV2Params,
   type RelayMigrateToV2Result,
@@ -38,6 +39,7 @@ import {
   type WebConnectDevicesAllowedMethod,
   type WebConnectDevicesRequestResult,
   type WebRelayState,
+  type WebRelayV2Node,
   type WebServeResult,
 } from "@codexhost/shared-contracts";
 import { accessTokenApi, ApiError, copyText, readWebAccessAuth, remotePeersApi } from "./api.ts";
@@ -85,6 +87,7 @@ export interface ConnectDevicesAccessTokenApi {
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
   relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
+  probeRelayNodes?(): Promise<WebRelayV2Node[]>;
   migrateToV2?(params?: RelayMigrateToV2Params): Promise<RelayMigrateToV2Result>;
 }
 
@@ -210,6 +213,10 @@ export function createDesktopConnectDevicesHostAdapter(
         webRelayStateSchema.parse(
           await call("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
         ),
+      probeRelayNodes: async () => {
+        const raw = await call<unknown>("codexhost/relayProbeV2Nodes", {});
+        return Array.isArray(raw) ? raw.map((item) => webRelayV2NodeSchema.parse(item)) : [];
+      },
     },
     remotePeers: {
       list: async (options) =>

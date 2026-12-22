@@ -1155,7 +1155,7 @@
   margin: 0;
   width: 100%;
   font-size: 11.5px;
-  color: light-dark(#dc2626, #f87171);
+  color: var(--settings-danger);
 }
 
 .sponsor-thanks-foot {
@@ -1182,8 +1182,24 @@
 .sponsor-copy-btn:focus-visible,
 .sponsor-credit-name--link:focus-visible,
 .sponsor-credit-github:focus-visible {
-  outline: 2px solid var(--settings-accent, #2563eb);
+  outline: 2px solid var(--settings-focus);
   outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  .sponsor-credit-row {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .sponsor-credit-aside {
+    width: 100%;
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: flex-start;
+    gap: 8px;
+    text-align: left;
+  }
 }
 
 @container (max-width: 640px) {

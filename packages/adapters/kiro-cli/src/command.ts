@@ -58,6 +58,7 @@ export function resolveKiroExecutable(
 export function kiroInvocation(
   command: string,
   platform = process.platform,
+  environment: NodeJS.ProcessEnv = process.env,
 ): {
   command: string;
   arguments: string[];
@@ -66,7 +67,7 @@ export function kiroInvocation(
   return commandInvocation(
     command,
     ["acp", "--agent-engine", "v3", "--auth-method", "cli"],
-    process.env,
+    environment,
     platform,
   );
 }

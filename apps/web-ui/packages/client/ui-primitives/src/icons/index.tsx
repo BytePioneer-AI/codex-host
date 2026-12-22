@@ -273,6 +273,36 @@ export const IconBranchOutlineMedium = (props: IconProps) => (
   <IconBranchOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
 );
 
+const IconSwapOutlineArtwork = ({ size = 16, className, strokeWidth }: WeightedIconProps) => (
+  <svg
+    width={size}
+    height={size}
+    className={className}
+    viewBox="0 0 16 16"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    strokeWidth={strokeWidth}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M5.5 2.75L2.75 5.25L5.5 7.75" stroke="currentColor" />
+    <path d="M2.75 5.25H13.25" stroke="currentColor" />
+    <path d="M10.5 8.25L13.25 10.75L10.5 13.25" stroke="currentColor" />
+    <path d="M13.25 10.75H2.75" stroke="currentColor" />
+  </svg>
+);
+
+/** Regular IconSwapOutline artwork for horizontal context handoff controls. */
+export const IconSwapOutlineRegular = (props: IconProps) => (
+  <IconSwapOutlineArtwork {...props} strokeWidth={ICON_REGULAR_STROKE} />
+);
+
+/** Medium IconSwapOutline artwork for horizontal context handoff controls. */
+export const IconSwapOutlineMedium = (props: IconProps) => (
+  <IconSwapOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
+);
+
 const IconChevronDownOutlineArtwork = ({
   size = 14,
   className,

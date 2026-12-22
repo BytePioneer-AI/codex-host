@@ -1,3 +1,15 @@
+.content {
+  position: relative;
+}
+
+/* Keep Apple WebKit's scrolled-contents layer non-drawing so row selection
+   repaints happen inside a dedicated composited content layer. */
+@supports (font: -apple-system-body) {
+  .content {
+    will-change: opacity;
+  }
+}
+
 .exits {
   position: absolute;
   inset: 0;
@@ -20,14 +32,15 @@
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
   pointer-events: none;
   opacity: 0;
+  visibility: hidden;
   transform: translate3d(var(--row-glide-x, 0px), var(--row-glide-y, 0px), 0);
-  will-change: transform, width, height, opacity;
   transition:
     transform 165ms cubic-bezier(0.22, 1, 0.36, 1),
     width 165ms cubic-bezier(0.22, 1, 0.36, 1),
     height 165ms cubic-bezier(0.22, 1, 0.36, 1),
     border-radius 165ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 125ms ease;
+    opacity 125ms ease,
+    visibility 0s linear 125ms;
 }
 
 :global(body[data-codexhost-wallpaper]) .glidePill {
@@ -36,10 +49,14 @@
 
 .glidePill[data-visible="true"] {
   opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
 }
 
 .glidePill[data-instant="true"] {
-  transition: opacity 115ms ease;
+  transition:
+    opacity 115ms ease,
+    visibility 0s linear;
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -55,6 +72,5 @@
 @media (prefers-reduced-motion: reduce) {
   .glidePill {
     transition: none;
-    will-change: auto;
   }
 }

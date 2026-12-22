@@ -54,11 +54,17 @@ import {
   WEB_THREAD_PROGRESS_PROJECTION,
 } from "@codexhost/shared-contracts/constants";
 import type { NativeThreadProgress, ThreadHandoffMetadata } from "@codexhost/shared-contracts";
-import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
+import {
+  fileMediaUrl,
+  resolveWorkspacePath,
+  workspaceFileMediaUrl,
+} from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
+import { useMessageFork } from "./use-message-fork.ts";
 import { SelectionActions } from "./SelectionActions.tsx";
 import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
+import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffHistory } from "./HandoffHistory.tsx";
@@ -325,6 +331,21 @@ export function ChatView({
     }),
     [cwd, isRemote, remoteFilePreview, sessionId, t],
   );
+  const fileVideos = useMemo(
+    () => ({
+      resolve: (path: string) => {
+        if (
+          isRemote ||
+          sessionId.startsWith("web-remote:") ||
+          sessionId.startsWith("remote-control:")
+        ) {
+          return undefined;
+        }
+        return workspaceFileMediaUrl(document.baseURI, sessionId, resolveWorkspacePath(cwd, path));
+      },
+    }),
+    [cwd, isRemote, sessionId],
+  );
   const attachSelection = useCallback(
     (annotation: DraftResponseAnnotationInput) => {
       return inputActions?.addResponseAnnotation(annotation, { focus: "end" }) !== undefined;
@@ -332,6 +353,8 @@ export function ChatView({
     [inputActions],
   );
   const running = useSession((s) => s.running);
+  const localRunStartTime = useSession((s) => s.localRunStartTime);
+  const effectiveRunningStartTime = localRunStartTime ?? runningStartTime;
   const subagent = useSession((s) => s.subagent);
   const removed = useSession((s) => s.removed);
   const canAnnotate =
@@ -476,6 +499,7 @@ export function ChatView({
     hasActiveEdit: messageEditing.draft !== null,
     onPendingSeqChange: setRewindPendingSeq,
   });
+  const messageFork = useMessageFork({ sessionId, forkAt });
   const editNodeVisible =
     messageEditing.draft !== null &&
     order.some((key) => {
@@ -735,6 +759,8 @@ export function ChatView({
   const virtualItems = scroll.virtualizer.getVirtualItems();
   const totalSize = scroll.virtualizer.getTotalSize();
 
+  useAssistantReplyHoverReveal(scroll.columnRef, sessionId);
+
   const renderVirtualRowContent = (row: ChatVirtualRow): ReactNode => {
     switch (row.kind) {
       case "handoff":
@@ -782,6 +808,7 @@ export function ChatView({
             openSkill={openSkill}
             inspectCall={inspectCall}
             forkAt={forkAt}
+            messageFork={messageFork}
             handoffAt={handoffEnabled ? openHandoffAt : undefined}
             loadTurnDiffs={loadTurnDiffs}
             messageEditing={messageEditing}
@@ -810,6 +837,7 @@ export function ChatView({
             openSkill={openSkill}
             inspectCall={inspectCall}
             forkAt={forkAt}
+            messageFork={messageFork}
             handoffAt={handoffEnabled ? openHandoffAt : undefined}
             loadTurnDiffs={loadTurnDiffs}
             messageEditing={messageEditing}
@@ -853,7 +881,7 @@ export function ChatView({
       case "running":
         return (
           <RunningStatus
-            startTime={runningStartTime}
+            startTime={effectiveRunningStartTime}
             compacting={compacting}
             stale={statusUnconfirmed}
             progress={threadProgress}
@@ -875,6 +903,13 @@ export function ChatView({
 
   const firstItem = virtualItems[0];
   const lastItem = virtualItems.at(-1);
+  // During a WebKit gesture TanStack shifts the drawn rows before it can move scrollTop.
+  // Keep the history trigger in that same coordinate space when the next page arrives.
+  const rowShift =
+    firstItem === undefined
+      ? 0
+      : firstItem.start -
+        (scroll.virtualizer.measurementsCache[firstItem.index]?.start ?? firstItem.start);
   // Spacer geometry preserves negative `firstItem.start` offsets emitted by
   // `@tanstack/virtual-core >= 3.22.2` while iOS `_holdOffset` holds an active
   // touch/prepend correction. Without the negative lead margin, clamping
@@ -909,7 +944,7 @@ export function ChatView({
                 <div
                   ref={scroll.olderSentinelRef}
                   className={css.olderSentinel}
-                  style={scroll.headerInset > 0 ? { top: scroll.headerInset } : undefined}
+                  style={{ top: scroll.headerInset + rowShift }}
                   data-chat-older-sentinel=""
                 >
                   {loadingOlder && olderError == null && (
@@ -966,6 +1001,7 @@ export function ChatView({
                 resolveLink={resolveLink}
                 openFile={requestOpenFile}
                 fileImages={fileImages}
+                fileVideos={fileVideos}
                 registerWideTable={scroll.registerWideTable}
                 t={t}
               >

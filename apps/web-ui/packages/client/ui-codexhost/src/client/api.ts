@@ -89,8 +89,10 @@ import type {
   WebBackgroundState,
   WebFileDiff,
   WebRelayState,
+  WebRelayV2Node,
   WebTailscaleState,
   WebThreadMarkdownResult,
+  WebThreadTreeDetachResult,
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -130,7 +132,11 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, args: Record<string, unknown>): Promise<T> {
+async function call<T>(
+  method: string,
+  args: Record<string, unknown>,
+  options?: { readonly signal?: AbortSignal },
+): Promise<T> {
   const response = await fetch(`api/${method}`, {
     method: "POST",
     credentials: "same-origin",
@@ -141,6 +147,7 @@ async function call<T>(method: string, args: Record<string, unknown>): Promise<T
       method,
       payload: { args },
     }),
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
@@ -716,6 +723,8 @@ export async function copyText(text: string): Promise<void> {
 export const accessTokenApi = {
   relay: async (enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState> =>
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
+  probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>
+    call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>
     call<RelayMigrateToV2Result>(
       RELAY_MIGRATE_TO_V2_METHOD,
@@ -792,6 +801,14 @@ export const turnDiffsApi = {
 export const threadMarkdownApi = {
   read: (sessionId: string): Promise<WebThreadMarkdownResult> =>
     call<WebThreadMarkdownResult>("codexhost/threadMarkdown", {
+      request: { sessionId },
+    }),
+};
+
+/** Detach a delegated child Thread from its parent so it stands as a top-level root. */
+export const threadTreeApi = {
+  detachParent: (sessionId: string): Promise<WebThreadTreeDetachResult> =>
+    call<WebThreadTreeDetachResult>("codexhost/detachThreadParent", {
       request: { sessionId },
     }),
 };
@@ -915,8 +932,11 @@ export const remotePeersApi = {
     ),
   setLocalName: async (name: string | null): Promise<RemotePeerSetLocalNameResult> =>
     call<RemotePeerSetLocalNameResult>(REMOTE_PEERS_METHODS.setLocalName, { name }),
-  switchTarget: async (peerId: string): Promise<RemotePeerSwitchTargetResult> =>
-    call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }),
+  switchTarget: async (
+    peerId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<RemotePeerSwitchTargetResult> =>
+    call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }, options),
   upgrade: async (input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult> =>
     call<RemotePeerUpgradeResult>(
       REMOTE_PEERS_METHODS.upgrade,

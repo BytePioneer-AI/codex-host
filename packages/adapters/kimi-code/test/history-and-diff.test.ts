@@ -428,6 +428,79 @@ describe("Kimi Code History & Diff", () => {
       });
     });
 
+    it("falls back to latest model call input instead of cumulative input when context counts are absent", () => {
+      const calls = [
+        { inputOther: 12_000, output: 100, inputCacheRead: 28_000, inputCacheCreation: 0 },
+        { inputOther: 10_000, output: 120, inputCacheRead: 32_000, inputCacheCreation: 0 },
+        { inputOther: 9_000, output: 80, inputCacheRead: 36_000, inputCacheCreation: 0 },
+        { inputOther: 8_000, output: 150, inputCacheRead: 40_000, inputCacheCreation: 0 },
+        { inputOther: 7_000, output: 110, inputCacheRead: 41_497, inputCacheCreation: 0 },
+        { inputOther: 8_640, output: 140, inputCacheRead: 46_000, inputCacheCreation: 0 },
+      ];
+      const wire = calls
+        .map((usage) => JSON.stringify({ type: "usage.record", turnId: 0, usage }))
+        .join("\n");
+
+      const usage = extractKimiUsageFromWireLog(wire, 262_144);
+      expect(usage).toEqual({
+        inputTokens: 54_640,
+        outputTokens: 700,
+        cachedInputTokens: 223_497,
+        cacheWriteInputTokens: 0,
+        totalTokens: 278_837,
+        contextUsedTokens: 54_640,
+        contextWindowTokens: 262_144,
+        contextUsagePercent: (54_640 / 262_144) * 100,
+        cacheHitRatePercent: (223_497 / 278_137) * 100,
+      });
+    });
+
+    it("prefers explicit token_counting context counts over the latest usage.record input", () => {
+      const wire = [
+        JSON.stringify({
+          type: "usage.record",
+          turnId: 0,
+          usage: { inputOther: 12_000, output: 100, inputCacheRead: 28_000, inputCacheCreation: 0 },
+        }),
+        JSON.stringify({
+          type: "usage.record",
+          turnId: 0,
+          usage: { inputOther: 8_640, output: 140, inputCacheRead: 46_000, inputCacheCreation: 0 },
+        }),
+        JSON.stringify({
+          type: "token_counting.measured",
+          tokens: 55_000,
+        }),
+      ].join("\n");
+
+      const usage = extractKimiUsageFromWireLog(wire, 262_144);
+      expect(usage?.contextUsedTokens).toBe(55_000);
+      expect(usage?.contextUsagePercent).toBe((55_000 / 262_144) * 100);
+      expect(usage?.inputTokens).toBe(20_640);
+      expect(usage?.cachedInputTokens).toBe(74_000);
+      expect(usage?.totalTokens).toBe(94_880);
+    });
+
+    it("keeps last non-zero call input when a later usage.record omits input counts", () => {
+      const wire = [
+        JSON.stringify({
+          type: "usage.record",
+          turnId: 0,
+          usage: { inputOther: 10_000, output: 100, inputCacheRead: 40_000, inputCacheCreation: 0 },
+        }),
+        JSON.stringify({
+          type: "usage.record",
+          turnId: 0,
+          usage: { output: 50 },
+        }),
+      ].join("\n");
+
+      const usage = extractKimiUsageFromWireLog(wire, 262_144);
+      expect(usage?.contextUsedTokens).toBe(50_000);
+      expect(usage?.contextUsagePercent).toBe((50_000 / 262_144) * 100);
+      expect(usage?.outputTokens).toBe(150);
+    });
+
     it("returns null when wire log contains no usage records", () => {
       expect(extractKimiUsageFromWireLog("", 200_000)).toBeNull();
       expect(extractKimiUsageFromWireLog('{"type":"metadata"}', 200_000)).toBeNull();

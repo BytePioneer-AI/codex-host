@@ -28,10 +28,14 @@ export function DeveloperToolsRow({
   const [failed, setFailed] = useState(false);
   return (
     <div className={css.row}>
-      <div>
+      <div className={css.text}>
         <div className={css.title}>{t("developerTools.title")}</div>
         <div className={css.description}>{t("developerTools.description")}</div>
-        {failed && <div role="alert">{t("developerTools.error")}</div>}
+        {failed && (
+          <div className={css.error} role="alert">
+            {t("developerTools.error")}
+          </div>
+        )}
       </div>
       <Switch
         checked={enabled}

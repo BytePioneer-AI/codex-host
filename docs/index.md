@@ -110,6 +110,12 @@
 | --- | --- |
 | [`harnesses/hermes/hermes-capabilities.md`](harnesses/hermes/hermes-capabilities.md) | Hermes Gateway-only 会话、提问、Thinking、精确派生、协作发现及原生只读导入边界；维护 Hermes Adapter 时阅读。 |
 
+### Kiro CLI
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/kiro/kiro-harness-integration.md`](harnesses/kiro/kiro-harness-integration.md) | Kiro CLI ACP v3 预装插件：轻量可用性探测、站内社交/Pro 登录与 `auth_kv` 隔离、流式思考、原生 Fork/回滚、无状态历史快照、账号额度、`update` 更新管理与无人值守边界；维护 Kiro Adapter 时阅读。 |
+
 ### MiniMax Code
 
 | 文档 | 内容与阅读时机 |

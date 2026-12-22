@@ -11,6 +11,7 @@
  * client plugin is a type.
  */
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-resources/client";
@@ -20,6 +21,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {} from "@deepseek-ai/dsh-api-gateway/client";
 import type {} from "@deepseek-ai/dsh-api-workspace-files/remote";
 import type { WorkspaceFileParams } from "@deepseek-ai/dsh-api-workspace-files/client";
+import type { PreviewPanelComposer } from "./preview-selection.ts";
 import { TextPreview } from "./TextPreview.tsx";
 import type { TextPreviewInjected } from "./TextPreview.tsx";
 import { TextTitle } from "./TextTitle.tsx";
@@ -29,9 +31,9 @@ import {
 } from "./OpenOriginalFileMenuItem.tsx";
 import { TEXTPREVIEW_ID, textDefinition } from "./definition.ts";
 import { textFace } from "./face.ts";
-import { createReadPage, createWriteWorkspaceFile } from "./rpc.ts";
+import { createReadPage, createWriteWorkspaceFile, type SessionFile } from "./rpc.ts";
 import { createTextStore } from "./store.ts";
-import { en, zh } from "./locales.ts";
+import { en, zh, type SidebarDocumentPreviewKey } from "./locales.ts";
 import { DocumentPreviewRegistry } from "./document/registry.ts";
 import { documentTabInfoFactory } from "./document/contract.ts";
 import { apply as registerText } from "./text/index.ts";
@@ -74,6 +76,8 @@ declare module "@deepseek-ai/cordis" {
   interface Context {
     /** File-extension renderer registrations, independent from their keyed document bodies. */
     documentPreviews: DocumentPreviewRegistry;
+    /** Optional main-panel destination for file quotes and comments. */
+    previewPanelComposer: PreviewPanelComposer;
   }
 }
 
@@ -90,7 +94,7 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface LocaleNamespaceMap {
     /** Text-preview progress, paging, change, control, and failure lines. */
-    sidebarDocumentPreview: import("./locales.ts").SidebarDocumentPreviewKey;
+    sidebarDocumentPreview: SidebarDocumentPreviewKey;
   }
 }
 
@@ -128,7 +132,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-sidebar-documentpreview: dictionaries");
 
   const openExternal = async (
-    sessionId: import("@deepseek-ai/dsh-session/types").SessionId,
+    sessionId: SessionId,
     path: string,
     signal?: AbortSignal,
   ): Promise<void> => {
@@ -152,7 +156,7 @@ export function apply(ctx: ClientContext): void {
   );
 
   const store = createTextStore();
-  const readAllBytes = (file: import("./rpc.ts").SessionFile, signal: AbortSignal) =>
+  const readAllBytes = (file: SessionFile, signal: AbortSignal) =>
     ctx.remote.workspaceFiles.readBytes(file.sessionId, file.path, {}, signal);
   const writeFile = createWriteWorkspaceFile();
   const face = textFace(createReadPage(ctx.remote), readAllBytes, ctx.resources);
@@ -182,6 +186,7 @@ export function apply(ctx: ClientContext): void {
             },
             inject: (sessionId, actions): TextPreviewInjected => ({
               ...face(sessionId, actions),
+              panelComposer: ctx.get("previewPanelComposer"),
               openExternal,
               writeFile,
               readAllBytes,

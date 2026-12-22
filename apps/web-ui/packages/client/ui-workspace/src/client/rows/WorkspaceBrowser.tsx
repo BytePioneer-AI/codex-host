@@ -66,6 +66,7 @@ import {
   IconQueueOutlineRegular,
   Menu,
   Modal,
+  Skeleton,
   Toast,
   Tooltip,
   usePhoneSidebar,
@@ -143,6 +144,7 @@ import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
   isManageableCustomSection,
+  orderSectionThreadIds,
   type SectionMoveOutcome,
   type SectionMovePayload,
 } from "./section-dnd.ts";
@@ -200,6 +202,8 @@ const EXPAND_SLIDE_MS = 300;
 const SEARCH_DEBOUNCE_MS = 250;
 /** `session.search` wire bound, measured in JavaScript UTF-16 code units. */
 const SEARCH_QUERY_MAX_CODE_UNITS = 500;
+/** Staggered placeholder widths for the initial pending sidebar session list. */
+const PENDING_SKELETON_WIDTHS = ["72%", "58%", "84%", "64%", "76%"] as const;
 /** Keep controlled input and RPC payload inside the session.search wire contract. */
 function sanitizeSearchQuery(value: string): string {
   const withoutNul = value.replaceAll("\0", "");
@@ -699,6 +703,10 @@ type SessionTreeProps = Pick<
     setAllWorkspacesShown: (shown: boolean) => void;
     /** Project order inside each section; `activity` also locks manual project reordering. */
     projectOrderBy: ProjectOrderBy;
+    /** Session order inside workspaces and custom sections (`updated` disables same-section manual reorder). */
+    orderBy: SessionOrderBy;
+    /** Subtree-recency summaries matching workspace ordering when `orderBy === "updated"`. */
+    recencySummaries?: SessionListState["byId"];
     /** Explicit persisted group expansion keyed by Workspace identity. */
     groupExpansion: Readonly<Record<string, boolean>>;
     /** Persist one Workspace group's expansion. */
@@ -853,6 +861,8 @@ function SessionTree({
   insertWorkspaceBefore,
   moveWorkspaceToSection,
   projectOrderBy,
+  orderBy,
+  recencySummaries,
   groupExpansion,
   setGroupExpanded,
   sectionExpansion,
@@ -968,8 +978,19 @@ function SessionTree({
         statuses,
         sectionExpansion,
         visibleForestRoots,
+        orderBy,
+        recencySummaries,
       ),
-    [nativeSections, list, rowState, statuses, sectionExpansion, visibleForestRoots],
+    [
+      nativeSections,
+      list,
+      rowState,
+      statuses,
+      sectionExpansion,
+      visibleForestRoots,
+      orderBy,
+      recencySummaries,
+    ],
   );
   const visibleSectionRows = useMemo(
     () =>
@@ -983,6 +1004,7 @@ function SessionTree({
   );
   const sectionDrag = useSectionDrag({
     enabled: finePointer && moveSessionToSection !== undefined && nativeSections.length > 0,
+    orderBy,
     nativeSections,
     visibleSectionRows,
     nativeThreadIds,
@@ -1782,11 +1804,11 @@ function SessionTree({
           <div
             role="group"
             className={css.groupSessions}
-            // A 16px folder slot plus its 6px gap: child glyphs start at the
-            // project's title edge. Keep the same inherited indent for exit clones.
+            // Indent child rows 12px beneath their Workspace folder so leading
+            // icons stay anchored to the folder without double-indenting titles.
             style={
               {
-                "--dsh-workspace-indent": workspaceId === undefined ? "0px" : "22px",
+                "--dsh-workspace-indent": workspaceId === undefined ? "0px" : "12px",
               } as CSSProperties
             }
             onDragOver={
@@ -2348,16 +2370,20 @@ function nativeSectionLayout(
   statuses: SessionStatuses,
   expansion: SessionTreeProps["sectionExpansion"],
   precomputedRoots?: ReadonlyMap<SessionId, SessionNode>,
+  orderBy: SessionOrderBy = "manual",
+  recencySummaries?: SessionListState["byId"],
 ) {
   if (!sections.length) return [];
   const roots =
     precomputedRoots ??
     new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node]));
   const placed = new Set<SessionId>();
+  const summaries = recencySummaries ?? list.byId;
   return sections.map((section) => {
     const { id, threadIds } = section;
     const key = nativeSectionOrderKey(id);
-    const rows = threadIds.flatMap((threadId) => {
+    const orderedIds = orderSectionThreadIds(threadIds, orderBy, summaries);
+    const rows = orderedIds.flatMap((threadId) => {
       const row = roots.get(threadId);
       if (!row || row.pinned || placed.has(threadId)) return [];
       placed.add(threadId);
@@ -3959,8 +3985,18 @@ function WorkspaceBrowserContent({
           itself is wide-only. */}
       <div className={css.listArea}>
         {wide && list.phase === "pending" && (
-          <div className={css.empty} role="status">
-            {t("sessions.loading")}
+          <div
+            className={css.pendingSkeleton}
+            role="status"
+            aria-busy="true"
+            aria-label={t("sessions.loading")}
+          >
+            <span className={css.srOnly}>{t("sessions.loading")}</span>
+            {PENDING_SKELETON_WIDTHS.map((barWidth, index) => (
+              <span key={index} className={css.pendingSkeletonRow} aria-hidden="true">
+                <Skeleton width={barWidth} height={11} radius="var(--dsw-radius-xs)" />
+              </span>
+            ))}
           </div>
         )}
         {wide &&
@@ -4029,6 +4065,8 @@ function WorkspaceBrowserContent({
               canStartProjectless={scopedCanStartProjectless}
               workspaceReady={workspaceReady}
               projectOrderBy={projectOrderBy}
+              orderBy={orderBy}
+              recencySummaries={threadOrder.summaries}
               animationResetKey={animationResetKey}
               groupExpansion={groupExpansion}
               setGroupExpanded={actions.setGroupExpanded}

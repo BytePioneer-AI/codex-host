@@ -18,7 +18,10 @@ import {
   type StateDotState,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
+import {
+  resolveRemotePeerColor,
+  type RemotePeerColor,
+} from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { GroupStore } from "./store.ts";
 import { deriveRoomActivity, formatGroupRelativeTime, roomRemoteHostSummaries } from "./derive.ts";
@@ -30,6 +33,50 @@ export interface GroupSidebarRowFace {
   readonly sessionsList: HostObservable<SessionListState>;
   readonly sessionStatus: HostObservable<SessionStatusSnapshot>;
   readonly groupPanelId: string;
+}
+
+interface GroupRemoteGlobeSpec {
+  readonly color: RemotePeerColor;
+  readonly state: string;
+  readonly label: string;
+  readonly hostCount: number;
+}
+
+function resolveGroupRemoteGlobe(
+  room: GroupRoom,
+  mixedRemoteHosts: ReturnType<typeof roomRemoteHostSummaries>,
+): GroupRemoteGlobeSpec | null {
+  if (room.remote !== undefined) {
+    return {
+      color: resolveRemotePeerColor(room.remote.hostId, room.remote.color),
+      state: room.remote.state ?? "connected",
+      label: room.remote.displayName,
+      hostCount: 1,
+    };
+  }
+  if (mixedRemoteHosts.length === 1) {
+    const host = mixedRemoteHosts[0]!;
+    const state = host.online
+      ? (host.state ?? "connected")
+      : host.state !== undefined && host.state !== "connected"
+        ? host.state
+        : "offline";
+    return {
+      color: resolveRemotePeerColor(host.hostId!, host.color),
+      state,
+      label: host.displayName,
+      hostCount: 1,
+    };
+  }
+  if (mixedRemoteHosts.length > 1) {
+    return {
+      color: "slate",
+      state: mixedRemoteHosts.every((host) => !host.online) ? "offline" : "connected",
+      label: mixedRemoteHosts.map((host) => host.displayName).join(", "),
+      hostCount: mixedRemoteHosts.length,
+    };
+  }
+  return null;
 }
 
 export interface GroupSidebarRowViewProps
@@ -82,6 +129,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
 
   const activity = deriveRoomActivity(room, list, statuses);
   const mixedRemoteHosts = roomRemoteHostSummaries(room);
+  const remoteGlobe = showHost ? resolveGroupRemoteGlobe(room, mixedRemoteHosts) : null;
   const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
   const timeText =
     placement === "recent" ? formatGroupRelativeTime(room.updatedAt, Date.now(), t) : null;
@@ -185,8 +233,27 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
         }
       }}
     >
-      <span className={css.avatarSlot}>
+      <span className={css.avatarSlot} title={remoteGlobe?.label}>
         <GroupAvatarStack members={room.members} avatar={room.avatar} size="xs" />
+        {remoteGlobe !== null && (
+          <span
+            className={css.remoteHostGlobe}
+            data-group-remote-globe=""
+            data-color={remoteGlobe.color}
+            data-state={remoteGlobe.state}
+            data-group-remote-hosts={
+              remoteGlobe.hostCount > 1 ? String(remoteGlobe.hostCount) : undefined
+            }
+            aria-hidden="true"
+          >
+            {/* ui-style-allow: matches 12x12 RemoteFolderGlobe micro-globe in ui-workspace/Rows.tsx */}
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+              <circle cx="6" cy="6" r="4.6" stroke="currentColor" strokeWidth="1.2" />
+              <ellipse cx="6" cy="6" rx="2.1" ry="4.6" stroke="currentColor" strokeWidth="1.05" />
+              <path d="M1.6 6h8.8" stroke="currentColor" strokeWidth="1.05" />
+            </svg>
+          </span>
+        )}
       </span>
       <span
         className={css.title}
@@ -200,47 +267,6 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       >
         {room.title}
       </span>
-      {showHost && room.remote !== undefined && (
-        <span
-          className={css.remoteHostBadge}
-          data-color={resolveRemotePeerColor(room.remote.hostId, room.remote.color)}
-          title={room.remote.displayName}
-        >
-          <span className={css.remoteHostDot} aria-hidden="true" />
-          <span className={css.remoteHostName}>{room.remote.displayName}</span>
-        </span>
-      )}
-      {showHost && room.remote === undefined && mixedRemoteHosts.length === 1 && (
-        <span
-          className={css.remoteHostBadge}
-          data-color={resolveRemotePeerColor(
-            mixedRemoteHosts[0]!.hostId!,
-            mixedRemoteHosts[0]!.color,
-          )}
-          data-group-sidebar-mixed-hosts="1"
-          title={mixedRemoteHosts[0]!.displayName}
-        >
-          <span className={css.remoteHostDot} aria-hidden="true" />
-          <span className={css.remoteHostName}>{mixedRemoteHosts[0]!.displayName}</span>
-        </span>
-      )}
-      {showHost && room.remote === undefined && mixedRemoteHosts.length > 1 && (
-        <span
-          className={css.mixedHostBadge}
-          data-group-sidebar-mixed-hosts={String(mixedRemoteHosts.length)}
-          title={mixedRemoteHosts.map((h) => h.displayName).join(", ")}
-        >
-          {mixedRemoteHosts.slice(0, 3).map((host) => (
-            <span
-              key={host.hostId}
-              className={css.mixedHostDot}
-              data-color={resolveRemotePeerColor(host.hostId!, host.color)}
-              aria-hidden="true"
-            />
-          ))}
-          <span>+{mixedRemoteHosts.length}</span>
-        </span>
-      )}
       <span
         className={css.trailing}
         onClick={(event) => {

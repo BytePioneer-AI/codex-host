@@ -8,6 +8,10 @@
 export { Button } from "./Button.tsx";
 export type { ButtonVariant } from "./Button.tsx";
 export { Input } from "./Input.tsx";
+export { NumberInput } from "./NumberInput.tsx";
+export type { NumberInputProps } from "./NumberInput.tsx";
+export { ColorPickerPanel } from "./ColorPickerPanel.tsx";
+export type { ColorPickerPanelProps, ColorPreset } from "./ColorPickerPanel.tsx";
 export { Textarea } from "./Textarea.tsx";
 export type { TextareaProps } from "./Textarea.tsx";
 export { SelectField } from "./SelectField.tsx";
@@ -45,6 +49,8 @@ export type {
 export { MenuSurface } from "./MenuSurface.tsx";
 export type { MenuSurfaceProps } from "./MenuSurface.tsx";
 export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
+export { BottomSheet } from "./BottomSheet.tsx";
+export type { BottomSheetProps } from "./BottomSheet.tsx";
 export { Modal } from "./Modal.tsx";
 export { RiskConfirmation } from "./RiskConfirmation.tsx";
 export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";
@@ -98,6 +104,8 @@ export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export { Skeleton } from "./Skeleton.tsx";
+export type { SkeletonProps } from "./Skeleton.tsx";
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
 export { ApprovalCard, partitionApprovalCardActions } from "./ApprovalCard.tsx";
 export type {
@@ -310,6 +318,7 @@ export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
 export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
 export { usePresenceExit } from "./usePresenceExit.ts";
 export type { PresenceExitState } from "./usePresenceExit.ts";
+export { observeCapsLockComposition, bindCapsLockTextarea } from "./caps-lock-composition.ts";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
 export {
@@ -381,7 +390,10 @@ export {
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureExactBlockHeight,
+  measureVirtualRowHeight,
   OLDER_HISTORY_PREFETCH_PX,
+  readResizeObserverBoxSize,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
 } from "./chat-scroll/virtual-helpers.ts";
+export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";

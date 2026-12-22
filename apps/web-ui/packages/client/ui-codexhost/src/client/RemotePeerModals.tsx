@@ -1053,53 +1053,63 @@ export function AddPeerModal({
                 </span>
                 <ChevronDownIcon className={css.projectsChevron} expanded={projectsExpanded} />
               </button>
-              {projectsExpanded && (
-                <div id={projectsListId} className={css.projectsBody}>
-                  <div className={css.projectsToolbar}>
-                    <button
-                      type="button"
-                      className={css.projectsAction}
-                      disabled={adding || allProjectsSelected}
-                      onClick={() =>
-                        setSelectedProjectIds(new Set(probedProjects.map((project) => project.id)))
-                      }
-                    >
-                      {t("remotePeers.projectsScope.selectAll")}
-                    </button>
-                    <button
-                      type="button"
-                      className={css.projectsAction}
-                      disabled={adding || selectedCount === 0}
-                      onClick={() => setSelectedProjectIds(new Set())}
-                    >
-                      {t("remotePeers.projectsScope.clear")}
-                    </button>
-                  </div>
-                  <div className={css.projectsList}>
-                    {probedProjects.map((project) => {
-                      const checked =
-                        selectedProjectIds === null || selectedProjectIds.has(project.id);
-                      return (
-                        <Checkbox
-                          key={project.id}
-                          size="sm"
-                          checked={checked}
-                          disabled={adding}
-                          title={project.path}
-                          className={css.projectRow}
-                          onChange={() => toggleProjectSelection(project.id)}
-                          label={
-                            <span className={css.projectText}>
-                              <span className={css.projectName}>{project.name}</span>
-                              <span className={css.projectPath}>{project.path}</span>
-                            </span>
-                          }
-                        />
-                      );
-                    })}
+              <div
+                id={projectsListId}
+                className={css.projectsCollapse}
+                data-open={projectsExpanded ? "true" : "false"}
+                aria-hidden={!projectsExpanded}
+                inert={!projectsExpanded || undefined}
+              >
+                <div className={css.projectsCollapseInner}>
+                  <div className={css.projectsBody}>
+                    <div className={css.projectsToolbar}>
+                      <button
+                        type="button"
+                        className={css.projectsAction}
+                        disabled={adding || allProjectsSelected}
+                        onClick={() =>
+                          setSelectedProjectIds(
+                            new Set(probedProjects.map((project) => project.id)),
+                          )
+                        }
+                      >
+                        {t("remotePeers.projectsScope.selectAll")}
+                      </button>
+                      <button
+                        type="button"
+                        className={css.projectsAction}
+                        disabled={adding || selectedCount === 0}
+                        onClick={() => setSelectedProjectIds(new Set())}
+                      >
+                        {t("remotePeers.projectsScope.clear")}
+                      </button>
+                    </div>
+                    <div className={css.projectsList}>
+                      {probedProjects.map((project) => {
+                        const checked =
+                          selectedProjectIds === null || selectedProjectIds.has(project.id);
+                        return (
+                          <Checkbox
+                            key={project.id}
+                            size="sm"
+                            checked={checked}
+                            disabled={adding}
+                            title={project.path}
+                            className={css.projectRow}
+                            onChange={() => toggleProjectSelection(project.id)}
+                            label={
+                              <span className={css.projectText}>
+                                <span className={css.projectName}>{project.name}</span>
+                                <span className={css.projectPath}>{project.path}</span>
+                              </span>
+                            }
+                          />
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
-              )}
+              </div>
             </div>
           )}
 

@@ -2,8 +2,34 @@ import { describe, expect, it } from "vitest";
 
 import { compactDelegationOutput, jsonDelegationOutput } from "../src/delegation-cli-output.js";
 import { textDelegationOutput } from "../src/delegation-cli-text.js";
+import { parseThreadReferenceInput, remoteThreadLink } from "../src/remote-peer-delegation.js";
 
 describe("compact delegation output", () => {
+  it.each([undefined, "local", "remote-peer:b"])(
+    "round-trips opaque Thread IDs in compact output for host %s",
+    (hostId) => {
+      const threadId = "child）(%!.";
+      const encodedId = "child%EF%BC%89%28%25%21%2E";
+      const href = hostId
+        ? `thread://${encodedId}?hostId=${encodeURIComponent(hostId)}`
+        : `codex://threads/${encodedId}`;
+      const output = compactDelegationOutput("thread read", {
+        threadId,
+        hostId,
+        harnessId: "pi",
+        status: "completed",
+        result: { availability: "unavailable" },
+        progress: [],
+      });
+      expect(output).toHaveProperty("thread", href);
+      expect(parseThreadReferenceInput(href)).toEqual({
+        threadId,
+        ...(hostId ? { hostId } : {}),
+      });
+      expect(parseThreadReferenceInput(threadId)).toEqual({ threadId });
+      if (hostId) expect(remoteThreadLink(threadId, hostId)).toBe(href);
+    },
+  );
   it.each([
     ["running", { availability: "pending" }],
     ["failed", { availability: "unavailable", message: "Provider rejected the request" }],

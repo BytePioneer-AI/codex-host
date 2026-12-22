@@ -695,3 +695,57 @@ fn web_ssh_handshake_help_supports_direct_and_npm_injected_options() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn internal_exec_disclaimed_validates_arguments_and_replaces_process_in_place() {
+    use std::process::Stdio;
+
+    for invalid in [
+        &["internal", "exec-disclaimed"][..],
+        &["internal", "exec-disclaimed", "/bin/echo"][..],
+        &["internal", "exec-disclaimed", "--"][..],
+        &["internal", "exec-disclaimed", "--", "relative/echo"][..],
+    ] {
+        let output = Command::new(launcher_path())
+            .args(invalid)
+            .output()
+            .expect("run invalid exec-disclaimed");
+        assert!(!output.status.success(), "{invalid:?}");
+    }
+
+    let mut child = Command::new(launcher_path())
+        .args([
+            "internal",
+            "exec-disclaimed",
+            "--",
+            "/bin/sh",
+            "-c",
+            "body=$(cat); printf 'PID:%s ARG:%s BODY:%s' \"$$\" \"$1\" \"$body\"; exit 17",
+            "--",
+            "--help",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn exec-disclaimed");
+    let spawned_pid = child.id();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"payload")
+        .expect("write stdin");
+    let output = child.wait_with_output().expect("wait exec-disclaimed");
+    assert_eq!(output.status.code(), Some(17));
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("PID:{spawned_pid} ARG:--help BODY:payload")
+    );
+}

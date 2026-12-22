@@ -164,9 +164,10 @@ export interface TreeView {
    */
   excludePinned?: boolean;
   /**
-   * Omit non-pinned hidden group member sessions from Workspace groups while
-   * keeping Recents unfiltered so `recentSidebarWindow` can derive group order
-   * and activity from all members.
+   * Omit hidden group member sessions (including pinned ones, which remain in
+   * the top Pinned section) from Workspace groups while keeping Recents
+   * unfiltered so `recentSidebarWindow` can derive group order and activity
+   * from all members.
    */
   hiddenSessionIds?: ReadonlySet<string>;
 }
@@ -858,10 +859,9 @@ export function deriveGroups(
   const workspaceRoots =
     view.hiddenSessionIds && view.hiddenSessionIds.size > 0
       ? new Map(
-          pruneThreadTree(
-            [...roots.values()],
-            (node) => !node.pinned && view.hiddenSessionIds!.has(node.id),
-          ).map((node) => [node.id, node]),
+          pruneThreadTree([...roots.values()], (node) => view.hiddenSessionIds!.has(node.id)).map(
+            (node) => [node.id, node],
+          ),
         )
       : roots;
   const groups: GroupNode[] = [];

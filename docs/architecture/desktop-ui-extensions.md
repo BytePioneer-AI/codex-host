@@ -156,6 +156,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - **入口与顶栏按钮**：`showInGuide`（默认 `true`）在右侧栏「开始」页渲染原生入口卡片（排在内置入口之后）；`pinInStrip: true` 在右侧栏顶栏快捷区渲染常驻切换按钮，快捷区带最大宽度与横向滚动约束，窄分栏与移动端下始终保证内置分栏/全屏/收起按钮可达；支持通过 `openTab` / `toggleTab` 传入 `params` 并自动展开折叠中的右侧栏。
   - **上下文、样式与图标白名单**：`render(container, context)` 接收独立子容器（提供 `--cx-page-*` 语义主题变量）与 `context`（挂载级 `signal`、`tabId`、`sessionId`、`session`、`onSessionChange`、`params`、`onParamsChange`、`setTitle`、`close`）；`spec.icon` 仅接受当前页面真实 `origin` 下本扩展激活代次的 `api.assets.url(...)` 资产路径或 ≤ 256 KiB 的 `data:image/(png|jpeg|webp|svg+xml)`，并通过 `<img>` 渲染（拒绝外链、`javascript:` 与路径穿越）。
   - **生命周期与兜底**：调用返回 disposer 或扩展禁用、卸载、热更新时，宿主中止所有挂载 `signal`、执行清理、释放动态标题覆盖、关闭所有已采纳会话中打开的对应标签并移除快捷按钮；若跨刷新持久化布局中残留未启用或已卸载扩展的标签记录，宿主优雅回退至原生不可用占位并允许关闭，不影响其余内置标签。
+- **读取宿主菜单 / 列表 DOM 时须跳过 `aria-hidden="true"` 的装饰节点**：`SlidingListHighlight`（`apps/web-ui/packages/client/ui-primitives`）会在菜单/列表容器首位渲染一个 `<span aria-hidden="true">` 滑动高亮指示条，它不是可交互条目。需要解析宿主菜单结构的 Web 扩展（例如接管输入框的模型与推理等级菜单）应跳过 `aria-hidden="true"` 的子节点，再按语义选择器读取条目：模型列表中的 `[role="none"]` 只是行包装节点，既没有 `aria-checked` 也不绑定选择操作，选中状态与点击都必须落在它内部的 `[role="menuitemradio"]` 按钮上；把包装节点当条目读取或调用 `click()` 选不到模型。按 `children[i]` 固定下标取值、或要求容器内每个子节点都是条目的写法，在装饰节点出现后会直接失效。无法识别结构时应回退宿主原生界面，而不是阻断宿主菜单；宿主私有 DOM 不承诺跨版本兼容。
 
 ## 单实例 Node 后端（`backend`）
 
@@ -178,7 +179,7 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | `ctx.windows.clickThroughSupported` | 当前宿主显示服务是否支持基于全局光标坐标的透明区域点击穿透。macOS、Windows 与 Linux X11 为 `true`（当 `available` 为 `true`）；**Linux Wayland 为 `false`**。 |
 | `ctx.windows.open({ url, width, height })` | 为当前扩展后端幂等地打开单个无边框、透明、置顶、跳过任务栏的受管原生浮窗。仅接受显式端口且无 userinfo 的 `http://127.0.0.1:<port>/...`，逻辑宽高限定在 `96..=640`；更换 URL 需先 `close()` 再 `open()`。 |
 | `ctx.windows.close()` | 关闭当前扩展后端持有的原生浮窗。扩展禁用、更新、卸载、异常退出及共享 Host 退出时都会自动销毁窗口并回收进程树。 |
-| `ctx.windows.showHost(route?)` | 唤起并导航**独立 CodexHost Desktop Shell** 主窗口（不会控制独立的官方 Codex Desktop 进程）。仅允许根相对路径 `/`、`/?...` 或 `/#...`（≤ 2048 字符，禁止控制字符、空白、反斜杠及 `token` 查询参数），自动保留主壳已有 Web 登录态。 |
+| `ctx.windows.showHost(route?)` | 唤起并导航**独立 CodexHost Desktop Shell** 主窗口（不会控制独立的官方 Codex Desktop 进程）。仅允许根相对路径 `/`、`/?...` 或 `/#...`（≤ 2048 字符，禁止控制字符、空白、反斜杠及 `token` 查询参数），自动保留主壳已有 Web 登录态。主窗口显示主 Web 应用时，带非空 `session` 或 `room` 且 fragment 为空或仅含 `sidechat=...` 的路由（如 `/?session=...`、`/?room=...`、`/?session=...#sidechat=...`）在页内免刷新切换。应用启动或 Host 连接未就绪时只保留最后一次目标。其他 fragment（如 `#settings`）以及从登录页或 `/extensions` 恢复页发起的切换会触发完整导航。 |
 
 #### 活动摘要生命周期与状态语义
 

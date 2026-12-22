@@ -56,13 +56,18 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .iconButton:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.iconButton:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .iconButton:disabled {
@@ -344,7 +349,7 @@
 }
 
 .stateText[data-state="connecting"] {
-  color: var(--dsw-alias-state-warning-primary, #c27803);
+  color: var(--dsw-alias-state-warn-label);
 }
 
 .stateText[data-state="auth-error"] {
@@ -442,7 +447,7 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  color: var(--dsw-alias-state-warning-primary, #d97706);
+  color: var(--dsw-alias-state-warn-primary);
   opacity: 0.85;
 }
 
@@ -594,10 +599,17 @@
   line-height: 1;
   font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .peerUpdateRetryBtn:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.peerUpdateRetryBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .peerUpdateRetryBtn:disabled {
@@ -617,11 +629,19 @@
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .peerUpdateDismissBtn:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.peerUpdateDismissBtn:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .actionNotice {
@@ -706,6 +726,85 @@
   white-space: nowrap;
 }
 
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.peerSkeletonRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 58px;
+  box-sizing: border-box;
+  padding: 10px 14px;
+}
+
+.peerSkeletonRow + .peerSkeletonRow {
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.peerSkeletonText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.peerSkeletonBlock {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--dsw-alias-bg-skeleton) 25%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent) 50%,
+    var(--dsw-alias-bg-skeleton) 75%
+  );
+  background-size: 200% 100%;
+  animation: peerSkeletonShimmer 1.4s ease-in-out infinite;
+}
+
+.peerSkeletonDot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.peerSkeletonName {
+  width: min(160px, 48%);
+  height: 14px;
+}
+
+.peerSkeletonMeta {
+  width: min(240px, 70%);
+  height: 11px;
+}
+
+.peerSkeletonToggle {
+  flex: none;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+@keyframes peerSkeletonShimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
 .loadingState {
   margin: 0;
   padding: 24px 16px;
@@ -724,7 +823,7 @@
 }
 
 .stateText[data-state="connecting"] {
-  color: var(--dsw-alias-state-warning-primary, #c27803);
+  color: var(--dsw-alias-state-warn-label);
 }
 
 .stateText[data-state="auth-error"] {
@@ -1027,14 +1126,10 @@
   padding: 13px 14px;
   border-radius: 11px;
   border: 1px solid
-    color-mix(
-      in srgb,
-      var(--dsw-alias-state-warning-primary, #d97706) 28%,
-      var(--dsw-alias-border-l2)
-    );
+    color-mix(in srgb, var(--dsw-alias-state-warn-primary) 28%, var(--dsw-alias-border-l2));
   background: color-mix(
     in srgb,
-    var(--dsw-alias-state-warning-primary, #d97706) 7%,
+    var(--dsw-alias-state-warn-primary) 7%,
     var(--dsw-alias-bg-layer-1)
   );
   min-width: 0;
@@ -1066,8 +1161,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d97706) 15%, transparent);
-  color: var(--dsw-alias-state-warning-primary, #d97706);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 15%, transparent);
+  color: var(--dsw-alias-state-warn-label);
 }
 
 .sshSetupHeroBadge[data-tone="active"] {
@@ -1155,8 +1250,8 @@
 
 .sshSetupStepBadge[data-state="done"] {
   border-color: transparent;
-  color: #16a34a;
-  background: color-mix(in srgb, #16a34a 15%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 15%, transparent);
 }
 
 .sshSetupStepBadge[data-state="error"] {
@@ -1208,7 +1303,7 @@
 .sshSetupStepMeta {
   font-size: 12px;
   line-height: 16px;
-  color: #16a34a;
+  color: var(--dsw-alias-state-success-primary);
 }
 
 .sshSetupError {
@@ -1538,6 +1633,25 @@
 
 .projectsChevron[data-expanded="true"] {
   transform: rotate(180deg);
+}
+
+.projectsCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.projectsCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.projectsCollapseInner {
+  overflow: hidden;
+  min-height: 0;
 }
 
 .projectsBody {
@@ -2075,13 +2189,18 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .reportDismissButton:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.reportDismissButton:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .pairingDetailsCollapse {
@@ -2634,12 +2753,12 @@
 }
 
 .dangerConfirm {
-  background: var(--dsw-alias-state-error-primary);
+  background: var(--dsw-static-red-600);
   color: white;
 }
 
 .dangerConfirm:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 88%, #000);
+  background: color-mix(in srgb, var(--dsw-static-red-600) 88%, #000);
   color: white;
 }
 
@@ -3494,12 +3613,8 @@
 .syncLinkWarnText {
   font-size: 11px;
   line-height: 16px;
-  color: #b45309;
+  color: var(--dsw-alias-state-warn-label);
   white-space: nowrap;
-}
-
-:global(body[data-ds-dark-theme]) .syncLinkWarnText {
-  color: #fbbf24;
 }
 
 .syncEnableRelayBtn {
@@ -3521,13 +3636,18 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .syncEnableRelayBtn:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
   border-color: color-mix(in srgb, var(--dsw-alias-label-primary) 22%, var(--dsw-alias-border-l2));
+}
+
+.syncEnableRelayBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .syncEnableRelayBtn:disabled {
@@ -3559,8 +3679,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .syncEdgePulse {
+  .syncEdgePulse,
+  .spinner,
+  .peerSkeletonBlock {
     animation: none;
+  }
+
+  .peerSkeletonBlock {
+    background: var(--dsw-alias-bg-skeleton);
   }
 
   .syncEdgeGroup,
@@ -3570,7 +3696,14 @@
   .sshAdvancedCollapse,
   .sshAdvancedCollapseInner,
   .pairingDetailsCollapse,
-  .pairingDetailsCollapseInner {
+  .pairingDetailsCollapseInner,
+  .projectsCollapse,
+  .projectsChevron,
+  .iconButton,
+  .peerUpdateRetryBtn,
+  .peerUpdateDismissBtn,
+  .reportDismissButton,
+  .syncEnableRelayBtn {
     transition: none;
   }
 }

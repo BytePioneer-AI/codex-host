@@ -12,6 +12,7 @@ import {
   CLIENT_THREAD_SECTION_MUTATIONS,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_TREE_DETACH_METHOD,
   THREAD_SECTION_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_FIELD,
   THREAD_STEER_STRICT_TARGET_PARAM,
@@ -24,7 +25,9 @@ import {
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
   clientThreadSectionMutationResultSchema,
+  clientThreadTreeDetachResultSchema,
   webThreadMarkdownRequestSchema,
+  webThreadTreeDetachRequestSchema,
   webTurnDiffsRequestSchema,
   webToolOutputReferenceSchema,
   encodeHarnessPluginRoute,
@@ -3063,6 +3066,84 @@ export class ChSessions {
       if (this.drafts.has(id)) return { markdown: "", turnCount: 0 };
       await this.readOwnership(id);
       return readThreadMarkdown(this.host, id);
+    });
+    rpc.register("codexhost/detachThreadParent", async (args) => {
+      const parsed = webThreadTreeDetachRequestSchema.safeParse(requestOf(args));
+      if (!parsed.success)
+        throw new RpcError("session/detach-invalid", "Invalid detach Thread request.");
+      const id = this.id(parsed.data.sessionId);
+      if (this.drafts.has(id)) return { detached: false, previousParentThreadId: null };
+      let priorRow = this.rows.get(id);
+      let priorHarness = this.threads.harnessId(id);
+      let raw: unknown;
+      try {
+        raw = await this.host.request(THREAD_TREE_DETACH_METHOD, { threadId: id });
+      } catch (error) {
+        if (error instanceof RpcError) {
+          const hostCode = (error.details as { hostCode?: unknown } | undefined)?.hostCode;
+          if (hostCode === -32601)
+            throw new RpcError(
+              "session/detach-unsupported",
+              "Host does not support detaching delegated Threads.",
+            );
+          if (/remote peer/i.test(error.message))
+            throw new RpcError("session/detach-peer-forbidden", error.message);
+        }
+        throw error;
+      }
+      const result = clientThreadTreeDetachResultSchema.parse(raw);
+      priorRow = this.rows.get(id) ?? priorRow;
+      priorHarness = this.threads.harnessId(id) ?? priorHarness;
+      const hadCatalog = this.publishedCatalog !== undefined;
+      let refreshed = false;
+      await this.refreshProjects()
+        .then(() => {
+          refreshed = true;
+        })
+        .catch(() => undefined);
+      if (
+        result.detached &&
+        refreshed &&
+        !this.closed &&
+        (!hadCatalog || !this.publishedCatalog?.has(id))
+      ) {
+        const archived = new Set(this.workspaces.localArchivedSessionIds());
+        if (!archived.has(id)) {
+          let row = this.rows.get(id) ?? priorRow;
+          let harnessId = this.threads.harnessId(id) ?? priorHarness;
+          if (!row || !harnessId) {
+            const loaded = await this.readThread(id).catch(() => undefined);
+            if (loaded && loaded.thread.archived !== true) {
+              row = loaded.thread;
+              harnessId = loaded.harnessId;
+            }
+          }
+          if (row && harnessId && !this.closed) {
+            const restored = !this.rows.has(id);
+            if (restored) this.setRow(id, row);
+            if (!this.threads.hasHarness(id)) this.threads.setHarness(id, harnessId);
+            if (restored) await this.syncWorkspace().catch(() => undefined);
+            const currentArchived = new Set(this.workspaces.localArchivedSessionIds());
+            if (!this.closed && !currentArchived.has(id)) {
+              const descendantCounts = this.computeDescendantCounts(currentArchived);
+              const log = this.threads.view(id)?.log;
+              if (log) {
+                for (const [key, value] of Object.entries(
+                  this.catalogProjections(row, descendantCounts),
+                ))
+                  log.setProjection(key, value);
+              } else {
+                this.publishDroppedCatalog(row, descendantCounts);
+              }
+              this.events.emit(
+                "api-session/added",
+                await this.summary(row, harnessId, descendantCounts),
+              );
+            }
+          }
+        }
+      }
+      return result;
     });
     rpc.register("codexhost/resumeInterruptedTurn", async (args) => {
       const { sessionId, turnId } = requestOf<{ sessionId: string; turnId: string }>(args);

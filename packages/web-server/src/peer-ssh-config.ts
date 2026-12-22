@@ -20,56 +20,49 @@ export function expandSshHomePath(value: string, homeDir: string): string {
   return value;
 }
 
-function stripInlineComment(line: string): string {
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-    } else if (ch === "#" && !inQuotes) {
-      return line.slice(0, i);
-    }
-  }
-  return line;
-}
-
-/** Split an SSH config value list, preserving double-quoted tokens. */
+/** OpenSSH accepts both quote styles and starts comments only between arguments. */
 function tokenizeSshArgs(input: string): string[] {
   const tokens: string[] = [];
   let current = "";
-  let inQuotes = false;
+  let quote: string | undefined;
   let hasToken = false;
 
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i]!;
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-      hasToken = true;
+    if (!quote && ch === "#" && !hasToken) break;
+    if (!quote && /\s/u.test(ch)) {
+      if (hasToken) tokens.push(current);
+      current = "";
+      hasToken = false;
       continue;
     }
-    if (!inQuotes && /\s/u.test(ch)) {
-      if (hasToken) {
-        tokens.push(current);
-        current = "";
-        hasToken = false;
-      }
-      continue;
-    }
-    current += ch;
     hasToken = true;
+    const next = input[i + 1];
+    // Keep ordinary backslashes in Windows paths.
+    if (
+      ch === "\\" &&
+      next &&
+      (next === "\\" || next === '"' || next === "'" || (!quote && next === " "))
+    ) {
+      current += next;
+      i += 1;
+    } else if (ch === quote) {
+      quote = undefined;
+    } else if (!quote && (ch === '"' || ch === "'")) {
+      quote = ch;
+    } else {
+      current += ch;
+    }
   }
+  if (quote) return [];
   if (hasToken) tokens.push(current);
   return tokens;
 }
 
-function parseDirective(rawLine: string): { key: string; value: string } | undefined {
-  const cleaned = stripInlineComment(rawLine).trim();
-  if (!cleaned) return undefined;
-  const match = /^([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(.*)$/u.exec(cleaned);
-  if (!match?.[1] || match[2] === undefined) return undefined;
-  const value = match[2].trim();
-  if (!value) return undefined;
-  return { key: match[1].toLowerCase(), value };
+function parseDirective(rawLine: string): { key: string; args: string[] } | undefined {
+  const match = /^([A-Za-z][A-Za-z0-9]*)(?:(?:\s*=\s*|\s+)(.*))?$/u.exec(rawLine.trim());
+  if (!match?.[1]) return undefined;
+  return { key: match[1].toLowerCase(), args: tokenizeSshArgs(match[2] ?? "") };
 }
 
 function globSegmentToRegExp(segment: string): RegExp {
@@ -156,11 +149,6 @@ function isWildcardOrNegatedHost(pattern: string): boolean {
   return pattern.includes("*") || pattern.includes("?") || pattern.startsWith("!");
 }
 
-function unquoteSingleValue(raw: string): string {
-  const tokens = tokenizeSshArgs(raw);
-  return tokens[0] ?? raw.trim();
-}
-
 function parseSshConfigFile(
   filePath: string,
   sshDir: string,
@@ -186,7 +174,7 @@ function parseSshConfigFile(
     if (!directive) continue;
 
     if (directive.key === "include") {
-      for (const pattern of tokenizeSshArgs(directive.value)) {
+      for (const pattern of directive.args) {
         for (const included of expandIncludePattern(pattern, sshDir, homeDir)) {
           parseSshConfigFile(included, sshDir, homeDir, visited, depth + 1, entriesByAlias);
         }
@@ -196,7 +184,7 @@ function parseSshConfigFile(
 
     if (directive.key === "host") {
       activeAliases = [];
-      for (const rawPattern of tokenizeSshArgs(directive.value)) {
+      for (const rawPattern of directive.args) {
         const alias = rawPattern.trim();
         if (!alias || alias.length > 255 || isWildcardOrNegatedHost(alias)) continue;
         if (!entriesByAlias.has(alias)) {
@@ -212,7 +200,7 @@ function parseSshConfigFile(
       continue;
     }
 
-    if (activeAliases.length === 0) continue;
+    if (activeAliases.length === 0 || directive.args.length === 0) continue;
 
     // OpenSSH uses first-match-wins per directive.
     for (const alias of activeAliases) {
@@ -221,21 +209,21 @@ function parseSshConfigFile(
       switch (directive.key) {
         case "hostname": {
           if (entry.hostName === undefined) {
-            const val = unquoteSingleValue(directive.value).slice(0, 255);
+            const val = directive.args[0]!.slice(0, 255);
             if (val) entry.hostName = val;
           }
           break;
         }
         case "user": {
           if (entry.user === undefined) {
-            const val = unquoteSingleValue(directive.value).slice(0, 128);
+            const val = directive.args[0]!.slice(0, 128);
             if (val) entry.user = val;
           }
           break;
         }
         case "port": {
           if (entry.port === undefined) {
-            const parsed = Number.parseInt(unquoteSingleValue(directive.value), 10);
+            const parsed = Number.parseInt(directive.args[0]!, 10);
             if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
               entry.port = parsed;
             }
@@ -244,10 +232,7 @@ function parseSshConfigFile(
         }
         case "identityfile": {
           if (entry.identityFile === undefined) {
-            const val = expandSshHomePath(unquoteSingleValue(directive.value), homeDir).slice(
-              0,
-              1024,
-            );
+            const val = expandSshHomePath(directive.args[0]!, homeDir).slice(0, 1024);
             if (val) entry.identityFile = val;
           }
           break;

@@ -795,8 +795,18 @@ export function RemotePeersPanel({
       )}
 
       {view.kind === "loading" ? (
-        <div className={css.surface}>
-          <p className={css.loadingState}>{t("remotePeers.loading")}</p>
+        <div role="status" aria-busy="true" className={css.surface}>
+          <span className={css.srOnly}>{t("remotePeers.loading")}</span>
+          {[0, 1].map((idx) => (
+            <div key={idx} className={css.peerSkeletonRow} aria-hidden="true">
+              <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonDot}`} />
+              <div className={css.peerSkeletonText}>
+                <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonName}`} />
+                <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonMeta}`} />
+              </div>
+              <span className={`${css.peerSkeletonBlock} ${css.peerSkeletonToggle}`} />
+            </div>
+          ))}
         </div>
       ) : view.kind === "failed" ? (
         <div className={css.errorRow} role="alert">

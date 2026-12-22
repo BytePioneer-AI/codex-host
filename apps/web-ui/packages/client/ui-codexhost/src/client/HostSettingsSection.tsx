@@ -49,6 +49,11 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   --settings-primary-hover: var(--dsw-alias-button-primary-hover, light-dark(#2f2f2f, #ffffff));
   --settings-primary-text: var(--dsw-alias-label-primary-foreground, light-dark(#ffffff, #171717));
   --settings-skeleton: var(--dsw-alias-bg-skeleton, light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 8%)));
+  --settings-danger: var(--dsw-alias-state-error-primary, light-dark(#b42318, #f87171));
+  --settings-danger-bg: color-mix(in srgb, var(--dsw-alias-state-error-primary, #b42318) 8%, transparent);
+  --settings-danger-border: color-mix(in srgb, var(--dsw-alias-state-error-primary, #b42318) 24%, transparent);
+  --settings-backdrop: var(--dsw-alias-bg-mask-1, light-dark(rgb(15 23 42 / 28%), rgb(0 0 0 / 56%)));
+  --settings-modal-border: var(--dsw-alias-border-l3, light-dark(rgb(15 23 42 / 10%), rgb(255 255 255 / 11%)));
   font-family: inherit;
 }
 
@@ -109,8 +114,63 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   .settings-section-label,
   .settings-account-header .settings-section-label,
   .settings-delegation__head .settings-section-label {
-    font-size: 20px;
-    line-height: 28px;
+    display: none;
+  }
+
+  .settings-page-description,
+  .settings-account-header .settings-page-description,
+  .settings-delegation__head .settings-page-description {
+    margin: 0 0 16px;
+  }
+
+  .settings-connection-page-header,
+  .settings-account-header,
+  .settings-delegation__head,
+  .settings-update-header,
+  .settings-about-header,
+  .settings-resources-header {
+    margin-bottom: 16px;
+  }
+
+  .settings-connection-page-header .settings-page-description,
+  .settings-account-header .settings-page-description,
+  .settings-delegation__head .settings-page-description,
+  .settings-update-header .settings-page-description,
+  .settings-about-header .settings-page-description,
+  .settings-resources-header .settings-page-description {
+    margin: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  :host {
+    --settings-bg: Canvas;
+    --settings-sidebar: Canvas;
+    --settings-panel: Canvas;
+    --settings-surface: Canvas;
+    --settings-surface-hover: Highlight;
+    --settings-inset: Canvas;
+    --settings-text: CanvasText;
+    --settings-muted: GrayText;
+    --settings-subtle: GrayText;
+    --settings-border: ButtonBorder;
+    --settings-divider: ButtonBorder;
+    --settings-hover: Highlight;
+    --settings-active: Highlight;
+    --settings-focus: Highlight;
+    --settings-primary: ButtonFace;
+    --settings-primary-hover: Highlight;
+    --settings-primary-text: ButtonText;
+    --settings-skeleton: Canvas;
+    --settings-warning: CanvasText;
+    --settings-warning-bg: Canvas;
+    --settings-warning-border: ButtonBorder;
+    --settings-danger: CanvasText;
+    --settings-danger-bg: Canvas;
+    --settings-danger-border: ButtonBorder;
+    --settings-success: CanvasText;
+    --settings-backdrop: Canvas;
+    --settings-modal-border: ButtonBorder;
   }
 }
 `;
@@ -122,6 +182,34 @@ function getBridgeSheet(): CSSStyleSheet {
     sharedBridgeSheet.replaceSync(WEB_SETTINGS_THEME_BRIDGE_CSS);
   }
   return sharedBridgeSheet;
+}
+
+export function HostSettingsSkeleton({ label }: { readonly label: string }) {
+  return (
+    <div role="status" aria-busy="true" className={css.skeletonWrap}>
+      <span className={css.srOnly}>{label}</span>
+      <div className={css.skeletonHeader} aria-hidden="true">
+        <span className={`${css.skeletonBlock} ${css.skeletonTitle}`} />
+        <span className={`${css.skeletonBlock} ${css.skeletonDesc}`} />
+      </div>
+      <div className={css.skeletonCard} aria-hidden="true">
+        <div className={css.skeletonRow}>
+          <div className={css.skeletonRowText}>
+            <span className={`${css.skeletonBlock} ${css.skeletonLine}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonSubline}`} />
+          </div>
+          <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+        </div>
+        <div className={css.skeletonRow}>
+          <div className={css.skeletonRowText}>
+            <span className={`${css.skeletonBlock} ${css.skeletonLine}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonSubline}`} />
+          </div>
+          <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function HostSettingsSection({
@@ -184,9 +272,7 @@ export function HostSettingsSection({
       {error ? (
         <div className={css.error}>{t("settings.unavailable", { message: error })}</div>
       ) : waitingForPages ? (
-        <p role="status" className={css.loading}>
-          {t("settings.loading")}
-        </p>
+        <HostSettingsSkeleton label={t("settings.loading")} />
       ) : null}
       <div ref={host} className={css.host} />
     </>

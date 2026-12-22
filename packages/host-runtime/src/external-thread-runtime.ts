@@ -1274,20 +1274,7 @@ export class ExternalThreadRuntime {
             return { kind: "external", thread: location.thread, historyFresh: false };
           }
         }
-        const skipInitialSnapshot = options?.skipInitialSnapshot === true;
-        const thread = await this.#restore(location.record, undefined, {
-          ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
-          ...(skipInitialSnapshot ? { skipInitialSnapshot: true } : {}),
-          ...(options?.cwd ? { cwd: options.cwd } : {}),
-          ...(options?.recreateEmptySessionOnNotFound
-            ? { recreateEmptySessionOnNotFound: true }
-            : {}),
-        });
-        return {
-          kind: "external",
-          thread,
-          historyFresh: !skipInitialSnapshot,
-        };
+        return this.#restore(location.record, undefined, options);
       });
     } catch (error) {
       return { kind: "error", error: recoveryError(error) };
@@ -2906,7 +2893,7 @@ export class ExternalThreadRuntime {
       cwd?: string;
       recreateEmptySessionOnNotFound?: boolean;
     },
-  ): Promise<ExternalThread> {
+  ): Promise<Extract<ExternalThreadResolution, { kind: "external" }>> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
     const isDeferredCreate = isDeferredPendingRecord(record);
@@ -2955,7 +2942,7 @@ export class ExternalThreadRuntime {
       );
       const aligned = await this.#alignDetachedSnapshot(record, snapshot.value, undefined, options);
       const sessionId = await this.#repository.sessionTreeId(aligned.record);
-      return this.register({
+      const thread = this.register({
         record: aligned.record,
         session,
         sessionId,
@@ -2964,6 +2951,7 @@ export class ExternalThreadRuntime {
         historicalPlans: aligned.historicalPlans,
         ...(snapshot.value.state ? { restoredState: snapshot.value.state } : {}),
       });
+      return { kind: "external", thread, historyFresh: true };
     }
     const {
       selection: restoredSelection,
@@ -3037,7 +3025,8 @@ export class ExternalThreadRuntime {
     const session = opened.session;
     try {
       let currentRecord = opened.record;
-      if ((isDeferredCreate || recreatedEmpty) && session.initialState.nativeRef) {
+      const createdNewSession = isDeferredCreate || recreatedEmpty;
+      if (createdNewSession && session.initialState.nativeRef) {
         currentRecord = await this.#repository.commitNative(
           currentRecord.hostThreadId,
           session.initialState.nativeRef,
@@ -3048,7 +3037,12 @@ export class ExternalThreadRuntime {
           message: "External Native Session is unavailable",
         });
       }
-      if (options?.skipInitialSnapshot === true) {
+      // Establish the historical Turn identities before admitting live work on an unmapped Session.
+      const canHydrateInBackground =
+        currentRecord.turnMappings.length > 0 &&
+        adapter.readSnapshot !== undefined &&
+        session.supportsIndependentSnapshotRead !== false;
+      if (options?.skipInitialSnapshot && (createdNewSession || canHydrateInBackground)) {
         const effectiveState = session.initialState;
         const effectiveModel = effectiveState.effectiveModel ?? restoredSelection?.model;
         const effectiveThinkingOptionId =
@@ -3074,7 +3068,7 @@ export class ExternalThreadRuntime {
         this.#coldHistoryCache.delete(finalRecord.hostThreadId);
         const turns = reuseCached ? [...cachedCold.turns] : [];
         const historicalPlans = reuseCached ? new Map(cachedCold.historicalPlans) : new Map();
-        const historyHydrated = reuseCached || finalRecord.turnMappings.length === 0;
+        const historyHydrated = Boolean(reuseCached) || createdNewSession;
         const thread = this.register({
           record: finalRecord,
           session,
@@ -3093,10 +3087,10 @@ export class ExternalThreadRuntime {
           transportModelId,
           preserveStoredModelOnFallback,
         });
-        if (!thread.historyHydrated && adapter.readSnapshot && finalRecord.nativeSessionRef) {
+        if (!thread.historyHydrated && canHydrateInBackground && finalRecord.nativeSessionRef) {
           void this.#hydrateColdHistoryInBackground(thread, adapter, finalRecord.nativeSessionRef);
         }
-        return thread;
+        return { kind: "external", thread, historyFresh: false };
       }
       const snapshot = await session.readSnapshot();
       if (!snapshot.ok) {
@@ -3134,7 +3128,7 @@ export class ExternalThreadRuntime {
       const { transportModelId, preserveStoredModelOnFallback } = projected;
       const sessionId = await this.#repository.sessionTreeId(aligned.record);
       const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
-      return this.register({
+      const thread = this.register({
         record: aligned.record,
         session,
         sessionId,
@@ -3152,6 +3146,7 @@ export class ExternalThreadRuntime {
         transportModelId,
         preserveStoredModelOnFallback,
       });
+      return { kind: "external", thread, historyFresh: true };
     } catch (error) {
       if (error instanceof ExternalSessionReleaseError) throw error;
       await this.#lifecycle.release(record.hostThreadId, session, Promise.resolve());

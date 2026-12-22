@@ -39,6 +39,7 @@ import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
+import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
@@ -166,6 +167,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import {
   THREAD_LINK_PATTERN,
   localThreadId,
+  resolveThreadLinkSessionId,
   threadReferenceOf,
   threadReferenceUri,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
@@ -228,6 +230,11 @@ import {
   isNativeShell,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
+import {
+  clearPendingShellHostRoute,
+  getShellHostNavigationBridge,
+  watchShellHostNavigation,
+} from "./shell-host-navigation.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
@@ -824,6 +831,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
   registerCopyConversationMarkdownAction(ctx);
+  registerDetachThreadParentAction(ctx);
   registerPreviewFloatingChat(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
@@ -1109,7 +1117,7 @@ export function apply(ctx: ClientContext): void {
             groupStore.store.subscribe(() => {
               noteRoomHosts();
               const { activeRoomId } = groupStore.store.getSnapshot();
-              roomListReconciling = activeRoomId === seenActiveRoomId;
+              roomListReconciling = activeRoomId === seenActiveRoomId || seenActiveRoomId === null;
               seenActiveRoomId = activeRoomId;
               try {
                 listener();
@@ -1189,7 +1197,7 @@ export function apply(ctx: ClientContext): void {
       () =>
         scope.on("connection/reset", () => {
           recovery.syncPreferences();
-          void groupStore.refreshRooms().catch(() => undefined);
+          groupStore.handleReconnect();
         }),
       "ui-codexhost: refresh groups on reconnect",
     );
@@ -1451,6 +1459,29 @@ export function apply(ctx: ClientContext): void {
         unsubGroup();
       };
     };
+    // A member Session supplies the workspace, never the destination of a group file quote.
+    const groupText = scope.locale.bind(GROUPS_NS);
+    scope.provide("previewPanelComposer", {
+      subscribe: subscribeGroupNavigation,
+      getSnapshot: () =>
+        scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID
+          ? getActiveGroupRoom()?.roomId
+          : null,
+      add: (roomId, sessionId, draft) => {
+        const room = getActiveGroupRoom();
+        if (room?.roomId !== roomId || groupSidebarSession.getSnapshot() !== sessionId)
+          return false;
+        const added = groupStore.addFileAnnotation(roomId, draft);
+        if (added) {
+          groupStore.showNotice(groupText("selection.addedToGroup", { title: room.title }), {
+            holdMs: 1800,
+          });
+        } else if (!draft.annotation) {
+          groupStore.showNotice(groupText("selection.commentUnavailable"));
+        }
+        return added;
+      },
+    });
     const selectGroupSidebarSession = (roomId: string | undefined, sessionId: SessionId): void => {
       if (roomId !== undefined) sidebarSessionByRoom.set(roomId, sessionId);
       syncGroupSidebarSession();
@@ -1607,6 +1638,7 @@ export function apply(ctx: ClientContext): void {
           name: "main",
           key: GROUP_CHAT_PANEL_ID,
           locale: GROUPS_NS,
+          children: { "conversation.chat.preview": { kind: "single", scope: "session" } },
           inject: (): GroupChatPageFace => ({
             groupStore,
             sessions: scope.sessions,
@@ -1711,6 +1743,25 @@ export function apply(ctx: ClientContext): void {
     if (reference === undefined) return;
     return { sessionId, title: reference.title };
   };
+  const makeChatLinkResolver = (defaultHostId: () => string) =>
+    Object.assign(
+      (href: string) => {
+        const threadId = resolveThreadLinkSessionId(href, defaultHostId());
+        if (threadId === undefined) return;
+        const sessionId = threadId as SessionId;
+        const destination = new URL(window.location.href);
+        destination.searchParams.set("session", sessionId);
+        return {
+          href: destination.href,
+          open: () => ctx.uiWorkspace.openSession(sessionId),
+        };
+      },
+      {
+        autoLinkPattern: THREAD_LINK_PATTERN,
+        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
+      },
+    );
+  const defaultChatLinkResolver = makeChatLinkResolver(() => "local");
   ctx.provide("chatLinks", {
     saveAs: async (sessionId, filePath) => {
       const manager = downloads.peek() ?? (await downloads.load());
@@ -1743,23 +1794,8 @@ export function apply(ctx: ClientContext): void {
         },
       };
     },
-    resolve: Object.assign(
-      (href: string) => {
-        const threadId = localThreadId(href);
-        if (threadId === undefined) return;
-        const sessionId = threadId as SessionId;
-        const destination = new URL(window.location.href);
-        destination.searchParams.set("session", sessionId);
-        return {
-          href: destination.href,
-          open: () => ctx.uiWorkspace.openSession(sessionId),
-        };
-      },
-      {
-        autoLinkPattern: THREAD_LINK_PATTERN,
-        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
-      },
-    ),
+    resolve: defaultChatLinkResolver,
+    resolveForSession: (sessionId) => makeChatLinkResolver(() => hostIdOfSession(sessionId)),
   });
   registerThreadReferenceDiscovery(ctx);
   registerDroppedFolders(ctx);
@@ -2196,7 +2232,7 @@ export function apply(ctx: ClientContext): void {
   });
 
   for (const [name, roleSize] of [
-    ["sidebar.session.row.identity", 18],
+    ["sidebar.session.row.identity", 22],
     ["workspace.recent.shortcut.identity", 22],
   ] as const) {
     ctx.slots.inject(name, () =>
@@ -2484,6 +2520,7 @@ export function apply(ctx: ClientContext): void {
     const url = new URL(window.location.href);
     const parsed = parseRelatedDeepLink(url, isNativeShell());
     if (parsed.kind === "none") return;
+    clearPendingShellHostRoute();
     if (parsed.kind === "new-session" || parsed.kind === "invalid-new-session") {
       for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
       window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
@@ -2537,6 +2574,23 @@ export function apply(ctx: ClientContext): void {
     else navigateRelated(parsed.sessionId);
   };
   openFromUrl();
+  const shellHostNavigation = getShellHostNavigationBridge();
+  if (shellHostNavigation !== undefined) {
+    ctx.effect(
+      () =>
+        watchShellHostNavigation({
+          bridge: shellHostNavigation,
+          connection: (ctx.get("connection") as ConnectionHandle).state,
+          target: {
+            openRoom: openGroupRoom,
+            openRelated: (target) => navigateRelated(target),
+            showRelatedUnavailable: () => showRelatedUnavailable(false),
+            openSession: (sessionId) => navigateRelated(sessionId),
+          },
+        }),
+      "ui-codexhost: shell host navigation",
+    );
+  }
   ctx.effect(() => {
     const port = androidPort;
     if (!port) return () => {};

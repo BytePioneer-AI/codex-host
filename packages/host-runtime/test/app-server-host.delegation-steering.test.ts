@@ -3,7 +3,11 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
 import type { HarnessSession, HostCommand } from "@codexhost/harness-adapter";
-import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  hostThreadIdSchema,
+  THREAD_TREE_DETACH_METHOD,
+} from "@codexhost/shared-contracts";
 import type { DelegationControlApi } from "../src/delegation-types.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
@@ -621,6 +625,14 @@ describe("Delegation steering through CLI and Host", () => {
         turnId: "peer-turn",
         status: "completed",
       });
+      await expect(
+        fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, {
+          threadId: "native-child",
+        }),
+      ).resolves.toMatchObject({ result: { detached: true } });
+      const replay = await api.start(startInput);
+      expect(replay).toMatchObject({ threadId: "native-child", status: "completed" });
+      expect(replay.parentThreadId).toBeUndefined();
     } finally {
       peer.close();
       await stopFixture(fixture);

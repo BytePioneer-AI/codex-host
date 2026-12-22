@@ -1,0 +1,156 @@
+/* Mobile-first thumb-reachable bottom sheet overlay styled strictly with --dsw-* tokens.
+ * Sheet enter/exit choreography adapted from AffectUI Dialog (Clean):
+ * Copyright (c) 2026 Florian Höller (adfects), MIT License
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/dialog-clean.tsx
+ */
+
+.root {
+  pointer-events: auto;
+  position: fixed;
+  top: var(--dsh-portal-inset-top, 0px);
+  right: 0;
+  bottom: 0;
+  left: var(--dsh-portal-inset-left, 0px);
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.root[data-leaving="true"] {
+  pointer-events: none;
+}
+
+.scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--dsw-alias-bg-mask-1);
+  animation: bottomSheetScrimEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.root[data-leaving="true"] .scrim {
+  animation: bottomSheetScrimExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.sheet {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 540px;
+  max-height: min(82vh, calc(100vh - 32px));
+  max-height: min(82dvh, calc(100dvh - max(32px, env(safe-area-inset-top, 16px))));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  border-top-left-radius: var(--dsw-radius-panel);
+  border-top-right-radius: var(--dsw-radius-panel);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-prominent);
+  animation: bottomSheetEnter var(--dsw-duration-slow) var(--dsw-ease-out) backwards;
+  will-change: transform;
+}
+
+:global(body[data-ds-dark-theme]) .sheet {
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.sheet:focus {
+  outline: none;
+}
+
+.root[data-leaving="true"] .sheet {
+  animation: bottomSheetExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.handleZone {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 0 6px;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (pointer: coarse) {
+  .handleZone {
+    min-height: 44px;
+    padding: 10px 0;
+  }
+}
+
+.handleZone:active {
+  cursor: grabbing;
+}
+
+.handleBar {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-border-l3);
+}
+
+.header {
+  flex: none;
+  min-width: 0;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 16px max(18px, calc(env(safe-area-inset-bottom, 0px) + 14px));
+}
+
+@keyframes bottomSheetScrimEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bottomSheetScrimExit {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes bottomSheetEnter {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bottomSheetExit {
+  to {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scrim,
+  .sheet,
+  .root[data-leaving="true"] .scrim,
+  .root[data-leaving="true"] .sheet {
+    animation: none;
+    transition: none;
+  }
+}

@@ -4,6 +4,7 @@ import type { Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
+import type { MarkdownLinkResolver } from "./markdown/MarkdownDelegate.tsx";
 
 /** Sentence punctuation a bare `@name` token may carry without being part of the reference. */
 const TRAILING_PUNCTUATION_RE = /[.,;:!?，。；：！？]+$/u;
@@ -32,12 +33,13 @@ interface RankedRange extends UserTextRange {
 }
 
 /** Reuse GFM URL boundaries while leaving code, images, and source formatting literal. */
-function webLinkRanges(text: string, applicationLinks?: RegExp): RankedRange[] {
+function webLinkRanges(text: string, resolveLink?: MarkdownLinkResolver): RankedRange[] {
+  const applicationLinks = resolveLink?.autoLinkPattern;
   // Ordinary messages rarely contain links; skip the full Markdown parse.
   // `[` keeps explicit/reference links whose scheme is written as a character
   // reference (for example `[x](http&#58;//example.com)`).
   if (
-    !/https?:\/\/|www\.|\[/iu.test(text) &&
+    !/https?:\/\/|www\.|\[|</iu.test(text) &&
     (applicationLinks === undefined || text.matchAll(applicationLinks).next().done)
   )
     return [];
@@ -60,9 +62,7 @@ function webLinkRanges(text: string, applicationLinks?: RegExp): RankedRange[] {
         start !== undefined &&
         end !== undefined &&
         target !== undefined &&
-        (/^https?:\/\//iu.test(target) ||
-          (applicationLinks !== undefined &&
-            [...target.matchAll(applicationLinks)].some((match) => match[0] === target)))
+        (/^https?:\/\//iu.test(target) || resolveLink?.(target) !== undefined)
       ) {
         ranges.push({
           start,
@@ -446,7 +446,7 @@ export function planUserTextRanges(
   sessionLabels: readonly string[],
   slashNames: readonly string[] = [],
   webLinks = false,
-  applicationLinks?: RegExp,
+  resolveLink?: MarkdownLinkResolver,
 ): UserTextRange[] {
   const explicit: RankedRange[] = skillReferences(text).map((ref) => ({
     start: ref.start,
@@ -472,7 +472,7 @@ export function planUserTextRanges(
     ...scanRoleMentions(text),
     ...scanThreadMentions(text),
     ...scanDshSessionMentions(text),
-    ...(webLinks ? webLinkRanges(text, applicationLinks) : []),
+    ...(webLinks ? webLinkRanges(text, resolveLink) : []),
   );
   for (const rawLabel of [...new Set(sessionLabels)].sort((a, b) => b.length - a.length)) {
     const label = `@${rawLabel}`;

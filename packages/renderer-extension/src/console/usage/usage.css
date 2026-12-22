@@ -333,10 +333,19 @@
 }
 
 .console-usage-tile strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
   font-size: 22px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+
+.console-usage-tile__detail {
+  white-space: nowrap;
 }
 
 .console-usage-tile__detail,
@@ -598,9 +607,11 @@ button.console-usage-legend__item:hover {
 
 .console-usage-heatmap {
   display: grid;
-  grid-template-columns: auto repeat(24, minmax(0, 1fr));
+  grid-template-columns: auto repeat(24, minmax(14px, 1fr));
   gap: 2px;
   align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .console-usage-heatmap__hour,
@@ -617,6 +628,7 @@ button.console-usage-legend__item:hover {
 
 .console-usage-heatmap__cell {
   aspect-ratio: 1;
+  min-width: 14px;
   min-height: 10px;
   background: var(--settings-surface);
   border-radius: 2px;
@@ -1279,9 +1291,41 @@ th[aria-sort] .console-usage-sort__mark {
   border-top: 1px solid var(--settings-border);
 }
 
+@media (max-width: 640px), (pointer: coarse) {
+  .console-usage-combo__search {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .console-usage-tile__breakdown {
+    grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  }
+
+  .console-usage-table thead th:first-child,
+  .console-usage-table tbody th {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--settings-panel);
+  }
+
+  .console-usage-table tbody tr:hover th {
+    background: color-mix(in srgb, var(--settings-text) 5%, var(--settings-panel));
+  }
+
+  .console-usage-table tbody tr.is-selected th {
+    background: color-mix(in srgb, var(--settings-focus) 8%, var(--settings-panel));
+  }
+
+  .console-usage-session {
+    width: min(20em, 56vw);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .console-usage-spinner {
-    --usage-spinner-speed: 2400ms;
+    animation: none;
   }
 
   .console-usage-loading.is-delayed {

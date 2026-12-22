@@ -27,7 +27,7 @@ export interface VirtualRowBase {
   readonly gapBefore: number;
   readonly turn: number | null;
   readonly isLatestUserInput: boolean;
-  readonly estimatedSize: number;
+  readonly estimatedSize: number | ((layout: ChatRowLayout) => number);
 }
 
 export type ChatVirtualRow =
@@ -99,81 +99,79 @@ function turnOfNode(node: ChatNode | undefined): number | null {
   return null;
 }
 
-const ESTIMATE_CHARS_PER_LINE = 64;
-const ESTIMATE_LINE_HEIGHT_PX = 23;
-const ESTIMATE_MAX_LINES = 52;
-
-/** Fast O(1)-bounded line estimator for Markdown text. */
-function estimateMarkdownLines(text: string): number {
-  if (text.length === 0) return 0;
-  let lines = 0;
-  let lineStart = 0;
-  const maxScan = Math.min(text.length, ESTIMATE_MAX_LINES * ESTIMATE_CHARS_PER_LINE);
-  for (let i = 0; i <= maxScan; i += 1) {
-    if (i === maxScan || text.charCodeAt(i) === 10) {
-      const len = i - lineStart;
-      // Approximate CJK width (~1.6x ASCII) conservatively via 64 chars/line.
-      lines += Math.max(1, Math.ceil(len / ESTIMATE_CHARS_PER_LINE));
-      lineStart = i + 1;
-      if (lines >= ESTIMATE_MAX_LINES) return ESTIMATE_MAX_LINES;
-    }
-  }
-  return lines;
+export interface ChatRowLayout {
+  readonly width: number;
+  readonly fontSize: number;
+  readonly coarsePointer: boolean;
 }
 
-function estimateAssistantStepSize(node: ChatNode, groupPart: string | undefined): number {
-  if (groupPart === "reasoning") return 40;
-  const data = node.data as {
-    readonly blocks?: readonly { readonly kind?: string; readonly text?: string }[];
-    readonly content?: string;
-  };
-  let totalLines = 0;
-  if (typeof data.content === "string" && data.content.length > 0) {
-    totalLines += estimateMarkdownLines(data.content);
-  } else if (Array.isArray(data.blocks)) {
-    for (const block of data.blocks) {
-      if (block.kind === "reasoning") continue;
-      if (typeof block.text === "string" && block.text.length > 0) {
-        totalLines += estimateMarkdownLines(block.text);
-        if (totalLines >= ESTIMATE_MAX_LINES) break;
-      }
-    }
-  }
-  if (totalLines === 0) return 140;
-  return Math.max(64, Math.min(1280, Math.round(totalLines * ESTIMATE_LINE_HEIGHT_PX + 56)));
+export function estimateChatRowSize(row: ChatVirtualRow, layout: ChatRowLayout): number {
+  return typeof row.estimatedSize === "number" ? row.estimatedSize : row.estimatedSize(layout);
 }
 
-function estimateUserMessageSize(node: ChatNode): number {
-  const data = node.data as {
-    readonly content?: string | readonly { readonly type?: string; readonly text?: string }[];
-  };
-  let text = "";
-  if (typeof data.content === "string") {
-    text = data.content;
-  } else if (Array.isArray(data.content)) {
-    for (const part of data.content) {
-      if (part?.type === "text" && typeof part.text === "string") {
-        text += (text.length > 0 ? "\n" : "") + part.text;
-        if (text.length >= 12 * ESTIMATE_CHARS_PER_LINE) break;
-      }
+// Bound the work even for a single unbroken code or log line.
+const MAX_ESTIMATE_CHARS = 3328;
+const MAX_REPLY_HEIGHT = 1280;
+
+// Half-em Latin and full-em CJK. Blank Markdown lines separate blocks by a margin.
+function estimateTextHeight(
+  text: string,
+  width: number,
+  fontSize: number,
+  markdown: boolean,
+): number {
+  const columns = Math.max(1, Math.floor((2 * width) / fontSize));
+  const lineHeight = fontSize + 9;
+  const end = Math.min(text.length, MAX_ESTIMATE_CHARS);
+  let height = 0;
+  let used = 0;
+  for (let i = 0; i <= end; i += 1) {
+    if (i === end || text.charCodeAt(i) === 10) {
+      height += used === 0 && markdown ? 12 : Math.max(1, Math.ceil(used / columns)) * lineHeight;
+      used = 0;
+      if (height >= MAX_REPLY_HEIGHT) break;
+    } else {
+      used += text.charCodeAt(i) >= 0x2e80 ? 2 : 1;
     }
   }
-  if (text.length === 0) return 72;
-  const lines = Math.min(12, estimateMarkdownLines(text));
-  return Math.max(56, Math.min(340, Math.round(lines * ESTIMATE_LINE_HEIGHT_PX + 44)));
+  return height;
 }
 
-function estimateNodeSize(node: ChatNode, groupPart: string | undefined): number {
+function estimateNodeSize(
+  node: ChatNode,
+  groupPart: string | undefined,
+  gap: number,
+  { width, fontSize, coarsePointer }: ChatRowLayout,
+): number {
+  const actions = coarsePointer ? 44 : 26 + (fontSize - 14);
   switch (node.kind) {
     case "user":
-    case "steering":
-      return estimateUserMessageSize(node);
-    case "assistant-step":
-      return estimateAssistantStepSize(node, groupPart);
+    case "steering": {
+      let text = "";
+      for (const part of node.data.content) {
+        if (part.type === "text") text += part.text;
+        if (text.length >= 768) break;
+      }
+      if (!text) return 72;
+      // Bubble padding, collapsed height cap, and gap above the action strip.
+      const textHeight = estimateTextHeight(text, width * 0.82 - 32, fontSize, false);
+      return gap + Math.min(240, textHeight + 20) + 6 + actions;
+    }
+    case "assistant-step": {
+      if (groupPart === "reasoning") return 40;
+      let height = 0;
+      for (const block of node.data.blocks) {
+        if (block.kind !== "text" || !block.text) continue;
+        if (height > 0) height += 12;
+        height += estimateTextHeight(block.text, width, fontSize, true);
+        if (height >= MAX_REPLY_HEIGHT) break;
+      }
+      return height === 0 ? 140 : gap + Math.min(MAX_REPLY_HEIGHT, height);
+    }
     case "turn-process":
-      return 48;
+      return gap + 33 + (fontSize - 14);
     case "turn-tail":
-      return 40;
+      return node.data.closing === null ? 40 : gap + 4 + actions;
     case "tool-call":
       return 56;
     case "compaction":
@@ -192,7 +190,6 @@ interface RawRow {
   readonly key: string;
   readonly kind: ChatVirtualRow["kind"];
   readonly turn: number | null;
-  readonly estimatedSize: number;
   readonly isUserInput: boolean;
   readonly isOutputForRunningDivider: boolean;
   readonly isTurnProcessHeader: boolean;
@@ -240,7 +237,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       key: `handoff:${sessionId}`,
       kind: "handoff",
       turn: null,
-      estimatedSize: 48,
       isUserInput: false,
       isOutputForRunningDivider: false,
       isTurnProcessHeader: false,
@@ -281,7 +277,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
         key,
         kind: "submission",
         turn: null,
-        estimatedSize: 96,
         isUserInput: true,
         isOutputForRunningDivider: false,
         isTurnProcessHeader: false,
@@ -303,7 +298,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
         key,
         kind: "steering",
         turn: null,
-        estimatedSize: 96,
         isUserInput: true,
         isOutputForRunningDivider: false,
         isTurnProcessHeader: false,
@@ -351,13 +345,11 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       const isUserInput = node.kind === "user" || node.kind === "steering";
       const isOutputForRunningDivider =
         node.kind !== "user" && node.kind !== "steering" && node.kind !== "turn-trigger";
-      const estimatedSize = estimateNodeSize(node, entry.groupPart);
 
       raw.push({
         key,
         kind: "node",
         turn,
-        estimatedSize,
         isUserInput,
         isOutputForRunningDivider,
         isTurnProcessHeader: node.kind === "turn-process",
@@ -375,7 +367,7 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
           gapBefore,
           turn,
           isLatestUserInput,
-          estimatedSize,
+          estimatedSize: (layout) => estimateNodeSize(node, entry.groupPart, gapBefore, layout),
         }),
       });
     } else {
@@ -400,7 +392,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
         key,
         kind: "group",
         turn: groupTurn ?? null,
-        estimatedSize,
         isUserInput: false,
         isOutputForRunningDivider: true,
         isTurnProcessHeader: false,
@@ -430,7 +421,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       key: "status:edit-recovery",
       kind: "edit-recovery",
       turn: null,
-      estimatedSize: 160,
       isUserInput: false,
       isOutputForRunningDivider: false,
       isTurnProcessHeader: false,
@@ -452,7 +442,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       key: "status:rewind-error",
       kind: "rewind-error",
       turn: null,
-      estimatedSize: 48,
       isUserInput: false,
       isOutputForRunningDivider: false,
       isTurnProcessHeader: false,
@@ -474,7 +463,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       key: "status:running",
       kind: "running",
       turn: null,
-      estimatedSize: 44,
       isUserInput: false,
       isOutputForRunningDivider: false,
       isTurnProcessHeader: false,
@@ -497,7 +485,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       key: "status:syncing",
       kind: "syncing",
       turn: null,
-      estimatedSize: 36,
       isUserInput: false,
       isOutputForRunningDivider: false,
       isTurnProcessHeader: false,

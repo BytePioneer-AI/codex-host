@@ -2,12 +2,19 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 12px 24px;
   padding: 16px 0;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
 
+.text {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
 .title {
+  color: var(--dsw-alias-label-primary);
   font-size: 14px;
   line-height: 20px;
 }
@@ -17,6 +24,13 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 18px;
+}
+
+.error {
+  margin-top: 4px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
 @media (max-width: 640px) {

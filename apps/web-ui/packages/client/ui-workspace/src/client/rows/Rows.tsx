@@ -425,6 +425,9 @@ export function ProjectRowItem({
       }
       onDragEnd={drag?.end}
     >
+      {(currentLocation || menuOpen || touchDrag.dragging) && (
+        <span className={css.rowSurface} aria-hidden="true" />
+      )}
       <span className={clsx(css.slot, row.expanded && css.folderExpanded)}>
         {isRemoteFallback ? (
           <IconQueueOutlineRegular size={16} />
@@ -1065,6 +1068,9 @@ export const SessionNodeItem = memo(
               }
         }
       >
+        {(selected || menuOpen || Boolean(drag?.touchDragging)) && (
+          <span className={css.rowSurface} aria-hidden="true" />
+        )}
         <div className={css.sessionMain}>
           <SessionRowContent
             identityLabel={
@@ -1139,7 +1145,7 @@ export const SessionNodeItem = memo(
                     <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
                   ) : !row.blank ? (
                     <RelativeTimeLabel
-                      updatedAt={row.updatedAt}
+                      updatedAt={!expanded && tree !== undefined ? tree.updatedAt : row.updatedAt}
                       now={now}
                       variant="compact"
                       t={t}

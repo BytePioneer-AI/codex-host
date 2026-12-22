@@ -6,6 +6,10 @@ import {
 import { brandString } from "@deepseek-ai/dsh-brand";
 import type { SessionId } from "@deepseek-ai/dsh-session";
 import { formatSessionReferenceMention } from "../../../context/session-reference/src/uri.ts";
+import {
+  resolveThreadLinkSessionId,
+  THREAD_LINK_PATTERN,
+} from "../../ui-conversation/src/client/thread-reference.ts";
 import { planUserTextRanges } from "../src/user-text-ranges.ts";
 
 describe("planUserTextRanges", () => {
@@ -357,12 +361,20 @@ describe("planUserTextRanges", () => {
 });
 
 describe("application links in sent user text", () => {
-  const pattern = /codex:\/\/threads\/[^\s`]+|thread:\/\/[^\s`]+/gu;
+  const resolverFor = (hostId = "local") =>
+    Object.assign(
+      (href: string) =>
+        resolveThreadLinkSessionId(href, hostId) === undefined
+          ? undefined
+          : { href, open: () => {} },
+      { autoLinkPattern: THREAD_LINK_PATTERN },
+    );
+  const resolver = resolverFor();
   it("projects bare and Markdown targets while excluding code and images", () => {
     const bare = "codex://threads/older-session";
     const explicit = "[older](thread://older-session?hostId=local)";
     const text = `${bare} ${explicit} \`${bare}\` ![image](${bare})`;
-    expect(planUserTextRanges(text, [], [], true, pattern)).toEqual([
+    expect(planUserTextRanges(text, [], [], true, resolver)).toEqual([
       { start: 0, end: bare.length, label: bare, kind: "web", href: bare },
       {
         start: bare.length + 1,
@@ -372,6 +384,37 @@ describe("application links in sent user text", () => {
         href: "thread://older-session?hostId=local",
       },
     ]);
-    expect(planUserTextRanges(text, [], [], false, pattern)).toEqual([]);
+    expect(planUserTextRanges(text, [], [], false, resolver)).toEqual([]);
+  });
+
+  it.each([
+    "codex://threads/foo）bar",
+    "codex://threads/）bar",
+    "codex://threads/foo.",
+    "codex://threads/foo:",
+    "thread://foo）bar?hostId=local",
+    "thread://foo%EF%BC%89bar?hostId=local",
+  ])("recognizes complete explicit destinations: %s", (href) => {
+    for (const target of [href, `<${href}>`]) {
+      const text = `[child](${target})`;
+      expect(planUserTextRanges(text, [], [], true, resolver)).toEqual([
+        { start: 0, end: text.length, label: text, kind: "web", href },
+      ]);
+      expect(resolveThreadLinkSessionId(href)).toBeDefined();
+    }
+  });
+
+  it("does not project explicit targets with invalid queries", () => {
+    expect(
+      planUserTextRanges("[child](thread://foo）bar?hostId=local&extra=1)", [], [], true, resolver),
+    ).toEqual([]);
+  });
+
+  it("resolves an explicit host-relative destination using the viewing session's host", () => {
+    const href = "thread://foo）bar";
+    const text = `[child](<${href}>)`;
+    expect(planUserTextRanges(text, [], [], true, resolverFor("remote-peer:b"))).toEqual([
+      { start: 0, end: text.length, label: text, kind: "web", href },
+    ]);
   });
 });

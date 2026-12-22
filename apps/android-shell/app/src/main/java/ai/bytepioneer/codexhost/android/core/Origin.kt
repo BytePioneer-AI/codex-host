@@ -12,6 +12,10 @@ internal data class Origin private constructor(val url: HttpUrl) {
     val cookieName: String get() = if (secure) "__Host-codexhost_token" else "codexhost_token"
     val socketHost: String get() = if (':' in url.host) "[${url.host}]" else url.host
 
+    fun matchesClientCertRequest(host: String, port: Int): Boolean =
+        secure && port == url.port &&
+            (host.equals(url.host, ignoreCase = true) || host.equals(socketHost, ignoreCase = true))
+
     fun matchesCookieName(name: String): Boolean =
         name == cookieName || (!secure && SCOPED_HTTP_COOKIE_PATTERN.matches(name))
 

@@ -11,6 +11,7 @@ import {
   CLIENT_CHANNEL_METHODS,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_TREE_DETACH_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
   voiceConfigUpdateParamsSchema,
@@ -21,6 +22,7 @@ import {
   clientWorkspaceReadCapabilitiesSchema,
   harnessModelRefSchema,
   sameHarnessModelRef,
+  harnessCommandReferences,
   restoreHarnessCommandMentions,
   harnessInstallationRequestTimeoutMs,
   jsonValueSchema,
@@ -102,6 +104,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/command/execute": "host",
   "codexhost/thread/pins/set": "host",
   "codexhost/thread/pins/reorder": "host",
+  [THREAD_TREE_DETACH_METHOD]: "host",
   "codexhost/thread/usage/inspect": "host",
   "codexhost/thread/inspect": "native",
 };
@@ -462,16 +465,17 @@ export class ClientChannelHost {
           },
         };
       let nativeParams = params;
-      let skillName: string | undefined;
+      const skillNames = new Set<string>();
       if (Array.isArray(params.input))
         nativeParams = {
           ...params,
           input: params.input.map((part) => {
             if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string")
               return part;
-            const text = restoreHarnessCommandMentions(part.text);
-            if (text !== part.text) skillName ??= /^\$([A-Za-z0-9._:-]+)(?:\s|$)/u.exec(text)?.[1];
-            return { ...part, text };
+            for (const reference of harnessCommandReferences(part.text))
+              if (reference.invocation.startsWith("$"))
+                skillNames.add(reference.invocation.slice(1));
+            return { ...part, text: restoreHarnessCommandMentions(part.text) };
           }),
         };
       if (
@@ -479,12 +483,12 @@ export class ClientChannelHost {
         typeof params.threadId === "string" &&
         Array.isArray(nativeParams.input)
       ) {
-        if (
-          skillName &&
-          !nativeParams.input.some(
-            (part) => isRecord(part) && part.type === "skill" && part.name === skillName,
-          )
-        ) {
+        const input = nativeParams.input;
+        const missingSkills = [...skillNames].filter(
+          (name) =>
+            !input.some((part) => isRecord(part) && part.type === "skill" && part.name === name),
+        );
+        if (missingSkills.length) {
           const read = await nativeChannel.request("thread/read", {
             threadId: params.threadId,
             includeTurns: false,
@@ -496,15 +500,15 @@ export class ClientChannelHost {
             return { error: { code: -32078, message: "Codex Thread has no Skill workspace" } };
           const listed = await nativeChannel.request("skills/list", { cwds: [thread.cwd] });
           if ("error" in listed) return normalize(listed);
-          const skill = nativeThreadSkillInput(
-            isRecord(listed.result) ? (listed.result as JsonObject) : {},
-            skillName,
-          );
-          if (!skill)
-            return {
-              error: { code: -32078, message: `Codex Skill '${skillName}' is unavailable` },
-            };
-          nativeParams = { ...nativeParams, input: [...nativeParams.input, skill] };
+          const catalog = isRecord(listed.result) ? (listed.result as JsonObject) : {};
+          const skills: JsonObject[] = [];
+          for (const name of missingSkills) {
+            const skill = nativeThreadSkillInput(catalog, name);
+            if (!skill)
+              return { error: { code: -32078, message: `Codex Skill '${name}' is unavailable` } };
+            skills.push(skill);
+          }
+          nativeParams = { ...nativeParams, input: [...input, ...skills] };
         }
       }
       if (

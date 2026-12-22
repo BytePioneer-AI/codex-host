@@ -124,8 +124,10 @@ it("expands only ~, ~/, and ~\\ to home across workspace, project, and directory
     ["~bob\\repo", resolve(decoyBobRepo)],
   ] as const) {
     const reply = await rpc.dispatch("directoryPicker/list", { args: { path: input } });
-    assert.equal(reply.ok, false, `directoryPicker/list must not expand ${input} into ${decoy}`);
-    if (!reply.ok) {
+    if (reply.ok) {
+      assert.equal((reply.value as { path: string }).path, resolve(input));
+      assert.notEqual((reply.value as { path: string }).path, decoy);
+    } else {
       assert.equal(reply.error.code, "directory-picker/unreadable");
       assert.notEqual((reply.error.details as { path?: string }).path, decoy);
     }

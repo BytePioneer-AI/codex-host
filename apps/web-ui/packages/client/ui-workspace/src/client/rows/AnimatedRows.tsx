@@ -9,6 +9,7 @@ import {
   type UIEventHandler,
 } from "react";
 import css from "./AnimatedRows.module.css";
+import { resolveHoveredRowAtPoint, type HoverPoint } from "./sidebar-hover.ts";
 import {
   focusSidebarTabStop,
   navigateSidebar,
@@ -106,6 +107,8 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private hoveredRow: HTMLElement | null = null;
   private glideTarget: HTMLElement | null = null;
   private glideVisible = false;
+  private lastPointer: HoverPoint | null = null;
+  private hoverSyncFrame: number | null = null;
 
   private get list(): RefObject<HTMLDivElement | null> {
     return this.props.scrollRef ?? this.localList;
@@ -113,7 +116,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override componentDidMount(): void {
     scheduleSidebarTabStop(this.list.current);
-    window.addEventListener("blur", this.hideGlide);
+    window.addEventListener("blur", this.clearPointerAndHideGlide);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
   }
 
@@ -202,6 +205,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         previous.ready !== this.props.ready
       )
         this.clear();
+      if (listChanged) this.syncHoverAtLastPointer();
       return;
     }
 
@@ -210,6 +214,11 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     const overlay = this.overlay.current;
     if (list === null) return;
     this.restoreScroll(snapshot, list);
+    // Re-hit-test the stationary pointer synchronously at the settled post-commit
+    // layout geometry BEFORE FLIP transforms are applied: the replacement row gets
+    // data-hovered="true" (and visible action buttons) with 0ms delay while the
+    // glide pill locks cleanly onto its final destination rect.
+    if (listChanged) this.syncHoverAtLastPointer();
     // Without motion (first interaction pending or reduced motion) the scroll
     // compensation above is the whole job: the rows settle where the commit
     // and the restored offset put them.
@@ -294,9 +303,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   override componentWillUnmount(): void {
-    window.removeEventListener("blur", this.hideGlide);
+    window.removeEventListener("blur", this.clearPointerAndHideGlide);
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
-    this.hideGlide();
+    this.clearPointerAndHideGlide();
     this.clear();
   }
 
@@ -379,6 +388,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     animation.onfinish = () => {
       this.movements.delete(element);
       animation.cancel();
+      if (this.movements.size === 0 && this.hoveredRow === null) {
+        this.scheduleHoverSync();
+      }
     };
   }
 
@@ -389,11 +401,41 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     if (row !== null) row.dataset.hovered = "true";
   }
 
+  private cancelHoverSync(): void {
+    if (this.hoverSyncFrame !== null) {
+      cancelAnimationFrame(this.hoverSyncFrame);
+      this.hoverSyncFrame = null;
+    }
+  }
+
+  private scheduleHoverSync(): void {
+    if (this.lastPointer === null || document.hidden) return;
+    this.cancelHoverSync();
+    this.hoverSyncFrame = requestAnimationFrame(() => {
+      this.hoverSyncFrame = null;
+      this.syncHoverAtLastPointer();
+    });
+  }
+
+  private syncHoverAtLastPointer(): void {
+    if (this.lastPointer === null || document.hidden) return;
+    const row = resolveHoveredRowAtPoint(this.list.current, this.lastPointer, this.movements);
+    if (row === null) return;
+    this.setHoveredRow(row);
+    this.positionGlide(row);
+  }
+
   private handleVisibilityChange = (): void => {
-    if (document.hidden) this.hideGlide();
+    if (document.hidden) this.clearPointerAndHideGlide();
+  };
+
+  private clearPointerAndHideGlide = (): void => {
+    this.lastPointer = null;
+    this.hideGlide();
   };
 
   private hideGlide = (): void => {
+    this.cancelHoverSync();
     this.setHoveredRow(null);
     this.glideTarget = null;
     this.glideVisible = false;
@@ -461,7 +503,12 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   private handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
-    if (!isHoverPointer(event.pointerType) || event.buttons !== 0) return;
+    if (!isHoverPointer(event.pointerType)) {
+      this.lastPointer = null;
+      return;
+    }
+    if (event.buttons !== 0) return;
+    this.lastPointer = { x: event.clientX, y: event.clientY };
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
     const list = this.list.current;
@@ -484,6 +531,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   };
 
   private handleScroll: UIEventHandler<HTMLDivElement> = (event) => {
+    this.lastPointer = null;
     if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
     this.props.onScroll?.(event);
   };
@@ -491,9 +539,11 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private handlePointerDownCapture = (event: PointerEvent<HTMLDivElement>): void => {
     this.armed = true;
     if (!isHoverPointer(event.pointerType)) {
+      this.lastPointer = null;
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
       return;
     }
+    this.lastPointer = { x: event.clientX, y: event.clientY };
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
     if (this.hoveredRow !== null && this.hoveredRow !== row) this.setHoveredRow(null);
@@ -512,6 +562,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       focusVisible = false;
     }
     if (focusVisible) {
+      this.lastPointer = null;
       this.setHoveredRow(null);
       this.positionGlide(row);
     }
@@ -556,13 +607,14 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
           onScroll={this.handleScroll}
           onKeyDown={navigateSidebar}
           onPointerMove={this.handlePointerMove}
-          onPointerLeave={this.hideGlide}
-          onDragStartCapture={this.hideGlide}
+          onPointerLeave={this.clearPointerAndHideGlide}
+          onDragStartCapture={this.clearPointerAndHideGlide}
           onFocusCapture={this.handleFocusCapture}
           onBlurCapture={this.handleBlurCapture}
           onPointerDownCapture={this.handlePointerDownCapture}
           onKeyDownCapture={() => {
             this.armed = true;
+            this.lastPointer = null;
           }}
         >
           <div ref={this.content} className={css.content}>

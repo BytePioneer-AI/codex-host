@@ -608,7 +608,7 @@ export class ChSessions {
   }
 
   /** Whether an archive cascade must skip this descendant because it or its native subagents run. */
-  private archiveDescendantActive(memberId: string): boolean {
+  private async archiveDescendantActive(memberId: string): Promise<boolean> {
     if (this.rows.get(memberId)?.status.type === "active") return true;
     const stack = [memberId];
     const seen = new Set<string>();
@@ -617,16 +617,74 @@ export class ChSessions {
       if (seen.has(parentId)) continue;
       seen.add(parentId);
       const raw = this.threads.view(parentId)?.log.projections.subagentCatalog;
-      if (!Array.isArray(raw)) continue;
-      for (const entry of raw) {
-        if (typeof entry !== "object" || entry === null) continue;
-        const childId = (entry as { id?: unknown }).id;
-        if (typeof childId !== "string") continue;
-        if (this.rows.get(childId)?.status.type === "active") return true;
-        stack.push(childId);
+      if (Array.isArray(raw)) {
+        for (const entry of raw) {
+          if (typeof entry !== "object" || entry === null) continue;
+          const childId = (entry as { id?: unknown }).id;
+          if (typeof childId !== "string") continue;
+          if (this.rows.get(childId)?.status.type === "active") return true;
+          stack.push(childId);
+        }
+        continue;
+      }
+      // An unloaded member has no subagentCatalog projection, so read its direct native
+      // subagents from the Host before deciding the descendant is idle.
+      for (const child of await this.listNativeSubagentChildren(parentId)) {
+        if (child.active || this.rows.get(child.id)?.status.type === "active") return true;
+        stack.push(child.id);
       }
     }
     return false;
+  }
+
+  /**
+   * Direct native subagent children of an unloaded member via Host `thread/list`.
+   * A Host failure keeps the previous behavior (treat the member as having no known
+   * active subagent) instead of failing the whole archive cascade.
+   */
+  private async listNativeSubagentChildren(
+    parentId: string,
+  ): Promise<Array<{ id: string; active: boolean }>> {
+    const children: Array<{ id: string; active: boolean }> = [];
+    const seenCursors = new Set<string>();
+    const maxPages = 5;
+    let cursor: string | undefined;
+    try {
+      for (let page = 0; page < maxPages; page += 1) {
+        const reply = await this.host.request<{ data?: unknown; nextCursor?: unknown }>(
+          "thread/list",
+          {
+            parentThreadId: parentId,
+            sourceKinds: ["subAgentThreadSpawn"],
+            archived: false,
+            limit: 100,
+            sortKey: "recency_at",
+            sortDirection: "desc",
+            modelProviders: [],
+            ...(cursor === undefined ? {} : { cursor }),
+          },
+        );
+        if (!Array.isArray(reply?.data)) break;
+        for (const entry of reply.data) {
+          if (typeof entry !== "object" || entry === null) continue;
+          const id = (entry as { id?: unknown }).id;
+          if (typeof id !== "string") continue;
+          const status = (entry as { status?: unknown }).status;
+          const type =
+            typeof status === "object" && status !== null
+              ? (status as { type?: unknown }).type
+              : undefined;
+          children.push({ id, active: type === "active" });
+        }
+        const next = reply.nextCursor;
+        if (typeof next !== "string" || next.length === 0 || seenCursors.has(next)) break;
+        seenCursors.add(next);
+        cursor = next;
+      }
+    } catch {
+      // Best-effort fallback; see the method comment.
+    }
+    return children;
   }
 
   private id(id: string): string {
@@ -3088,7 +3146,7 @@ export class ChSessions {
         this.setRow(id, read.thread);
         if (!this.threads.hasHarness(id)) this.threads.setHarness(id, read.harnessId);
       }
-      if (rejectActive && this.archiveDescendantActive(id))
+      if (rejectActive && (await this.archiveDescendantActive(id)))
         throw new RpcError("workspace/session-active", "Session is still running.", {
           activity: [],
         });

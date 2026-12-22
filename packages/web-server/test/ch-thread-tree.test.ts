@@ -55,6 +55,20 @@ class TreeHost extends FakeChChannel {
       this.requests.push({ method, params: structuredClone(params) });
       throw new Error("Archive rejected by Host.");
     }
+    if (method === "thread/list") {
+      this.requests.push({ method, params: structuredClone(params) });
+      const parentThreadId =
+        typeof params.parentThreadId === "string" ? params.parentThreadId : undefined;
+      const rows = [...this.threads.values()].filter(
+        (thread) =>
+          this.archivedIds.has(thread.id) === Boolean(params.archived) &&
+          (parentThreadId === undefined || thread.parentThreadId === parentThreadId),
+      );
+      return {
+        data: rows.map((row) => ({ ...structuredClone(row), turns: [] })),
+        nextCursor: null,
+      } as T;
+    }
     const result = await super.request<T>(method, params);
     if (method === "codexhost/thread/catalog/read" && this.pageIds) {
       const page = result as CatalogPage;
@@ -646,6 +660,40 @@ it("skips unloaded active descendants after reading their state and reports arch
     ["root", "sibling", "grandchild"],
   );
   assert.deepEqual([...host.archivedIds].sort(), ["grandchild", "root", "sibling"]);
+});
+
+it("skips an unloaded External member whose native subagent is active", async (t) => {
+  const { host, add, list, dispatch, mutations } = fixture(t);
+  add("root");
+  add("member");
+  host.parents = { member: "root" };
+  host.pageIds = new Set(["root", "member"]);
+  await list();
+  const subagent = add("subagent");
+  subagent.parentThreadId = "member";
+  subagent.status = { type: "active" };
+
+  const result = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/archive-partial");
+  assert.deepEqual(result.error.details, {
+    failedSessionIds: ["member"],
+    parentArchived: true,
+  });
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root"],
+  );
+  assert.deepEqual([...host.archivedIds], ["root"]);
+  assert.ok(
+    host.requests.some(
+      (request) =>
+        request.method === "thread/list" &&
+        request.params.parentThreadId === "member" &&
+        Array.isArray(request.params.sourceKinds) &&
+        request.params.sourceKinds.includes("subAgentThreadSpawn"),
+    ),
+  );
 });
 
 it("skips registered descendants whose status became active after their row was cached", async (t) => {

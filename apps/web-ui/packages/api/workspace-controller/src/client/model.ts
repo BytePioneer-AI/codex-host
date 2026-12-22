@@ -133,6 +133,16 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     WorkspaceArchiveSessionRequest["sessionId"],
     number
   >();
+  /**
+   * Deletion sequence when each Session was deleted, so stale tree merges skip it.
+   * Separate from `archiveRequestSeq`: incrementing that would supersede an
+   * in-flight unarchive reply.
+   */
+  private deletedRequestSeq = 0;
+  private readonly deletedArchiveSeq = new Map<
+    WorkspaceArchiveSessionRequest["sessionId"],
+    number
+  >();
   /** Latest complete archive set installed by a baseline, push, or unarchive reply. */
   private completeArchivedSessionIds = new Set<WorkspaceArchiveSessionRequest["sessionId"]>();
   /** Archive sequence of the latest reconnect baseline. */
@@ -274,6 +284,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
         .then(() => this.archiveSession(sessionId, options));
     }
     const requestSeq = ++this.archiveRequestSeq;
+    const deleteSeq = this.deletedRequestSeq;
     const request: {
       observed: boolean;
       scope: "single" | "tree";
@@ -300,10 +311,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
             if (scope === "tree") {
               // A tree archive confirms descendants the sidebar never loaded; merge every
               // confirmed id into the local set and drop their pins. A pushed root does not
-              // make the rest of the response stale: skip only sessions restored while the
-              // write was in flight, and keep a root re-archived by a newer push.
+              // make the rest of the response stale: skip only sessions restored or
+              // deleted while the write was in flight, and keep a root re-archived
+              // by a newer push.
               const confirmed = result.value.archivedSessionIds;
               const restored = this.restoredSince(requestSeq);
+              const deleted = this.deletedSince(deleteSeq);
               if (detachedTree) restored.add(sessionId);
               // A reconnect baseline installed after this request started supersedes the
               // request's view, including descendants the local set never received.
@@ -314,7 +327,10 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
                 nextArchived = nextArchived.filter((id) => id !== sessionId);
               }
               const mergeable = confirmed.filter(
-                (id) => !restored.has(id) && (current === undefined || current.has(id)),
+                (id) =>
+                  !restored.has(id) &&
+                  !deleted.has(id) &&
+                  (current === undefined || current.has(id)),
               );
               if (mergeable.length > 0) {
                 nextArchived = [...new Set([...nextArchived, ...mergeable])];
@@ -376,6 +392,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   ): Promise<RemoteResult<WorkspaceDeleteSessionValue>> {
     const result = await this.remote.deleteSession({ sessionId });
     if (result.ok) {
+      this.deletedArchiveSeq.set(sessionId, ++this.deletedRequestSeq);
       this.pendingArchives.delete(sessionId);
       if (this.archivedSessionIds.includes(sessionId)) {
         this.installArchived(this.archivedSessionIds.filter((id) => id !== sessionId));
@@ -658,6 +675,14 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       if (seq > requestSeq) restored.add(id);
     }
     return restored;
+  }
+
+  private deletedSince(deleteSeq: number): Set<WorkspaceArchiveSessionRequest["sessionId"]> {
+    const deleted = new Set<WorkspaceArchiveSessionRequest["sessionId"]>();
+    for (const [id, seq] of this.deletedArchiveSeq) {
+      if (seq > deleteSeq) deleted.add(id);
+    }
+    return deleted;
   }
 
   private installArchived(archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"]): void {

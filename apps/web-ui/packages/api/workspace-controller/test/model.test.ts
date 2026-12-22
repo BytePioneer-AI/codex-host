@@ -481,6 +481,41 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
   });
 
+  it("skips a tree descendant deleted while a tree archive is in flight", async () => {
+    let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveRpc = resolve;
+        }),
+    );
+    const deleteSessionMock = vi.fn(async () => ({ ok: true as const, value: {} }));
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+        deleteSession: deleteSessionMock as unknown as WorkspaceRemote["deleteSession"],
+      }),
+    );
+    const kept = "kept" as WorkspaceArchiveSessionRequest["sessionId"];
+    model.replaceBaseline({
+      items: [],
+      archivedSessionIds: [],
+      pinnedSessionIds: [child, kept],
+    });
+
+    const pending = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    await model.deleteSession(child);
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([kept]);
+
+    // The Host built this reply before the deletion, so it still lists the child.
+    resolveRpc({ ok: true, value: { archivedSessionIds: ["root", "child", "kept"] } });
+    await pending;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root", "kept"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
+  });
+
   it("keeps a newer restore record when a superseded unarchive resolves later", async () => {
     let resolveArchive!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
     const archiveSessionMock = vi.fn(

@@ -12,7 +12,7 @@ import {
 } from "./tree.ts";
 import { indexThreadForest } from "./thread-tree.ts";
 import type { SidebarGroupRoomItem } from "./contract/slots.ts";
-import { collectHiddenGroupMemberIds } from "./rows/sidebar-window.ts";
+import { collectHiddenGroupMemberIds, sidebarActivePriorityOf } from "./rows/sidebar-window.ts";
 import {
   collectGroupShownMemberIds,
   resolveGroupMemberNodes,
@@ -90,8 +90,8 @@ function hasOwnUnread(node: SessionNode): boolean {
  */
 export function activityPriorityOf(node: SessionNode): ActivityPriority | null {
   if (node.archived || node.blank) return null;
-  if (hasOwnPending(node) || (node.tree?.activity.pendingInteraction ?? 0) > 0) return 0;
-  if (hasOwnRunning(node) || (node.tree?.activity.running ?? 0) > 0) return 1;
+  const priority = sidebarActivePriorityOf(node);
+  if (priority < 2) return priority;
   if (hasOwnUnread(node) || (node.tree?.activity.completed ?? 0) > 0) return 2;
   return null;
 }

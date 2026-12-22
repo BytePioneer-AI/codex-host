@@ -4,6 +4,7 @@ import { pruneThreadTree } from "../thread-tree.ts";
 interface SidebarRow {
   id: string;
   blank: boolean;
+  archived?: boolean;
   pinned: boolean;
   running: boolean;
   runningSubagentCount: number;
@@ -87,6 +88,23 @@ export type RecentWindowEntry<T, R> =
 export const GROUP_INITIAL_ROWS = 5;
 export const SIDEBAR_PAGE_ROWS = 10;
 export const WORKSPACE_INITIAL_ROWS = 5;
+
+/** Pending interactions precede running sessions; all other rows share the final bucket. */
+export function sidebarActivePriorityOf(session: SidebarRow): 0 | 1 | 2 {
+  if (session.blank || session.archived) return 2;
+  if (
+    session.pendingInteraction !== undefined ||
+    (session.tree?.activity.pendingInteraction ?? 0) > 0
+  )
+    return 0;
+  if (
+    session.running ||
+    session.runningSubagentCount > 0 ||
+    (session.tree?.activity.running ?? 0) > 0
+  )
+    return 1;
+  return 2;
+}
 
 function isOwnAlwaysVisibleSession(session: SidebarRow, keepPinned: boolean): boolean {
   return (
@@ -199,13 +217,19 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   }
 
   type InternalRecentEntry =
-    | { readonly kind: "session"; readonly node: T; readonly updatedAt: number }
+    | {
+        readonly kind: "session";
+        readonly node: T;
+        readonly updatedAt: number;
+        readonly priority: number;
+      }
     | {
         readonly kind: "group";
         readonly room: R;
         readonly members: readonly T[];
         readonly allMembers: readonly RecentSidebarRow[];
         readonly updatedAt: number;
+        readonly priority: number;
       };
 
   const allEntries: InternalRecentEntry[] = [
@@ -213,17 +237,20 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
       kind: "session" as const,
       node,
       updatedAt: node.tree?.updatedAt ?? node.updatedAt,
+      priority: sidebarActivePriorityOf(node),
     })),
     ...rooms.map((room) => {
       const visibleMembers = visibleMembersByRoomId.get(room.roomId) ?? [];
       const allMembers = allMembersByRoomId.get(room.roomId) ?? [];
       let updatedAt = room.updatedAt;
+      let priority = 2;
       for (const member of visibleMembers) {
         const memberUpdatedAt = member.tree?.updatedAt ?? member.updatedAt;
         if (memberUpdatedAt > updatedAt) updatedAt = memberUpdatedAt;
       }
       for (const member of allMembers) {
         if (member.updatedAt > updatedAt) updatedAt = member.updatedAt;
+        priority = Math.min(priority, sidebarActivePriorityOf(member));
       }
       return {
         kind: "group" as const,
@@ -231,11 +258,13 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
         members: visibleMembers,
         allMembers,
         updatedAt,
+        priority,
       };
     }),
   ];
 
   allEntries.sort((left, right) => {
+    if (left.priority !== right.priority) return left.priority - right.priority;
     if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt;
     const leftId = left.kind === "group" ? `g:${left.room.roomId}` : `s:${left.node.id}`;
     const rightId = right.kind === "group" ? `g:${right.room.roomId}` : `s:${right.node.id}`;
@@ -265,7 +294,7 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
             members: entry.members,
             updatedAt: entry.updatedAt,
           }
-        : entry,
+        : { kind: "session", node: entry.node, updatedAt: entry.updatedAt },
     );
   }
 

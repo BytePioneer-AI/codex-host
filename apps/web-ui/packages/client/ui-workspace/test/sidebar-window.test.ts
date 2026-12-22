@@ -140,6 +140,41 @@ const recentRow = (
   ...overrides,
 });
 
+it("orders pending and running Recents before ordinary rows, including group members and descendants", () => {
+  const child = recentRow("child", 20, { running: true });
+  const sessions = [
+    recentRow("new", 1000),
+    recentRow("pending-new", 80, { pendingInteraction: "question" }),
+    recentRow("pending-old", 30, { pendingInteraction: "approval" }),
+    {
+      ...recentRow("parent", 50),
+      tree: {
+        children: [child],
+        descendantIds: [child.id],
+        activity: { running: 1, pendingInteraction: 0 },
+      },
+    },
+    recentRow("hidden-member", 40, { pendingInteraction: "question" }),
+    recentRow("running", 60, { runningSubagentCount: 1 }),
+    { ...recentRow("archived", 900, { running: true }), archived: true },
+  ];
+  const rooms = [
+    {
+      roomId: "room",
+      updatedAt: 70,
+      memberThreadIds: ["hidden-member"],
+      hiddenMemberThreadIds: ["hidden-member"],
+    },
+  ];
+  const result = recentSidebarWindow(sessions, rooms, 10);
+  assert.deepEqual(
+    result.entries.map((entry) =>
+      entry.kind === "group" ? `group:${entry.room.roomId}` : entry.node.id,
+    ),
+    ["pending-new", "group:room", "pending-old", "running", "parent", "new", "archived"],
+  );
+});
+
 it("counts each group chat and all its members as one Recent slot so standalone chats stay visible", () => {
   const sessions = [
     recentRow("g1-m1", 990),

@@ -19,6 +19,7 @@ import {
   harnessAuthStatusSchema,
   harnessSessionImportCandidateSchema,
   type HarnessId,
+  type HarnessModelCatalog,
   type HarnessSessionImportCandidate,
   harnessPluginIdSchema,
   nativeSessionRefSchema,
@@ -199,65 +200,35 @@ async function publishDescriptor(
   if (process.platform !== "win32") await chmod(descriptorPath, 0o600);
 }
 
-async function reopenSelection(
-  record: Pick<ServerSession, "selection" | "cwd">,
-  adapter: HarnessAdapter,
-  session: HarnessSession,
-) {
-  const selection = { ...record.selection };
-  const initial = session.initialState;
-  const modelChanged = !sameHarnessModelRef(selection.model, initial.effectiveModel);
-  const thinkingChanged = selection.thinkingOptionId !== initial.effectiveThinkingOptionId;
-  if (
-    !(modelChanged && selection.model && adapter.normalizeStoredModelRef) &&
-    !(thinkingChanged && selection.thinkingOptionId && adapter.normalizeStoredThinkingOptionId)
-  )
-    return selection;
-  try {
-    let catalog = session.modelCatalog?.();
-    if (!catalog) {
-      const inspection = await adapter.inspect({ cwd: record.cwd });
-      if (inspection.status !== "ready") return selection;
-      catalog = inspection.catalog;
-    }
-    if (modelChanged && selection.model && !catalogModelForRef(catalog, selection.model)) {
-      const model = await adapter.normalizeStoredModelRef?.(selection.model, catalog);
-      if (model && catalogModelForRef(catalog, model)) selection.model = model;
-    }
-    const model = selection.model ?? initial.effectiveModel;
-    const entry = catalogModelForRef(catalog, model);
-    const supported = entry?.supportedThinkingOptionIds;
-    if (
-      thinkingChanged &&
-      selection.thinkingOptionId &&
-      !supported?.includes(selection.thinkingOptionId)
-    ) {
-      const id = await adapter.normalizeStoredThinkingOptionId?.(
-        selection.thinkingOptionId,
-        catalog,
-        model,
-      );
-      if (
-        id &&
-        (id === initial.effectiveThinkingOptionId ||
-          supported?.includes(id) ||
-          (entry && !supported && catalog.thinkingOptionsScope === "activeModel"))
-      )
-        selection.thinkingOptionId = id;
-    }
-  } catch {
-    // Replay the last selection through the native session when inspection fails.
-  }
-  return selection;
-}
-
 async function restoreSelection(
   record: Pick<ServerSession, "selection" | "cwd">,
   adapter: HarnessAdapter,
   session: HarnessSession,
 ) {
   const initial = session.initialState;
-  const selection = await reopenSelection(record, adapter, session);
+  const selection = { ...record.selection };
+  const readCatalog = async () => {
+    const live = session.modelCatalog?.();
+    if (live) return live;
+    const inspection = await adapter.inspect({ cwd: record.cwd });
+    return inspection.status === "ready" ? inspection.catalog : undefined;
+  };
+  let catalog: HarnessModelCatalog | undefined;
+  if (
+    selection.model &&
+    !sameHarnessModelRef(selection.model, initial.effectiveModel) &&
+    adapter.normalizeStoredModelRef
+  ) {
+    try {
+      catalog = await readCatalog();
+      if (catalog && !catalogModelForRef(catalog, selection.model)) {
+        const model = await adapter.normalizeStoredModelRef(selection.model, catalog);
+        if (model && catalogModelForRef(catalog, model)) selection.model = model;
+      }
+    } catch {
+      // Let the native Session validate the original Model.
+    }
+  }
   const switchModel =
     selection.model &&
     !sameHarnessModelRef(initial.effectiveModel, selection.model) &&
@@ -271,19 +242,47 @@ async function restoreSelection(
       await session.close().catch(() => undefined);
       return selected;
     }
+    // An activeModel catalog must be read again after the switch.
+    catalog = undefined;
   }
   if (
     selection.thinkingOptionId &&
     (switchModel || selection.thinkingOptionId !== initial.effectiveThinkingOptionId) &&
     session.capabilities.configuration.selectThinkingOption
   ) {
-    const selected = await session.execute({
-      type: "thinking.select",
-      thinkingOptionId: selection.thinkingOptionId,
-    });
-    if (!selected.ok) {
-      await session.close().catch(() => undefined);
-      return selected;
+    if (adapter.normalizeStoredThinkingOptionId) {
+      try {
+        const current = catalog ?? (await readCatalog());
+        const model = switchModel ? selection.model : (initial.effectiveModel ?? selection.model);
+        const entry = catalogModelForRef(current, model);
+        const supported = entry?.supportedThinkingOptionIds;
+        if (current && !supported?.includes(selection.thinkingOptionId)) {
+          const id = await adapter.normalizeStoredThinkingOptionId(
+            selection.thinkingOptionId,
+            current,
+            model,
+          );
+          if (
+            id &&
+            ((!switchModel && id === initial.effectiveThinkingOptionId) ||
+              supported?.includes(id) ||
+              (entry && !supported && current.thinkingOptionsScope === "activeModel"))
+          )
+            selection.thinkingOptionId = id;
+        }
+      } catch {
+        // Let the native Session validate the original Thinking option.
+      }
+    }
+    if (switchModel || selection.thinkingOptionId !== initial.effectiveThinkingOptionId) {
+      const selected = await session.execute({
+        type: "thinking.select",
+        thinkingOptionId: selection.thinkingOptionId,
+      });
+      if (!selected.ok) {
+        await session.close().catch(() => undefined);
+        return selected;
+      }
     }
   }
   if (selection.permissionModeId && session.capabilities.configuration.selectPermissionMode) {

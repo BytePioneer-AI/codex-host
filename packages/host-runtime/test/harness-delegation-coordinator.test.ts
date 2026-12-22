@@ -976,7 +976,13 @@ describe("HarnessDelegationCoordinator", () => {
     class ActiveOnlyAdapter extends FakeHarnessAdapter {
       readonly openInputs: Parameters<FakeHarnessAdapter["open"]>[0][] = [];
       selectThinking = true;
-      rejectNonDeferredOpen = false;
+      rejectOpen = false;
+      rejectSelection = false;
+      normalizeStoredThinkingOptionId(id: string, catalog: typeof activeOnlyCatalog) {
+        return id === "old-max" && catalog.thinkingOptions.some((option) => option.id === max)
+          ? max
+          : undefined;
+      }
 
       override async inspect() {
         const result = await super.inspect();
@@ -996,12 +1002,12 @@ describe("HarnessDelegationCoordinator", () => {
 
       override async open(input: Parameters<FakeHarnessAdapter["open"]>[0]) {
         this.openInputs.push(input);
-        if (this.rejectNonDeferredOpen) {
+        if (this.rejectOpen) {
           return {
             ok: false as const,
             error: {
               code: "invalidRequest" as const,
-              message: "Unavailable execution policy mode",
+              message: "Permission Mode unavailable for execution policy",
               retryable: false,
             },
           };
@@ -1018,7 +1024,15 @@ describe("HarnessDelegationCoordinator", () => {
             };
           }
           // Once selected, the target Model advertises its own native options.
-          return super.open(input);
+          const opened = await super.open(input);
+          if (opened.ok && this.rejectSelection) {
+            (opened.value as FakeHarnessSession).rejectNextThinkingSelection({
+              code: "unsupported",
+              message: "Native Thinking selector unavailable",
+              retryable: false,
+            });
+          }
+          return opened;
         }
         if (input.kind === "create" && input.model?.id === unsupportedModel.id) {
           if (input.thinkingOptionId) {
@@ -1108,7 +1122,7 @@ describe("HarnessDelegationCoordinator", () => {
       expect(value.delivered).toHaveLength(deliveredBeforeReject);
 
       // Non-deferred open invalidRequest failures keep DELEGATION_FAILED rather than INVALID_ARGUMENT.
-      adapter.rejectNonDeferredOpen = true;
+      adapter.rejectOpen = true;
       await expect(
         value.coordinator.start({
           ...base,
@@ -1118,19 +1132,30 @@ describe("HarnessDelegationCoordinator", () => {
         }),
       ).rejects.toMatchObject({
         code: "DELEGATION_FAILED",
-        message: "Unavailable execution policy mode",
+        message: "Permission Mode unavailable for execution policy",
       });
-      adapter.rejectNonDeferredOpen = false;
-
       await value.setDelegationDefault({ model: unsupportedModel, thinkingOptionId: "high" });
+      const beforePolicyError = adapter.openInputs.length;
+      await expect(
+        value.coordinator.start({
+          ...base,
+          task: "policy failure with deferred saved Thinking",
+        }),
+      ).rejects.toMatchObject({
+        code: "DELEGATION_FAILED",
+        message: "Permission Mode unavailable for execution policy",
+      });
+      expect(adapter.openInputs.slice(beforePolicyError)).toEqual([
+        expect.objectContaining({ model: unsupportedModel }),
+      ]);
+      adapter.rejectOpen = false;
+
+      const beforeFallback = adapter.openInputs.length;
       const fallback = await value.coordinator.start({
         ...base,
         task: "native rejects saved high",
       });
-      expect(adapter.openInputs.slice(-2)).toMatchObject([
-        { model: unsupportedModel, thinkingOptionId: "high" },
-        { model: unsupportedModel },
-      ]);
+      expect(adapter.openInputs.slice(beforeFallback)).toMatchObject([{ model: unsupportedModel }]);
       expect(adapter.openInputs.at(-1)).not.toHaveProperty("thinkingOptionId");
       expect(fallback.configuration?.requested).toEqual({ model: unsupportedModel });
 
@@ -1143,7 +1168,24 @@ describe("HarnessDelegationCoordinator", () => {
         model: otherModel,
         thinkingOptionId: "high",
       });
-      expect(adapter.openInputs.at(-1)).toMatchObject({ thinkingOptionId: "high" });
+      expect(adapter.openInputs.at(-1)).not.toHaveProperty("thinkingOptionId");
+
+      await value.setDelegationDefault({ model: otherModel, thinkingOptionId: "old-max" });
+      const live = await value.coordinator.start({
+        ...base,
+        task: "resolve alias after opening model",
+      });
+      expect(live.configuration?.requested).toEqual({ model: otherModel, thinkingOptionId: max });
+      expect(adapter.sessions.at(-1)?.state.effectiveThinkingOptionId).toBe(max);
+
+      adapter.rejectSelection = true;
+      const rejected = await value.coordinator.start({
+        ...base,
+        task: "native selector refuses saved option",
+      });
+      expect(rejected.configuration?.requested).toEqual({ model: otherModel });
+      expect(adapter.sessions.at(-1)?.state.effectiveThinkingOptionId).toBe("high");
+      adapter.rejectSelection = false;
 
       // When native default supports explicit Thinking, an unobserved saved Model falls back to it.
       const nativeDefaultFallback = await value.coordinator.start({

@@ -2501,6 +2501,17 @@ describe("AppServerHost HarnessAdapter projection", () => {
       });
 
       if (variant !== "model") {
+        expect(
+          await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+            threadId,
+            model: fallbackModel,
+          }),
+        ).toMatchObject({
+          result: { effectiveModel: fallbackModel, effectiveThinkingOptionId: highThinking },
+        });
+        expect((await fixture.mappingStore.getThread(threadId))?.transportModelId).toBe(
+          savedCarrier,
+        );
         const expected = encodeExternalTransportSelection("claude-code", {
           ...(variant === "thinking" ? { model: fallbackModel } : {}),
           thinkingOptionId: harnessThinkingOptionIdSchema.parse("legacy-off"),

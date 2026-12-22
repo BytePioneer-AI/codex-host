@@ -30,6 +30,7 @@ it("retries each selection category independently across legacy markers, outages
           : undefined,
   });
   const input = {
+    catalogs: new WeakMap(),
     adapters: new Map([[id, adapter]]),
     loadAdapters: async () => {
       if (!ready) throw new Error("offline");
@@ -103,3 +104,40 @@ it("retries each selection category independently across legacy markers, outages
   });
   expect([...migrated]).toEqual([id, id + ":model:2", id + ":thinking:1"]);
 });
+
+it.each(["activeModel", "import"])(
+  "refreshes Model migration on consecutive reads (%s)",
+  async (scenario) => {
+    const id = "pi";
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse(id)), {
+      normalizeStoredModelRef: () => undefined,
+    });
+    if (scenario === "activeModel") {
+      Object.assign(adapter, {
+        catalog: { ...adapter.catalog, thinkingOptionsScope: "activeModel" },
+      });
+    }
+    const migrate = storedPreferenceModelMigration({
+      adapters: new Map([[id, adapter]]),
+      catalogs: new WeakMap(),
+      loadAdapters: async () => undefined,
+      inspectCodex: async () => undefined,
+    });
+    const values = harnessPreferenceValuesSchema.parse({ favorites: { pi: ["retired"] } });
+    const migrated = new Set<string>();
+    await migrate(values, migrated);
+    expect(migrated.size).toBe(0);
+    Object.assign(adapter, {
+      catalog: harnessModelCatalogSchema.parse({
+        models: [
+          { ref: { id: "retired" }, label: "Restored" },
+          { ref: { id: "added" }, label: "Added" },
+        ],
+        thinkingOptions: [],
+      }),
+    });
+    if (scenario === "import") values.favorites.pi!.push("added");
+    await migrate(values, migrated);
+    expect(migrated.has("pi:model:1")).toBe(true);
+  },
+);

@@ -17,7 +17,10 @@ const MODEL_MIGRATION_VERSIONS: Versions = {};
 const THINKING_MIGRATION_VERSIONS: Versions = {};
 
 export function storedPreferenceModelMigration(input: {
-  catalogs?: WeakMap<HarnessAdapter, { catalog: HarnessModelCatalog; until: number }>;
+  catalogs?: WeakMap<
+    HarnessAdapter,
+    { catalog: HarnessModelCatalog; until: number; selectionKey?: string }
+  >;
   migrationVersions?: { model?: Versions; thinking?: Versions };
   adapters: ReadonlyMap<string, HarnessAdapter>;
   loadAdapters: () => Promise<void>;
@@ -51,18 +54,25 @@ export function storedPreferenceModelMigration(input: {
           !migrated.has(thinkingKey) &&
           selections.some((value) => value?.thinkingOptionId);
         if (!migrateModels && !migrateThinking) return;
+        // Only identical, incomplete Model migrations can share a catalog. An import
+        // that adds a favorite or a stored selection must see a fresh inspection.
+        const selectionKey = () => JSON.stringify([modelKey, values.favorites[id], ...selections]);
         const catalog = await (async () => {
           if (id === "codex") return input.inspectCodex();
           await input.loadAdapters();
           const adapter = input.adapters.get(id);
           if (!adapter || !(adapter.normalizeStoredModelRef || migrateThinking || modelVersion > 1))
             return undefined;
-          // Reuse a ready catalog across adjacent preference reads without marking misses complete.
           const cached = input.catalogs?.get(adapter);
-          if (cached && cached.until > Date.now()) return cached.catalog;
-          const catalog = await storedModelCatalog(adapter);
-          if (catalog) input.catalogs?.set(adapter, { catalog, until: Date.now() + 1000 });
-          return catalog;
+          if (
+            !migrateThinking &&
+            cached &&
+            cached.until > Date.now() &&
+            cached.selectionKey === selectionKey()
+          )
+            return cached.catalog;
+          input.catalogs?.delete(adapter);
+          return storedModelCatalog(adapter);
         })().catch(() => undefined);
         if (!catalog) return;
 
@@ -109,6 +119,20 @@ export function storedPreferenceModelMigration(input: {
               saved.thinkingOptionId = normalized.thinkingOptionId;
             else thinkingVerified = false;
           }
+        }
+        if (
+          adapter &&
+          input.catalogs &&
+          !migrateThinking &&
+          !modelsVerified &&
+          catalog.thinkingOptionsScope !== "activeModel" &&
+          !input.catalogs.has(adapter)
+        ) {
+          input.catalogs.set(adapter, {
+            catalog,
+            until: Date.now() + 1000,
+            selectionKey: selectionKey(),
+          });
         }
         if (migrateModels && modelsVerified) migrated.add(modelKey);
         if (migrateThinking && thinkingVerified) migrated.add(thinkingKey);

@@ -27,6 +27,7 @@ import {
   type PeerDelegationResponse,
   type PeerDelegationHostSummary,
 } from "@codexhost/shared-contracts";
+import { formatDelegationModel } from "./delegation-model-argument.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import {
   DelegationControlError,
@@ -997,7 +998,11 @@ export async function dispatchPeerDelegationRequest(
           cwd: startRest.cwd,
           worktree,
           base,
-          model: identity?.model ?? startRest.model,
+          // Version 1 persisted the CLI spelling, including the service tier suffix.
+          model:
+            identity?.model && typeof identity.model !== "string"
+              ? formatDelegationModel(identity.model)
+              : (identity?.model ?? startRest.model),
           thinkingOptionId: identity?.thinkingOptionId ?? startRest.thinkingOptionId,
         });
         const runStart = async () => {

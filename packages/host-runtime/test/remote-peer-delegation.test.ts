@@ -19,6 +19,7 @@ import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   harnessIdSchema,
+  harnessModelRefSchema,
   hostThreadIdSchema,
   harnessThinkingOptionIdSchema,
 } from "@codexhost/shared-contracts";
@@ -696,12 +697,56 @@ describe("Peer remote delegation routing & security boundaries", () => {
     ).rejects.toMatchObject({ code: "THREAD_NOT_FOUND" });
   });
 
+  it.each([
+    ["first", undefined],
+    ["first~fast", "priority"],
+    ["first~ultrafast", "ultrafast"],
+  ] as const)("preserves the v1 Peer digest for CLI Model %s", async (model, serviceTier) => {
+    const input = {
+      harnessId: "pi",
+      task: "review",
+      cwd: "/synthetic",
+      requestId: "retry",
+      model,
+      thinkingOptionId: "high",
+    };
+    const request = { operation: "start", hopCount: 1, sourceId: "peer-a", input };
+    const oldHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          parentThreadId: "peer:peer-a",
+          harnessId: input.harnessId,
+          task: input.task,
+          cwd: path.resolve(input.cwd),
+          worktree: null,
+          base: null,
+          model,
+          thinkingOptionId: "high",
+        }),
+      )
+      .digest("hex");
+    let savedHash: string | undefined;
+    const response = await dispatchPeerDelegationRequest(localRegistration(), request, {
+      normalizeStartSelection: async () => ({
+        model: harnessModelRefSchema.parse({ id: "first", serviceTier }),
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+      }),
+      idempotency: {
+        savePersistedStart: async (record) => {
+          savedHash = record.configHash;
+        },
+      },
+    });
+    expect(response).toMatchObject({ ok: true });
+    expect(savedHash).toBe(oldHash);
+  });
+
   it("uses the receiving Host's selection identity for peer request retries", async () => {
     const registry = new DelegationControlRegistry();
     registry.register(
       localRegistration("local", {
         normalizeStartSelection: async ({ model, thinkingOptionId }) => ({
-          model: model === "old-model" ? "current" : model,
+          model: model === "old-model" ? harnessModelRefSchema.parse({ id: "current" }) : model,
           thinkingOptionId:
             thinkingOptionId === "legacy-high"
               ? harnessThinkingOptionIdSchema.parse("high")

@@ -191,6 +191,52 @@ function validateStart(input: DelegationStartInput): void {
   }
 }
 
+/** Apply an unverified preference separately so unrelated open failures are never retried. */
+async function applySavedThinking(
+  adapter: HarnessAdapter,
+  session: HarnessSession,
+  requestedModel: HarnessModelRef | undefined,
+  id: HarnessThinkingOptionId,
+) {
+  const state = session.initialState;
+  if (id === state.effectiveThinkingOptionId) return id;
+  if (!session.capabilities.configuration.selectThinkingOption) return undefined;
+  const model = state.effectiveModel ?? requestedModel;
+  const options = state.availableThinkingOptions;
+  try {
+    const catalog =
+      model && options
+        ? {
+            models: [
+              {
+                ref: model,
+                label: state.resolvedModelLabel ?? model.id,
+                supportedThinkingOptionIds: options.map(({ id }) => id),
+              },
+            ],
+            thinkingOptions: options,
+            thinkingOptionsScope: "activeModel" as const,
+          }
+        : session.modelCatalog?.();
+    const { thinkingOptionId } = await normalizeStoredSelection(
+      { model, thinkingOptionId: id },
+      catalog,
+      adapter.harnessId,
+      adapter,
+      false,
+      "unknown",
+    );
+    if (!thinkingOptionId || (options && !options.some((option) => option.id === thinkingOptionId)))
+      return undefined;
+    if (thinkingOptionId === state.effectiveThinkingOptionId) return thinkingOptionId;
+    const result = await session.execute({ type: "thinking.select", thinkingOptionId });
+    return result.ok ? thinkingOptionId : undefined;
+  } catch {
+    // Unsupported saved defaults leave the native selection and user preferences intact.
+    return undefined;
+  }
+}
+
 export class HarnessDelegationCoordinator {
   readonly #adapters: Map<ExternalHarnessId, HarnessAdapter>;
   readonly #environment: NodeJS.ProcessEnv;
@@ -526,6 +572,9 @@ export class HarnessDelegationCoordinator {
       inspection,
     );
     const { model } = selection;
+    const savedThinking =
+      deferredThinkingValidation === "savedDefault" ? selection.thinkingOptionId : undefined;
+    if (savedThinking) delete selection.thinkingOptionId;
     const transportModelId =
       model || selection.thinkingOptionId
         ? encodeExternalTransportSelection(targetHarnessId, selection)
@@ -568,29 +617,13 @@ export class HarnessDelegationCoordinator {
           taskDigest: digest,
         });
         this.#notifyTreeChanged(childThreadId);
-        const open = () =>
-          adapter.open({
-            kind: "create",
-            cwd: record.cwd,
-            environment: threadDelegationEnvironment(this.#environment, childThreadId),
-            executionPolicy: "unattended-full-access",
-            ...selection,
-          });
-        let opened = await open();
-        if (
-          !opened.ok &&
-          deferredThinkingValidation === "savedDefault" &&
-          (opened.error.code === "invalidRequest" || opened.error.code === "unsupported")
-        ) {
-          delete selection.thinkingOptionId;
-          record = await this.#repository.setTransportModelId(
-            childThreadId,
-            model
-              ? encodeExternalTransportSelection(targetHarnessId, { model })
-              : transportModelIdForHarness(targetHarnessId),
-          );
-          opened = await open();
-        }
+        const opened = await adapter.open({
+          kind: "create",
+          cwd: record.cwd,
+          environment: threadDelegationEnvironment(this.#environment, childThreadId),
+          executionPolicy: "unattended-full-access",
+          ...selection,
+        });
         if (!opened.ok) {
           throw new DelegationControlError(
             deferredThinkingValidation === "explicit" &&
@@ -606,6 +639,16 @@ export class HarnessDelegationCoordinator {
             record.hostThreadId,
             session.initialState.nativeRef,
           );
+        }
+        if (savedThinking) {
+          const applied = await applySavedThinking(adapter, session, model, savedThinking);
+          if (applied) {
+            selection.thinkingOptionId = applied;
+            record = await this.#repository.setTransportModelId(
+              childThreadId,
+              encodeExternalTransportSelection(targetHarnessId, selection),
+            );
+          }
         }
         const threadValue = externalThreadValue({
           record,

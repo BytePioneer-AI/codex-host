@@ -10675,6 +10675,16 @@ export class AppServerHost {
         if (!projected.effectiveModel) {
           throw new Error("Harness Session did not report an effective Model");
         }
+        // Reselecting the live Model does not confirm the fallback Thinking on disk.
+        if (
+          thread.pendingStoredThinkingOptionId &&
+          sameHarnessModelRef(currentModel, projected.effectiveModel)
+        ) {
+          await this.#writer.json(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }),
+          );
+          return;
+        }
         // Resume and Fork read the saved selection, so keep it on the confirmed Model
         // and update or clear Thinking so incompatible options are not replayed on Resume.
         const nextSelection = {

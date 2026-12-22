@@ -223,9 +223,57 @@ pub(crate) fn open(
     }
     #[cfg(target_os = "macos")]
     {
+        install_session_traffic_lights(app, &label);
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     }
     Ok(label)
+}
+
+#[cfg(target_os = "macos")]
+fn install_session_traffic_lights(app: &AppHandle, label: &str) {
+    let install_on_main = |app: &AppHandle, label: &str| {
+        let Some(shell) = app.try_state::<Shell>() else {
+            return;
+        };
+        if shell.launcher.is_stopping() {
+            return;
+        }
+        let still_registered = shell
+            .view
+            .lock()
+            .unwrap()
+            .session_origins
+            .contains_key(label);
+        if !still_registered {
+            return;
+        }
+        let Some(window) = app.get_webview_window(label) else {
+            return;
+        };
+        if let Some(guard) = crate::install_macos_traffic_lights(&window) {
+            shell
+                .session_traffic_lights_guards
+                .lock()
+                .unwrap()
+                .insert(label.to_owned(), guard);
+        }
+    };
+    if objc2::MainThreadMarker::new().is_some() {
+        install_on_main(app, label);
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let main_app = app.clone();
+    let main_label = label.to_owned();
+    if app
+        .run_on_main_thread(move || {
+            install_on_main(&main_app, &main_label);
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = rx.recv();
+    }
 }
 
 #[cfg(test)]

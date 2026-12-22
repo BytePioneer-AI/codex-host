@@ -29,8 +29,9 @@ import { createEmptyHistoryState, registerHistory, type HistoryState } from "@le
 import { mergeRegister } from "@lexical/utils";
 import type { DraftReference, ReferenceInsert } from "../../contract/draft-editor.ts";
 import {
-  THREAD_REFERENCE_MIME,
-  parseThreadReferenceDrag,
+  clearThreadReferenceDrag,
+  hasThreadReferenceDrag,
+  readThreadReferenceDrag,
   threadReferenceInsert,
 } from "../../thread-reference.ts";
 import { registerReferenceActivation } from "./reference-activation.ts";
@@ -181,15 +182,11 @@ export class DraftEditorRuntime {
       this.editor.registerCommand(
         DRAGOVER_COMMAND,
         (event) => {
-          if (
-            !this.editor.isEditable() ||
-            !event.dataTransfer?.types.includes(THREAD_REFERENCE_MIME) ||
-            event.dataTransfer.types.includes("Files")
-          )
-            return false;
+          const doc = this.editor.getRootElement()?.ownerDocument;
+          if (!this.editor.isEditable() || !hasThreadReferenceDrag(event, doc)) return false;
           event.preventDefault();
           event.stopPropagation();
-          event.dataTransfer.dropEffect = "copy";
+          if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
           return true;
         },
         COMMAND_PRIORITY_CRITICAL,
@@ -197,19 +194,14 @@ export class DraftEditorRuntime {
       this.editor.registerCommand(
         DROP_COMMAND,
         (event) => {
-          if (
-            !this.editor.isEditable() ||
-            !event.dataTransfer ||
-            event.dataTransfer.types.includes("Files")
-          )
-            return false;
-          const reference = parseThreadReferenceDrag(
-            event.dataTransfer.getData(THREAD_REFERENCE_MIME),
-          );
+          const doc = this.editor.getRootElement()?.ownerDocument;
+          if (!this.editor.isEditable()) return false;
+          const reference = readThreadReferenceDrag(event, doc);
           if (reference === undefined) return false;
           event.preventDefault();
           event.stopPropagation();
-          event.dataTransfer.dropEffect = "copy";
+          if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
+          clearThreadReferenceDrag();
           return this.insertFileReferences([threadReferenceInsert(reference)]);
         },
         COMMAND_PRIORITY_CRITICAL,

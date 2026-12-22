@@ -257,7 +257,7 @@ impl View {
 }
 
 #[cfg(target_os = "macos")]
-struct TrafficLightGuard(*mut std::ffi::c_void);
+pub(crate) struct TrafficLightGuard(*mut std::ffi::c_void);
 
 #[cfg(target_os = "macos")]
 unsafe impl Send for TrafficLightGuard {}
@@ -276,7 +276,9 @@ impl Drop for TrafficLightGuard {
 }
 
 #[cfg(target_os = "macos")]
-fn install_macos_traffic_lights(window: &tauri::WebviewWindow) -> Option<TrafficLightGuard> {
+pub(crate) fn install_macos_traffic_lights(
+    window: &tauri::WebviewWindow,
+) -> Option<TrafficLightGuard> {
     unsafe extern "C" {
         fn codexhost_macos_install_traffic_lights(
             ns_window_ptr: *mut std::ffi::c_void,
@@ -476,6 +478,8 @@ struct Shell {
     occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
     #[cfg(target_os = "macos")]
     traffic_lights_guard: Mutex<Option<TrafficLightGuard>>,
+    #[cfg(target_os = "macos")]
+    session_traffic_lights_guards: Mutex<HashMap<String, TrafficLightGuard>>,
     #[cfg(target_os = "macos")]
     navigation_failure_guard: Mutex<Option<NavigationFailureGuard>>,
     theme: Mutex<Option<Theme>>,
@@ -1259,6 +1263,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         view.installed_home_origin = origin.clone();
         origin
     };
+    let initial_theme = *shell.theme.lock().unwrap();
     #[cfg(target_os = "macos")]
     let drop_path = shell.drop_path.clone();
 
@@ -1266,7 +1271,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     let navigation_app = app.clone();
     let page_load_app = app.clone();
     let permission_app = app.clone();
-    let builder = WebviewWindowBuilder::new(
+    let mut builder = WebviewWindowBuilder::new(
         app,
         MAIN,
         WebviewUrl::App(initial_path.trim_start_matches('/').into()),
@@ -1284,12 +1289,19 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         initial_home_origin.as_deref(),
         &home_origin_nonce,
     ));
+    if let Some(theme) = initial_theme {
+        builder = builder.theme(Some(theme));
+    }
     #[cfg(target_os = "windows")]
-    let builder = builder.decorations(false).shadow(true);
+    {
+        builder = builder.decorations(false).shadow(true);
+    }
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
     let window = builder
         .on_permission_request(move |_, kind| {
             let shell = permission_app.state::<Shell>();
@@ -2777,6 +2789,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             traffic_lights_guard: Mutex::new(None),
             #[cfg(target_os = "macos")]
+            session_traffic_lights_guards: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "macos")]
             navigation_failure_guard: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
@@ -2847,12 +2861,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if matches!(event, WindowEvent::Destroyed) {
                     let app = window.app_handle();
                     if session_window::is_session_window_label(window.label()) {
-                        app.state::<Shell>()
+                        let shell = app.state::<Shell>();
+                        shell
                             .view
                             .lock()
                             .unwrap()
                             .session_origins
                             .remove(window.label());
+                        #[cfg(target_os = "macos")]
+                        {
+                            shell
+                                .session_traffic_lights_guards
+                                .lock()
+                                .unwrap()
+                                .remove(window.label());
+                        }
                         context_menu::remove(app, window.label());
                         release_shortcut_recording_for_window(app, window.label());
                     }
@@ -3029,6 +3052,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     *shell.occlusion_observer.lock().unwrap() = None;
                     *shell.traffic_lights_guard.lock().unwrap() = None;
+                    shell.session_traffic_lights_guards.lock().unwrap().clear();
                     *shell.navigation_failure_guard.lock().unwrap() = None;
                 }
                 shell.view.lock().unwrap().idle.cancel();

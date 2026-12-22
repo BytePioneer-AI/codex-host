@@ -18,6 +18,7 @@ export type DesktopTurn = {
   requestId: string;
   text: string;
   reply: string;
+  previousReplies?: string[];
   status: "succeeded" | "failed" | "cancelled";
   error?: string;
   requests?: HostUsageRequest[];

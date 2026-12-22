@@ -17,7 +17,7 @@ import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { relocatedInput } from "./native-acceptance.js";
 import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
-import { hasMarker, peerHeader, turnInput } from "./transcript-step.js";
+import { backgroundTask, hasMarker, peerHeader, turnInput } from "./transcript-step.js";
 
 type Pending = {
   submittedAt: number;
@@ -273,16 +273,7 @@ async function readTurn(path: string, pending: Pending, home: string) {
         if (step.status === "RUNNING") {
           const placeholder = step.type === "GENERIC" && step.source === "MODEL";
           const daemon =
-            placeholder &&
-            typeof step.content === "string" &&
-            step.content
-              .split(/\r?\n/u)
-              .includes(
-                "Tool is running as a background task with task id: " +
-                  pending.conversationId +
-                  "/task-" +
-                  step.step_index,
-              ) &&
+            backgroundTask(step, pending.conversationId) &&
             (await confirmedDaemon(home, pending.conversationId, step.step_index));
           if (!daemon) runningSteps.set(step.step_index, placeholder ? "placeholder" : "step");
         } else if (step.status === "DONE" || step.status === "ERROR" || step.status === "CANCELED")

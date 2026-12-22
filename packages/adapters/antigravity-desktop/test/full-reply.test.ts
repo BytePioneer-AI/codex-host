@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { dataRoot, transcriptPath } from "../src/paths.js";
 import { result } from "../src/receipt.js";
+import { snapshotHistory } from "../src/native-import.js";
+import { harnessId, projectTurn } from "../src/session.js";
 
 const receipt = { requestId: randomUUID(), conversationId: randomUUID() };
 const input = {
@@ -59,6 +61,111 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(home, { recursive: true, force: true });
+});
+
+const background = {
+  step_index: 11,
+  type: "GENERIC",
+  source: "MODEL",
+  status: "RUNNING",
+  content: "Tool is running as a background task with task id: " + sender,
+};
+const finished = { ...notice, step_index: 14 };
+const supplement = { ...reply, step_index: 15, content: "verified" };
+
+async function displayed() {
+  const [turn] = await snapshotHistory(home, receipt.conversationId);
+  const ref = { harnessId, nativeSessionId: receipt.conversationId, formatVersion: 1 };
+  return projectTurn(ref, turn!).items.map(({ item }) => item);
+}
+
+it("keeps the public report before a late task completion and its supplement in one answer", async () => {
+  await writeFile(
+    saved,
+    JSON.stringify({ ...receipt, status: "succeeded", reply: supplement.content }),
+  );
+  const progress = { ...reply, step_index: 12, content: "draft", tool_calls: [{ name: "check" }] };
+  await log(transcript, input, background, progress, visible, finished, supplement);
+  await log(complete, input, background, progress, full, finished, supplement);
+  expect(await displayed()).toMatchObject([
+    { phase: "commentary" },
+    { itemId: receipt.requestId, phase: "final_answer", text: full.content + "\n\nverified" },
+  ]);
+  expect(JSON.parse(await readFile(saved, "utf8")).reply).toBe("verified");
+  await log(
+    complete,
+    input,
+    background,
+    progress,
+    { ...full, model: "other" },
+    finished,
+    supplement,
+  );
+  expect((await displayed()).at(-1)).toMatchObject({ text: clipped + "\n\nverified" });
+  await log(complete, input, background, progress, full, finished, {
+    ...supplement,
+    content: "other branch",
+  });
+  expect((await displayed()).at(-1)).toMatchObject({ text: clipped + "\n\nverified" });
+});
+
+it("excludes unfinished, unrelated or superseded answers even when a receipt exists", async () => {
+  await writeFile(saved, JSON.stringify({ ...receipt, status: "succeeded", reply: "verified" }));
+  const report = { ...reply, content: "draft" };
+  for (const steps of [
+    [{ ...background, content: "unrelated tool" }, report, finished],
+    [report, finished, { ...supplement, step_index: 14 }],
+    [
+      report,
+      { ...finished, content: finished.content.replace(receipt.conversationId, randomUUID()) },
+    ],
+    [
+      report,
+      {
+        ...finished,
+        content: finished.content.replace(
+          /content=[\s\S]+/u,
+          "content=Background command is still running after 10s",
+        ),
+      },
+    ],
+    [{ ...report, status: "RUNNING" }, finished],
+    [{ ...report, error: "failed" }, finished],
+    [{ ...report, tool_calls: [{ name: "check" }] }, finished],
+    [report, finished, { type: "TOOL_RESULT", step_index: 15, content: "private" }],
+    [report, finished, { ...input, step_index: 15, content: "new request" }],
+    [report, finished, { ...supplement, content: "different answer" }],
+  ]) {
+    await log(transcript, input, background, ...steps, { ...supplement, step_index: 16 });
+    expect((await displayed()).at(-1)).toMatchObject({ text: "verified" });
+  }
+  await log(transcript, input, background, report, finished, {
+    ...supplement,
+    content: "different",
+  });
+  expect((await displayed()).at(-1)).toMatchObject({ text: "verified" });
+});
+
+it("retains multiple task follow-ups across streaming updates without duplicating text", async () => {
+  await writeFile(saved, JSON.stringify({ ...receipt, status: "succeeded", reply: "verified" }));
+  const second = {
+    ...background,
+    step_index: 12,
+    content: background.content.replace("task-11", "task-12"),
+  };
+  await log(
+    transcript,
+    input,
+    background,
+    second,
+    { ...reply, content: "report" },
+    finished,
+    { ...supplement, status: "RUNNING", content: "draft", tool_calls: [] },
+    { ...supplement, content: "first result" },
+    { ...finished, step_index: 16, content: finished.content.replaceAll("task-11", "task-12") },
+    { ...supplement, step_index: 17 },
+  );
+  expect(await displayed()).toMatchObject([{ text: "report\n\nfirst result\n\nverified" }]);
 });
 
 it("restores only public content from the matching marked answer without rewriting the receipt", async () => {

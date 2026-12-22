@@ -16,6 +16,7 @@ import { metadataFields } from "./desktop-fields.js";
 import { withConversation } from "./native-acceptance.js";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
+import { ReplyTail } from "./full-reply.js";
 import { boundAnswer, recheckStop } from "./stop.js";
 import { storedSession, savedPrompts } from "./submission.js";
 import { toolNames } from "./tool-calls.js";
@@ -348,6 +349,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
     const turns: DesktopTurn[] = [];
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
+    let tail: ReplyTail | undefined;
     let inputStep = -1;
     let planner = -1;
     const reminders: number[] = [];
@@ -367,8 +369,11 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
     // Replacing a streamed step preserves its insertion order. Missing usage
     // still reserves an ordinal, keeping request IDs stable across rereads.
     const usage = new Map<number, Omit<HostUsageRequest, "requestId"> | undefined>();
-    function finishUsage() {
+    async function finishTurn() {
       if (!turn) return;
+      const previous = await tail?.previous(home, turn.reply);
+      if (previous?.length) turn.previousReplies = previous;
+      tail = undefined;
       let ordinal = 0;
       for (const request of usage.values()) {
         if (request)
@@ -402,6 +407,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           afterStep = s.step_index;
           turnSteps.add(s.step_index);
         }
+        tail?.push(s);
         if (sdkReminder(s) && planner >= 0) {
           reminders.push(s.step_index);
           continue;
@@ -442,7 +448,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
                 throw busy();
               // Keep the preceding answer and usage separate. Peer work
               // is hidden, so the user-visible turns cannot supply full totals.
-              finishUsage();
+              await finishTurn();
               if (turn) turn.incompleteUsage = true;
               turn = undefined;
               hiddenPeer = true;
@@ -460,7 +466,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
             }
             // An unpaired request's output must not be attributed to the previous turn.
             if (key) {
-              finishUsage();
+              await finishTurn();
               if (snapshot && pending && turn) turns.pop();
               turn = undefined;
               // No visible item exists for this input until its Stop arrives.
@@ -472,7 +478,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
             }
             continue;
           }
-          finishUsage();
+          await finishTurn();
           hiddenPeer = false;
           inputStep = s.step_index;
           planner = -1;
@@ -487,6 +493,8 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           let text = marker && key ? content.slice(0, marker.index) : content;
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
+          if (hasReceipt && receipt?.status === "succeeded")
+            tail = new ReplyTail({ conversationId: id, requestId: base }, s);
           pending = hasReceipt ? undefined : "input";
           // Native skill items can expand to a different string in the App log.
           if (hasReceipt) {
@@ -558,7 +566,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
       lines.close();
       stream.destroy();
     }
-    finishUsage();
+    await finishTurn();
     const checkPrefix =
       mode === "align" && firstStep === 0 && turns[0]?.requestId.startsWith("step-");
     if (snapshot && (checkPrefix || hiddenPeer || (turn?.status === "succeeded" && !hasReceipt))) {

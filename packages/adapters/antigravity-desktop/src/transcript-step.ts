@@ -75,6 +75,20 @@ export function taskNotification(step: Step, id: string) {
   return !!taskHeader(step, id);
 }
 
+export function backgroundTask(step: Step, id: string) {
+  return (
+    step.type === "GENERIC" &&
+    step.source === "MODEL" &&
+    step.status === "RUNNING" &&
+    typeof step.content === "string" &&
+    step.content
+      .split(/\r?\n/u)
+      .includes(
+        "Tool is running as a background task with task id: " + id + "/task-" + step.step_index,
+      )
+  );
+}
+
 // Live progress and Stop must agree about which input owns this step.
 // A task's output can quote prompts and completion text, so match the envelope first.
 export function turnInput(step: Step, id: string, marker: string) {

@@ -28,7 +28,7 @@ import {
 import { connect, pipeName } from "../src/bridge.js";
 import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
 import { nativeApi, serve } from "../src/sidecar.js";
-import { bridgeError } from "../src/session.js";
+import { bridgeError, harnessId, projectTurn } from "../src/session.js";
 import { localHub } from "../src/desktop-hub.js";
 import { submission } from "../src/submission.js";
 import { handleStop } from "../src/stop.js";
@@ -736,6 +736,58 @@ it("publishes live tool names only for the pending request before Stop", async (
     await pending;
   }
   expect(names).toEqual(["search", "search", "读取"]);
+});
+
+it("projects the same report and follow-up on live Stop and reconnect", async () => {
+  const bridge = await connect(home, home);
+  const signal = AbortSignal.timeout(4000);
+  const receipt = await bridge.start({ cwd: home, text: "test", model: "flash_lite" }, signal);
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const sender = app + "/task-1";
+  const planner = { type: "PLANNER_RESPONSE", source: "MODEL", created_at: "2026-01-01T00:00:01Z" };
+  const rows = [
+    { type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0] },
+    {
+      type: "GENERIC",
+      source: "MODEL",
+      status: "RUNNING",
+      content: "Tool is running as a background task with task id: " + sender,
+    },
+    { ...planner, content: "report", thinking: "private" },
+    {
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      content:
+        "[Message] timestamp=2026-01-01T00:00:02Z sender=" +
+        sender +
+        ' priority=MESSAGE_PRIORITY_HIGH content=Task id "' +
+        sender +
+        '" finished with result:\nprivate',
+    },
+    { ...planner, content: "verified", created_at: "2026-01-01T00:00:03Z" },
+  ];
+  await writeFile(
+    file,
+    rows
+      .map((row, step_index) => JSON.stringify({ step_index, status: "DONE", ...row }))
+      .join("\n"),
+  );
+  await handleStop(home, {
+    conversationId: app,
+    rootConversationId: app,
+    transcriptPath: file,
+    hookEventName: "Stop",
+    fullyIdle: true,
+    terminationReason: "NO_TOOL_CALL",
+  });
+  const ref = { harnessId, nativeSessionId: app, formatVersion: 1 };
+  const live = projectTurn(ref, await bridge.wait(receipt.requestId, signal));
+  expect(live.items).toMatchObject([
+    { item: { itemId: receipt.requestId, phase: "final_answer", text: "report\n\nverified" } },
+  ]);
+  const [saved] = await (await connect(home, home)).history(app, home);
+  expect(projectTurn(ref, saved!)).toEqual(live);
 });
 
 it("extends a live turn on task progress and reconciles a late Stop after an idle timeout", async () => {

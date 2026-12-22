@@ -117,7 +117,11 @@ export function projectTurn(ref: NativeSessionRef, turn: DesktopTurn) {
       item: {
         type: "agentMessage",
         itemId: hostItemIdSchema.parse(turn.requestId),
-        text: turn.reply,
+        // Host summaries and group relays use just the last final item.
+        text:
+          turn.status === "succeeded" && turn.previousReplies
+            ? [...turn.previousReplies, turn.reply].join("\n\n")
+            : turn.reply,
         ...(turn.status === "succeeded" ? { phase: "final_answer" } : {}),
       },
       outcome,

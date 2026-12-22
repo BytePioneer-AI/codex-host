@@ -366,6 +366,61 @@ it("keeps the open root view while a tree archive optimistic overlay is pending"
   }
 });
 
+it("keeps an open root view when a successful tree archive follows a restore", async () => {
+  const root = SessionId("root");
+  let resolveTree!: () => void;
+  let h!: ReturnType<typeof createHarness>;
+  h = createHarness({
+    initialSessions: {
+      [root]: {
+        id: root,
+        displayTitle: root,
+        running: false,
+        blank: false,
+        updatedAt: 1,
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+    archiveSession: (_sessionId, options) => {
+      if (options?.scope === "tree") {
+        h.workspacesStore.update((draft) => {
+          draft.archivedSessionIds = [root];
+        });
+        return new Promise<void>((resolve) => {
+          resolveTree = () => {
+            // The root was restored while the tree archive was in flight.
+            h.workspacesStore.update((draft) => {
+              draft.archivedSessionIds = [];
+            });
+            resolve();
+          };
+        });
+      }
+      return Promise.resolve();
+    },
+  });
+  try {
+    await flushMicrotasks();
+    h.service.openSession(root);
+    assert.deepEqual(h.retainedMain, [root]);
+
+    const tree = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    assert.deepEqual(h.releasedMain, []);
+
+    resolveTree();
+    await tree;
+    assert.deepEqual(h.releasedMain, []);
+
+    // A single-session archive success still clears the open view.
+    await h.service.archiveSession(root);
+    assert.deepEqual(h.releasedMain, [root]);
+  } finally {
+    await flushMicrotasks();
+  }
+});
+
 it("keeps a newer main session when a cached related child verifies late, and opens an uninterrupted child only in its parent sidebar", async (t) => {
   const home = SessionId("home"),
     child = SessionId("child"),

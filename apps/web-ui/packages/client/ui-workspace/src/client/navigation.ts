@@ -1284,7 +1284,18 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     } finally {
       if (tree) this.pendingTreeArchives.delete(sessionId);
     }
-    if (this.mainReference?.sessionId === sessionId) this.clearMain();
+    if (
+      this.mainReference?.sessionId === sessionId &&
+      (!tree ||
+        archiveParentOutcome(
+          undefined,
+          sessionId,
+          this.sessions.syncList?.() ?? this.sessions.list.getSnapshot(),
+          this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
+        ) !== "restored")
+    ) {
+      this.clearMain();
+    }
   }
 
   async unarchiveSession(sessionId: SessionId): Promise<void> {

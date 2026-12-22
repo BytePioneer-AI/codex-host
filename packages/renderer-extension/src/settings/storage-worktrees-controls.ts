@@ -17,11 +17,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { RendererMethodUnavailableError } from "../renderer-request-sender.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
-import {
-  createRendererSettingsIcon,
-  createRendererSettingsSpinner,
-  type RendererSettingsIconName,
-} from "./icons.js";
+import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 import { createHelpTooltip, createPreferenceGroup, preferenceId } from "./preference-ui.js";
 
@@ -129,32 +125,121 @@ function makeButton(
   return button;
 }
 
+type ThinkingTone = "accent" | "warning" | "danger" | "neutral";
+
+const THINKING_TONE_VARS: Record<ThinkingTone, string> = {
+  accent: "var(--settings-focus)",
+  warning: "var(--settings-warning)",
+  danger: "var(--settings-danger)",
+  neutral: "var(--settings-muted)",
+};
+
+/**
+ * Compact 3x3 diagonal-wave dot indicator with shimmering status label and live elapsed timer,
+ * adapted from BoardUI AgentThinking (MIT — https://github.com/BoardUI/boardui).
+ */
+function createBoardDotsGrid(document: Document): HTMLElement {
+  const grid = document.createElement("span");
+  grid.className = "codexhost-thinking__dots";
+  grid.setAttribute("aria-hidden", "true");
+  grid.dataset.settingsBoardDots = "true";
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 3; col += 1) {
+      const dot = document.createElement("span");
+      dot.className = "codexhost-thinking__dot";
+      dot.style.setProperty("--dot-diag", String(row + col));
+      grid.append(dot);
+    }
+  }
+  return grid;
+}
+
+interface ThinkingIndicatorHandle {
+  readonly root: HTMLElement;
+  start(label: string, tone?: ThinkingTone): void;
+  stop(): void;
+  dispose(): void;
+}
+
+function createThinkingIndicator(document: Document, owner: Window): ThinkingIndicatorHandle {
+  const root = document.createElement("div");
+  root.className = "codexhost-thinking";
+  root.setAttribute("role", "status");
+  root.dataset.storageThinking = "true";
+  root.hidden = true;
+
+  const dots = createBoardDotsGrid(document);
+  const labelEl = document.createElement("span");
+  labelEl.className = "codexhost-thinking__label";
+  const timerEl = document.createElement("span");
+  timerEl.className = "codexhost-thinking__timer";
+  root.append(dots, labelEl, timerEl);
+
+  let timerId: number | undefined;
+  let startedAt = 0;
+
+  const stopTimer = (): void => {
+    if (timerId !== undefined) {
+      owner.clearInterval(timerId);
+      timerId = undefined;
+    }
+  };
+
+  return {
+    root,
+    start(label, tone = "accent") {
+      root.style.setProperty("--codexhost-thinking-tone", THINKING_TONE_VARS[tone]);
+      labelEl.textContent = label;
+      root.hidden = false;
+      if (timerId === undefined) {
+        startedAt = Date.now();
+        timerEl.textContent = "0.0s";
+        timerId = owner.setInterval(() => {
+          const elapsed = (Date.now() - startedAt) / 1000;
+          timerEl.textContent = `${elapsed.toFixed(1)}s`;
+        }, 100);
+      }
+    },
+    stop() {
+      stopTimer();
+      root.hidden = true;
+      labelEl.textContent = "";
+      timerEl.textContent = "";
+    },
+    dispose() {
+      stopTimer();
+    },
+  };
+}
+
 function setButtonLoading(button: HTMLButtonElement, loading: boolean, label: string): void {
   const doc = button.ownerDocument;
   const span = button.querySelector("span");
   if (span) span.textContent = label;
   else button.textContent = label;
 
+  const existingDots = button.querySelector('[data-settings-board-dots="true"]');
   const existingSpinner = button.querySelector('[data-settings-spinner="true"]');
   const existingIcon = button.querySelector("[data-settings-icon]");
   if (loading) {
     button.setAttribute("aria-busy", "true");
-    if (!existingSpinner) {
-      const spinner = createRendererSettingsSpinner(14, doc);
+    if (!existingDots && !existingSpinner) {
+      const indicator = createBoardDotsGrid(doc);
       if (existingIcon) {
-        existingIcon.replaceWith(spinner);
+        existingIcon.replaceWith(indicator);
       } else {
-        button.prepend(spinner);
+        button.prepend(indicator);
       }
     }
   } else {
     button.removeAttribute("aria-busy");
-    if (existingSpinner) {
+    const activeLoader = existingDots ?? existingSpinner;
+    if (activeLoader) {
       const iconName = button.dataset.buttonIcon as RendererSettingsIconName | undefined;
       if (iconName) {
-        existingSpinner.replaceWith(createRendererSettingsIcon(iconName, 14));
+        activeLoader.replaceWith(createRendererSettingsIcon(iconName, 14));
       } else {
-        existingSpinner.remove();
+        activeLoader.remove();
       }
     }
   }
@@ -171,7 +256,7 @@ interface StorageMeterHandle {
     readonly label: string;
     readonly value: number;
     readonly max: number;
-    readonly tone: "success" | "warning" | "neutral";
+    readonly tone: "accent" | "warning" | "neutral";
   }): void;
 }
 
@@ -199,8 +284,8 @@ function createStorageMeter(document: Document): StorageMeterHandle {
   track.append(indicator);
   root.append(meta, track);
 
-  const toneClass: Record<"success" | "warning" | "neutral", string> = {
-    success: "bg-settings-success/80",
+  const toneClass: Record<"accent" | "warning" | "neutral", string> = {
+    accent: "bg-settings-focus",
     warning: "bg-settings-warning/80",
     neutral: "bg-settings-subtle",
   };
@@ -294,9 +379,10 @@ export function mountStorageWorktreesControls(
   card.className = "rounded-[12px] border border-settings-border bg-settings-panel";
   group.dataset.storageWorktreesSection = "true";
 
-  // Transient inline status feedback + on-demand space measurement trigger in the section header.
+  // Transient inline status feedback + BoardUI live thinking status + on-demand space measure trigger.
   const headerRight = document.createElement("div");
-  headerRight.className = "ml-auto flex min-w-0 items-center gap-1.5";
+  headerRight.className = "ml-auto flex min-w-0 items-center gap-2";
+  const headerThinking = createThinkingIndicator(document, owner);
   const feedback = document.createElement("div");
   feedback.setAttribute("role", "status");
   feedback.className =
@@ -305,7 +391,7 @@ export function mountStorageWorktreesControls(
   const measureSizesButton = makeButton(document, copy.measureSizesButton, BTN_GHOST, "refresh");
   measureSizesButton.dataset.storageAction = "measure-sizes";
   measureSizesButton.disabled = true;
-  headerRight.append(feedback, measureSizesButton);
+  headerRight.append(headerThinking.root, feedback, measureSizesButton);
   header.append(headerRight);
 
   let disposed = false;
@@ -435,6 +521,8 @@ export function mountStorageWorktreesControls(
   let cleaningCache = false;
   let restoringDefault = false;
   let deletingPath: string | null = null;
+  let deletingTone: ThinkingTone = "warning";
+  let deletingLabel = "";
   let scanGeneration = 0;
   let activeManageDialog: { render: () => void; close: () => void } | null = null;
 
@@ -497,9 +585,30 @@ export function mountStorageWorktreesControls(
       }
     }
 
+    // Sync header live thinking status (BoardUI #5 3x3 wave + shimmer + timer, colored by operation tone)
+    if (cleaningSafe) {
+      feedback.hidden = true;
+      headerThinking.start(copy.cleaningButton, "warning");
+    } else if (cleaningCache) {
+      feedback.hidden = true;
+      headerThinking.start(copy.cleaningCacheButton, "warning");
+    } else if (deletingPath) {
+      feedback.hidden = true;
+      headerThinking.start(`${copy.deletingButton} ${deletingLabel}`.trim(), deletingTone);
+    } else if (sizingInProgress) {
+      feedback.hidden = true;
+      headerThinking.start(copy.measuringSizesButton, "accent");
+    } else if (restoringDefault) {
+      feedback.hidden = true;
+      headerThinking.start(copy.restoringDefault, "accent");
+    } else {
+      headerThinking.stop();
+    }
+
     // Header "Measure space" button
     const hasMeasuredSizes = Boolean(worktrees?.sizesIncluded || summary?.sizesIncluded);
     measureSizesButton.disabled = busy || sizingInProgress || (!worktrees && !summary);
+    measureSizesButton.hidden = sizingInProgress;
     setButtonLoading(
       measureSizesButton,
       sizingInProgress,
@@ -573,7 +682,7 @@ export function mountStorageWorktreesControls(
             : "",
           value: worktrees.cleanableBytes ?? 0,
           max: worktrees.totalBytes ?? 1,
-          tone: (worktrees.cleanableBytes ?? 0) > 0 ? "success" : "neutral",
+          tone: (worktrees.cleanableBytes ?? 0) > 0 ? "accent" : "neutral",
         });
       }
     }
@@ -969,6 +1078,8 @@ export function mountStorageWorktreesControls(
 
     busy = true;
     deletingPath = entry.path;
+    deletingLabel = label;
+    deletingTone = forceDirty ? "danger" : "warning";
     renderRows();
     try {
       await client.cleanManagedWorktrees({
@@ -986,6 +1097,7 @@ export function mountStorageWorktreesControls(
     } finally {
       busy = false;
       deletingPath = null;
+      deletingLabel = "";
       renderRows();
     }
   };
@@ -1032,15 +1144,19 @@ export function mountStorageWorktreesControls(
     const modalFooter = document.createElement("div");
     modalFooter.className =
       "flex flex-wrap items-center justify-between gap-2 border-t border-settings-divider px-5 py-3";
+    const modalThinking = createThinkingIndicator(document, owner);
     const footerHint = document.createElement("span");
     footerHint.className = "text-xs text-settings-muted";
     footerHint.textContent = copy.cleanConfirmKeepBranches;
+    const footerLeft = document.createElement("div");
+    footerLeft.className = "flex min-w-0 flex-1 items-center";
+    footerLeft.append(modalThinking.root, footerHint);
     const footerActions = document.createElement("div");
     footerActions.className = "flex items-center gap-2";
     const modalCleanBtn = makeButton(document, copy.cleanAllButton, BTN_PRIMARY, "trash");
     const modalCloseBtn = makeButton(document, copy.manageDialogClose, BTN_SECONDARY);
     footerActions.append(modalCleanBtn, modalCloseBtn);
-    modalFooter.append(footerHint, footerActions);
+    modalFooter.append(footerLeft, footerActions);
 
     wrapper.append(modalHeader, listBody, modalFooter);
     dialog.append(wrapper);
@@ -1069,6 +1185,19 @@ export function mountStorageWorktreesControls(
         cleaningSafe,
         cleaningSafe ? copy.cleaningButton : copy.cleanAllButton,
       );
+      if (deletingPath) {
+        footerHint.hidden = true;
+        modalThinking.start(`${copy.deletingButton} ${deletingLabel}`.trim(), deletingTone);
+      } else if (cleaningSafe) {
+        footerHint.hidden = true;
+        modalThinking.start(copy.cleaningButton, "warning");
+      } else if (sizingInProgress) {
+        footerHint.hidden = true;
+        modalThinking.start(copy.measuringSizesButton, "accent");
+      } else {
+        modalThinking.stop();
+        footerHint.hidden = false;
+      }
       if (!worktrees) {
         modalSummary.textContent = copy.worktreesLoading;
         listBody.replaceChildren();
@@ -1242,6 +1371,7 @@ export function mountStorageWorktreesControls(
       "close",
       () => {
         signal.removeEventListener("abort", onAbort);
+        modalThinking.dispose();
         activeManageDialog = null;
         dialog.remove();
       },
@@ -1329,6 +1459,7 @@ export function mountStorageWorktreesControls(
   return () => {
     disposed = true;
     owner.clearTimeout(feedbackTimer);
+    headerThinking.dispose();
     activeManageDialog?.close();
   };
 }

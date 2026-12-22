@@ -301,7 +301,12 @@ describe("storage-worktrees-controls", () => {
     expect(deletingBtn?.disabled).toBe(true);
     expect(deletingBtn?.getAttribute("aria-busy")).toBe("true");
     expect(deletingBtn?.textContent).toContain("删除中…");
-    expect(deletingBtn?.querySelector('[data-settings-spinner="true"]')).not.toBeNull();
+    expect(deletingBtn?.querySelector('[data-settings-board-dots="true"]')).not.toBeNull();
+    const modalThinking = manageDialog!.querySelector<HTMLElement>(
+      '[data-storage-thinking="true"]',
+    );
+    expect(modalThinking?.hidden).toBe(false);
+    expect(modalThinking?.textContent).toContain("删除中…");
 
     releaseClean!();
     await flushMicrotasks();

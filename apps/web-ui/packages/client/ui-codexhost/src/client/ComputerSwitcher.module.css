@@ -119,23 +119,6 @@
   white-space: nowrap;
 }
 
-.triggerRight {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.triggerTimer {
-  flex: none;
-  font: var(--dsw-font-xxxs-11);
-  font-family: var(--ds-font-family-code);
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-tertiary);
-  white-space: nowrap;
-  animation: trigger-status-in var(--dsw-duration-fast) var(--dsw-ease-out) both;
-}
-
 .triggerTrailing {
   flex: none;
   display: inline-flex;
@@ -156,15 +139,6 @@
 .triggerChevron {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
-}
-
-@keyframes trigger-status-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 .menu {
@@ -222,23 +196,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.optionPending {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.optionTimer {
-  flex: none;
-  font: var(--dsw-font-xxxs-11);
-  font-family: var(--ds-font-family-code);
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-tertiary);
-  white-space: nowrap;
-}
-
 .optionSpinner {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -264,9 +223,5 @@
 @media (prefers-reduced-motion: reduce) {
   .trigger {
     transition: none;
-  }
-
-  .triggerTimer {
-    animation: none;
   }
 }

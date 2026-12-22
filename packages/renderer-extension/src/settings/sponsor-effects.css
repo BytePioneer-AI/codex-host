@@ -3,19 +3,16 @@
  * muted avatar hues, and an aligned supporter honor ledger with clear amounts. */
 
 .sponsor-page {
-  /* TuffUI Surface layers (Shell -> Panel -> Inset) */
-  --sp-shell-bg: light-dark(rgb(15 23 42 / 3.2%), rgb(255 255 255 / 3.2%));
-  --sp-shell-ring: light-dark(rgb(15 23 42 / 7%), rgb(255 255 255 / 8%));
+  /* Unified borderless elevated settings cards while preserving expressive sponsor accents */
+  --sp-shell-bg: transparent;
+  --sp-shell-ring: transparent;
 
-  --sp-panel-bg: light-dark(#ffffff, #1b1c20);
-  --sp-panel-elevated-shadow: light-dark(
-    0 0 0 0.5px rgb(15 23 42 / 8%),
-    0 0 0 0.5px rgb(255 255 255 / 9.5%)
-  );
+  --sp-panel-bg: var(--settings-panel);
+  --sp-panel-elevated-shadow: var(--settings-card-shadow);
 
-  --sp-inset-bg: light-dark(rgb(15 23 42 / 3.4%), rgb(255 255 255 / 3.6%));
-  --sp-inset-hover: light-dark(rgb(15 23 42 / 5.5%), rgb(255 255 255 / 5.8%));
-  --sp-hairline: light-dark(rgb(15 23 42 / 7.5%), rgb(255 255 255 / 8%));
+  --sp-inset-bg: var(--settings-subpanel-fill);
+  --sp-inset-hover: var(--settings-hover);
+  --sp-hairline: var(--settings-divider);
 
   /* Restrained semantic accents (WeChat emerald + Warm Amber + Subtle Violet for tiers) */
   --sp-ink: var(--settings-text);
@@ -31,19 +28,15 @@
   --sp-violet-soft: light-dark(rgb(109 40 217 / 8%), rgb(183 148 244 / 13%));
   --sp-violet-ring: light-dark(rgb(109 40 217 / 22%), rgb(183 148 244 / 26%));
 
-  --sp-pill-active-bg: light-dark(#ffffff, rgb(255 255 255 / 11%));
-  --sp-pill-active-shadow: light-dark(
-    0 1px 2px rgb(15 23 42 / 10%),
-    0 0 0 0.5px rgb(255 255 255 / 12%),
-    0 1px 2px rgb(0 0 0 / 35%)
-  );
+  --sp-pill-active-bg: var(--settings-control-fill);
+  --sp-pill-active-shadow: var(--settings-control-shadow);
 
   --sp-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --sp-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 24px;
   width: 100%;
   min-width: 0;
   container-type: inline-size;
@@ -52,7 +45,7 @@
 
 /* ================= Page Header ================= */
 .sponsor-header {
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 
 .sponsor-header .settings-section-label {
@@ -61,46 +54,47 @@
   font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.24;
+  line-height: 28px;
 }
 
 .sponsor-header .settings-page-description {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 20px;
   color: var(--sp-muted);
 }
 
-/* ================= TuffUI Surface Primitives ================= */
+/* ================= Unified Borderless Card Primitives ================= */
 .sponsor-shell {
   display: flex;
   flex-direction: column;
-  padding: 6px;
-  border-radius: 18px;
-  background: var(--sp-shell-bg);
-  box-shadow: inset 0 0 0 0.5px var(--sp-shell-ring);
+  padding: 0;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  background: var(--sp-panel-bg);
+  box-shadow: var(--sp-panel-elevated-shadow);
+  overflow: hidden;
   min-width: 0;
 }
 
 .sponsor-panel {
-  border-radius: 13px;
-  background: var(--sp-panel-bg);
-  box-shadow:
-    var(--sp-panel-elevated-shadow),
-    light-dark(0 1px 2px rgb(15 23 42 / 4%), 0 2px 6px rgb(0 0 0 / 24%));
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   min-width: 0;
 }
 
 /* ================= Hero ShellHeader + Panel ================= */
 .sponsor-hero-shell {
-  gap: 6px;
+  gap: 0;
 }
 
 .sponsor-hero-head {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 10px 14px 8px;
+  gap: 6px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--sp-hairline);
   min-width: 0;
 }
 
@@ -118,18 +112,17 @@
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  background: var(--sp-panel-bg);
-  box-shadow: var(--sp-panel-elevated-shadow);
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow);
   color: var(--sp-ink);
   flex: none;
 }
 
 .sponsor-hero-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 21px;
-  letter-spacing: -0.015em;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
   color: var(--sp-ink);
 }
 
@@ -142,7 +135,7 @@
 }
 
 .sponsor-hero-intro-lead {
-  font-weight: 550;
+  font-weight: 500;
   color: var(--sp-ink);
 }
 
@@ -153,7 +146,7 @@
 .sponsor-hero-panel {
   display: flex;
   flex-direction: column;
-  padding: 18px 20px;
+  padding: 16px;
 }
 
 /* ================= 2-Column Main Stage ================= */
@@ -405,24 +398,29 @@
 }
 
 .sponsor-credits-shell.is-expanded {
-  gap: 4px;
+  gap: 0;
 }
 
 .sponsor-credits-toggle {
   width: 100%;
+  min-height: 56px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 12px;
+  padding: 12px 16px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 0;
   background: transparent;
   color: var(--sp-ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
   transition: background-color 140ms ease;
+}
+
+.sponsor-credits-shell.is-expanded .sponsor-credits-toggle {
+  border-bottom: 1px solid var(--sp-hairline);
 }
 
 .sponsor-credits-toggle:hover {
@@ -730,20 +728,27 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 11px 16px;
-  border-bottom: 0.5px solid var(--sp-hairline);
+  min-height: 56px;
+  padding: 12px 16px;
   transition:
     background-color 160ms ease,
     opacity 180ms ease,
     transform 220ms var(--sp-ease-spring);
 }
 
-.sponsor-credit-row[hidden] {
-  display: none;
+.sponsor-credit-row + .sponsor-credit-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 16px;
+  left: 16px;
+  height: 1px;
+  background: var(--sp-hairline);
+  pointer-events: none;
 }
 
-.sponsor-credit-row:last-child {
-  border-bottom: 0;
+.sponsor-credit-row[hidden] {
+  display: none;
 }
 
 .sponsor-credit-row:hover {
@@ -975,13 +980,20 @@
   color: var(--sp-muted);
 }
 
-/* ================= Compact Commercial Sponsorship Shell ================= */
+/* ================= Compact Commercial Sponsorship Card ================= */
 .sponsor-commercial-shell {
-  gap: 6px;
+  gap: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
 }
 
 .sponsor-commercial-panel {
   padding: 14px 16px;
+  border-radius: var(--settings-card-radius);
+  background: var(--sp-panel-bg);
+  box-shadow: var(--sp-panel-elevated-shadow);
 }
 
 .sponsor-commercial-row {
@@ -1047,20 +1059,21 @@
   position: relative;
   display: inline-grid;
   grid-template-columns: repeat(2, minmax(66px, 1fr));
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--sp-inset-bg);
+  height: 32px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--settings-surface);
   box-shadow: inset 0 0 0 0.5px var(--sp-hairline);
   flex: none;
 }
 
 .sponsor-channel-indicator {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: 2px;
-  width: calc(50% - 2px);
-  border-radius: 7px;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 6px;
   background: var(--sp-pill-active-bg);
   box-shadow: var(--sp-pill-active-shadow);
   transform: translateX(calc(var(--sp-channel-index, 0) * 100%));
@@ -1078,11 +1091,11 @@
   height: 26px;
   padding: 0 9px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--sp-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -1099,11 +1112,11 @@
   align-items: center;
   gap: 8px;
   box-sizing: border-box;
-  height: 30px;
+  height: 32px;
   padding: 0 4px 0 10px;
-  border-radius: 9px;
-  background: var(--sp-inset-bg);
-  box-shadow: inset 0 0 0 0.5px var(--sp-hairline);
+  border-radius: 8px;
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow);
   min-width: 0;
   max-width: 100%;
 }
@@ -1125,15 +1138,15 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 9px;
   border: 0;
   border-radius: 6px;
-  background: var(--sp-pill-active-bg);
-  box-shadow: var(--sp-pill-active-shadow);
-  color: var(--sp-ink);
+  background: var(--settings-tinted-fill);
+  box-shadow: none;
+  color: var(--settings-tinted-label);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -1141,6 +1154,10 @@
     background-color 140ms ease,
     color 140ms ease,
     transform 120ms ease;
+}
+
+.sponsor-copy-btn:hover {
+  background: var(--settings-tinted-hover);
 }
 
 .sponsor-copy-btn:active {
@@ -1159,14 +1176,14 @@
 }
 
 .sponsor-thanks-foot {
-  margin: 0;
-  padding: 2px 10px 4px;
+  margin: 8px 0 0;
+  padding: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
-  line-height: 17px;
-  color: var(--sp-muted);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--settings-subtle);
 }
 
 .sponsor-thanks-heart {

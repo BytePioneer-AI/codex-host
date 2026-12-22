@@ -29,6 +29,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
+  margin-bottom: 12px;
 }
 
 .console-usage-header .settings-section-label {
@@ -50,19 +51,23 @@
 .console-usage-icon-button {
   display: inline-grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   color: var(--settings-muted);
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
+  background: var(--settings-control-fill);
+  border: 0;
   border-radius: 8px;
+  box-shadow: var(--settings-control-shadow);
   cursor: pointer;
+  transition:
+    box-shadow 140ms ease,
+    color 140ms ease;
 }
 
 .console-usage-icon-button:hover {
   color: var(--settings-text);
-  background: var(--settings-hover);
+  box-shadow: var(--settings-control-shadow-hover);
 }
 
 /* Short fixed menus open under the right edge of their button, without a search field. */
@@ -75,8 +80,9 @@
 }
 
 .console-usage-toolbar .console-usage-combo__button {
-  min-height: 30px;
-  font-size: 12px;
+  min-height: 32px;
+  height: 32px;
+  font-size: 13px;
 }
 
 .console-usage-filters {
@@ -84,7 +90,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin: 12px 0;
+  margin: 0 0 12px;
 }
 
 .console-usage-slot {
@@ -105,20 +111,24 @@
   gap: 2px;
   padding: 3px;
   background: var(--settings-surface);
-  border-radius: 10px;
+  border-radius: 8px;
 }
 
 .console-usage-segment {
-  min-height: 28px;
-  padding: 4px 12px;
+  min-height: 26px;
+  padding: 2px 11px;
   color: var(--settings-muted);
   font: inherit;
   font-size: 13px;
   white-space: nowrap;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  border: 0;
+  border-radius: 6px;
   cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .console-usage-segment:hover {
@@ -128,9 +138,9 @@
 
 .console-usage-segment[aria-pressed="true"] {
   color: var(--settings-text);
-  background: var(--settings-panel);
-  border-color: var(--settings-border);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+  font-weight: 500;
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow);
 }
 
 .console-usage-segment:focus-visible,
@@ -160,24 +170,31 @@
   align-items: center;
   gap: 6px;
   max-width: 240px;
-  min-height: 34px;
-  padding: 4px 30px 4px 12px;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 30px 0 12px;
   overflow: hidden;
   color: var(--settings-text);
   font: inherit;
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
-  background: var(--settings-panel)
+  background: var(--settings-control-fill)
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
     no-repeat right 10px center;
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--settings-control-shadow);
   cursor: pointer;
+  transition: box-shadow 140ms ease;
+}
+
+.console-usage-combo__button:hover:not(:disabled) {
+  box-shadow: var(--settings-control-shadow-hover);
 }
 
 .console-usage-combo__button.is-filtered {
-  border-color: color-mix(in srgb, var(--settings-focus) 50%, var(--settings-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--settings-focus) 55%, transparent);
 }
 
 .console-usage-combo__popup {
@@ -191,9 +208,11 @@
   width: min(360px, calc(100vw - 32px));
   padding: 8px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
-  box-shadow: 0 10px 30px rgb(0 0 0 / 14%);
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow:
+    var(--settings-card-shadow),
+    0 10px 30px rgb(0 0 0 / 14%);
 }
 
 .console-usage-combo__popup[hidden] {
@@ -202,14 +221,15 @@
 
 .console-usage-combo__search {
   width: 100%;
-  min-height: 30px;
-  padding: 4px 8px;
+  min-height: 32px;
+  padding: 4px 10px;
   color: var(--settings-text);
   font: inherit;
   font-size: 13px;
-  background: var(--settings-inset);
-  border: 1px solid var(--settings-border);
-  border-radius: 7px;
+  background: var(--settings-control-fill);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--settings-control-shadow);
   box-sizing: border-box;
 }
 
@@ -317,8 +337,9 @@
   min-width: 0;
   padding: 14px 16px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .console-usage-tile__label {
@@ -965,11 +986,12 @@ th[aria-sort] .console-usage-sort__mark {
   align-items: center;
   gap: 16px 24px;
   min-width: 0;
-  padding: 18px 20px;
+  padding: 16px 18px;
   overflow: hidden;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 14px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .console-usage-index-card__info {
@@ -1169,10 +1191,11 @@ th[aria-sort] .console-usage-sort__mark {
 .console-usage-sync {
   display: grid;
   gap: 7px;
-  padding: 9px 12px;
+  padding: 10px 14px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .console-usage-sync__row {
@@ -1294,6 +1317,21 @@ th[aria-sort] .console-usage-sort__mark {
 @media (max-width: 640px), (pointer: coarse) {
   .console-usage-combo__search {
     font-size: 16px;
+  }
+}
+
+@media (pointer: coarse) {
+  .console-usage-icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .console-usage-combo__button,
+  .console-usage-toolbar .console-usage-combo__button,
+  .console-usage-segment,
+  .console-usage-chip {
+    min-height: 44px;
+    height: 44px;
   }
 }
 

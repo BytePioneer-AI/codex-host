@@ -28,6 +28,10 @@ interface QuestionCard {
   readonly park: () => void;
   /** Whether the card is parked by a switch and still switchable. */
   readonly isParked: () => boolean;
+  /** Monotonic order in which this card was parked; higher is more recent. */
+  readonly parkedOrder: () => number;
+  /** Monotonic order in which this card was last published; higher is more recent. */
+  readonly publishOrder: () => number;
   /** Publish the panel last, so it wins the seat against any other pending question. */
   readonly reveal: () => void;
   /** Drop the card for good: the projection no longer lists its call. */
@@ -75,6 +79,9 @@ class QuestionCardList implements HostObservable<readonly PendingQuestion[]> {
 export class QuestionCards {
   readonly #cards = new Map<string, QuestionCard>();
   readonly #lists = new Map<SessionId, QuestionCardList>();
+  #parkCounter = 0;
+  #publishCounter = 0;
+  #disposing = false;
 
   constructor(
     private readonly publish: PendingInteractionPublisher<PendingQuestion>,
@@ -131,12 +138,35 @@ export class QuestionCards {
     );
   }
 
+  /**
+   * The card this Session selects among the domain's published cards: highest
+   * precedence wins, and the most recently published card wins a tie — the same
+   * rule ui-session applies when it picks the composer seat.
+   */
+  #selectedCard(sessionId: SessionId): QuestionCard | undefined {
+    let selected: QuestionCard | undefined;
+    for (const card of this.values()) {
+      if (card.pending.sessionId !== sessionId || !card.isPublished()) continue;
+      if (
+        selected === undefined ||
+        this.precedence(card.pending) > this.precedence(selected.pending) ||
+        (this.precedence(card.pending) === this.precedence(selected.pending) &&
+          card.publishOrder() > selected.publishOrder())
+      ) {
+        selected = card;
+      }
+    }
+    return selected;
+  }
+
   /** Bring one switchable live card into the composer seat, parking every live card that outranks it. */
   activate(key: string): boolean {
     const card = this.#cards.get(key);
     if (card === undefined || card.pending.review !== undefined) return false;
     if (!card.isPublished() && !card.isParked()) return false;
     const target = this.precedence(card.pending);
+    // Decide every withdrawal and blocker before changing any card state.
+    const toPark: QuestionCard[] = [];
     for (const other of this.values()) {
       if (
         other.pending.sessionId !== card.pending.sessionId ||
@@ -147,10 +177,33 @@ export class QuestionCards {
       if (this.precedence(other.pending) <= target) continue;
       // A read-only card cannot be withdrawn from the seat, so it blocks switching.
       if (other.pending.review !== undefined) return false;
-      other.park();
+      toPark.push(other);
     }
+    for (const other of toPark) other.park();
     card.reveal();
     return true;
+  }
+
+  /**
+   * Re-publish the cards a switch parked for one Session so they compete for the
+   * composer seat again. Higher precedence is revealed last so it wins the seat;
+   * equal precedence is revealed in park order so the most recently parked card wins.
+   */
+  #restoreParked(sessionId: SessionId): void {
+    if (this.#disposing) return;
+    const parked = this.values()
+      .filter(
+        (card) =>
+          card.pending.sessionId === sessionId &&
+          card.pending.review === undefined &&
+          card.isParked(),
+      )
+      .sort(
+        (a, b) =>
+          this.precedence(a.pending) - this.precedence(b.pending) ||
+          a.parkedOrder() - b.parkedOrder(),
+      );
+    for (const card of parked) card.reveal();
   }
 
   /**
@@ -182,18 +235,24 @@ export class QuestionCards {
     // the last entry of equal precedence, and it rejects a duplicate key.
     let published = true;
     let parked = false;
+    let parkedOrder = 0;
+    let publishOrder = ++this.#publishCounter;
     let unpublish: (() => void) | undefined = this.publish(pending, delegate);
     const card: QuestionCard = {
       pending,
       isPublished: () => published,
       isParked: () => parked,
+      parkedOrder: () => parkedOrder,
+      publishOrder: () => publishOrder,
       hide: () => {
         if (!published && !parked) return;
+        const wasSelected = this.#selectedCard(pending.sessionId) === card;
         unpublish?.();
         unpublish = undefined;
         published = false;
         parked = false;
         this.#refresh(pending.sessionId);
+        if (wasSelected) this.#restoreParked(pending.sessionId);
       },
       park: () => {
         if (!published) return;
@@ -201,6 +260,7 @@ export class QuestionCards {
         unpublish = undefined;
         published = false;
         parked = true;
+        parkedOrder = ++this.#parkCounter;
         this.#refresh(pending.sessionId);
       },
       reveal: () => {
@@ -208,17 +268,22 @@ export class QuestionCards {
         unpublish = this.publish(pending, delegate);
         published = true;
         parked = false;
+        parkedOrder = 0;
+        publishOrder = ++this.#publishCounter;
         this.#refresh(pending.sessionId);
       },
       remove: () => {
         /* v8 ignore next -- a card leaves the registry once; no caller holds a card the registry already replaced. */
         if (this.#cards.get(pending.key) !== card) return;
+        const wasSelected = this.#selectedCard(pending.sessionId) === card;
         this.#cards.delete(pending.key);
         pending.close();
         unpublish?.();
         unpublish = undefined;
         published = false;
+        parked = false;
         this.#refresh(pending.sessionId);
+        if (wasSelected) this.#restoreParked(pending.sessionId);
       },
       trackRequest: (completion) => {
         requests.add(completion);
@@ -282,9 +347,14 @@ export class QuestionCards {
    * it, so its Host request would wait for its own abort instead.
    */
   dispose(): void {
-    for (const card of this.values()) {
-      card.pending.delegate();
-      card.remove();
+    this.#disposing = true;
+    try {
+      for (const card of this.values()) {
+        card.pending.delegate();
+        card.remove();
+      }
+    } finally {
+      this.#disposing = false;
     }
   }
 }

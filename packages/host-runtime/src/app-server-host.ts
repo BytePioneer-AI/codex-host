@@ -34,6 +34,7 @@ import {
   THREAD_CATALOG_READ_METHOD,
   threadCatalogReadParamsSchema,
   threadArchiveConfirmParamsSchema,
+  DELEGATED_THREAD_ACTIVITY_METHOD,
 } from "@codexhost/shared-contracts";
 import { isSystemProxyVariable, requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
@@ -41,6 +42,12 @@ import { invalidateHarnessInstallationCache } from "./harness-installation.js";
 import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
+import {
+  delegatedThreadActiveFlags,
+  overlayDelegatedOfficialRows,
+  type DelegatedThreadActivity,
+  type DelegatedThreadPendingKind,
+} from "./delegated-thread-activity.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
 import { hasCompletedOfficialTurn, isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
@@ -101,6 +108,7 @@ function isOfficialDirectInputMethod(method: string): boolean {
 import {
   isConsoleHostMethod,
   isHostExtensionManagementMethod,
+  isStorageRpcMethod,
   consoleOpenParamsSchema,
   consoleOpenResultSchema,
   desktopShellOpenParamsSchema,
@@ -571,6 +579,7 @@ import { HostExtensionManager } from "./host-extension-manager.js";
 import { ExtensionActivity, type ExtensionActivityMetadata } from "./extension-activity.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { codexhostDataDirectory } from "./external-clients.js";
+import { readNativeWorkspaceSnapshot } from "./native-workspace-snapshot.js";
 import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
@@ -729,6 +738,12 @@ export interface AppServerHostOptions {
   };
   /** In-process SSH fronts send external Delegations to the same owner as GUI requests. */
   sharedDelegation?: DelegationControlRegistration;
+  /**
+   * Live activity of delegated child Threads shared by sibling Host connections that serve
+   * the same runtime store. A connection without the child's runtime still projects its
+   * running and pending-interaction state into list rows.
+   */
+  delegatedThreadActivity?: DelegatedThreadActivity;
   stockCodexPath: string;
   arguments: string[];
   environment?: NodeJS.ProcessEnv;
@@ -1507,6 +1522,15 @@ export class AppServerHost {
   #routeObservationTracker = new RequestRouteObservationTracker();
   #officialServerRequests = new Map<JsonRpcId, JsonRpcId>();
   #officialBlockingRequests = new Map<JsonRpcId, string>();
+  #officialPendingInteractionKinds = new Map<
+    JsonRpcId,
+    { threadId: string; kind: DelegatedThreadPendingKind }
+  >();
+  #delegationChildMembership = new Map<string, Promise<boolean>>();
+  #delegatedActivityOwned = new Set<string>();
+  #delegatedActivityClosed = false;
+  #delegatedActivitySeq = new Map<string, number>();
+  #unsubscribeDelegatedThreadActivity: () => void = () => {};
   #nextOfficialServerRequestId = 0;
   #writer: OrderedWriter;
   readonly clientEvents = new ClientChannelEvents();
@@ -1795,6 +1819,17 @@ export class AppServerHost {
         this.#extensionActivity?.resetNative();
         this.#pendingOfficialTurnStarts.clear();
         this.#pendingOfficialDeletes.clear();
+        for (const threadId of this.#activeOfficialTurns.keys())
+          this.#clearDelegatedActivity(threadId);
+        for (const entry of this.#officialPendingInteractionKinds.values())
+          this.#clearDelegatedActivity(entry.threadId);
+        for (const threadId of this.#asyncQuestions.pendingThreadIds(this.#asyncQuestionPrefix()))
+          this.#clearDelegatedActivity(threadId);
+        for (const threadId of this.#client.pendingNativeInteractionThreadIds())
+          this.#clearDelegatedActivity(threadId);
+        for (const threadId of [...this.#delegatedActivityOwned]) {
+          if (!this.#externalRuntime.get(threadId)) this.#clearDelegatedActivity(threadId);
+        }
         this.#activeOfficialTurns.clear();
         this.#announcedOfficialThreadIds.clear();
         this.#threadPins?.invalidate();
@@ -1804,6 +1839,7 @@ export class AppServerHost {
         for (const listener of this.#nativeSettingsNotifications) listener(null);
         this.#signalActiveWorkChanged();
         // A retired process can neither answer nor resolve its server requests.
+        this.#officialPendingInteractionKinds.clear();
         this.#officialServerRequests.clear();
         this.#officialBlockingRequests.clear();
         this.#groups?.releaseFlights(
@@ -2048,6 +2084,10 @@ export class AppServerHost {
       },
       notifyTreeChanged: (threadId) =>
         this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
+      notifyThreadRemoved: (threadId) => {
+        this.#clearDelegatedActivity(threadId);
+        this.#delegationChildMembership.delete(threadId);
+      },
       roles: this.#roles,
       readDelegationDefault: async (harnessId) =>
         (await this.#preferences.get("external")).values.delegation?.byHarness[harnessId],
@@ -2412,6 +2452,26 @@ export class AppServerHost {
       options.externalOnly ? options.sharedThreads : undefined,
     );
     const unregisterDelegationApi = options.onDelegationApi?.(this.#delegationApi);
+    const stopSharedActivity =
+      options.delegatedThreadActivity?.subscribe((threadId) => {
+        this.clientEvents.changed(threadId, DELEGATED_THREAD_ACTIVITY_METHOD);
+      }) ?? (() => {});
+    const stopLocalInteractionSync = options.delegatedThreadActivity
+      ? this.clientEvents.subscribe((event) => {
+          if (
+            event.type === "changed" &&
+            (event.method === "codexhost/thread/questions/updated" ||
+              event.method === "serverRequest/resolved") &&
+            !this.#externalRuntime.get(event.threadId)
+          ) {
+            this.#syncOfficialDelegatedActivity(event.threadId);
+          }
+        })
+      : () => {};
+    this.#unsubscribeDelegatedThreadActivity = () => {
+      stopSharedActivity();
+      stopLocalInteractionSync();
+    };
     this.#unregisterDelegationApi =
       typeof unregisterDelegationApi === "function" ? unregisterDelegationApi : undefined;
     this.#turnProjection = new ExternalTurnProjection({
@@ -2583,6 +2643,53 @@ export class AppServerHost {
         ...this.#externalRuntime.idleRelease.list(),
         ...(this.#nativeIdleRelease?.list() ?? []),
       ],
+      listActiveWorktreePaths: async () => {
+        const paths = new Set<string>();
+        for (const thread of this.#externalRuntime.values()) {
+          if (thread.cwd) paths.add(thread.cwd);
+        }
+        const nativeThreadIds = new Set<string>([
+          ...this.#activeOfficialTurns.keys(),
+          ...this.#activeOfficialThreadIds(),
+          ...this.#pendingOfficialDelegationThreads,
+        ]);
+        for (const { threadId } of this.#pendingOfficialTurnStarts.values()) {
+          if (threadId) nativeThreadIds.add(threadId);
+        }
+        if (nativeThreadIds.size > 0) {
+          await Promise.all(
+            [...nativeThreadIds].map(async (threadId) => {
+              const metadata = await this.#readThreadMetadata(threadId).catch(() => null);
+              if (metadata?.cwd) paths.add(metadata.cwd);
+            }),
+          );
+        }
+        return [...paths];
+      },
+      listKnownRepoPaths: async () => {
+        const paths = new Set<string>();
+        const env = this.#options.environment ?? process.env;
+        const [snapshot, summaries, rooms] = await Promise.all([
+          readNativeWorkspaceSnapshot(env).catch(() => null),
+          this.#repository.listSummaries().catch(() => []),
+          this.#repository.listGroupRooms().catch(() => []),
+        ]);
+        for (const project of snapshot?.projects ?? []) {
+          for (const root of project.rootPaths) {
+            if (root) paths.add(root);
+          }
+        }
+        for (const record of summaries) {
+          if (record.cwd) paths.add(record.cwd);
+        }
+        for (const room of rooms) {
+          if (room.defaultCwd) paths.add(room.defaultCwd);
+          for (const member of room.members) {
+            if (member.cwd) paths.add(member.cwd);
+          }
+        }
+        return [...paths];
+      },
       applyHarnessPreferences: (snapshot) => this.#applyHarnessPreferences(snapshot),
       attachUsageStatistics: () => this.#attachUsageStatistics(),
       inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
@@ -2707,6 +2814,7 @@ export class AppServerHost {
   close(): void {
     if (this.#closeRequested) return;
     this.#closeRequested = true;
+    this.#closeDelegatedActivity();
     this.#releaseExtensionActivity();
     clearTimeout(this.#sectionReconcileTimer);
     if (!this.#options.hostExtensions) void this.hostExtensions?.close();
@@ -3113,6 +3221,7 @@ export class AppServerHost {
       await this.#closeAdapters();
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
+      this.#closeDelegatedActivity();
       this.#unsubscribeOfficialState?.();
       this.#unsubscribeOfficialState = undefined;
       if (this.#options.closeMappingStoreOnExit !== false) {
@@ -3259,6 +3368,7 @@ export class AppServerHost {
       await seatBackfill;
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
+      this.#closeDelegatedActivity();
       this.#unsubscribeOfficialState?.();
       this.#unsubscribeOfficialState = undefined;
       if (this.#options.closeMappingStoreOnExit !== false) {
@@ -3372,6 +3482,8 @@ export class AppServerHost {
       this.#diagnose(error);
     }
     this.#treeWatch.forget(threadId);
+    this.#clearDelegatedActivity(threadId);
+    this.#delegationChildMembership.delete(threadId);
     this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
   }
 
@@ -4350,7 +4462,8 @@ export class AppServerHost {
         isModelPriceOverridesMethod(request.method) ||
         isRoleMethod(request.method) ||
         isGroupMethod(request.method) ||
-        isHostExtensionManagementMethod(request.method)
+        isHostExtensionManagementMethod(request.method) ||
+        isStorageRpcMethod(request.method)
       )
     ) {
       await this.#writer.json(
@@ -4678,8 +4791,11 @@ export class AppServerHost {
   ): Promise<boolean> {
     const original = this.#officialServerRequests.get(requestId);
     if (original === undefined) return false;
+    const threadId = this.#officialBlockingRequests.get(requestId);
     this.#officialServerRequests.delete(requestId);
     this.#officialBlockingRequests.delete(requestId);
+    this.#officialPendingInteractionKinds.delete(requestId);
+    if (threadId !== undefined) this.#syncOfficialDelegatedActivity(threadId);
     this.#treeWatch.resolveOfficial(original);
     await this.#officialRuntime.send({ ...response, id: original });
     return true;
@@ -4865,14 +4981,30 @@ export class AppServerHost {
     if (this.#options.externalOnly) {
       this.#observeOfficialUsage(input.value, Date.now());
       await this.#observeDeletedProject(input.value);
+      const beforeNativePending = this.#options.delegatedThreadActivity
+        ? this.#client.pendingNativeInteractionThreadIds()
+        : undefined;
       this.#client.observeNativeMessage(input.value);
+      if (beforeNativePending) {
+        for (const pendingThreadId of new Set([
+          ...beforeNativePending,
+          ...this.#client.pendingNativeInteractionThreadIds(),
+        ])) {
+          this.#syncOfficialDelegatedActivity(pendingThreadId);
+        }
+      }
       if (this.#nativeIdleRelease) {
         observeOfficialOutputForIdleRelease(this.#nativeIdleRelease, input.value);
       }
       // Native children created through Delegation still have a native owner
       // and lifecycle. Their rendering stays on the GUI's native connection.
-      await this.#observeOfficialTurnLifecycle(input.value);
-      this.#finishOfficialTurn(input.value);
+      try {
+        await this.#observeOfficialTurnLifecycle(input.value);
+      } catch (error) {
+        this.#diagnose(error);
+      } finally {
+        this.#finishOfficialTurn(input.value);
+      }
       return;
     }
     const parsed = input.value;
@@ -4884,8 +5016,12 @@ export class AppServerHost {
     ) {
       this.clientEvents.changed(parsed.params.threadId, parsed.method);
     }
-    if (isRecord(parsed) && typeof parsed.method === "string" && isRecord(parsed.params))
-      this.#asyncQuestions.observe(parsed.method, parsed.params as JsonObject);
+    if (isRecord(parsed) && typeof parsed.method === "string" && isRecord(parsed.params)) {
+      const asyncChanged = this.#asyncQuestions.observe(parsed.method, parsed.params as JsonObject);
+      if (asyncChanged && typeof parsed.params.threadId === "string") {
+        this.#syncOfficialDelegatedActivity(parsed.params.threadId);
+      }
+    }
     const observedAtMs = Date.now();
     let forwarded: JsonValue = parsed;
     if (isRecord(parsed) && typeof parsed.method === "string" && "id" in parsed) {
@@ -5021,7 +5157,10 @@ export class AppServerHost {
 
   #clearOfficialBlockingRequestsForThread(threadId: string): void {
     for (const [requestId, trackedThreadId] of this.#officialBlockingRequests) {
-      if (trackedThreadId === threadId) this.#officialBlockingRequests.delete(requestId);
+      if (trackedThreadId === threadId) {
+        this.#officialBlockingRequests.delete(requestId);
+        this.#officialPendingInteractionKinds.delete(requestId);
+      }
     }
   }
 
@@ -5035,6 +5174,7 @@ export class AppServerHost {
     if (this.#activeOfficialTurns.get(threadId) === turn.id)
       this.#activeOfficialTurns.delete(threadId);
     this.#signalActiveWorkChanged();
+    this.#syncOfficialDelegatedActivity(threadId);
   }
 
   #activeOfficialThreadIds(): string[] {
@@ -5196,6 +5336,21 @@ export class AppServerHost {
     if (!isRecord(forwarded)) return forwarded;
     const params = forwarded.params;
     if (
+      typeof forwarded.method === "string" &&
+      typeof forwarded.id === "string" &&
+      isRecord(params) &&
+      OFFICIAL_BLOCKING_SERVER_REQUEST_PATTERN.test(forwarded.method)
+    ) {
+      const threadId = officialServerRequestThreadId(params);
+      if (threadId !== undefined) {
+        this.#officialPendingInteractionKinds.set(forwarded.id, {
+          threadId,
+          kind: /requestApproval/iu.test(forwarded.method) ? "approval" : "question",
+        });
+        this.#syncOfficialDelegatedActivity(threadId);
+      }
+    }
+    if (
       (forwarded.method === "thread/closed" || forwarded.method === "thread/deleted") &&
       isRecord(params)
     ) {
@@ -5212,15 +5367,18 @@ export class AppServerHost {
       typeof params.turnId === "string"
     ) {
       const requestId = forwarded.id;
+      const threadId = params.threadId;
       this.#questions.register({
         requestId,
-        threadId: params.threadId,
+        threadId,
         turnId: params.turnId,
         harnessId: "codex",
         request: params as JsonObject,
         retire: () => {
           this.#officialServerRequests.delete(requestId);
           this.#officialBlockingRequests.delete(requestId);
+          this.#officialPendingInteractionKinds.delete(requestId);
+          this.#syncOfficialDelegatedActivity(threadId);
         },
         respond: async (reply) => {
           if (await this.#replyToOfficialServerRequest(requestId, reply)) {
@@ -5260,9 +5418,12 @@ export class AppServerHost {
       return forwarded;
     for (const [requestId, originalId] of this.#officialServerRequests) {
       if (originalId !== parsed.params.requestId) continue;
+      const threadId = this.#officialBlockingRequests.get(requestId);
       this.#officialServerRequests.delete(requestId);
       this.#officialBlockingRequests.delete(requestId);
+      this.#officialPendingInteractionKinds.delete(requestId);
       void this.#questions.close(requestId, false);
+      if (threadId !== undefined) this.#syncOfficialDelegatedActivity(threadId);
       return {
         ...forwarded,
         params: { ...(forwarded.params as JsonObject), requestId },
@@ -5543,6 +5704,7 @@ export class AppServerHost {
       this.#activeOfficialTurns.delete(params.threadId);
       this.#signalActiveWorkChanged();
       this.#groups.releaseFlights((threadId) => threadId === params.threadId);
+      this.#syncOfficialDelegatedActivity(params.threadId);
       return;
     }
     if (
@@ -5563,6 +5725,7 @@ export class AppServerHost {
       ) {
         this.#activeOfficialTurns.set(params.threadId, turn.id);
       }
+      this.#syncOfficialDelegatedActivity(params.threadId);
     }
     if (value.method === "turn/completed" && typeof params.threadId === "string") {
       const turn = isRecord(params.turn) ? params.turn : null;
@@ -5575,10 +5738,6 @@ export class AppServerHost {
       await this.#questions.closeWhere(
         (request) => request.threadId === params.threadId && request.turnId === turn?.id,
       );
-      const delegation = await this.#repository.getDelegationByChild(
-        hostThreadIdSchema.parse(params.threadId),
-        { includeDetached: true },
-      );
       const status =
         turn?.status === "failed"
           ? "failed"
@@ -5588,11 +5747,20 @@ export class AppServerHost {
       if (this.#pendingOfficialDelegationThreads.has(params.threadId)) {
         this.#pendingOfficialTerminalStatuses.set(params.threadId, status);
       }
-      if (delegation) {
-        await this.#repository.setDelegationStatus(delegation.delegationId, status);
-      } else if (status === "completed") {
-        this.#recordStarCompletedTurn();
+      try {
+        const delegation = await this.#repository.getDelegationByChild(
+          hostThreadIdSchema.parse(params.threadId),
+          { includeDetached: true },
+        );
+        if (delegation) {
+          await this.#repository.setDelegationStatus(delegation.delegationId, status);
+        } else if (status === "completed") {
+          this.#recordStarCompletedTurn();
+        }
+      } catch (error) {
+        this.#diagnose(error);
       }
+      this.#syncOfficialDelegatedActivity(params.threadId);
       this.#notifyThreadIdle(params.threadId);
     }
   }
@@ -6114,6 +6282,7 @@ export class AppServerHost {
             throw new DelegationControlError("INVALID_ARGUMENT", errorMessage(error));
           } finally {
             this.clientEvents.changed(threadId, "codexhost/thread/questions/updated");
+            this.#syncOfficialDelegatedActivity(threadId);
           }
           if (accepted && pendingAsync) {
             const items = extractClientQuestionAnswerItems(
@@ -6984,11 +7153,14 @@ export class AppServerHost {
       }
       if (role) await this.#repository.removeOfficialRoleSnapshot(threadId).catch(() => undefined);
       await this.#requestOfficial("thread/delete", { threadId }).catch(() => undefined);
+      this.#clearDelegatedActivity(threadId);
+      this.#delegationChildMembership.delete(threadId);
       throw error;
     }
     if (!this.#officialRuntimeScope.owner.isTurnCompleted(threadId, turnId)) {
       this.#activeOfficialTurns.set(threadId, turnId);
     }
+    this.#syncOfficialDelegatedActivity(threadId);
     try {
       const pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
       await this.#repository.setDelegationStatus(delegationId, pendingTerminal ?? "running");
@@ -7049,10 +7221,13 @@ export class AppServerHost {
       await this.#repository.removeDelegation(delegationId).catch(() => undefined);
       if (role) await this.#repository.removeOfficialRoleSnapshot(threadId).catch(() => undefined);
       await this.#requestOfficial("thread/delete", { threadId }).catch(() => undefined);
+      this.#clearDelegatedActivity(threadId);
+      this.#delegationChildMembership.delete(threadId);
       throw error;
     } finally {
       this.#pendingOfficialDelegationThreads.delete(threadId);
       this.#pendingOfficialTerminalStatuses.delete(threadId);
+      this.#syncOfficialDelegatedActivity(threadId);
     }
   }
 
@@ -7416,6 +7591,7 @@ export class AppServerHost {
       );
     } finally {
       this.clientEvents.changed(input.threadId, "codexhost/thread/questions/updated");
+      this.#syncOfficialDelegatedActivity(input.threadId);
     }
     if (!accepted)
       throw new DelegationControlError("QUESTION_NOT_PENDING", "Question is no longer pending");
@@ -7480,15 +7656,7 @@ export class AppServerHost {
       autoStateDbOnly,
       hasLegacyOfficialRollouts: () => this.#officialStateDbProbe.hasLegacyRollouts(),
       onStateDbFallback: () => this.#officialStateDbProbe.markFallback(officialGeneration),
-      runtimeFor: (threadId) => {
-        const thread = this.#externalRuntime.get(threadId);
-        if (!thread) return null;
-        const running = this.#threadStatusActive(thread);
-        return {
-          running,
-          ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
-        };
-      },
+      runtimeFor: (threadId) => this.#listRuntimeState(threadId),
       requestOfficialPage: async (params) => {
         const page = officialThreadListPageFromResponse(
           await this.#requestOfficial("thread/list", params),
@@ -7944,12 +8112,15 @@ export class AppServerHost {
     rows: readonly JsonObject[],
     snapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
   ): JsonObject[] {
-    if (snapshots.size === 0) return [...rows];
-    return rows.map((row) => {
-      if (typeof row.id !== "string") return row;
-      const snapshot = snapshots.get(row.id);
-      return snapshot ? { ...row, roleSnapshot: snapshot } : row;
-    });
+    const withRoles =
+      snapshots.size === 0
+        ? [...rows]
+        : rows.map((row) => {
+            if (typeof row.id !== "string") return row;
+            const snapshot = snapshots.get(row.id);
+            return snapshot ? { ...row, roleSnapshot: snapshot } : row;
+          });
+    return overlayDelegatedOfficialRows(withRoles, this.#options.delegatedThreadActivity);
   }
 
   #activeSharedExternalStoreOwner():
@@ -8102,11 +8273,170 @@ export class AppServerHost {
     );
   }
 
+  #isDelegationChildThread(threadId: string): Promise<boolean> {
+    const cached = this.#delegationChildMembership.get(threadId);
+    if (cached) return cached;
+    const parsed = hostThreadIdSchema.safeParse(threadId);
+    if (!parsed.success) return Promise.resolve(false);
+    const pending = this.#repository.getDelegationByChild(parsed.data).then(
+      (delegation) => delegation !== null,
+      () => false,
+    );
+    this.#delegationChildMembership.set(threadId, pending);
+    return pending;
+  }
+
+  #pendingDelegatedKindForExternalThread(
+    thread: ExternalThread,
+  ): DelegatedThreadPendingKind | undefined {
+    for (const pending of this.#pendingDesktopApprovals.values()) {
+      if (pending.thread === thread) return "approval";
+    }
+    for (const pending of this.#pendingDesktopQuestions.values()) {
+      if (pending.thread === thread) return "question";
+    }
+    if (this.#questions.read(thread.id).length > 0) return "question";
+    return undefined;
+  }
+
+  #bumpDelegatedActivitySeq(threadId: string): number {
+    const next = (this.#delegatedActivitySeq.get(threadId) ?? 0) + 1;
+    this.#delegatedActivitySeq.set(threadId, next);
+    return next;
+  }
+
+  #clearDelegatedActivity(threadId: string): void {
+    this.#bumpDelegatedActivitySeq(threadId);
+    this.#delegatedActivityOwned.delete(threadId);
+    this.#options.delegatedThreadActivity?.clear(threadId, this);
+  }
+
+  #closeDelegatedActivity(): void {
+    this.#delegatedActivityClosed = true;
+    this.#unsubscribeDelegatedThreadActivity();
+    this.#unsubscribeDelegatedThreadActivity = () => {};
+    for (const threadId of [...this.#delegatedActivityOwned]) {
+      this.#clearDelegatedActivity(threadId);
+    }
+  }
+
+  #publishDelegatedActivity(
+    threadId: string,
+    state: {
+      readonly running: boolean;
+      readonly pendingKind?: DelegatedThreadPendingKind | undefined;
+    },
+  ): void {
+    if (this.#closeRequested || this.#delegatedActivityClosed) return;
+    this.#options.delegatedThreadActivity?.update(threadId, state, this);
+    if (state.running || state.pendingKind !== undefined)
+      this.#delegatedActivityOwned.add(threadId);
+    else this.#delegatedActivityOwned.delete(threadId);
+  }
+
+  /** Publish this Host's live delegated-child state for sibling Host connections. */
+  #syncDelegatedThreadActivity(thread: ExternalThread): void {
+    const activity = this.#options.delegatedThreadActivity;
+    if (!activity || this.#closeRequested || this.#delegatedActivityClosed) return;
+    const seq = this.#bumpDelegatedActivitySeq(thread.id);
+    void this.#isDelegationChildThread(thread.id).then((delegated) => {
+      if (
+        !delegated ||
+        this.#closeRequested ||
+        this.#delegatedActivityClosed ||
+        this.#delegatedActivitySeq.get(thread.id) !== seq ||
+        this.#externalRuntime.get(thread.id) !== thread
+      ) {
+        return;
+      }
+      const running = this.#threadStatusActive(thread);
+      const pendingKind = running ? this.#pendingDelegatedKindForExternalThread(thread) : undefined;
+      this.#publishDelegatedActivity(thread.id, {
+        running,
+        ...(pendingKind === undefined ? {} : { pendingKind }),
+      });
+    });
+  }
+
+  #officialPendingKindForThread(threadId: string): DelegatedThreadPendingKind | undefined {
+    let best: DelegatedThreadPendingKind | undefined;
+    for (const entry of this.#officialPendingInteractionKinds.values()) {
+      if (entry.threadId !== threadId) continue;
+      if (entry.kind === "approval") return "approval";
+      if (entry.kind === "plan-review" || best === undefined) best = entry.kind;
+    }
+    if (best !== undefined) return best;
+    if (
+      !this.#options.externalOnly &&
+      this.#asyncQuestions.interactions(threadId, this.#asyncQuestionPrefix()).length > 0
+    ) {
+      return "question";
+    }
+    return this.#client.nativePendingInteractionKind(threadId);
+  }
+
+  /** Publish this Host's live official delegated-child state for sibling Host connections. */
+  #syncOfficialDelegatedActivity(threadId: string): void {
+    const activity = this.#options.delegatedThreadActivity;
+    if (!activity || this.#closeRequested || this.#delegatedActivityClosed) return;
+    const seq = this.#bumpDelegatedActivitySeq(threadId);
+    void this.#isDelegationChildThread(threadId).then((delegated) => {
+      if (
+        !delegated ||
+        this.#closeRequested ||
+        this.#delegatedActivityClosed ||
+        this.#delegatedActivitySeq.get(threadId) !== seq
+      ) {
+        return;
+      }
+      const pendingKind = this.#officialPendingKindForThread(threadId);
+      const running =
+        pendingKind !== undefined ||
+        this.#hasActiveOrPendingOfficialTurn(threadId) ||
+        this.#officialRuntimeScope.owner.hasActiveTurn(threadId);
+      this.#publishDelegatedActivity(threadId, {
+        running,
+        ...(pendingKind === undefined ? {} : { pendingKind }),
+      });
+    });
+  }
+
+  /** Fold pending interactions into the published activeThread flags without changing the Turn. */
+  #syncActiveFlagsForThread(thread: ExternalThread): void {
+    if (!this.#threadStatusActive(thread)) return;
+    const nextFlags = this.#activeFlagsForThread(thread);
+    const currentStatus = thread.thread.status;
+    const currentFlags =
+      isRecord(currentStatus) &&
+      currentStatus.type === "active" &&
+      Array.isArray(currentStatus.activeFlags)
+        ? currentStatus.activeFlags
+        : null;
+    if (
+      currentFlags !== null &&
+      currentFlags.length === nextFlags.length &&
+      nextFlags.every((flag, index) => currentFlags[index] === flag)
+    )
+      return;
+    void this.#setThreadStatus(thread, { type: "active", activeFlags: nextFlags }).catch(
+      (error: unknown) => this.#diagnose(error),
+    );
+  }
+
   #listRuntimeState(threadId: string): ExternalThreadListRuntimeState | null {
     const subagentStatus = this.#subagentThreadStatuses.get(threadId);
     if (subagentStatus) return { running: subagentStatus === "active" };
     const thread = this.#externalRuntime.get(threadId);
     if (!thread) {
+      const shared = this.#options.delegatedThreadActivity?.get(threadId);
+      if (shared !== undefined) {
+        return {
+          running: true,
+          ...(shared.pendingKind === undefined
+            ? {}
+            : { activeFlags: delegatedThreadActiveFlags(shared) }),
+        };
+      }
       const preview = this.#externalRuntime.detachedPreview(threadId);
       return preview ? { running: false, loaded: false, preview } : null;
     }
@@ -12703,6 +13033,7 @@ export class AppServerHost {
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
+      this.#syncDelegatedThreadActivity(thread);
       gate.resolve();
       await this.#releaseInjectedText(thread, turnId, injected);
     } catch (error) {
@@ -14613,6 +14944,8 @@ export class AppServerHost {
       projection: result.approvalRequest,
     };
     this.#pendingDesktopApprovals.set(requestId, pending);
+    this.#syncActiveFlagsForThread(thread);
+    this.#syncDelegatedThreadActivity(thread);
     try {
       await this.#writer.json({ id: requestId, ...result.approvalRequest.request });
     } catch (error) {
@@ -14711,6 +15044,8 @@ export class AppServerHost {
     }
     if (retiredShared) await this.#notifySharedQuestionsChanged(thread, false);
     await this.#questions.closeWhere((request) => request.threadId === thread.id);
+    this.#syncActiveFlagsForThread(thread);
+    this.#syncDelegatedThreadActivity(thread);
   }
 
   async #resolveDesktopApproval(
@@ -14721,6 +15056,8 @@ export class AppServerHost {
       if (pending.thread !== thread || pending.interaction.interactionId !== interactionId)
         continue;
       this.#pendingDesktopApprovals.delete(requestId);
+      this.#syncActiveFlagsForThread(pending.thread);
+      this.#syncDelegatedThreadActivity(pending.thread);
       await this.#writer.json({
         method: "serverRequest/resolved",
         params: { threadId: pending.thread.id, requestId },
@@ -14761,7 +15098,10 @@ export class AppServerHost {
         retired = true;
       }
     }
-    if (retired) await this.#notifySharedQuestionsChanged(thread, syncStatus);
+    if (retired) {
+      this.#syncDelegatedThreadActivity(thread);
+      await this.#notifySharedQuestionsChanged(thread, syncStatus);
+    }
   }
 
   async #closeTurnQuestions(
@@ -14778,6 +15118,8 @@ export class AppServerHost {
         this.#hasOpenDetachedQuestionOwner(thread, interaction)
       );
     });
+    this.#syncActiveFlagsForThread(thread);
+    this.#syncDelegatedThreadActivity(thread);
   }
 
   #hasOpenDetachedQuestionOwner(
@@ -14807,7 +15149,16 @@ export class AppServerHost {
   }
 
   #activeFlagsForThread(thread: ExternalThread): ExternalThreadActiveFlag[] {
-    return this.#pendingSharedQuestionsForThread(thread).length > 0 ? ["waitingOnUserInput"] : [];
+    const flags = new Set<ExternalThreadActiveFlag>();
+    if ([...this.#pendingDesktopApprovals.values()].some((pending) => pending.thread === thread))
+      flags.add("waitingOnApproval");
+    if (
+      this.#pendingSharedQuestionsForThread(thread).length > 0 ||
+      [...this.#pendingDesktopQuestions.values()].some((pending) => pending.thread === thread) ||
+      this.#questions.read(thread.id).length > 0
+    )
+      flags.add("waitingOnUserInput");
+    return [...flags];
   }
 
   #sharedQuestionsUpdatedPayload(thread: ExternalThread) {
@@ -15031,6 +15382,8 @@ export class AppServerHost {
         }, timeoutMs);
       }
       this.#pendingDesktopQuestions.set(requestId, pending);
+      this.#syncActiveFlagsForThread(thread);
+      this.#syncDelegatedThreadActivity(thread);
       // Multi-select groups have one owner/surface; never also publish a native single-choice card.
       await this.#notifySharedQuestionsChanged(thread, true);
       return;
@@ -15090,6 +15443,8 @@ export class AppServerHost {
         throw new DelegationControlError(code, submitted.error.message);
       },
     });
+    this.#syncActiveFlagsForThread(thread);
+    this.#syncDelegatedThreadActivity(thread);
     try {
       await this.#writer.json({ id: requestId, ...result.questionRequest.request });
     } catch (error) {
@@ -15211,7 +15566,13 @@ export class AppServerHost {
         params: { threadId: pending.thread.id, requestId },
       });
     }
-    if (resolvedShared) await this.#notifySharedQuestionsChanged(thread, true);
+    if (resolvedShared) {
+      this.#syncDelegatedThreadActivity(thread);
+      await this.#notifySharedQuestionsChanged(thread, true);
+    } else {
+      this.#syncActiveFlagsForThread(thread);
+      this.#syncDelegatedThreadActivity(thread);
+    }
   }
 
   #allocateQuestionRequestId(): HostQuestionRequestId {
@@ -15234,6 +15595,7 @@ export class AppServerHost {
           }
         : status;
     thread.thread.status = effective;
+    this.#syncDelegatedThreadActivity(thread);
     await this.#writer.json({
       method: "thread/status/changed",
       emittedAtMs: Date.now(),

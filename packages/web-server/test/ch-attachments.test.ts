@@ -242,7 +242,10 @@ it(
       {
         prewarmImages: async (turns) => {
           await attachments.prewarm(row.id, turns);
-          assert.equal(view(attachments, nativeImageInput(path), row.id).ref.bytes, 0);
+          assert.equal(
+            view(attachments, nativeImageInput(path), row.id).ref.bytes,
+            original.length,
+          );
           // The tool may overwrite the file before synchronous projection.
           writeFileSync(path, replacement);
           writeFileSync(plain, replacement);
@@ -262,17 +265,14 @@ it(
     assert.equal((await attachments.readAsync(history, ref.attachmentId)).data, PNG);
     assert.equal(attachments.read(history, ref.attachmentId).data, PNG);
 
-    // No other Harness or direct file preview inherits this observation's access.
+    // Symlinked/junctioned image paths are readable directly without special-casing cwd.
     writeFileSync(path, original);
-    assert.equal(attachments.projectImageView("external", path, "view").bytes, 0);
-    assert.equal(attachments.projectImageView(row.id, path).bytes, 0);
-    assert.throws(() => readImageFile(path), /unavailable/u);
-    await assert.rejects(readImageFileAsync(path), /unavailable/u);
-    await assert.rejects(readImageFileAsync(path, { nativeViewCwd: target }), /unavailable/u);
+    assert.deepEqual(readImageFile(path), original);
+    assert.deepEqual(await readImageFileAsync(path), original);
+    assert.deepEqual(await readImageFileAsync(path, { nativeViewCwd: target }), original);
     symlinkSync(join(target, "frames"), join(target, "nested"), "junction");
     const nested = join(project, "nested", "image.png");
-    assert.equal(attachments.projectImageView(row.id, nested, "nested").bytes, 0);
-    await assert.rejects(readImageFileAsync(nested, { nativeViewCwd: cwd }), /unavailable/u);
+    assert.deepEqual(await readImageFileAsync(nested, { nativeViewCwd: cwd }), original);
 
     // A cold read must still compare the original fingerprint after snapshot eviction.
     writeFileSync(plain, original);
@@ -565,9 +565,12 @@ it("handles structured localImage/file URLs and inline images; never fetches ext
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "original.png");
   writeFileSync(path, Buffer.from(PNG, "base64"));
+  const childDir = join(root, "child");
+  mkdirSync(childDir);
   const attachments = new ChAttachments(new WebImages(new DataDir(join(root, "web"))));
   for (const image of [
     { type: "localImage", path },
+    { type: "localImage", path: `${root}/child/../original.png` },
     { type: "image", url: pathToFileURL(path).href },
     { type: "image", url: `data:image/png;base64,${PNG}` },
   ]) {
@@ -578,7 +581,6 @@ it("handles structured localImage/file URLs and inline images; never fetches ext
     { type: "image", url: "http://127.0.0.1:1/private.png" },
     { type: "image", url: "file://remote/share/private.png" },
     { type: "image", url: `file://${root}/%2e%2e/original.png` },
-    { type: "localImage", path: `${root}/child/../original.png` },
     { type: "image", url: "blob:private" },
     { type: "image", url: `data:image/jpeg;base64,${PNG}` },
     { type: "image", url: "data:image/svg+xml;base64,PHN2Zz4=" },
@@ -589,7 +591,7 @@ it("handles structured localImage/file URLs and inline images; never fetches ext
   }
 });
 
-it("keeps missing, changed, invalid and symlink images as placeholders with readable user requests", (t) => {
+it("keeps missing, changed, invalid, and broken-symlink images as placeholders while reading valid symlink images", (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-image-unavailable-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "image.png");
@@ -623,14 +625,22 @@ it("keeps missing, changed, invalid and symlink images as placeholders with read
   rmSync(path);
   symlinkSync(target, path);
   const linked = view(attachments, content);
-  assert.equal(linked.ref.bytes, 0);
-  assert.throws(() => attachments.read(linked.rendered, linked.ref.attachmentId), /unavailable/u);
+  assert.equal(linked.ref.bytes, Buffer.from(PNG, "base64").length);
+  assert.equal(attachments.read(linked.rendered, linked.ref.attachmentId).data, PNG);
   const directory = join(root, "directory");
   mkdirSync(directory);
   writeFileSync(join(directory, "image.png"), Buffer.from(PNG, "base64"));
   symlinkSync(directory, join(root, "linked-directory"));
   const parent = view(attachments, nativeImageInput(join(root, "linked-directory", "image.png")));
-  assert.throws(() => attachments.read(parent.rendered, parent.ref.attachmentId), /unavailable/u);
+  assert.equal(attachments.read(parent.rendered, parent.ref.attachmentId).data, PNG);
+  const broken = join(root, "broken.png");
+  symlinkSync(join(root, "absent.png"), broken);
+  const brokenView = view(attachments, nativeImageInput(broken));
+  assert.equal(brokenView.ref.bytes, 0);
+  assert.throws(
+    () => attachments.read(brokenView.rendered, brokenView.ref.attachmentId),
+    /unavailable/u,
+  );
 });
 
 it("bounds native image reads and separates ordinary files without reading them", (t) => {
@@ -766,4 +776,35 @@ it("refreshes prewarmed fingerprint when a local image file changes on disk", as
   const read = await attachments.readAsync(second.rendered, second.ref.attachmentId);
   assert.equal(read.data, updatedBytes.toString("base64"));
   assert.notEqual(second.ref.fingerprint, first.ref.fingerprint);
+});
+
+it("prewarms absolute local image paths containing .. segments while ignoring unsafe paths", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-prewarm-dotdot-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const childDir = join(root, "nested");
+  mkdirSync(childDir);
+  const imageFile = join(root, "chart.png");
+  writeFileSync(imageFile, Buffer.from(PNG, "base64"));
+  const dotDotPath = `${childDir}/../chart.png`;
+
+  const attachments = new ChAttachments(new WebImages(new DataDir(join(root, "web"))));
+  const content = [
+    { type: "localImage", path: dotDotPath },
+    { type: "localImage", path: "//server/share/unsafe.png" },
+    { type: "localImage", path: `${root}/bad\u0000.png` },
+  ];
+  await attachments.prewarm("thread", [
+    {
+      id: "turn-1",
+      status: "completed",
+      items: [{ id: "u1", type: "userMessage", content }],
+    },
+  ]);
+
+  const projected = view(attachments, [{ type: "localImage", path: dotDotPath }]);
+  assert.equal(projected.ref.bytes, Buffer.from(PNG, "base64").length);
+  assert.equal(
+    (await attachments.readAsync(projected.rendered, projected.ref.attachmentId)).data,
+    PNG,
+  );
 });

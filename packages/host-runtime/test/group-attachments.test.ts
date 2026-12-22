@@ -604,12 +604,13 @@ describe("group attachments and controlled local file open", () => {
     expect("error" in afterDelete).toBe(true);
   });
 
-  it("reads local images only inside room/member/attachment directories and blocks symlink escapes", async () => {
+  it("reads local raster images across directories, symlinks, .. segments, and extensionless temp files while enforcing raster validation and limits", async () => {
     const { dataDir, workspaceDir, memberDir, outsideDir, room, rpc } = createFixture();
 
     const workspaceImg = path.join(workspaceDir, "chart.png");
     const memberImg = path.join(memberDir, "member.jpg");
-    const outsideImg = path.join(outsideDir, "secret.png");
+    const outsideImg = path.join(outsideDir, "external.png");
+    const extensionlessImg = path.join(outsideDir, "clipboard-temp-image");
     const outsideSecret = path.join(outsideDir, "secret.txt");
     const fakeWorkspaceImg = path.join(workspaceDir, "fake.png");
     const workspaceText = path.join(workspaceDir, "notes.txt");
@@ -617,11 +618,12 @@ describe("group attachments and controlled local file open", () => {
     writeFileSync(workspaceImg, PNG_1X1_BYTES);
     writeFileSync(memberImg, JPEG_2X3_BYTES);
     writeFileSync(outsideImg, PNG_1X1_BYTES);
+    writeFileSync(extensionlessImg, WEBP_6X7_BYTES);
     writeFileSync(outsideSecret, "top-secret");
     writeFileSync(fakeWorkspaceImg, "not a real png");
     writeFileSync(workspaceText, "hello");
 
-    // Allowed: workspace PNG & member cwd JPEG
+    // Allowed: workspace PNG, member cwd JPEG, outside-workspace image, .. segment, and extensionless raster image
     const wsReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
       roomId: room.roomId,
       path: workspaceImg,
@@ -648,44 +650,73 @@ describe("group attachments and controlled local file open", () => {
       height: 3,
     });
 
-    // Denied: outside room workspace (including /etc/passwd and sibling temp dir)
-    for (const deniedPath of [outsideImg, "/etc/passwd", workspaceText, fakeWorkspaceImg]) {
+    for (const allowedOutsidePath of [
+      outsideImg,
+      path.join(workspaceDir, "..", "outside", "external.png"),
+    ]) {
+      const reply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+        roomId: room.roomId,
+        path: allowedOutsidePath,
+      });
+      expect("result" in reply).toBe(true);
+      expect((reply as { result: unknown }).result).toEqual({
+        mediaType: "image/png",
+        dataBase64: PNG_1X1_BASE64,
+        bytes: PNG_1X1_BYTES.byteLength,
+        width: 1,
+        height: 1,
+      });
+    }
+
+    const extensionlessReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      path: extensionlessImg,
+    });
+    expect("result" in extensionlessReply).toBe(true);
+    expect(
+      (extensionlessReply as { result: { mediaType: string; width: number; height: number } })
+        .result,
+    ).toMatchObject({
+      mediaType: "image/webp",
+      width: 6,
+      height: 7,
+    });
+
+    // Allowed: symlink to a regular raster image (including across directories and extensionless targets)
+    const symlinkImg = path.join(workspaceDir, "linked.png");
+    const symlinkDir = path.join(workspaceDir, "linked-outside");
+    symlinkSync(outsideImg, symlinkImg);
+    symlinkSync(outsideDir, symlinkDir);
+    for (const linkedPath of [symlinkImg, path.join(symlinkDir, "clipboard-temp-image")]) {
+      const reply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+        roomId: room.roomId,
+        path: linkedPath,
+      });
+      expect("result" in reply).toBe(true);
+    }
+
+    // Denied: non-raster files, symlink to non-raster file, broken symlink, UNC/control chars, relative paths
+    const symlinkSecret = path.join(workspaceDir, "linked-secret.png");
+    const brokenSymlink = path.join(workspaceDir, "broken.png");
+    symlinkSync(outsideSecret, symlinkSecret);
+    symlinkSync(path.join(outsideDir, "missing.png"), brokenSymlink);
+    for (const deniedPath of [
+      workspaceText,
+      fakeWorkspaceImg,
+      symlinkSecret,
+      brokenSymlink,
+      "relative/chart.png",
+      "//server/share/chart.png",
+      "\\\\server\\share\\chart.png",
+      "\\\\?\\C:\\temp\\chart.png",
+      `${workspaceDir}/bad\u0000.png`,
+    ]) {
       const reply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
         roomId: room.roomId,
         path: deniedPath,
       });
       expect("error" in reply).toBe(true);
     }
-    const outsideReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
-      roomId: room.roomId,
-      path: outsideImg,
-    });
-    expect((outsideReply as { error: { code: number; message: string } }).error.code).toBe(-32000);
-
-    // Denied: symlink inside workspace pointing to image or secret file outside workspace
-    const symlinkImg = path.join(workspaceDir, "escape.png");
-    const symlinkSecret = path.join(workspaceDir, "escape-secret.png");
-    symlinkSync(outsideImg, symlinkImg);
-    symlinkSync(outsideSecret, symlinkSecret);
-
-    for (const escapePath of [symlinkImg, symlinkSecret]) {
-      const reply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
-        roomId: room.roomId,
-        path: escapePath,
-      });
-      expect("error" in reply).toBe(true);
-      expect((reply as { error: { code: number } }).error.code).toBe(-32000);
-    }
-
-    // Denied: symlinked directory inside workspace pointing outside
-    const symlinkDir = path.join(workspaceDir, "linked-outside");
-    symlinkSync(outsideDir, symlinkDir);
-    const dirEscapeReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
-      roomId: room.roomId,
-      path: path.join(symlinkDir, "secret.png"),
-    });
-    expect("error" in dirEscapeReply).toBe(true);
-    expect((dirEscapeReply as { error: { code: number } }).error.code).toBe(-32000);
 
     // Denied: local image exceeding 10 MiB RPC limit (both by path and by attachmentId)
     const oversizedImgPath = path.join(workspaceDir, "oversized.png");
@@ -721,15 +752,15 @@ describe("group attachments and controlled local file open", () => {
     });
   });
 
-  it("opens and reveals local files only inside allowed roots and blocks outside paths, URL schemes, and symlink escapes", async () => {
+  it("opens and reveals local files across directories, symlinks, and .. segments while rejecting invalid paths", async () => {
     const { workspaceDir, memberDir, outsideDir, room, rpc, openedCommands } = createFixture();
 
     const wsFile = path.join(workspaceDir, "report; $(echo injected).md");
     const memberFile = path.join(memberDir, "app.ts");
-    const outsideFile = path.join(outsideDir, "credentials.env");
+    const outsideFile = path.join(outsideDir, "notes.md");
     writeFileSync(wsFile, "# report");
     writeFileSync(memberFile, "export const ok = true;");
-    writeFileSync(outsideFile, "SECRET=1");
+    writeFileSync(outsideFile, "# outside");
 
     // Upload a file into the room's attachment directory so we also verify opening attachment paths
     const uploadReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
@@ -741,43 +772,46 @@ describe("group attachments and controlled local file open", () => {
     const attachedPath = (uploadReply as { result: { attachment: { path: string } } }).result
       .attachment.path;
 
-    // Allowed: open file in workspace, reveal file in member cwd, open uploaded attachment
-    const openWs = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
-      roomId: room.roomId,
-      path: wsFile,
-      mode: "open",
-      line: 10,
-      column: 2,
-    });
-    expect("result" in openWs).toBe(true);
-    expect((openWs as { result: unknown }).result).toEqual({ opened: true });
+    const fileSymlink = path.join(workspaceDir, "linked-outside.md");
+    const dirSymlink = path.join(workspaceDir, "outside-link");
+    const brokenSymlink = path.join(workspaceDir, "broken-link.md");
+    symlinkSync(outsideFile, fileSymlink);
+    symlinkSync(outsideDir, dirSymlink);
+    symlinkSync(path.join(outsideDir, "missing.md"), brokenSymlink);
 
-    const revealMember = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
-      roomId: room.roomId,
-      path: memberFile,
-      mode: "reveal",
-    });
-    expect("result" in revealMember).toBe(true);
+    // Allowed: workspace file, member cwd, uploaded attachment, outside file, .. path, and symlinks
+    for (const [targetPath, mode] of [
+      [wsFile, "open"],
+      [memberFile, "reveal"],
+      [attachedPath, "open"],
+      [outsideFile, "open"],
+      [path.join(workspaceDir, "..", "outside", "notes.md"), "reveal"],
+      [fileSymlink, "open"],
+      [path.join(dirSymlink, "notes.md"), "reveal"],
+    ] as const) {
+      const reply = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: room.roomId,
+        path: targetPath,
+        mode,
+      });
+      expect("result" in reply).toBe(true);
+      expect((reply as { result: unknown }).result).toEqual({ opened: true });
+    }
+    expect(openedCommands).toHaveLength(7);
 
-    const openAttachment = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
-      roomId: room.roomId,
-      path: attachedPath,
-      mode: "open",
-    });
-    expect("result" in openAttachment).toBe(true);
-    expect(openedCommands).toHaveLength(3);
-
-    // Denied: outside file, /etc/passwd, URL schemes, traversal, relative paths, non-existent file
+    // Denied: URL schemes, relative paths, UNC/device paths, control chars, broken symlinks, and missing files
     const countBeforeDenied = openedCommands.length;
     for (const badPath of [
-      outsideFile,
-      "/etc/passwd",
       "https://example.com/payload",
       "file:///etc/passwd",
       "javascript:alert(1)",
       "relative/path.txt",
-      path.join(workspaceDir, "..", "outside", "credentials.env"),
       "//server/share/file.txt",
+      "\\\\server\\share\\file.txt",
+      "\\\\?\\C:\\Windows\\win.ini",
+      `${workspaceDir}/bad\u0000.txt`,
+      `${workspaceDir}/bad\n.txt`,
+      brokenSymlink,
       path.join(workspaceDir, "does-not-exist.txt"),
     ]) {
       const reply = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
@@ -786,30 +820,6 @@ describe("group attachments and controlled local file open", () => {
         mode: "open",
       });
       expect("error" in reply).toBe(true);
-    }
-
-    // Denied: symlink escape (both file symlink and directory symlink)
-    const fileSymlink = path.join(workspaceDir, "leak.env");
-    const dirSymlink = path.join(workspaceDir, "outside-link");
-    symlinkSync(outsideFile, fileSymlink);
-    symlinkSync(outsideDir, dirSymlink);
-
-    for (const mode of ["open", "reveal"] as const) {
-      const fileEscape = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
-        roomId: room.roomId,
-        path: fileSymlink,
-        mode,
-      });
-      expect("error" in fileEscape).toBe(true);
-      expect((fileEscape as { error: { code: number } }).error.code).toBe(-32000);
-
-      const dirEscape = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
-        roomId: room.roomId,
-        path: path.join(dirSymlink, "credentials.env"),
-        mode,
-      });
-      expect("error" in dirEscape).toBe(true);
-      expect((dirEscape as { error: { code: number } }).error.code).toBe(-32000);
     }
 
     // Confirm opener was NEVER called for any rejected path

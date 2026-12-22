@@ -109,7 +109,7 @@
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  width: min(930px, calc(100% - 80px));
+  width: min(680px, calc(100% - 80px));
   margin: 28px auto 0;
   padding: 14px 16px;
   font-size: 13px;
@@ -117,7 +117,7 @@
   color: var(--settings-warning);
   background: var(--settings-warning-bg);
   border: 1px solid var(--settings-warning-border);
-  border-radius: 12px;
+  border-radius: var(--settings-card-radius);
   overflow-wrap: anywhere;
 }
 
@@ -161,7 +161,7 @@
   align-items: center;
   gap: 8px;
   margin: 16px auto 0;
-  width: min(930px, calc(100% - 80px));
+  width: min(680px, calc(100% - 80px));
   padding: 10px 12px;
   color: var(--settings-danger);
   font-size: 12px;
@@ -181,10 +181,11 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
-  padding: 20px;
+  padding: 18px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 14px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .console-hero__icon {
@@ -231,10 +232,11 @@
   display: grid;
   gap: 16px;
   margin-top: 12px;
-  padding: 20px;
+  padding: 18px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 14px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .console-web__buttons {
@@ -261,8 +263,9 @@
   min-width: 0;
   padding: 14px 16px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .console-version-card dt {
@@ -408,8 +411,9 @@
   gap: 10px;
   padding: 14px 16px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
+  box-shadow: var(--settings-card-shadow);
 }
 
 .console-harness__identity {

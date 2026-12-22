@@ -384,16 +384,16 @@
 
 .primaryBtn {
   padding: 0 13px;
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
 @media (hover: hover) {
   .primaryBtn:hover:not([aria-disabled="true"]) {
-    background: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-bg-base));
-    color: var(--dsw-alias-bg-base);
+    background: var(--dsw-alias-button-primary-hover);
+    color: var(--dsw-alias-label-primary-foreground);
   }
 }
 

@@ -30,39 +30,9 @@
 }
 
 .save {
-  appearance: none;
-  border: 1px solid transparent;
-  border-radius: var(--dsw-radius-md);
-  padding: 5px 14px;
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.5;
-  cursor: pointer;
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-bg-layer-3);
-  touch-action: manipulation;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
-}
-
-.save:active:not(:disabled) {
-  opacity: 0.88;
-  transform: scale(var(--dsw-press-scale));
-}
-
-.save:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.save:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid
-    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
+  height: 32px;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
 }
 
 @media (max-width: 640px) {
@@ -86,14 +56,9 @@
 
   .save {
     width: 100%;
+    height: auto;
     min-height: 44px;
-    font-size: 15px;
-    font-weight: 500;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .save {
-    transition: none;
+    font-size: var(--dsw-font-base-16-font-size);
+    line-height: var(--dsw-font-base-16-line-height);
   }
 }

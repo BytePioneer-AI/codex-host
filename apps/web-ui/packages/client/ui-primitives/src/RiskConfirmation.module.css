@@ -16,13 +16,17 @@
   }
 }
 
+.riskTagRow {
+  margin-bottom: 8px;
+}
+
 .warning {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 8px;
   color: var(--dsw-alias-label-secondary);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
 }
 
 .warning p {
@@ -39,14 +43,14 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin-top: 20px;
+  margin-top: 16px;
   color: var(--dsw-alias-label-primary);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
 }
 
 .acknowledgement > :first-child {
-  margin-top: 3px;
+  margin-top: 2px;
 }
 
 .modalAction {
@@ -54,7 +58,22 @@
 }
 
 .confirmAction {
-  min-width: 136px;
+  min-width: 120px;
+}
+
+.confirmDanger {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .confirmDanger:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-state-error-primary) 88%,
+      var(--dsw-alias-label-primary)
+    );
+  }
 }
 
 @media (max-width: 640px) {
@@ -72,7 +91,8 @@
 
   .modalAction,
   .confirmAction {
-    flex: 1;
+    width: 100%;
+    flex: none;
     min-width: 0;
     min-height: 44px;
   }

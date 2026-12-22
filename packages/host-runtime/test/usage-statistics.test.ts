@@ -975,7 +975,7 @@ describe("UsageStatistics", () => {
     expect(storage.reads).toEqual(["one"]);
   });
 
-  it("removes caches older than the previous format and keeps the previous and newer ones", async () => {
+  it("removes caches older than the current format once ready and keeps current and newer ones", async () => {
     const root = path.join(directory, "usage-statistics");
     for (const name of ["v1", "v7", "v8", "v10"]) {
       await mkdir(path.join(root, name), { recursive: true });
@@ -987,7 +987,7 @@ describe("UsageStatistics", () => {
     const usage = statistics();
     usage.attach(() => [{ harness: "antigravity", capability: storage }]);
     await settledGet(usage);
-    expect((await readdir(root)).sort()).toEqual(["v10", "v8", "v9"]);
+    expect((await readdir(root)).sort()).toEqual(["v10", "v9"]);
   });
 
   it("rebuilds a deleted or broken cache from native storage", async () => {

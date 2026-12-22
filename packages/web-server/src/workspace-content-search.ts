@@ -1,5 +1,5 @@
 /** Bounded full-text content search inside one workspace root. */
-import { lstat, open, readdir } from "node:fs/promises";
+import { open, readdir, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type {
   WorkspaceContentSearchMatch,
@@ -103,8 +103,8 @@ async function readBoundedTextFile(
   signal?.throwIfAborted();
   let handle;
   try {
-    const info = await lstat(absolutePath);
-    if (info.isSymbolicLink() || !info.isFile() || info.size === 0 || info.size > maxBytes) {
+    const info = await stat(absolutePath);
+    if (!info.isFile() || info.size === 0 || info.size > maxBytes) {
       return undefined;
     }
     handle = await open(absolutePath, "r");
@@ -169,23 +169,36 @@ export async function searchWorkspaceContent(
   const deadline = Date.now() + timeoutMs;
 
   const resolvedRoot = resolve(root);
+  const rootReal = await realpath(resolvedRoot).catch((error: unknown) => {
+    if (callerSignal?.aborted) throw error;
+    return resolvedRoot;
+  });
+  const visitedRealpaths = new Set<string>([rootReal]);
   const matches: WorkspaceContentSearchMatch[] = [];
-  const queue: { absolute: string; relative: string }[] = [
-    { absolute: resolvedRoot, relative: "" },
+  const realQueue: { absolute: string; relative: string; realPath: string }[] = [
+    { absolute: resolvedRoot, relative: "", realPath: rootReal },
   ];
+  const symlinkQueue: { absolute: string; relative: string; realPath: string }[] = [];
+  let realCursor = 0;
+  let symlinkCursor = 0;
   let scannedFiles = 0;
   let truncated = false;
   let timedOut = false;
 
-  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+  while (realCursor < realQueue.length || symlinkCursor < symlinkQueue.length) {
     callerSignal?.throwIfAborted();
     if (Date.now() >= deadline) {
       timedOut = true;
       truncated = true;
       break;
     }
-    const current = queue[cursor];
+    const fromSymlink = realCursor >= realQueue.length;
+    const current = fromSymlink ? symlinkQueue[symlinkCursor++] : realQueue[realCursor++];
     if (current === undefined) break;
+    if (fromSymlink) {
+      if (visitedRealpaths.has(current.realPath)) continue;
+      visitedRealpaths.add(current.realPath);
+    }
     let entries;
     try {
       entries = await readdir(current.absolute, { withFileTypes: true });
@@ -201,22 +214,62 @@ export async function searchWorkspaceContent(
         truncated = true;
         break;
       }
-      if (entry.isSymbolicLink()) continue;
       const relativePath =
         current.relative === "" ? entry.name : `${current.relative}/${entry.name}`;
       const absolutePath = join(current.absolute, entry.name);
+      let fileToRead: string | undefined;
       if (entry.isDirectory()) {
         if (excluded.has(entry.name)) continue;
-        queue.push({ absolute: absolutePath, relative: relativePath });
+        const childReal = join(current.realPath, entry.name);
+        if (!visitedRealpaths.has(childReal)) {
+          if (fromSymlink) {
+            symlinkQueue.push({
+              absolute: absolutePath,
+              relative: relativePath,
+              realPath: childReal,
+            });
+          } else {
+            visitedRealpaths.add(childReal);
+            realQueue.push({ absolute: absolutePath, relative: relativePath, realPath: childReal });
+          }
+        }
+        continue;
+      } else if (entry.isFile()) {
+        fileToRead = absolutePath;
+      } else if (entry.isSymbolicLink()) {
+        let targetReal: string;
+        let targetStat;
+        try {
+          targetReal = await realpath(absolutePath);
+          callerSignal?.throwIfAborted();
+          targetStat = await stat(targetReal);
+          callerSignal?.throwIfAborted();
+        } catch (error) {
+          if (callerSignal?.aborted) throw error;
+          continue;
+        }
+        if (targetStat.isDirectory()) {
+          if (excluded.has(entry.name)) continue;
+          if (!visitedRealpaths.has(targetReal)) {
+            symlinkQueue.push({
+              absolute: absolutePath,
+              relative: relativePath,
+              realPath: targetReal,
+            });
+          }
+          continue;
+        }
+        if (!targetStat.isFile()) continue;
+        fileToRead = targetReal;
+      } else {
         continue;
       }
-      if (!entry.isFile()) continue;
       if (scannedFiles >= maxFilesScanned) {
         truncated = true;
         break;
       }
       scannedFiles += 1;
-      const text = await readBoundedTextFile(absolutePath, maxFileBytes, callerSignal);
+      const text = await readBoundedTextFile(fileToRead, maxFileBytes, callerSignal);
       if (text === undefined) continue;
       const haystack = caseSensitive ? text : text.toLowerCase();
       if (!haystack.includes(needle)) continue;

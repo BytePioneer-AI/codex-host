@@ -777,3 +777,72 @@ it("isolates loopback cookies across SSH tunnel ports without breaking legacy se
   assert.deepEqual(JSON.parse(lanFallbackRes.body), { authenticated: true, local: false });
   assert.match(String(lanFallbackRes.headers["set-cookie"]), /^codexhost_token=/u);
 });
+
+it("reports unchanged only when /api/auth/login matches an already-valid session cookie", async (t) => {
+  const { base, access } = await start(t);
+  const { secret } = await access();
+
+  // 1. Fresh login with no cookie does not mark session as unchanged.
+  const firstLogin = await send(base, "/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ token: secret }),
+  });
+  assert.equal(firstLogin.status, 200);
+  assert.deepEqual(JSON.parse(firstLogin.body), { ok: true });
+  const remoteCookie = String(firstLogin.headers["set-cookie"] ?? "").split(";")[0] ?? "";
+  assert.ok(remoteCookie.length > 0);
+
+  // 2. Re-submitting the same valid token with its matching cookie returns unchanged: true.
+  const sameSession = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: remoteCookie },
+    body: JSON.stringify({ token: secret }),
+  });
+  assert.equal(sameSession.status, 200);
+  assert.deepEqual(JSON.parse(sameSession.body), { ok: true, unchanged: true });
+  assert.ok(String(sameSession.headers["set-cookie"] ?? "").length > 0);
+
+  // 3. Switching to a different valid credential (remote access token -> local token) is NOT unchanged.
+  const switchToLocal = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: remoteCookie },
+    body: JSON.stringify({ token: LOCAL_TOKEN }),
+  });
+  assert.equal(switchToLocal.status, 200);
+  assert.deepEqual(JSON.parse(switchToLocal.body), { ok: true });
+  const localCookie = String(switchToLocal.headers["set-cookie"] ?? "").split(";")[0] ?? "";
+  assert.notEqual(localCookie, remoteCookie);
+
+  // 4. Re-submitting the local token with the local cookie is unchanged: true.
+  const sameLocal = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: localCookie },
+    body: JSON.stringify({ token: LOCAL_TOKEN }),
+  });
+  assert.equal(sameLocal.status, 200);
+  assert.deepEqual(JSON.parse(sameLocal.body), { ok: true, unchanged: true });
+
+  // 5. Invalid token with a valid cookie is still rejected without leaking cookie state.
+  const invalidWithValidCookie = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: localCookie },
+    body: JSON.stringify({ token: "not-a-valid-token" }),
+  });
+  assert.equal(invalidWithValidCookie.status, 401);
+  assert.equal(invalidWithValidCookie.headers["set-cookie"], undefined);
+  assert.equal("unchanged" in JSON.parse(invalidWithValidCookie.body), false);
+
+  // 6. Switching back to a newly regenerated access token with the old cookie is NOT unchanged.
+  const regen = resultOf(
+    await rpcCall(base, "codexhost/accessTokenRegenerate", {}, bearer(LOCAL_TOKEN)),
+  );
+  assert.equal(regen.ok, true);
+  const rotatedSecret = (regen.value as unknown as AccessState).secret;
+  const loginWithOldCookie = await send(base, "/api/auth/login", {
+    method: "POST",
+    headers: { cookie: remoteCookie },
+    body: JSON.stringify({ token: rotatedSecret }),
+  });
+  assert.equal(loginWithOldCookie.status, 200);
+  assert.deepEqual(JSON.parse(loginWithOldCookie.body), { ok: true });
+});

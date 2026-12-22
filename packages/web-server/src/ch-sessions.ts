@@ -159,6 +159,13 @@ function globalProjectionValues(values: Record<string, unknown>): Record<string,
   );
 }
 
+/** Host active-state flags for list rows; empty for idle, failed, or loadless Threads. */
+function activeFlagsOf(status: ChThread["status"]): readonly string[] {
+  return Array.isArray(status.activeFlags)
+    ? status.activeFlags.filter((flag): flag is string => typeof flag === "string")
+    : [];
+}
+
 interface Draft {
   id: string;
   cwd?: string;
@@ -1260,6 +1267,7 @@ export class ChSessions {
       row.cwd,
       threadRecencyMs(row),
       row.status.type,
+      activeFlagsOf(row.status),
       row.parentThreadId ?? null,
       this.tree.parent(row.id),
       descendantCounts?.get(row.id) ?? 0,
@@ -1284,6 +1292,7 @@ export class ChSessions {
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
+      activeFlags: activeFlagsOf(row.status),
     };
   }
   private publishDroppedCatalog(
@@ -1968,6 +1977,7 @@ export class ChSessions {
       codexhostHandoffTarget: this.tree.continuation(row.id),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
+      activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
     };

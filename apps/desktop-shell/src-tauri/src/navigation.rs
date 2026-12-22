@@ -327,13 +327,48 @@ pub(crate) fn initialization_script(
     home_origin: Option<&str>,
     home_origin_nonce: &str,
 ) -> String {
+    initialization_script_with_capabilities(
+        initial_zoom_percent,
+        boot_id,
+        home_origin,
+        home_origin_nonce,
+        true,
+        crate::sidebar_webview::is_supported_platform(),
+    )
+}
+
+pub(crate) fn session_initialization_script(
+    initial_zoom_percent: u16,
+    boot_id: &str,
+    home_origin: Option<&str>,
+    home_origin_nonce: &str,
+) -> String {
+    initialization_script_with_capabilities(
+        initial_zoom_percent,
+        boot_id,
+        home_origin,
+        home_origin_nonce,
+        false,
+        false,
+    )
+}
+
+fn initialization_script_with_capabilities(
+    initial_zoom_percent: u16,
+    boot_id: &str,
+    home_origin: Option<&str>,
+    home_origin_nonce: &str,
+    supports_native_downloads: bool,
+    supports_sidebar_browser: bool,
+) -> String {
     let config = serde_json::json!({
         "appOrigin": APP_ORIGIN,
         "onboarding": ONBOARDING,
         "loading": LOADING,
         "isWindows": cfg!(target_os = "windows"),
         "isMacos": cfg!(target_os = "macos"),
-        "supportsSidebarBrowser": crate::sidebar_webview::is_supported_platform(),
+        "supportsNativeDownloads": supports_native_downloads,
+        "supportsSidebarBrowser": supports_sidebar_browser,
         "sidebarBrowserVersion": crate::sidebar_webview::SIDEBAR_BROWSER_BRIDGE_VERSION,
         "zoomLadder": ZOOM_LADDER,
         "initialZoomPercent": initial_zoom_percent,
@@ -904,6 +939,31 @@ mod tests {
         assert_eq!(
             home_origin_sync_script("nonce-1", "http://127.0.0.1:4400"),
             "window.__codexhostSyncHomeOrigin?.(\"nonce-1\", \"http://127.0.0.1:4400\");"
+        );
+    }
+
+    #[test]
+    fn session_initialization_script_disables_main_only_bridges() {
+        let main_script = initialization_script(
+            100,
+            "boot-test-1",
+            Some("http://127.0.0.1:4400"),
+            "nonce-test-1",
+        );
+        let session_script = session_initialization_script(
+            100,
+            "boot-test-1",
+            Some("http://127.0.0.1:4400"),
+            "nonce-test-1",
+        );
+        assert!(main_script.contains("\"supportsNativeDownloads\":true"));
+        assert!(session_script.contains("\"supportsNativeDownloads\":false"));
+        assert!(session_script.contains("\"supportsSidebarBrowser\":false"));
+        assert!(session_script.contains("if (supportsNativeDownloads !== false)"));
+        assert!(
+            session_script.contains(
+                "if (supportsNativeDownloads !== false) {\n      window.__codexhostDesktopHostSwitcher = Object.freeze"
+            )
         );
     }
 }

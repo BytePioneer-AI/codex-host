@@ -2,6 +2,7 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
+import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
@@ -165,6 +166,13 @@ export const clientThreadSectionMutationResultSchema = z.discriminatedUnion("sta
 export type ClientThreadSectionMutationResult = z.infer<
   typeof clientThreadSectionMutationResultSchema
 >;
+
+/**
+ * Catalog invalidation for a delegated child Thread whose live activity was observed by
+ * another Host connection in the same process. Readers should refresh the list row; the
+ * Thread itself is not resynchronized by this notification.
+ */
+export const DELEGATED_THREAD_ACTIVITY_METHOD = "codexhost/thread/delegation/activity";
 
 export const CLIENT_CHANNEL_METHODS = [
   "codexhost/skills/list",
@@ -330,6 +338,7 @@ export const CLIENT_CHANNEL_METHODS = [
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   "codexhost/sessions/loaded/list",
+  ...STORAGE_RPC_METHODS,
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
 export const clientThreadSectionsSchema = z.object({

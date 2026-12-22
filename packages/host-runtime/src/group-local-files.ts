@@ -7,12 +7,7 @@ import type {
   GroupsOpenLocalFileResult,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
-import {
-  isPathWithinAllowedRoots,
-  isSafeAbsoluteLocalPath,
-  normalizeLocalFilePath,
-  resolveGroupRoomAllowedRoots,
-} from "./group-attachments.js";
+import { isSafeAbsoluteLocalPath, normalizeLocalFilePath } from "./group-attachments.js";
 
 const LOCAL_FILE_OPEN_TIMEOUT_MS = 10_000;
 
@@ -125,8 +120,8 @@ export interface OpenGroupLocalFileInput {
 }
 
 /**
- * Validate a local path against the Group Room's allowed directories (via `realpath` to block
- * symlink escapes) and open or reveal it with a safe non-shell OS launcher invocation.
+ * Validate an absolute local path (rejecting control chars, URL schemes, and UNC/device paths)
+ * and open or reveal it with a safe non-shell OS launcher invocation.
  */
 export async function openGroupLocalFile(
   input: OpenGroupLocalFileInput,
@@ -145,18 +140,6 @@ export async function openGroupLocalFile(
     realTarget = await realpath(normalizedPath);
   } catch {
     throw new DelegationControlError("INVALID_ARGUMENT", "Target local file does not exist.");
-  }
-
-  const allowedRoots = await resolveGroupRoomAllowedRoots(input.room, input.dataDir);
-  if (
-    !isPathWithinAllowedRoots(realTarget, allowedRoots, {
-      allowEqualRoot: input.mode === "reveal",
-    })
-  ) {
-    throw new DelegationControlError(
-      "FORBIDDEN",
-      "Path is outside the allowed Group Room directories.",
-    );
   }
 
   let info;

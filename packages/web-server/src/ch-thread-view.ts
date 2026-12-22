@@ -85,7 +85,7 @@ export interface ChThread {
   createdAt: number;
   updatedAt: number;
   recencyAt?: number | null | undefined;
-  status: { type: string };
+  status: { type: string; activeFlags?: readonly string[] };
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";
   parentThreadId?: string | null;

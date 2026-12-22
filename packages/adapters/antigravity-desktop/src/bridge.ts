@@ -1,16 +1,15 @@
 import type { HostUsageRequest } from "@codexhost/harness-adapter";
-import { createHash, randomUUID } from "node:crypto";
-import { readFile, stat, realpath, open } from "node:fs/promises";
-import { request } from "node:http";
-import { tmpdir } from "node:os";
-import { join, relative, isAbsolute } from "node:path";
+import { randomUUID } from "node:crypto";
+import { stat, realpath, open } from "node:fs/promises";
+import { relative, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { call, failure, pipeVersion } from "./pipe.js";
 import { finishBinding, recheckStop } from "./stop.js";
-import { storedSession, recoverThread, submission, submissionTimeout } from "./submission.js";
+import { storedSession, recoverThread, submission } from "./submission.js";
 import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
 import { toolNames } from "./tool-calls.js";
-import { matchesInput, sdkReminder, taskNotification } from "./transcript-step.js";
+import { turnInput } from "./transcript-step.js";
 import { snapshotHistory, visibleHistory } from "./native-import.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 
@@ -49,18 +48,7 @@ export interface Bridge {
   history(conversationId: string, cwd: string, mode?: "align"): Promise<DesktopTurn[]>;
 }
 
-export function failure(code: string) {
-  return Object.assign(new Error("Antigravity Desktop: " + code), { code });
-}
-
-export function pipeName(key: string) {
-  if (!isId(key)) throw failure("unavailable");
-  const name = createHash("sha256").update(key).digest("hex").slice(0, 32);
-  return process.platform === "win32"
-    ? "\\\\.\\pipe\\codexhost-desktop-" + name
-    : join(tmpdir(), "ch-ag-" + name + ".sock");
-}
-
+export { failure, pipeName } from "./pipe.js";
 export function sameDirectory(a: string, b: string) {
   return (
     typeof a === "string" &&
@@ -91,64 +79,13 @@ export async function conversation(
   return { cwd: data.cwd, turns: data.turns };
 }
 
-// Only control requests cross the pipe. Replies are durable even after the
-// native process exits, and reading a snapshot never sends a prompt to the App.
-async function call(
-  root: string,
-  path: string,
-  payload: object,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  // The App can restart its Sidecar between turns. Resolve the pipe once per request,
-  // without replaying a submission whose delivery is uncertain.
-  const key = await readFile(join(root, "endpoint"), "utf8").catch(() => {
-    throw failure("unavailable");
-  });
-  return new Promise((resolve, reject) => {
-    const req = request(
-      {
-        socketPath: pipeName(key),
-        method: "POST",
-        path,
-        agent: false,
-        signal,
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
-      },
-      (res) => {
-        let body = "";
-        res.setEncoding("utf8");
-        res.on("data", (chunk) => {
-          body += chunk;
-          if (body.length > (path === "/ping" ? 128 * 1024 : 2048))
-            res.destroy(new Error("Oversized reply"));
-        });
-        res.on("error", () => reject(failure("unavailable")));
-        res.on("end", () => {
-          try {
-            const response = JSON.parse(body);
-            if (res.statusCode === 200) resolve(response);
-            else reject(failure(response.code || "nativeFailure"));
-          } catch {
-            reject(failure("protocolError"));
-          }
-        });
-      },
-    );
-    req.setTimeout(path === "/start" ? submissionTimeout : path === "/cancel" ? 8000 : 3000, () =>
-      req.destroy(new Error("Sidecar timeout")),
-    );
-    req.on("error", () => reject(failure("unavailable")));
-    req.end(JSON.stringify(payload));
-  });
-}
-
 // Stop owns completion. Observe only tool names after this request's unique marker.
 // Process every line in order. Even a large append can contain the next request.
-function toolProgress(
+function turnProgress(
   home: string,
   conversationId: string,
   id: string,
-  notify: (name: string) => void,
+  notify?: (name: string) => void,
 ) {
   const path = transcriptPath(home, conversationId);
   const freshTools = toolNames();
@@ -166,23 +103,29 @@ function toolProgress(
       return;
     }
     offset = next;
-    if (step?.type === "USER_INPUT" || step?.type === "SYSTEM_MESSAGE") {
-      if (!matched) matched = matchesInput(step, marker);
-      else if (!sdkReminder(step) && !taskNotification(step, conversationId)) closed = true;
-    } else if (
-      matched &&
+    if (!Number.isSafeInteger(step?.step_index)) return;
+    const message = turnInput(step, conversationId, marker);
+    if (message === "request" || message === "boundary") {
+      if (matched) closed = true;
+      else matched = message === "request";
+    }
+    if (!matched || closed) return;
+    if (
+      notify &&
       step?.type === "PLANNER_RESPONSE" &&
       step.source === "MODEL" &&
       Array.isArray(step.tool_calls)
     ) {
       for (const name of freshTools(step.step_index, step.tool_calls)) notify(name);
     }
+    return true;
   }
   return async () => {
     if (closed) return;
     const { size } = await stat(path);
     if (size <= offset || relative(path, await realpath(path))) return;
     const file = await open(path, "r");
+    let activity = false;
     try {
       // Keep only the current line's byte fragments, including split UTF-8 sequences.
       const parts: Buffer[] = [];
@@ -198,8 +141,11 @@ function toolProgress(
           parts.push(raw.subarray(from, end < 0 ? bytesRead : end));
           from = end < 0 ? bytesRead : end + 1;
           if (end < 0 && start + from < size) break;
-          observe(parts.length === 1 ? parts[0]! : Buffer.concat(parts), start + from, end >= 0);
-          if (closed) return;
+          if (
+            observe(parts.length === 1 ? parts[0]! : Buffer.concat(parts), start + from, end >= 0)
+          )
+            activity = true;
+          if (closed) return activity;
           parts.length = 0;
         }
         start += bytesRead;
@@ -207,6 +153,7 @@ function toolProgress(
     } finally {
       await file.close();
     }
+    return activity;
   };
 }
 
@@ -228,7 +175,19 @@ export async function connect(
     async ping() {
       const response = await call(root, "/ping", { cwd, importedId });
       const ping = response as { version?: number; menu?: Menu };
-      if (ping?.version !== 6 || !ping.menu?.rows?.length) throw failure("protocolError");
+      if (Number.isSafeInteger(ping?.version) && ping.version !== pipeVersion) {
+        throw Object.assign(
+          new Error(
+            "CodexHost Desktop Sidecar is running protocol v" +
+              ping.version +
+              ", expected v" +
+              pipeVersion +
+              ". Update the plugin and restart the CodexHost Desktop Sidecar in Antigravity Desktop.",
+          ),
+          { code: "configurationRequired" },
+        );
+      }
+      if (ping?.version !== pipeVersion || !ping.menu?.rows?.length) throw failure("protocolError");
       return ping.menu;
     },
     async start(input, signal, turnId: string = randomUUID()) {
@@ -286,27 +245,30 @@ export async function connect(
       const active = live.get(requestId);
       if (!active) throw failure("invalidState");
       try {
-        const progress = onTool
-          ? toolProgress(home, active.conversationId, requestId, onTool)
-          : undefined;
-        const end = Date.now() + 30 * 60_000;
-        while (Date.now() < end) {
+        const receipt = { requestId, conversationId: active.conversationId };
+        const progress = turnProgress(home, active.conversationId, requestId, onTool);
+        const idleTimeout = 30 * 60_000;
+        let deadline = Date.now() + idleTimeout;
+        for (;;) {
           signal.throwIfAborted();
-          await recheckStop(home, { requestId, conversationId: active.conversationId });
-          const turn = await result(
-            root,
-            { requestId, conversationId: active.conversationId },
-            active.text,
-          );
+          await recheckStop(home, receipt);
+          const turn = await result(root, receipt, active.text);
           if (turn) {
+            if (onTool) await progress().catch(() => false);
             const visible = await visibleHistory(home, active.conversationId).catch(() => []);
             const native = visible.find((item) => item.requestId === requestId);
             return native ? { ...native, ...turn } : turn;
           }
-          if (progress) await progress().catch(() => {});
+          if (await progress().catch(() => false)) deadline = Date.now() + idleTimeout;
+          if (Date.now() >= deadline)
+            throw Object.assign(
+              new Error(
+                "No Desktop progress for 30 minutes. Reopen this thread after the App finishes. Do not resend the request.",
+              ),
+              { code: "unavailable", waitExpired: true },
+            );
           await delay(300, undefined, { signal });
         }
-        throw failure("unavailable");
       } finally {
         live.delete(requestId);
       }

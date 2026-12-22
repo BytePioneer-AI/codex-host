@@ -57,7 +57,7 @@ export function peerHeader(step: Step) {
 
 // Background tasks send system notifications between the prompt and Stop.
 // Only a task belonging to this same conversation can continue its request.
-export function taskNotification(step: Step, id: string) {
+function taskHeader(step: Step, id: string) {
   if (
     step.type !== "SYSTEM_MESSAGE" ||
     step.source !== "SYSTEM" ||
@@ -65,9 +65,39 @@ export function taskNotification(step: Step, id: string) {
     typeof step.content !== "string" ||
     step.content.includes("[codexhost:")
   )
-    return false;
+    return;
   const header = messageHeader(step.content);
-  return (
-    header?.[2] === "MESSAGE_PRIORITY_HIGH" && /^(\S+)\/task-\d+$/u.exec(header[1]!)?.[1] === id
-  );
+  if (header?.[2] === "MESSAGE_PRIORITY_HIGH" && /^(\S+)\/task-\d+$/u.exec(header[1]!)?.[1] === id)
+    return header;
+}
+
+export function taskNotification(step: Step, id: string) {
+  return !!taskHeader(step, id);
+}
+
+// Live progress and Stop must agree about which input owns this step.
+// A task's output can quote prompts and completion text, so match the envelope first.
+export function turnInput(step: Step, id: string, marker: string) {
+  if (step.type !== "SYSTEM_MESSAGE" && step.type !== "USER_INPUT") return;
+  if (sdkReminder(step)) return "reminder";
+  if (matchesInput(step, marker) && typeof step.content === "string") {
+    const lines = step.content.split(/\r?\n/u).map((line) => line.trim());
+    const next = lines.slice(lines.indexOf(marker) + 1).find(Boolean);
+    return !next ||
+      next === (step.type === "SYSTEM_MESSAGE" ? "</SYSTEM_MESSAGE>" : "</USER_REQUEST>")
+      ? "request"
+      : "boundary";
+  }
+  const header = taskHeader(step, id);
+  if (!header || step.error) return "boundary";
+  const timestamp = /^\[Message\] timestamp=(\S+) /u.exec(header[0])?.[1];
+  if (!timestamp || !Number.isFinite(Date.parse(timestamp))) return "boundary";
+  const sender = header[1]!;
+  const task = Number(sender.slice(id.length + "/task-".length));
+  if (!Number.isSafeInteger(task)) return "boundary";
+  const body = header.input.slice(header[0].length);
+  const finished = body.startsWith(`Task id "${sender}" finished with result:`);
+  if (!finished && !body.startsWith("Background command is still running after "))
+    return "boundary";
+  return { task, finished };
 }

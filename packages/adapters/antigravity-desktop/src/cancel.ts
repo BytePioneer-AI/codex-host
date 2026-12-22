@@ -1,7 +1,8 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { isId } from "./paths.js";
+import { dataRoot, isId } from "./paths.js";
+import { call } from "./pipe.js";
 
 // Consult only the database of the bound conversation and only for that turn.
 async function withConversation<T>(
@@ -92,18 +93,21 @@ function termination(data: Uint8Array) {
 
 function systemMessage(payload: Uint8Array) {
   const system = metadataFields(payload, [114], true)?.get(114);
-  const fields = system && metadataFields(system, [1, 3], true);
+  const fields = system && metadataFields(system, [1, 3, 4], true);
   if (!fields) return;
   const kind = fields.get(3);
+  const envelope = fields.get(4);
+  const sender = !kind && envelope && metadataFields(envelope, [3], true)?.get(3);
   return {
     message: fields.get(1),
+    system: !!sender && Buffer.from(sender).equals(Buffer.from("system")),
     peer: !!kind && Buffer.from(kind).equals(Buffer.from("agent_message")),
   };
 }
 
 // Match the native event type and the same header as the transcript.
 // The visible body can be truncated. Quoted text in other fields is irrelevant.
-function confirmedPeer(db: DatabaseSync, step: number, header: string) {
+function confirmedMessage(db: DatabaseSync, step: number, header: string, kind: "system" | "peer") {
   const row = db
     .prepare(
       "SELECT metadata, step_payload FROM steps WHERE idx = ? AND step_type = 101 AND status = 3 " +
@@ -117,7 +121,62 @@ function confirmedPeer(db: DatabaseSync, step: number, header: string) {
   )
     return false;
   const event = systemMessage(row.step_payload);
-  return !!(event?.peer && event.message && Buffer.from(event.message).indexOf(header) === 0);
+  return !!(event?.[kind] && event.message && Buffer.from(event.message).indexOf(header) === 0);
+}
+
+function confirmedPeer(db: DatabaseSync, step: number, header: string) {
+  return confirmedMessage(db, step, header, "peer");
+}
+
+// The same envelope is used for system notifications and agent invocations.
+// Require a stored system sender and no agent event type in addition to the visible header.
+export function systemNotice(home: string, id: string, step: number, header: string) {
+  if (!header.includes(" sender=system ")) return false;
+  return withConversation(home, id, (db) => confirmedMessage(db, step, header, "system"));
+}
+
+export function boundTrajectory(home: string, id: string, requestId: string) {
+  return withConversation(home, id, (db) => {
+    const row = db
+      .prepare(
+        "SELECT trajectory_id,data,(SELECT max(idx) FROM steps) AS tail, " +
+          "(SELECT max(idx) FROM steps WHERE step_type=14) AS lastInput, " +
+          "(SELECT max(idx) FROM steps WHERE step_type IN (14,101) AND instr(step_payload,?)>0) AS input, " +
+          "(SELECT CASE WHEN length(data)<=1048576 THEN data END FROM executor_metadata ORDER BY idx DESC LIMIT 1) AS executor, " +
+          "(SELECT count(*) FROM steps WHERE status IS NULL OR status NOT IN (3,6,7)) AS active " +
+          "FROM trajectory_meta CROSS JOIN trajectory_metadata_blob WHERE length(data)<=1048576 LIMIT 2",
+      )
+      .all(Buffer.from("[codexhost:" + requestId + "]"));
+    const owner = row[0];
+    if (
+      row.length !== 1 ||
+      !owner ||
+      !isId(owner.trajectory_id) ||
+      !(owner.data instanceof Uint8Array) ||
+      !(owner.executor instanceof Uint8Array) ||
+      typeof owner.tail !== "number" ||
+      typeof owner.input !== "number" ||
+      (typeof owner.lastInput === "number" && owner.lastInput > owner.input) ||
+      owner.active !== 0
+    )
+      return;
+    const end = termination(owner.executor);
+    if (!end?.reason || ![2, 4, 8].includes(end.reason) || end.lastStep !== owner.tail) return;
+    const fields = metadataFields(owner.data, [5, 6, 7, 18], true);
+    const text = (n: number) => Buffer.from(fields?.get(n) ?? []).toString("utf8");
+    const projectId = text(18),
+      uri = text(7);
+    if (!fields || fields.has(5) || text(6) !== id || !isId(projectId) || !uri.startsWith("file:"))
+      return;
+    return {
+      projectId,
+      uri,
+      trajectoryId: owner.trajectory_id,
+      step: owner.tail,
+      inputStep: owner.input,
+      reason: end.reason,
+    };
+  });
 }
 
 // Desktop counts post-invocation SDK steps in both the executor and the summary.
@@ -145,26 +204,53 @@ function confirmedReminders(db: DatabaseSync, planner: number, reminders: number
   return count === reminders.length;
 }
 
+async function absent(path: string) {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+export function missingConversation(home: string, id: string) {
+  return absent(join(home, ".gemini", "antigravity", "conversations", id + ".db"));
+}
+
 // Legacy transcript-only profiles have no native databases. Only the live
 // fullyIdle hook can confirm their visible planner, never an old saved notice.
 export async function transcriptOnly(home: string, id: string) {
-  const app = join(home, ".gemini", "antigravity");
-  for (const path of [
-    join(app, "conversations", id + ".db"),
-    join(app, "conversation_summaries.db"),
-  ]) {
-    try {
-      await lstat(path);
-      return false;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
-    }
-  }
-  return true;
+  return (
+    (await missingConversation(home, id)) &&
+    absent(join(home, ".gemini", "antigravity", "conversation_summaries.db"))
+  );
 }
 
-// The Hub interrupt targets the whole conversation. SQLite can already contain
-// a newer input while the visible transcript still ends in the Host's turn.
+// Stop and interrupt must both see the native inputs ahead of the transcript.
+// An executor may end before a later input, so only check through its own tail.
+function ownsSlice(db: DatabaseSync, marker: string, inputStep: number, through: number) {
+  const rows = db
+    .prepare(
+      "SELECT idx, step_type, CASE WHEN length(step_payload) <= 1048576 THEN step_payload END AS payload " +
+        "FROM steps WHERE idx BETWEEN ? AND ? AND step_type IN (14,101) AND (idx > ? OR instr(step_payload, ?) > 0)",
+    )
+    .iterate(inputStep, through, inputStep, Buffer.from(marker));
+  let found = false;
+  for (const row of rows) {
+    if (row.idx === inputStep) found = true;
+    else if (
+      row.step_type === 14 ||
+      !(row.payload instanceof Uint8Array) ||
+      Buffer.from(row.payload).includes("[codexhost:") ||
+      systemMessage(row.payload)?.peer !== false
+    )
+      return false;
+  }
+  return found;
+}
+
+// The Hub accepts only a conversation id. Check ownership and termination in
+// one snapshot as close to dispatch as possible, even if Stop has not arrived.
 export async function latestInput(
   home: string,
   pending: { conversationId: string; marker: string; executorBoundary?: number },
@@ -175,25 +261,18 @@ export async function latestInput(
   if (pending.executorBoundary === undefined && (await transcriptOnly(home, conversationId)))
     return true;
   const matched = await withConversation(home, conversationId, (db) => {
-    // Inspect the original marker and all subsequent inputs in one SQLite snapshot.
-    const rows = db
+    db.exec("BEGIN");
+    if (!ownsSlice(db, marker, inputStep, Number.MAX_SAFE_INTEGER)) return false;
+    const row = db
       .prepare(
-        "SELECT idx, step_type, CASE WHEN length(step_payload) <= 1048576 THEN step_payload END AS payload " +
-          "FROM steps WHERE idx >= ? AND step_type IN (14,101) AND (idx > ? OR instr(step_payload, ?) > 0)",
+        "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data " +
+          "FROM executor_metadata WHERE idx > ? ORDER BY idx DESC LIMIT 1",
       )
-      .iterate(inputStep, inputStep, Buffer.from(marker));
-    let found = false;
-    for (const row of rows) {
-      if (row.idx === inputStep) found = true;
-      else if (
-        row.step_type === 14 ||
-        !(row.payload instanceof Uint8Array) ||
-        Buffer.from(row.payload).includes("[codexhost:") ||
-        systemMessage(row.payload)?.peer !== false
-      )
-        return false;
-    }
-    return found;
+      .get(pending.executorBoundary ?? -1);
+    if (!row) return true;
+    if (!(row.data instanceof Uint8Array)) return false;
+    const end = termination(row.data);
+    return !!end && !end.reason && end.lastStep >= inputStep;
   });
   return matched === true;
 }
@@ -209,8 +288,15 @@ async function idleAt(home: string, id: string, step: number) {
         "SELECT status, not_fully_idle, step_count FROM conversation_summaries WHERE conversation_id = ?",
       )
       .get(id);
+    if (!row) {
+      // A fullyIdle Stop still needs a current independent idle check.
+      const status = (await call(dataRoot(home), "/idle", { conversationId: id, step })) as {
+        idle?: boolean;
+      };
+      return status?.idle === true;
+    }
     return (
-      row?.status === "CASCADE_RUN_STATUS_IDLE" &&
+      row.status === "CASCADE_RUN_STATUS_IDLE" &&
       row.not_fully_idle === 0 &&
       row.step_count === step + 1
     );
@@ -276,7 +362,7 @@ export async function executorConfirms(
   const { conversationId, marker } = pending;
   const { inputStep, nextInput, plannerStep, reminders, peer } = turn;
   const first = pending.afterStep === -1 && !pending.afterLines;
-  const before = pending.executorBoundary ?? (peer && first ? -1 : undefined);
+  const before = pending.executorBoundary ?? (first ? -1 : undefined);
   const tail = plannerStep === undefined ? undefined : plannerStep + reminders.length;
   if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
   if (nextInput !== undefined && (!Number.isSafeInteger(nextInput) || nextInput <= inputStep))
@@ -313,7 +399,8 @@ export async function executorConfirms(
       // The latest executor inside the matched input's slice is authoritative.
       if (nextInput !== undefined && end.lastStep >= nextInput) continue;
       if (typeof row.nextUser === "number" && end.lastStep >= row.nextUser) continue;
-      if (reason === "cancelled") return end.reason === 2; // USER_CANCELED
+      if (reason === "cancelled")
+        return end.reason === 2 && ownsSlice(db, marker, inputStep, end.lastStep);
       // NO_TOOL_CALL or TERMINAL_STEP_TYPE with the same planner DONE (3) or ERROR (7).
       // A subsequent input in both stores closes the slice even if the App
       // is now busy on that newer turn. Never skip past intervening work.

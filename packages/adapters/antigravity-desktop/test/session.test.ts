@@ -13,6 +13,7 @@ import {
   harnessInspectionSchema,
   harnessModelRefSchema,
   hostTurnIdSchema,
+  nativeTurnRefSchema,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
 
@@ -302,6 +303,9 @@ describe("Antigravity Desktop public session", () => {
     ]);
     const history = accepted(await reopened.readSnapshot());
     expect(new Set(history.turns.map((row) => row.nativeTurnRef.nativeTurnKey)).size).toBe(2);
+    // CodexHost 0.53 compares serialized refs when reconciling a longer history.
+    const persisted = nativeTurnRefSchema.parse(turn.nativeTurnRef);
+    expect(JSON.stringify(history.turns[0]!.nativeTurnRef)).toBe(JSON.stringify(persisted));
     await adapter.close();
   });
 
@@ -564,6 +568,36 @@ describe("Antigravity Desktop public session", () => {
       event: { type: "usage.history", complete: true },
     });
     expect(await iterator.next()).toMatchObject({ done: true });
+  });
+
+  it("does not persist a local wait timeout over a later successful native turn", async () => {
+    const { adapter, bridge, ref } = desktop();
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    const requestId = randomUUID();
+    bridge.start = async () => ({ conversationId: ref.nativeSessionId, requestId });
+    bridge.wait = async () => {
+      throw Object.assign(new Error("Local wait timed out"), {
+        code: "unavailable",
+        waitExpired: true,
+      });
+    };
+    accepted(await session.execute(prompt));
+    expect((await events(iterator)).at(-1)).toMatchObject({
+      type: "turn.completed",
+      ephemeral: true,
+      outcome: { status: "failed", error: { code: "unavailable" } },
+    });
+    (await bridge.history(ref.nativeSessionId, cwd)).push({
+      requestId,
+      status: "succeeded",
+      reply: "late",
+      text: "Hello",
+    });
+    expect(accepted(await session.readSnapshot()).turns).toMatchObject([
+      { outcome: { status: "succeeded" }, items: [{ item: { text: "late" } }] },
+    ]);
+    await adapter.close();
   });
 
   it("ends the stream once on close without claiming cancellation or publishing a late reply", async () => {

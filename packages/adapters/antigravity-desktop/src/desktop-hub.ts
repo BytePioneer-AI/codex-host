@@ -26,6 +26,7 @@ type Config = {
   orchestratorModelRoles?: Roles;
 };
 type Method =
+  | "GetAllCascadeTrajectories"
   | "GetCascadeModelConfigData"
   | "GetAvailableModels"
   | "GetMendelFlags"

@@ -14,11 +14,11 @@ import {
 import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
-import { recheckStop } from "./stop.js";
-import { savedPrompts } from "./submission.js";
+import { boundAnswer, recheckStop } from "./stop.js";
+import { storedSession, savedPrompts } from "./submission.js";
 import { toolNames } from "./tool-calls.js";
 import { matchesInput, peerHeader, sdkReminder, taskNotification } from "./transcript-step.js";
-import { peerAfterAnswer } from "./cancel.js";
+import { boundTrajectory, systemNotice, peerAfterAnswer } from "./cancel.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -101,6 +101,70 @@ async function source(home: string, row: Summary) {
   );
 }
 
+// An App index is a cache. Never bypass an explicit deletion or a child row.
+// Only recover a previously bound root, never add it to import discovery.
+async function missingSummary(home: string, id: string) {
+  const path = join(home, ".gemini", "antigravity", "conversation_summaries.db");
+  if (!(await optionalLstat(path))?.isFile() || relative(path, await realpath(path))) return false;
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return !db.prepare("SELECT 1 FROM conversation_summaries WHERE conversation_id=?").get(id);
+  } finally {
+    db.close();
+  }
+}
+
+export async function boundImport(home: string, id: string) {
+  if (!isId(id) || !(await missingSummary(home, id))) return;
+  const saved = await storedSession(home, id);
+  const last = saved?.turns?.at(-1);
+  if (
+    !saved ||
+    typeof saved.cwd !== "string" ||
+    !isAbsolute(saved.cwd) ||
+    !last ||
+    !isId(last.requestId)
+  )
+    return;
+  const state = await boundTrajectory(home, id, last.requestId);
+  if (!state) return;
+  const cwd = await directory(home, JSON.stringify([state.uri]));
+  if (!cwd || relative(cwd, saved.cwd)) return;
+  return { ...state, cwd, receipt: { conversationId: id, requestId: last.requestId } };
+}
+
+export async function resumeSource(home: string, id: string) {
+  const indexed = await findSource(home, id);
+  if (indexed)
+    return { candidate: indexed.candidate, projectId: indexed.projectId, recovery: undefined };
+  const recovery = await boundImport(home, id);
+  if (!recovery) return null;
+  const { receipt, step, inputStep } = recovery;
+  const completed = await importedReceipt(home, id, receipt.requestId, false);
+  const turn = await boundAnswer(home, receipt);
+  if (
+    !completed ||
+    !turn ||
+    turn.inputStep !== inputStep ||
+    turn.nextInput !== undefined ||
+    (completed.status === "succeeded" &&
+      (recovery.reason === 2 ||
+        !turn.reply?.trim() ||
+        turn.reply !== completed.reply ||
+        turn.plannerStep === undefined ||
+        turn.plannerStep + turn.reminders.length !== step)) ||
+    (completed.status === "cancelled" && turn.terminal !== "CANCELED") ||
+    (completed.status === "failed" && turn.terminal !== "ERROR")
+  )
+    throw busy();
+  return {
+    candidate: { cwd: recovery.cwd, running: false },
+    projectId: recovery.projectId,
+    recovery,
+  };
+}
+
 export async function findSource(home: string, id: string) {
   if (!isId(id)) return null;
   const [row] = await summaries(home, id);
@@ -138,15 +202,20 @@ export class DesktopImport {
   }
 }
 
-async function importedReceipt(home: string, conversationId: string, requestId: string) {
+async function importedReceipt(
+  home: string,
+  conversationId: string,
+  requestId: string,
+  expand = true,
+) {
   const root = dataRoot(home);
   const receipt = { conversationId, requestId };
   try {
-    const saved = await result(root, receipt, "");
+    const saved = await result(root, receipt, "", expand);
     if (saved) return saved;
     // A reconnect can read imported history before the previous Bridge polls again.
     await recheckStop(home, receipt);
-    return await result(root, receipt, "");
+    return await result(root, receipt, "", expand);
   } catch {
     return undefined;
   }
@@ -193,10 +262,19 @@ export async function snapshotHistory(
 
 // A user may have started an App turn since import. Derive the dispatch boundary
 // from the same stable transcript that was checked for an active tail.
-export async function importedBoundary(home: string, id: string) {
+export async function importedBoundary(
+  home: string,
+  id: string,
+  recoverIdle?: (step: number) => Promise<boolean>,
+) {
   const { turns, afterStep, afterLines } = await readHistory(home, id, "align");
-  const [row] = await summaries(home, id);
-  if (!turns.length || afterStep < 0 || !row || running(row) !== false) throw busy();
+  if (!turns.length || afterStep < 0) throw busy();
+  if (recoverIdle) {
+    if (!(await recoverIdle(afterStep))) throw busy();
+  } else {
+    const [row] = await summaries(home, id);
+    if (!row || running(row) !== false) throw busy();
+  }
   return { afterStep, afterLines };
 }
 
@@ -222,6 +300,8 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
     let firstStep = -1;
     let afterStep = -1;
     let earlierSteps = 0;
+    let segmentStart = 0;
+    let stepSpan = 0;
     const turnSteps = new Set<number>();
     const occurrences = new Map<string, number>();
     let prompts: Awaited<ReturnType<typeof savedPrompts>> | undefined;
@@ -252,12 +332,15 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
         if (snapshot) {
           if (!afterLines) firstStep = s.step_index;
           afterLines++;
-          afterStep = s.step_index;
           // Stream updates share a logical index. Desktop may restart numbering on a new input.
           if (user || (system && s.step_index === 0)) {
+            if (s.step_index <= afterStep) segmentStart = stepSpan;
             earlierSteps += turnSteps.size;
             turnSteps.clear();
           }
+          // The span includes gaps in sparse logs. A repeated planner update does not extend it.
+          stepSpan = Math.max(stepSpan, segmentStart + s.step_index + 1);
+          afterStep = s.step_index;
           turnSteps.add(s.step_index);
         }
         if (sdkReminder(s) && planner >= 0) {
@@ -276,6 +359,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           const receipt = marked ? await importedReceipt(home, id, key) : undefined;
           if (system && !receipt) {
             const peer = peerHeader(s);
+            if (peer && (await systemNotice(home, id, s.step_index, peer))) continue;
             if (peer && (turn || hiddenPeer)) {
               if (
                 turn &&
@@ -399,10 +483,16 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
       stream.destroy();
     }
     finishUsage();
-    if (snapshot && (hiddenPeer || (turn?.status === "succeeded" && !hasReceipt))) {
+    const checkPrefix =
+      mode === "align" && firstStep === 0 && turns[0]?.requestId.startsWith("step-");
+    if (snapshot && (checkPrefix || hiddenPeer || (turn?.status === "succeeded" && !hasReceipt))) {
       // A planner can finish while background work continues. A transcript-only
       // profile has no summary, so the visible answer remains the best evidence.
       const [row] = await summaries(home, id).catch(() => []);
+      // A clipped prefix followed by a numbering reset can make a later App
+      // input look like the original step-0. Never reassign that mapped key.
+      if (checkPrefix && typeof row?.step_count === "number" && row.step_count > stepSpan)
+        throw busy();
       if (row && running(row) !== false) pending = "active";
     }
     if (snapshot && pending) {

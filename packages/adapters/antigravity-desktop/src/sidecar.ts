@@ -20,8 +20,9 @@ import { discardAbandonedPreparations, publish, submission } from "./submission.
 import { hasSkillReference, type ConversationMetadata } from "./skills.js";
 import { executorBoundary, transcriptOnly } from "./cancel.js";
 import { canCancel, finishBinding, recheckStop } from "./stop.js";
+import { pipeVersion } from "./pipe.js";
 import { result } from "./receipt.js";
-import { findSource, importedBoundary } from "./native-import.js";
+import { boundImport, resumeSource, importedBoundary } from "./native-import.js";
 import { dataRoot, isEntry, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
 
 const execute = promisify(execFile);
@@ -202,13 +203,76 @@ export async function serve(
     await finishBinding(home, requestId);
   const sending = new Set<string>();
 
+  // The live Hub can still see a root that was evicted from the local index.
+  // Read only its status and identity. No credentials or other summaries cross the pipe.
+  async function idle(
+    id: string,
+    step: number,
+    expected?: NonNullable<Awaited<ReturnType<typeof boundImport>>>,
+  ) {
+    const state = await boundImport(home, id);
+    if (
+      !state ||
+      state.step !== step ||
+      (expected &&
+        (state.trajectoryId !== expected.trajectoryId ||
+          state.projectId !== expected.projectId ||
+          !sameDirectory(state.cwd, expected.cwd) ||
+          state.receipt.requestId !== expected.receipt.requestId))
+    )
+      return false;
+    const call = hub ?? (await localHub(home));
+    const response = (await call("GetAllCascadeTrajectories", {
+      excludeSubtrajectories: true,
+    })) as {
+      trajectorySummaries?: Record<
+        string,
+        {
+          status?: string;
+          trajectoryId?: string;
+          stepCount?: number;
+          lastUserInputStepIndex?: number;
+          notFullyIdle?: boolean;
+          hasActiveChildren?: boolean;
+          hasRunningSubagents?: boolean;
+          backgroundTaskCount?: number;
+          waitingSteps?: unknown[];
+          killed?: boolean;
+          trajectoryMetadata?: ConversationMetadata & {
+            rootConversationId?: string;
+            parentConversationId?: string;
+          };
+        }
+      >;
+    };
+    const row = response?.trajectorySummaries?.[id];
+    const meta = row?.trajectoryMetadata;
+    return (
+      row?.status === "CASCADE_RUN_STATUS_IDLE" &&
+      !row.killed &&
+      !row.notFullyIdle &&
+      !row.hasActiveChildren &&
+      !row.hasRunningSubagents &&
+      !row.backgroundTaskCount &&
+      !row.waitingSteps?.length &&
+      row.stepCount === step + 1 &&
+      (row.lastUserInputStepIndex ?? 0) === state.inputStep &&
+      row.trajectoryId === state.trajectoryId &&
+      meta?.rootConversationId === id &&
+      !meta.parentConversationId &&
+      meta.projectId === state.projectId &&
+      Array.isArray(meta.workspaceUris) &&
+      meta.workspaceUris.includes(state.uri)
+    );
+  }
+
   async function submit(
     input: Start & { turnId?: string; threadId?: string },
     projectId: string,
   ): Promise<Receipt> {
     const { text, conversationId } = input;
     const imported =
-      input.imported && conversationId ? await findSource(home, conversationId) : null;
+      input.imported && conversationId ? await resumeSource(home, conversationId) : null;
     if (input.imported && !imported) throw failure("sessionNotFound");
     if (imported && imported.candidate.running !== false) throw failure("sessionBusy");
     const targetCwd = imported?.candidate.cwd ?? input.cwd;
@@ -255,7 +319,7 @@ export async function serve(
         if (last) {
           const receipt = { conversationId, requestId: last.requestId };
           await recheckStop(home, receipt);
-          if (!(await result(root, receipt, last.text))) throw failure("sessionBusy");
+          if (!(await result(root, receipt, last.text, false))) throw failure("sessionBusy");
         }
         const meta = (await api(["get-conversation-metadata", conversationId])) as {
           conversationMetadata?: { metadata?: ConversationMetadata };
@@ -263,9 +327,21 @@ export async function serve(
         const metadata = meta?.conversationMetadata?.metadata;
         if (!metadata || metadata.projectId !== (imported?.projectId ?? projectId))
           throw failure("sessionNotFound");
+        if (
+          imported?.recovery &&
+          (!Array.isArray(metadata.workspaceUris) ||
+            !metadata.workspaceUris.includes(imported.recovery.uri))
+        )
+          throw failure("sessionNotFound");
         resumed = { id: conversationId, metadata };
         boundary = imported
-          ? await importedBoundary(home, conversationId)
+          ? await importedBoundary(
+              home,
+              conversationId,
+              imported.recovery
+                ? (step) => idle(conversationId, step, imported.recovery)
+                : undefined,
+            )
           : await lastStep(transcriptPath(home, conversationId));
       }
       let before: number | undefined;
@@ -384,7 +460,7 @@ export async function serve(
       return;
     }
     try {
-      if (req.method !== "POST" || !["/ping", "/start", "/cancel"].includes(req.url ?? ""))
+      if (req.method !== "POST" || !["/ping", "/start", "/cancel", "/idle"].includes(req.url ?? ""))
         throw failure("invalidRequest");
       let raw = "";
       for await (const chunk of req.setEncoding("utf8")) {
@@ -393,19 +469,25 @@ export async function serve(
       }
       const data = JSON.parse(raw);
       const projectId = await checkApp(home);
+      if (req.url === "/idle") {
+        if (!isId(data.conversationId) || !Number.isSafeInteger(data.step))
+          throw failure("invalidRequest");
+        res.end(JSON.stringify({ idle: await idle(data.conversationId, data.step) }));
+        return;
+      }
       if (
         req.url === "/ping" &&
         data.cwd !== undefined &&
         !(await allowed(data.cwd)) &&
         !(
           isId(data.importedId) &&
-          sameDirectory(data.cwd, (await findSource(home, data.importedId))?.candidate.cwd ?? "")
+          sameDirectory(data.cwd, (await resumeSource(home, data.importedId))?.candidate.cwd ?? "")
         )
       )
         throw failure("configurationRequired");
       const output =
         req.url === "/ping"
-          ? { version: 6, menu: await probeMenu(home, hub) }
+          ? { version: pipeVersion, menu: await probeMenu(home, hub) }
           : req.url === "/cancel"
             ? await cancel(data, () => res.destroyed)
             : await submit(data, projectId);

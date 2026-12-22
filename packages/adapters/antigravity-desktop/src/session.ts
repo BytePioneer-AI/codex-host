@@ -27,6 +27,7 @@ import {
   harnessIdSchema,
   hostItemIdSchema,
   hostTurnIdSchema,
+  nativeTurnRefSchema,
   type HostTurnId,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
@@ -91,7 +92,17 @@ function toolMessage(id: string, index: number, name: string) {
   };
 }
 
-// Use the same persisted request key for live completion and every subsequent history read.
+// The Host compares serialized references when a snapshot extends the thread.
+function turnRef(ref: NativeSessionRef, requestId: string) {
+  return nativeTurnRefSchema.parse({
+    harnessId,
+    nativeSessionId: ref.nativeSessionId,
+    nativeTurnKey: requestId,
+    formatVersion: 1,
+  });
+}
+
+// Use the same key for live completion and replay.
 export function projectTurn(ref: NativeSessionRef, turn: DesktopTurn) {
   const outcome =
     turn.status === "failed"
@@ -113,12 +124,7 @@ export function projectTurn(ref: NativeSessionRef, turn: DesktopTurn) {
     });
   }
   return {
-    nativeTurnRef: {
-      harnessId,
-      formatVersion: 1,
-      nativeSessionId: ref.nativeSessionId,
-      nativeTurnKey: turn.requestId,
-    },
+    nativeTurnRef: turnRef(ref, turn.requestId),
     input: [{ type: "text", text: turn.text }],
     items,
     outcome,
@@ -399,12 +405,11 @@ export class DesktopSession implements HarnessSession {
         this.#emit({
           type: "turn.completed",
           turnId,
-          nativeTurnRef: {
-            harnessId,
-            formatVersion: 1,
-            nativeSessionId: ref.nativeSessionId,
-            nativeTurnKey: requestId,
-          },
+          // A local wait expiration has no native terminal outcome. A durable
+          // failure would mask the eventual successful receipt on every read.
+          ...(cause instanceof Error && "waitExpired" in cause && cause.waitExpired === true
+            ? { ephemeral: true as const }
+            : { nativeTurnRef: turnRef(ref, requestId) }),
           outcome: { status: "failed", error: bridgeError(cause) },
         });
       }
@@ -430,12 +435,7 @@ export class DesktopSession implements HarnessSession {
       this.#emit({
         type: "turn.completed",
         turnId: this.#active.turnId,
-        nativeTurnRef: {
-          harnessId,
-          formatVersion: 1,
-          nativeSessionId: this.#ref.nativeSessionId,
-          nativeTurnKey: this.#active.requestId,
-        },
+        nativeTurnRef: turnRef(this.#ref, this.#active.requestId),
         outcome: {
           status: "failed",
           error: {

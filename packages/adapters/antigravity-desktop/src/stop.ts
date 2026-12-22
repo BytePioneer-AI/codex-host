@@ -6,17 +6,11 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type { Receipt } from "./bridge.js";
-import { executorConfirms, latestInput } from "./cancel.js";
+import { executorConfirms, latestInput, missingConversation, systemNotice } from "./cancel.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
-import {
-  hasMarker,
-  matchesInput,
-  peerHeader,
-  sdkReminder,
-  taskNotification,
-} from "./transcript-step.js";
+import { hasMarker, peerHeader, turnInput } from "./transcript-step.js";
 
 type Pending = {
   submittedAt: number;
@@ -176,7 +170,7 @@ async function findPending(
   }
 }
 
-async function readTurn(path: string, pending: Pending) {
+async function readTurn(path: string, pending: Pending, home: string) {
   if (relative(path, await realpath(path))) return;
   const input = createReadStream(path, { encoding: "utf8" });
   const lines = createInterface({ input, crlfDelay: Infinity });
@@ -189,6 +183,7 @@ async function readTurn(path: string, pending: Pending) {
   let reply: string | undefined;
   let terminal: unknown;
   let awaitingToolReply = false;
+  const running = new Set<number>();
   try {
     for await (const line of lines) {
       if (!line.trim()) continue;
@@ -201,16 +196,19 @@ async function readTurn(path: string, pending: Pending) {
           : step.step_index <= pending.afterStep
       )
         continue;
-      if (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE") {
+      const message = turnInput(step, pending.conversationId, pending.marker);
+      if (message) {
         if (matched) {
-          if (sdkReminder(step)) {
+          if (message === "reminder") {
             if (plannerStep !== undefined) reminders.push(step.step_index);
             continue;
           }
-          if (!taskNotification(step, pending.conversationId)) {
+          if (typeof message === "string") {
             // A later App input closes the previous transcript slice. It must
             // never make the new request a target for the old interrupt.
             const peer = peerHeader(step);
+            if (peer && (await systemNotice(home, pending.conversationId, step.step_index, peer)))
+              continue;
             if (peer || (step.type === "USER_INPUT" && step.source === "USER_EXPLICIT"))
               return {
                 reply,
@@ -223,13 +221,15 @@ async function readTurn(path: string, pending: Pending) {
               };
             return;
           }
+          if (message.finished) running.delete(message.task);
+          else running.add(message.task);
           reply = undefined;
           terminal = undefined;
           plannerStep = undefined;
           reminders.length = 0;
           continue;
         }
-        matched = matchesInput(step, pending.marker);
+        matched = message === "request";
         reply = undefined;
         terminal = undefined;
         awaitingToolReply = false;
@@ -237,6 +237,9 @@ async function readTurn(path: string, pending: Pending) {
       } else if (matched) {
         reminders.length = 0;
         const planner = step.type === "PLANNER_RESPONSE" && step.source === "MODEL";
+        if (step.status === "RUNNING") running.add(step.step_index);
+        else if (step.status === "DONE" || step.status === "ERROR" || step.status === "CANCELED")
+          running.delete(step.step_index);
         // DONE can close a tool request before the planner has written its final text.
         if (planner)
           awaitingToolReply = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
@@ -247,7 +250,7 @@ async function readTurn(path: string, pending: Pending) {
           planner || step.type === "ERROR_MESSAGE" || step.status === "DONE"
             ? step.status
             : undefined;
-        if (awaitingToolReply && terminal === "DONE") terminal = undefined;
+        if ((awaitingToolReply || running.size) && terminal === "DONE") terminal = undefined;
         plannerStep =
           planner && !awaitingToolReply && (terminal === "DONE" || terminal === "ERROR")
             ? step.step_index
@@ -279,7 +282,7 @@ export async function canCancel(home: string, receipt: Receipt) {
     if (pause) await delay(pause);
     const pending = await binding(path, requestId);
     if (pending?.conversationId !== conversationId) return false;
-    const turn = await readTurn(transcriptPath(home, conversationId), pending).catch(
+    const turn = await readTurn(transcriptPath(home, conversationId), pending, home).catch(
       () => undefined,
     );
     if (!turn) continue;
@@ -336,8 +339,7 @@ export async function handleStop(
   const supplied = /^~[/\\]/u.test(event.transcriptPath)
     ? join(home, event.transcriptPath.slice(2))
     : event.transcriptPath;
-  // App 2.41 supplies the full log location. Read only the visible transcript
-  // in the expected App conversation directory, never the supplied path.
+  // Validate the supplied path. Stop always derives its own visible log path.
   const full = join(dirname(path), "transcript_full.jsonl");
   if (!isAbsolute(supplied) || (relative(path, supplied) && relative(full, supplied))) return;
 
@@ -350,6 +352,19 @@ export async function handleStop(
 }
 
 type VisibleTurn = NonNullable<Awaited<ReturnType<typeof readTurn>>>;
+
+export async function boundAnswer(home: string, receipt: Receipt) {
+  return readTurn(
+    transcriptPath(home, receipt.conversationId),
+    {
+      ...receipt,
+      submittedAt: 0,
+      afterStep: -1,
+      marker: "[codexhost:" + receipt.requestId + "]",
+    },
+    home,
+  );
+}
 
 function followUp(pending: Pending) {
   return pending.afterStep >= 0 || (pending.afterLines ?? 0) > 0;
@@ -368,9 +383,12 @@ async function outcome(
   // Agent messages can be delivered mid-turn. Even a marked Stop must
   // prove the original executor finished normally before the peer input.
   if (turn.peer && reason !== "normal") return;
+  const native =
+    pending.executorBoundary !== undefined ||
+    !(await missingConversation(home, pending.conversationId));
   if (reason === "cancelled") {
     if (
-      (!needsEvidence && turn.nextInput === undefined) ||
+      (!native && !needsEvidence && turn.nextInput === undefined) ||
       turn.terminal === "CANCELED" ||
       (await executorConfirms(home, pending, turn, "cancelled"))
     )
@@ -386,9 +404,12 @@ async function outcome(
       };
     return;
   }
-  // A delayed or duplicate unmarked Stop can see an intermediate answer.
-  // Use the same native evidence in the hook and on subsequent reads.
-  if ((needsEvidence || turn.peer) && !(await executorConfirms(home, pending, turn, "normal")))
+  // A marker identifies the prompt, but the visible log can still end on a
+  // progress message. Require the native executor to end at this answer.
+  if (
+    (native || needsEvidence || turn.peer) &&
+    !(await executorConfirms(home, pending, turn, "normal"))
+  )
     return;
   if (turn.reply?.trim()) return { status: "succeeded", reply: turn.reply };
   if (
@@ -432,7 +453,9 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
   if (!notices.some(Boolean)) return;
   const pending = await binding(join(dir, requestId + ".json"), requestId);
   if (pending?.conversationId !== conversationId) return;
-  const turn = await readTurn(transcriptPath(home, conversationId), pending).catch(() => undefined);
+  const turn = await readTurn(transcriptPath(home, conversationId), pending, home).catch(
+    () => undefined,
+  );
   if (!turn) return;
   for (const event of notices) {
     if (!event) continue;
@@ -459,7 +482,7 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
   const pauses = [0, 50, 150, 300];
   for (const [index, pause] of pauses.entries()) {
     if (pause) await delay(pause);
-    const turn = await readTurn(path, pending).catch(() => undefined);
+    const turn = await readTurn(path, pending, home).catch(() => undefined);
     if (!turn) continue;
     if (turn.nextInput !== undefined && !marked) {
       // A follow-up can already be historical on our very first read.

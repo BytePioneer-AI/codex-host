@@ -343,6 +343,7 @@ it.each([false, true])("releases only a verified unsent first turn (Hub %s)", as
   const journal = join(root, "starts", entry.key + ".json");
   const row = JSON.parse(readFileSync(journal, "utf8"));
   const bind = join(root, "pending", id + ".json");
+  const submittedAt = Date.now() - 100000;
   writeFileSync(
     bind,
     JSON.stringify({
@@ -351,7 +352,7 @@ it.each([false, true])("releases only a verified unsent first turn (Hub %s)", as
       startKey: entry.key,
       afterStep: -1,
       afterLines: 0,
-      submittedAt: Date.now() - 100000,
+      submittedAt,
     }),
   );
   const firstRun = (...args: string[]) => command("--first", thread, id, ...args);
@@ -369,6 +370,16 @@ it.each([false, true])("releases only a verified unsent first turn (Hub %s)", as
         "INSERT INTO conversation_summaries VALUES (?,?,'CASCADE_RUN_STATUS_IDLE',1,0,NULL,0,?,'2020-01-01T00:00:00Z')",
       )
       .run(other, projectId, "CodexHost " + id.slice(0, 8));
+    expect(confirm().status).toBe(1);
+    const modified = index.prepare(
+      "UPDATE conversation_summaries SET title='other',last_modified_time=? WHERE conversation_id=?",
+    );
+    const unit = hub ? 1000 : 1;
+    modified.run(Date.parse("2020-01-01T00:00:00Z") / unit, other);
+    preview(firstRun());
+    modified.run(Math.floor(submittedAt / unit), other);
+    expect(confirm().status).toBe(1);
+    modified.run(hub ? null : 10000000000, other);
     expect(confirm().status).toBe(1);
     index.prepare("DELETE FROM conversation_summaries WHERE conversation_id=?").run(other);
   });

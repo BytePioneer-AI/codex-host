@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { connect } from "../src/bridge.js";
 import { executorBoundary } from "../src/cancel.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
-import { finishBinding, handleStop, recheckStop } from "../src/stop.js";
+import { canCancel, finishBinding, handleStop, recheckStop } from "../src/stop.js";
 import { submission } from "../src/submission.js";
 
 const conversationId = randomUUID();
@@ -76,6 +76,75 @@ async function result() {
 function recheck() {
   return recheckStop(home, { requestId, conversationId });
 }
+
+function taskNotice(index: number, done: boolean, id: string = conversationId) {
+  const sender = `${id}/task-${index}`;
+  const content = done
+    ? `Task id "${sender}" finished with result:\nOK`
+    : "Background command is still running after 1200s: example";
+  return {
+    type: "SYSTEM_MESSAGE",
+    source: "SYSTEM",
+    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T01:02:03Z sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=${content}\n</SYSTEM_MESSAGE>`,
+  };
+}
+
+const running = { type: "GENERIC", source: "MODEL", status: "RUNNING" };
+
+it("keeps the same follow-up across concurrent task notices and publishes only the final answer", async () => {
+  await bind({ afterLines: 1 });
+  const partial = [
+    model,
+    input,
+    running,
+    running,
+    { ...model, content: "progress" },
+    taskNotice(2, false),
+    taskNotice(3, true),
+    { ...model, content: "still working" },
+  ];
+  await steps(...partial);
+  await stop({ lastUserInput: input.content });
+  expect(await readdir(completed)).toEqual([]);
+  await steps(...partial, taskNotice(2, true), { ...model, tool_calls: [{ name: "check" }] });
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
+  await steps(...partial, taskNotice(2, true), model);
+  await Promise.all([stop(), stop(), recheck()]);
+  expect(await result()).toMatchObject({
+    requestId,
+    conversationId,
+    reply: "answer",
+    status: "succeeded",
+  });
+  expect(await readdir(dirname(pending))).toEqual([]);
+});
+
+it("does not settle a running tool, a different request, or a message quoting the marker", async () => {
+  await bind({ afterLines: 1 });
+  const other = taskNotice(1, true, randomUUID());
+  const own = taskNotice(1, true);
+  for (const step of [
+    running,
+    other,
+    { ...own, content: own.content.replace("2026-01-01T01:02:03Z", "invalid") },
+    { ...own, content: own.content.replace('task-1" finished', 'task-2" finished') },
+    { ...input, content: "another question" },
+    { ...other, content: "[codexhost:" + randomUUID() + "]" },
+    { ...other, content: other.content.replace("OK", marker) },
+    {
+      ...taskNotice(1, true),
+      content: taskNotice(1, true).content.replace("OK", "[codexhost:" + randomUUID() + "]"),
+    },
+  ]) {
+    await steps(model, input, taskNotice(1, true), step, model);
+    await stop();
+    expect(await readdir(completed)).toEqual([]);
+  }
+  await steps(model, { ...input, content: marker + "\nquoted text" }, model);
+  await stop({ lastUserInput: input.content });
+  expect(await readdir(completed)).toEqual([]);
+});
 
 it.each(["early", "first", "follow-up", "running", "tool"])(
   "recovers a delayed final reply after the %s Stop has exited",
@@ -415,6 +484,11 @@ it.each([
   "before",
   "after",
   "before a later App input",
+  "peer cancellation ahead of the transcript",
+  "marked progress",
+  "marked first progress",
+  "unmarked first progress",
+  "interrupt after termination",
   "cancel after a later App input",
   "delayed normal reply",
   "answered before an agent message",
@@ -424,7 +498,7 @@ it.each([
   "terminal planner error",
   "SDK reminders",
   "SDK reminders before a later App input",
-])("correlates an unmarked Stop with its own executor (%s)", async (when) => {
+])("correlates each Stop and interrupt with its own executor (%s)", async (when) => {
   const dir = join(home, ".gemini", "antigravity", "conversations");
   await mkdir(dir);
   const db = new DatabaseSync(join(dir, conversationId + ".db"));
@@ -445,7 +519,45 @@ it.each([
     expect(boundary).toBe(0);
     await bind({ afterLines: 1, afterStep: 55, executorBoundary: boundary });
     await steps({ ...model, step_index: 55 }, input);
-    if (when === "answered before an agent message") {
+    if (when === "interrupt after termination") {
+      const interrupt = () => canCancel(home, { requestId, conversationId });
+      db.exec("INSERT INTO steps VALUES(2,'answer',15,3)");
+      put.run(1, Buffer.from([24, 2]));
+      expect(await interrupt()).toBe(true);
+      put.run(1, Buffer.from([8, 4, 24, 2]));
+      expect(await interrupt()).toBe(false);
+      return;
+    }
+    if (when.endsWith("progress")) {
+      if (when.includes("first")) await bind();
+      const progress = { ...model, content: "progress" };
+      await steps(model, input, progress);
+      db.exec("INSERT INTO steps VALUES(2,'progress',15,3),(3,'answer',15,3)");
+      put.run(1, Buffer.from([8, 4, 24, 3]));
+      const index = new DatabaseSync(join(dirname(dir), "conversation_summaries.db"));
+      try {
+        index.exec(
+          "CREATE TABLE conversation_summaries(conversation_id, status, not_fully_idle, step_count)",
+        );
+        index
+          .prepare("INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 4)")
+          .run(conversationId);
+      } finally {
+        index.close();
+      }
+      await stop(when === "unmarked first progress" ? {} : { lastUserInput: input.content });
+      expect(await readdir(completed)).toEqual([]);
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+      await steps(model, input, progress, model);
+      await recheck();
+      expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
+      return;
+    }
+    if (
+      when === "answered before an agent message" ||
+      when === "peer cancellation ahead of the transcript"
+    ) {
       await stop({ lastUserInput: input.content });
       const header = "[Message] sender=peer priority=MESSAGE_PRIORITY_HIGH content=";
       const next = { type: "SYSTEM_MESSAGE", source: "SYSTEM", content: header + "new task" };
@@ -464,6 +576,21 @@ it.each([
         const payload = Buffer.concat([Buffer.from([146, 7, body.length]), body]);
         db.prepare("INSERT OR REPLACE INTO steps VALUES(3,?,101,3,X'1805')").run(payload);
       };
+      if (when === "peer cancellation ahead of the transcript") {
+        await steps(model, input, model);
+        message("agent_message");
+        put.run(1, Buffer.from([8, 4, 24, 2]));
+        put.run(2, Buffer.from([8, 2, 24, 4]));
+        await stop({ terminationReason: "USER_CANCELED" });
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        await stop({ terminationReason: "USER_CANCELED", lastUserInput: input.content });
+        expect(await readdir(completed)).toEqual([]);
+        await steps(model, input, model, next, { ...model, status: "CANCELED" });
+        await recheck();
+        expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
+        return;
+      }
       put.run(2, Buffer.from([24, 4]));
       message("agent_message");
       await recheck();

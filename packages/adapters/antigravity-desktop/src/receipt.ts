@@ -1,12 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DesktopTurn, Receipt } from "./bridge.js";
+import { fullReply } from "./full-reply.js";
 import { isId } from "./paths.js";
 
 export async function result(
   root: string,
   receipt: Receipt,
   text: string,
+  expand = true,
 ): Promise<DesktopTurn | undefined> {
   const { requestId, conversationId } = receipt;
   if (!isId(requestId) || !isId(conversationId))
@@ -28,10 +30,14 @@ export async function result(
   ) {
     throw Object.assign(new Error("Invalid Desktop receipt."), { code: "protocolError" });
   }
+  const restored =
+    expand && finish.status === "succeeded"
+      ? await fullReply(root, receipt, finish.reply).catch(() => undefined)
+      : undefined;
   return {
     requestId,
     text,
-    reply: finish.reply,
+    reply: restored ?? finish.reply,
     status: finish.status,
     ...(finish.status === "failed"
       ? { error: "Antigravity stopped without a final reply. Check the App." }

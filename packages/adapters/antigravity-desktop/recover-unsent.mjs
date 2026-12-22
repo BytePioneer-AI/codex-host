@@ -329,9 +329,19 @@ function checkFirst(row, pending) {
   const index = join(app, "conversation_summaries.db");
   const conflicts = query(
     index,
-    "SELECT count(*) AS n FROM conversation_summaries WHERE project_id=? AND conversation_id<>? AND " +
-      "(title=? OR status IS NOT 'CASCADE_RUN_STATUS_IDLE' OR not_fully_idle IS NOT 0 OR " +
-      "unixepoch(last_modified_time) IS NULL OR unixepoch(last_modified_time)>=?)",
+    // Accept ISO dates and contemporary Unix seconds or milliseconds. Ambiguous units block recovery.
+    `SELECT count(*) AS n FROM conversation_summaries WHERE project_id=? AND conversation_id<>? AND
+      (title=? OR status IS NOT 'CASCADE_RUN_STATUS_IDLE' OR not_fully_idle IS NOT 0 OR
+        (CASE
+          WHEN typeof(last_modified_time)='text' AND last_modified_time GLOB '????-??-??*'
+            THEN unixepoch(last_modified_time)
+          WHEN typeof(last_modified_time) IN ('integer','real') THEN CASE
+            WHEN last_modified_time >= 1000000000 AND last_modified_time < 10000000000
+              THEN last_modified_time
+            WHEN last_modified_time >= 1000000000000 AND last_modified_time < 10000000000000
+              THEN last_modified_time / 1000.0
+          END
+        END < ?) IS NOT TRUE)`,
     row.projectId,
     candidate ?? "",
     "CodexHost " + request.slice(0, 8),

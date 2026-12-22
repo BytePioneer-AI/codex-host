@@ -591,6 +591,10 @@ it("retains App history across a clipped prefix without resurrecting a reverted 
     { ...done, tool_calls: [{ name: "search" }], input_tokens: 4, output_tokens: 2 },
     { ...done, content: "native answer", input_tokens: 6, output_tokens: 3 },
   ]);
+  // The final tool log and Stop can arrive together between polls.
+  const tools: string[] = [];
+  await client.wait(last.requestId, signal, (name) => tools.push(name));
+  expect(tools).toEqual(["search"]);
   const previous = { requestId: first.requestId, text: "first", reply: "answer 0" };
   const extra = { requestId: "step-2", text: "manual", reply: "manual reply" };
   expect.soft(await client.history(app, home, "align")).toMatchObject([
@@ -732,6 +736,69 @@ it("publishes live tool names only for the pending request before Stop", async (
     await pending;
   }
   expect(names).toEqual(["search", "search", "读取"]);
+});
+
+it("extends a live turn on task progress and reconciles a late Stop after an idle timeout", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(6000);
+  const input = { cwd: home, text: "test", model: "flash_lite" };
+  const first = await client.start(input, signal);
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const rows = [
+    { type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0] },
+    {
+      type: "SYSTEM_MESSAGE",
+      source: "SYSTEM",
+      content: `[Message] timestamp=2026-01-01T01:02:03Z sender=${app}/task-4 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 1200s: example`,
+    },
+    ...["first", "second", "third"].map((name) => ({
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      tool_calls: [{ name }],
+    })),
+  ];
+  const write = (n: number) =>
+    writeFile(
+      file,
+      rows
+        .slice(0, n)
+        .map((row, step_index) => JSON.stringify({ step_index, status: "DONE", ...row }))
+        .join("\n"),
+    );
+  await write(3);
+  const names: string[] = [];
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const abort = new AbortController();
+  const wait = client
+    .wait(first.requestId, AbortSignal.any([signal, abort.signal]), (name) => names.push(name))
+    .catch((cause: unknown) => cause);
+  try {
+    await expect.poll(() => names, { timeout: 1200 }).toEqual(["first"]);
+    now += 20 * 60_000;
+    await write(4);
+    await expect.poll(() => names, { timeout: 1200 }).toEqual(["first", "second"]);
+    now += 15 * 60_000;
+    await write(5);
+    await expect.poll(() => names, { timeout: 1200 }).toEqual(["first", "second", "third"]);
+    now += 31 * 60_000;
+    expect(await wait).toMatchObject({ code: "unavailable", waitExpired: true });
+  } finally {
+    abort.abort();
+    await wait;
+    clock.mockRestore();
+  }
+  const follow = { ...input, conversationId: app };
+  await expect(client.start(follow, signal)).rejects.toMatchObject({ code: "sessionBusy" });
+  await finish();
+  expect(await client.history(app, home)).toMatchObject([
+    { requestId: first.requestId, reply: "answer 0" },
+  ]);
+  const next = await client.start(follow, signal);
+  await finish();
+  expect((await client.wait(next.requestId, signal)).reply).toBe("answer 1");
+  expect(prompts).toHaveLength(2);
 });
 
 it("cancels a bound request through the Hub and resumes after its Stop without replaying it", async () => {
@@ -890,10 +957,10 @@ it.each(["first", "follow-up"])(
     const client = await connect(home, home);
     const signal = AbortSignal.timeout(5000);
     let turn = await client.start({ cwd: home, text: "first" }, signal);
+    if (when === "follow-up") await finish();
     const db = await nativeConversation();
     try {
       if (when === "follow-up") {
-        await finish();
         turn = await client.start({ cwd: home, conversationId: app, text: "second" }, signal);
       }
       const file = transcriptPath(home, app);
@@ -1004,6 +1071,27 @@ it("handles an interrupt before the native writer flushes the first input", asyn
     ),
   ]);
   expect(requests).toEqual([{ method: "CancelCascadeInvocation", body: { cascadeId: app } }]);
+});
+
+it("explains how to reload a stale Sidecar without sending a prompt", async () => {
+  await close();
+  const key = randomUUID();
+  const server = createServer((_req, res) =>
+    res.end(
+      JSON.stringify({ version: 2, menu: { rows: [{ base: "old", label: "Old", id: "old" }] } }),
+    ),
+  );
+  await new Promise<void>((ok, no) => server.once("error", no).listen(pipeName(key), ok));
+  try {
+    await writeFile(join(dataRoot(home), "endpoint"), key);
+    const client = await connect(home, home);
+    await expect(client.ping()).rejects.toMatchObject({
+      code: "configurationRequired",
+      message: expect.stringMatching(/Sidecar.*v2.*v7.*restart.*Antigravity Desktop/i),
+    });
+  } finally {
+    await new Promise<void>((ok) => server.close(() => ok()));
+  }
 });
 
 it("rejects a pipe request without the per-launch secret", async () => {
@@ -1707,5 +1795,215 @@ it("releases only definite refusals when the Hub declines a message", async () =
     expect((await client.wait(sent.requestId, signal)).reply).toBe("answer 0");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+function systemPayload(header: string, kind: string) {
+  const text = Buffer.from(header + "info");
+  const body = Buffer.concat([
+    Buffer.from([10, text.length]),
+    text,
+    ...(kind === "system"
+      ? [Buffer.from([34, 8, 26, 6]), Buffer.from(kind)]
+      : [Buffer.from([26, kind.length]), Buffer.from(kind)]),
+  ]);
+  return Buffer.concat([Buffer.from([146, 7, body.length]), body]);
+}
+
+it("does not treat a Desktop system notice as an independent agent invocation", async () => {
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const header = "[Message] sender=system priority=MESSAGE_PRIORITY_LOW content=";
+  const db = await nativeConversation();
+  try {
+    db.exec(
+      "ALTER TABLE steps ADD COLUMN status INTEGER; ALTER TABLE steps ADD COLUMN metadata BLOB",
+    );
+    const message = (kind: string) =>
+      db
+        .prepare("INSERT OR REPLACE INTO steps VALUES(1,?,101,3,X'1805')")
+        .run(systemPayload(header, kind));
+    await writeFile(
+      file,
+      [
+        { type: "USER_INPUT", source: "USER_EXPLICIT", content: "manual" },
+        { type: "SYSTEM_MESSAGE", source: "SYSTEM", content: header + "info" },
+        { type: "PLANNER_RESPONSE", source: "MODEL", content: "answer" },
+      ]
+        .map((s, step_index) => JSON.stringify({ ...s, status: "DONE", step_index }))
+        .join("\n"),
+    );
+    const client = await connect(home, home, app);
+    message("agent_message");
+    await expect(client.history(app, home, "align")).rejects.toMatchObject({ code: "sessionBusy" });
+    message("system");
+    expect(await client.history(app, home, "align")).toMatchObject([{ reply: "answer" }]);
+  } finally {
+    db.close();
+  }
+});
+
+it("opens an already bound import when the Desktop summary is missing and rechecks the Hub on send", async () => {
+  await close();
+  const signal = AbortSignal.timeout(10000);
+  const root = dataRoot(home);
+  const requestId = randomUUID();
+  const trajectoryId = randomUUID();
+  const marker = "[codexhost:" + requestId + "]";
+  const uri = pathToFileURL(home).href;
+  const metadata = { projectId, rootConversationId: app, workspaceUris: [uri] };
+  const summary = {
+    status: "CASCADE_RUN_STATUS_IDLE",
+    stepCount: 3,
+    trajectoryId,
+    trajectoryMetadata: metadata,
+    hasActiveChildren: true,
+    lastUserInputStepIndex: 0,
+  };
+  close = await serve(
+    home,
+    home,
+    async (args) => {
+      if (args[0] === "get-conversation-metadata") return { conversationMetadata: { metadata } };
+      if (args[0] === "send-message" && args.at(-2) === app) {
+        prompts.push(args.at(-1)!);
+        return { sendMessage: { recipientId: app } };
+      }
+      throw Error("Unexpected operation");
+    },
+    [],
+    async (method) => {
+      if (method === "GetAllCascadeTrajectories")
+        return { trajectorySummaries: { [app]: summary } };
+      throw Error("Menu unavailable");
+    },
+  );
+  const folder = join(home, ".gemini", "antigravity");
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const header = "[Message] sender=system priority=MESSAGE_PRIORITY_LOW content=";
+  const rows = [
+    { type: "USER_INPUT", source: "USER_EXPLICIT", content: "first\n\n" + marker },
+    { type: "SYSTEM_MESSAGE", source: "SYSTEM", content: header + "info" },
+    { type: "PLANNER_RESPONSE", source: "MODEL", content: "original reply" },
+  ];
+  const save = () =>
+    writeFile(
+      file,
+      rows.map((s, step_index) => JSON.stringify({ step_index, status: "DONE", ...s })).join("\n"),
+    );
+  await save();
+  await writeFile(
+    join(root, "sessions", app + ".json"),
+    JSON.stringify({
+      cwd: home,
+      turns: [{ requestId, text: "first" }],
+    }),
+  );
+  await writeFile(
+    join(root, "completed", requestId + ".json"),
+    JSON.stringify({
+      conversationId: app,
+      requestId,
+      status: "succeeded",
+      reply: "original reply",
+    }),
+  );
+  const index = new DatabaseSync(join(folder, "conversation_summaries.db"));
+  const db = await nativeConversation();
+  const adapter = new DesktopAdapter({
+    platform: "win32",
+    environment: { USERPROFILE: home },
+    managedRemoteHost: false,
+  });
+  const nativeRef = {
+    harnessId: adapter.harnessId,
+    nativeSessionId: app,
+    locator: "desktop-transcript-v1",
+    formatVersion: 1,
+  } as const;
+  const read = () => adapter.readSnapshot({ cwd: home, nativeRef });
+  try {
+    index.exec(
+      "CREATE TABLE conversation_summaries(conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,parent_conversation_id,killed,step_count)",
+    );
+    db.exec(
+      "ALTER TABLE trajectory_meta ADD COLUMN trajectory_id TEXT; ALTER TABLE steps ADD COLUMN status INTEGER; ALTER TABLE steps ADD COLUMN metadata BLOB; CREATE TABLE trajectory_metadata_blob(data BLOB); INSERT INTO steps VALUES(2,'answer',15,3,NULL); INSERT INTO executor_metadata VALUES(0,X'08041802')",
+    );
+    db.prepare("UPDATE trajectory_meta SET trajectory_id=?").run(trajectoryId);
+    const field = (tag: number, value: string) =>
+      Buffer.concat([Buffer.from([tag, Buffer.byteLength(value)]), Buffer.from(value)]);
+    db.prepare("INSERT INTO trajectory_metadata_blob VALUES(?)").run(
+      Buffer.concat([field(50, app), field(58, uri), Buffer.from([146]), field(1, projectId)]),
+    );
+    db.prepare("INSERT INTO steps VALUES(0,?,14,3,NULL)").run(Buffer.from(marker));
+    db.prepare("INSERT INTO steps VALUES(1,?,101,3,X'1805')").run(systemPayload(header, "system"));
+    const client = await connect(home, home, app);
+    const send = () =>
+      client.start({ cwd: home, conversationId: app, model: "flash_lite", text: "next" }, signal);
+    expect(await read()).toMatchObject({
+      ok: true,
+      value: { turns: [{ items: [{ item: { text: "original reply" } }] }] },
+    });
+    expect(await adapter.readSnapshot({ cwd: folder, nativeRef })).toMatchObject({ ok: false });
+    index
+      .prepare(
+        "INSERT INTO conversation_summaries(conversation_id,killed,step_count) VALUES (?,1,3)",
+      )
+      .run(app);
+    expect(await read()).toMatchObject({ ok: false });
+    index.exec("DELETE FROM conversation_summaries");
+    await expect(send()).rejects.toMatchObject({ code: "sessionBusy" });
+    summary.hasActiveChildren = false;
+    summary.stepCount = 4;
+    await expect(send()).rejects.toMatchObject({ code: "sessionBusy" });
+    summary.stepCount = 3;
+    summary.trajectoryId = randomUUID();
+    await expect(send()).rejects.toMatchObject({ code: "sessionBusy" });
+    summary.trajectoryId = trajectoryId;
+    const complete = JSON.stringify({
+      conversationId: app,
+      requestId,
+      status: "succeeded",
+      reply: "different",
+    });
+    const receiptPath = join(root, "completed", requestId + ".json");
+    const receipt = await readFile(receiptPath, "utf8");
+    await writeFile(receiptPath, complete);
+    expect(await read()).toMatchObject({ ok: false });
+    await writeFile(receiptPath, receipt);
+    db.exec("INSERT INTO steps VALUES(3,'other',14,3,NULL)");
+    expect(await read()).toMatchObject({ ok: false });
+    db.exec("DELETE FROM steps WHERE idx=3");
+    expect(prompts).toHaveLength(0);
+    const next = await send();
+    expect(prompts).toHaveLength(1);
+    rows.push(
+      { type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0]! },
+      { type: "PLANNER_RESPONSE", source: "MODEL", content: "second answer" },
+    );
+    await save();
+    db.prepare("INSERT INTO steps VALUES(3,?,14,3,NULL)").run(Buffer.from(prompts[0]!));
+    db.exec(
+      "INSERT INTO steps VALUES(4,'ok',15,3,NULL); INSERT INTO executor_metadata VALUES(1,X'08041804')",
+    );
+    summary.stepCount = 5;
+    summary.lastUserInputStepIndex = 3;
+    await handleStop(home, {
+      conversationId: app,
+      rootConversationId: app,
+      transcriptPath: file,
+      hookEventName: "Stop",
+      fullyIdle: true,
+      terminationReason: "NO_TOOL_CALL",
+    });
+    expect(
+      await readFile(join(root, "completed", next.requestId + ".json"), "utf8").then(JSON.parse),
+    ).toMatchObject({ reply: "second answer" });
+    expect((await read()).ok).toBe(true);
+  } finally {
+    await adapter.close();
+    db.close();
+    index.close();
   }
 });

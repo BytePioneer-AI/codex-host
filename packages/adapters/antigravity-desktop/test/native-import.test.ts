@@ -447,6 +447,27 @@ it("matches idle summaries to logical steps across streamed updates and numberin
           "first",
           "last",
         ]);
+        if (step_index === 0) {
+          const answer = { ...model, status: "DONE", content: "last answer" };
+          const save = (steps: object[]) =>
+            writeFile(file, steps.map((s) => JSON.stringify(s)).join("\n"));
+          db.exec("UPDATE conversation_summaries SET step_count=4");
+          await save([...rows, answer]);
+          expect(await client.history(id, home, "align")).toMatchObject([
+            { requestId: "step-0", text: "first" },
+            { requestId: "step-0-2", text: "last" },
+          ]);
+          // Removing the first turn must not reassign its Host key to the remaining one.
+          await save([rows.at(-1)!, answer]);
+          await expect(client.history(id, home, "align")).rejects.toMatchObject({
+            code: "sessionBusy",
+          });
+          // Native transcripts can skip step indices without clipping a turn.
+          await save([rows[0]!, { ...answer, step_index: 3 }]);
+          expect(await client.history(id, home, "align")).toMatchObject([
+            { requestId: "step-0", text: "first" },
+          ]);
+        }
       }
       const requestId = randomUUID();
       await writeFile(

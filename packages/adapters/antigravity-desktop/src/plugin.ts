@@ -19,7 +19,7 @@ import {
   type HarnessModelRef,
 } from "@codexhost/shared-contracts";
 
-import { DesktopImport, findSource, transcriptLocator } from "./native-import.js";
+import { DesktopImport, resumeSource, transcriptLocator } from "./native-import.js";
 import { connect, sameDirectory, type Bridge, type DesktopTurn } from "./bridge.js";
 import { isId } from "./paths.js";
 import { agentApiModelKey, DesktopModels } from "./model-catalog.js";
@@ -33,7 +33,7 @@ import {
 } from "./session.js";
 
 async function importFailure(home: string, id: string, cwd?: string) {
-  const source = await findSource(home, id);
+  const source = await resumeSource(home, id);
   if (!source || !cwd || !sameDirectory(source.candidate.cwd, cwd))
     return failure("sessionNotFound", "Desktop workspace changed.");
   if (source.candidate.running !== false)
@@ -43,6 +43,7 @@ async function importFailure(home: string, id: string, cwd?: string) {
 export class DesktopAdapter implements HarnessAdapter {
   readonly harnessId = harnessId;
   readonly #sessions = new Set<DesktopSession>();
+  readonly #inspections = new Map<string | undefined, Promise<HarnessInspection>>();
   #closed = false;
 
   readonly sessionImport?: DesktopImport;
@@ -154,7 +155,24 @@ export class DesktopAdapter implements HarnessAdapter {
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
-    const probe = await this.#connect(input.cwd);
+    // Desktop's menu is profile-wide, but /ping also checks access to the workspace.
+    const { cwd, refresh } = input;
+    if (refresh) this.#inspections.clear();
+    const cached = this.#inspections.get(cwd);
+    if (cached) return cached;
+    const pending = this.#inspect(cwd);
+    this.#inspections.set(cwd, pending);
+    const result = await pending;
+    if (
+      (result.status !== "ready" || result.catalog.partial) &&
+      this.#inspections.get(cwd) === pending
+    )
+      this.#inspections.delete(cwd);
+    return result;
+  }
+
+  async #inspect(cwd?: string): Promise<HarnessInspection> {
+    const probe = await this.#connect(cwd);
     if (!probe.ok) {
       return {
         status: probe.error.code === "notInstalled" ? "notInstalled" : "unavailable",
@@ -226,9 +244,13 @@ export class DesktopAdapter implements HarnessAdapter {
       input.environment,
       ref?.locator === transcriptLocator ? ref.nativeSessionId : undefined,
     );
-    if (!connected.ok) return connected;
+    if (!connected.ok) {
+      this.#inspections.delete(input.cwd);
+      return connected;
+    }
     const { bridge, models } = connected.value;
     const selection = models.resolve(input.model, input.thinkingOptionId);
+    if (!selection || models.catalog.partial) this.#inspections.delete(input.cwd);
     if (!selection && models.catalog.partial) {
       return failure("unavailable", "Desktop model catalog is incomplete. Retry shortly.", true);
     }
@@ -273,6 +295,7 @@ export class DesktopAdapter implements HarnessAdapter {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.#inspections.clear();
     await this.sessionImport?.scope.close();
     await Promise.all([...this.#sessions].map((session) => session.close()));
   }

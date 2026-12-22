@@ -486,6 +486,161 @@ describe("Relay v2 multi-node catalog & zero-tuning capacity ranking", () => {
     }
   });
 
+  it("measures post-warmup 1-RTT over a reused Keep-Alive socket, closes it after probing, and falls back when request 2 fails or is skipped by budget", async () => {
+    let tcpConnections = 0;
+    let requestCount = 0;
+    const openSockets = new Set<import("node:net").Socket>();
+    let resolveAllClosed: (() => void) | undefined;
+    let allClosed = new Promise<void>((resolve) => {
+      resolveAllClosed = resolve;
+    });
+
+    const keepAliveSrv = createServer((req, res) => {
+      if (req.url !== "/healthz") {
+        res.writeHead(404).end();
+        return;
+      }
+      requestCount += 1;
+      const reqIndex = requestCount;
+      // Delay the initial request on each connection to simulate cold TCP/TLS handshake latency;
+      // subsequent requests on the reused Keep-Alive socket respond immediately.
+      if (reqIndex % 2 === 1) {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true, accepting: true, activeConns: 10, capacity: 100 }));
+          }
+        }, 160);
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, accepting: true, activeConns: 12, capacity: 100 }));
+    });
+    keepAliveSrv.on("connection", (socket) => {
+      tcpConnections += 1;
+      openSockets.add(socket);
+      socket.on("close", () => {
+        openSockets.delete(socket);
+        if (openSockets.size === 0) {
+          resolveAllClosed?.();
+        }
+      });
+    });
+
+    let failSecondRequests = 0;
+    const failSecondSockets = new Set<import("node:net").Socket>();
+    const failSecondSrv = createServer((req, res) => {
+      if (req.socket) failSecondSockets.add(req.socket);
+      failSecondRequests += 1;
+      if (failSecondRequests === 1) {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true, accepting: true, activeConns: 5, capacity: 100 }));
+          }
+        }, 60);
+        return;
+      }
+      res.writeHead(503, { "content-type": "text/plain" });
+      res.end("overloaded");
+    });
+
+    let budgetRequests = 0;
+    const budgetSockets = new Set<import("node:net").Socket>();
+    const budgetSrv = createServer((req, res) => {
+      if (req.socket) budgetSockets.add(req.socket);
+      budgetRequests += 1;
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, accepting: true, activeConns: 3, capacity: 100 }));
+        }
+      }, 110);
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => keepAliveSrv.listen(0, "127.0.0.1", () => r())),
+      new Promise<void>((r) => failSecondSrv.listen(0, "127.0.0.1", () => r())),
+      new Promise<void>((r) => budgetSrv.listen(0, "127.0.0.1", () => r())),
+    ]);
+    const keepAlivePort = (keepAliveSrv.address() as { port: number }).port;
+    const failSecondPort = (failSecondSrv.address() as { port: number }).port;
+    const budgetPort = (budgetSrv.address() as { port: number }).port;
+
+    try {
+      // 1) Default probe (probes = 2): 1 TCP connection reused for 2 requests, rttMs reflects
+      //    fast post-warmup 1-RTT (< 80ms) instead of the 160ms warmup, and socket closes promptly.
+      const res = await probeRelayV2Node(`http://127.0.0.1:${keepAlivePort}`, { env: {} });
+      assert.equal(res.reachable, true);
+      assert.equal(res.successCount, 2);
+      assert.equal(res.totalCount, 2);
+      assert.equal(requestCount, 2);
+      assert.equal(tcpConnections, 1, "expected 2 HTTP probes to reuse 1 TCP connection");
+      assert.ok(
+        (res.rttMs ?? Number.POSITIVE_INFINITY) < 80,
+        `expected reused 1-RTT < 80ms (excluding 160ms warmup), got ${res.rttMs}ms`,
+      );
+      assert.equal(res.score, res.rttMs);
+      assert.equal(res.activeConns, 12);
+      await waitWithTimeout(allClosed, 1000, "keep-alive socket close after probe");
+      assert.equal(openSockets.size, 0);
+
+      // 2) Direct transport mode also reuses 1 TCP connection via agent.createConnection and cleans up.
+      allClosed = new Promise<void>((resolve) => {
+        resolveAllClosed = resolve;
+      });
+      const directRes = await probeRelayV2Node(`http://127.0.0.1:${keepAlivePort}`, {
+        transport: "direct",
+      });
+      assert.equal(directRes.reachable, true);
+      assert.equal(directRes.transport, "direct");
+      assert.equal(requestCount, 4);
+      assert.equal(tcpConnections, 2, "expected direct probe to reuse 1 TCP connection");
+      assert.ok(
+        (directRes.rttMs ?? Number.POSITIVE_INFINITY) < 80,
+        `expected direct reused 1-RTT < 80ms, got ${directRes.rttMs}ms`,
+      );
+      await waitWithTimeout(allClosed, 1000, "direct keep-alive socket close after probe");
+      assert.equal(openSockets.size, 0);
+
+      // 3) Request 2 fails after Request 1 succeeded -> falls back to Request 1 latency + loss penalty.
+      const fallback = await probeRelayV2Node(`http://127.0.0.1:${failSecondPort}`, { env: {} });
+      assert.equal(fallback.reachable, true);
+      assert.equal(fallback.successCount, 1);
+      assert.equal(fallback.totalCount, 2);
+      assert.equal(fallback.activeConns, 5);
+      assert.ok(
+        (fallback.rttMs ?? 0) >= 45,
+        `expected fallback to warmup latency >= 45ms, got ${fallback.rttMs}ms`,
+      );
+      assert.equal(
+        fallback.score,
+        computeRelayV2NodeScore({ rttMs: fallback.rttMs!, lostCount: 1 }),
+      );
+
+      // 4) Budget runs out before Request 2 can start -> falls back to Request 1 latency with 0 loss.
+      const budgetProbe = await probeRelayV2Node(`http://127.0.0.1:${budgetPort}`, {
+        totalBudgetMs: 170,
+        env: {},
+      });
+      assert.equal(budgetRequests, 1);
+      assert.equal(budgetProbe.reachable, true);
+      assert.equal(budgetProbe.successCount, 1);
+      assert.equal(budgetProbe.totalCount, 1);
+      assert.equal(budgetProbe.activeConns, 3);
+      assert.equal(budgetProbe.score, budgetProbe.rttMs);
+    } finally {
+      for (const s of openSockets) s.destroy();
+      for (const s of failSecondSockets) s.destroy();
+      for (const s of budgetSockets) s.destroy();
+      await Promise.all([
+        new Promise<void>((r) => keepAliveSrv.close(() => r())),
+        new Promise<void>((r) => failSecondSrv.close(() => r())),
+        new Promise<void>((r) => budgetSrv.close(() => r())),
+      ]);
+    }
+  });
+
   it("supports env-proxy dual-path detection, transport tie-breaking, WS direct options, and skips dual probes without env proxy", async () => {
     // 1) isEnvProxyActiveForUrl strictly requires NODE_USE_ENV_PROXY=1, matching scheme proxy, and non-matching NO_PROXY.
     assert.equal(

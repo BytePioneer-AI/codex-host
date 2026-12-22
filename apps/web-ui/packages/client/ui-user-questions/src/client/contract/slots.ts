@@ -1,5 +1,6 @@
 /** Question composer props and one pending Remote waterfall response. */
 import type {
+  HostObservable,
   InjectFace,
   PropsLocale,
   PropsRenderSlots,
@@ -679,6 +680,10 @@ export type QuestionWait = PendingQuestion;
 export type QuestionComposerProps = PropsRuntime<"conversation.composer"> &
   PropsStore<ReturnType<typeof createQuestionDraftStore>> &
   PropsRenderSlots<"conversation.plan-review.actions"> &
-  InjectFace<{ keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined } }> & {
+  InjectFace<{
+    hooks: { questionList: HostObservable<readonly PendingQuestion[]> };
+    keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined };
+    activateQuestion: (key: string) => void;
+  }> & {
     matched: QuestionWait;
   } & PropsLocale<"question">;

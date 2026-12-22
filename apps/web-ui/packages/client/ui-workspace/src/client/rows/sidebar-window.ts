@@ -180,9 +180,11 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   // Collect every member node (including nested tree descendants) so hidden
   // members still drive their group room's recency, running visibility, and targeting.
   const allMembersByRoomId = new Map<string, RecentSidebarRow[]>();
+  const priorityBySessionId = new Map<string, number>();
   const recordRoomMembership = (node: RecentSidebarRow): void => {
     const roomId = roomIdBySessionId.get(node.id);
     if (roomId !== undefined) {
+      priorityBySessionId.set(node.id, sidebarActivePriorityOf(node));
       const bucket = allMembersByRoomId.get(roomId);
       if (bucket === undefined) allMembersByRoomId.set(roomId, [node]);
       else bucket.push(node);
@@ -250,7 +252,11 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
       }
       for (const member of allMembers) {
         if (member.updatedAt > updatedAt) updatedAt = member.updatedAt;
-        priority = Math.min(priority, sidebarActivePriorityOf(member));
+      }
+      // Shared members contribute to each room's priority without changing their
+      // existing display ownership, recency, visibility, or targeting.
+      for (const id of [...(room.memberThreadIds ?? []), ...(room.hiddenMemberThreadIds ?? [])]) {
+        priority = Math.min(priority, priorityBySessionId.get(id) ?? 2);
       }
       return {
         kind: "group" as const,

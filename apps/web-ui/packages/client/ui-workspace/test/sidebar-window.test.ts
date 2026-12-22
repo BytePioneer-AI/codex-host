@@ -175,6 +175,31 @@ it("orders pending and running Recents before ordinary rows, including group mem
   );
 });
 
+it("prioritizes every room containing an active shared member without duplicating its row", () => {
+  const sessions = [
+    recentRow("ordinary", 1000),
+    recentRow("shared", 100, { pendingInteraction: "approval" }),
+  ];
+  const rooms = [
+    { roomId: "first", updatedAt: 300, memberThreadIds: ["shared"] },
+    {
+      roomId: "second",
+      updatedAt: 200,
+      memberThreadIds: ["shared"],
+      hiddenMemberThreadIds: ["shared"],
+    },
+  ];
+  const { entries } = recentSidebarWindow(sessions, rooms, 10);
+  assert.deepEqual(
+    entries.map((entry) =>
+      entry.kind === "group"
+        ? [entry.room.roomId, entry.members.map((member) => member.id), entry.updatedAt]
+        : [entry.node.id],
+    ),
+    [["first", ["shared"], 300], ["second", [], 200], ["ordinary"]],
+  );
+});
+
 it("counts each group chat and all its members as one Recent slot so standalone chats stay visible", () => {
   const sessions = [
     recentRow("g1-m1", 990),

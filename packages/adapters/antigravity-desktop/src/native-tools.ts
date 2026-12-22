@@ -45,17 +45,25 @@ export function spawnedHere(db: DatabaseSync, input: number, step: number, child
 
 // A detached run_command can outlive multiple prompts. A regular async
 // command has the same GENERIC/RUNNING placeholder and remains blocking.
-function detached(id: string, row: Record<string, unknown>) {
-  if (row.step_type !== 132 || !(row.step_payload instanceof Uint8Array)) return false;
+function command(id: string, row: Record<string, unknown>) {
+  if (row.step_type !== 132 || !(row.step_payload instanceof Uint8Array)) return;
   const args = text(field(tool(row.metadata, "run_command"), 3));
   const task = field(row.step_payload, 148);
-  return (
-    !!args &&
-    JSON.parse(args)?.IsDaemon === true &&
-    !!task &&
-    metadataFields(task, [6])?.get(6) === 1 &&
-    text(field(task, 1)) === id + "/task-" + row.idx
-  );
+  if (!args || !task || text(field(task, 1)) !== id + "/task-" + row.idx) return;
+  const flags = metadataFields(task, [6]);
+  const input = JSON.parse(args);
+  if (!flags || !input || typeof input !== "object" || Array.isArray(input)) return;
+  if (input.IsDaemon === true && flags.get(6) === 1) return "daemon";
+  if ((input.IsDaemon === undefined || input.IsDaemon === false) && !flags.get(6)) return "regular";
+}
+
+export function commandStatus(db: DatabaseSync, id: string, step: number) {
+  const row = db
+    .prepare(
+      "SELECT idx,step_type,metadata,step_payload,status FROM steps WHERE idx=? AND length(metadata)<=1048576 AND length(step_payload)<=1048576",
+    )
+    .get(step);
+  if (row && command(id, row) === "regular") return row.status;
 }
 
 export function confirmedDaemon(home: string, id: string, step: number) {
@@ -66,11 +74,11 @@ export function confirmedDaemon(home: string, id: string, step: number) {
           "AND length(metadata)<=1048576 AND length(step_payload)<=1048576",
       )
       .get(step);
-    return !!row && detached(id, row);
+    return !!row && command(id, row) === "daemon";
   });
 }
 
-export function hasBlockingWork(db: DatabaseSync, id: string) {
+export function hasBlockingWork(db: DatabaseSync, id: string, stopping: readonly number[] = []) {
   const rows = db
     .prepare(
       "SELECT idx,step_type,status,CASE WHEN length(metadata)<=1048576 THEN metadata END AS metadata, " +
@@ -78,6 +86,14 @@ export function hasBlockingWork(db: DatabaseSync, id: string) {
         "FROM steps WHERE status IS NULL OR status NOT IN (3,6,7)",
     )
     .iterate();
-  for (const row of rows) if (row.status !== 2 || !detached(id, row)) return true;
+  for (const row of rows) {
+    if (row.status !== 2) return true;
+    const kind = command(id, row);
+    if (
+      kind !== "daemon" &&
+      !(kind === "regular" && typeof row.idx === "number" && stopping.includes(row.idx))
+    )
+      return true;
+  }
   return false;
 }

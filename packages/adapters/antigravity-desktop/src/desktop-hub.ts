@@ -33,6 +33,7 @@ type Method =
   | "GetSlashCommands"
   | "StartCascade"
   | "SendUserCascadeMessage"
+  | "CancelCascadeSteps"
   | "CancelCascadeInvocation";
 export type HubCall = (method: Method, body?: object) => Promise<unknown>;
 
@@ -111,7 +112,7 @@ export async function localHub(home: string): Promise<HubCall> {
         );
         req.on("error", fail);
         req.setTimeout(
-          method.startsWith("Get") ? 1200 : method === "CancelCascadeInvocation" ? 5000 : 15000,
+          method.startsWith("Get") ? 1200 : method.startsWith("Cancel") ? 5000 : 15000,
           () => req.destroy(new Error("Timeout")),
         );
         req.end(JSON.stringify(body));

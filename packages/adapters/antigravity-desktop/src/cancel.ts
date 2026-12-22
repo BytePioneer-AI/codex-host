@@ -18,14 +18,14 @@ export function executorBoundary(home: string, conversationId: string) {
   });
 }
 
-function termination(data: Uint8Array) {
+export function termination(data: Uint8Array) {
   const fields = metadataFields(data, [1, 3]);
   const reason = fields?.get(1);
   const lastStep = fields?.get(3);
   if (lastStep !== undefined) return { reason, lastStep };
 }
 
-function systemMessage(payload: Uint8Array) {
+export function systemMessage(payload: Uint8Array) {
   const system = metadataFields(payload, [114], true)?.get(114);
   const fields = system && metadataFields(system, [1, 3, 4], true);
   if (!fields) return;
@@ -181,7 +181,7 @@ export async function transcriptOnly(home: string, id: string) {
 
 // Stop and interrupt must both see the native inputs ahead of the transcript.
 // An executor may end before a later input, so only check through its own tail.
-function ownsSlice(
+export function ownsSlice(
   db: DatabaseSync,
   marker: string,
   inputStep: number,

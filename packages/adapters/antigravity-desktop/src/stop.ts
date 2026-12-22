@@ -18,6 +18,13 @@ import { result } from "./receipt.js";
 import { relocatedInput } from "./native-acceptance.js";
 import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
 import { backgroundTask, hasMarker, peerHeader, turnInput } from "./transcript-step.js";
+import {
+  backgroundStopPath,
+  backgroundCancelled,
+  interruptBackground,
+} from "./background-cancel.js";
+import type { HubCall } from "./desktop-hub.js";
+import { failure } from "./pipe.js";
 
 type Pending = {
   submittedAt: number;
@@ -193,6 +200,8 @@ async function readTurn(path: string, pending: Pending, home: string) {
   let awaitingToolReply = false;
   const runningSteps = new Map<number, "placeholder" | "step">();
   const runningTasks = new Set<number>();
+  const commands = new Set<number>();
+  let waitingPlanner: number | undefined;
   try {
     for await (const line of lines) {
       if (!line.trim()) continue;
@@ -212,7 +221,8 @@ async function readTurn(path: string, pending: Pending, home: string) {
       if (message) {
         if (matched) {
           if (message === "reminder") {
-            if (plannerStep !== undefined) reminders.push(step.step_index);
+            if (plannerStep !== undefined || waitingPlanner !== undefined)
+              reminders.push(step.step_index);
             continue;
           }
           if (typeof message === "string") {
@@ -231,6 +241,7 @@ async function readTurn(path: string, pending: Pending, home: string) {
             if (notice === "system") continue;
             if (peer && notice === "child") {
               children.set(step.step_index, peer);
+              waitingPlanner = undefined;
               plannerStep = undefined;
               reply = undefined;
               terminal = undefined;
@@ -251,6 +262,7 @@ async function readTurn(path: string, pending: Pending, home: string) {
             return;
           }
           if (message.finished) {
+            commands.delete(message.task);
             runningTasks.delete(message.task);
             // Desktop can finish a GENERIC model placeholder solely via its
             // task notice. Other steps have an independent completion event.
@@ -259,6 +271,7 @@ async function readTurn(path: string, pending: Pending, home: string) {
           reply = undefined;
           terminal = undefined;
           plannerStep = undefined;
+          waitingPlanner = undefined;
           reminders.length = 0;
           continue;
         }
@@ -272,15 +285,28 @@ async function readTurn(path: string, pending: Pending, home: string) {
         const planner = step.type === "PLANNER_RESPONSE" && step.source === "MODEL";
         if (step.status === "RUNNING") {
           const placeholder = step.type === "GENERIC" && step.source === "MODEL";
+          const command = backgroundTask(step, pending.conversationId);
           const daemon =
-            backgroundTask(step, pending.conversationId) &&
-            (await confirmedDaemon(home, pending.conversationId, step.step_index));
+            command && (await confirmedDaemon(home, pending.conversationId, step.step_index));
+          if (command && !daemon) commands.add(step.step_index);
           if (!daemon) runningSteps.set(step.step_index, placeholder ? "placeholder" : "step");
-        } else if (step.status === "DONE" || step.status === "ERROR" || step.status === "CANCELED")
+        } else if (
+          step.status === "DONE" ||
+          step.status === "ERROR" ||
+          step.status === "CANCELED"
+        ) {
+          commands.delete(step.step_index);
           runningSteps.delete(step.step_index);
+        }
         // DONE can close a tool request before the planner has written its final text.
         if (planner)
           awaitingToolReply = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
+        // Preserve the idle executor's step for a targeted command interrupt.
+        // Outstanding commands still prevent a normal Stop from settling it.
+        waitingPlanner =
+          planner && !step.error && !awaitingToolReply && step.status === "DONE" && commands.size
+            ? step.step_index
+            : undefined;
         // Tool steps (including RUN_COMMAND) can fail or be cancelled while
         // the planner is still active. Only a fully idle Stop can close a
         // transcript with no final text and no outstanding tool request.
@@ -306,12 +332,22 @@ async function readTurn(path: string, pending: Pending, home: string) {
     lines.close();
     input.destroy();
   }
-  if (matched) return { reply, terminal, inputStep, children, plannerStep, reminders };
+  if (matched)
+    return {
+      reply,
+      terminal,
+      inputStep,
+      children,
+      plannerStep,
+      reminders,
+      waitingPlanner,
+      commands,
+    };
 }
 
 // The Hub targets an entire conversation. Require the request's own native
 // input after the saved boundary, and reject a turn that has already settled.
-export async function canCancel(home: string, receipt: Receipt) {
+async function interruptState(home: string, receipt: Receipt) {
   const { conversationId, requestId } = receipt;
   if (!isId(conversationId) || !isId(requestId)) return false;
   const root = dataRoot(home);
@@ -328,9 +364,42 @@ export async function canCancel(home: string, receipt: Receipt) {
     if (turn.nextInput !== undefined || turn.terminal === "CANCELED" || turn.terminal === "ERROR")
       return false;
     if (await result(root, receipt, "")) return false;
-    return latestInput(home, pending, turn.inputStep, turn.children);
+    const active = await latestInput(home, pending, turn.inputStep, turn.children);
+    return { pending, turn, active };
   }
   return false;
+}
+
+export async function canCancel(home: string, receipt: Receipt) {
+  const state = await interruptState(home, receipt);
+  return !!state && state.active;
+}
+
+export async function interrupt(
+  home: string,
+  receipt: Receipt,
+  call: HubCall,
+  closed: () => boolean,
+) {
+  const state = await interruptState(home, receipt);
+  if (!state || closed()) return false;
+  const { pending, turn } = state;
+  if (state.active) {
+    const response = await call("CancelCascadeInvocation", { cascadeId: receipt.conversationId });
+    if (!record(response) || "error" in response) throw failure("protocolError");
+    return true;
+  }
+  // An idle parent has no invocation to interrupt. Its delegated work can
+  // still be running, and cancelling it need not trigger another parent Stop.
+  const background = waitingWork(turn);
+  return !!background && interruptBackground(home, pending, background, call, closed);
+}
+
+function waitingWork(turn: VisibleTurn) {
+  if (turn.nextInput !== undefined) return;
+  if (turn.waitingPlanner !== undefined)
+    return { ...turn, plannerStep: turn.waitingPlanner, commands: [...turn.commands] };
+  if (turn.plannerStep !== undefined && turn.terminal === "DONE") return { ...turn, commands: [] };
 }
 
 async function publish(root: string, pending: Pending, value: object) {
@@ -354,6 +423,7 @@ async function publish(root: string, pending: Pending, value: object) {
     }
     // The link commits the receipt. Locked cleanup files must not change that outcome.
     await unlink(join(root, "pending", name)).catch(() => {});
+    await unlink(backgroundStopPath(root, pending)).catch(() => {});
     for (const reason of reasons)
       await unlink(notice(join(root, "pending"), requestId, conversationId, reason)).catch(
         () => {},
@@ -481,7 +551,7 @@ function plannerTag(turn: VisibleTurn) {
   return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
-// Read the transcript once per poll and only after a Stop for this request.
+// Recheck only a recorded Stop or an outstanding background cancellation.
 export async function recheckStop(home: string, receipt: Receipt): Promise<void> {
   const { conversationId, requestId } = receipt;
   if (!isId(conversationId) || !isId(requestId)) return;
@@ -495,7 +565,10 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
       if (tag !== undefined) return { reason, marked: tag === "marked", tag };
     }),
   );
-  if (!notices.some(Boolean)) return;
+  const backgroundStop = await readFile(backgroundStopPath(root, receipt), "utf8").catch(
+    () => undefined,
+  );
+  if (!notices.some(Boolean) && !backgroundStop) return;
   const pending = await binding(join(dir, requestId + ".json"), requestId);
   if (pending?.conversationId !== conversationId) return;
   const turn = await readTurn(transcriptPath(home, conversationId), pending, home).catch(
@@ -517,6 +590,13 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
     const value = await outcome(home, pending, turn, event.reason, needsEvidence, true);
     if (value) return publish(root, pending, value);
   }
+  const background = backgroundStop && waitingWork(turn);
+  if (
+    backgroundStop &&
+    background &&
+    (await backgroundCancelled(home, pending, background, backgroundStop))
+  )
+    await publish(root, pending, { status: "cancelled", reply: "" });
 }
 
 async function complete(home: string, pending: Pending, reason: Reason, marked: boolean) {

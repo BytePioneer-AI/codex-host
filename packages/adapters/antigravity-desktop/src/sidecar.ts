@@ -19,7 +19,7 @@ import { localHub, sendHubTurn, readMenu, type HubCall } from "./desktop-hub.js"
 import { discardAbandonedPreparations, publish, submission } from "./submission.js";
 import { hasSkillReference, type ConversationMetadata } from "./skills.js";
 import { executorBoundary, transcriptOnly } from "./cancel.js";
-import { canCancel, finishBinding, recheckStop } from "./stop.js";
+import { interrupt, finishBinding, recheckStop } from "./stop.js";
 import { pipeVersion } from "./pipe.js";
 import { result } from "./receipt.js";
 import { boundImport, resumeSource, importedBoundary } from "./native-import.js";
@@ -438,16 +438,7 @@ export async function serve(
       const receipt = { conversationId, requestId };
       await recheckStop(home, receipt);
       const call = hub ?? (await localHub(home));
-      if (!(await canCancel(home, receipt)) || closed()) throw failure("invalidState");
-      // Match the Desktop interrupt command. Do not force-stop the tree or kill background tasks.
-      const response = await call("CancelCascadeInvocation", { cascadeId: conversationId });
-      if (
-        !response ||
-        typeof response !== "object" ||
-        Array.isArray(response) ||
-        "error" in response
-      )
-        throw failure("protocolError");
+      if (!(await interrupt(home, receipt, call, closed))) throw failure("invalidState");
       return receipt;
     } finally {
       sending.delete(conversationId);

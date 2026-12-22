@@ -474,6 +474,42 @@ it("matches idle summaries to logical steps across streamed updates and numberin
           expect(await client.history(id, home, "align")).toMatchObject([
             { requestId: "step-0", text: "first" },
           ]);
+          // Both the full trajectory and the clipped suffix can span four steps.
+          const dir = join(home, ".gemini", "antigravity", "conversations");
+          await mkdir(dir);
+          const native = new DatabaseSync(join(dir, id + ".db"));
+          try {
+            native.exec(`
+              CREATE TABLE trajectory_meta(cascade_id TEXT);
+              CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);
+            `);
+            native.prepare("INSERT INTO trajectory_meta VALUES (?)").run(id);
+            // CortexStep.user_input (19), text (2).
+            const payload = Buffer.from([154, 1, 7, 18, 5, ...Buffer.from("first")]);
+            const insert = native.prepare("INSERT INTO steps VALUES (?,14,?)");
+            insert.run(0, payload);
+            const tail = { ...answer, step_index: 3 };
+            await save([...rows, tail]);
+            expect(await client.history(id, home, "align")).toMatchObject([
+              { requestId: "step-0", text: "first" },
+              { requestId: "step-0-2", text: "last" },
+            ]);
+            await save([rows.at(-1)!, tail]);
+            await expect(client.history(id, home, "align")).rejects.toMatchObject({
+              code: "sessionBusy",
+            });
+            await save([{ ...rows[0], content: "<USER_REQUEST>\nfirst\n</USER_REQUEST>" }, tail]);
+            expect(await client.history(id, home, "align")).toMatchObject([
+              { requestId: "step-0", text: "first" },
+            ]);
+            // A second native input may have identical text.
+            insert.run(2, payload);
+            await expect(client.history(id, home, "align")).rejects.toMatchObject({
+              code: "sessionBusy",
+            });
+          } finally {
+            native.close();
+          }
         }
       }
       const requestId = randomUUID();

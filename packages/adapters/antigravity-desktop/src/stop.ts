@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { link, readFile, readdir, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -6,7 +6,13 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type { Receipt } from "./bridge.js";
-import { executorConfirms, latestInput, missingConversation, systemNotice } from "./cancel.js";
+import {
+  continuationNotice,
+  executorConfirms,
+  latestInput,
+  missingConversation,
+} from "./cancel.js";
+import { confirmedDaemon } from "./native-tools.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { relocatedInput } from "./native-acceptance.js";
@@ -178,6 +184,7 @@ async function readTurn(path: string, pending: Pending, home: string) {
   let position = 0;
   let matched = false;
   let inputStep = -1;
+  const children = new Map<number, string>();
   let plannerStep: number | undefined;
   const reminders: number[] = [];
   // Only a completed planner without tools can produce a reply, including empty text.
@@ -212,13 +219,30 @@ async function readTurn(path: string, pending: Pending, home: string) {
             // A later App input closes the previous transcript slice. It must
             // never make the new request a target for the old interrupt.
             const peer = peerHeader(step);
-            if (peer && (await systemNotice(home, pending.conversationId, step.step_index, peer)))
+            const notice =
+              peer &&
+              (await continuationNotice(
+                home,
+                pending.conversationId,
+                inputStep,
+                step.step_index,
+                peer,
+              ));
+            if (notice === "system") continue;
+            if (peer && notice === "child") {
+              children.set(step.step_index, peer);
+              plannerStep = undefined;
+              reply = undefined;
+              terminal = undefined;
+              reminders.length = 0;
               continue;
+            }
             if (peer || (step.type === "USER_INPUT" && step.source === "USER_EXPLICIT"))
               return {
                 reply,
                 terminal,
                 inputStep,
+                children,
                 plannerStep,
                 reminders,
                 nextInput: step.step_index,
@@ -248,7 +272,19 @@ async function readTurn(path: string, pending: Pending, home: string) {
         const planner = step.type === "PLANNER_RESPONSE" && step.source === "MODEL";
         if (step.status === "RUNNING") {
           const placeholder = step.type === "GENERIC" && step.source === "MODEL";
-          runningSteps.set(step.step_index, placeholder ? "placeholder" : "step");
+          const daemon =
+            placeholder &&
+            typeof step.content === "string" &&
+            step.content
+              .split(/\r?\n/u)
+              .includes(
+                "Tool is running as a background task with task id: " +
+                  pending.conversationId +
+                  "/task-" +
+                  step.step_index,
+              ) &&
+            (await confirmedDaemon(home, pending.conversationId, step.step_index));
+          if (!daemon) runningSteps.set(step.step_index, placeholder ? "placeholder" : "step");
         } else if (step.status === "DONE" || step.status === "ERROR" || step.status === "CANCELED")
           runningSteps.delete(step.step_index);
         // DONE can close a tool request before the planner has written its final text.
@@ -279,7 +315,7 @@ async function readTurn(path: string, pending: Pending, home: string) {
     lines.close();
     input.destroy();
   }
-  if (matched) return { reply, terminal, inputStep, plannerStep, reminders };
+  if (matched) return { reply, terminal, inputStep, children, plannerStep, reminders };
 }
 
 // The Hub targets an entire conversation. Require the request's own native
@@ -301,7 +337,7 @@ export async function canCancel(home: string, receipt: Receipt) {
     if (turn.nextInput !== undefined || turn.terminal === "CANCELED" || turn.terminal === "ERROR")
       return false;
     if (await result(root, receipt, "")) return false;
-    return latestInput(home, pending, turn.inputStep);
+    return latestInput(home, pending, turn.inputStep, turn.children);
   }
   return false;
 }
@@ -446,6 +482,14 @@ function deferredTerminal(pending: Pending, turn: VisibleTurn, reason: Reason) {
     : turn.plannerStep !== undefined;
 }
 
+// Transcript-only follow-ups have no executor record. Bind an unmarked live
+// Stop to its exact answer, including when a revert reuses a step number.
+function plannerTag(turn: VisibleTurn) {
+  if (turn.plannerStep === undefined) return;
+  const fields = [turn.inputStep, turn.plannerStep, turn.terminal, turn.reply];
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
+
 // Read the transcript once per poll and only after a Stop for this request.
 export async function recheckStop(home: string, receipt: Receipt): Promise<void> {
   const { conversationId, requestId } = receipt;
@@ -457,7 +501,7 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
       const tag = await readFile(notice(dir, requestId, conversationId, reason), "utf8").catch(
         () => undefined,
       );
-      if (tag === "" || tag === "marked") return { reason, marked: tag === "marked" };
+      if (tag !== undefined) return { reason, marked: tag === "marked", tag };
     }),
   );
   if (!notices.some(Boolean)) return;
@@ -476,8 +520,9 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
     )
       continue;
     const needsEvidence = followUp(pending) && !event.marked;
-    if (event.reason === "normal" && needsEvidence && pending.executorBoundary === undefined)
-      continue;
+    if (event.reason === "normal" && needsEvidence && pending.executorBoundary === undefined) {
+      if (event.tag !== plannerTag(turn)) continue;
+    } else if (!event.marked && event.tag !== "") continue;
     const value = await outcome(home, pending, turn, event.reason, needsEvidence, true);
     if (value) return publish(root, pending, value);
   }
@@ -489,6 +534,7 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
   const needsEvidence = followUp(pending) && !marked;
   // A later App input can appear while waiting for the final planner message.
   let sawInput = false;
+  let confirmed: { value: object; turn: VisibleTurn } | undefined;
   const pauses = [0, 50, 150, 300];
   for (const [index, pause] of pauses.entries()) {
     if (pause) await delay(pause);
@@ -510,12 +556,24 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
       needsEvidence,
       index === pauses.length - 1,
     );
-    if (value) return publish(root, pending, value);
+    if (value) {
+      confirmed = { value, turn };
+      break;
+    }
   }
-  // A later answer alone cannot identify an unmarked normal Stop.
-  if (reason === "normal" && needsEvidence && pending.executorBoundary === undefined) return;
+  // Save the correlated Stop first so a failed receipt write can be retried
+  // without requiring a second callback from the App.
   const file = notice(join(root, "pending"), pending.requestId, pending.conversationId, reason);
-  // Do not downgrade an already matched notice when a stale callback also arrives.
-  await writeFile(file, marked ? "marked" : "", { flag: marked ? "w" : "a", mode: 0o600 });
-  if (await result(root, pending, "")) await unlink(file).catch(() => {});
+  if (reason === "normal" && needsEvidence && pending.executorBoundary === undefined) {
+    const tag = confirmed && plannerTag(confirmed.turn);
+    if (!tag) return;
+    await writeFile(file, tag, { flag: "wx", mode: 0o600 }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "EEXIST") throw err;
+    });
+  } else {
+    // Do not downgrade a marked notice when a stale callback also arrives.
+    await writeFile(file, marked ? "marked" : "", { flag: marked ? "w" : "a", mode: 0o600 });
+  }
+  if (await result(root, pending, "", false)) await unlink(file).catch(() => {});
+  else if (confirmed) await publish(root, pending, confirmed.value);
 }

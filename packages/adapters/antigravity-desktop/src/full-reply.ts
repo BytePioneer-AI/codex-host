@@ -4,13 +4,14 @@ import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import type { Receipt } from "./bridge.js";
 import { dataRoot, transcriptPath } from "./paths.js";
-import { turnInput } from "./transcript-step.js";
+import { peerHeader, turnInput } from "./transcript-step.js";
+import { continuationNotice } from "./cancel.js";
 
 type Step = Record<string, unknown>;
 
 // A step number can be reused after a revert. Locate the marked request
 // independently in each log and retain only its final public model answer.
-async function answer(path: string, { conversationId, requestId }: Receipt) {
+async function answer(home: string, path: string, { conversationId, requestId }: Receipt) {
   if (relative(path, await realpath(path)) || !(await lstat(path)).isFile()) return;
   const stream = createReadStream(path, { encoding: "utf8" });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
@@ -29,7 +30,20 @@ async function answer(path: string, { conversationId, requestId }: Receipt) {
         continue;
       }
       if (!input || message === "reminder") continue;
-      if (message === "boundary") break;
+      if (message === "boundary") {
+        const peer = peerHeader(step);
+        const notice =
+          peer &&
+          (await continuationNotice(
+            home,
+            conversationId,
+            Number(input.step_index),
+            Number(step.step_index),
+            peer,
+          ));
+        if (!notice) break;
+        if (notice === "system") continue;
+      }
       final = step;
     }
   } finally {
@@ -63,7 +77,7 @@ export async function fullReply(root: string, receipt: Receipt, reply: string) {
   const home = join(root, "../../../../..");
   if (relative(root, dataRoot(home))) return;
   const path = transcriptPath(home, receipt.conversationId);
-  const visible = await answer(path, receipt);
+  const visible = await answer(home, path, receipt);
   if (
     visible?.content !== reply ||
     !Array.isArray(visible.final.truncated_fields) ||
@@ -71,7 +85,7 @@ export async function fullReply(root: string, receipt: Receipt, reply: string) {
   )
     return;
 
-  const full = await answer(join(dirname(path), "transcript_full.jsonl"), receipt);
+  const full = await answer(home, join(dirname(path), "transcript_full.jsonl"), receipt);
   if (!full || full.final.truncated_fields !== undefined) return;
   for (const key of ["step_index", "type", "source", "status", "created_at"]) {
     if (visible.input[key] !== full.input[key] || visible.final[key] !== full.final[key]) return;

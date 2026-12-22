@@ -526,7 +526,7 @@ describe("Antigravity Desktop public session", () => {
     expect(await out.next()).toMatchObject({ done: true });
   });
 
-  it("preserves native cancellation and ends a failed wait with a redacted diagnostic", async () => {
+  it("keeps native cancellation durable and a receipt read error temporary", async () => {
     const { adapter, bridge, pending, ref } = desktop();
     const session = accepted(await adapter.open({ kind: "create", cwd }));
     const iterator = session.outputs[Symbol.asyncIterator]();
@@ -538,17 +538,18 @@ describe("Antigravity Desktop public session", () => {
     });
     const cancelled = await events(iterator);
     expect(cancelled.at(-2)).toEqual({ type: "usage.history", complete: true });
+    expect(cancelled.at(-1)).not.toHaveProperty("ephemeral");
     expect(cancelled.at(-1)).toMatchObject({ outcome: { status: "cancelled" } });
     let acceptedId: string | undefined;
     bridge.wait = async (id) => {
       acceptedId = id;
-      throw new Error("Bearer PRIVATE");
+      throw Object.assign(new Error("Bearer PRIVATE"), { code: "EPERM" });
     };
     accepted(await session.execute({ ...prompt, turnId: hostTurnIdSchema.parse("retry") }));
     const failed = await events(iterator);
     expect(failed.at(-2)).toEqual({ type: "usage.history", complete: false });
-    expect(failed.at(-1)).not.toHaveProperty("ephemeral");
     expect(failed.at(-1)).toMatchObject({
+      ephemeral: true,
       nativeTurnRef: { nativeTurnKey: acceptedId },
       outcome: { status: "failed", error: { message: "Bearer [redacted]" } },
     });
@@ -561,7 +562,11 @@ describe("Antigravity Desktop public session", () => {
       reply: "late",
       requests: [{ requestId: acceptedId + "/0", inputTokens: 12, outputTokens: 4 }],
     });
-    accepted(await session.readSnapshot());
+    expect(accepted(await session.readSnapshot()).turns.at(-1)).toMatchObject({
+      nativeTurnRef: { nativeTurnKey: acceptedId },
+      outcome: { status: "succeeded" },
+      items: [{ item: { text: "late" } }],
+    });
     await adapter.close();
     expect((await iterator.next()).value).toMatchObject({
       event: { type: "usage.request", request: { requestId: acceptedId + "/0", historical: true } },
@@ -570,6 +575,22 @@ describe("Antigravity Desktop public session", () => {
       event: { type: "usage.history", complete: true },
     });
     expect(await iterator.next()).toMatchObject({ done: true });
+  });
+
+  it("preserves a failed native receipt across replay", async () => {
+    const { adapter, pending } = desktop();
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    accepted(await session.execute(prompt));
+    pending.resolve({ status: "failed", reply: "" });
+    const output = await events(session.outputs[Symbol.asyncIterator]());
+    const turn = accepted(await session.readSnapshot()).turns[0]!;
+    expect(output.at(-1)).not.toHaveProperty("ephemeral");
+    expect(output.at(-1)).toMatchObject({
+      nativeTurnRef: turn.nativeTurnRef,
+      outcome: { status: "failed" },
+    });
+    expect(turn.outcome.status).toBe("failed");
+    await adapter.close();
   });
 
   it("does not persist a local wait timeout over a later successful native turn", async () => {
@@ -588,6 +609,7 @@ describe("Antigravity Desktop public session", () => {
     expect((await events(iterator)).at(-1)).toMatchObject({
       type: "turn.completed",
       ephemeral: true,
+      nativeTurnRef: { nativeTurnKey: requestId },
       outcome: { status: "failed", error: { code: "unavailable" } },
     });
     (await bridge.history(ref.nativeSessionId, cwd)).push({

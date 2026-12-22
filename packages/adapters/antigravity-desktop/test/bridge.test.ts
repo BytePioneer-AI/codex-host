@@ -758,15 +758,13 @@ it("extends a live turn on task progress and reconciles a late Stop after an idl
       tool_calls: [{ name }],
     })),
   ];
-  const write = (n: number) =>
-    writeFile(
-      file,
-      rows
-        .slice(0, n)
-        .map((row, step_index) => JSON.stringify({ step_index, status: "DONE", ...row }))
-        .join("\n"),
-    );
-  await write(3);
+  const log = (n: number) =>
+    rows
+      .slice(0, n)
+      .map((row, i) => JSON.stringify({ step_index: i + 1, status: "DONE", ...row }))
+      .join("\n");
+  const prefix = JSON.stringify({ step_index: 0, type: "TOOL_RESULT", content: "a".repeat(4096) });
+  await writeFile(file, prefix + "\n" + log(3));
   const names: string[] = [];
   let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -777,13 +775,22 @@ it("extends a live turn on task progress and reconciles a late Stop after an idl
   try {
     await expect.poll(() => names, { timeout: 1200 }).toEqual(["first"]);
     now += 20 * 60_000;
-    await write(4);
+    // The writer trims the prefix and keeps the original request and first tool.
+    await writeFile(file, log(4));
     await expect.poll(() => names, { timeout: 1200 }).toEqual(["first", "second"]);
     now += 15 * 60_000;
-    await write(5);
+    await writeFile(file + ".new", log(5));
+    await rename(file + ".new", file);
     await expect.poll(() => names, { timeout: 1200 }).toEqual(["first", "second", "third"]);
+    // An in-place rewrite with the same suffix must not inherit the previous match.
+    const other = { ...rows.at(-1), step_index: 6, tool_calls: [{ name: "unrelated" }] };
+    await writeFile(
+      file,
+      log(5).replace(first.requestId, randomUUID()) + "\n" + JSON.stringify(other),
+    );
     now += 31 * 60_000;
     expect(await wait).toMatchObject({ code: "unavailable", waitExpired: true });
+    expect(names).toEqual(["first", "second", "third"]);
   } finally {
     abort.abort();
     await wait;
@@ -1891,6 +1898,45 @@ function systemPayload(header: string, kind: string) {
   ]);
   return Buffer.concat([Buffer.from([146, 7, body.length]), body]);
 }
+
+it("continues live tools past a verified system notice and stops at an agent message", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(3500);
+  const { requestId } = await client.start(
+    { cwd: home, text: "test", model: "flash_lite" },
+    signal,
+  );
+  await finish();
+  const db = await nativeConversation();
+  try {
+    db.exec(
+      "ALTER TABLE steps ADD COLUMN status INTEGER; ALTER TABLE steps ADD COLUMN metadata BLOB",
+    );
+    const header = "[Message] sender=system priority=MESSAGE_PRIORITY_LOW content=";
+    const insert = db.prepare("INSERT INTO steps VALUES(?,?,101,3,X'1805')");
+    insert.run(1, systemPayload(header, "system"));
+    insert.run(3, systemPayload(header, "agent_message"));
+    const message = { type: "SYSTEM_MESSAGE", source: "SYSTEM", content: header + "info" };
+    const planner = { type: "PLANNER_RESPONSE", source: "MODEL" };
+    await writeFile(
+      transcriptPath(home, app),
+      [
+        { type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0] },
+        message,
+        { ...planner, tool_calls: [{ name: "search" }] },
+        message,
+        { ...planner, tool_calls: [{ name: "unrelated" }] },
+      ]
+        .map((s, step_index) => JSON.stringify({ ...s, status: "DONE", step_index }))
+        .join("\n"),
+    );
+    const names: string[] = [];
+    await client.wait(requestId, signal, (name) => names.push(name));
+    expect(names).toEqual(["search"]);
+  } finally {
+    db.close();
+  }
+});
 
 it("does not treat a Desktop system notice as an independent agent invocation", async () => {
   const file = transcriptPath(home, app);

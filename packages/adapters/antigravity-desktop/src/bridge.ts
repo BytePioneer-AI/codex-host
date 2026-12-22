@@ -1,15 +1,16 @@
 import type { HostUsageRequest } from "@codexhost/harness-adapter";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { stat, realpath, open } from "node:fs/promises";
 import { relative, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { call, failure, pipeVersion } from "./pipe.js";
+import { continuationNotice } from "./cancel.js";
 import { finishBinding, recheckStop } from "./stop.js";
 import { storedSession, recoverThread, submission } from "./submission.js";
 import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
 import { toolNames } from "./tool-calls.js";
-import { turnInput } from "./transcript-step.js";
+import { peerHeader, turnInput } from "./transcript-step.js";
 import { snapshotHistory, visibleHistory } from "./native-import.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 
@@ -89,11 +90,15 @@ function turnProgress(
 ) {
   const path = transcriptPath(home, conversationId);
   const freshTools = toolNames();
+  const seen = new Set<string>();
   let offset = 0;
-  let matched = false;
+  let inputStep: number | undefined;
+  let markerOffset = -1;
+  let cursor: { dev: number; ino: number; mtimeMs: number; tail: Buffer } | undefined;
   let closed = false;
   const marker = "[codexhost:" + id + "]";
-  function observe(line: Buffer, next: number, terminated: boolean) {
+  const token = Buffer.from(marker);
+  async function observe(line: Buffer, next: number, terminated: boolean) {
     let step;
     try {
       step = JSON.parse(line.toString("utf8"));
@@ -106,10 +111,24 @@ function turnProgress(
     if (!Number.isSafeInteger(step?.step_index)) return;
     const message = turnInput(step, conversationId, marker);
     if (message === "request" || message === "boundary") {
-      if (matched) closed = true;
-      else matched = message === "request";
+      if (inputStep !== undefined) {
+        const peer = peerHeader(step);
+        if (
+          !peer ||
+          !(await continuationNotice(home, conversationId, inputStep, step.step_index, peer))
+        )
+          closed = true;
+      } else if (message === "request") {
+        inputStep = step.step_index;
+        const index = line.indexOf(token);
+        markerOffset = index < 0 ? -1 : next - Number(terminated) - line.length + index;
+      }
     }
-    if (!matched || closed) return;
+    if (inputStep === undefined || closed) return;
+    // Replaying a trimmed or replaced log must not extend the idle deadline.
+    const key = createHash("sha256").update(line).digest("hex");
+    if (seen.has(key)) return;
+    seen.add(key);
     if (
       notify &&
       step?.type === "PLANNER_RESPONSE" &&
@@ -122,11 +141,39 @@ function turnProgress(
   }
   return async () => {
     if (closed) return;
-    const { size } = await stat(path);
-    if (size <= offset || relative(path, await realpath(path))) return;
+    const current = await stat(path);
+    if (
+      cursor &&
+      current.size === offset &&
+      current.dev === cursor.dev &&
+      current.ino === cursor.ino &&
+      current.mtimeMs === cursor.mtimeMs
+    )
+      return;
+    if (relative(path, await realpath(path))) return;
     const file = await open(path, "r");
     let activity = false;
     try {
+      const { dev, ino, size, mtimeMs } = await file.stat();
+      // A trim and append between polls can leave a longer file at the same inode.
+      const sample = async (position: number, length: number) => {
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, position);
+        return buffer.subarray(0, bytesRead);
+      };
+      if (
+        !cursor ||
+        dev !== cursor.dev ||
+        ino !== cursor.ino ||
+        size <= offset ||
+        !cursor.tail.equals(await sample(offset - cursor.tail.length, cursor.tail.length)) ||
+        (inputStep !== undefined &&
+          (markerOffset < 0 || !token.equals(await sample(markerOffset, token.length))))
+      ) {
+        offset = 0;
+        inputStep = undefined;
+      }
+      if (size === offset) return;
+      cursor = undefined;
       // Keep only the current line's byte fragments, including split UTF-8 sequences.
       const parts: Buffer[] = [];
       let start = offset;
@@ -142,7 +189,11 @@ function turnProgress(
           from = end < 0 ? bytesRead : end + 1;
           if (end < 0 && start + from < size) break;
           if (
-            observe(parts.length === 1 ? parts[0]! : Buffer.concat(parts), start + from, end >= 0)
+            await observe(
+              parts.length === 1 ? parts[0]! : Buffer.concat(parts),
+              start + from,
+              end >= 0,
+            )
           )
             activity = true;
           if (closed) return activity;
@@ -150,6 +201,8 @@ function turnProgress(
         }
         start += bytesRead;
       }
+      const length = Math.min(256, offset);
+      cursor = { dev, ino, mtimeMs, tail: await sample(offset - length, length) };
     } finally {
       await file.close();
     }

@@ -216,11 +216,29 @@ it.each(["pending", "temp"])(
       );
       await expect(stop()).rejects.toMatchObject({ code: "ENOSPC" });
       await expect(result()).rejects.toMatchObject({ code: "ENOENT" });
-    }
-    await stop();
+      await recheck();
+      expect(await readdir(dirname(pending))).toEqual([]);
+    } else await stop();
     expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
   },
 );
+
+it("retries only the follow-up planner confirmed by the live transcript-only Stop", async () => {
+  await bind({ afterLines: 1 });
+  await steps(model, input, model);
+  vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error("Busy"), { code: "EBUSY" }));
+  await expect(stop()).rejects.toMatchObject({ code: "EBUSY" });
+  await steps(model, input, { ...model, content: "replaced" });
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
+  await steps(model, input, model, { ...model, content: "other" });
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
+  await steps(model, input, model);
+  await recheck();
+  expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+  expect(await readdir(dirname(pending))).toEqual([]);
+});
 
 it("publishes only the final visible reply once, including simultaneous Stop calls", async () => {
   await steps(

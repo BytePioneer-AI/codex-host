@@ -12,13 +12,21 @@ import {
   sessionImportTitle,
 } from "@codexhost/harness-adapter/session-import";
 import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
+import { metadataFields } from "./desktop-fields.js";
+import { withConversation } from "./native-acceptance.js";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { boundAnswer, recheckStop } from "./stop.js";
 import { storedSession, savedPrompts } from "./submission.js";
 import { toolNames } from "./tool-calls.js";
 import { matchesInput, peerHeader, sdkReminder, taskNotification } from "./transcript-step.js";
-import { boundTrajectory, executorConfirms, systemNotice, peerAfterAnswer } from "./cancel.js";
+import {
+  boundTrajectory,
+  executorConfirms,
+  missingConversation,
+  continuationNotice,
+  peerAfterAnswer,
+} from "./cancel.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -301,6 +309,35 @@ function busy() {
   return Object.assign(new Error("Cannot confirm an idle Desktop turn."), { code: "sessionBusy" });
 }
 
+// A sparse suffix may span the full summary after a numbering reset. Verify
+// its first explicit input against the conversation that owns the transcript.
+async function sparsePrefix(home: string, id: string, first: DesktopTurn, inputs: number) {
+  // Legacy log-only profiles have no trajectory. Native imports require one.
+  if (await missingConversation(home, id)) return true;
+  return withConversation(home, id, (db) => {
+    const row = db
+      .prepare(
+        "SELECT idx, CASE WHEN length(step_payload) <= 1048576 THEN step_payload END AS payload, " +
+          "(SELECT count(*) FROM steps WHERE step_type=14) AS inputs " +
+          "FROM steps WHERE step_type=14 ORDER BY idx LIMIT 1",
+      )
+      .get();
+    // A reset can overwrite an old index in SQLite, but extra native inputs
+    // indicate missing history even if the same prompt was submitted twice.
+    if (
+      typeof row?.idx !== "number" ||
+      first.requestId !== "step-" + row.idx ||
+      typeof row.inputs !== "number" ||
+      row.inputs > inputs ||
+      !(row.payload instanceof Uint8Array)
+    )
+      return false;
+    const input = metadataFields(row.payload, [19], true)?.get(19);
+    const text = input && metadataFields(input, [2], true)?.get(2);
+    return !!text && Buffer.from(text).toString("utf8").trim() === first.text.trim();
+  });
+}
+
 async function readHistory(home: string, id: string, mode: "live" | "settled" | "align") {
   const snapshot = mode !== "live";
   const path = transcriptPath(home, id);
@@ -311,6 +348,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
     const turns: DesktopTurn[] = [];
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
+    let inputStep = -1;
     let planner = -1;
     const reminders: number[] = [];
     let hiddenPeer = false;
@@ -319,6 +357,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
     let firstStep = -1;
     let afterStep = -1;
     let earlierSteps = 0;
+    let inputs = 0;
     let segmentStart = 0;
     let stepSpan = 0;
     const turnSteps = new Set<number>();
@@ -349,6 +388,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
         const system = s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM";
         const user = s.type === "USER_INPUT" && s.source === "USER_EXPLICIT";
         if (snapshot) {
+          if (user) inputs++;
           if (!afterLines) firstStep = s.step_index;
           afterLines++;
           // Stream updates share a logical index. Desktop may restart numbering on a new input.
@@ -378,7 +418,20 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           const receipt = marked ? await importedReceipt(home, id, key) : undefined;
           if (system && !receipt) {
             const peer = peerHeader(s);
-            if (peer && (await systemNotice(home, id, s.step_index, peer))) continue;
+            const notice =
+              peer &&
+              (await continuationNotice(home, id, turn ? inputStep : -1, s.step_index, peer));
+            if (notice === "system") continue;
+            if (notice === "child" && turn) {
+              planner = -1;
+              reminders.length = 0;
+              if (!hasReceipt) {
+                pending = "active";
+                turn.reply = "";
+                turn.status = "failed";
+              }
+              continue;
+            }
             if (peer && (turn || hiddenPeer)) {
               if (
                 turn &&
@@ -421,6 +474,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           }
           finishUsage();
           hiddenPeer = false;
+          inputStep = s.step_index;
           planner = -1;
           reminders.length = 0;
           // A clipped prefix may contain an earlier occurrence of any restarted index.
@@ -513,8 +567,14 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
       const [row] = await summaries(home, id).catch(() => []);
       // A clipped prefix followed by a numbering reset can make a later App
       // input look like the original step-0. Never reassign that mapped key.
-      if (checkPrefix && typeof row?.step_count === "number" && row.step_count > stepSpan)
-        throw busy();
+      if (checkPrefix && typeof row?.step_count === "number") {
+        if (row.step_count > stepSpan) throw busy();
+        if (
+          row.step_count > earlierSteps + turnSteps.size &&
+          !(await sparsePrefix(home, id, turns[0]!, inputs))
+        )
+          throw busy();
+      }
       if (row && running(row) !== false) pending = "active";
     }
     if (snapshot && pending) {

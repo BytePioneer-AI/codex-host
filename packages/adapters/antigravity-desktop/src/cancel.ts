@@ -2,6 +2,8 @@ import { lstat, realpath, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { dataRoot, isId } from "./paths.js";
+import { metadataFields } from "./desktop-fields.js";
+import { hasBlockingWork, spawnedHere } from "./native-tools.js";
 import { call } from "./pipe.js";
 import { withConversation } from "./native-acceptance.js";
 
@@ -14,50 +16,6 @@ export function executorBoundary(home: string, conversationId: string) {
       ? index
       : undefined;
   });
-}
-
-// Only top-level protobuf fields count. Nested messages can contain the same tags.
-function metadataFields(data: Uint8Array, fields: number[]): Map<number, number> | undefined;
-function metadataFields(
-  data: Uint8Array,
-  fields: number[],
-  bytes: true,
-): Map<number, Uint8Array> | undefined;
-function metadataFields(data: Uint8Array, fields: number[], bytes = false) {
-  let offset = 0;
-  function integer() {
-    let value = 0;
-    for (let shift = 0; shift < 53; shift += 7) {
-      const byte = data[offset++];
-      if (byte === undefined) break;
-      value += (byte & 127) * 2 ** shift;
-      if (byte < 128 && Number.isSafeInteger(value)) return value;
-    }
-    throw new Error("Invalid Desktop metadata");
-  }
-  const values = new Map<number, number | Uint8Array>();
-  while (offset < data.length) {
-    const tag = integer();
-    if (tag < 8 || tag > 0xffffffff) return;
-    const field = tag >>> 3;
-    const wire = tag & 7;
-    if (fields.includes(field)) {
-      if (wire !== (bytes ? 2 : 0) || values.has(field)) return;
-      const value = integer();
-      if (bytes) {
-        values.set(field, data.subarray(offset, offset + value));
-        offset += value;
-      } else values.set(field, value);
-    } else if (wire === 0) integer();
-    else if (wire === 1) offset += 8;
-    else if (wire === 2) {
-      const length = integer();
-      offset += length;
-    } else if (wire === 5) offset += 4;
-    else return;
-    if (offset > data.length) return;
-  }
-  return values;
 }
 
 function termination(data: Uint8Array) {
@@ -73,17 +31,21 @@ function systemMessage(payload: Uint8Array) {
   if (!fields) return;
   const kind = fields.get(3);
   const envelope = fields.get(4);
-  const sender = !kind && envelope && metadataFields(envelope, [3], true)?.get(3);
+  const address = envelope && metadataFields(envelope, [2, 3], true);
+  const sender = address?.get(3);
+  const recipient = address?.get(2);
   return {
     message: fields.get(1),
-    system: !!sender && Buffer.from(sender).equals(Buffer.from("system")),
+    system: !kind && !!sender && Buffer.from(sender).equals(Buffer.from("system")),
+    sender: sender && Buffer.from(sender).toString("utf8"),
+    recipient: recipient && Buffer.from(recipient).toString("utf8"),
     peer: !!kind && Buffer.from(kind).equals(Buffer.from("agent_message")),
   };
 }
 
 // Match the native event type and the same header as the transcript.
 // The visible body can be truncated. Quoted text in other fields is irrelevant.
-function confirmedMessage(db: DatabaseSync, step: number, header: string, kind: "system" | "peer") {
+function confirmedMessage(db: DatabaseSync, step: number, header: string) {
   const row = db
     .prepare(
       "SELECT metadata, step_payload FROM steps WHERE idx = ? AND step_type = 101 AND status = 3 " +
@@ -95,31 +57,47 @@ function confirmedMessage(db: DatabaseSync, step: number, header: string, kind: 
     metadataFields(row.metadata, [3])?.get(3) !== 5 ||
     !(row.step_payload instanceof Uint8Array)
   )
-    return false;
+    return;
   const event = systemMessage(row.step_payload);
-  return !!(event?.[kind] && event.message && Buffer.from(event.message).indexOf(header) === 0);
+  if (event?.message && Buffer.from(event.message).indexOf(header) === 0) return event;
 }
 
 function confirmedPeer(db: DatabaseSync, step: number, header: string) {
-  return confirmedMessage(db, step, header, "peer");
+  return confirmedMessage(db, step, header)?.peer === true;
 }
 
-// The same envelope is used for system notifications and agent invocations.
-// Require a stored system sender and no agent event type in addition to the visible header.
-export function systemNotice(home: string, id: string, step: number, header: string) {
-  if (!header.includes(" sender=system ")) return false;
-  return withConversation(home, id, (db) => confirmedMessage(db, step, header, "system"));
+export function continuationNotice(
+  home: string,
+  id: string,
+  input: number,
+  step: number,
+  header: string,
+) {
+  return withConversation(home, id, (db) => {
+    db.exec("BEGIN");
+    const event = confirmedMessage(db, step, header);
+    if (event?.system && header.includes(" sender=system ")) return "system";
+    if (
+      event?.peer &&
+      event.recipient === id &&
+      isId(event.sender) &&
+      event.sender !== id &&
+      header.includes(" sender=" + event.sender + " ") &&
+      spawnedHere(db, input, step, event.sender)
+    )
+      return "child";
+  });
 }
 
 export function boundTrajectory(home: string, id: string, requestId: string) {
   return withConversation(home, id, (db) => {
+    db.exec("BEGIN");
     const row = db
       .prepare(
         "SELECT trajectory_id,data,(SELECT max(idx) FROM steps) AS tail, " +
           "(SELECT max(idx) FROM steps WHERE step_type=14) AS lastInput, " +
           "(SELECT max(idx) FROM steps WHERE step_type IN (14,101) AND instr(step_payload,?)>0) AS input, " +
-          "(SELECT CASE WHEN length(data)<=1048576 THEN data END FROM executor_metadata ORDER BY idx DESC LIMIT 1) AS executor, " +
-          "(SELECT count(*) FROM steps WHERE status IS NULL OR status NOT IN (3,6,7)) AS active " +
+          "(SELECT CASE WHEN length(data)<=1048576 THEN data END FROM executor_metadata ORDER BY idx DESC LIMIT 1) AS executor " +
           "FROM trajectory_meta CROSS JOIN trajectory_metadata_blob WHERE length(data)<=1048576 LIMIT 2",
       )
       .all(Buffer.from("[codexhost:" + requestId + "]"));
@@ -133,7 +111,7 @@ export function boundTrajectory(home: string, id: string, requestId: string) {
       typeof owner.tail !== "number" ||
       typeof owner.input !== "number" ||
       (typeof owner.lastInput === "number" && owner.lastInput > owner.input) ||
-      owner.active !== 0
+      hasBlockingWork(db, id)
     )
       return;
     const end = termination(owner.executor);
@@ -193,8 +171,7 @@ export function missingConversation(home: string, id: string) {
   return absent(join(home, ".gemini", "antigravity", "conversations", id + ".db"));
 }
 
-// Legacy transcript-only profiles have no native databases. Only the live
-// fullyIdle hook can confirm their visible planner, never an old saved notice.
+// Legacy transcript-only profiles have no independent native executor evidence.
 export async function transcriptOnly(home: string, id: string) {
   return (
     (await missingConversation(home, id)) &&
@@ -204,7 +181,13 @@ export async function transcriptOnly(home: string, id: string) {
 
 // Stop and interrupt must both see the native inputs ahead of the transcript.
 // An executor may end before a later input, so only check through its own tail.
-function ownsSlice(db: DatabaseSync, marker: string, inputStep: number, through: number) {
+function ownsSlice(
+  db: DatabaseSync,
+  marker: string,
+  inputStep: number,
+  through: number,
+  children?: ReadonlyMap<number, string>,
+) {
   const rows = db
     .prepare(
       "SELECT idx, step_type, CASE WHEN length(step_payload) <= 1048576 THEN step_payload END AS payload " +
@@ -214,13 +197,28 @@ function ownsSlice(db: DatabaseSync, marker: string, inputStep: number, through:
   let found = false;
   for (const row of rows) {
     if (row.idx === inputStep) found = true;
-    else if (
-      row.step_type === 14 ||
-      !(row.payload instanceof Uint8Array) ||
-      Buffer.from(row.payload).includes("[codexhost:") ||
-      systemMessage(row.payload)?.peer !== false
-    )
-      return false;
+    else {
+      if (
+        row.step_type === 14 ||
+        !(row.payload instanceof Uint8Array) ||
+        Buffer.from(row.payload).includes("[codexhost:")
+      )
+        return false;
+      const event = systemMessage(row.payload);
+      if (!event) return false;
+      if (event.peer) {
+        if (typeof row.idx !== "number") return false;
+        const header = children?.get(row.idx);
+        if (
+          !header ||
+          !confirmedPeer(db, row.idx, header) ||
+          !isId(event.sender) ||
+          !header.includes(" sender=" + event.sender + " ") ||
+          !spawnedHere(db, inputStep, row.idx, event.sender)
+        )
+          return false;
+      }
+    }
   }
   return found;
 }
@@ -231,6 +229,7 @@ export async function latestInput(
   home: string,
   pending: { conversationId: string; marker: string; executorBoundary?: number },
   inputStep: number,
+  children?: ReadonlyMap<number, string>,
 ) {
   if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
   const { conversationId, marker } = pending;
@@ -238,7 +237,7 @@ export async function latestInput(
     return true;
   const matched = await withConversation(home, conversationId, (db) => {
     db.exec("BEGIN");
-    if (!ownsSlice(db, marker, inputStep, Number.MAX_SAFE_INTEGER)) return false;
+    if (!ownsSlice(db, marker, inputStep, Number.MAX_SAFE_INTEGER, children)) return false;
     const row = db
       .prepare(
         "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data " +
@@ -329,6 +328,7 @@ export async function executorConfirms(
     inputStep: number;
     nextInput?: number;
     peer?: string | undefined;
+    children?: ReadonlyMap<number, string>;
     plannerStep: number | undefined;
     reminders: number[];
     terminal: unknown;
@@ -376,7 +376,7 @@ export async function executorConfirms(
       if (nextInput !== undefined && end.lastStep >= nextInput) continue;
       if (typeof row.nextUser === "number" && end.lastStep >= row.nextUser) continue;
       if (reason === "cancelled")
-        return end.reason === 2 && ownsSlice(db, marker, inputStep, end.lastStep);
+        return end.reason === 2 && ownsSlice(db, marker, inputStep, end.lastStep, turn.children);
       // NO_TOOL_CALL or TERMINAL_STEP_TYPE with the same planner DONE (3) or ERROR (7).
       // A subsequent input in both stores closes the slice even if the App
       // is now busy on that newer turn. Never skip past intervening work.

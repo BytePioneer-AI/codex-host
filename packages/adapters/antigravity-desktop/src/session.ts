@@ -405,11 +405,10 @@ export class DesktopSession implements HarnessSession {
         this.#emit({
           type: "turn.completed",
           turnId,
-          // A local wait expiration has no native terminal outcome. A durable
-          // failure would mask the eventual successful receipt on every read.
-          ...(cause instanceof Error && "waitExpired" in cause && cause.waitExpired === true
-            ? { ephemeral: true as const }
-            : { nativeTurnRef: turnRef(ref, requestId) }),
+          // Only a verified receipt can establish a durable failure. A timeout
+          // or local read error must leave the native result recoverable.
+          nativeTurnRef: turnRef(ref, requestId),
+          ephemeral: true,
           outcome: { status: "failed", error: bridgeError(cause) },
         });
       }

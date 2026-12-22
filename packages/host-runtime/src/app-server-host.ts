@@ -2749,7 +2749,7 @@ export class AppServerHost {
     this.#unsubscribeDelegatedThreadActivity();
     this.#unsubscribeDelegatedThreadActivity = () => {};
     for (const threadId of this.#delegatedActivityOwned)
-      this.#options.delegatedThreadActivity?.clear(threadId);
+      this.#options.delegatedThreadActivity?.clear(threadId, this);
     this.#delegatedActivityOwned.clear();
     this.#releaseExtensionActivity();
     clearTimeout(this.#sectionReconcileTimer);
@@ -4941,8 +4941,12 @@ export class AppServerHost {
     ) {
       this.clientEvents.changed(parsed.params.threadId, parsed.method);
     }
-    if (isRecord(parsed) && typeof parsed.method === "string" && isRecord(parsed.params))
-      this.#asyncQuestions.observe(parsed.method, parsed.params as JsonObject);
+    if (isRecord(parsed) && typeof parsed.method === "string" && isRecord(parsed.params)) {
+      const asyncChanged = this.#asyncQuestions.observe(parsed.method, parsed.params as JsonObject);
+      if (asyncChanged && typeof parsed.params.threadId === "string") {
+        this.#syncOfficialDelegatedActivity(parsed.params.threadId);
+      }
+    }
     const observedAtMs = Date.now();
     let forwarded: JsonValue = parsed;
     if (isRecord(parsed) && typeof parsed.method === "string" && "id" in parsed) {
@@ -6179,6 +6183,7 @@ export class AppServerHost {
             throw new DelegationControlError("INVALID_ARGUMENT", errorMessage(error));
           } finally {
             this.clientEvents.changed(threadId, "codexhost/thread/questions/updated");
+            this.#syncOfficialDelegatedActivity(threadId);
           }
           if (accepted && pendingAsync) {
             const items = extractClientQuestionAnswerItems(
@@ -7486,6 +7491,7 @@ export class AppServerHost {
       );
     } finally {
       this.clientEvents.changed(input.threadId, "codexhost/thread/questions/updated");
+      this.#syncOfficialDelegatedActivity(input.threadId);
     }
     if (!accepted)
       throw new DelegationControlError("QUESTION_NOT_PENDING", "Question is no longer pending");
@@ -8202,7 +8208,7 @@ export class AppServerHost {
   #clearDelegatedActivity(threadId: string): void {
     this.#bumpDelegatedActivitySeq(threadId);
     this.#delegatedActivityOwned.delete(threadId);
-    this.#options.delegatedThreadActivity?.clear(threadId);
+    this.#options.delegatedThreadActivity?.clear(threadId, this);
   }
 
   #publishDelegatedActivity(
@@ -8213,7 +8219,7 @@ export class AppServerHost {
     },
   ): void {
     if (this.#closeRequested) return;
-    this.#options.delegatedThreadActivity?.update(threadId, state);
+    this.#options.delegatedThreadActivity?.update(threadId, state, this);
     if (state.running || state.pendingKind !== undefined)
       this.#delegatedActivityOwned.add(threadId);
     else this.#delegatedActivityOwned.delete(threadId);
@@ -8245,6 +8251,12 @@ export class AppServerHost {
   #officialPendingKindForThread(threadId: string): DelegatedThreadPendingKind | undefined {
     for (const entry of this.#officialPendingInteractionKinds.values()) {
       if (entry.threadId === threadId) return entry.kind;
+    }
+    if (
+      !this.#options.externalOnly &&
+      this.#asyncQuestions.pending(threadId, this.#asyncQuestionPrefix()).length > 0
+    ) {
+      return "question";
     }
     return this.#client.nativePendingInteractionKind(threadId);
   }

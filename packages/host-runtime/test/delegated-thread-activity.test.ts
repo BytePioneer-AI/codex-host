@@ -51,6 +51,17 @@ describe("DelegatedThreadActivity", () => {
     ]);
     // The original list rows are not mutated by the overlay.
     expect(rows[0]?.status).toEqual({ type: "notLoaded" });
+
+    // Closing one Host connection must not clear activity still owned by a sibling connection.
+    const hostA = {};
+    const hostB = {};
+    activity.update("shared-child", { running: true }, hostA);
+    activity.update("shared-child", { running: true, pendingKind: "question" }, hostB);
+    expect(activity.get("shared-child")).toEqual({ running: true, pendingKind: "question" });
+    activity.clear("shared-child", hostA);
+    expect(activity.get("shared-child")).toEqual({ running: true, pendingKind: "question" });
+    activity.clear("shared-child", hostB);
+    expect(activity.get("shared-child")).toBeUndefined();
   });
 });
 

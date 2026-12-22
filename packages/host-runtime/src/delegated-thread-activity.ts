@@ -15,12 +15,44 @@ export type DelegatedThreadActivityListener = (
   state: DelegatedThreadActivityState | undefined,
 ) => void;
 
+const DEFAULT_OWNER = {};
+
+const PENDING_KIND_PRIORITY: Record<DelegatedThreadPendingKind, number> = {
+  approval: 3,
+  "plan-review": 2,
+  question: 1,
+};
+
+function mergeOwnerStates(
+  owners: ReadonlyMap<object, DelegatedThreadActivityState> | undefined,
+): DelegatedThreadActivityState | undefined {
+  if (!owners || owners.size === 0) return undefined;
+  let running = false;
+  let pendingKind: DelegatedThreadPendingKind | undefined;
+  for (const state of owners.values()) {
+    if (state.running) running = true;
+    if (
+      state.pendingKind !== undefined &&
+      (pendingKind === undefined ||
+        PENDING_KIND_PRIORITY[state.pendingKind] > PENDING_KIND_PRIORITY[pendingKind])
+    ) {
+      pendingKind = state.pendingKind;
+    }
+  }
+  if (!running && pendingKind === undefined) return undefined;
+  return {
+    running: running || pendingKind !== undefined,
+    ...(pendingKind === undefined ? {} : { pendingKind }),
+  };
+}
+
 /**
  * Live state of delegated child Threads shared by the Host connections of one process.
- * The connection that owns a child's runtime publishes here; sibling connections use it
- * to project the same list status without opening a second copy of the child Session.
+ * Each connection publishes under its own owner identity so closing one connection
+ * never wipes activity still held by sibling connections.
  */
 export class DelegatedThreadActivity {
+  readonly #ownersByThread = new Map<string, Map<object, DelegatedThreadActivityState>>();
   readonly #states = new Map<string, DelegatedThreadActivityState>();
   readonly #listeners = new Set<DelegatedThreadActivityListener>();
 
@@ -28,22 +60,35 @@ export class DelegatedThreadActivity {
     return this.#states.get(threadId);
   }
 
-  /** Publish the owning connection's latest state; drops entries with neither fact. */
+  /** Publish the owning connection's latest state; drops entries when no owner holds facts. */
   update(
     threadId: string,
     state: {
       readonly running: boolean;
       readonly pendingKind?: DelegatedThreadPendingKind | undefined;
     },
+    owner: object = DEFAULT_OWNER,
   ): void {
     const pendingKind = state.pendingKind;
-    const next: DelegatedThreadActivityState | undefined =
+    const owned: DelegatedThreadActivityState | undefined =
       state.running || pendingKind !== undefined
         ? {
             running: state.running || pendingKind !== undefined,
             ...(pendingKind === undefined ? {} : { pendingKind }),
           }
         : undefined;
+    let owners = this.#ownersByThread.get(threadId);
+    if (owned === undefined) {
+      owners?.delete(owner);
+      if (owners && owners.size === 0) this.#ownersByThread.delete(threadId);
+    } else {
+      if (!owners) {
+        owners = new Map();
+        this.#ownersByThread.set(threadId, owners);
+      }
+      owners.set(owner, owned);
+    }
+    const next = mergeOwnerStates(this.#ownersByThread.get(threadId));
     const previous = this.#states.get(threadId);
     if (previous?.running === next?.running && previous?.pendingKind === next?.pendingKind) return;
     if (next === undefined) this.#states.delete(threadId);
@@ -57,8 +102,8 @@ export class DelegatedThreadActivity {
     }
   }
 
-  clear(threadId: string): void {
-    this.update(threadId, { running: false });
+  clear(threadId: string, owner: object = DEFAULT_OWNER): void {
+    this.update(threadId, { running: false }, owner);
   }
 
   subscribe(listener: DelegatedThreadActivityListener): () => void {

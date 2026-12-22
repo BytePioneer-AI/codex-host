@@ -153,7 +153,7 @@ body[data-ds-dark-theme] {
   --dsw-static-neutral-bluish-860: rgb(38, 38, 38);
   --dsw-static-neutral-bluish-875: rgb(36, 36, 36);
   --dsw-static-neutral-bluish-900: rgb(32, 32, 32);
-  --dsw-static-neutral-bluish-925: rgb(28, 28, 28);
+  --dsw-static-neutral-bluish-925: rgb(31, 31, 31);
   --dsw-static-neutral-bluish-950: rgb(24, 24, 24);
   --dsw-static-neutral-bluish-975: rgb(18, 18, 18);
   --dsw-static-red-100: rgb(254, 226, 226);
@@ -330,8 +330,8 @@ body[data-ds-dark-theme] {
   );
   --dsw-alias-label-document-preview: var(--dsw-static-neutral-bluish-300);
   --dsw-alias-bg-layer-1: var(--dsw-static-neutral-bluish-900);
-  --dsw-alias-bg-layer-2: var(--dsw-static-neutral-bluish-860);
-  --dsw-alias-bg-layer-3: var(--dsw-static-neutral-bluish-800);
+  --dsw-alias-bg-layer-2: var(--dsw-static-neutral-bluish-850);
+  --dsw-alias-bg-layer-3: rgb(49, 49, 49);
   --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.5);
   --dsw-alias-bg-mask-2: rgba(0, 0, 0, 0.2);
   --dsw-alias-bg-mask-3: rgba(0, 0, 0, 0.48);
@@ -353,9 +353,9 @@ body[data-ds-dark-theme] {
   --dsw-alias-brand-primary: #3a83f7;
   --dsw-alias-brand-text: var(--dsw-static-neutral-bluish-50);
   --dsw-alias-button-contrast-fill: var(--dsw-static-neutral-bluish-50);
-  --dsw-alias-button-elevated-fill: rgb(52, 52, 52);
-  --dsw-alias-button-floating-fill: var(--dsw-static-neutral-bluish-800);
-  --dsw-alias-button-floating-hover: rgb(52, 52, 52);
+  --dsw-alias-button-elevated-fill: rgb(56, 56, 56);
+  --dsw-alias-button-floating-fill: rgb(49, 49, 49);
+  --dsw-alias-button-floating-hover: rgb(56, 56, 56);
   --dsw-alias-button-ghost-active-border: var(--dsw-static-neutral-bluish-600);
   --dsw-alias-button-ghost-active-fill: var(--dsw-static-neutral-bluish-750);
   --dsw-alias-button-ghost-active-hover: var(--dsw-static-neutral-bluish-700);
@@ -381,7 +381,7 @@ body[data-ds-dark-theme] {
   --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.11);
   --dsw-alias-interactive-bg-hover-accent: rgba(255, 255, 255, 0.18);
   --dsw-alias-interactive-bg-hover-danger: rgba(250, 66, 62, 0.14);
-  --dsw-alias-interactive-bg-hover-solid: var(--dsw-static-neutral-bluish-800);
+  --dsw-alias-interactive-bg-hover-solid: rgb(49, 49, 49);
   --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.06);
   --dsw-alias-label-caption: color-mix(in oklab, #ffffff 40%, transparent);
   --dsw-alias-label-deep-diving: color-mix(
@@ -439,25 +439,25 @@ body[data-ds-dark-theme] {
   --dsw-alias-state-warn-secondary: var(--dsw-static-amber-400);
   --dsw-alias-state-warn-tertiary: var(--dsw-static-amber-900);
   --dsw-alias-switch-thumb: var(--dsw-static-neutral-bluish-400);
-  --dsw-alias-toast-bg: rgb(52, 52, 52);
+  --dsw-alias-toast-bg: rgb(56, 56, 56);
   --dsw-alias-toast-label: var(--dsw-alias-label-primary);
   --dsw-alias-turn-trigger-bg: var(--dsw-alias-interactive-bg-hover);
   --dsw-alias-turn-trigger-bg-hover: var(--dsw-alias-interactive-bg-active);
-  --dsw-alias-tooltip-bg: rgb(52, 52, 52);
+  --dsw-alias-tooltip-bg: rgb(56, 56, 56);
   --dsw-alias-tooltip-key-bg: color-mix(in srgb, var(--dsw-alias-tooltip-bg), white 18%);
   --dsw-specific-bubble-highlight: #1f4e94;
   --dsw-specific-bubble: #173e76;
   --dsw-specific-bubble-text: #f6fafe;
-  --dsw-specific-input-major: rgb(33, 33, 33);
+  --dsw-specific-input-major: var(--dsw-static-neutral-bluish-860);
   --dsw-specific-input-tray: var(--dsw-static-neutral-bluish-925);
-  --dsw-specific-input-tray-border: rgba(255, 255, 255, 0.07);
+  --dsw-specific-input-tray-border: rgba(255, 255, 255, 0.08);
   --dsw-specific-input-stroke: rgba(255, 255, 255, 0.08);
   --dsw-specific-input-stroke-focus: rgba(255, 255, 255, 0.11);
   --dsw-specific-login-input: var(--dsw-static-neutral-bluish-900);
-  --dsw-menu-surface-fill: rgba(38, 38, 38, 0.94);
-  --dsw-alias-menu-group-header-fill: rgba(38, 38, 38, 0.94);
+  --dsw-menu-surface-fill: rgba(42, 42, 42, 0.95);
+  --dsw-alias-menu-group-header-fill: rgba(42, 42, 42, 0.95);
   --dsw-specific-menu: var(--dsw-menu-surface-fill);
-  --dsw-specific-selector: var(--dsw-static-neutral-bluish-800);
+  --dsw-specific-selector: rgb(49, 49, 49);
   --dsw-alias-settings-control-fill: var(--dsw-alias-bg-layer-3);
   --dsw-alias-settings-subpanel-fill: var(--dsw-alias-bg-layer-1);
   --dsw-specific-settings-nav-fill: rgb(26, 26, 26);
@@ -469,7 +469,7 @@ body[data-ds-dark-theme] {
   --dsw-specific-sidebar-nav-item-active-accent: var(--dsw-static-neutral-bluish-860);
   --dsw-specific-sidebar-nav-item-active: rgb(34, 34, 34);
   --dsw-specific-sidebar-nav-item-hover: rgba(255, 255, 255, 0.05);
-  --dsw-specific-tip: var(--dsw-static-neutral-bluish-800);
+  --dsw-specific-tip: rgb(49, 49, 49);
 }
 
 /* Overlays without MenuSurface's opaque backing cannot blur page content over
@@ -479,7 +479,7 @@ html[data-platform="darwin"]:not([data-tauri-shell]) body {
 }
 
 html[data-platform="darwin"]:not([data-tauri-shell]) body[data-ds-dark-theme] {
-  --dsw-specific-menu: rgba(38, 38, 38, 0.96);
+  --dsw-specific-menu: rgba(42, 42, 42, 0.96);
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
@@ -488,6 +488,6 @@ html[data-platform="darwin"]:not([data-tauri-shell]) body[data-ds-dark-theme] {
   }
 
   body[data-ds-dark-theme] {
-    --dsw-menu-surface-fill: rgb(38, 38, 38);
+    --dsw-menu-surface-fill: rgb(42, 42, 42);
   }
 }

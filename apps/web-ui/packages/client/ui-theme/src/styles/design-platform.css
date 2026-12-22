@@ -482,9 +482,11 @@ html[data-platform="darwin"]:not([data-tauri-shell]) body[data-ds-dark-theme] {
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   body {
     --dsw-menu-surface-fill: rgb(255, 255, 255);
+    --dsw-alias-menu-group-header-fill: rgb(255, 255, 255);
   }
 
   body[data-ds-dark-theme] {
     --dsw-menu-surface-fill: rgb(38, 38, 38);
+    --dsw-alias-menu-group-header-fill: rgb(38, 38, 38);
   }
 }

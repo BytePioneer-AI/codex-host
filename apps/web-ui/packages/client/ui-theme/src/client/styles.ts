@@ -14,9 +14,9 @@ function isWindowsBrowser(): boolean {
   const uaPlatform = (navigator as Navigator & { userAgentData?: { platform?: string } })
     .userAgentData?.platform;
   if (typeof uaPlatform === "string" && uaPlatform.length > 0) {
-    return /win/iu.test(uaPlatform);
+    return /^win/iu.test(uaPlatform);
   }
-  return /win/iu.test(navigator.platform) || /windows/iu.test(navigator.userAgent);
+  return /^win/iu.test(navigator.platform) || /windows/iu.test(navigator.userAgent);
 }
 
 /**

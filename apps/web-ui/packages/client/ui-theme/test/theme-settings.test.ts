@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import Schema from "@deepseek-ai/schemastery";
 
 import { bootThemeInjections } from "../src/boot-theme.ts";
+import { installThemeStyles } from "../src/client/styles.ts";
 import {
   ACCENT_COLOR_PRESETS,
   buildCodeFontFamilyStack,
@@ -245,5 +246,27 @@ describe("ui-theme font settings", () => {
     expect(unsafeScript).not.toContain("--dsh-ui-font-family");
     expect(unsafeScript).not.toContain("--ds-font-family-code");
     expect(unsafeScript.toLowerCase()).not.toContain("</script");
+  });
+
+  it("does not stamp darwin as win32 when installing theme styles", () => {
+    const attrs = new Map<string, string>();
+    vi.stubGlobal("document", {
+      documentElement: {
+        hasAttribute: (name: string) => attrs.has(name),
+        setAttribute: (name: string, value: string) => {
+          attrs.set(name, value);
+        },
+      },
+    });
+    vi.stubGlobal("navigator", {
+      platform: "darwin",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    });
+    try {
+      installThemeStyles({} as never);
+      expect(attrs.has("data-platform")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

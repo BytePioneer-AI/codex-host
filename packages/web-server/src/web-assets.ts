@@ -206,7 +206,7 @@ const THEME_SCRIPT = `(() => {
   root.dataset.dsThemeSource = preference
   if (!root.hasAttribute('data-platform') && typeof navigator !== 'undefined') {
     const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ''
-    if (/win/i.test(p) || /windows/i.test(navigator.userAgent || '')) {
+    if (/^win/i.test(p) || /windows/i.test(navigator.userAgent || '')) {
       root.setAttribute('data-platform', 'win32')
     }
   }

@@ -901,3 +901,37 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
     assert.equal(desktop.winListenerCount, 0);
   }
 });
+
+it("does not stamp darwin as win32 in the inline boot theme script", (t) => {
+  const { options } = fixture(t);
+  const html = new WebAssets(options).index().body.toString("utf8");
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)].map(
+    (match) => match[1] ?? "",
+  );
+  const themeScript = scripts.find((scriptText) => scriptText.includes("data-platform"));
+  assert.ok(themeScript, "rendered index.html must include the inline theme script");
+
+  const attrs = new Map<string, string>();
+  runInNewContext(themeScript, {
+    localStorage: { getItem: () => null },
+    navigator: {
+      platform: "darwin",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    },
+    document: {
+      documentElement: {
+        dataset: {},
+        style: { setProperty() {} },
+        hasAttribute: (name: string) => attrs.has(name),
+        setAttribute: (name: string, value: string) => {
+          attrs.set(name, value);
+        },
+      },
+      body: {
+        toggleAttribute() {},
+        style: { setProperty() {} },
+      },
+    },
+  });
+  assert.equal(attrs.get("data-platform"), undefined);
+});

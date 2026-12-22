@@ -91,6 +91,20 @@
   place-items: center;
 }
 
+.fallbackCard {
+  max-width: min(420px, calc(100vw - 96px));
+  padding: 12px 18px;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  text-align: center;
+  word-break: break-word;
+  box-shadow: var(--dsw-elevation-panel);
+}
+
 .backdrop[data-leaving="true"] .fallback {
   animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
 }

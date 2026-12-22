@@ -4,6 +4,7 @@ import type {
   WebGitStatusResult,
   WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
+import { childPath } from "./root.ts";
 import type { LevelState } from "./store.ts";
 
 /** Custom HTML5 drag MIME shared between FilesBody and the main conversation composer. */
@@ -66,6 +67,48 @@ export function parseFilesSearchQuery(raw: string): FilesSearchQuery {
 /** Normalize separators and strip leading/trailing slashes for relative display paths. */
 function normalizeSlashes(value: string): string {
   return value.replaceAll("\\", "/");
+}
+
+function lexicalNormalizePath(raw: string): string {
+  const unix = normalizeSlashes(raw);
+  const driveMatch = /^([A-Za-z]:)(\/|$)/u.exec(unix);
+  const prefix = driveMatch ? `${driveMatch[1]!.toLowerCase()}/` : unix.startsWith("/") ? "/" : "";
+  const rest = driveMatch
+    ? unix.slice(driveMatch[0].length)
+    : unix.startsWith("/")
+      ? unix.slice(1)
+      : unix;
+  const parts: string[] = [];
+  for (const segment of rest.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (parts.length > 0 && parts.at(-1) !== "..") parts.pop();
+      else if (prefix === "") parts.push("..");
+    } else {
+      parts.push(segment);
+    }
+  }
+  if (prefix !== "") return parts.length === 0 ? prefix : `${prefix}${parts.join("/")}`;
+  return parts.length === 0 ? "." : parts.join("/");
+}
+
+/** Whether `targetPath` is lexically equal to or inside `root`. */
+export function isPathWithinRoot(root: string | undefined, targetPath: string): boolean {
+  if (root === undefined || root === "") return false;
+  const normTarget = lexicalNormalizePath(targetPath);
+  if (root === ".") {
+    if (normTarget === ".") return true;
+    return !(
+      normTarget.startsWith("/") ||
+      /^[a-z]:\//u.test(normTarget) ||
+      normTarget === ".." ||
+      normTarget.startsWith("../")
+    );
+  }
+  const normRoot = lexicalNormalizePath(root);
+  if (normTarget === normRoot) return true;
+  if (normRoot.endsWith("/")) return normTarget.startsWith(normRoot);
+  return normTarget.startsWith(`${normRoot}/`);
 }
 
 /** Compute a workspace-relative path from an absolute or already-relative entry path. */
@@ -348,7 +391,7 @@ export function flattenLoadedTreeEntries(
     if (level.kind !== "ready") continue;
     for (const entry of level.level.entries) {
       if (entry.type !== "file" && entry.type !== "directory") continue;
-      const path = parent === "." ? entry.name : `${parent.replace(/[/\\]+$/u, "")}/${entry.name}`;
+      const path = childPath(parent, entry.name);
       if (seen.has(path)) continue;
       seen.add(path);
       results.push({

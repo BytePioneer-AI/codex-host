@@ -434,15 +434,25 @@ describe("Remote workspace file preview failure messages, capability gating, men
     const parsed = new URL(remoteUrl ?? "");
     expect(parsed.pathname).toBe("/api/remote-peer/file");
     expect(parsed.searchParams.get("sessionId")).toBe(remoteSession);
-    expect(parsed.searchParams.get("path")).toBe("/remote/work/docs/./img/pic.png");
+    expect(parsed.searchParams.get("path")).toBe("/remote/work/docs/img/pic.png");
+
+    const outsideRelRemoteUrl = markdownImageUrl(
+      "http://localhost:4400/",
+      "/outside/docs/README.md",
+      "../images/shot.png",
+      remoteSession,
+    );
+    const parsedOutside = new URL(outsideRelRemoteUrl ?? "");
+    expect(parsedOutside.searchParams.get("path")).toBe("/outside/images/shot.png");
 
     const localUrl = markdownImageUrl(
       "http://localhost:4400/",
       "/local/work/docs/README.md",
-      "./img/pic.png",
+      "../img/pic.png",
       "local-1",
     );
     expect(localUrl).toContain("/api/file?");
+    expect(new URL(localUrl ?? "").searchParams.get("path")).toBe("/local/work/img/pic.png");
   });
 
   it("extracts target directory paths only from directory not-regular-file failures", () => {

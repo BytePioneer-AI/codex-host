@@ -581,7 +581,7 @@
   --dsh-scrollbar-thumb-hover: var(--ch-sidebar-scrollbar-thumb-hover, rgba(13, 13, 13, 0.26));
 }
 
-.flatList > * + *,
+.flatList > * > * + *,
 .searchTree > [role="treeitem"] + [role="treeitem"],
 .groupSection > * + *,
 .groupSessions > * + * {
@@ -729,7 +729,7 @@
   right: var(--dsh-session-list-edge-inset);
 }
 
-.listTopDropActive > .workspaceDropBefore:first-child::before {
+.listTopDropActive > * > .workspaceDropBefore:first-child::before {
   display: none;
 }
 

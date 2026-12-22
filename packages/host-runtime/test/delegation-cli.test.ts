@@ -159,6 +159,16 @@ describe("delegation CLI", () => {
 
   it.each([
     {
+      arguments: ["thread", "read", "codex://threads/foo%EF%BC%89%25%2E"],
+      route: "/v1/thread/read",
+      body: { threadId: "foo）%.", view: "result" },
+    },
+    {
+      arguments: ["thread", "read", "thread://foo%EF%BC%89%25%2E?hostId=remote-peer%3Ab"],
+      route: "/v1/thread/read",
+      body: { threadId: "foo）%.", hostId: "remote-peer:b", view: "result" },
+    },
+    {
       arguments: ["host", "info", "--refresh", "true"],
       route: "/v1/host/info",
       body: { refresh: true },

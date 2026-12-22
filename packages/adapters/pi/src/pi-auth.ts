@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -30,6 +29,8 @@ const API_KEY_METHOD_PREFIX = "api-key:";
 const DEFAULT_LOGIN_READY_WAIT_MS = 4_500;
 const DEFAULT_SUBMIT_SETTLE_WAIT_MS = 1_500;
 const DEFAULT_MAX_LOGIN_LIFETIME_MS = 10 * 60_000;
+const PI_AUTH_INSTALLATION_ERROR =
+  "Pi in-app authentication requires the official Pi installer or an npm installation of @earendil-works/pi-coding-agent. Standalone binaries are not supported for in-app login.";
 
 const POPULAR_PROVIDER_ORDER = [
   "anthropic",
@@ -249,7 +250,7 @@ async function writeBackendApiKey(
   throw new Error("Pi auth storage backend does not support locked writes");
 }
 
-/** Dynamically loads the user's installed npm `@earendil-works/pi-coding-agent` runtime modules. */
+/** Load the auth runtime belonging to the selected Pi CLI. */
 async function loadInstalledPiAuthRuntime(
   command: string | undefined,
   environment: NodeJS.ProcessEnv,
@@ -260,19 +261,14 @@ async function loadInstalledPiAuthRuntime(
     ...(command ? { command } : {}),
     environment,
   });
-  let executable: string;
-  try {
-    executable = await realpath(resolved);
-  } catch {
+  if (!path.isAbsolute(resolved) || !existsSync(resolved)) {
     throw new PiUnsupportedLayoutError(
-      "Pi CLI executable was not found. Install @earendil-works/pi-coding-agent via npm to manage Pi credentials in app.",
+      "Pi CLI executable was not found. Use the official Pi installer or npm to manage Pi credentials in app.",
     );
   }
-  const packageDir = findPiPackageDirectory(executable);
+  const packageDir = findPiPackageDirectory(resolved);
   if (!packageDir) {
-    throw new PiUnsupportedLayoutError(
-      "Pi in-app authentication requires an npm installation of @earendil-works/pi-coding-agent. Standalone binaries are not supported for in-app login.",
-    );
+    throw new PiUnsupportedLayoutError(PI_AUTH_INSTALLATION_ERROR);
   }
 
   const authStoragePath = path.join(packageDir, "dist", "core", "auth-storage.js");
@@ -484,7 +480,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         map.set(record.name, record.source.label);
       }
     } catch {
-      // Missing agentDir or non-npm layout simply means no managed imports to list.
+      // A missing agentDir or unsupported layout means no managed imports to list.
     }
     return map;
   };
@@ -566,12 +562,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         ...(overrides?.error ? { error: clampString(overrides.error, 1024) } : {}),
       });
     } catch (error) {
-      const message =
-        overrides?.error ??
-        sanitizeErrorMessage(
-          error,
-          "Pi in-app authentication requires an npm-installed @earendil-works/pi-coding-agent package.",
-        );
+      const message = overrides?.error ?? sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR);
       return harnessAuthStatusSchema.parse({
         harnessId: piHarnessId,
         mode: "coexistence",
@@ -624,10 +615,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
           loaded = await loadRuntime();
         } catch (error) {
           return buildStatus({
-            error: sanitizeErrorMessage(
-              error,
-              "Pi in-app authentication requires an npm-installed @earendil-works/pi-coding-agent package.",
-            ),
+            error: sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR),
           });
         }
         if (disposed) {
@@ -996,10 +984,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         loaded = await loadRuntime();
       } catch (error) {
         return buildStatus({
-          error: sanitizeErrorMessage(
-            error,
-            "Pi in-app authentication requires an npm-installed @earendil-works/pi-coding-agent package.",
-          ),
+          error: sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR),
         });
       }
       if (disposed) {

@@ -5,20 +5,9 @@ import {
   peerIdFromRemoteHostId,
 } from "@codexhost/shared-contracts";
 
-/**
- * Matches `thread://<encodedId>?hostId=<encodedHostId>` inside prose or Markdown links
- * without swallowing surrounding Markdown delimiters or sentence punctuation.
- */
-const THREAD_HOST_LINK_RE =
-  /(?<![\w:/])thread:\/\/([^/?#\s<>()[\]`"'，。！？；：、]+)\?hostId=([^\s<>()[\]`"'，。！？；：、]+(?<![.,;]))/gu;
-
-/**
- * Matches host-relative `codex://threads/<encodedId>` and bare `thread://<encodedId>` links.
- * Captures the full non-delimiter tail so `?hostId=...`, query params, fragments, and nested paths
- * are checked and skipped cleanly in the callback without partial-segment backtracking.
- */
-const RELATIVE_THREAD_LINK_RE =
-  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)([^\s<>()[\]`"'，。！？；：、]+(?<![.,;!]))/gu;
+/** Match complete explicit Markdown destinations before applying bare prose boundaries. */
+const THREAD_TEXT_LINK_RE =
+  /<((?:codex:\/\/threads\/|thread:\/\/)[^\s<>]+)>|\]\(((?:codex:\/\/threads\/|thread:\/\/)[^\s<>()]+)(?=[\s)])|(?<![\w:/])((?:codex:\/\/threads\/|thread:\/\/)[^\s<>()[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;:!]))/gu;
 
 const REMOTE_DELEGATION_LINK_RE =
   /\[@([^\]\n]+)\]\((<)?subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*))?(>)?\)/gu;
@@ -52,35 +41,45 @@ function isValidLinkSegment(encoded: string): boolean {
   }
 }
 
+function rewriteThreadLinks(text: string, rewrite: (href: string) => string): string {
+  return text.replace(
+    THREAD_TEXT_LINK_RE,
+    (fullMatch, angle: string | undefined, markdown: string | undefined, bare: string) => {
+      const href = angle ?? markdown ?? bare;
+      return fullMatch.replace(href, () => rewrite(href));
+    },
+  );
+}
+
 function rewriteThreadHostLinks(
   text: string,
   mapHostId: (decodedHostId: string) => string | undefined,
 ): string {
   if (!text.includes("thread://")) return text;
-  return text.replace(
-    THREAD_HOST_LINK_RE,
-    (fullMatch, rawThreadId: string, rawHostId: string): string => {
-      if (/[&#?]/u.test(rawHostId) || !isValidLinkSegment(rawThreadId)) return fullMatch;
-      let decodedHostId: string;
-      try {
-        decodedHostId = decodeURIComponent(rawHostId);
-      } catch {
-        return fullMatch;
-      }
-      if (!decodedHostId || /[\u0000-\u001f\u007f]/u.test(decodedHostId)) return fullMatch;
-      const mapped = mapHostId(decodedHostId);
-      if (!mapped || mapped === decodedHostId) return fullMatch;
-      return `thread://${rawThreadId}?hostId=${encodeURIComponent(mapped)}`;
-    },
-  );
+  return rewriteThreadLinks(text, (href) => {
+    const match = /^thread:\/\/([^/?#]+)\?hostId=([^&#?]+)$/u.exec(href);
+    if (!match?.[1] || !match[2] || !isValidLinkSegment(match[1])) return href;
+    const [, rawThreadId, rawHostId] = match;
+    let decodedHostId: string;
+    try {
+      decodedHostId = decodeURIComponent(rawHostId);
+    } catch {
+      return href;
+    }
+    if (!decodedHostId || /[\u0000-\u001f\u007f]/u.test(decodedHostId)) return href;
+    const mapped = mapHostId(decodedHostId);
+    if (!mapped || mapped === decodedHostId) return href;
+    return `thread://${rawThreadId}?hostId=${encodeURIComponent(mapped)}`;
+  });
 }
 
 function rewriteSourcePeerRelativeThreadLinks(text: string, sourceHostId: string): string {
   if (!text.includes("codex://threads/") && !text.includes("thread://")) return text;
   const encodedSourceHostId = encodeURIComponent(sourceHostId);
-  return text.replace(RELATIVE_THREAD_LINK_RE, (fullMatch, rawThreadId: string): string => {
-    if (/[/?#]/u.test(rawThreadId) || !isValidLinkSegment(rawThreadId)) return fullMatch;
-    return `thread://${rawThreadId}?hostId=${encodedSourceHostId}`;
+  return rewriteThreadLinks(text, (href) => {
+    const match = /^(?:codex:\/\/threads\/|thread:\/\/)([^/?#]+)$/u.exec(href);
+    if (!match?.[1] || !isValidLinkSegment(match[1])) return href;
+    return `thread://${match[1]}?hostId=${encodedSourceHostId}`;
   });
 }
 

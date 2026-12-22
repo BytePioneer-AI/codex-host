@@ -1358,7 +1358,11 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     </span>
                   ))}
                 {canOpenWorkspaceSidebar && onOpenWorkspaceFiles !== undefined ? (
-                  <Tooltip label={t("header.workspace", { name: room.defaultCwd })} side="bottom">
+                  <Tooltip
+                    label={t("header.workspace", { name: room.defaultCwd })}
+                    side="bottom"
+                    portal
+                  >
                     <button
                       type="button"
                       className={clsx(css.workspacePill, css.workspacePillBtn)}
@@ -1376,7 +1380,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   </span>
                 )}
                 {room.relayPaused && (
-                  <Tooltip label={t("header.resumeRelay")} side="bottom">
+                  <Tooltip label={t("header.resumeRelay")} side="bottom" portal>
                     <button
                       type="button"
                       className={css.pausedBadge}
@@ -1426,6 +1430,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 <Tooltip
                   label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}
                   side="bottom"
+                  portal
                 >
                   <button
                     type="button"
@@ -1465,7 +1470,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 onClose={() => setSettingsOpen(false)}
                 t={t}
                 anchor={
-                  <Tooltip label={t("header.settings")} side="bottom" align="end">
+                  <Tooltip label={t("header.settings")} side="bottom" align="end" portal>
                     <button
                       type="button"
                       className={clsx(css.headerActionBtn, settingsOpen && css.headerMemoryOpenBtn)}
@@ -1506,6 +1511,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   )}
                   side="bottom"
                   align="end"
+                  portal
                 >
                   <button
                     type="button"
@@ -1552,7 +1558,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     selectedIds={filterMenuSelectedIds}
                     onSelect={handleSelectFilterMenuItem}
                     anchor={
-                      <Tooltip label={filterTooltipLabel} side="bottom" align="start">
+                      <Tooltip label={filterTooltipLabel} side="bottom" align="start" portal>
                         <button
                           type="button"
                           className={clsx(
@@ -1580,7 +1586,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   {selectedSenderIds.size > 0 && (
                     <>
                       <span className={css.memberFilterClearDivider} aria-hidden="true" />
-                      <Tooltip label={t("filter.clearFilter")} side="bottom">
+                      <Tooltip label={t("filter.clearFilter")} side="bottom" portal>
                         <button
                           type="button"
                           className={css.memberFilterClearBtn}
@@ -1862,7 +1868,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 );
               })}
 
-              <Tooltip label={t("header.manageMembers")} side="bottom">
+              <Tooltip label={t("header.manageMembers")} side="bottom" portal>
                 <span className={css.memberAddTooltipWrap}>
                   <button
                     type="button"

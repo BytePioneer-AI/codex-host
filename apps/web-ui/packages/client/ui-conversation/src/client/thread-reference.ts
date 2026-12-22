@@ -1,3 +1,5 @@
+import { encodeThreadLinkComponent } from "@codexhost/shared-contracts/constants";
+
 /** Native Thread references shared by messages, sidebar drag, menu, and Composer. */
 export const THREAD_REFERENCE_MIME = "application/x-codexhost-thread-reference";
 export const THREAD_REFERENCE_SOURCE = "codexhost-thread";
@@ -5,7 +7,7 @@ const REMOTE_HOST_ID_PATTERN = /^remote-(?:peer:|ssh(?:-|:)|control:).+/u;
 
 /** Bare message links, excluding surrounding prose punctuation and embedded URL schemes. */
 export const THREAD_LINK_PATTERN =
-  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、]+(?<![.,;!])/gu;
+  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;:!])/gu;
 
 export interface ThreadReference {
   threadId: string;
@@ -35,11 +37,7 @@ export function threadReferenceOf(session: {
 }
 
 export function threadReferenceUri(reference: ThreadReference): string {
-  const id = encodeURIComponent(reference.threadId).replace(
-    /[!'()*]/gu,
-    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-  return `thread://${id}?hostId=${encodeURIComponent(reference.hostId)}`;
+  return `thread://${encodeThreadLinkComponent(reference.threadId)}?hostId=${encodeThreadLinkComponent(reference.hostId)}`;
 }
 
 /**

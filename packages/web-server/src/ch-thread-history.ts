@@ -70,7 +70,7 @@ export class ChThreadHistory extends ChThreadView {
   private readonly firstHistory: (() => ClientSnapshotOptions["nativeFirstHistory"]) | undefined;
   ownerSnapshot: ClientThreadSnapshot | undefined;
   private lastHeadReadAt = 0;
-  private prefetched = false;
+  private prefetchState: "idle" | "pending" | "done" = "idle";
   private refreshing: Promise<void> | undefined;
   private refreshGeneration = 0;
   private loadingOlder: Promise<void> | undefined;
@@ -199,10 +199,12 @@ export class ChThreadHistory extends ChThreadView {
     return result;
   }
 
-  /** Invalidate any in-flight refresh so reconnects/resets issue a fresh snapshot. */
+  /** Invalidate in-flight history reads so reconnects/resets can issue fresh ones. */
   invalidateRefresh(): void {
     this.refreshGeneration += 1;
     this.refreshing = undefined;
+    this.loadingOlder = undefined;
+    if (this.prefetchState === "pending") this.prefetchState = "idle";
   }
 
   /** After a Host `reset`, the next read uses full snapshot semantics. */
@@ -461,12 +463,14 @@ export class ChThreadHistory extends ChThreadView {
 
   /** Warm one page once per loaded window, not once per browser subscriber. */
   async prefetchOlder(): Promise<void> {
-    if (this.prefetched) return;
-    this.prefetched = true;
+    if (this.prefetchState !== "idle") return;
+    const generation = this.refreshGeneration;
+    this.prefetchState = "pending";
     try {
       await this.loadOlder();
+      if (generation === this.refreshGeneration) this.prefetchState = "done";
     } catch (error) {
-      this.prefetched = false;
+      if (generation === this.refreshGeneration) this.prefetchState = "idle";
       throw error;
     }
   }
@@ -475,28 +479,38 @@ export class ChThreadHistory extends ChThreadView {
    * Failed requests do not advance the cursor; retry remains possible.
    */
   loadOlder(): Promise<void> {
-    this.loadingOlder ??= (async () => {
+    if (this.loadingOlder) return this.loadingOlder;
+    const generation = this.refreshGeneration;
+    const run = (async () => {
       const cursor = this.pagination.cursor;
       if (!cursor) return;
       const page = await this.page(cursor);
+      if (generation !== this.refreshGeneration) return;
       if (page.nextCursor && this.seenCursors.has(page.nextCursor))
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
-      this.rememberPageCursors(page.data, cursor);
       const olderTurns = [...page.data].reverse();
       await this.prewarmImages?.(olderTurns);
+      if (generation !== this.refreshGeneration) return;
       this.ensureCurrent();
       this.prepend(olderTurns);
+      this.rememberPageCursors(page.data, cursor);
       this.seenCursors.add(cursor);
       this.pagination.cursor = page.nextCursor;
     })().finally(() => {
-      this.loadingOlder = undefined;
+      if (this.loadingOlder === run) this.loadingOlder = undefined;
     });
-    return this.loadingOlder;
+    this.loadingOlder = run;
+    return run;
   }
 
   /** Extend only when the requested backwards boundary reaches native history. */
   async olderPage(throughSeq: number, beforeSeq: number | undefined, maxMessages?: number) {
-    if (beforeSeq !== undefined && beforeSeq <= this.log.firstSeq) await this.loadOlder();
+    if (beforeSeq !== undefined && beforeSeq <= this.log.firstSeq) {
+      const generation = this.refreshGeneration;
+      await this.loadOlder();
+      if (generation !== this.refreshGeneration)
+        throw new RpcError("host/resync", "Host history page was superseded by a new generation");
+    }
     return this.log.page(throughSeq, beforeSeq, { ...(maxMessages ? { maxMessages } : {}) });
   }
 }

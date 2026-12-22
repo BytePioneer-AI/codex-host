@@ -50,6 +50,7 @@ it("parses ~/.ssh/config aliases, expands ~, follows Include globs, filters wild
     configPath,
     [
       "Include config.d/*.conf",
+      "Include 'team configs/hosts.conf' # shared aliases",
       "",
       "Host devbox",
       "  HostName 192.168.1.50",
@@ -68,6 +69,21 @@ it("parses ~/.ssh/config aliases, expands ~, follows Include globs, filters wild
       "  ServerAliveInterval 60",
     ].join("\n"),
     "utf8",
+  );
+
+  mkdirSync(join(sshDir, "team configs"));
+  writeFileSync(
+    join(sshDir, "team configs", "hosts.conf"),
+    [
+      "Host 'quoted'",
+      "  IdentityFile '~/team keys/id #1' # comment",
+      "Host escaped",
+      "  IdentityFile ~/team\\ keys/id#2",
+      "Host windows",
+      '  IdentityFile "C:\\Team Keys\\id_rsa"',
+      "Host tabbed\\\tsecond",
+      "  Port 2222",
+    ].join("\n"),
   );
 
   const hosts = readSshConfigHosts({ configPath, homeDir: root });
@@ -92,6 +108,11 @@ it("parses ~/.ssh/config aliases, expands ~, follows Include globs, filters wild
       port: 2222,
       identityFile: join(root, ".ssh", "id_gpu"),
     },
+    { alias: "quoted", identityFile: join(root, "team keys", "id #1") },
+    { alias: "escaped", identityFile: join(root, "team keys", "id#2") },
+    { alias: "windows", identityFile: "C:\\Team Keys\\id_rsa" },
+    { alias: "tabbed\\", port: 2222 },
+    { alias: "second", port: 2222 },
     {
       alias: "devbox",
       hostName: "192.168.1.50",
@@ -104,5 +125,41 @@ it("parses ~/.ssh/config aliases, expands ~, follows Include globs, filters wild
   assert.deepEqual(
     readSshConfigHosts({ configPath: join(root, "does-not-exist"), homeDir: root }),
     [],
+  );
+});
+
+it("clears active aliases on malformed or empty Host and Match directives", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-config-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const configPath = join(root, "config");
+  const boundaries = [
+    'Host ignored "unterminated',
+    'Match host "unterminated',
+    "Host",
+    "Match",
+    "Host =",
+    "Match # comment",
+  ];
+
+  writeFileSync(
+    configPath,
+    boundaries
+      .flatMap((boundary, index) => [
+        `Host before-${index}`,
+        '  User "unterminated',
+        "  Port",
+        "  IdentityFile = # comment",
+        "  HostName example.test",
+        boundary,
+        "  User leaked",
+        "  Port 2222",
+        "  IdentityFile leaked",
+      ])
+      .join("\n"),
+  );
+
+  assert.deepEqual(
+    readSshConfigHosts({ configPath, homeDir: root }),
+    boundaries.map((_, index) => ({ alias: `before-${index}`, hostName: "example.test" })),
   );
 });

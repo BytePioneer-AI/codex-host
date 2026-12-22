@@ -80,10 +80,18 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 
 .settings-page__content {
   width: 100%;
-  max-width: 680px;
+  max-width: 660px;
   margin-inline: auto;
   padding: 8px 0 24px;
   box-sizing: border-box;
+}
+
+.settings-page__content[data-page="connections"],
+.settings-page__content[data-page="accounts"],
+.settings-page__content[data-page="usage-statistics"],
+.settings-page__content[data-page="resources"],
+.settings-page__content[data-page="delegation"] {
+  max-width: 820px;
 }
 
 .settings-section-label,

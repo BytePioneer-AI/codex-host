@@ -197,6 +197,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
   shadow.adoptedStyleSheets = [getWebSettingsStyleSheet()];
   const content = document.createElement("div");
   content.className = "settings-page__content";
+  content.dataset.page = pageId;
   const root = document.createElement("div");
   root.className = "settings-page";
   root.append(content);

@@ -28,7 +28,7 @@
   flex-direction: column;
   gap: 28px;
   width: 100%;
-  max-width: 680px;
+  max-width: 660px;
   margin-inline: auto;
   padding: 8px 0 24px;
   box-sizing: border-box;
@@ -118,7 +118,7 @@
 
 .error {
   width: 100%;
-  max-width: 680px;
+  max-width: 660px;
   margin-inline: auto;
   padding: 16px 0;
   color: var(--dsw-alias-state-error-primary);

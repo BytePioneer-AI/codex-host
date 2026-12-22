@@ -230,6 +230,7 @@ export function mountRendererSettingsShell(
     activePageDefinition = definition;
     activePageRevision = dynamicPagesById.get(pageId)?.revision;
     setActiveNavigation(navigationButtons, pageId);
+    pageContent.dataset.page = pageId;
     pageContent.replaceChildren();
     const scope = new RendererSettingsPageScope();
     activeScope = scope;

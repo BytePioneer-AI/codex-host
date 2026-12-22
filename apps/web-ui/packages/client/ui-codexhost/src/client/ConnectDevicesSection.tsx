@@ -721,6 +721,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
         title={t("remoteAccess")}
         description={t("connectDevices.pageDescription")}
         actions={headerActions}
+        width="wide"
       >
         {!webNotRunning && serviceError !== null && (
           <p className={css.error} role="alert">

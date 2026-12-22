@@ -434,7 +434,7 @@
 
 .settings-page__content {
   width: calc(100% - 80px);
-  max-width: 680px;
+  max-width: 660px;
   margin-inline: auto;
   min-width: 0;
   padding: 28px 0 36px;
@@ -443,6 +443,15 @@
 .settings-frame .settings-page__content {
   width: calc(100% - 56px);
   padding: 24px 0 32px;
+}
+
+.settings-page__content[data-page="connections"],
+.settings-page__content[data-page="accounts"],
+.settings-page__content[data-page="usage-statistics"],
+.settings-page__content[data-page="resources"],
+.settings-page__content[data-page="delegation"],
+.settings-page__content:has(> .settings-connections-content) {
+  max-width: 820px;
 }
 
 .settings-page__content:has(> .settings-extensions) {

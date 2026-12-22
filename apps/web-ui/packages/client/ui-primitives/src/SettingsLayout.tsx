@@ -8,7 +8,7 @@ import { useId, type HTMLAttributes, type ReactNode } from "react";
 import clsx from "clsx";
 import css from "./SettingsLayout.module.css";
 
-/** Page shell with centered 680px content column and title/description header. */
+/** Page shell with centered content column (660px default or 820px wide) and title/description header. */
 export interface SettingsPageProps {
   /** Page heading (20px/600). */
   title: ReactNode;
@@ -16,6 +16,8 @@ export interface SettingsPageProps {
   description?: ReactNode;
   /** Optional trailing header actions. */
   actions?: ReactNode;
+  /** Content column width tier: `"default"` (660px) or `"wide"` (820px). */
+  width?: "default" | "wide" | undefined;
   /** Page sections (typically SettingsGroup children). */
   children: ReactNode;
   /** Optional class on the outer page container. */
@@ -29,11 +31,12 @@ export function SettingsPage({
   title,
   description,
   actions,
+  width = "default",
   children,
   className,
 }: SettingsPageProps) {
   return (
-    <div className={clsx(css.page, className)}>
+    <div className={clsx(css.page, width === "wide" && css.pageWide, className)}>
       <header className={css.pageHeader}>
         <div className={css.pageHeading}>
           <h2 className={css.pageTitle}>{title}</h2>

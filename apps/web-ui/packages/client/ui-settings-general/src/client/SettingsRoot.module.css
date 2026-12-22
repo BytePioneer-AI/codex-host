@@ -122,10 +122,10 @@
   position: relative;
   z-index: 1;
   display: flex;
-  width: min(1120px, max(960px, 78vw), calc(100vw - 48px));
+  width: min(1100px, calc(100vw - 64px));
   height: min(840px, calc(100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
   height: min(840px, calc(100dvh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
-  max-width: calc(100vw - 48px);
+  max-width: calc(100vw - 64px);
   border-radius: var(--dsw-radius-lg);
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-2);
@@ -182,35 +182,24 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
+  height: 32px;
   padding: 0 10px;
   box-sizing: border-box;
   border-radius: var(--dsw-radius-sm);
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.5%, transparent);
+  border: 0;
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-settings-control);
   color: var(--dsw-alias-label-tertiary);
   transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
     color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-:global(body[data-ds-dark-theme]) .navSearch {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
-}
-
 .navSearch:focus-within {
-  background: var(--dsw-alias-bg-layer-2);
-  border-color: var(--dsw-alias-border-l2);
-  box-shadow: 0 1px 2px rgb(15 17 21 / 4%);
+  box-shadow:
+    0 0 0 1px var(--dsw-alias-state-business-primary),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
   color: var(--dsw-alias-label-secondary);
-}
-
-:global(body[data-ds-dark-theme]) .navSearch:focus-within {
-  background: var(--dsw-alias-bg-layer-2);
-  border-color: var(--dsw-alias-border-l2);
-  box-shadow: none;
 }
 
 .navSearchIcon {
@@ -505,6 +494,10 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .navSearch:hover:not(:focus-within) {
+    box-shadow: var(--dsw-elevation-settings-control-hover);
+  }
+
   .trigger:hover:not(:active) {
     background: var(--dsw-alias-interactive-bg-hover);
   }

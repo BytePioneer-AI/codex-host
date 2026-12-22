@@ -172,7 +172,7 @@ function displayPath(filePath: string, cwd: string): string {
   if (cwd && path.isAbsolute(trimmed) && path.isAbsolute(cwd)) {
     const rel = path.relative(cwd, trimmed);
     if (rel && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-      return rel.replaceAll("\\", "/");
+      return path.sep === "\\" ? rel.replaceAll("\\", "/") : rel;
   }
   return trimmed;
 }

@@ -206,6 +206,39 @@ describe("thread-handoff packer", () => {
     expect(contextText).toContain("[edited ..notes.md]");
     expect(contextText).toContain("[edited ..dir/file.ts]");
     expect(contextText).toContain(`[edited ${outsideFile}]`);
+
+    if (path.sep === "/") {
+      const literalBackslash = path.join(cwd, "..dir\\file.ts");
+      const posixBuilt = buildThreadHandoffPackage({
+        sourceThreadId: "src-thread-posix-backslash",
+        sourceHarnessId: harnessIdSchema.parse("codex"),
+        sourceHarnessLabel: "Codex",
+        sourceModel: "gpt-5.4",
+        targetHarnessId: harnessIdSchema.parse("claude-code"),
+        targetHarnessLabel: "Claude Code",
+        targetModel: "claude-sonnet-4-5",
+        cwd,
+        turns: [
+          makeTurn(1, "Edit slash and backslash files", "Done", {
+            extraItems: [
+              {
+                id: "fc-posix",
+                type: "fileChange",
+                changes: [
+                  { path: dotDotNested, kind: "update" },
+                  { path: literalBackslash, kind: "update" },
+                ],
+              },
+            ],
+          }),
+        ],
+        createdAtMs: 1_700_000_000_000,
+      });
+      expect(posixBuilt.ok).toBe(true);
+      if (!posixBuilt.ok) return;
+      expect(posixBuilt.value.contextText).toContain("[edited ..dir/file.ts]");
+      expect(posixBuilt.value.contextText).toContain("[edited ..dir\\file.ts]");
+    }
   });
 
   it("enforces 16 KB UTF-8 budget, keeps Turn 1 user prompt only, truncates asymmetrically, and caps TOC", () => {

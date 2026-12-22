@@ -231,6 +231,7 @@ export function mountRendererSettingsShell(
     activePageDefinition = definition;
     activePageRevision = dynamicPagesById.get(pageId)?.revision;
     setActiveNavigation(navigationButtons, pageId);
+    pageContent.dataset.page = pageId;
     pageContent.replaceChildren();
     const scope = new RendererSettingsPageScope();
     activeScope = scope;
@@ -395,7 +396,7 @@ export function mountRendererSettingsShell(
     }
     return Boolean(
       pageOverlayOpen ||
-      shadow.querySelector("dialog[open]") ||
+      shadow.querySelector("dialog[open], .settings-select__popover, [data-menu-popup]") ||
       pageContent.querySelector(NESTED_OVERLAY_SELECTOR) ||
       ownerDocument.querySelector(`[${RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE}], dialog[open]`) ||
       hasNestedShadowOverlay(pageContent),

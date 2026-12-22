@@ -23,10 +23,10 @@ export function SelfHostedRelayHelp({
         expandable
         expandOnRowClick
         onToggle={() => setOpen((prev) => !prev)}
-        rowClassName={css.selfRelayHelpRow}
-        titleClassName={css.selfRelayHelpTitle}
+        rowClassName={css.compactDisclosureRow}
+        titleClassName={css.compactDisclosureTitle}
       >
-        <div className={css.connectionHelp}>
+        <div className={css.stackSm}>
           {protocol === "v2" ? (
             <ol className={css.relayTutorial}>
               <li>

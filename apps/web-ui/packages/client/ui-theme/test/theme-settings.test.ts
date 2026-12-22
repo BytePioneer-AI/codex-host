@@ -145,6 +145,72 @@ describe("ui-theme font settings", () => {
     ).toBe("#1a1c1f");
   });
 
+  it("derives legible tinted button labels for presets and custom hex colors", () => {
+    expect(resolveAccentColorTokens("yellow", "light")["--dsw-alias-button-tinted-label"]).toBe(
+      "#95611f",
+    );
+    expect(resolveAccentColorTokens("yellow", "dark")["--dsw-alias-button-tinted-label"]).toBe(
+      "#f9dc78",
+    );
+    expect(resolveAccentColorTokens("black", "light")["--dsw-alias-button-tinted-label"]).toBe(
+      "#1a1c1f",
+    );
+    expect(resolveAccentColorTokens("black", "dark")["--dsw-alias-button-tinted-label"]).toBe(
+      "#e5e5e5",
+    );
+
+    const parseRgb = (hex: string): [number, number, number] => [
+      Number.parseInt(hex.slice(1, 3), 16) / 255,
+      Number.parseInt(hex.slice(3, 5), 16) / 255,
+      Number.parseInt(hex.slice(5, 7), 16) / 255,
+    ];
+    const luminance = ([r, g, b]: [number, number, number]): number => {
+      const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    const contrast = (a: [number, number, number], b: [number, number, number]): number => {
+      const la = luminance(a);
+      const lb = luminance(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+    const mix = (
+      a: [number, number, number],
+      b: [number, number, number],
+      w: number,
+    ): [number, number, number] => [
+      a[0] * w + b[0] * (1 - w),
+      a[1] * w + b[1] * (1 - w),
+      a[2] * w + b[2] * (1 - w),
+    ];
+
+    const customHexes = [
+      "#0f9d8a",
+      "#f6c543",
+      "#00ff00",
+      "#f8fafc",
+      "#ffffff",
+      "#000000",
+      "#1e3a8a",
+    ];
+    for (const hex of customHexes) {
+      const rgb = parseRgb(hex);
+      const lightLabel = resolveAccentColorTokens(hex, "light")["--dsw-alias-button-tinted-label"]!;
+      expect(lightLabel).toMatch(/^#[0-9a-f]{6}$/u);
+      expect(contrast(parseRgb(lightLabel), mix(rgb, [1, 1, 1], 0.1))).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(parseRgb(lightLabel), mix(rgb, [1, 1, 1], 0.15))).toBeGreaterThanOrEqual(4.5);
+
+      const darkLabel = resolveAccentColorTokens(hex, "dark")["--dsw-alias-button-tinted-label"]!;
+      expect(darkLabel).toMatch(/^#[0-9a-f]{6}$/u);
+      const darkSurface = parseRgb("#242424");
+      expect(contrast(parseRgb(darkLabel), mix(rgb, darkSurface, 0.16))).toBeGreaterThanOrEqual(
+        4.5,
+      );
+      expect(contrast(parseRgb(darkLabel), mix(rgb, darkSurface, 0.23))).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    }
+  });
+
   it("injects custom font and accent CSS variables only when configured", () => {
     const defaultScript = bootThemeInjections("dark", 15)[1]?.text ?? "";
     expect(defaultScript).not.toContain("--dsw-font-family");

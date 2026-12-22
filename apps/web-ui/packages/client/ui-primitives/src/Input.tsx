@@ -15,13 +15,15 @@ export const Input = forwardRef<
   HTMLInputElement,
   {
     icon?: ReactNode;
+    invalid?: boolean;
     className?: string;
   } & InputHTMLAttributes<HTMLInputElement>
->(function Input({ icon, className, ...rest }, ref) {
+>(function Input({ icon, invalid = false, className, "aria-invalid": ariaInvalid, ...rest }, ref) {
+  const isInvalid = invalid || ariaInvalid === true || ariaInvalid === "true";
   return (
-    <span className={clsx(css.wrap, className)}>
+    <span className={clsx(css.wrap, isInvalid && css.invalid, className)}>
       {icon != null && <span className={css.icon}>{icon}</span>}
-      <input ref={ref} className={css.input} {...rest} />
+      <input ref={ref} aria-invalid={invalid || ariaInvalid} className={css.input} {...rest} />
     </span>
   );
 });

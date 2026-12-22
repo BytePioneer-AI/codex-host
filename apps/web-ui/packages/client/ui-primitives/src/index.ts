@@ -153,9 +153,12 @@ export {
 export type { ResponseAnnotationAnchor } from "./response-selection.ts";
 export { projectUserText, type UserTextReferences } from "./user-text.tsx";
 
-/* ==================== Settings Form ==================== */
+/* ==================== Settings Form & Layout ==================== */
 
 export { default as preferenceRowStyles } from "./settings-form/PreferenceRow.module.css";
+export { default as settingsControlStyles } from "./SettingsLayout.module.css";
+export { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsLayout.tsx";
+export type { SettingsGroupProps, SettingsPageProps, SettingsRowProps } from "./SettingsLayout.tsx";
 export { SettingsForm } from "./settings-form/SettingsForm.tsx";
 export type { SettingsFormLabels, SettingsFormProps } from "./settings-form/SettingsForm.tsx";
 export { SettingsSecretField, SettingsValueField } from "./settings-form/fields.tsx";

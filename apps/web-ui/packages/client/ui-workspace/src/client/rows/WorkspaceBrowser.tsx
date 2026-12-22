@@ -4282,7 +4282,7 @@ function WorkspaceBrowserContent({
               {t("cancel")}
             </Button>
             <Button
-              variant="outline"
+              variant="primary"
               className={css.deleteAction}
               disabled={deleting}
               onClick={confirmDelete}

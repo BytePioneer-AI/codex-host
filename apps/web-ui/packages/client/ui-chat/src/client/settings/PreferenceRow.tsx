@@ -1,7 +1,11 @@
 /** Localized two-column selector shared by Chat preference rows. */
 import { useRef, useState } from "react";
-import { IconChevronDownOutlineRegular, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
-import css from "./PreferenceRow.module.css";
+import {
+  IconChevronDownOutlineRegular,
+  Menu,
+  SettingsRow,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 
 /**
  * Render a preference label and its menu; selection restores focus before publishing the new value.
@@ -37,34 +41,37 @@ export function PreferenceRow({
     <button
       ref={selectorRef}
       type="button"
-      className={css.selector}
+      className={settingsControlStyles.trigger}
       aria-haspopup="menu"
       aria-expanded={open}
       onClick={() => {
-        setOpen((value) => !value);
+        setOpen((current) => !current);
       }}
     >
-      {selectedLabel}
-      <IconChevronDownOutlineRegular className={open ? css.chevronOpen : css.chevron} />
+      <span className={settingsControlStyles.triggerLabel}>{selectedLabel}</span>
+      <IconChevronDownOutlineRegular
+        size={14}
+        className={open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron}
+      />
     </button>
   );
 
   return (
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <div className={css.title}>{title}</div>
-        <div className={css.desc}>{description}</div>
-      </div>
-      <Menu
-        open={open}
-        onClose={closeMenu}
-        items={options}
-        selectedId={value}
-        onSelect={selectMode}
-        align="end"
-        portal
-        anchor={selector}
-      />
-    </div>
+    <SettingsRow
+      title={title}
+      description={description}
+      control={
+        <Menu
+          open={open}
+          onClose={closeMenu}
+          items={options}
+          selectedId={value}
+          onSelect={selectMode}
+          align="end"
+          portal
+          anchor={selector}
+        />
+      }
+    />
   );
 }

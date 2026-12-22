@@ -118,6 +118,33 @@ async function gcHostBuilds(
   );
 }
 
+/** Read the running shared Host's runtime path from `shared-host-ready.json`, verifying PID liveness. */
+export async function readRunningHostRuntime(
+  data: string,
+  alive: (pid: number) => void = (pid) => {
+    process.kill(pid, 0);
+  },
+): Promise<string | null> {
+  let record: unknown;
+  try {
+    record = JSON.parse(await readFile(join(data, "shared-host-ready.json"), "utf8"));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+  if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+  const { pid, runtime } = record as { pid?: unknown; runtime?: unknown };
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return null;
+  if (typeof runtime !== "string" || runtime.length === 0) return null;
+  try {
+    alive(pid);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return null;
+  }
+  return runtime;
+}
+
 /** Retain the Host's complete bundled payload independently of mutable Web build output. */
 export async function snapshotPackagedHost(
   distribution: string,
@@ -154,7 +181,15 @@ export async function snapshotPackagedHost(
     } catch (error) {
       if (!(await stat(destination).catch(() => null))?.isDirectory()) throw error;
     }
-    await gcHostBuilds(builds, destination, options).catch(() => undefined);
+    const runningRuntime = await readRunningHostRuntime(data).catch(() => null);
+    const activeBuildDirs = [
+      ...(options?.activeBuildDirs ?? []),
+      ...(runningRuntime ? [runningRuntime] : []),
+    ];
+    await gcHostBuilds(builds, destination, {
+      ...options,
+      ...(activeBuildDirs.length > 0 ? { activeBuildDirs } : {}),
+    }).catch(() => undefined);
     return destination;
   } finally {
     await rm(staging, { recursive: true, force: true });

@@ -473,6 +473,7 @@ export function mountStorageWorktreesControls(
   let deleteBatchRemoved = 0;
   let deleteBatchError: string | null = null;
   let listGeneration = 0;
+  let summaryGeneration = 0;
   let sizeGeneration = 0;
   let activeManageDialog: { render: () => void; close: () => void } | null = null;
 
@@ -731,8 +732,9 @@ export function mountStorageWorktreesControls(
   const refreshSummary = async (includeSizes = false, forceRefresh = false): Promise<void> => {
     const client = getClient();
     if (!client?.getStorageSummary) return;
+    const generation = ++summaryGeneration;
     const next = await client.getStorageSummary({ includeSizes, forceRefresh });
-    if (disposed || signal.aborted) return;
+    if (disposed || signal.aborted || generation !== summaryGeneration) return;
     summary = next;
     renderRows();
   };
@@ -741,6 +743,7 @@ export function mountStorageWorktreesControls(
     const client = getClient();
     if (!client || sizingInProgress || cleaningSafe || deletingPaths.size > 0) return;
     const generation = ++listGeneration;
+    const sumGen = ++summaryGeneration;
     const sizingId = ++sizeGeneration;
     sizingInProgress = true;
     renderRows();
@@ -757,7 +760,7 @@ export function mountStorageWorktreesControls(
       if (nextWorktrees && generation === listGeneration) {
         worktrees = rebuildWorktreesSnapshot(nextWorktrees, recentlyDeletedPaths);
       }
-      if (nextSummary) summary = nextSummary;
+      if (nextSummary && sumGen === summaryGeneration) summary = nextSummary;
     } catch (error) {
       if (disposed || signal.aborted) return;
       showFeedback(
@@ -938,7 +941,13 @@ export function mountStorageWorktreesControls(
         closeDialogModal(dialog);
         showFeedback(copy.changeDialogSaved, "success");
         renderRows();
-        void refreshWorktrees(false);
+        void refreshWorktrees(false).catch((error) => {
+          if (disposed || signal.aborted) return;
+          showFeedback(
+            `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          );
+        });
       } catch (error) {
         err.textContent = error instanceof Error ? error.message : String(error);
         err.hidden = false;
@@ -1082,16 +1091,24 @@ export function mountStorageWorktreesControls(
 
     let removed = false;
     try {
-      await client.cleanManagedWorktrees({
+      const result = await client.cleanManagedWorktrees({
         paths: [entry.path],
         ...(forceDirty ? { forceDirty: true } : {}),
       });
       if (disposed || signal.aborted) return;
-      removed = true;
-      deleteBatchRemoved += 1;
-      recentlyDeletedPaths.add(entry.path);
-      if (worktrees) {
-        worktrees = rebuildWorktreesSnapshot(worktrees, recentlyDeletedPaths);
+      const item =
+        result.items.find((entryItem) => entryItem.path === entry.path) ?? result.items[0];
+      const itemStatus = item?.status ?? (result.removedCount > 0 ? "removed" : "failed");
+      if (itemStatus === "removed") {
+        removed = true;
+        deleteBatchRemoved += 1;
+        recentlyDeletedPaths.add(entry.path);
+        if (worktrees) {
+          worktrees = rebuildWorktreesSnapshot(worktrees, recentlyDeletedPaths);
+        }
+      } else {
+        const reason = item?.reason ?? (itemStatus === "skipped" ? copy.activeDeleteHint : "");
+        deleteBatchError = reason ? `${copy.operationFailed}: ${reason}` : copy.operationFailed;
       }
     } catch (error) {
       if (!disposed && !signal.aborted) {
@@ -1114,7 +1131,13 @@ export function mountStorageWorktreesControls(
             showFeedback(copy.deleteSuccess, "success");
           }
           recentlyDeletedPaths.clear();
-          void Promise.all([refreshWorktrees(false), refreshSummary(false)]);
+          void Promise.all([refreshWorktrees(false), refreshSummary(false)]).catch((error) => {
+            if (disposed || signal.aborted) return;
+            showFeedback(
+              `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
+              "error",
+            );
+          });
         } else {
           renderRows();
         }
@@ -1442,7 +1465,16 @@ export function mountStorageWorktreesControls(
     try {
       const result = await client.cleanStorageCache({});
       if (disposed || signal.aborted) return;
-      if (result.removedCount === 0) {
+      if (result.failedCount > 0) {
+        showFeedback(
+          copy.cleanCachePartial(
+            result.removedCount,
+            result.failedCount,
+            formatStorageBytes(result.freedBytes),
+          ),
+          "error",
+        );
+      } else if (result.removedCount === 0) {
         showFeedback(copy.cleanCacheNone, "neutral");
       } else {
         showFeedback(

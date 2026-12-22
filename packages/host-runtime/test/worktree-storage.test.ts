@@ -364,9 +364,18 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
     const summary = await getStorageSummary({ includeSizes: true }, opts);
     expect(summary.sizesIncluded).toBe(true);
     expect(summary.hasLegacyWorktrees).toBe(true);
-    // Must exclude the 100KB legacy worktrees blob (accounting for 4KB filesystem blocks under du -sk)!
+    // Must exclude legacy worktrees/ regardless of filesystem block size (e.g. 4 KiB ext4 under du -sk).
     expect(summary.dataDirBytes).not.toBeNull();
-    expect(summary.dataDirBytes!).toBeLessThan(80_000);
+    expect(summary.dataDirBytes!).toBeGreaterThan(0);
+    await writeFile(
+      path.join(dataDir, "worktrees", "huge-bucket", "wt", "blob-extra.bin"),
+      "x".repeat(200_000),
+    );
+    const summaryAfterExtraBlob = await getStorageSummary(
+      { includeSizes: true, forceRefresh: true },
+      opts,
+    );
+    expect(summaryAfterExtraBlob.dataDirBytes).toBe(summary.dataDirBytes);
     expect(summary.cleanableCacheCount).toBe(4); // buildStale + oldUsage + recovery + legacy-web
     expect(summary.cleanableCacheBytes).not.toBeNull();
     expect(summary.cleanableCacheBytes!).toBeGreaterThanOrEqual(2048 + 3000 + 1500 + 1200);
@@ -546,5 +555,124 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
     const branches = await git(repoDir, "branch", "--list");
     expect(branches).toContain("concurrent-a");
     expect(branches).toContain("concurrent-b");
+  });
+
+  it("protects the live shared Host build dir from manual cache cleanup", async () => {
+    const buildsDir = path.join(dataDir, "host-builds");
+    const liveBuild = path.join(buildsDir, "aaa-live-shared-host");
+    const staleBuild = path.join(buildsDir, "bbb-stale-build");
+    const newestBuild = path.join(buildsDir, "ccc-newest-build");
+    for (const dir of [liveBuild, staleBuild, newestBuild]) {
+      await mkdir(path.join(dir, "app"), { recursive: true });
+      await writeFile(path.join(dir, "app", "host-runtime.mjs"), "export {};");
+    }
+    const now = Date.now();
+    await utimes(liveBuild, new Date(now - 30_000), new Date(now - 30_000));
+    await utimes(staleBuild, new Date(now - 20_000), new Date(now - 20_000));
+    await utimes(newestBuild, new Date(now - 1_000), new Date(now - 1_000));
+
+    await writeFile(
+      path.join(dataDir, "shared-host-ready.json"),
+      JSON.stringify({
+        pid: process.pid,
+        runtime: path.join(liveBuild, "app", "host-runtime.mjs"),
+      }),
+    );
+
+    const replies: Array<{ result?: { removedCount?: number; failedCount?: number } }> = [];
+    const pending: Promise<void>[] = [];
+    const hostStub = {
+      environment: env,
+      writeJson: async (value: unknown) => {
+        replies.push(value as { result?: { removedCount?: number; failedCount?: number } });
+      },
+      dispatchReply: (_request: unknown, run: () => Promise<void>) => {
+        pending.push(run());
+      },
+      diagnose: () => undefined,
+    } as unknown as DesktopControlRequestHost;
+
+    const controller = new DesktopControlRequests(hostStub);
+    await controller.handle({ id: 10, method: STORAGE_CACHE_CLEAN_METHOD, params: {} });
+    await Promise.all(pending);
+
+    expect(replies[0]?.result?.removedCount).toBe(1);
+    expect(replies[0]?.result?.failedCount).toBe(0);
+    expect((await lstat(liveBuild)).isDirectory()).toBe(true);
+    expect((await lstat(newestBuild)).isDirectory()).toBe(true);
+    await expect(lstat(staleBuild)).rejects.toThrow();
+  });
+
+  it("never silently loses unique commits on a detached HEAD worktree", async () => {
+    const wtTarget = await delegationWorktreeTarget(repoDir, "detached-unique", env);
+    const wtPath = await createWorktreeAt(repoDir, wtTarget.path, "detached-tmp", {
+      ageMs: TWO_DAYS_MS,
+    });
+    await git(wtPath, "checkout", "--detach");
+    await git(repoDir, "branch", "-D", "detached-tmp");
+    await writeFile(path.join(wtPath, "unique.txt"), "only-on-detached\n");
+    await git(wtPath, "add", "unique.txt");
+    await git(wtPath, "commit", "-m", "detached unique commit");
+    const uniqueSha = await git(wtPath, "rev-parse", "HEAD");
+    const oldTime = new Date(Date.now() - TWO_DAYS_MS);
+    await utimes(wtPath, oldTime, oldTime);
+
+    const opts: WorktreeStorageOptions = {
+      environment: env,
+      findProcessCwds: async () => [],
+      knownRepoPaths: [repoDir],
+    };
+
+    const listed = await listManagedWorktrees({ includeSizes: false }, opts);
+    const entry = listed.entries.find((item) => item.path === wtPath);
+    expect(entry?.status).toBe("dirty");
+
+    const safeResult = await cleanManagedWorktrees({ mode: "safe" }, opts);
+    expect(safeResult.removedCount).toBe(0);
+    expect(safeResult.items).toContainEqual({
+      path: wtPath,
+      status: "skipped",
+      reason: "dirty",
+    });
+    expect((await lstat(wtPath)).isDirectory()).toBe(true);
+
+    const forced = await cleanManagedWorktrees({ paths: [wtPath], forceDirty: true }, opts);
+    expect(forced.removedCount).toBe(1);
+    await expect(lstat(wtPath)).rejects.toThrow();
+
+    const refs = await git(
+      repoDir,
+      "for-each-ref",
+      `--contains=${uniqueSha}`,
+      "--format=%(refname)",
+    );
+    expect(refs).toMatch(/^refs\/codexhost\/archived-worktrees\//u);
+  });
+
+  it("re-checks active occupancy immediately before removing each worktree", async () => {
+    const wtTarget = await delegationWorktreeTarget(repoDir, "race-active", env);
+    const wtPath = await createWorktreeAt(repoDir, wtTarget.path, "race-active", {
+      ageMs: TWO_DAYS_MS,
+    });
+    let calls = 0;
+    const opts: WorktreeStorageOptions = {
+      environment: env,
+      findProcessCwds: async () => [],
+      knownRepoPaths: [repoDir],
+      activeWorktreePaths: () => {
+        calls += 1;
+        return calls === 1 ? [] : [wtPath];
+      },
+    };
+
+    const cleaned = await cleanManagedWorktrees({ mode: "safe" }, opts);
+    expect(cleaned.removedCount).toBe(0);
+    expect(cleaned.skippedCount).toBe(1);
+    expect(cleaned.items).toContainEqual({
+      path: wtPath,
+      status: "skipped",
+      reason: "active",
+    });
+    expect((await lstat(wtPath)).isDirectory()).toBe(true);
   });
 });

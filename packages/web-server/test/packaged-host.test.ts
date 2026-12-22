@@ -99,3 +99,45 @@ it("garbage-collects stale host-builds while keeping the newest 3, active builds
   assert.equal(remaining.has(nameOf(published[4]!)), true, "newest build must be retained");
   assert.equal(remaining.has(".preparing-concurrent"), true, "staging dir must be retained");
 });
+
+it("protects the live shared Host build from shared-host-ready.json during snapshot GC", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codexhost-snapshot-live-owner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const distribution = join(root, "web");
+  const data = join(root, "data");
+  for (const directory of ["app", "native", "adapters/fixture"]) {
+    await mkdir(join(distribution, directory), { recursive: true });
+  }
+  await writeFile(join(distribution, "native/codexhost"), "bin");
+  await writeFile(join(distribution, "adapters/fixture/plugin.mjs"), "export const p = 0;");
+
+  const published: string[] = [];
+  const baseTime = Date.now() - 60_000;
+  for (let i = 1; i <= 5; i += 1) {
+    await writeFile(join(distribution, "app/host-runtime.mjs"), `export const v = ${i};`);
+    const dest = await snapshotPackagedHost(distribution, data, { retainCount: 3 });
+    const ts = new Date(baseTime + i * 5_000);
+    await utimes(dest, ts, ts);
+    if (i === 1) {
+      await writeFile(
+        join(data, "shared-host-ready.json"),
+        JSON.stringify({
+          pid: process.pid,
+          runtime: join(dest, "app/host-runtime.mjs"),
+        }),
+      );
+    }
+    published.push(dest);
+  }
+  // Trigger another snapshot GC without explicit activeBuildDirs: build 1 must stay protected.
+  await writeFile(join(distribution, "app/host-runtime.mjs"), "export const v = 6;");
+  const sixth = await snapshotPackagedHost(distribution, data, { retainCount: 3 });
+  published.push(sixth);
+
+  const remaining = new Set(await readdir(join(data, "host-builds")));
+  const nameOf = (p: string) => p.split(/[\\/]/u).at(-1)!;
+  assert.equal(remaining.has(nameOf(published[0]!)), true, "live owner build must be retained");
+  assert.equal(remaining.has(nameOf(published[1]!)), false, "stale inactive build must be GC'd");
+  assert.equal(remaining.has(nameOf(published[2]!)), false, "stale inactive build must be GC'd");
+  assert.equal(remaining.has(nameOf(published[5]!)), true, "newest build must be retained");
+});

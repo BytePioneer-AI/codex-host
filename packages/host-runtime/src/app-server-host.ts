@@ -2572,10 +2572,26 @@ export class AppServerHost {
         ...this.#externalRuntime.idleRelease.list(),
         ...(this.#nativeIdleRelease?.list() ?? []),
       ],
-      listActiveWorktreePaths: () => {
+      listActiveWorktreePaths: async () => {
         const paths = new Set<string>();
         for (const thread of this.#externalRuntime.values()) {
           if (thread.cwd) paths.add(thread.cwd);
+        }
+        const nativeThreadIds = new Set<string>([
+          ...this.#activeOfficialTurns.keys(),
+          ...this.#activeOfficialThreadIds(),
+          ...this.#pendingOfficialDelegationThreads,
+        ]);
+        for (const { threadId } of this.#pendingOfficialTurnStarts.values()) {
+          if (threadId) nativeThreadIds.add(threadId);
+        }
+        if (nativeThreadIds.size > 0) {
+          await Promise.all(
+            [...nativeThreadIds].map(async (threadId) => {
+              const metadata = await this.#readThreadMetadata(threadId).catch(() => null);
+              if (metadata?.cwd) paths.add(metadata.cwd);
+            }),
+          );
         }
         return [...paths];
       },

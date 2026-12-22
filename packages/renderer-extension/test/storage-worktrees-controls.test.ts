@@ -498,6 +498,7 @@ describe("storage-worktrees-controls", () => {
     const btnBAfter = manageDialog.querySelector<HTMLButtonElement>(
       `[data-worktree-delete="${pathB}"]`,
     );
+    expect(btnAAfter).not.toBeNull();
     expect(btnAAfter?.querySelector('[data-settings-board-dots="true"]')).not.toBeNull();
     expect(btnBAfter?.querySelector('[data-settings-board-dots="true"]')).not.toBeNull();
     expect(btnBAfter?.textContent).toContain("删除中…");
@@ -518,6 +519,96 @@ describe("storage-worktrees-controls", () => {
     await flushMicrotasks();
     await flushMicrotasks();
     expect(host.textContent).toContain("已删除 2 个 Worktree");
+
+    dispose();
+    scope.dispose();
+    host.remove();
+  });
+
+  it("keeps entry on single-delete failure, reports cache failures, and ignores stale summary responses", async () => {
+    const fixture = makeFixtureData();
+    const cleanEntry = fixture.listFast.entries[0]!;
+    const summaryResolvers: Array<(value: StorageSummaryResult) => void> = [];
+    const client: StorageWorktreesClient = {
+      getWorktreeStorageSettings: vi.fn(async () => fixture.settings),
+      listManagedWorktrees: vi.fn(async () => fixture.listFast),
+      cleanManagedWorktrees: vi.fn(async () => ({
+        removedCount: 0,
+        skippedCount: 0,
+        failedCount: 1,
+        freedBytes: 0,
+        prunedRepos: [],
+        items: [{ path: cleanEntry.path, status: "failed" as const, reason: "disk busy" }],
+      })),
+      getStorageSummary: vi.fn(
+        () =>
+          new Promise<StorageSummaryResult>((resolve) => {
+            summaryResolvers.push(resolve);
+          }),
+      ),
+      cleanStorageCache: vi.fn(async () => ({
+        removedCount: 1,
+        skippedCount: 0,
+        failedCount: 2,
+        freedBytes: 4096,
+        removedPaths: [],
+      })),
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const scope = new RendererSettingsPageScope();
+    const dispose = mountStorageWorktreesControls(
+      {
+        content: host,
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      },
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    );
+    await flushMicrotasks();
+
+    // Trigger a second summary request (measure sizes) before the initial one resolves.
+    // Resolve the newer sized summary FIRST, then the older fast summary: newer must win.
+    const measureBtn = host.querySelector<HTMLButtonElement>(
+      '[data-storage-action="measure-sizes"]',
+    )!;
+    measureBtn.disabled = false;
+    measureBtn.click();
+    await flushMicrotasks();
+    expect(summaryResolvers).toHaveLength(2);
+    summaryResolvers[1]!({
+      ...fixture.summarySized,
+      cleanableCacheCount: 9,
+      cleanableCacheBytes: 9_000_000,
+    });
+    await flushMicrotasks();
+    summaryResolvers[0]!({ ...fixture.summaryFast, cleanableCacheCount: 1 });
+    await flushMicrotasks();
+    expect(host.textContent).toContain("8.58 MB");
+
+    // Single delete returning failed keeps the row and shows failure reason.
+    host.querySelector<HTMLButtonElement>('[data-storage-action="manage-worktrees"]')!.click();
+    await flushMicrotasks();
+    const manageDialog = host.querySelector<HTMLDialogElement>(
+      '[data-storage-manage-dialog="true"]',
+    )!;
+    manageDialog
+      .querySelector<HTMLButtonElement>(`[data-worktree-delete="${cleanEntry.path}"]`)!
+      .click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(
+      manageDialog.querySelector(`[data-worktree-delete="${cleanEntry.path}"]`),
+    ).not.toBeNull();
+    expect(host.textContent).toContain("disk busy");
+
+    // Cache clean reporting failedCount > 0 shows error/partial feedback.
+    host.querySelector<HTMLButtonElement>('[data-storage-action="clean-cache"]')!.click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(host.textContent).toContain("2 项失败");
 
     dispose();
     scope.dispose();

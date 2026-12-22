@@ -86,6 +86,11 @@ export interface StorageWorktreesMessages {
   readonly cleanCacheButton: string;
   readonly cleaningCacheButton: string;
   readonly cleanCacheSuccess: (removedCount: number, freedLabel: string) => string;
+  readonly cleanCachePartial: (
+    removedCount: number,
+    failedCount: number,
+    freedLabel: string,
+  ) => string;
   readonly cleanCacheNone: string;
   readonly operationFailed: string;
 }
@@ -195,6 +200,10 @@ export const storageWorktreesEnglish: StorageWorktreesMessages =
     cleaningCacheButton: "Clearing…",
     cleanCacheSuccess: (removedCount, freedLabel) =>
       `Cleared ${removedCount} cache item${removedCount === 1 ? "" : "s"}, freed ${freedLabel}.`,
+    cleanCachePartial: (removedCount, failedCount, freedLabel) =>
+      removedCount > 0
+        ? `Cleared ${removedCount} (${freedLabel} freed), ${failedCount} failed.`
+        : `Failed to clear ${failedCount} cache item${failedCount === 1 ? "" : "s"}.`,
     cleanCacheNone: "No stale cache to clear.",
     operationFailed: "Operation failed",
   });
@@ -303,6 +312,10 @@ export const storageWorktreesChinese: StorageWorktreesMessages =
     cleaningCacheButton: "清理中…",
     cleanCacheSuccess: (removedCount, freedLabel) =>
       `已清理 ${removedCount} 项缓存，释放 ${freedLabel}。`,
+    cleanCachePartial: (removedCount, failedCount, freedLabel) =>
+      removedCount > 0
+        ? `已清理 ${removedCount} 项（释放 ${freedLabel}），${failedCount} 项失败。`
+        : `清理失败，${failedCount} 项无法删除。`,
     cleanCacheNone: "暂无可清理的旧缓存。",
     operationFailed: "操作失败",
   });

@@ -3025,6 +3025,7 @@
 /* Adapted from affectUI Spinner (MIT, Copyright (c) 2026 Florian Höller) */
 .codexhost-settings-spinner {
   --codexhost-spinner-speed: 800ms;
+
   animation: codexhost-settings-spin var(--codexhost-spinner-speed) linear infinite;
 }
 
@@ -3083,17 +3084,8 @@ button[data-loading="true"] .codexhost-thinking__dots {
   font-size: 12px;
   font-weight: 500;
   line-height: 18px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--codexhost-thinking-tone, currentColor) 52%, transparent) 0%,
-    var(--codexhost-thinking-tone, currentColor) 48%,
-    color-mix(in srgb, var(--codexhost-thinking-tone, currentColor) 52%, transparent) 100%
-  );
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: codexhost-thinking-shimmer 2s ease-in-out infinite;
+  color: var(--codexhost-thinking-tone, currentColor);
+  animation: codexhost-thinking-shimmer 1.8s ease-in-out infinite;
 }
 
 @keyframes codexhost-dot-wave {
@@ -3110,11 +3102,12 @@ button[data-loading="true"] .codexhost-thinking__dots {
 }
 
 @keyframes codexhost-thinking-shimmer {
-  0% {
-    background-position: 140% 0;
-  }
+  0%,
   100% {
-    background-position: -140% 0;
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -3125,8 +3118,7 @@ button[data-loading="true"] .codexhost-thinking__dots {
   }
   .codexhost-thinking__label {
     animation: none;
-    background: none;
-    color: var(--codexhost-thinking-tone, currentColor);
+    opacity: 1;
   }
 }
 

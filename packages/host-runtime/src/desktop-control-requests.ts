@@ -148,6 +148,8 @@ import {
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import {
   cleanManagedWorktrees,
   cleanStorageCache,
@@ -157,6 +159,28 @@ import {
   openStorageFolder,
   setWorktreeStorageSettings,
 } from "./worktree-storage.js";
+
+async function readRunningSharedHostBuildDirs(
+  environment: NodeJS.ProcessEnv,
+): Promise<readonly string[]> {
+  const dataDir = codexhostDataDirectory(environment);
+  let record: unknown;
+  try {
+    record = JSON.parse(await readFile(path.join(dataDir, "shared-host-ready.json"), "utf8"));
+  } catch {
+    return [];
+  }
+  if (!record || typeof record !== "object" || Array.isArray(record)) return [];
+  const { pid, runtime } = record as { pid?: unknown; runtime?: unknown };
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return [];
+  if (typeof runtime !== "string" || runtime.length === 0) return [];
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return [];
+  }
+  return [runtime];
+}
 
 /** The Host state and handlers that Host-level Desktop control requests act on. */
 export interface DesktopControlRequestHost {
@@ -609,8 +633,10 @@ export class DesktopControlRequests {
     }
     if (isStorageRpcMethod(request.method)) {
       this.#host.dispatchReply(request, async () => {
+        const activeHostBuildDirs = await readRunningSharedHostBuildDirs(this.#host.environment);
         const storageOptions = {
           environment: this.#host.environment,
+          ...(activeHostBuildDirs.length > 0 ? { activeHostBuildDirs } : {}),
           ...(this.#host.listActiveWorktreePaths
             ? { activeWorktreePaths: () => this.#host.listActiveWorktreePaths!() }
             : {}),

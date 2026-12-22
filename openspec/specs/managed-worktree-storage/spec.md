@@ -6,11 +6,11 @@
 ## Requirements
 
 ### Requirement: 托管 Worktree 默认独立于数据目录存放
-系统 MUST 将新建的托管 Git worktree 存放于独立于 CodexHost 数据目录的受管目录中，避免项目依赖与构建产物计入数据目录体积或在重置数据目录时误删用户代码。路径解析优先级 SHALL 依次为：显式环境变量 `CODEXHOST_WORKTREES_DIR`、持久化用户设置目录、默认同盘目录（`<home>/.codexhost-worktrees`）或跨盘自动分流目录（`<volumeRoot>/.codexhost-worktrees`，不可写时退回 `<repoParent>/.codexhost-worktrees`，最终兜底默认同盘目录）。
+系统 MUST 将新建的托管 Git worktree 存放于独立于 CodexHost 数据目录的受管目录中，避免项目依赖与构建产物计入数据目录体积或在重置数据目录时误删用户代码。路径解析优先级 SHALL 依次为：显式环境变量 `CODEXHOST_WORKTREES_DIR`、持久化用户设置目录、默认同盘目录（`<codexhost-data-dir>-worktrees`，默认数据目录下为 `~/.codexhost-worktrees`）或跨盘自动分流目录（`<volumeRoot>/.codexhost-worktrees`，不可写时退回 `<repoParent>/.codexhost-worktrees`，最终兜底默认同盘目录）。
 
 #### Scenario: 同盘仓库默认落入独立目录
 - **WHEN** 未设置 `CODEXHOST_WORKTREES_DIR` 且用户未配置自定义目录，仓库与数据目录位于同一挂载卷时创建托管 worktree
-- **THEN** 新 worktree 创建在 `<home>/.codexhost-worktrees/<repoSlug>-<hash>/<sanitizedBranch>`，而不是 `<codexhost-data-dir>/worktrees`
+- **THEN** 新 worktree 创建在 `<codexhost-data-dir>-worktrees/<repoSlug>-<hash>/<sanitizedBranch>`（默认 `~/.codexhost-worktrees/<repoSlug>-<hash>/<sanitizedBranch>`），而不是 `<codexhost-data-dir>/worktrees`
 
 #### Scenario: Windows 或多卷跨盘仓库自动留在源卷
 - **WHEN** 仓库位于与用户主目录不同的盘符或挂载卷（如 `D:\projects\app`），且未设置统一覆盖目录
@@ -76,5 +76,5 @@
 
 #### Scenario: 旧版统计缓存自动清理与手动清缓存边界
 - **WHEN** 当前版本的用量统计缓存完成初始化，或用户在设置中点击「清理缓存」
-- **THEN** 系统清理更早版本的统计缓存目录以及历史 `host-builds`、过期 `recovery` / `backups` / `legacy-web` / `migration-backups` 等安全可清项
-- **AND** 当前运行中进程引用的构建目录，以及账号凭据、会话映射库、角色、扩展与活跃附件均保持不受影响
+- **THEN** 系统清理更早版本的统计缓存目录以及历史 `host-builds`（手动清理保留运行中构建与最新 1 份快照，自动 GC 保留运行中构建与最近 3 份快照，均保留 `.preparing-*`）、`recovery` / `backups` / `legacy-web` / `migration-backups` 等安全可清项
+- **AND** 当前运行中进程（含存活共享 Host）引用的构建目录，以及账号凭据、会话映射库、角色、扩展与活跃附件均保持不受影响

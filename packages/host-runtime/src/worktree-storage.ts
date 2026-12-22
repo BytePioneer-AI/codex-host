@@ -125,7 +125,11 @@ interface CachedSizeEntry {
 }
 
 const directorySizeCache = new Map<string, CachedSizeEntry>();
-const directorySizeInFlight = new Map<string, Promise<number>>();
+const directorySizeInFlight = new Map<
+  string,
+  { readonly promise: Promise<number>; readonly generation: number }
+>();
+let directorySizeGeneration = 0;
 const repoGitLocks = new Map<string, Promise<unknown>>();
 
 /** Serialize git worktree metadata mutations per repository while keeping filesystem prep parallel. */
@@ -151,10 +155,12 @@ async function withRepoGitLock<T>(repoRoot: string, fn: () => Promise<T>): Promi
 
 /** Clear in-memory directory size cache (used after mutations and in tests). */
 export function clearWorktreeStorageSizeCache(): void {
+  directorySizeGeneration += 1;
   directorySizeCache.clear();
 }
 
 function invalidateDirectorySizeCache(targetPath: string): void {
+  directorySizeGeneration += 1;
   const prefix = sizeCacheKey(targetPath);
   for (const key of directorySizeCache.keys()) {
     if (key === prefix || key.startsWith(`${prefix}\0`)) {
@@ -263,30 +269,31 @@ async function measureDirectoryBytes(
 ): Promise<number> {
   const now = options?.now ?? Date.now();
   const key = sizeCacheKey(dir, options?.skipTopLevelNames);
+  const startGeneration = directorySizeGeneration;
   if (!options?.forceRefresh) {
     const cached = directorySizeCache.get(key);
     if (cached && cached.expiresAt > now) {
       return cached.bytes;
     }
     const pending = directorySizeInFlight.get(key);
-    if (pending) return pending;
+    if (pending && pending.generation === startGeneration) return pending.promise;
   }
 
-  const task = measureDirectoryBytesUncached(dir, options)
+  const promise = measureDirectoryBytesUncached(dir, options)
     .then((bytes) => {
-      if (!options?.signal?.aborted) {
+      if (!options?.signal?.aborted && startGeneration === directorySizeGeneration) {
         directorySizeCache.set(key, { bytes, expiresAt: now + SIZE_CACHE_TTL_MS });
       }
       return bytes;
     })
     .finally(() => {
-      if (directorySizeInFlight.get(key) === task) {
+      if (directorySizeInFlight.get(key)?.promise === promise) {
         directorySizeInFlight.delete(key);
       }
     });
 
-  directorySizeInFlight.set(key, task);
-  return task;
+  directorySizeInFlight.set(key, { promise, generation: startGeneration });
+  return promise;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -835,6 +842,47 @@ async function readWorktreeBranch(
 }
 
 const MERGE_TARGET_REFS = ["HEAD", "main", "master", "origin/main", "origin/master"] as const;
+const ARCHIVED_WORKTREE_REF_PREFIX = "refs/codexhost/archived-worktrees";
+
+async function findUnreachableDetachedHeadCommit(
+  worktreePath: string,
+  repoRoot: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<string | null> {
+  // If HEAD is attached to a branch ref, commits remain reachable from that branch.
+  const isAttached = await execGit(worktreePath, ["symbolic-ref", "--quiet", "HEAD"], environment)
+    .then(() => true)
+    .catch(() => false);
+  if (isAttached) return null;
+
+  const headCommit = await execGit(worktreePath, ["rev-parse", "HEAD"], environment)
+    .then(({ stdout }) => stdout.trim())
+    .catch(() => "");
+  if (!headCommit) return null;
+
+  try {
+    const { stdout } = await execGit(
+      repoRoot,
+      ["for-each-ref", `--contains=${headCommit}`, "--format=%(refname)"],
+      environment,
+    );
+    return stdout.trim().length === 0 ? headCommit : null;
+  } catch {
+    // Conservative: if reachability cannot be verified, treat HEAD commit as unreachable.
+    return headCommit;
+  }
+}
+
+function archivedWorktreeRefName(worktreePath: string, commitSha: string): string {
+  const safeSlug =
+    path
+      .basename(worktreePath)
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/gu, "-")
+      .replace(/^-+|-+$/gu, "")
+      .slice(0, 48) || "worktree";
+  return `${ARCHIVED_WORKTREE_REF_PREFIX}/${safeSlug}-${commitSha.slice(0, 12)}`;
+}
 
 async function classifyCleanOrDirty(
   worktreePath: string,
@@ -866,6 +914,12 @@ async function classifyCleanOrDirty(
         .catch(() => false);
       if (merged) return "clean-merged";
     }
+    const unreachableCommit = await findUnreachableDetachedHeadCommit(
+      worktreePath,
+      repoRoot,
+      environment,
+    );
+    if (unreachableCommit) return "dirty";
     return "clean";
   } catch {
     return "clean";
@@ -1081,6 +1135,16 @@ async function removeSingleWorktree(
     const repoRoot = entry.repoRoot;
     const args = ["worktree", "remove", ...(forceDirty ? ["--force"] : []), entry.path];
     await withRepoGitLock(repoRoot, async () => {
+      // Never silently lose unique commits on a detached HEAD: archive them to a retention ref first.
+      const unreachableCommit = await findUnreachableDetachedHeadCommit(
+        entry.path,
+        repoRoot,
+        environment,
+      );
+      if (unreachableCommit) {
+        const archiveRef = archivedWorktreeRefName(entry.path, unreachableCommit);
+        await execGit(repoRoot, ["update-ref", archiveRef, unreachableCommit], environment);
+      }
       try {
         await execGit(repoRoot, args, environment, GIT_REMOVE_TIMEOUT_MS);
       } catch (firstError) {
@@ -1208,6 +1272,12 @@ export async function cleanManagedWorktrees(
   for (let i = 0; i < targetsToRemove.length; i += 1) {
     const { entry, forceDirty } = targetsToRemove[i]!;
     const bytesBefore = bytesBeforeList[i] ?? 0;
+    const entryKey = await resolvePathComparisonKey(entry.path);
+    const liveActivePaths = await resolveActivePathKeys(options);
+    if (liveActivePaths.some((active) => isSameOrWithinKey(active.key, entryKey))) {
+      items.push({ path: entry.path, status: "skipped", reason: "active" });
+      continue;
+    }
     try {
       await removeSingleWorktree(entry, forceDirty, environment);
       removedCount += 1;

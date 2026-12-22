@@ -221,7 +221,7 @@ function normalizePathKey(p: string): string {
 function isWithinManagedPool(candidateKey: string, rootKey: string): boolean {
   const rel = relative(rootKey, candidateKey);
   if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
-  return rel.split(sep).filter(Boolean).length >= 2;
+  return rel.split(sep).filter(Boolean).length === 2;
 }
 
 function safeRealpathBestEffortSync(target: string): string {
@@ -283,8 +283,12 @@ function isWithinConventionalManagedPool(candidatePath: string): boolean {
     .filter(Boolean)
     .map((segment) => segment.toLowerCase());
   for (let i = 0; i < segments.length; i += 1) {
-    if (segments[i] === ".codexhost-worktrees" && segments.length - i >= 3) return true;
-    if (segments[i] === ".codexhost" && segments[i + 1] === "worktrees" && segments.length - i >= 4)
+    if (segments[i] === ".codexhost-worktrees" && segments.length - i === 3) return true;
+    if (
+      segments[i] === ".codexhost" &&
+      segments[i + 1] === "worktrees" &&
+      segments.length - i === 4
+    )
       return true;
   }
   return false;
@@ -1598,7 +1602,7 @@ export class WebGit {
       ) {
         throw new RpcError(
           WEB_GIT_ERROR_CODES.worktreeDirty,
-          "Worktree has uncommitted or untracked changes. Confirm force removal to discard them.",
+          "Worktree has uncommitted, untracked, or detached-HEAD commit changes. Confirm force removal: uncommitted and untracked files are discarded, and detached commits are archived.",
         );
       }
       if (/currently active|cannot be removed/iu.test(message) && /active/iu.test(message)) {
@@ -1650,7 +1654,7 @@ export class WebGit {
       if (targetItem.reason === "dirty" && !params.force) {
         throw new RpcError(
           WEB_GIT_ERROR_CODES.worktreeDirty,
-          "Worktree has uncommitted or untracked changes. Confirm force removal to discard them.",
+          "Worktree has uncommitted, untracked, or detached-HEAD commit changes. Confirm force removal: uncommitted and untracked files are discarded, and detached commits are archived.",
         );
       }
       throw new RpcError(
@@ -1668,7 +1672,7 @@ export class WebGit {
       ) {
         throw new RpcError(
           WEB_GIT_ERROR_CODES.worktreeDirty,
-          "Worktree has uncommitted or untracked changes. Confirm force removal to discard them.",
+          "Worktree has uncommitted, untracked, or detached-HEAD commit changes. Confirm force removal: uncommitted and untracked files are discarded, and detached commits are archived.",
         );
       }
       throw new RpcError(

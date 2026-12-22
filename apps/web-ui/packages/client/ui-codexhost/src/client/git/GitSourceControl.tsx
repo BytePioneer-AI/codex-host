@@ -237,6 +237,11 @@ export function GitSourceControl({
     readonly dirty: boolean;
   } | null>(null);
   const worktreeRepos = useMemo(() => selectWorktreeRepos(repos), [repos]);
+  useEffect(() => {
+    setPendingWorktreeRemove((prev) =>
+      prev && worktreeRepos.some((repo) => repo.repoRoot === prev.repo.repoRoot) ? prev : null,
+    );
+  }, [worktreeRepos]);
   const [changesExpanded, setChangesExpanded] = useState(true);
   const [untrackedExpanded, setUntrackedExpanded] = useState(false);
   const [stashExpanded, setStashExpanded] = useState(false);
@@ -1123,8 +1128,15 @@ export function GitSourceControl({
             <div
               className={css.rootGroupRow}
               role="treeitem"
+              tabIndex={0}
               aria-expanded={worktreesExpanded}
               onClick={() => setWorktreesExpanded((prev) => !prev)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  setWorktreesExpanded((prev) => !prev);
+                }
+              }}
             >
               <span className={css.chevron}>
                 {worktreesExpanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
@@ -1152,6 +1164,7 @@ export function GitSourceControl({
                       isActive ? `${css.worktreeRow} ${css.worktreeRowActive}` : css.worktreeRow
                     }
                     role="treeitem"
+                    tabIndex={0}
                     aria-selected={isActive}
                     data-worktree-row={repo.repoRoot}
                     title={t("worktrees.switchTooltip", {
@@ -1159,6 +1172,15 @@ export function GitSourceControl({
                       path: repo.displayPath,
                     })}
                     onClick={() => onActivateRepo(repo.repoRoot)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.target === event.currentTarget &&
+                        (event.key === "Enter" || event.key === " ")
+                      ) {
+                        event.preventDefault();
+                        onActivateRepo(repo.repoRoot);
+                      }
+                    }}
                   >
                     <GitBranchIcon size={12} className={css.worktreeIcon} />
                     <span className={css.worktreeLabel}>{label}</span>

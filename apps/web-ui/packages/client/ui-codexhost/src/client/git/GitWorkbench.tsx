@@ -1323,6 +1323,7 @@ export function GitWorkbench({
 
       {!hasAnyRepo || state.activeSection !== "commits" ? (
         <GitSourceControl
+          key={sessionId}
           repos={state.repos}
           activeRepoRoot={state.activeRepoRoot}
           expandedRepos={state.expandedRepos}

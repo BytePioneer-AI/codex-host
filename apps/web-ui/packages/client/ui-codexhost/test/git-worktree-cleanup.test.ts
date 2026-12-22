@@ -198,6 +198,30 @@ describe("GitWorkbenchStore managed worktree cleanup", () => {
     ).toEqual([]);
   });
 
+  it("prevents an in-flight refreshStatus from resurrecting a worktree removed concurrently", async () => {
+    const wtRoot = "/home/user/.codexhost/worktrees/repo-abc/feat-demo";
+    let releaseStatus!: (value: WebGitStatusResult) => void;
+    const pendingStatus = new Promise<WebGitStatusResult>((resolve) => {
+      releaseStatus = resolve;
+    });
+    const status = vi
+      .fn<GitApi["status"]>()
+      .mockImplementationOnce(async () => makeStatus("/repo"))
+      .mockImplementationOnce(async () => pendingStatus);
+    const api = createStoreApi({ status });
+    const store = new GitWorkbenchStore({ api, storage: null });
+
+    const refreshPromise = store.refreshStatus("s1", { force: true });
+    await Promise.resolve();
+    const outcome = await store.removeWorktree("s1", wtRoot);
+    expect(outcome).toEqual({ ok: true });
+    expect(store.getSnapshot("s1").repos.map((r) => r.repoRoot)).toEqual(["/repo"]);
+
+    releaseStatus(makeStatus(wtRoot));
+    await refreshPromise;
+    expect(store.getSnapshot("s1").repos.map((r) => r.repoRoot)).toEqual(["/repo"]);
+  });
+
   it("keeps zh and en worktrees locale keys synchronized", () => {
     const zhKeys = Object.keys(zh)
       .filter((k) => k.startsWith("worktrees."))

@@ -29,6 +29,7 @@ test("isManagedWorktreeRepoRoot matches #2735 default, persisted, env, and conve
     assert.equal(isManagedWorktreeRepoRoot(pool, env), false);
     assert.equal(isManagedWorktreeRepoRoot(join(pool, "repo-123"), env), false);
     assert.equal(isManagedWorktreeRepoRoot(join(pool, "repo-123", "feat-a"), env), true);
+    assert.equal(isManagedWorktreeRepoRoot(join(pool, "repo-123", "nested", "feat-a"), env), false);
     assert.equal(isManagedWorktreeRepoRoot(join(root, "other", "wt"), env), false);
     assert.equal(
       isManagedWorktreeRepoRoot(join(root, ".codexhost-worktrees", "repo-123", "feat-b"), {}),

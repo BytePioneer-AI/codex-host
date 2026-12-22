@@ -74,6 +74,7 @@ interface SessionInternalRecord {
   inFlightStatus: Promise<WebGitStatusResult | undefined> | undefined;
   diffAbort: AbortController | undefined;
   diffSeq: number;
+  repoListSeq: number;
   branchesSeq: number;
   commitsSeq: number;
   commitFilesSeq: number;
@@ -563,6 +564,7 @@ export class GitWorkbenchStore {
       });
     }
 
+    const startRepoListSeq = record.repoListSeq;
     const request = (async (): Promise<WebGitStatusResult | undefined> => {
       try {
         // Discover local repositories (current, worktrees, shallow subrepos, manual repos).
@@ -597,6 +599,11 @@ export class GitWorkbenchStore {
         }
 
         if (discovered.repos.length === 0) {
+          const latestBeforeEmpty = this.ensureRecord(sessionId);
+          if (latestBeforeEmpty.repoListSeq !== startRepoListSeq) {
+            this.patch(sessionId, { reposLoading: false, statusLoading: false });
+            return latestBeforeEmpty.state.status;
+          }
           record.lastStatusFetchAt = this.now();
           const nonRepo = emptyNonRepoStatus(discovered.reason);
           this.patch(sessionId, {
@@ -643,6 +650,10 @@ export class GitWorkbenchStore {
         }
 
         const latest = this.ensureRecord(sessionId);
+        if (latest.repoListSeq !== startRepoListSeq) {
+          this.patch(sessionId, { reposLoading: false, statusLoading: false });
+          return latest.state.status;
+        }
         const repoRoots = new Set(repos.map((r) => r.repoRoot));
         const prevActive = latest.state.activeRepoRoot;
         const activeRepoRoot =
@@ -804,7 +815,9 @@ export class GitWorkbenchStore {
     result: WebGitReposResult,
     removedRepoPath: string,
   ): void {
-    const latest = this.ensureRecord(sessionId).state;
+    const record = this.ensureRecord(sessionId);
+    record.repoListSeq += 1;
+    const latest = record.state;
     const validRoots = new Set(result.repos.map((r) => r.repoRoot));
 
     const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
@@ -1930,6 +1943,7 @@ export class GitWorkbenchStore {
       inFlightStatus: undefined,
       diffAbort: undefined,
       diffSeq: 0,
+      repoListSeq: 0,
       branchesSeq: 0,
       commitsSeq: 0,
       commitFilesSeq: 0,

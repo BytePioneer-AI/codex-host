@@ -1,6 +1,11 @@
 /** Appearance → Sidebar and sessions row for toggling global sidebar navigation entries. */
 import type { ReactNode } from "react";
-import { IconCheckOutlineMedium, SettingsRow } from "@deepseek-ai/dsh-client-ui-primitives";
+import clsx from "clsx";
+import {
+  IconCheckOutlineMedium,
+  SettingsRow,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -76,7 +81,11 @@ export function NavigationVisibilityRow({
             <button
               key={id}
               type="button"
-              className={css.pill}
+              className={clsx(
+                visible ? settingsControlStyles.control : css.pillUnselected,
+                css.pill,
+                visible && css.pillSelected,
+              )}
               aria-pressed={visible}
               onClick={() => {
                 setEntryVisible(id, !visible);

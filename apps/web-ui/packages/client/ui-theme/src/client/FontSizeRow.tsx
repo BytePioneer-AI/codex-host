@@ -38,6 +38,7 @@ export function FontSizeRow({ t, setFontSize, useStore }: FontSizeRowComponentPr
           min={FONT_SIZE_MIN}
           max={FONT_SIZE_MAX}
           step={1}
+          size="sm"
           stepperLayout="split"
           unit={t("fontSize.unit")}
           aria-label={t("fontSize.title")}

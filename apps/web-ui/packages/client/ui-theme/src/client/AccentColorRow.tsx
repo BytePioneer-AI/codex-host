@@ -220,6 +220,7 @@ export function AccentColorRow({ t, setAccentColor, useStore }: AccentColorRowCo
             style={popoverStyle}
           >
             <ColorPickerPanel
+              variant="compact"
               value={currentSwatch}
               presets={presets}
               presetsLabel={t("accentColor.ariaLabel")}

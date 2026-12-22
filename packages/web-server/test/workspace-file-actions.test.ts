@@ -362,6 +362,13 @@ test(
         "open-file",
         await realpath(bundleDir),
       ]);
+      // Selecting a specific application remains restricted to regular files.
+      await assert.rejects(openWorkspaceFile(launcher, sibling, undefined, "/Apps/Viewer.app"), {
+        code: "gateway/bad-request",
+      });
+      await assert.rejects(openWorkspaceFile(launcher, bundleDir, undefined, "/Apps/Xcode.app"), {
+        code: "gateway/bad-request",
+      });
       // Special non-file, non-directory nodes (e.g. character device /dev/null) remain rejected
       await assert.rejects(openWorkspaceFile(launcher, "/dev/null"), {
         code: "gateway/bad-request",

@@ -172,13 +172,20 @@ export async function openWorkspaceFile(
   )
     throw new RpcError("gateway/bad-request", "Invalid application identifier.");
   const info = await stat(target);
-  if (!info.isFile() && !info.isDirectory())
+  if (action === "reveal" || application === undefined) {
+    if (!info.isFile() && !info.isDirectory())
+      throw new RpcError(
+        "gateway/bad-request",
+        action === "reveal"
+          ? "Only regular files and directories can be revealed."
+          : "Only regular files and directories can be opened.",
+      );
+  } else if (!info.isFile()) {
     throw new RpcError(
       "gateway/bad-request",
-      action === "reveal"
-        ? "Only regular files and directories can be revealed."
-        : "Only regular files and directories can be opened.",
+      "Only regular files can be opened with a selected application.",
     );
+  }
   const args =
     action === "reveal"
       ? ["reveal-file", target]

@@ -109,6 +109,16 @@ it(
     assert.deepEqual(readImageFile(`${directory}/../image.png`), bytes);
     assert.deepEqual(await readImageFileAsync(`${directory}/../image.png`), bytes);
 
+    // `..` after a symlinked directory resolves against the link target, matching async `realpath`.
+    const realParent = join(root, "real-parent");
+    const realSubdir = join(realParent, "sub");
+    mkdirSync(realSubdir, { recursive: true });
+    writeFileSync(join(realParent, "target.png"), bytes);
+    const linkToSubdir = join(root, "link-to-sub");
+    symlinkSync(realSubdir, linkToSubdir);
+    assert.deepEqual(readImageFile(`${linkToSubdir}/../target.png`), bytes);
+    assert.deepEqual(await readImageFileAsync(`${linkToSubdir}/../target.png`), bytes);
+
     const brokenLink = join(root, "broken.png");
     symlinkSync(join(root, "missing.png"), brokenLink);
     assert.throws(() => readImageFile(brokenLink), /unavailable/u);

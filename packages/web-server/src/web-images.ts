@@ -158,7 +158,7 @@ export function readImageFile(
   let fd: number | undefined;
   try {
     if (!isReadableLocalImagePath(path)) throw new Error("Invalid local image path");
-    const realPath = realpathSync(path);
+    const realPath = realpathSync.native(path);
     fd = openSync(realPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const before = fstatSync(fd);
     if (!before.isFile()) throw new Error("Invalid image file");

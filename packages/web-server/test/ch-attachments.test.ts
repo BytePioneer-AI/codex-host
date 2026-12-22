@@ -242,7 +242,10 @@ it(
       {
         prewarmImages: async (turns) => {
           await attachments.prewarm(row.id, turns);
-          assert.equal(view(attachments, nativeImageInput(path), row.id).ref.bytes, 0);
+          assert.equal(
+            view(attachments, nativeImageInput(path), row.id).ref.bytes,
+            original.length,
+          );
           // The tool may overwrite the file before synchronous projection.
           writeFileSync(path, replacement);
           writeFileSync(plain, replacement);

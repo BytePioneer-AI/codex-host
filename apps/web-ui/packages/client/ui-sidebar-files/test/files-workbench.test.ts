@@ -14,6 +14,7 @@ import {
   relativePathFor,
   resolveGitChangedEntry,
   resolvePathUnderRoot,
+  searchLoadedTreeEntries,
   serializeWorkspaceFileDrag,
 } from "../src/client/files-workbench.ts";
 import { childPath, filesRoot } from "../src/client/root.ts";
@@ -317,6 +318,58 @@ describe("files-workbench search & filter state", () => {
       {
         path: "/tmp/host-settings/after/nested/notes.md",
         relativePath: "nested/notes.md",
+        kind: "file",
+      },
+    ]);
+
+    // Searching outside workspace keeps short display paths while dragging absolute reference paths
+    const outsideLevels = {
+      "/tmp/host-settings/after": {
+        kind: "ready" as const,
+        level: {
+          entries: [
+            { name: "nested", type: "directory" as const },
+            { name: "shot.png", type: "file" as const },
+          ],
+          truncated: false,
+        },
+      },
+      "/tmp/host-settings/after/nested": {
+        kind: "ready" as const,
+        level: {
+          entries: [{ name: "notes.md", type: "file" as const }],
+          truncated: false,
+        },
+      },
+    };
+    expect(searchLoadedTreeEntries(outsideRoot!, cwd, outsideLevels, "notes")).toEqual([
+      {
+        path: "/tmp/host-settings/after/nested/notes.md",
+        relativePath: "nested/notes.md",
+        referencePath: "/tmp/host-settings/after/nested/notes.md",
+        kind: "file",
+      },
+    ]);
+    expect(
+      searchLoadedTreeEntries(
+        cwd,
+        cwd,
+        {
+          [cwd]: {
+            kind: "ready",
+            level: {
+              entries: [{ name: "notes.md", type: "file" }],
+              truncated: false,
+            },
+          },
+        },
+        "notes",
+      ),
+    ).toEqual([
+      {
+        path: `${cwd}/notes.md`,
+        relativePath: "notes.md",
+        referencePath: "notes.md",
         kind: "file",
       },
     ]);

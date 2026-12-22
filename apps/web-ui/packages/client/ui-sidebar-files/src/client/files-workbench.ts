@@ -52,6 +52,10 @@ export interface FlattenedTreeEntry {
   readonly kind: "file" | "directory";
 }
 
+export interface SearchedTreeEntry extends FlattenedTreeEntry {
+  readonly referencePath: string;
+}
+
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/u;
 
 /** Parse raw search input: leading `?` enters workspace content search, otherwise path filter. */
@@ -402,4 +406,24 @@ export function flattenLoadedTreeEntries(
     }
   }
   return results;
+}
+
+/**
+ * Filter loaded tree entries relative to `searchRoot` for display while computing
+ * `referencePath` relative to `workspaceRoot` so outside-workspace drags insert full paths.
+ */
+export function searchLoadedTreeEntries(
+  searchRoot: string,
+  workspaceRoot: string | undefined,
+  levels: Readonly<Record<string, LevelState>>,
+  needle: string,
+): SearchedTreeEntry[] {
+  return filterItemsByPath(
+    flattenLoadedTreeEntries(searchRoot, levels),
+    (item) => item.relativePath,
+    needle,
+  ).map((item) => ({
+    ...item,
+    referencePath: relativePathFor(workspaceRoot, item.path),
+  }));
 }

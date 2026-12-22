@@ -39,7 +39,6 @@ import {
   WORKSPACE_FILE_DRAG_MIME,
   extractLatestTurnChangedFiles,
   filterItemsByPath,
-  flattenLoadedTreeEntries,
   gitStatusShortLabel,
   isPathWithinRoot,
   normalizeGitChangedFiles,
@@ -47,6 +46,7 @@ import {
   relativePathFor,
   resolveGitChangedEntry,
   resolvePathUnderRoot,
+  searchLoadedTreeEntries,
   serializeWorkspaceFileDrag,
   type FilesFilterMode,
   type GitChangedFileItem,
@@ -356,6 +356,7 @@ function FlatFileList({
   readonly items: readonly {
     readonly path: string;
     readonly relativePath: string;
+    readonly referencePath?: string;
     readonly kind: "file" | "directory";
     readonly status?: GitChangedFileItem["status"];
     readonly added?: number;
@@ -396,7 +397,7 @@ function FlatFileList({
                 startWorkspaceFileDrag(
                   event,
                   item.path,
-                  item.relativePath,
+                  item.referencePath ?? item.relativePath,
                   item.kind,
                   dragWorkspaceRoot,
                   sessionId,
@@ -912,9 +913,10 @@ export function FilesBody({
       pathSearchState.kind === "error" ||
       pathSearchState.kind === "unsupported"
     ) {
-      return filterItemsByPath(
-        flattenLoadedTreeEntries(isOutsideWorkspace ? state.root : searchBaseRoot, state.levels),
-        (item) => item.relativePath,
+      return searchLoadedTreeEntries(
+        isOutsideWorkspace ? state.root : searchBaseRoot,
+        workspaceRoot,
+        state.levels,
         parsedSearch.needle,
       ).map((item) => ({
         ...item,

@@ -622,6 +622,21 @@ test(
           });
           assert.equal(officeRes.status, 200);
           assert.equal(officeCalled, 1);
+          assert.match(officeRes.headers.get("content-type") ?? "", /^multipart\/form-data;/u);
+          const officeForm = await officeRes.formData();
+          const officeMeta = JSON.parse(String(officeForm.get("metadata"))) as {
+            result: { ok: boolean; value?: { generation: string } };
+            attachments: Array<{ path: string[]; codec: string; part: string }>;
+          };
+          assert.equal(officeMeta.result.ok, true);
+          assert.equal(officeMeta.result.value?.generation, "gen-symlink");
+          const officePart = officeMeta.attachments[0];
+          assert.ok(officePart);
+          assert.deepEqual(officePart.path, ["data"]);
+          assert.equal(officePart.codec, "bytes");
+          const officePdf = officeForm.get(officePart.part);
+          assert.ok(officePdf instanceof Blob);
+          assert.equal(await officePdf.text(), "%PDF-1.4\nsymlink");
 
           // Listing workspace root reports symlinked entries by resolved target type
           const rootList = await fetch(`${baseUrl}/api/peer/v1/workspace-files/rpc`, {

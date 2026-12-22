@@ -334,7 +334,33 @@ describe("delegated child activity across Host connections", () => {
         expect(activity.get(childThreadId)).toBeUndefined();
       });
 
-      // 2. Official blocking interaction arrives and then backend stops -> activity is cleared.
+      // 2. Turn completion still clears externalOnly shared activity if delegation persistence throws.
+      writeRequest(host.official.stdout, {
+        method: "turn/started",
+        params: { threadId: childThreadId, turn: { id: "turn-persist-fail" } },
+      });
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toEqual({ running: true });
+      });
+      const persistSpy = vi
+        .spyOn(mappingStore, "setDelegationStatus")
+        .mockRejectedValueOnce(new Error("transient sqlite error"));
+      try {
+        writeRequest(host.official.stdout, {
+          method: "turn/completed",
+          params: {
+            threadId: childThreadId,
+            turn: { id: "turn-persist-fail", status: "completed" },
+          },
+        });
+        await vi.waitFor(() => {
+          expect(activity.get(childThreadId)).toBeUndefined();
+        });
+      } finally {
+        persistSpy.mockRestore();
+      }
+
+      // 3. Official blocking interaction arrives and then backend stops -> activity is cleared.
       writeRequest(host.official.stdout, {
         id: "srv-req-1",
         method: "item/tool/requestUserInput",
@@ -355,6 +381,122 @@ describe("delegated child activity across Host connections", () => {
     } finally {
       host.host.close();
       await Promise.allSettled([host.running]);
+      await mappingStore.close();
+      rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it("handles non-externalOnly official priority, backend stop, and disconnect cleanup", async () => {
+    const activity = new DelegatedThreadActivity();
+    const directory = mkdtempSync(path.join(tmpdir(), "delegated-thread-desktop-"));
+    const mappingStore = new MappingStore({ directory });
+    await mappingStore.initialize();
+    const childThreadId = "official-desktop-child";
+    await mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-official-desktop-1"),
+      parentHostThreadId: hostThreadIdSchema.parse("parent-thread-desktop-1"),
+      childHostThreadId: hostThreadIdSchema.parse(childThreadId),
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      taskDigest: "b".repeat(64),
+    });
+    const host = createFixture({
+      delegatedThreadActivity: activity,
+      mappingStore,
+      mappingStoreDirectory: directory,
+      closeMappingStoreOnExit: false,
+    });
+    const disconnecting = createFixture({
+      delegatedThreadActivity: activity,
+      mappingStore,
+      mappingStoreDirectory: directory,
+      closeMappingStoreOnExit: false,
+    });
+    try {
+      await host.ready;
+      await disconnecting.ready;
+
+      // Approval takes priority over an earlier question on the same non-externalOnly Host.
+      writeRequest(host.official.stdout, {
+        id: "srv-q-1",
+        method: "item/tool/requestUserInput",
+        params: {
+          threadId: childThreadId,
+          turnId: "turn-1",
+          questions: [{ id: "q1", header: "Question", question: "Pick one?" }],
+        },
+      });
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toEqual({ running: true, pendingKind: "question" });
+      });
+      writeRequest(host.official.stdout, {
+        id: "srv-a-1",
+        method: "item/commandExecution/requestApproval",
+        params: { threadId: childThreadId, turnId: "turn-1", itemId: "cmd-1" },
+      });
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toEqual({ running: true, pendingKind: "approval" });
+      });
+      writeRequest(host.official.stdout, {
+        method: "serverRequest/resolved",
+        params: { threadId: childThreadId, requestId: "srv-a-1" },
+      });
+      writeRequest(host.official.stdout, {
+        method: "serverRequest/resolved",
+        params: { threadId: childThreadId, requestId: "srv-q-1" },
+      });
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toBeUndefined();
+      });
+
+      // Official async question without an active turn clears when the official backend stops.
+      writeRequest(host.official.stdout, {
+        method: "item/completed",
+        params: {
+          threadId: childThreadId,
+          turnId: "turn-2",
+          item: {
+            id: "call-async-q",
+            type: "agentMessage",
+            delivery: "async",
+            text: "Choose\n- A\n- B",
+            questions: [{ title: "Choose", options: ["A", "B"] }],
+          },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toEqual({ running: true, pendingKind: "question" });
+      });
+      host.official.emit("exit", 0, null);
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toBeUndefined();
+      });
+
+      // Clean Desktop disconnect() clears this Host's owned delegated activity when run() exits.
+      writeRequest(disconnecting.official.stdout, {
+        method: "item/completed",
+        params: {
+          threadId: childThreadId,
+          turnId: "turn-3",
+          item: {
+            id: "call-disconnect-q",
+            type: "agentMessage",
+            delivery: "async",
+            text: "Confirm\n- Yes\n- No",
+            questions: [{ title: "Confirm", options: ["Yes", "No"] }],
+          },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toEqual({ running: true, pendingKind: "question" });
+      });
+      disconnecting.host.disconnect();
+      await disconnecting.running;
+      expect(activity.get(childThreadId)).toBeUndefined();
+    } finally {
+      host.host.close();
+      disconnecting.host.close();
+      await Promise.allSettled([host.running, disconnecting.running]);
       await mappingStore.close();
       rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }

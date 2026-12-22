@@ -1525,6 +1525,7 @@ export class AppServerHost {
   >();
   #delegationChildMembership = new Map<string, Promise<boolean>>();
   #delegatedActivityOwned = new Set<string>();
+  #delegatedActivityClosed = false;
   #delegatedActivitySeq = new Map<string, number>();
   #unsubscribeDelegatedThreadActivity: () => void = () => {};
   #nextOfficialServerRequestId = 0;
@@ -1819,8 +1820,13 @@ export class AppServerHost {
           this.#clearDelegatedActivity(threadId);
         for (const entry of this.#officialPendingInteractionKinds.values())
           this.#clearDelegatedActivity(entry.threadId);
+        for (const threadId of this.#asyncQuestions.pendingThreadIds(this.#asyncQuestionPrefix()))
+          this.#clearDelegatedActivity(threadId);
         for (const threadId of this.#client.pendingNativeInteractionThreadIds())
           this.#clearDelegatedActivity(threadId);
+        for (const threadId of [...this.#delegatedActivityOwned]) {
+          if (!this.#externalRuntime.get(threadId)) this.#clearDelegatedActivity(threadId);
+        }
         this.#activeOfficialTurns.clear();
         this.#announcedOfficialThreadIds.clear();
         this.#threadPins?.invalidate();
@@ -2746,11 +2752,7 @@ export class AppServerHost {
   close(): void {
     if (this.#closeRequested) return;
     this.#closeRequested = true;
-    this.#unsubscribeDelegatedThreadActivity();
-    this.#unsubscribeDelegatedThreadActivity = () => {};
-    for (const threadId of this.#delegatedActivityOwned)
-      this.#options.delegatedThreadActivity?.clear(threadId, this);
-    this.#delegatedActivityOwned.clear();
+    this.#closeDelegatedActivity();
     this.#releaseExtensionActivity();
     clearTimeout(this.#sectionReconcileTimer);
     if (!this.#options.hostExtensions) void this.hostExtensions?.close();
@@ -3157,8 +3159,7 @@ export class AppServerHost {
       await this.#closeAdapters();
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
-      this.#unsubscribeDelegatedThreadActivity();
-      this.#unsubscribeDelegatedThreadActivity = () => {};
+      this.#closeDelegatedActivity();
       this.#unsubscribeOfficialState?.();
       this.#unsubscribeOfficialState = undefined;
       if (this.#options.closeMappingStoreOnExit !== false) {
@@ -3305,8 +3306,7 @@ export class AppServerHost {
       await seatBackfill;
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
-      this.#unsubscribeDelegatedThreadActivity();
-      this.#unsubscribeDelegatedThreadActivity = () => {};
+      this.#closeDelegatedActivity();
       this.#unsubscribeOfficialState?.();
       this.#unsubscribeOfficialState = undefined;
       if (this.#options.closeMappingStoreOnExit !== false) {
@@ -4928,8 +4928,13 @@ export class AppServerHost {
       }
       // Native children created through Delegation still have a native owner
       // and lifecycle. Their rendering stays on the GUI's native connection.
-      await this.#observeOfficialTurnLifecycle(input.value);
-      this.#finishOfficialTurn(input.value);
+      try {
+        await this.#observeOfficialTurnLifecycle(input.value);
+      } catch (error) {
+        this.#diagnose(error);
+      } finally {
+        this.#finishOfficialTurn(input.value);
+      }
       return;
     }
     const parsed = input.value;
@@ -5663,10 +5668,6 @@ export class AppServerHost {
       await this.#questions.closeWhere(
         (request) => request.threadId === params.threadId && request.turnId === turn?.id,
       );
-      const delegation = await this.#repository.getDelegationByChild(
-        hostThreadIdSchema.parse(params.threadId),
-        { includeDetached: true },
-      );
       const status =
         turn?.status === "failed"
           ? "failed"
@@ -5676,10 +5677,18 @@ export class AppServerHost {
       if (this.#pendingOfficialDelegationThreads.has(params.threadId)) {
         this.#pendingOfficialTerminalStatuses.set(params.threadId, status);
       }
-      if (delegation) {
-        await this.#repository.setDelegationStatus(delegation.delegationId, status);
-      } else if (status === "completed") {
-        this.#recordStarCompletedTurn();
+      try {
+        const delegation = await this.#repository.getDelegationByChild(
+          hostThreadIdSchema.parse(params.threadId),
+          { includeDetached: true },
+        );
+        if (delegation) {
+          await this.#repository.setDelegationStatus(delegation.delegationId, status);
+        } else if (status === "completed") {
+          this.#recordStarCompletedTurn();
+        }
+      } catch (error) {
+        this.#diagnose(error);
       }
       this.#syncOfficialDelegatedActivity(params.threadId);
       this.#notifyThreadIdle(params.threadId);
@@ -8211,6 +8220,15 @@ export class AppServerHost {
     this.#options.delegatedThreadActivity?.clear(threadId, this);
   }
 
+  #closeDelegatedActivity(): void {
+    this.#delegatedActivityClosed = true;
+    this.#unsubscribeDelegatedThreadActivity();
+    this.#unsubscribeDelegatedThreadActivity = () => {};
+    for (const threadId of [...this.#delegatedActivityOwned]) {
+      this.#clearDelegatedActivity(threadId);
+    }
+  }
+
   #publishDelegatedActivity(
     threadId: string,
     state: {
@@ -8218,7 +8236,7 @@ export class AppServerHost {
       readonly pendingKind?: DelegatedThreadPendingKind | undefined;
     },
   ): void {
-    if (this.#closeRequested) return;
+    if (this.#closeRequested || this.#delegatedActivityClosed) return;
     this.#options.delegatedThreadActivity?.update(threadId, state, this);
     if (state.running || state.pendingKind !== undefined)
       this.#delegatedActivityOwned.add(threadId);
@@ -8228,12 +8246,13 @@ export class AppServerHost {
   /** Publish this Host's live delegated-child state for sibling Host connections. */
   #syncDelegatedThreadActivity(thread: ExternalThread): void {
     const activity = this.#options.delegatedThreadActivity;
-    if (!activity || this.#closeRequested) return;
+    if (!activity || this.#closeRequested || this.#delegatedActivityClosed) return;
     const seq = this.#bumpDelegatedActivitySeq(thread.id);
     void this.#isDelegationChildThread(thread.id).then((delegated) => {
       if (
         !delegated ||
         this.#closeRequested ||
+        this.#delegatedActivityClosed ||
         this.#delegatedActivitySeq.get(thread.id) !== seq ||
         this.#externalRuntime.get(thread.id) !== thread
       ) {
@@ -8249,12 +8268,16 @@ export class AppServerHost {
   }
 
   #officialPendingKindForThread(threadId: string): DelegatedThreadPendingKind | undefined {
+    let best: DelegatedThreadPendingKind | undefined;
     for (const entry of this.#officialPendingInteractionKinds.values()) {
-      if (entry.threadId === threadId) return entry.kind;
+      if (entry.threadId !== threadId) continue;
+      if (entry.kind === "approval") return "approval";
+      if (entry.kind === "plan-review" || best === undefined) best = entry.kind;
     }
+    if (best !== undefined) return best;
     if (
       !this.#options.externalOnly &&
-      this.#asyncQuestions.pending(threadId, this.#asyncQuestionPrefix()).length > 0
+      this.#asyncQuestions.interactions(threadId, this.#asyncQuestionPrefix()).length > 0
     ) {
       return "question";
     }
@@ -8264,10 +8287,15 @@ export class AppServerHost {
   /** Publish this Host's live official delegated-child state for sibling Host connections. */
   #syncOfficialDelegatedActivity(threadId: string): void {
     const activity = this.#options.delegatedThreadActivity;
-    if (!activity || this.#closeRequested) return;
+    if (!activity || this.#closeRequested || this.#delegatedActivityClosed) return;
     const seq = this.#bumpDelegatedActivitySeq(threadId);
     void this.#isDelegationChildThread(threadId).then((delegated) => {
-      if (!delegated || this.#closeRequested || this.#delegatedActivitySeq.get(threadId) !== seq) {
+      if (
+        !delegated ||
+        this.#closeRequested ||
+        this.#delegatedActivityClosed ||
+        this.#delegatedActivitySeq.get(threadId) !== seq
+      ) {
         return;
       }
       const pendingKind = this.#officialPendingKindForThread(threadId);

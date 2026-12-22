@@ -393,4 +393,132 @@ describe("storage-worktrees-controls", () => {
     scope.dispose();
     host.remove();
   });
+
+  it("allows deleting multiple worktrees concurrently without blocking sibling rows or unrelated actions", async () => {
+    const fixture = makeFixtureData();
+    const extraCleanEntry = {
+      ...fixture.listFast.entries[0]!,
+      path: "/Users/alice/.codexhost-worktrees/codex-host-1234567890ab/feat-second",
+      branch: "feat/second",
+      isLegacyLocation: false,
+    };
+    const listWithTwoClean = {
+      ...fixture.listFast,
+      entries: [fixture.listFast.entries[0]!, extraCleanEntry, fixture.listFast.entries[2]!],
+      totalCount: 3,
+      cleanableCount: 2,
+      dirtyCount: 0,
+    };
+    const resolvers = new Map<string, () => void>();
+    const cleanManagedWorktrees = vi.fn(
+      (input: { paths?: readonly string[] }) =>
+        new Promise<{
+          removedCount: number;
+          skippedCount: number;
+          failedCount: number;
+          freedBytes: number;
+          prunedRepos: readonly string[];
+          items: readonly [];
+        }>((resolve) => {
+          const target = input.paths?.[0] ?? "safe";
+          resolvers.set(target, () =>
+            resolve({
+              removedCount: 1,
+              skippedCount: 0,
+              failedCount: 0,
+              freedBytes: 1024,
+              prunedRepos: [],
+              items: [],
+            }),
+          );
+        }),
+    );
+    const openStorageFolder = vi.fn(async () => ({ opened: true, resolvedPath: "/Users/alice" }));
+    const cleanStorageCache = vi.fn(async () => ({
+      removedCount: 1,
+      failedCount: 0,
+      freedBytes: 1024,
+      items: [],
+    }));
+
+    const client: StorageWorktreesClient = {
+      getWorktreeStorageSettings: vi.fn(async () => fixture.settings),
+      listManagedWorktrees: vi.fn(async () => listWithTwoClean),
+      cleanManagedWorktrees,
+      getStorageSummary: vi.fn(async () => fixture.summaryFast),
+      cleanStorageCache,
+      openStorageFolder,
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const scope = new RendererSettingsPageScope();
+    const dispose = mountStorageWorktreesControls(
+      {
+        content: host,
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      },
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    host.querySelector<HTMLButtonElement>('[data-storage-action="manage-worktrees"]')!.click();
+    await flushMicrotasks();
+
+    const manageDialog = host.querySelector<HTMLDialogElement>(
+      '[data-storage-manage-dialog="true"]',
+    )!;
+    const pathA = listWithTwoClean.entries[0]!.path;
+    const pathB = listWithTwoClean.entries[1]!.path;
+
+    // Click Delete on A: A enters deleting state, B & unrelated actions remain interactive
+    manageDialog.querySelector<HTMLButtonElement>(`[data-worktree-delete="${pathA}"]`)!.click();
+    await flushMicrotasks();
+
+    const btnA = manageDialog.querySelector<HTMLButtonElement>(`[data-worktree-delete="${pathA}"]`);
+    const btnB = manageDialog.querySelector<HTMLButtonElement>(`[data-worktree-delete="${pathB}"]`);
+    const openDirBtn = host.querySelector<HTMLButtonElement>(
+      '[data-storage-action="open-worktrees-dir"]',
+    );
+    const cleanCacheBtn = host.querySelector<HTMLButtonElement>(
+      '[data-storage-action="clean-cache"]',
+    );
+    expect(btnA?.disabled).toBe(true);
+    expect(btnA?.getAttribute("aria-busy")).toBe("true");
+    expect(btnB?.disabled).toBe(false);
+    expect(openDirBtn?.disabled).toBe(false);
+    expect(cleanCacheBtn?.disabled).toBe(false);
+
+    // Immediately click Delete on B while A is still pending
+    btnB!.click();
+    await flushMicrotasks();
+
+    const modalThinking = manageDialog.querySelector<HTMLElement>('[data-storage-thinking="true"]');
+    expect(modalThinking?.hidden).toBe(false);
+    expect(modalThinking?.textContent).toContain("正在删除 2 个…");
+    expect(cleanManagedWorktrees).toHaveBeenCalledTimes(2);
+
+    // Resolve A first: A disappears optimistically while B stays in-flight
+    resolvers.get(pathA)!();
+    await flushMicrotasks();
+    expect(manageDialog.querySelector(`[data-worktree-delete="${pathA}"]`)).toBeNull();
+    expect(
+      manageDialog.querySelector<HTMLButtonElement>(`[data-worktree-delete="${pathB}"]`)?.disabled,
+    ).toBe(true);
+    expect(modalThinking?.textContent).toContain("删除中…");
+
+    // Resolve B: thinking stops and batch success is shown
+    resolvers.get(pathB)!();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(modalThinking?.hidden).toBe(true);
+    expect(host.textContent).toContain("已删除 2 个 Worktree");
+
+    dispose();
+    scope.dispose();
+    host.remove();
+  });
 });

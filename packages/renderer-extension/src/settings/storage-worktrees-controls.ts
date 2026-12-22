@@ -499,15 +499,96 @@ export function mountStorageWorktreesControls(
   let worktrees: WorktreeStorageListResult | null = null;
   let summary: StorageSummaryResult | null = null;
   let sizingInProgress = false;
-  let busy = false;
   let cleaningSafe = false;
   let cleaningCache = false;
   let restoringDefault = false;
-  let deletingPath: string | null = null;
-  let deletingTone: ThinkingTone = "warning";
-  let deletingLabel = "";
-  let scanGeneration = 0;
+  const deletingPaths = new Map<string, { readonly label: string; readonly tone: ThinkingTone }>();
+  const recentlyDeletedPaths = new Set<string>();
+  let deleteBatchRemoved = 0;
+  let deleteBatchError: string | null = null;
+  let listGeneration = 0;
+  let sizeGeneration = 0;
   let activeManageDialog: { render: () => void; close: () => void } | null = null;
+
+  const rebuildWorktreesSnapshot = (
+    snapshot: WorktreeStorageListResult,
+    excludedPaths: ReadonlySet<string>,
+  ): WorktreeStorageListResult => {
+    if (excludedPaths.size === 0) return snapshot;
+    const remaining = snapshot.entries.filter((item) => !excludedPaths.has(item.path));
+    if (remaining.length === snapshot.entries.length) return snapshot;
+    let cleanableCount = 0;
+    let recentCleanCount = 0;
+    let dirtyCount = 0;
+    let activeCount = 0;
+    let legacyCount = 0;
+    let totalBytes = 0;
+    let cleanableBytes = 0;
+    for (const entry of remaining) {
+      if (entry.isLegacyLocation) legacyCount += 1;
+      if (entry.status === "active") {
+        activeCount += 1;
+      } else if (entry.status === "dirty") {
+        dirtyCount += 1;
+      } else if (entry.isRecent) {
+        recentCleanCount += 1;
+      } else {
+        cleanableCount += 1;
+        if (entry.sizeBytes !== null) cleanableBytes += entry.sizeBytes;
+      }
+      if (entry.sizeBytes !== null) totalBytes += entry.sizeBytes;
+    }
+    return {
+      ...snapshot,
+      entries: remaining,
+      totalCount: remaining.length,
+      cleanableCount,
+      recentCleanCount,
+      dirtyCount,
+      activeCount,
+      legacyCount,
+      totalBytes: snapshot.sizesIncluded ? totalBytes : null,
+      cleanableBytes: snapshot.sizesIncluded ? cleanableBytes : null,
+    };
+  };
+
+  const resolveActiveThinking = (
+    scope: "header" | "modal",
+  ): { readonly label: string; readonly tone: ThinkingTone } | null => {
+    if (deletingPaths.size === 1) {
+      const only = deletingPaths.values().next().value!;
+      return {
+        label: `${copy.deletingButton} ${only.label}`.trim(),
+        tone: only.tone,
+      };
+    }
+    if (deletingPaths.size > 1) {
+      let hasDanger = false;
+      for (const item of deletingPaths.values()) {
+        if (item.tone === "danger") {
+          hasDanger = true;
+          break;
+        }
+      }
+      return {
+        label: copy.deletingMultiple(deletingPaths.size),
+        tone: hasDanger ? "danger" : "warning",
+      };
+    }
+    if (cleaningSafe) {
+      return { label: copy.cleaningButton, tone: "warning" };
+    }
+    if (scope === "header" && cleaningCache) {
+      return { label: copy.cleaningCacheButton, tone: "warning" };
+    }
+    if (sizingInProgress) {
+      return { label: copy.measuringSizesButton, tone: "accent" };
+    }
+    if (scope === "header" && restoringDefault) {
+      return { label: copy.restoringDefault, tone: "accent" };
+    }
+    return null;
+  };
 
   const openOrCopyPath = async (targetPath: string): Promise<void> => {
     if (!localMode) {
@@ -535,11 +616,13 @@ export function mountStorageWorktreesControls(
   };
 
   const renderRows = (): void => {
+    const hasDeleting = deletingPaths.size > 0;
+
     // Row 1
     if (settings) {
       dirPathEl.textContent = settings.effectiveDir;
       dirPathEl.title = settings.effectiveDir;
-      openDirButton.disabled = busy;
+      openDirButton.disabled = false;
       if (settings.envOverrideDir) {
         dirBadge.textContent = copy.directoryEnvOverrideBadge;
         dirBadge.dataset.kind = "env";
@@ -553,44 +636,34 @@ export function mountStorageWorktreesControls(
         dirBadge.dataset.kind = "custom";
         dirBadge.title = "";
         dirBadge.hidden = false;
-        changeDirButton.disabled = busy;
+        changeDirButton.disabled = restoringDefault;
         changeDirButton.title = "";
         restoreDirButton.hidden = false;
-        restoreDirButton.disabled = busy;
+        restoreDirButton.disabled = restoringDefault;
       } else {
         dirBadge.textContent = copy.directoryDefaultBadge;
         dirBadge.dataset.kind = "default";
         dirBadge.title = "";
         dirBadge.hidden = false;
-        changeDirButton.disabled = busy;
+        changeDirButton.disabled = restoringDefault;
         changeDirButton.title = "";
         restoreDirButton.hidden = true;
       }
     }
 
     // Sync header live thinking status (BoardUI #5 3x3 wave + shimmer + timer, colored by operation tone)
-    if (cleaningSafe) {
+    const headerStatus = resolveActiveThinking("header");
+    if (headerStatus) {
       feedback.hidden = true;
-      headerThinking.start(copy.cleaningButton, "warning");
-    } else if (cleaningCache) {
-      feedback.hidden = true;
-      headerThinking.start(copy.cleaningCacheButton, "warning");
-    } else if (deletingPath) {
-      feedback.hidden = true;
-      headerThinking.start(`${copy.deletingButton} ${deletingLabel}`.trim(), deletingTone);
-    } else if (sizingInProgress) {
-      feedback.hidden = true;
-      headerThinking.start(copy.measuringSizesButton, "accent");
-    } else if (restoringDefault) {
-      feedback.hidden = true;
-      headerThinking.start(copy.restoringDefault, "accent");
+      headerThinking.start(headerStatus.label, headerStatus.tone);
     } else {
       headerThinking.stop();
     }
 
     // Header "Measure space" button (hidden while live thinking indicator is active to avoid duplicate status)
     const hasMeasuredSizes = Boolean(worktrees?.sizesIncluded || summary?.sizesIncluded);
-    measureSizesButton.disabled = busy || sizingInProgress || (!worktrees && !summary);
+    measureSizesButton.disabled =
+      sizingInProgress || cleaningSafe || hasDeleting || (!worktrees && !summary);
     measureSizesButton.hidden = sizingInProgress;
     setButtonLabel(
       measureSizesButton,
@@ -604,8 +677,8 @@ export function mountStorageWorktreesControls(
 
     // Row 2
     if (worktrees) {
-      manageButton.disabled = busy;
-      cleanAllButton.disabled = busy || worktrees.cleanableCount === 0;
+      manageButton.disabled = false;
+      cleanAllButton.disabled = cleaningSafe || hasDeleting || worktrees.cleanableCount === 0;
       if (worktrees.legacyCount > 0) {
         wtLegacyBadge.textContent = copy.worktreesLegacyBadge(worktrees.legacyCount);
         wtLegacyBadge.hidden = false;
@@ -656,8 +729,8 @@ export function mountStorageWorktreesControls(
     // Row 3
     if (summary) {
       dataSummaryEl.title = summary.dataDir;
-      openDataButton.disabled = busy;
-      cleanCacheButton.disabled = busy || summary.cleanableCacheCount === 0;
+      openDataButton.disabled = false;
+      cleanCacheButton.disabled = cleaningCache || summary.cleanableCacheCount === 0;
       if (summary.sizesIncluded && summary.dataDirBytes !== null) {
         const dataSize = formatStorageBytes(summary.dataDirBytes);
         const cacheSize =
@@ -698,22 +771,23 @@ export function mountStorageWorktreesControls(
   const refreshWorktrees = async (fetchSizes = false, forceRefresh = false): Promise<void> => {
     const client = getClient();
     if (!client?.listManagedWorktrees) return;
-    const generation = ++scanGeneration;
+    const generation = ++listGeneration;
     if (!fetchSizes) {
       const fast = await client.listManagedWorktrees({ includeSizes: false });
-      if (disposed || signal.aborted || generation !== scanGeneration) return;
-      worktrees = fast;
+      if (disposed || signal.aborted || generation !== listGeneration) return;
+      worktrees = rebuildWorktreesSnapshot(fast, recentlyDeletedPaths);
       renderRows();
       return;
     }
+    const sizingId = ++sizeGeneration;
     sizingInProgress = true;
     renderRows();
     try {
       const sized = await client.listManagedWorktrees({ includeSizes: true, forceRefresh });
-      if (disposed || signal.aborted || generation !== scanGeneration) return;
-      worktrees = sized;
+      if (disposed || signal.aborted || generation !== listGeneration) return;
+      worktrees = rebuildWorktreesSnapshot(sized, recentlyDeletedPaths);
     } finally {
-      if (generation === scanGeneration) {
+      if (sizingId === sizeGeneration) {
         sizingInProgress = false;
         renderRows();
       }
@@ -731,8 +805,9 @@ export function mountStorageWorktreesControls(
 
   const measureAllSizes = async (forceRefresh = false): Promise<void> => {
     const client = getClient();
-    if (!client || sizingInProgress || busy) return;
-    const generation = ++scanGeneration;
+    if (!client || sizingInProgress || cleaningSafe || deletingPaths.size > 0) return;
+    const generation = ++listGeneration;
+    const sizingId = ++sizeGeneration;
     sizingInProgress = true;
     renderRows();
     try {
@@ -744,8 +819,10 @@ export function mountStorageWorktreesControls(
           ? client.getStorageSummary({ includeSizes: true, forceRefresh })
           : Promise.resolve(summary),
       ]);
-      if (disposed || signal.aborted || generation !== scanGeneration) return;
-      if (nextWorktrees) worktrees = nextWorktrees;
+      if (disposed || signal.aborted) return;
+      if (nextWorktrees && generation === listGeneration) {
+        worktrees = rebuildWorktreesSnapshot(nextWorktrees, recentlyDeletedPaths);
+      }
       if (nextSummary) summary = nextSummary;
     } catch (error) {
       if (disposed || signal.aborted) return;
@@ -754,7 +831,7 @@ export function mountStorageWorktreesControls(
         "error",
       );
     } finally {
-      if (generation === scanGeneration) {
+      if (sizingId === sizeGeneration) {
         sizingInProgress = false;
         renderRows();
       }
@@ -971,7 +1048,13 @@ export function mountStorageWorktreesControls(
   // --- Safe bulk cleanup ---
   const triggerSafeClean = async (): Promise<void> => {
     const client = getClient();
-    if (!client?.cleanManagedWorktrees || !worktrees || worktrees.cleanableCount === 0 || busy) {
+    if (
+      !client?.cleanManagedWorktrees ||
+      !worktrees ||
+      worktrees.cleanableCount === 0 ||
+      cleaningSafe ||
+      deletingPaths.size > 0
+    ) {
       return;
     }
     const skippedCount = worktrees.totalCount - worktrees.cleanableCount;
@@ -986,9 +1069,8 @@ export function mountStorageWorktreesControls(
       confirmLabel: copy.cleanConfirmProceed,
       cancelLabel: copy.cleanConfirmCancel,
     });
-    if (!confirmed || disposed || signal.aborted) return;
+    if (!confirmed || disposed || signal.aborted || cleaningSafe || deletingPaths.size > 0) return;
 
-    busy = true;
     cleaningSafe = true;
     renderRows();
     try {
@@ -1011,6 +1093,7 @@ export function mountStorageWorktreesControls(
           "success",
         );
       }
+      recentlyDeletedPaths.clear();
       await Promise.all([refreshWorktrees(false), refreshSummary(false)]);
     } catch (error) {
       showFeedback(
@@ -1018,16 +1101,22 @@ export function mountStorageWorktreesControls(
         "error",
       );
     } finally {
-      busy = false;
       cleaningSafe = false;
       renderRows();
     }
   };
 
-  // --- Single entry delete ---
+  // --- Single entry delete (non-blocking: multiple entries can be queued/removed concurrently) ---
   const deleteSingleEntry = async (entry: ManagedWorktreeEntry): Promise<void> => {
     const client = getClient();
-    if (!client?.cleanManagedWorktrees || entry.status === "active" || busy) return;
+    if (
+      !client?.cleanManagedWorktrees ||
+      entry.status === "active" ||
+      cleaningSafe ||
+      deletingPaths.has(entry.path)
+    ) {
+      return;
+    }
     const label = entry.branch ?? entry.path.split(/[\\/]/u).at(-1) ?? entry.path;
     let forceDirty = false;
     if (entry.status === "dirty") {
@@ -1038,33 +1127,64 @@ export function mountStorageWorktreesControls(
         cancelLabel: copy.dirtyDeleteCancel,
         danger: true,
       });
-      if (!confirmed || disposed || signal.aborted) return;
+      if (
+        !confirmed ||
+        disposed ||
+        signal.aborted ||
+        cleaningSafe ||
+        deletingPaths.has(entry.path)
+      ) {
+        return;
+      }
       forceDirty = true;
     }
 
-    busy = true;
-    deletingPath = entry.path;
-    deletingLabel = label;
-    deletingTone = forceDirty ? "danger" : "warning";
+    if (deletingPaths.size === 0) {
+      deleteBatchRemoved = 0;
+      deleteBatchError = null;
+    }
+    deletingPaths.set(entry.path, { label, tone: forceDirty ? "danger" : "warning" });
     renderRows();
+
+    let removed = false;
     try {
       await client.cleanManagedWorktrees({
         paths: [entry.path],
         ...(forceDirty ? { forceDirty: true } : {}),
       });
       if (disposed || signal.aborted) return;
-      showFeedback(copy.deleteSuccess, "success");
-      await Promise.all([refreshWorktrees(false), refreshSummary(false)]);
+      removed = true;
+      deleteBatchRemoved += 1;
+      recentlyDeletedPaths.add(entry.path);
+      if (worktrees) {
+        worktrees = rebuildWorktreesSnapshot(worktrees, recentlyDeletedPaths);
+      }
     } catch (error) {
-      showFeedback(
-        `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
-        "error",
-      );
+      if (!disposed && !signal.aborted) {
+        deleteBatchError = `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`;
+      }
     } finally {
-      busy = false;
-      deletingPath = null;
-      deletingLabel = "";
-      renderRows();
+      deletingPaths.delete(entry.path);
+      if (!disposed && !signal.aborted) {
+        if (deletingPaths.size === 0) {
+          const batchRemoved = deleteBatchRemoved;
+          const batchError = deleteBatchError;
+          deleteBatchRemoved = 0;
+          deleteBatchError = null;
+          renderRows();
+          if (batchError) {
+            showFeedback(batchError, "error");
+          } else if (batchRemoved > 1) {
+            showFeedback(copy.deleteMultipleSuccess(batchRemoved), "success");
+          } else if (removed || batchRemoved === 1) {
+            showFeedback(copy.deleteSuccess, "success");
+          }
+          recentlyDeletedPaths.clear();
+          void Promise.all([refreshWorktrees(false), refreshSummary(false)]);
+        } else {
+          renderRows();
+        }
+      }
     }
   };
 
@@ -1135,23 +1255,22 @@ export function mountStorageWorktreesControls(
     };
 
     const renderModal = (): void => {
-      refreshBtn.disabled = busy || sizingInProgress;
+      const hasDeleting = deletingPaths.size > 0;
+      const prevScrollTop = listBody.scrollTop;
+
+      refreshBtn.disabled = sizingInProgress || cleaningSafe || hasDeleting;
       refreshBtn.hidden = sizingInProgress;
       setButtonLabel(
         refreshBtn,
         worktrees?.sizesIncluded ? copy.manageDialogRefresh : copy.measureSizesButton,
       );
-      modalCleanBtn.disabled = busy || !worktrees || worktrees.cleanableCount === 0;
+      modalCleanBtn.disabled =
+        cleaningSafe || hasDeleting || !worktrees || worktrees.cleanableCount === 0;
       setButtonLoading(modalCleanBtn, cleaningSafe, copy.cleanAllButton);
-      if (deletingPath) {
+      const modalStatus = resolveActiveThinking("modal");
+      if (modalStatus) {
         footerHint.hidden = true;
-        modalThinking.start(`${copy.deletingButton} ${deletingLabel}`.trim(), deletingTone);
-      } else if (cleaningSafe) {
-        footerHint.hidden = true;
-        modalThinking.start(copy.cleaningButton, "warning");
-      } else if (sizingInProgress) {
-        footerHint.hidden = true;
-        modalThinking.start(copy.measuringSizesButton, "accent");
+        modalThinking.start(modalStatus.label, modalStatus.tone);
       } else {
         modalThinking.stop();
         footerHint.hidden = false;
@@ -1213,7 +1332,7 @@ export function mountStorageWorktreesControls(
         listCard.className = "rounded-xl border border-settings-border bg-settings-surface";
 
         for (const entry of entries) {
-          const isDeletingThis = deletingPath === entry.path;
+          const isDeletingThis = deletingPaths.has(entry.path);
           const item = document.createElement("div");
           item.className = `flex flex-col gap-2 border-t border-settings-divider px-3 py-2.5 first:border-t-0 transition-opacity sm:flex-row sm:items-center sm:justify-between sm:gap-3${isDeletingThis ? " opacity-65" : ""}`;
           item.dataset.worktreeStatus = entry.status;
@@ -1295,7 +1414,7 @@ export function mountStorageWorktreesControls(
             delBtn.disabled = true;
             delBtn.title = entry.activeReason ?? copy.activeDeleteHint;
           } else {
-            delBtn.disabled = busy;
+            delBtn.disabled = cleaningSafe;
             delBtn.addEventListener("click", () => void deleteSingleEntry(entry));
           }
 
@@ -1308,6 +1427,7 @@ export function mountStorageWorktreesControls(
         fragment.append(section);
       }
       listBody.replaceChildren(fragment);
+      listBody.scrollTop = prevScrollTop;
     };
 
     refreshBtn.addEventListener(
@@ -1357,8 +1477,7 @@ export function mountStorageWorktreesControls(
   changeDirButton.addEventListener("click", () => openChangeDirDialog());
   restoreDirButton.addEventListener("click", async () => {
     const client = getClient();
-    if (!client?.setWorktreeStorageSettings || busy) return;
-    busy = true;
+    if (!client?.setWorktreeStorageSettings || restoringDefault) return;
     restoringDefault = true;
     renderRows();
     try {
@@ -1371,7 +1490,6 @@ export function mountStorageWorktreesControls(
         "error",
       );
     } finally {
-      busy = false;
       restoringDefault = false;
       renderRows();
     }
@@ -1383,10 +1501,14 @@ export function mountStorageWorktreesControls(
   });
   cleanCacheButton.addEventListener("click", async () => {
     const client = getClient();
-    if (!client?.cleanStorageCache || !summary || summary.cleanableCacheCount === 0 || busy) {
+    if (
+      !client?.cleanStorageCache ||
+      !summary ||
+      summary.cleanableCacheCount === 0 ||
+      cleaningCache
+    ) {
       return;
     }
-    busy = true;
     cleaningCache = true;
     renderRows();
     try {
@@ -1407,7 +1529,6 @@ export function mountStorageWorktreesControls(
         "error",
       );
     } finally {
-      busy = false;
       cleaningCache = false;
       renderRows();
     }

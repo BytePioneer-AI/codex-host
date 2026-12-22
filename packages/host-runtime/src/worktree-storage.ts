@@ -126,10 +126,41 @@ interface CachedSizeEntry {
 
 const directorySizeCache = new Map<string, CachedSizeEntry>();
 const directorySizeInFlight = new Map<string, Promise<number>>();
+const repoGitLocks = new Map<string, Promise<unknown>>();
+
+/** Serialize git worktree metadata mutations per repository while keeping filesystem prep parallel. */
+async function withRepoGitLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
+  const key = normalizePathKey(repoRoot);
+  const previous = repoGitLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => next);
+  repoGitLocks.set(key, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (repoGitLocks.get(key) === tail) {
+      repoGitLocks.delete(key);
+    }
+  }
+}
 
 /** Clear in-memory directory size cache (used after mutations and in tests). */
 export function clearWorktreeStorageSizeCache(): void {
   directorySizeCache.clear();
+}
+
+function invalidateDirectorySizeCache(targetPath: string): void {
+  const prefix = sizeCacheKey(targetPath);
+  for (const key of directorySizeCache.keys()) {
+    if (key === prefix || key.startsWith(`${prefix}\0`)) {
+      directorySizeCache.delete(key);
+    }
+  }
 }
 
 function sizeCacheKey(targetPath: string, skipTopLevelNames?: ReadonlySet<string>): string {
@@ -1047,27 +1078,30 @@ async function removeSingleWorktree(
   await precleanIgnoredHeavyDirs(entry.path, entry.isDangling, environment);
 
   if (!entry.isDangling && entry.repoRoot) {
+    const repoRoot = entry.repoRoot;
     const args = ["worktree", "remove", ...(forceDirty ? ["--force"] : []), entry.path];
-    try {
-      await execGit(entry.repoRoot, args, environment, GIT_REMOVE_TIMEOUT_MS);
-    } catch (firstError) {
-      if (isEnotemptyError(firstError)) {
-        await stripDsStoreFiles(entry.path, 3);
-        await sleep(ENOTEMPTY_RETRY_DELAY_MS);
-        try {
-          await execGit(entry.repoRoot, args, environment, GIT_REMOVE_TIMEOUT_MS);
-        } catch {
-          await rmDirWithRetry(entry.path);
-        }
-      } else {
-        const errText = `${String((firstError as Error).message ?? "")} ${String((firstError as { stderr?: string }).stderr ?? "")}`;
-        if (/is not a working tree/iu.test(errText)) {
-          await rmDirWithRetry(entry.path);
+    await withRepoGitLock(repoRoot, async () => {
+      try {
+        await execGit(repoRoot, args, environment, GIT_REMOVE_TIMEOUT_MS);
+      } catch (firstError) {
+        if (isEnotemptyError(firstError)) {
+          await stripDsStoreFiles(entry.path, 3);
+          await sleep(ENOTEMPTY_RETRY_DELAY_MS);
+          try {
+            await execGit(repoRoot, args, environment, GIT_REMOVE_TIMEOUT_MS);
+          } catch {
+            await rmDirWithRetry(entry.path);
+          }
         } else {
-          throw firstError;
+          const errText = `${String((firstError as Error).message ?? "")} ${String((firstError as { stderr?: string }).stderr ?? "")}`;
+          if (/is not a working tree/iu.test(errText)) {
+            await rmDirWithRetry(entry.path);
+          } else {
+            throw firstError;
+          }
         }
       }
-    }
+    });
   } else {
     await rmDirWithRetry(entry.path);
   }
@@ -1197,7 +1231,9 @@ export async function cleanManagedWorktrees(
     const info = await stat(repoRoot).catch(() => undefined);
     if (!info?.isDirectory()) continue;
     try {
-      await execGit(repoRoot, ["worktree", "prune"], environment, GIT_TIMEOUT_MS);
+      await withRepoGitLock(repoRoot, () =>
+        execGit(repoRoot, ["worktree", "prune"], environment, GIT_TIMEOUT_MS),
+      );
       prunedRepos.push(repoRoot);
     } catch {
       // Best-effort prune.
@@ -1210,8 +1246,10 @@ export async function cleanManagedWorktrees(
   for (const legacyRoot of touchedLegacyRoots) {
     await tryRemoveEmptyDir(legacyRoot);
   }
-  if (removedCount > 0) {
-    clearWorktreeStorageSizeCache();
+  for (const item of items) {
+    if (item.status === "removed") {
+      invalidateDirectorySizeCache(item.path);
+    }
   }
 
   const skippedCount = items.filter((item) => item.status === "skipped").length;

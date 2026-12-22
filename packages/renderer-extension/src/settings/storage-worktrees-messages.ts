@@ -69,12 +69,14 @@ export interface StorageWorktreesMessages {
   readonly badgeDangling: string;
   readonly deleteButton: string;
   readonly deletingButton: string;
+  readonly deletingMultiple: (count: number) => string;
   readonly activeDeleteHint: string;
   readonly dirtyDeleteTitle: string;
   readonly dirtyDeleteDetail: (branchOrName: string) => string;
   readonly dirtyDeleteProceed: string;
   readonly dirtyDeleteCancel: string;
   readonly deleteSuccess: string;
+  readonly deleteMultipleSuccess: (count: number) => string;
   readonly dataTitle: string;
   readonly dataLoading: string;
   readonly dataSummary: (dataSize: string, cacheSize: string | null) => string;
@@ -169,6 +171,7 @@ export const storageWorktreesEnglish: StorageWorktreesMessages =
     badgeDangling: "Orphaned",
     deleteButton: "Remove",
     deletingButton: "Removing…",
+    deletingMultiple: (count) => `Removing ${count}…`,
     activeDeleteHint: "In use by an active session or process",
     dirtyDeleteTitle: "Remove worktree with uncommitted changes?",
     dirtyDeleteDetail: (branchOrName) =>
@@ -176,6 +179,7 @@ export const storageWorktreesEnglish: StorageWorktreesMessages =
     dirtyDeleteProceed: "Remove anyway",
     dirtyDeleteCancel: "Cancel",
     deleteSuccess: "Worktree removed. Local Git branch kept.",
+    deleteMultipleSuccess: (count) => `Removed ${count} worktrees. Local Git branches kept.`,
     dataTitle: "CodexHost data & cache",
     dataLoading: "Checking storage…",
     dataSummary: (dataSize, cacheSize) =>
@@ -276,6 +280,7 @@ export const storageWorktreesChinese: StorageWorktreesMessages =
     badgeDangling: "孤立目录",
     deleteButton: "删除",
     deletingButton: "删除中…",
+    deletingMultiple: (count) => `正在删除 ${count} 个…`,
     activeDeleteHint: "存在活跃会话或运行中进程，禁止删除",
     dirtyDeleteTitle: "删除含未提交改动的 Worktree？",
     dirtyDeleteDetail: (branchOrName) =>
@@ -283,6 +288,7 @@ export const storageWorktreesChinese: StorageWorktreesMessages =
     dirtyDeleteProceed: "仍要删除",
     dirtyDeleteCancel: "取消",
     deleteSuccess: "已删除 Worktree，本地 Git 分支已保留。",
+    deleteMultipleSuccess: (count) => `已删除 ${count} 个 Worktree，本地 Git 分支已保留。`,
     dataTitle: "CodexHost 数据与缓存",
     dataLoading: "正在统计数据目录…",
     dataSummary: (dataSize, cacheSize) =>

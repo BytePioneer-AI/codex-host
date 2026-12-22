@@ -516,4 +516,35 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
       expect(bridge.handlesControl(method)).toBe(true);
     }
   });
+
+  it("serializes concurrent single-worktree deletions for the same repository without Git lock errors", async () => {
+    const targetA = await delegationWorktreeTarget(repoDir, "concurrent-a", env);
+    const targetB = await delegationWorktreeTarget(repoDir, "concurrent-b", env);
+    const wtA = await createWorktreeAt(repoDir, targetA.path, "concurrent-a");
+    const wtB = await createWorktreeAt(repoDir, targetB.path, "concurrent-b");
+
+    const opts: WorktreeStorageOptions = {
+      environment: env,
+      findProcessCwds: async () => [],
+      knownRepoPaths: [repoDir],
+    };
+
+    const [resA, resB] = await Promise.all([
+      cleanManagedWorktrees({ paths: [wtA] }, opts),
+      cleanManagedWorktrees({ paths: [wtB] }, opts),
+    ]);
+
+    expect(resA.removedCount).toBe(1);
+    expect(resA.failedCount).toBe(0);
+    expect(resB.removedCount).toBe(1);
+    expect(resB.failedCount).toBe(0);
+
+    await expect(lstat(wtA)).rejects.toThrow();
+    await expect(lstat(wtB)).rejects.toThrow();
+
+    // Local Git branches are preserved in the main repository.
+    const branches = await git(repoDir, "branch", "--list");
+    expect(branches).toContain("concurrent-a");
+    expect(branches).toContain("concurrent-b");
+  });
 });

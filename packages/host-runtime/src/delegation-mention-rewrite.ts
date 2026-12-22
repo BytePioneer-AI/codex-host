@@ -25,7 +25,7 @@ export interface ThreadReferenceTarget {
  * is trimmed before parsing).
  */
 const THREAD_TEXT_REFERENCE_RE =
-  /\]\((?:<(thread:\/\/[^\s<>]+)>|(thread:\/\/[^\s<>()]+))\)|(?<![\w:/])(thread:\/\/[^\s<>()[\]`"'，。！？；：、]+)/gu;
+  /\]\((?:<(thread:\/\/[^\s<>]+)>|(thread:\/\/[^\s<>()]+))\)|(?<![\w:/])(thread:\/\/[^\s<>()[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+)/gu;
 
 function parseThreadReferenceUri(uri: string): ThreadReferenceTarget | null {
   const match = /^thread:\/\/([^/?#]+)(?:\?hostId=([^&#]+))?$/u.exec(uri);

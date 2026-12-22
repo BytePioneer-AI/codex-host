@@ -71,6 +71,7 @@ it("finds bare Thread URLs without swallowing prose punctuation or embedded sche
   const text =
     "任务 1：codex://threads/target-A，任务 2：(thread://target-B?hostId=local). " +
     "codex://threads/target-C! thread://target-D?hostId=local! codex://threads/encoded%21! " +
+    "见（codex://threads/foo%EF%BC%89）和“thread://bar?hostId=local”的回复。 " +
     "codex://threads/encoded%2Did; prefixcodex://threads/ignored " +
     "https://example.com/codex://threads/ignored codex://threads/target-A?";
   const matches = () => [...text.matchAll(THREAD_LINK_PATTERN)].map(([href]) => href);
@@ -80,6 +81,8 @@ it("finds bare Thread URLs without swallowing prose punctuation or embedded sche
     "codex://threads/target-C",
     "thread://target-D?hostId=local",
     "codex://threads/encoded%21",
+    "codex://threads/foo%EF%BC%89",
+    "thread://bar?hostId=local",
     "codex://threads/encoded%2Did",
     "codex://threads/target-A?",
   ]);
@@ -89,6 +92,8 @@ it("finds bare Thread URLs without swallowing prose punctuation or embedded sche
     "target-C",
     "target-D",
     "encoded!",
+    "foo）",
+    "bar",
     "encoded-id",
     undefined,
   ]);

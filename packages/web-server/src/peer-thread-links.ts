@@ -10,7 +10,7 @@ import {
  * without swallowing surrounding Markdown delimiters or sentence punctuation.
  */
 const THREAD_HOST_LINK_RE =
-  /(?<![\w:/])thread:\/\/([^/?#\s<>()[\]`"'，。！？；：、]+)\?hostId=([^\s<>()[\]`"'，。！？；：、]+(?<![.,;]))/gu;
+  /(?<![\w:/])thread:\/\/([^/?#\s<>()[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+)\?hostId=([^\s<>()[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;!]))/gu;
 
 /**
  * Matches host-relative `codex://threads/<encodedId>` and bare `thread://<encodedId>` links.
@@ -18,7 +18,7 @@ const THREAD_HOST_LINK_RE =
  * are checked and skipped cleanly in the callback without partial-segment backtracking.
  */
 const RELATIVE_THREAD_LINK_RE =
-  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)([^\s<>()[\]`"'，。！？；：、]+(?<![.,;!]))/gu;
+  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)([^\s<>()[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;!]))/gu;
 
 const REMOTE_DELEGATION_LINK_RE =
   /\[@([^\]\n]+)\]\((<)?subagent:\/\/codexhost-remote\/([A-Za-z0-9_%-]+)(?:\/([a-z0-9][a-z0-9-]*))?(>)?\)/gu;

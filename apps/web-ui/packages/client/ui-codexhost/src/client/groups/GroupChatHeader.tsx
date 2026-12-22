@@ -1506,6 +1506,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   )}
                   side="bottom"
                   align="end"
+                  portal
                 >
                   <button
                     type="button"

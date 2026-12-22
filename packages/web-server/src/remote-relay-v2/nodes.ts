@@ -3,8 +3,16 @@
  * and official-only sibling resolution for automatic failover without central session state.
  */
 import { createHash } from "node:crypto";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
+import {
+  Agent as HttpAgent,
+  globalAgent as httpGlobalAgent,
+  request as httpRequest,
+} from "node:http";
+import {
+  Agent as HttpsAgent,
+  globalAgent as httpsGlobalAgent,
+  request as httpsRequest,
+} from "node:https";
 import type { WebRelayV2Node, WebRelayV2NodeStatus } from "@codexhost/shared-contracts";
 import {
   createDirectConnectionOptions,
@@ -413,19 +421,42 @@ export function computeRelayV2NodeScore(params: {
   return params.rttMs + lostCount * PARTIAL_LOSS_PENALTY_MS;
 }
 
-function singleHealthzProbe(
-  url: string,
-  timeoutMs: number,
+function isGlobalEnvProxyEnabled(isHttps: boolean): boolean {
+  if (process.env.NODE_USE_ENV_PROXY === "1") return true;
+  const globalAgent = (isHttps ? httpsGlobalAgent : httpGlobalAgent) as {
+    options?: { proxyEnv?: unknown };
+  };
+  return Boolean(globalAgent.options?.proxyEnv);
+}
+
+function createProbeAgent(
+  targetUrl: URL,
   transport?: RelayV2TransportMode,
-): Promise<SingleHealthzSample | undefined> {
-  const base = toHttpOriginBase(url, { allowInsecureHttp: true });
-  if (!base) return Promise.resolve(undefined);
-  let targetUrl: URL;
-  try {
-    targetUrl = new URL(`${base}/healthz`);
-  } catch {
-    return Promise.resolve(undefined);
+): HttpAgent | HttpsAgent {
+  const isHttps = targetUrl.protocol === "https:";
+  const useProxyEnv = transport === "proxy" && isGlobalEnvProxyEnabled(isHttps);
+  const agentOptions = {
+    keepAlive: true,
+    maxSockets: 1,
+    ...(useProxyEnv ? { proxyEnv: process.env } : {}),
+  };
+  const agent = isHttps
+    ? new HttpsAgent(agentOptions as ConstructorParameters<typeof HttpsAgent>[0])
+    : new HttpAgent(agentOptions as ConstructorParameters<typeof HttpAgent>[0]);
+  if (transport === "direct") {
+    // Override on the dedicated agent instance so Node's env proxy is bypassed while still
+    // pooling and reusing the direct TCP/TLS socket across probe requests.
+    (agent as { createConnection?: unknown }).createConnection =
+      createDirectConnectionOptions(targetUrl).createConnection;
   }
+  return agent;
+}
+
+function singleHealthzProbe(
+  targetUrl: URL,
+  timeoutMs: number,
+  agent: HttpAgent | HttpsAgent,
+): Promise<SingleHealthzSample | undefined> {
   const startedAt = performance.now();
 
   return new Promise((resolve) => {
@@ -437,25 +468,17 @@ function singleHealthzProbe(
       resolve(sample);
     };
 
-    const headers = { connection: "close", accept: "application/json" };
-    // When transport === "proxy", omit `agent` so Node's default proxy agent handles the request
-    // under NODE_USE_ENV_PROXY=1. When transport === "direct", bypass env proxy explicitly.
-    const transportOptions =
-      transport === "direct"
-        ? createDirectConnectionOptions(targetUrl)
-        : transport === "proxy"
-          ? {}
-          : { agent: false as const };
+    const headers = { connection: "keep-alive", accept: "application/json" };
     const req =
       targetUrl.protocol === "https:"
         ? httpsRequest(targetUrl, {
             method: "GET",
-            ...transportOptions,
+            agent,
             headers,
           })
         : httpRequest(targetUrl, {
             method: "GET",
-            ...transportOptions,
+            agent,
             headers,
           });
 
@@ -516,38 +539,19 @@ async function probeRelayV2NodeSingleTransport(
   transport?: RelayV2TransportMode,
 ): Promise<RelayV2NodeProbeResult> {
   const totalCount = Math.max(1, options.probes ?? DEFAULT_PROBE_COUNT);
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const budgetDeadline =
-    options.totalBudgetMs !== undefined
-      ? performance.now() + Math.max(50, options.totalBudgetMs)
-      : undefined;
-  const rttSamples: number[] = [];
-  let lastMeta: Omit<SingleHealthzSample, "rttMs"> = { accepting: true };
-  let attemptedCount = 0;
-
-  for (let i = 0; i < totalCount; i += 1) {
-    let attemptTimeoutMs = timeoutMs;
-    if (budgetDeadline !== undefined) {
-      const remainingBudgetMs = budgetDeadline - performance.now();
-      if (remainingBudgetMs <= 0 || (rttSamples.length > 0 && remainingBudgetMs < 100)) {
-        break;
-      }
-      attemptTimeoutMs = Math.max(50, Math.min(timeoutMs, Math.floor(remainingBudgetMs)));
-    }
-    attemptedCount += 1;
-    const attemptStartedAt = performance.now();
-    const sample = await singleHealthzProbe(url, attemptTimeoutMs, transport);
-    if (sample !== undefined) {
-      rttSamples.push(sample.rttMs);
-      const { rttMs: _rtt, ...meta } = sample;
-      lastMeta = meta;
-    } else if (performance.now() - attemptStartedAt >= attemptTimeoutMs * 0.5) {
-      // Stop probing a timed-out/blackholed node instead of burning another full timeout.
-      break;
-    }
+  const base = toHttpOriginBase(url, { allowInsecureHttp: true });
+  if (!base) {
+    return {
+      reachable: false,
+      successCount: 0,
+      totalCount,
+      score: Number.POSITIVE_INFINITY,
+    };
   }
-
-  if (rttSamples.length === 0) {
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(`${base}/healthz`);
+  } catch {
     return {
       reachable: false,
       successCount: 0,
@@ -556,17 +560,77 @@ async function probeRelayV2NodeSingleTransport(
     };
   }
 
-  const effectiveTotalCount = Math.max(rttSamples.length, attemptedCount);
-  rttSamples.sort((a, b) => a - b);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const budgetDeadline =
+    options.totalBudgetMs !== undefined
+      ? performance.now() + Math.max(50, options.totalBudgetMs)
+      : undefined;
+
+  let warmupSample: SingleHealthzSample | undefined;
+  const measuredRttSamples: number[] = [];
+  let lastMeta: Omit<SingleHealthzSample, "rttMs"> = { accepting: true };
+  let successCount = 0;
+  let attemptedCount = 0;
+
+  const agent = createProbeAgent(targetUrl, transport);
+  try {
+    for (let i = 0; i < totalCount; i += 1) {
+      let attemptTimeoutMs = timeoutMs;
+      if (budgetDeadline !== undefined) {
+        const remainingBudgetMs = budgetDeadline - performance.now();
+        if (remainingBudgetMs <= 0 || (successCount > 0 && remainingBudgetMs < 100)) {
+          break;
+        }
+        attemptTimeoutMs = Math.max(50, Math.min(timeoutMs, Math.floor(remainingBudgetMs)));
+      }
+      attemptedCount += 1;
+      const attemptStartedAt = performance.now();
+      const sample = await singleHealthzProbe(targetUrl, attemptTimeoutMs, agent);
+      if (sample !== undefined) {
+        successCount += 1;
+        const { rttMs, ...meta } = sample;
+        lastMeta = meta;
+        if (i === 0) {
+          warmupSample = sample;
+        } else {
+          measuredRttSamples.push(rttMs);
+        }
+      } else if (i === 0) {
+        // Request 1 failed or timed out: stop immediately rather than burning another probe
+        // against an unreachable node.
+        break;
+      } else if (performance.now() - attemptStartedAt >= attemptTimeoutMs * 0.5) {
+        // Stop probing a timed-out/blackholed node instead of burning another full timeout.
+        break;
+      }
+    }
+  } finally {
+    agent.destroy();
+  }
+
+  if (successCount === 0 || warmupSample === undefined) {
+    return {
+      reachable: false,
+      successCount: 0,
+      totalCount,
+      score: Number.POSITIVE_INFINITY,
+    };
+  }
+
+  const effectiveTotalCount = Math.max(successCount, attemptedCount);
+  const rttSamples =
+    measuredRttSamples.length > 0
+      ? [...measuredRttSamples].sort((a, b) => a - b)
+      : [warmupSample.rttMs];
   const medianRtt = rttSamples[Math.floor(rttSamples.length / 2)]!;
-  const lostCount = effectiveTotalCount - rttSamples.length;
+  const lostCount = effectiveTotalCount - successCount;
   const score = computeRelayV2NodeScore({ rttMs: medianRtt, lostCount });
   return {
     reachable: true,
     rttMs: medianRtt,
     ...lastMeta,
     ...(transport !== undefined ? { transport } : {}),
-    successCount: rttSamples.length,
+    successCount,
     totalCount: effectiveTotalCount,
     score,
   };

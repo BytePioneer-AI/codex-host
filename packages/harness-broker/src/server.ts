@@ -295,15 +295,16 @@ async function restoreSelection(
       return selected;
     }
   }
-  if (switchModel && !session.capabilities.configuration.selectThinkingOption)
-    delete selection.thinkingOptionId;
   if (!switchModel && initial.effectiveModel) selection.model = initial.effectiveModel;
-  if (
-    !switchModel &&
-    (!selection.thinkingOptionId || !session.capabilities.configuration.selectThinkingOption) &&
-    initial.effectiveThinkingOptionId
-  )
+  if (!session.capabilities.configuration.selectThinkingOption) {
+    if (!switchModel && initial.effectiveThinkingOptionId) {
+      selection.thinkingOptionId = initial.effectiveThinkingOptionId;
+    } else {
+      delete selection.thinkingOptionId;
+    }
+  } else if (!switchModel && !selection.thinkingOptionId && initial.effectiveThinkingOptionId) {
     selection.thinkingOptionId = initial.effectiveThinkingOptionId;
+  }
   return { ok: true as const, value: selection };
 }
 

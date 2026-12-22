@@ -1487,15 +1487,15 @@ export class ExternalThreadRuntime {
     record: StoredThreadRecordV1,
     state: HostThreadSnapshot["state"],
     transportModelId: string,
-    readOnly = false,
+    _readOnly = false,
   ) {
     const saved = decodeExternalTransportSelection(record.harnessId, transportModelId);
     const catalog =
       this.#threads.get(record.hostThreadId)?.session.modelCatalog?.() ??
-      (readOnly ? await this.#cachedCatalog?.(record.harnessId).catch(() => undefined) : undefined);
+      (await this.#cachedCatalog?.(record.harnessId).catch(() => undefined));
     const adapter = this.#adapters.get(record.harnessId as ExternalHarnessId);
     const selection = await normalizeAdapterSelection(
-      readOnly && !catalog ? undefined : adapter,
+      catalog ? adapter : undefined,
       {
         model: state?.effectiveModel ?? saved?.model,
         thinkingOptionId: state?.effectiveThinkingOptionId ?? saved?.thinkingOptionId,

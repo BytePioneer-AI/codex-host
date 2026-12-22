@@ -5759,9 +5759,11 @@ export class AppServerHost {
     return {
       normalizeSelection: (member, selection) => {
         const live = this.#externalRuntime.get(member.threadId);
+        const model = live?.stateObserver.state.effectiveModel ?? selection.model;
+        if (!live && !model) return Promise.resolve(selection);
         return normalizeAdapterSelection(
           this.#externalAdapters.get(member.harnessId as ExternalHarnessId),
-          { ...selection, model: live?.stateObserver.state.effectiveModel ?? selection.model },
+          { ...selection, model },
           live?.record.cwd ?? member.cwd,
           live?.session.modelCatalog?.(),
           false,
@@ -10677,6 +10679,7 @@ export class AppServerHost {
         }
         // Reselecting the live Model does not confirm the fallback Thinking on disk.
         if (
+          !thread.pendingStoredModel &&
           thread.pendingStoredThinkingOptionId &&
           sameHarnessModelRef(currentModel, projected.effectiveModel)
         ) {

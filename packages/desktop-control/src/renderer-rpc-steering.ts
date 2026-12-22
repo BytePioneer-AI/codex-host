@@ -19,6 +19,12 @@ interface Evaluation {
 const RETRY_BASE_MS = 5_000;
 const MAX_DISCOVERY_ATTEMPTS = 3;
 const DISCOVERY_LEASE_MS = 60_000;
+const MAX_UNCLAIMED_RESERVATIONS = 32;
+const UNCLAIMED_RESERVATION_TTL_MS = 10 * 60_000;
+
+// A page can outlive its CDP client. Retain recent lost receipts across pages,
+// but bound the history of requests that may never have reached a live Realm.
+const unclaimedReservations = new Map<string, number>();
 
 /** The Controller reconciles every monitor tick and discovery walks the heap, so failures back
  * off. A failure keeps external submission gated and must not tear down the Renderer Session:
@@ -29,25 +35,52 @@ export async function installRendererRpcSteeringDirect(
 ): Promise<boolean> {
   try {
     const token = crypto.randomUUID();
+    const time = now();
+    for (const [pending, expiresAt] of unclaimedReservations) {
+      if (time >= expiresAt) unclaimedReservations.delete(pending);
+    }
     // The page owns the budget so a new document or Realm permits discovery again.
-    const attempt = await client.evaluate<number>(`(() => {
+    let reservation: { attempt: number; recovered: string | null };
+    try {
+      reservation = await client.evaluate<typeof reservation>(`(() => {
+      const previous = window.__codexhostRpcSteeringDiscoveryV1;
+      let recovered = null;
+      if (previous && ${JSON.stringify([...unclaimedReservations.keys()])}.includes(previous.token)) {
+        recovered = previous.token;
+        if (!previous.refunded) {
+          previous.attempts--;
+          previous.nextAt = 0;
+          previous.refunded = true;
+        }
+      }
       const steering = window.__codexhostRpcSteeringV1;
-      if (steering && steering.controller.forHost === steering.forHost) return 0;
+      if (steering && steering.controller.forHost === steering.forHost) return { attempt: 0, recovered };
       steering?.release();
       const routing=window.__codexhostHostRoutingV1;
       const needed = ['local', ...(routing?.knownHostIds?.() ?? [])].some(
         id => routing?.forHost(id)?.manager.kind === 'main-process-rpc'
       );
-      if (!needed) return 0;
-      const previous = window.__codexhostRpcSteeringDiscoveryV1;
-      const time = ${now()};
-      if (previous && (previous.attempts >= ${MAX_DISCOVERY_ATTEMPTS} || time < previous.nextAt)) return 0;
+      if (!needed) return { attempt: 0, recovered };
+      const time = ${time};
+      if (previous && (previous.attempts >= ${MAX_DISCOVERY_ATTEMPTS} || time < previous.nextAt)) return { attempt: 0, recovered };
       const attempts = previous ? previous.attempts + 1 : 1;
       window.__codexhostRpcSteeringDiscoveryV1 = {
         attempts, token: ${JSON.stringify(token)}, nextAt: time + ${DISCOVERY_LEASE_MS}
       };
-      return attempts;
+      return { attempt: attempts, recovered };
     })()`);
+    } catch {
+      // A reservation is provisional until the Controller receives the reply.
+      // No discovery can start for a token whose receipt was lost.
+      unclaimedReservations.set(token, now() + UNCLAIMED_RESERVATION_TTL_MS);
+      if (unclaimedReservations.size > MAX_UNCLAIMED_RESERVATIONS) {
+        const oldest = unclaimedReservations.keys().next().value;
+        if (oldest !== undefined) unclaimedReservations.delete(oldest);
+      }
+      return false;
+    }
+    const { attempt, recovered } = reservation;
+    if (recovered !== null) unclaimedReservations.delete(recovered);
     if (!attempt) return false;
     try {
       await discoverAndInstall(client, token);
@@ -58,14 +91,17 @@ export async function installRendererRpcSteeringDirect(
         error instanceof Error ? error.message : String(error),
       );
       const delay = RETRY_BASE_MS * 2 ** (attempt - 1);
-      await client
-        .evaluate(
-          `(() => {
+      const backoff = `(() => {
         const discovery = window.__codexhostRpcSteeringDiscoveryV1;
-        if (discovery?.token !== ${JSON.stringify(token)}) return;
+        if (discovery?.token !== ${JSON.stringify(token)}) return false;
         discovery.nextAt = ${now() + delay};
-      })()`,
-        )
+        return true;
+      })()`;
+      // Retry only the token-guarded write, keeping the original deadline.
+      // If both writes fail, the page's discovery lease remains the fallback.
+      await client
+        .evaluate(backoff)
+        .catch(() => client.evaluate(backoff))
         .catch(() => undefined);
       return false;
     }

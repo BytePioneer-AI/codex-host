@@ -11,6 +11,7 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import {
   PEER_DELEGATION_BRIDGE_DIR,
   PEER_DELEGATION_MAX_HOPS,
+  encodeThreadLinkComponent,
   harnessIdSchema,
   jsonValueSchema,
   peerDelegationBridgeDescriptorSchema,
@@ -107,7 +108,7 @@ export function isRemotePeerHostId(hostId: string | undefined): hostId is string
 }
 
 export function remoteThreadLink(threadId: string, hostId: string): string {
-  return `thread://${threadId}?hostId=${encodeURIComponent(hostId)}`;
+  return `thread://${encodeThreadLinkComponent(threadId)}?hostId=${encodeThreadLinkComponent(hostId)}`;
 }
 
 export function remoteNextHints(threadId: string, hostId: string): { read: string; wait: string } {
@@ -116,6 +117,19 @@ export function remoteNextHints(threadId: string, hostId: string): { read: strin
     read: `codexhost thread read ${link}`,
     wait: `codexhost thread wait ${link} --timeout-ms 30000`,
   };
+}
+
+function decodeThreadId(encoded: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encoded);
+  } catch {
+    throw new DelegationControlError("INVALID_ARGUMENT", "Thread reference is invalid");
+  }
+  if (!decoded.trim() || /[/?#\u0000-\u001f\u007f]/u.test(decoded)) {
+    throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is invalid");
+  }
+  return decoded;
 }
 
 /**
@@ -159,7 +173,7 @@ export function parseThreadReferenceInput(
       );
     }
     const hostId = explicitHostId ?? decodedHost;
-    return { threadId: match[1], ...(hostId ? { hostId } : {}) };
+    return { threadId: decodeThreadId(match[1]), ...(hostId ? { hostId } : {}) };
   }
   const prefix = "codex://threads/";
   const normalized = rawThreadId.startsWith(prefix)
@@ -173,7 +187,8 @@ export function parseThreadReferenceInput(
   ) {
     throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is invalid");
   }
-  return { threadId: normalized, ...(explicitHostId ? { hostId: explicitHostId } : {}) };
+  const threadId = rawThreadId.startsWith(prefix) ? decodeThreadId(normalized) : normalized;
+  return { threadId, ...(explicitHostId ? { hostId: explicitHostId } : {}) };
 }
 
 export function peerDelegationBridgeDirectory(environment: NodeJS.ProcessEnv): string {

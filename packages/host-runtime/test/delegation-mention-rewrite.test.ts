@@ -171,8 +171,11 @@ describe("delegation mention rewrite", () => {
           text:
             "See thread://bare-bang! Did you read thread://bare-question? " +
             "Context: thread://bare-colon: And thread://bare-ssh?hostId=remote-ssh-discovered%3Aubuntu! " +
-            "参考【thread://task-1】和「thread://task-2?hostId=local」的结论。 " +
-            "Keep [Dot](thread://markdown.dot.) and [@Angle](<thread://markdown.angle.?hostId=local>).",
+            "参考【thread://task-1】和「thread://task-2?hostId=local」的结论。 thread://colon?hostId=local: " +
+            "Keep [Dot](thread://markdown.dot.) and [@Angle](<thread://markdown.angle.?hostId=local>). " +
+            "[Child](thread://foo）bar?hostId=local) [Encoded](<thread://foo%EF%BC%89bar>), " +
+            "[Explicit](thread://colon?hostId=local:) " +
+            "thread://bad?hostId=local&extra=1",
         },
       ]),
     ).toEqual([
@@ -182,8 +185,12 @@ describe("delegation mention rewrite", () => {
       { threadId: "bare-ssh", hostId: "remote-ssh-discovered:ubuntu" },
       { threadId: "task-1" },
       { threadId: "task-2", hostId: "local" },
+      { threadId: "colon", hostId: "local" },
       { threadId: "markdown.dot." },
       { threadId: "markdown.angle.", hostId: "local" },
+      { threadId: "foo）bar", hostId: "local" },
+      { threadId: "foo）bar" },
+      { threadId: "colon", hostId: "local:" },
     ]);
   });
 

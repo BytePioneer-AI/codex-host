@@ -2,6 +2,7 @@ export * from "./client-channel.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
 export * from "./thread-catalog.js";
+export * from "./thread-link.js";
 export * from "./related-threads.js";
 export * from "./subagent-identity.js";
 export * from "./watch-sets.js";

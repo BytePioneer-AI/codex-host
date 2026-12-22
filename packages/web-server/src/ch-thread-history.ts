@@ -69,7 +69,8 @@ export class ChThreadHistory extends ChThreadView {
   private readonly queueProjection = new ChQueueProjectionCache();
   private readonly hasProjectInput: boolean;
   private readonly canEditQueueItem: QueueEditEvaluator | undefined;
-  private readonly prewarmImages: ((turns: readonly ChTurn[]) => Promise<void>) | undefined;
+  private readonly prewarmImages:
+    ((turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>) | undefined;
   private readonly firstHistory: (() => ClientSnapshotOptions["nativeFirstHistory"]) | undefined;
   ownerSnapshot: ClientThreadSnapshot | undefined;
   private lastHeadReadAt = 0;
@@ -98,7 +99,7 @@ export class ChThreadHistory extends ChThreadView {
       remoteHostId?: string;
       canEditQueueItem?: QueueEditEvaluator;
       projectText?: (text: string) => string;
-      prewarmImages?: (turns: readonly ChTurn[]) => Promise<void>;
+      prewarmImages?: (turns: readonly ChTurn[], rolloutPath?: string) => Promise<void>;
       retryRealtimeTranscript?: () => void;
       /** Read-time first-turn hint of a just-created official Thread; see `nativeFirstHistory`. */
       firstHistory?: () => ClientSnapshotOptions["nativeFirstHistory"];
@@ -429,7 +430,10 @@ export class ChThreadHistory extends ChThreadView {
       if (isStale()) return;
       if (!this.loaded) {
         const chronological = [...descending].reverse();
-        await this.prewarmImages?.(chronological);
+        await this.prewarmImages?.(
+          chronological,
+          typeof thread.path === "string" ? thread.path : undefined,
+        );
         if (isStale()) return;
         this.ensureCurrent();
         this.pagination.cursor = recent.nextCursor;
@@ -443,7 +447,10 @@ export class ChThreadHistory extends ChThreadView {
         );
         this.loaded = true;
       } else {
-        await this.prewarmImages?.(descending);
+        await this.prewarmImages?.(
+          descending,
+          typeof thread.path === "string" ? thread.path : undefined,
+        );
         if (isStale()) return;
         this.ensureCurrent();
         if (!newestKnown) this.pagination.cursor = recent.nextCursor;
@@ -530,7 +537,10 @@ export class ChThreadHistory extends ChThreadView {
       if (page.nextCursor && this.seenCursors.has(page.nextCursor))
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
       const olderTurns = [...page.data].reverse();
-      await this.prewarmImages?.(olderTurns);
+      await this.prewarmImages?.(
+        olderTurns,
+        typeof this.thread.path === "string" ? this.thread.path : undefined,
+      );
       if (olderTurns[0]) await this.realtimeTimeline?.refresh(olderTurns[0].id);
       if (generation !== this.refreshGeneration) return;
       this.ensureCurrent();

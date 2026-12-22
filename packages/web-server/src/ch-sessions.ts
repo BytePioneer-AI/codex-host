@@ -287,8 +287,16 @@ export class ChSessions {
     this.nativeGoals = new ChNativeGoals(host);
     this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
     this.attachments = images
-      ? new ChAttachments(images, files, (id) =>
-          this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread.cwd : undefined,
+      ? new ChAttachments(
+          images,
+          files,
+          (id) =>
+            this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread.cwd : undefined,
+          (id) => {
+            if (this.threads.harnessId(id) !== "codex") return undefined;
+            const path = this.threads.view(id)?.thread.path;
+            return typeof path === "string" ? path : undefined;
+          },
         )
       : undefined;
     this.fileInputs =
@@ -1587,7 +1595,7 @@ export class ChSessions {
     if (!view) {
       const prewarmedCompletedTurns = new Set<string>();
       const prewarmedKeys = new Set<string>();
-      const prewarmNewImages = (turns: readonly ChTurn[]): Promise<void> => {
+      const prewarmNewImages = (turns: readonly ChTurn[], rolloutPath?: string): Promise<void> => {
         if (!this.attachments) return Promise.resolve();
         const deltaTurns: ChTurn[] = [];
         for (const turn of turns) {
@@ -1622,7 +1630,11 @@ export class ChSessions {
           if (newItems.length > 0) deltaTurns.push({ ...turn, items: newItems });
         }
         if (deltaTurns.length === 0) return Promise.resolve();
-        return this.attachments.prewarm(id, deltaTurns);
+        return this.attachments.prewarm(
+          id,
+          deltaTurns,
+          harnessId === "codex" ? rolloutPath : undefined,
+        );
       };
       const history: ChThreadHistory = new ChThreadHistory(
         this.host,

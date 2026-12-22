@@ -21,6 +21,7 @@ import {
   type WebImageRef,
 } from "./web-images.ts";
 import { imageViewProjectionKey, type ChThreadView, type ChTurn } from "./ch-thread-view.ts";
+import { readCodexRolloutImages } from "./codex-rollout-images.ts";
 import type { WebFiles } from "./web-files.ts";
 import type { WireEvent } from "./session-log.ts";
 import {
@@ -85,6 +86,7 @@ export class ChAttachments {
     private readonly images: WebImages,
     private readonly files?: WebFiles,
     private readonly nativeViewCwd?: (threadId: string) => string | undefined,
+    private readonly nativeRolloutPath?: (threadId: string) => string | undefined,
   ) {}
 
   private rememberInspectedPath(path: string, entry: CachedPathInspection): void {
@@ -127,9 +129,10 @@ export class ChAttachments {
    * Asynchronously inspect local image references across incoming Turns before synchronous
    * projection so `ChThreadView.update` never blocks the Node.js event loop with `readSync`.
    */
-  async prewarm(threadId: string, turns: readonly ChTurn[]): Promise<void> {
+  async prewarm(threadId: string, turns: readonly ChTurn[], rolloutPath?: string): Promise<void> {
     const tasks: Array<
-      { kind: "user"; path: string } | { kind: "imageView"; path: string; attachmentId: string }
+      | { kind: "user"; path: string }
+      | { kind: "imageView"; path: string; attachmentId: string; itemId: string }
     > = [];
     const seenUserPaths = new Set<string>();
     const seenViewIds = new Set<string>();
@@ -150,11 +153,25 @@ export class ChAttachments {
           const attachmentId = this.id(threadId, { path }, observationId);
           if (this.viewedImages.has(attachmentId) || seenViewIds.has(attachmentId)) continue;
           seenViewIds.add(attachmentId);
-          tasks.push({ kind: "imageView", path, attachmentId });
+          tasks.push({ kind: "imageView", path, attachmentId, itemId: item.id });
         }
       }
     }
     if (tasks.length === 0) return;
+    // Prefer exact call_id-matched rollout images before touching live disk paths,
+    // which may already have been overwritten by a later tool call using the same path.
+    const resolvedRolloutPath = rolloutPath ?? this.nativeRolloutPath?.(threadId);
+    const viewItemIds = new Set(
+      tasks.flatMap((task) => (task.kind === "imageView" ? [task.itemId] : [])),
+    );
+    const rolloutImages =
+      resolvedRolloutPath && viewItemIds.size > 0
+        ? await readCodexRolloutImages({
+            threadId,
+            rolloutPath: resolvedRolloutPath,
+            callIds: viewItemIds,
+          })
+        : new Map();
     let index = 0;
     const worker = async () => {
       while (index < tasks.length) {
@@ -167,6 +184,21 @@ export class ChAttachments {
         }
         try {
           if (task.kind === "imageView") {
+            const fromRollout = rolloutImages.get(task.itemId);
+            if (fromRollout) {
+              if (!this.viewedImages.has(task.attachmentId)) {
+                this.rememberImageView(
+                  {
+                    ...fromRollout.ref,
+                    attachmentId: task.attachmentId,
+                    name: basename(task.path.replaceAll("\\", "/")),
+                    fingerprint: fromRollout.leaf,
+                  },
+                  fromRollout.bytes,
+                );
+              }
+              continue;
+            }
             // A viewed image is scoped to one observation. Never warm user paths with it.
             const owned = this.images.idForPath(task.path);
             const bytes = await readImageFileAsync(task.path, {
@@ -382,7 +414,7 @@ export class ChAttachments {
       if (captured?.ref.fingerprint === expected.fingerprint)
         return { attachment: expected, data: captured.bytes.toString("base64") };
       return this.readSource(
-        imageView,
+        imageView.source,
         expected,
         attachmentId,
         this.nativeViewCwd?.(view.thread.id),
@@ -435,12 +467,36 @@ export class ChAttachments {
           bytes: captured.bytes,
           etag: `"${expected.fingerprint}"`,
         };
-      return this.readSourceBytesAsync(
-        imageView,
-        expected,
-        attachmentId,
-        this.nativeViewCwd?.(view.thread.id),
-      );
+      try {
+        return await this.readSourceBytesAsync(
+          imageView.source,
+          expected,
+          attachmentId,
+          this.nativeViewCwd?.(view.thread.id),
+        );
+      } catch (error) {
+        if (error instanceof RpcError && error.code === "session/attachment-not-found") {
+          const rolloutPath = this.nativeRolloutPath?.(view.thread.id);
+          if (rolloutPath) {
+            const recovered = (
+              await readCodexRolloutImages({
+                threadId: view.thread.id,
+                rolloutPath,
+                callIds: new Set([imageView.itemId]),
+                expectedFingerprints: new Map([[imageView.itemId, expected.fingerprint]]),
+              })
+            ).get(imageView.itemId);
+            if (recovered) {
+              return {
+                attachment: expected,
+                bytes: recovered.bytes,
+                etag: `"${expected.fingerprint}"`,
+              };
+            }
+          }
+        }
+        throw error;
+      }
     }
     const history = await this.tryReadInputsBytesAsync(
       view.thread.id,
@@ -530,7 +586,10 @@ export class ChAttachments {
     return this.readSourceBytesAsync(source.source, expected, attachmentId);
   }
 
-  private imageView(view: ChThreadView, attachmentId: string): NativeImageSource | undefined {
+  private imageView(
+    view: ChThreadView,
+    attachmentId: string,
+  ): { source: NativeImageSource; itemId: string } | undefined {
     for (const turn of view.thread.turns) {
       for (const item of turn.items) {
         if (item.type !== "imageView" || typeof item.path !== "string") continue;
@@ -538,7 +597,8 @@ export class ChAttachments {
         if (path === undefined) continue;
         const source: NativeImageSource = { path };
         const observationId = imageViewProjectionKey(turn.id, item.id);
-        if (this.id(view.thread.id, source, observationId) === attachmentId) return source;
+        if (this.id(view.thread.id, source, observationId) === attachmentId)
+          return { source, itemId: item.id };
       }
     }
     return undefined;

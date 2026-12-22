@@ -1796,6 +1796,15 @@ fn window_close(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<(), 
     webview.window().close().map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn window_allow_foreground(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    require_live_web_window(&webview, &shell)?;
+    Ok(codexhost_platform::allow_set_foreground_any())
+}
+
 fn parse_window_theme(theme: &str) -> Result<Option<Theme>, String> {
     match theme {
         "light" => Ok(Some(Theme::Light)),
@@ -2512,6 +2521,7 @@ async fn open_codex_desktop(
     shell: State<'_, Shell>,
 ) -> Result<(), String> {
     require_live_web_window(&webview, &shell)?;
+    let _ = codexhost_platform::allow_set_foreground_any();
     launcher_action(shell.launcher.clone(), Launcher::open_codex).await
 }
 
@@ -2792,6 +2802,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_toggle_maximize,
             window_close,
             window_open_session,
+            window_allow_foreground,
             window_set_theme,
             window_chrome_state,
             context_menu::show_page_menu,
@@ -3304,6 +3315,74 @@ mod tests {
         assert!(ua.contains("Windows NT"));
         #[cfg(target_os = "linux")]
         assert!(ua.contains("Linux"));
+    }
+
+    #[test]
+    fn declares_windows_foreground_handoff_only_for_local_loopback_web_ui() {
+        use std::str::FromStr;
+        use tauri::utils::acl::RemoteUrlPattern;
+
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/window-foreground.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-window-allow-foreground"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        let patterns: Vec<RemoteUrlPattern> = capabilities["remote"]["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| RemoteUrlPattern::from_str(url.as_str().unwrap()).unwrap())
+            .collect();
+        for allowed in [
+            "http://127.0.0.1:4400/",
+            "http://localhost:4400/",
+            "http://[::1]:4400/",
+        ] {
+            let url = Url::parse(allowed).unwrap();
+            assert!(
+                patterns.iter().any(|pattern| pattern.test(&url)),
+                "window-foreground must authorize {allowed}"
+            );
+        }
+        for denied in [
+            "https://peer.example/",
+            "http://peer.example:4400/",
+            "http://evil.example:4400/",
+        ] {
+            let url = Url::parse(denied).unwrap();
+            assert!(
+                !patterns.iter().any(|pattern| pattern.test(&url)),
+                "window-foreground must not authorize {denied}"
+            );
+        }
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "window-foreground"),
+            "tauri.conf.json must enable the window-foreground capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"window_allow_foreground\""),
+            "window_allow_foreground must be listed for the generated permission"
+        );
+        let init_script = include_str!("init_script.js");
+        assert!(
+            init_script.contains("allowForeground: () => invoke(\"window_allow_foreground\")")
+                && init_script.contains("setWindowsBridge(true);"),
+            "init_script.js must expose allowForeground on window.__codexhostWindows for local Web UI"
+        );
+        assert!(
+            init_script.contains("setWindowsBridge(false);"),
+            "init_script.js must strip allowForeground from window.__codexhostWindows on remote origin transitions"
+        );
     }
 
     #[test]

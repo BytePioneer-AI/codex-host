@@ -8,7 +8,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { Button } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, SettingsGroup, Skeleton } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ConnectDevicesSection } from "./ConnectDevicesSection.tsx";
 import css from "./ConnectDevicesSection.module.css";
 
@@ -111,7 +111,7 @@ class SectionRenderBoundary extends Component<
     if (this.state.errorMessage !== null) {
       return (
         <div role="alert" data-connect-devices-error="render" className={css.lazyError}>
-          <p className={css.lazyErrorText}>{this.props.messagePrefix(this.state.errorMessage)}</p>
+          <p className={css.error}>{this.props.messagePrefix(this.state.errorMessage)}</p>
           <Button
             variant="outline"
             size="sm"
@@ -164,9 +164,7 @@ export function LazyConnectDevicesSection(props: LazyConnectDevicesSectionProps)
   if (loadError !== null) {
     return (
       <div role="alert" data-connect-devices-error="load" className={css.lazyError}>
-        <p className={css.lazyErrorText}>
-          {props.t("connectDevices.loadFailed", { message: loadError })}
-        </p>
+        <p className={css.error}>{props.t("connectDevices.loadFailed", { message: loadError })}</p>
         <Button variant="outline" size="sm" onClick={handleRetry}>
           {props.t("connection.retry")}
         </Button>
@@ -180,25 +178,29 @@ export function LazyConnectDevicesSection(props: LazyConnectDevicesSectionProps)
         role="status"
         aria-busy="true"
         data-connect-devices-loading=""
-        className={css.skeletonStack}
+        className={css.tabbedBody}
       >
         <span className={css.srOnly}>{props.t("connectDevices.loading")}</span>
-        <div className={css.skeletonCard} aria-hidden="true">
-          <div className={css.skeletonGrid}>
-            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
-            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
+        <SettingsGroup aria-label={props.t("connectDevices.loading")}>
+          <div className={css.skeletonBody} aria-hidden="true">
+            <div className={css.methodGrid}>
+              <Skeleton height={58} radius="var(--dsw-radius-md)" />
+              <Skeleton height={58} radius="var(--dsw-radius-md)" />
+            </div>
+            <div className={css.skeletonRow}>
+              <Skeleton width="55%" height={14} radius="var(--dsw-radius-xs)" />
+              <Skeleton width={76} height={30} radius="var(--dsw-radius-sm)" />
+            </div>
           </div>
-          <div className={css.skeletonRow}>
-            <span className={`${css.skeletonBlock} ${css.skeletonLine}`} />
-            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+        </SettingsGroup>
+        <SettingsGroup aria-label={props.t("connectDevices.loading")}>
+          <div className={css.skeletonBody} aria-hidden="true">
+            <div className={css.skeletonRow}>
+              <Skeleton width="38%" height={12} radius="var(--dsw-radius-xs)" />
+              <Skeleton width={76} height={30} radius="var(--dsw-radius-sm)" />
+            </div>
           </div>
-        </div>
-        <div className={css.skeletonCard} aria-hidden="true">
-          <div className={css.skeletonRow}>
-            <span className={`${css.skeletonBlock} ${css.skeletonSubline}`} />
-            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
-          </div>
-        </div>
+        </SettingsGroup>
       </div>
     );
   }

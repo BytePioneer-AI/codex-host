@@ -179,7 +179,16 @@ const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage({
       type="button"
       className={css.msgImageBtn}
       title={item.name}
-      onClick={() => onPreviewImage({ url, rpcSource: source, name: item.name })}
+      onClick={(event) =>
+        onPreviewImage({
+          url,
+          rpcSource: source,
+          name: item.name,
+          galleryKey: `group-att:${item.attachmentId}`,
+          ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
+          returnFocusTarget: event.currentTarget,
+        })
+      }
       onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
     >
       <img src={url} alt={item.name} className={css.msgImage} loading="lazy" onLoad={onImageLoad} />
@@ -541,7 +550,15 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
                   type="button"
                   className={css.msgImageBtn}
                   title={item.name}
-                  onClick={() => onPreviewImage({ url, name: item.name })}
+                  onClick={(event) =>
+                    onPreviewImage({
+                      url,
+                      name: item.name,
+                      galleryKey: `group-att:${item.attachmentId}`,
+                      ...(isSafeGroupFilePath(item.path) ? { filePath: item.path } : {}),
+                      returnFocusTarget: event.currentTarget,
+                    })
+                  }
                   onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
                 >
                   <img

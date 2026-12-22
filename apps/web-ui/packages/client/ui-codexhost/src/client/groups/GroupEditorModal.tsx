@@ -43,6 +43,7 @@ import {
   IconRefreshOutlineRegular,
   IconSearchOutlineRegular,
   IconWarningOutlineRegular,
+  Input,
   Modal,
   PermissionIconFullAccessRegular,
   RoleBadgeGlyph,
@@ -234,16 +235,15 @@ function roleModelDisplayName(
   harnessId: string,
   model: string | undefined,
 ): string | undefined {
-  const trimmed = model?.trim();
-  if (!trimmed) return undefined;
+  if (!model?.trim()) return undefined;
   const group = catalog?.groups.find((g) => g.id === harnessId);
-  let key = trimmed;
+  let key = model;
   try {
-    key = roleModelToSelectionKey(trimmed);
+    key = roleModelToSelectionKey(model);
   } catch {
     /* display the raw Role model when unparseable */
   }
-  return roleModelDisplayLabel(group?.models ?? [], key) ?? trimmed;
+  return roleModelDisplayLabel(group?.models ?? [], key) ?? model;
 }
 
 export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
@@ -257,7 +257,7 @@ export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): stri
   const explicitLabel = group.defaultModelLabel?.trim();
   if (explicitLabel) return explicitLabel;
   const matched = group.models.find((m) => m.id === group.defaultModelId);
-  return matched?.name.trim() || group.defaultModelId?.trim() || undefined;
+  return matched?.name.trim() || group.defaultModelId || undefined;
 }
 
 function nextUniqueDisplayName(
@@ -1353,12 +1353,12 @@ function GroupEditorModalContent({
           ...(!isRemoteRoom && item.hostId !== undefined ? { hostId: item.hostId } : {}),
         };
       }
-      const trimmedModel = (item.model ?? "").trim();
+      const model = item.model ?? "";
       const group = harnessGroupFor(itemHostId, item.harnessId);
-      const validEfforts = group ? resolveThinkingEfforts(group, trimmedModel) : [];
-      const rawThinking = (item.thinkingOptionId ?? "").trim();
-      const trimmedThinking =
-        rawThinking.length > 0 && validEfforts.some((effort) => effort.id === rawThinking)
+      const validEfforts = group ? resolveThinkingEfforts(group, model) : [];
+      const rawThinking = item.thinkingOptionId ?? "";
+      const thinkingOptionId =
+        rawThinking.trim().length > 0 && validEfforts.some((effort) => effort.id === rawThinking)
           ? rawThinking
           : "";
       return {
@@ -1367,9 +1367,9 @@ function GroupEditorModalContent({
         displayName,
         ...mixedRemoteFields,
         ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
-        ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
-        ...(trimmedThinking.length > 0
-          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(trimmedThinking) }
+        ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
+        ...(thinkingOptionId.length > 0
+          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(thinkingOptionId) }
           : {}),
         ...(itemWorktreeAllowed && item.worktree ? { worktree: true } : {}),
       };
@@ -1611,7 +1611,7 @@ function GroupEditorModalContent({
               {t("editor.name")}
               <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
             </span>
-            <input
+            <Input
               type="text"
               className={css.textInput}
               data-modal-autofocus
@@ -1918,7 +1918,7 @@ function GroupEditorModalContent({
               <SlidingTabs
                 className={css.tabs}
                 variant="tray"
-                size="sm"
+                size="lg"
                 kind="tabs"
                 fullWidth
                 aria-label={t("editor.tab.roles")}
@@ -1930,19 +1930,17 @@ function GroupEditorModalContent({
                 }}
               />
             </div>
-            <div className={css.searchBox}>
-              <IconSearchOutlineRegular size={13} className={css.searchIcon} />
-              <input
-                type="search"
-                className={css.searchInput}
-                placeholder={t("editor.searchPlaceholder")}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                onCompositionStart={ime.onCompositionStart}
-                onCompositionEnd={ime.onCompositionEnd}
-                onBlur={ime.onBlur}
-              />
-            </div>
+            <Input
+              type="search"
+              icon={<IconSearchOutlineRegular size={13} />}
+              className={css.searchInput}
+              placeholder={t("editor.searchPlaceholder")}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onCompositionStart={ime.onCompositionStart}
+              onCompositionEnd={ime.onCompositionEnd}
+              onBlur={ime.onBlur}
+            />
           </div>
 
           <div className={css.pickerList}>
@@ -2783,34 +2781,19 @@ function GroupEditorModalContent({
         </span>
         <div className={css.footerActions}>
           {isManageMode && selected.length === 0 ? (
-            <button
-              type="button"
-              className={css.submitButton}
-              disabled={submitting}
-              onClick={onClose}
-            >
+            <Button variant="primary" disabled={submitting} onClick={onClose}>
               {t("editor.doneButton")}
-            </button>
+            </Button>
           ) : (
             <>
-              <button
-                type="button"
-                className={css.cancelButton}
-                disabled={submitting}
-                onClick={onClose}
-              >
+              <Button variant="outline" disabled={submitting} onClick={onClose}>
                 {t("cancel")}
-              </button>
-              <button
-                type="button"
-                className={css.submitButton}
-                disabled={!canSubmit}
-                onClick={() => void handleSubmit()}
-              >
+              </Button>
+              <Button variant="primary" disabled={!canSubmit} onClick={() => void handleSubmit()}>
                 {remoteTargetReview !== null && !confirmingRemoteTargets && !submitting
                   ? t("editor.remoteWorkspaceReviewButton")
                   : primaryCtaLabel}
-              </button>
+              </Button>
             </>
           )}
         </div>

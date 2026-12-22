@@ -1,4 +1,4 @@
-/** Keyboard shortcuts, roving-tabindex fallback, and dialog click/outside-dismiss guards. */
+/** Keyboard shortcuts, reader zoom/pan hotkeys, roving-tabindex fallback, and dialog click guards. */
 import { useEffect, type RefObject } from "react";
 import type { AnnotationTool } from "./image-annotator-core.ts";
 
@@ -17,6 +17,7 @@ const TOOL_SHORTCUTS: Readonly<Record<string, AnnotationTool>> = {
 export interface UseImageAnnotatorShortcutsOptions {
   readonly dialogRef: RefObject<HTMLElement | null>;
   readonly dockWrapRef: RefObject<HTMLDivElement | null>;
+  readonly zoomHudRef: RefObject<HTMLDivElement | null>;
   readonly toolbarRef: RefObject<HTMLDivElement | null>;
   readonly popoverRef: RefObject<HTMLDivElement | null>;
   readonly styleTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -26,10 +27,19 @@ export interface UseImageAnnotatorShortcutsOptions {
   readonly lastDrawEndAtRef: RefObject<number>;
   readonly hasInsert: boolean;
   readonly hasReplace: boolean;
+  readonly hasNavigation: boolean;
+  readonly canPanHorizontally: () => boolean;
   readonly isImeGuarded: (event: globalThis.KeyboardEvent) => boolean;
   readonly setStyleOpen: (open: boolean) => void;
+  readonly setSpacePan: (active: boolean) => void;
   readonly commitTextDraft: (save: boolean) => void;
   readonly selectTool: (tool: AnnotationTool) => void;
+  readonly handleZoomIn: () => void;
+  readonly handleZoomOut: () => void;
+  readonly handleZoomFit: () => void;
+  readonly handleZoomActual: () => void;
+  readonly handleZoomFitWidth: () => void;
+  readonly handlePanBy: (dx: number, dy: number) => void;
   readonly handleUndo: () => void;
   readonly handleRedo: () => void;
   readonly handleCopyPng: () => Promise<void>;
@@ -39,6 +49,7 @@ export interface UseImageAnnotatorShortcutsOptions {
 export function useImageAnnotatorShortcuts({
   dialogRef,
   dockWrapRef,
+  zoomHudRef,
   toolbarRef,
   popoverRef,
   styleTriggerRef,
@@ -48,23 +59,35 @@ export function useImageAnnotatorShortcuts({
   lastDrawEndAtRef,
   hasInsert,
   hasReplace,
+  hasNavigation,
+  canPanHorizontally,
   isImeGuarded,
   setStyleOpen,
+  setSpacePan,
   commitTextDraft,
   selectTool,
+  handleZoomIn,
+  handleZoomOut,
+  handleZoomFit,
+  handleZoomActual,
+  handleZoomFitWidth,
+  handlePanBy,
   handleUndo,
   handleRedo,
   handleCopyPng,
   handleCommitToComposer,
 }: UseImageAnnotatorShortcutsOptions): void {
-  // Prevent accidental lightbox dismissal right after finishing a canvas drag or when clicking the dock.
+  // Prevent accidental lightbox dismissal right after finishing a canvas drag or clicking UI chrome.
   useEffect(() => {
     const dialog = dialogRef.current;
     if (dialog === null) return;
+    const isInsideUi = (target: EventTarget | null): boolean =>
+      target instanceof Node &&
+      (dockWrapRef.current?.contains(target) === true ||
+        zoomHudRef.current?.contains(target) === true);
+
     const guardClick = (event: MouseEvent) => {
-      if (event.target instanceof Node && dockWrapRef.current?.contains(event.target)) {
-        return;
-      }
+      if (isInsideUi(event.target)) return;
       if (event.target instanceof Element && event.target.closest("button, [role='button']")) {
         return;
       }
@@ -84,7 +107,7 @@ export function useImageAnnotatorShortcuts({
       dialog.removeEventListener("click", guardClick, true);
       dialog.removeEventListener("pointerdown", closeStyleOnOutside, true);
     };
-  }, [dialogRef, dockWrapRef, lastDrawEndAtRef, setStyleOpen, styleOpenRef]);
+  }, [dialogRef, dockWrapRef, lastDrawEndAtRef, setStyleOpen, styleOpenRef, zoomHudRef]);
 
   // Keyboard shortcuts while the lightbox is open.
   useEffect(() => {
@@ -127,6 +150,46 @@ export function useImageAnnotatorShortcuts({
       const mod = event.ctrlKey || event.metaKey;
       const lower = event.key.toLowerCase();
 
+      // Hold Space to temporarily pan while using any drawing tool, without blocking focused buttons.
+      if (event.code === "Space" && !mod && !event.altKey) {
+        const focusedInPopover =
+          target instanceof Node && popoverRef.current?.contains(target) === true;
+        const focusedInteractive =
+          target instanceof Element &&
+          target.closest('button, a, select, [role="button"], [role="menuitem"]') !== null;
+        if (!focusedInPopover && !focusedInteractive) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setSpacePan(true);
+          return;
+        }
+      }
+
+      if (event.key === "+" || event.key === "=" || event.code === "NumpadAdd") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        handleZoomIn();
+        return;
+      }
+      if (event.key === "-" || event.key === "_" || event.code === "NumpadSubtract") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        handleZoomOut();
+        return;
+      }
+      if ((event.key === "0" || event.code === "Numpad0") && !event.altKey) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        handleZoomFit();
+        return;
+      }
+      if ((event.key === "1" || event.code === "Numpad1") && !event.altKey) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        handleZoomActual();
+        return;
+      }
+
       if (mod && lower === "z" && !event.shiftKey) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -153,6 +216,53 @@ export function useImageAnnotatorShortcuts({
       }
 
       if (!mod && !event.altKey) {
+        const focusedInToolbar =
+          target instanceof Node &&
+          (toolbarRef.current?.contains(target) === true ||
+            zoomHudRef.current?.contains(target) === true);
+
+        const panStep = event.shiftKey ? 320 : 120;
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          handlePanBy(0, panStep);
+          return;
+        }
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          handlePanBy(0, -panStep);
+          return;
+        }
+        if (event.key === "ArrowLeft" && !focusedInToolbar) {
+          if (!hasNavigation || canPanHorizontally()) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            handlePanBy(panStep, 0);
+            return;
+          }
+        }
+        if (event.key === "ArrowRight" && !focusedInToolbar) {
+          if (!hasNavigation || canPanHorizontally()) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            handlePanBy(-panStep, 0);
+            return;
+          }
+        }
+        if (lower === "f") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          handleZoomFit();
+          return;
+        }
+        if (lower === "w") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          handleZoomFitWidth();
+          return;
+        }
+
         const mapped = TOOL_SHORTCUTS[lower];
         if (mapped !== undefined) {
           event.preventDefault();
@@ -162,24 +272,51 @@ export function useImageAnnotatorShortcuts({
       }
     };
 
+    const onKeyUp = (event: globalThis.KeyboardEvent) => {
+      if (event.code === "Space") {
+        setSpacePan(false);
+      }
+    };
+
+    const onBlur = () => {
+      setSpacePan(false);
+    };
+
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [
+    canPanHorizontally,
     commitTextDraft,
     handleCommitToComposer,
     handleCopyPng,
+    handlePanBy,
     handleRedo,
     handleUndo,
+    handleZoomActual,
+    handleZoomFit,
+    handleZoomFitWidth,
+    handleZoomIn,
+    handleZoomOut,
     hasInsert,
+    hasNavigation,
     hasReplace,
     isImeGuarded,
     popoverRef,
     selectTool,
+    setSpacePan,
     setStyleOpen,
     styleOpenRef,
     styleTriggerRef,
     textDraftRef,
     textEditorRef,
+    toolbarRef,
+    zoomHudRef,
   ]);
 
   // Lightweight roving-tabindex fallback when native `focusgroup` is not supported by the browser.

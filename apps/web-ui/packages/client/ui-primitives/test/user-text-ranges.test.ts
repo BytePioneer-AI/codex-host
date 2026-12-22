@@ -357,6 +357,41 @@ describe("planUserTextRanges", () => {
         display: "Codex",
       },
     ]);
+
+    // Explicit Model / Thinking carriers on both local and remote Harnesses fold to chips; invalid suffixes stay plain.
+    const localModel =
+      "[@Claude Code · Opus 5.5 · Extra High](subagent://codexhost.claude-code/m/claude-opus-4-6/t/xhigh)";
+    const remoteModel =
+      "[@Mac Studio · Pi · Fast](subagent://codexhost-remote/remote-peer%3Astudio/pi/m/codex-alice%2Fgpt-5.4~fast/t/high)";
+    const withModels = `Use ${localModel} and ${remoteModel}`;
+    expect(planUserTextRanges(withModels, [])).toEqual([
+      {
+        start: withModels.indexOf(localModel),
+        end: withModels.indexOf(localModel) + localModel.length,
+        label: localModel,
+        kind: "harness",
+        display: "Claude Code · Opus 5.5 · Extra High",
+      },
+      {
+        start: withModels.indexOf(remoteModel),
+        end: withModels.indexOf(remoteModel) + remoteModel.length,
+        label: remoteModel,
+        kind: "harness",
+        display: "Mac Studio · Pi · Fast",
+      },
+    ]);
+    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/m/%ZZ)", [])).toEqual([]);
+    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/t/%00)", [])).toEqual([]);
+    expect(planUserTextRanges("[@Bad](subagent://codexhost.codex/t/%20)", [])).toEqual([]);
+    expect(planUserTextRanges("[@Good](subagent://codexhost.codex/t/high%20effort)", [])).toEqual([
+      {
+        start: 0,
+        end: "[@Good](subagent://codexhost.codex/t/high%20effort)".length,
+        label: "[@Good](subagent://codexhost.codex/t/high%20effort)",
+        kind: "harness",
+        display: "Good",
+      },
+    ]);
   });
 });
 

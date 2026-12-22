@@ -2206,72 +2206,150 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
     await adapter.close();
   });
 
-  it("preserves stored Permission Mode when canonical model migration snapshot omits it", async () => {
-    const ompHarnessId = harnessIdSchema.parse("omp");
-    const adapter = new FakeHarnessAdapter(ompHarnessId);
-    const created = await adapter.open({ kind: "create", cwd: "/synthetic" });
-    if (!created.ok || !(created.value instanceof FakeHarnessSession)) {
-      throw new Error("Fake Session did not open");
-    }
-    const nativeRef = created.value.initialState.nativeRef;
-    const canonicalModel = adapter.catalog.models[1]?.ref;
-    if (!nativeRef || !canonicalModel) {
-      throw new Error("Fake Session missing expected state");
-    }
-    created.value.setStateForSnapshot({
-      nativeRef,
-      effectiveModel: canonicalModel,
-      effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+  it("does not probe an Adapter for a read-only historical selection", async () => {
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessId), {
+      normalizeStoredThinkingOptionId: () => harnessThinkingOptionIdSchema.parse("high"),
+      readSnapshot: async () => ({ ok: true as const, value: { turns: [] } }),
     });
-    Object.assign(adapter, {
-      normalizeStoredModelRef: (ref: { id: string }) =>
-        ref.id === "legacy-slug" ? canonicalModel : undefined,
-    });
-    vi.spyOn(adapter, "open").mockResolvedValue({ ok: true, value: created.value });
-
-    const autoMode = harnessPermissionModeIdSchema.parse("auto");
-    const savedCarrier = encodeExternalTransportSelection("omp", {
-      model: { id: "legacy-slug" },
-      thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
-      permissionModeId: autoMode,
-    });
-    let stored: StoredThreadRecordV1 = {
+    const inspect = vi.spyOn(adapter, "inspect");
+    const stored = {
       ...record(),
-      harnessId: ompHarnessId,
-      nativeSessionRef: nativeRef,
-      transportModelId: savedCarrier,
-      historyMode: "legacy",
+      transportModelId: encodeExternalTransportSelection("pi", {
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-high"),
+      }),
     };
-    const setTransportModelId = vi.fn(async (_id: string, transportModelId: string) => {
-      stored = { ...stored, transportModelId };
-      return stored;
-    });
-    const repository = {
-      find: async () => stored,
-      alignSnapshot: async (current: StoredThreadRecordV1) => ({ record: current, turns: [] }),
-      sessionTreeId: async () => hostThreadId,
-      setTransportModelId,
-    } as unknown as ExternalThreadRepository;
     const runtime = new ExternalThreadRuntime({
-      adapters: new Map<ExternalHarnessId, FakeHarnessAdapter>([["omp", adapter]]),
-      repository,
+      adapters: new Map([["pi", adapter]]),
+      repository: {
+        find: async () => stored,
+        projectStoredSnapshot: async () => ({ record: stored, turns: [] }),
+        sessionTreeId: async () => hostThreadId,
+      } as unknown as ExternalThreadRepository,
       consumeOutputs: async () => undefined,
       diagnose: () => undefined,
     });
-
-    const resolved = await runtime.resolve(hostThreadId);
-    expect(resolved.kind).toBe("external");
-    if (resolved.kind !== "external") return;
-    const expectedMigrated = encodeExternalTransportSelection("omp", {
-      model: canonicalModel,
-      thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
-      permissionModeId: autoMode,
+    expect(await runtime.readCold(hostThreadId, { readOnlyProjection: true })).toMatchObject({
+      kind: "cold",
+      configuration: { effectiveThinkingOptionId: "old-high" },
     });
-    expect(setTransportModelId).toHaveBeenCalledWith(hostThreadId, expectedMigrated);
-    expect(resolved.thread.record.transportModelId).toBe(expectedMigrated);
-
-    await adapter.close();
+    expect(inspect).not.toHaveBeenCalled();
   });
+
+  it.each([
+    "legacy model",
+    "legacy thinking",
+    "thinking only",
+    "no default",
+    "other default",
+    "both",
+    "unconfirmed",
+  ])(
+    "preserves Permission Mode and commits only native-confirmed selection migration (%s)",
+    async (variant) => {
+      const ompHarnessId = harnessIdSchema.parse("omp");
+      const adapter = new FakeHarnessAdapter(ompHarnessId);
+      const created = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      if (!created.ok || !(created.value instanceof FakeHarnessSession)) {
+        throw new Error("Fake Session did not open");
+      }
+      const nativeRef = created.value.initialState.nativeRef;
+      const canonicalModel = adapter.catalog.models[0]?.ref;
+      if (!nativeRef || !canonicalModel) {
+        throw new Error("Fake Session missing expected state");
+      }
+      created.value.setStateForSnapshot({
+        nativeRef,
+        effectiveModel: canonicalModel,
+        ...(variant === "unconfirmed"
+          ? {}
+          : { effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse("high") }),
+      });
+      Object.assign(adapter, {
+        recoverStoredThinkingOption: () => harnessThinkingOptionIdSchema.parse("off"),
+        normalizeStoredThinkingOptionId: (id: string) =>
+          id === "legacy-high" ? harnessThinkingOptionIdSchema.parse("high") : undefined,
+        normalizeStoredModelRef: (ref: { id: string }) =>
+          ref.id === "legacy-slug" ? canonicalModel : undefined,
+      });
+      const open = vi.spyOn(adapter, "open").mockResolvedValue({ ok: true, value: created.value });
+
+      if (variant === "no default" || variant === "other default") {
+        const inspection = await adapter.inspect();
+        if (inspection.status !== "ready") throw new Error("Expected ready catalog");
+        const { defaultModel: _, ...catalog } = inspection.catalog;
+        const other = {
+          ref: harnessModelRefSchema.parse({ id: "other" }),
+          label: "Other",
+          supportedThinkingOptionIds: [],
+        };
+        vi.spyOn(adapter, "inspect").mockResolvedValue({
+          ...inspection,
+          catalog: {
+            ...catalog,
+            models: [...catalog.models, other],
+            ...(variant === "other default" ? { defaultModel: other.ref } : {}),
+          },
+        });
+      }
+      const autoMode = harnessPermissionModeIdSchema.parse("auto");
+      const savedCarrier = encodeExternalTransportSelection("omp", {
+        ...(["thinking only", "no default", "other default"].includes(variant)
+          ? {}
+          : {
+              model:
+                variant === "legacy model" || variant === "both"
+                  ? { id: "legacy-slug" }
+                  : canonicalModel,
+            }),
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse(
+          variant === "legacy model" ? "high" : "legacy-high",
+        ),
+        permissionModeId: autoMode,
+      });
+      let stored: StoredThreadRecordV1 = {
+        ...record(),
+        harnessId: ompHarnessId,
+        nativeSessionRef: nativeRef,
+        transportModelId: savedCarrier,
+        historyMode: "legacy",
+      };
+      const setTransportModelId = vi.fn(async (_id: string, transportModelId: string) => {
+        stored = { ...stored, transportModelId };
+        return stored;
+      });
+      const repository = {
+        find: async () => stored,
+        alignSnapshot: async (current: StoredThreadRecordV1) => ({ record: current, turns: [] }),
+        sessionTreeId: async () => hostThreadId,
+        setTransportModelId,
+      } as unknown as ExternalThreadRepository;
+      const runtime = new ExternalThreadRuntime({
+        adapters: new Map<ExternalHarnessId, FakeHarnessAdapter>([["omp", adapter]]),
+        repository,
+        consumeOutputs: async () => undefined,
+        diagnose: () => undefined,
+      });
+
+      const resolved = await runtime.resolve(hostThreadId);
+      expect(resolved.kind).toBe("external");
+      if (resolved.kind !== "external") return;
+      const expectedMigrated = encodeExternalTransportSelection("omp", {
+        model: canonicalModel,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        permissionModeId: autoMode,
+      });
+      expect(open.mock.calls[0]?.[0]).toMatchObject({ kind: "resume", thinkingOptionId: "high" });
+      if (variant === "unconfirmed") {
+        expect(stored.transportModelId).toBe(savedCarrier);
+        await adapter.close();
+        return;
+      }
+      expect(setTransportModelId).toHaveBeenCalledWith(hostThreadId, expectedMigrated);
+      expect(resolved.thread.record.transportModelId).toBe(expectedMigrated);
+
+      await adapter.close();
+    },
+  );
 
   it("keeps fallback protection and stored model intact when catalog is unavailable during idle revival", async () => {
     const ompHarnessId = harnessIdSchema.parse("omp");

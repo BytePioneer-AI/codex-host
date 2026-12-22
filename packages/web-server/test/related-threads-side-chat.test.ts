@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  decodeHarnessPluginRoute,
   RELATED_THREADS_CHANGED_EVENT,
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
@@ -586,10 +587,25 @@ it("degrades gracefully to a summary-seeded attached external Side Chat on cross
         parentId: "parent-ext",
         harnessId: "pi",
         model: "pi-fast",
+        reasoningEffort: " high ",
       },
     );
     assert.equal(fallbackSame.contextMode, "summary");
     assert.ok(fallbackSame.fallbackNotice);
+    const start = mock.requests.find((entry) => entry.method === "thread/start");
+    assert.equal(decodeHarnessPluginRoute(start?.params.model)?.thinkingOptionId, " high ");
+    await callRpc(rpc, RELATED_THREADS_SIDE_CHAT_SEND_METHOD, {
+      hostId: "local",
+      parentId: "parent-ext",
+      childId: fallbackSame.childId,
+      text: "Hello",
+      reasoningEffort: " low ",
+    });
+    assert.equal(
+      mock.requests.find((entry) => entry.method === "codexhost/thread/thinking/select")?.params
+        .thinkingOptionId,
+      " low ",
+    );
 
     const injected = mock.requests.filter((entry) => entry.method === "thread/inject_items");
     assert.ok(injected.length >= 1);

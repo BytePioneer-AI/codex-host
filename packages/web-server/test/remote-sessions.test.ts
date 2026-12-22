@@ -1159,6 +1159,20 @@ it("re-reads after model selection before comparing the requested thinking optio
   );
 });
 
+it("forwards an unrecognized Thinking alias to the Peer after switching Model", async (t) => {
+  const fixture = externalControlsFixture({ modelThinkingAfterConfigure: "high" });
+  t.after(() => fixture.remote.close());
+  await fixture.remote.read(fixture.id);
+  const result = await fixture.call("session/selectModel", {
+    provider: "claude-code",
+    model: "claude-model-v2",
+    reasoningEffort: "legacy-medium",
+  });
+  assert.ok(result.ok, JSON.stringify(result));
+  const last = fixture.calls.findLast((operation) => operation.kind === "configure");
+  assert.equal(last?.kind === "configure" && last.thinkingOptionId, "legacy-medium");
+});
+
 it("does not redundantly configure thinking already selected by the model switch", async (t) => {
   const fixture = externalControlsFixture({ modelThinkingAfterConfigure: "high" });
   t.after(() => fixture.remote.close());

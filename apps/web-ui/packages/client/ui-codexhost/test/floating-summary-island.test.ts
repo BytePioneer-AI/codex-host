@@ -57,6 +57,7 @@ function makeSummary(
     readonly harnessIdentity?: { readonly id: string; readonly name: string } | null;
     readonly roleSnapshot?: ThreadRoleSnapshot | null;
     readonly draftRoleSlug?: string | null;
+    readonly activeFlags?: readonly string[];
   } = {},
 ): SessionSummary {
   const sid = id as SessionId;
@@ -84,6 +85,7 @@ function makeSummary(
         : {}),
       ...(options.roleSnapshot !== undefined ? { roleSnapshot: options.roleSnapshot } : {}),
       ...(options.draftRoleSlug !== undefined ? { draftRoleSlug: options.draftRoleSlug } : {}),
+      ...(options.activeFlags !== undefined ? { activeFlags: options.activeFlags } : {}),
     },
   } as unknown as SessionSummary;
 }
@@ -239,6 +241,33 @@ describe("deriveSessionActiveSubsessions", () => {
       ["grand-wait", "needsYou"],
       ["subagent-run", "running"],
       ["child-run", "running"],
+    ]);
+  });
+
+  it("classifies Host active flags on unopened delegated children as needsYou", () => {
+    const root = makeSummary("root", { hostId: "local" });
+    const pendingApproval = makeSummary("child-approval", {
+      title: "确认写入",
+      running: false,
+      updatedAt: 300,
+      threadTreeParent: "root",
+      hostId: "local",
+      activeFlags: ["waitingOnApproval"],
+    });
+    const pendingQuestion = makeSummary("child-question", {
+      title: "回答问题",
+      running: true,
+      updatedAt: 200,
+      threadTreeParent: "root",
+      hostId: "local",
+      activeFlags: ["waitingOnUserInput"],
+    });
+    const list = makeList([root, pendingApproval, pendingQuestion]);
+
+    const active = deriveSessionActiveSubsessions("root" as SessionId, list, new Map());
+    expect(active.map((item) => [item.threadId, item.status])).toEqual([
+      ["child-approval", "needsYou"],
+      ["child-question", "needsYou"],
     ]);
   });
 
@@ -398,6 +427,43 @@ describe("deriveSessionActiveSubsessions", () => {
       harnessName: "Antigravity",
       roleSnapshot: baseRole,
     });
+  });
+
+  it("derives needsYou from Host active flags and tracks flag changes for unopened descendants", () => {
+    const root = makeSummary("root", { hostId: "local" });
+    const waiting = makeSummary("child-wait", {
+      title: "等待确认",
+      running: false,
+      updatedAt: 50,
+      threadTreeParent: "root",
+      hostId: "local",
+      activeFlags: ["waitingOnApproval"],
+    });
+    const list = makeList([root, waiting]);
+    const descendants = selectSessionDescendants(list, "root" as SessionId);
+    expect(
+      selectActiveSubsessionsForDescendants(descendants, new Map()).map((item) => [
+        item.threadId,
+        item.status,
+      ]),
+    ).toEqual([["child-wait", "needsYou"]]);
+
+    const changed = makeList([
+      root,
+      makeSummary("child-wait", {
+        title: "等待确认",
+        running: false,
+        updatedAt: 50,
+        threadTreeParent: "root",
+        hostId: "local",
+      }),
+    ]);
+    expect(
+      sameDescendantDescriptors(
+        descendants,
+        selectSessionDescendants(changed, "root" as SessionId),
+      ),
+    ).toBe(false);
   });
 });
 

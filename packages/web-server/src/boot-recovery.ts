@@ -164,7 +164,25 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
         location.reload();
       });
     });
-    card.append(heading, message, button);
+    const androidSwitcher = globalThis.__codexhostAndroidHostSwitcher;
+    if (typeof androidSwitcher?.openHostSwitcher === "function") {
+      const switchButton = document.createElement("button");
+      switchButton.type = "button";
+      switchButton.setAttribute("data-boot-recovery-action", "switch-host");
+      switchButton.style.cssText =
+        "margin-left:10px;padding:10px 20px;border:1px solid " +
+        (dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.14)") +
+        ";border-radius:10px;font:inherit;font-weight:500;cursor:pointer;background:transparent;color:inherit;";
+      switchButton.textContent = zh ? "切换电脑" : "Switch computer";
+      switchButton.addEventListener("click", () => {
+        try {
+          androidSwitcher.openHostSwitcher();
+        } catch {}
+      });
+      card.append(heading, message, button, switchButton);
+    } else {
+      card.append(heading, message, button);
+    }
     overlay.append(card);
     host.append(overlay);
   };

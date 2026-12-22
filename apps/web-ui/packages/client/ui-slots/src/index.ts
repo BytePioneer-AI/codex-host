@@ -1469,6 +1469,15 @@ export class SlotCore {
   }
 
   /**
+   * Whether a registered entry has already abdicated from its cell after crashing.
+   * @param entry - a previously read entry.
+   * @returns true if the entry retired via abdication.
+   */
+  isAbdicated(entry: StoredEntry): boolean {
+    return this.abdicated.has(entry);
+  }
+
+  /**
    * Snapshot the registered entries for a key. Returns the cached array
    * reference (stable between mutations — safe as a uSES getSnapshot source);
    * empty for keys not (or no longer) declared, so renderers may probe ahead

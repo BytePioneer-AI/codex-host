@@ -19,9 +19,12 @@ import {
   harnessAuthStatusSchema,
   harnessSessionImportCandidateSchema,
   type HarnessId,
+  type HarnessModelCatalog,
   type HarnessSessionImportCandidate,
   harnessPluginIdSchema,
   nativeSessionRefSchema,
+  sameHarnessModelRef,
+  catalogModelForRef,
 } from "@codexhost/shared-contracts";
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
 import {
@@ -45,6 +48,7 @@ import {
   brokerHostCommandSchema,
   brokerInspectInputSchema,
   brokerNormalizeStoredModelRefSchema,
+  brokerNormalizeStoredThinkingOptionIdSchema,
   brokerOpenInputSchema,
   brokerSessionImportListParamsSchema,
   brokerSessionImportResolveParamsSchema,
@@ -196,10 +200,123 @@ async function publishDescriptor(
   if (process.platform !== "win32") await chmod(descriptorPath, 0o600);
 }
 
+async function restoreSelection(
+  record: Pick<ServerSession, "selection" | "cwd">,
+  adapter: HarnessAdapter,
+  session: HarnessSession,
+) {
+  const initial = session.initialState;
+  const selection = { ...record.selection };
+  const readCatalog = async () => {
+    const live = session.modelCatalog?.();
+    if (live) return live;
+    const inspection = await adapter.inspect({ cwd: record.cwd });
+    return inspection.status === "ready" ? inspection.catalog : undefined;
+  };
+  let catalog: HarnessModelCatalog | undefined;
+  if (
+    selection.model &&
+    !sameHarnessModelRef(selection.model, initial.effectiveModel) &&
+    adapter.normalizeStoredModelRef
+  ) {
+    try {
+      catalog = await readCatalog();
+      if (catalog && !catalogModelForRef(catalog, selection.model)) {
+        const model = await adapter.normalizeStoredModelRef(selection.model, catalog);
+        if (model && catalogModelForRef(catalog, model)) selection.model = model;
+      }
+    } catch {
+      // Let the native Session validate the original Model.
+    }
+  }
+  const switchModel =
+    selection.model &&
+    !sameHarnessModelRef(initial.effectiveModel, selection.model) &&
+    session.capabilities.configuration.selectModel;
+  if (selection.model && switchModel) {
+    const selected = await session.execute({
+      type: "model.select",
+      model: selection.model,
+    });
+    if (!selected.ok) {
+      await session.close().catch(() => undefined);
+      return selected;
+    }
+    // An activeModel catalog must be read again after the switch.
+    catalog = undefined;
+  }
+  if (
+    selection.thinkingOptionId &&
+    (switchModel || selection.thinkingOptionId !== initial.effectiveThinkingOptionId) &&
+    session.capabilities.configuration.selectThinkingOption
+  ) {
+    if (adapter.normalizeStoredThinkingOptionId) {
+      try {
+        const current = catalog ?? (await readCatalog());
+        const model = switchModel ? selection.model : (initial.effectiveModel ?? selection.model);
+        const entry = catalogModelForRef(current, model);
+        const supported = entry?.supportedThinkingOptionIds;
+        if (current && !supported?.includes(selection.thinkingOptionId)) {
+          const id = await adapter.normalizeStoredThinkingOptionId(
+            selection.thinkingOptionId,
+            current,
+            model,
+          );
+          if (
+            id &&
+            ((!switchModel && id === initial.effectiveThinkingOptionId) ||
+              supported?.includes(id) ||
+              (entry && !supported && current.thinkingOptionsScope === "activeModel"))
+          )
+            selection.thinkingOptionId = id;
+        }
+      } catch {
+        // Let the native Session validate the original Thinking option.
+      }
+    }
+    if (switchModel || selection.thinkingOptionId !== initial.effectiveThinkingOptionId) {
+      const selected = await session.execute({
+        type: "thinking.select",
+        thinkingOptionId: selection.thinkingOptionId,
+      });
+      if (!selected.ok) {
+        await session.close().catch(() => undefined);
+        return selected;
+      }
+    }
+  }
+  if (selection.permissionModeId && session.capabilities.configuration.selectPermissionMode) {
+    const selected = await session.execute({
+      type: "permissionMode.select",
+      permissionModeId: selection.permissionModeId,
+    });
+    if (!selected.ok) {
+      await session.close().catch(() => undefined);
+      return selected;
+    }
+  }
+  if (!switchModel && initial.effectiveModel) selection.model = initial.effectiveModel;
+  if (!session.capabilities.configuration.selectThinkingOption) {
+    if (!switchModel && initial.effectiveThinkingOptionId) {
+      selection.thinkingOptionId = initial.effectiveThinkingOptionId;
+    } else {
+      delete selection.thinkingOptionId;
+    }
+  } else if (!switchModel && !selection.thinkingOptionId && initial.effectiveThinkingOptionId) {
+    selection.thinkingOptionId = initial.effectiveThinkingOptionId;
+  }
+  return { ok: true as const, value: selection };
+}
+
 function sessionMetadata(record: ServerSession, adapter: HarnessAdapter): object {
   const initialState = { ...record.session.initialState };
-  if (record.selection.model && initialState.effectiveModel?.id !== record.selection.model.id) {
+  if (
+    record.selection.model &&
+    !sameHarnessModelRef(initialState.effectiveModel, record.selection.model)
+  ) {
     delete initialState.resolvedModelLabel;
+    delete initialState.effectiveThinkingOptionId;
+    delete initialState.availableThinkingOptions;
   }
   if (
     record.selection.thinkingOptionId &&
@@ -475,9 +592,14 @@ export async function startHarnessBrokerServer(input: {
               record.nativeRef = state.nativeRef;
               releaseProvisionalWriter(record);
             }
+            const switched =
+              state.effectiveModel &&
+              !sameHarnessModelRef(state.effectiveModel, record.selection.model);
             if (state.effectiveModel) record.selection.model = state.effectiveModel;
             if (state.effectiveThinkingOptionId) {
               record.selection.thinkingOptionId = state.effectiveThinkingOptionId;
+            } else if (switched || state.availableThinkingOptions !== undefined) {
+              delete record.selection.thinkingOptionId;
             }
             if (state.effectivePermissionModeId) {
               record.selection.permissionModeId = state.effectivePermissionModeId;
@@ -656,6 +778,12 @@ export async function startHarnessBrokerServer(input: {
         retireWhenIdle = inspection.status !== "ready";
         return inspection;
       }
+      if (request.method === "adapter.normalizeStoredThinkingOptionId") {
+        const { id, catalog, model } = brokerNormalizeStoredThinkingOptionIdSchema.parse(
+          request.params,
+        );
+        return (await input.adapter.normalizeStoredThinkingOptionId?.(id, catalog, model)) ?? null;
+      }
       if (request.method === "adapter.normalizeStoredModelRef") {
         const { ref, catalog } = brokerNormalizeStoredModelRefSchema.parse(request.params);
         return (await input.adapter.normalizeStoredModelRef?.(ref, catalog)) ?? null;
@@ -762,7 +890,18 @@ export async function startHarnessBrokerServer(input: {
       if (request.method === "adapter.open") {
         while (openingCreate) await openingCreate;
         if (closed || state.closed) throw new Error("Harness broker connection is closed");
-        const openInput = brokerOpenInputSchema.parse(request.params) as OpenSessionInput;
+        const parsed = brokerOpenInputSchema.parse(request.params);
+        const recovery = parsed.kind === "resume" && parsed.restoreSelection ? parsed : undefined;
+        const openInput = (
+          recovery
+            ? {
+                kind: "resume",
+                nativeRef: recovery.nativeRef,
+                cwd: recovery.cwd,
+                ...(recovery.environment ? { environment: recovery.environment } : {}),
+              }
+            : parsed
+        ) as OpenSessionInput;
         const sourceRef =
           openInput.kind === "create"
             ? undefined
@@ -921,6 +1060,31 @@ export async function startHarnessBrokerServer(input: {
                 : {}),
             },
           };
+          if (recovery) {
+            const restored = await restoreSelection(
+              {
+                cwd: recovery.cwd,
+                selection: {
+                  model: recovery.model,
+                  thinkingOptionId: recovery.thinkingOptionId,
+                  permissionModeId: recovery.permissionModeId,
+                },
+              },
+              input.adapter,
+              opened.value,
+            ).catch(async (error: unknown) => {
+              releaseOpenReservations();
+              await opened.value.close().catch(() => undefined);
+              throw error;
+            });
+            if (!restored.ok || closed || state.closed) {
+              releaseOpenReservations();
+              if (!restored.ok) return restored;
+              await opened.value.close().catch(() => undefined);
+              return { ok: false, error: harnessError("Harness broker connection closed") };
+            }
+            record.selection = restored.value;
+          }
           sessions.set(record.id, record);
           state.sessions.add(record.id);
           if (nativeKey) nativeWriters.set(nativeKey, record.id);
@@ -1004,9 +1168,8 @@ export async function startHarnessBrokerServer(input: {
           delete record.bootstrapTurnId;
         }
         if (result.ok) {
-          if (command.type === "model.select") record.selection.model = command.model;
-          if (command.type === "thinking.select")
-            record.selection.thinkingOptionId = command.thinkingOptionId;
+          // Model and Thinking are confirmed by native state only. A successful no-op
+          // may carry an alias and emit no state change.
           if (command.type === "permissionMode.select")
             record.selection.permissionModeId = command.permissionModeId;
         }
@@ -1100,42 +1263,9 @@ export async function startHarnessBrokerServer(input: {
             },
           };
         }
-        if (record.selection.model && reopened.value.capabilities.configuration.selectModel) {
-          const selected = await reopened.value.execute({
-            type: "model.select",
-            model: record.selection.model,
-          });
-          if (!selected.ok) {
-            await reopened.value.close().catch(() => undefined);
-            return selected;
-          }
-        }
-        if (
-          record.selection.thinkingOptionId &&
-          reopened.value.capabilities.configuration.selectThinkingOption
-        ) {
-          const selected = await reopened.value.execute({
-            type: "thinking.select",
-            thinkingOptionId: record.selection.thinkingOptionId,
-          });
-          if (!selected.ok) {
-            await reopened.value.close().catch(() => undefined);
-            return selected;
-          }
-        }
-        if (
-          record.selection.permissionModeId &&
-          reopened.value.capabilities.configuration.selectPermissionMode
-        ) {
-          const selected = await reopened.value.execute({
-            type: "permissionMode.select",
-            permissionModeId: record.selection.permissionModeId,
-          });
-          if (!selected.ok) {
-            await reopened.value.close().catch(() => undefined);
-            return selected;
-          }
-        }
+        const restored = await restoreSelection(record, input.adapter, reopened.value);
+        if (!restored.ok) return restored;
+        record.selection = restored.value;
         record.session = reopened.value;
         record.generation += 1;
         record.faulted = false;
@@ -1218,7 +1348,12 @@ export async function startHarnessBrokerServer(input: {
               );
               state.authenticated = true;
               state.inputSequence = 1;
-              await send({ kind: "response", id: randomUUID(), ok: true, value: { ready: true } });
+              await send({
+                kind: "response",
+                id: randomUUID(),
+                ok: true,
+                value: { ready: true, supportsRestoreSelection: true },
+              });
             })
             .finally(release)
             .catch(() => {

@@ -205,6 +205,43 @@ it("keeps child and connection hints but excludes unrelated loaded projections f
   );
 });
 
+it("projects delegated child running state and Host active flags into list summaries", async (t) => {
+  const f = fixture(t);
+  const request = f.host.request.bind(f.host);
+  f.host.request = (async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/tree/read")
+      return { parents: { child: "source" } } as unknown as T;
+    return request<T>(method, params);
+  }) as typeof f.host.request;
+  const child = f.host.add("child", f.root);
+  child.status = { type: "active", activeFlags: ["waitingOnApproval"] };
+
+  let items = await f.list();
+  let childRow = items.find((item) => item.sessionId === "child");
+  assert.ok(childRow);
+  assert.equal(childRow.running, true);
+  assert.equal(childRow.projections.values.threadTreeParent, "source");
+  assert.deepEqual(childRow.projections.values.activeFlags, ["waitingOnApproval"]);
+
+  // A pending-kind change re-emits the row through the same list summary.
+  f.upserts.length = 0;
+  child.status = { type: "active", activeFlags: ["waitingOnUserInput"] };
+  await f.list();
+  assert.deepEqual(
+    f.upserts.find((item) => item.sessionId === "child")?.projections.values.activeFlags,
+    ["waitingOnUserInput"],
+  );
+
+  // Completion clears both running and the active flags.
+  f.upserts.length = 0;
+  child.status = { type: "idle" };
+  items = await f.list();
+  childRow = items.find((item) => item.sessionId === "child");
+  assert.ok(childRow);
+  assert.equal(childRow.running, false);
+  assert.deepEqual(childRow.projections.values.activeFlags, []);
+});
+
 it("keeps draft list/upsert hints light while detail, control and follow retain controls", async (t) => {
   const f = fixture(t);
   const inspect = t.mock.method(f.sessions.catalog, "inspect", async () => {

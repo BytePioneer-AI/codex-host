@@ -586,6 +586,10 @@ export type DelegationTurnNotifier = (
 ) => void;
 
 export interface DelegationControlRegistration extends DelegationControlApi {
+  normalizeStartSelection?(input: DelegationStartInput): Promise<{
+    model: DelegationStartInput["model"];
+    thinkingOptionId: DelegationStartInput["thinkingOptionId"];
+  }>;
   roleHarness?(slug: string): Promise<RoutedHarnessId | undefined>;
   executionHostId?(threadId: string): string | undefined;
   nativeExecutionHostId?(threadId: string): string | undefined;

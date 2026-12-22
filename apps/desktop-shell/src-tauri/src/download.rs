@@ -1122,9 +1122,9 @@ fn target_path(webview: &Webview, url: &Url, destination: &Path) -> Option<PathB
     let shell = app.state::<Shell>();
     let view = shell.view.lock().ok()?;
     if !allows_download(
-        &view.page,
+        view.page_for_window(webview.label()),
         view.home_login.as_ref(),
-        view.active_origin.as_ref(),
+        view.origin_for_window(webview.label()),
         &current_url,
         url,
     ) {
@@ -2063,5 +2063,37 @@ mod tests {
         let mut lf_out = Vec::new();
         let lf_err = stream_chunked_body(&mut lf_reader, &mut lf_out, &cancel, |_| {}).unwrap_err();
         assert!(matches!(lf_err, DownloadFailure::Other(_)));
+    }
+
+    #[test]
+    fn allows_download_uses_session_window_origin_independently_of_main_window() {
+        let local = url("http://127.0.0.1:4400/?token=local");
+        let remote = url("https://remote.example.test:4443/?session=thread-1");
+        let remote_file = url("https://remote.example.test:4443/api/workspace-file/download?id=1");
+        let foreign_file = url("https://other.example.test:4443/api/workspace-file/download?id=1");
+
+        // Remote secondary window keeps its own registered origin even when main switched home.
+        assert!(allows_download(
+            &Page::Web,
+            Some(&local),
+            Some(&remote),
+            &remote,
+            &remote_file,
+        ));
+        assert!(!allows_download(
+            &Page::Web,
+            Some(&local),
+            Some(&remote),
+            &remote,
+            &foreign_file,
+        ));
+        // If only main's active_origin (None) were passed, remote download would be rejected.
+        assert!(!allows_download(
+            &Page::Web,
+            Some(&local),
+            None,
+            &remote,
+            &remote_file,
+        ));
     }
 }

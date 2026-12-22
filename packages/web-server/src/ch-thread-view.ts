@@ -22,6 +22,7 @@ import {
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { isNativeResumeMessage } from "./ch-resume.ts";
 import { projectGeneratedImage } from "./generated-images.ts";
 import { nativeBrowserCommentary } from "./native-browser-commentary.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
@@ -84,7 +85,7 @@ export interface ChThread {
   createdAt: number;
   updatedAt: number;
   recencyAt?: number | null | undefined;
-  status: { type: string };
+  status: { type: string; activeFlags?: readonly string[] };
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";
   parentThreadId?: string | null;
@@ -1398,7 +1399,10 @@ export class ChThreadView {
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
     if (this.harnessId !== "codex") return items;
-    return externalImportHistoryItems(turn, items).map((item, index, visible) => {
+    const visible = externalImportHistoryItems(turn, items).filter(
+      (item) => !isNativeResumeMessage(item),
+    );
+    return visible.map((item, index) => {
       if (item.type !== "agentMessage") return item;
       const original = String(item.codexhostNativeText ?? item.text ?? "");
       let text: string;

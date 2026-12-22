@@ -42,7 +42,7 @@ export function createHarnessLaunchControls(
   actions.className = "settings-harness-launch__actions";
   const save = document.createElement("button");
   save.type = "button";
-  save.className = "settings-command-button";
+  save.className = "settings-command-button settings-command-button--tinted";
   save.textContent = messages.launchPathSave;
   const reset = document.createElement("button");
   reset.type = "button";

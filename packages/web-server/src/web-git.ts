@@ -1419,6 +1419,7 @@ export class WebGit {
   private async validateRepoPath(
     repoRoot: string,
     rawPath: string,
+    options?: { readonly allowSymlinkEscape?: boolean },
   ): Promise<{ readonly repoPath: string; readonly absPath: string }> {
     if (
       typeof rawPath !== "string" ||
@@ -1448,20 +1449,22 @@ export class WebGit {
       throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path escapes repository root.");
     }
 
-    // Verify that the nearest existing ancestor's realpath stays inside repoRoot (blocks symlink escapes).
-    let probe = dirname(absPath);
-    for (;;) {
-      try {
-        const canonical = await realpath(probe);
-        if (!isInsideRoot(repoRoot, canonical)) {
-          throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path escapes repository root.");
+    if (!options?.allowSymlinkEscape) {
+      // Verify that the nearest existing ancestor's realpath stays inside repoRoot (blocks symlink escapes).
+      let probe = dirname(absPath);
+      for (;;) {
+        try {
+          const canonical = await realpath(probe);
+          if (!isInsideRoot(repoRoot, canonical)) {
+            throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path escapes repository root.");
+          }
+          break;
+        } catch (error) {
+          if (error instanceof RpcError) throw error;
+          const parent = dirname(probe);
+          if (parent === probe || !isInsideRoot(repoRoot, parent)) break;
+          probe = parent;
         }
-        break;
-      } catch (error) {
-        if (error instanceof RpcError) throw error;
-        const parent = dirname(probe);
-        if (parent === probe || !isInsideRoot(repoRoot, parent)) break;
-        probe = parent;
       }
     }
 
@@ -1536,20 +1539,22 @@ export class WebGit {
     return text;
   }
 
-  private async readBoundedWorktreeFile(
-    repoRoot: string,
-    absPath: string,
-  ): Promise<string | undefined> {
+  private async readBoundedWorktreeFile(absPath: string): Promise<string | undefined> {
     try {
-      const stat = await lstat(absPath);
-      if (stat.isSymbolicLink()) {
+      const fileStat = await lstat(absPath);
+      let readTarget = absPath;
+      let effectiveStat = fileStat;
+      if (fileStat.isSymbolicLink()) {
         const target = await realpath(absPath);
-        if (!isInsideRoot(repoRoot, target)) return undefined;
-      } else if (!stat.isFile()) {
+        const targetStat = await stat(target);
+        if (!targetStat.isFile()) return undefined;
+        readTarget = target;
+        effectiveStat = targetStat;
+      } else if (!fileStat.isFile()) {
         return undefined;
       }
-      if (stat.size > this.maxContentBytes) return undefined;
-      const buf = await readFile(absPath);
+      if (effectiveStat.size > this.maxContentBytes) return undefined;
+      const buf = await readFile(readTarget);
       if (buf.byteLength > this.maxContentBytes || isBinaryBuffer(buf)) return undefined;
       const text = buf.toString("utf8");
       if (countLines(text) > this.maxContentLines) return undefined;
@@ -1675,7 +1680,9 @@ export class WebGit {
     signal?: AbortSignal,
   ): Promise<WebGitDiffResult> {
     const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
-    const { repoPath, absPath } = await this.validateRepoPath(repoRoot, params.path);
+    const { repoPath, absPath } = await this.validateRepoPath(repoRoot, params.path, {
+      allowSymlinkEscape: true,
+    });
     const force = params.force === true;
 
     if (params.scope === "commit") {
@@ -1701,7 +1708,7 @@ export class WebGit {
       );
       const untrackedPaths = untrackedCheck.stdout.toString("utf8").split("\0").filter(Boolean);
       if (untrackedPaths.includes(repoPath)) {
-        return this.computeUntrackedDiff(repoRoot, repoPath, absPath, force, "unstaged");
+        return this.computeUntrackedDiff(repoPath, absPath, force, "unstaged");
       }
       return this.computeWorkingTreeDiff(repoRoot, repoPath, absPath, force, signal);
     }
@@ -1710,15 +1717,14 @@ export class WebGit {
   }
 
   private async computeUntrackedDiff(
-    repoRoot: string,
     repoPath: string,
     absPath: string,
     force: boolean,
     scope: "unstaged" | "head" = "unstaged",
   ): Promise<WebGitDiffResult> {
-    let stat;
+    let fileStat;
     try {
-      stat = await lstat(absPath);
+      fileStat = await lstat(absPath);
     } catch {
       return {
         path: repoPath,
@@ -1735,20 +1741,36 @@ export class WebGit {
       };
     }
 
-    if (stat.isSymbolicLink()) {
+    let readTarget = absPath;
+    let effectiveStat = fileStat;
+    if (fileStat.isSymbolicLink()) {
       const target = await realpath(absPath).catch(() => undefined);
-      if (!target || !isInsideRoot(repoRoot, target)) {
-        throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Symlink escapes repository root.");
+      if (!target) {
+        return {
+          path: repoPath,
+          status: "untracked",
+          scope,
+          binary: false,
+          tooLarge: false,
+          totalLines: 0,
+          additions: 0,
+          deletions: 0,
+          patch: "",
+          oldContent: "",
+          newContent: "",
+        };
       }
-      const targetStat = await lstat(target).catch(() => undefined);
+      const targetStat = await stat(target).catch(() => undefined);
       if (!targetStat?.isFile()) {
         throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path is not a file.");
       }
-    } else if (!stat.isFile()) {
+      readTarget = target;
+      effectiveStat = targetStat;
+    } else if (!fileStat.isFile()) {
       throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path is not a file.");
     }
 
-    if (stat.size > this.maxForceDiffBytes) {
+    if (effectiveStat.size > this.maxForceDiffBytes) {
       return {
         path: repoPath,
         status: "untracked",
@@ -1764,9 +1786,9 @@ export class WebGit {
     }
 
     // Sniff first 8 KiB for binary bytes before reading large files into UTF-8 strings.
-    const handle = await open(absPath, "r");
+    const handle = await open(readTarget, "r");
     try {
-      const probeSize = Math.min(stat.size, BINARY_SNIFF_BYTES);
+      const probeSize = Math.min(effectiveStat.size, BINARY_SNIFF_BYTES);
       const probe = Buffer.alloc(probeSize);
       if (probeSize > 0) await handle.read(probe, 0, probeSize, 0);
       if (isBinaryBuffer(probe)) {
@@ -1786,7 +1808,7 @@ export class WebGit {
       await handle.close();
     }
 
-    const buffer = await readFile(absPath);
+    const buffer = await readFile(readTarget);
     if (isBinaryBuffer(buffer)) {
       return {
         path: repoPath,
@@ -1900,7 +1922,7 @@ export class WebGit {
         existsInHead = headCheck.exitCode === 0;
       }
       if (!existsInHead) {
-        return this.computeUntrackedDiff(repoRoot, repoPath, absPath, force, "head");
+        return this.computeUntrackedDiff(repoPath, absPath, force, "head");
       }
     }
 
@@ -1970,7 +1992,7 @@ export class WebGit {
       !headExists || status === "added"
         ? Promise.resolve("")
         : this.readBoundedGitBlob(repoRoot, `HEAD:${originalPath ?? repoPath}`, signal),
-      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(repoRoot, absPath),
+      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(absPath),
       this.execGit(repoRoot, ["ls-files", "--stage", "-z", "--", repoPath], {
         mode: "read",
         signal,
@@ -2074,7 +2096,7 @@ export class WebGit {
       status === "added"
         ? Promise.resolve("")
         : this.readBoundedGitBlob(repoRoot, `:${repoPath}`, signal),
-      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(repoRoot, absPath),
+      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(absPath),
     ]);
 
     return {

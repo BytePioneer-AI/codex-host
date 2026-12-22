@@ -815,16 +815,41 @@ export const GroupComposer = memo(function GroupComposer({
     : (draftSnapshot.sendError ?? localError);
   const annotationTrayLabels = useMemo(() => groupAnnotationTrayLabels(t), [t]);
   const imageAnnotatorLabels = useMemo(() => groupImageAnnotatorLabels(t), [t]);
+  const imageAttachments = useMemo(
+    () => attachments.filter((item) => item.isImage && item.previewUrl !== undefined),
+    [attachments],
+  );
   const previewAttachment = useMemo(
     () =>
       previewAttachmentId === null
         ? null
-        : (attachments.find(
-            (item) =>
-              item.id === previewAttachmentId && item.isImage && item.previewUrl !== undefined,
-          ) ?? null),
-    [attachments, previewAttachmentId],
+        : (imageAttachments.find((item) => item.id === previewAttachmentId) ?? null),
+    [imageAttachments, previewAttachmentId],
   );
+  const previewAttachmentIndex =
+    previewAttachment === null
+      ? -1
+      : imageAttachments.findIndex((item) => item.id === previewAttachment.id);
+  const handlePreviousPreviewAttachment = useCallback(() => {
+    if (imageAttachments.length <= 1) return;
+    setPreviewAttachmentId((currentId) => {
+      if (currentId === null) return null;
+      const idx = imageAttachments.findIndex((item) => item.id === currentId);
+      if (idx === -1) return currentId;
+      return (
+        imageAttachments[(idx - 1 + imageAttachments.length) % imageAttachments.length]?.id ?? null
+      );
+    });
+  }, [imageAttachments]);
+  const handleNextPreviewAttachment = useCallback(() => {
+    if (imageAttachments.length <= 1) return;
+    setPreviewAttachmentId((currentId) => {
+      if (currentId === null) return null;
+      const idx = imageAttachments.findIndex((item) => item.id === currentId);
+      if (idx === -1) return currentId;
+      return imageAttachments[(idx + 1) % imageAttachments.length]?.id ?? null;
+    });
+  }, [imageAttachments]);
   const closePreviewAttachment = useCallback(() => {
     setPreviewAttachmentId(null);
   }, []);
@@ -2038,6 +2063,18 @@ export const GroupComposer = memo(function GroupComposer({
               close: t("markdown.image.close"),
               annotator: imageAnnotatorLabels,
             }}
+            navigation={
+              previewAttachmentIndex !== -1 && imageAttachments.length > 1
+                ? {
+                    itemKey: previewAttachment.id,
+                    previousLabel: t("markdown.image.previous"),
+                    nextLabel: t("markdown.image.next"),
+                    counter: `${previewAttachmentIndex + 1} / ${imageAttachments.length}`,
+                    onPrevious: handlePreviousPreviewAttachment,
+                    onNext: handleNextPreviewAttachment,
+                  }
+                : undefined
+            }
             onClose={closePreviewAttachment}
             annotate={{
               fileName: previewAttachment.name,

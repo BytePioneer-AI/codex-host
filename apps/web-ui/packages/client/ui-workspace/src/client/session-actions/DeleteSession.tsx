@@ -123,7 +123,7 @@ function DeleteSessionForm({
               {t("delete.session.children.parentOnly")}
             </Button>
             <Button
-              variant="outline"
+              variant="primary"
               className={browserCss.deleteAction}
               disabled={deleting}
               onClick={() => confirm(true)}
@@ -137,7 +137,7 @@ function DeleteSessionForm({
               {t("cancel")}
             </Button>
             <Button
-              variant="outline"
+              variant="primary"
               className={browserCss.deleteAction}
               disabled={deleting}
               onClick={() => confirm(false)}

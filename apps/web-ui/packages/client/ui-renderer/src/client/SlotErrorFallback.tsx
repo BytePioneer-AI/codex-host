@@ -29,10 +29,88 @@ function resolveCommonCopy(
   return language.startsWith("zh") ? fallbackZh : fallbackEn;
 }
 
-function reloadCurrentPage(): void {
-  if (typeof window !== "undefined") {
-    window.location.reload();
+const SHELL_CACHE_NAME = "codexhost-shell-v1";
+const ASSET_CACHE_NAME = "codexhost-assets-v1";
+const CACHE_CLEAR_TIMEOUT_MS = 1000;
+
+interface AndroidHostSwitcherBridge {
+  readonly openHostSwitcher?: () => void;
+}
+
+interface RecoveryWindowLike {
+  readonly location: { reload(): void };
+  readonly navigator?: {
+    readonly serviceWorker?: {
+      readonly controller?: {
+        postMessage(message: unknown): void;
+      } | null;
+    };
+  };
+  readonly caches?: {
+    delete?(name: string): Promise<boolean>;
+  };
+  readonly __codexhostAndroidHostSwitcher?: AndroidHostSwitcherBridge;
+}
+
+export function clearShellCachesAndReload(
+  win: RecoveryWindowLike | undefined = typeof window !== "undefined"
+    ? (window as unknown as RecoveryWindowLike)
+    : undefined,
+  timeoutMs: number = CACHE_CLEAR_TIMEOUT_MS,
+): Promise<void> {
+  if (!win) return Promise.resolve();
+  try {
+    win.navigator?.serviceWorker?.controller?.postMessage({
+      type: "codexhost/clear-shell-cache",
+    });
+  } catch {
+    // Ignore SW messaging failures in restricted contexts.
   }
+  const tasks: Promise<unknown>[] = [];
+  try {
+    const cacheStorage =
+      win.caches ??
+      (typeof caches !== "undefined" ? (caches as RecoveryWindowLike["caches"]) : undefined);
+    if (cacheStorage && typeof cacheStorage.delete === "function") {
+      tasks.push(cacheStorage.delete(SHELL_CACHE_NAME).catch(() => false));
+      tasks.push(cacheStorage.delete(ASSET_CACHE_NAME).catch(() => false));
+    }
+  } catch {
+    // Ignore Cache API errors (private browsing, opaque origins).
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settle =
+    tasks.length === 0
+      ? Promise.resolve()
+      : Promise.race([
+          Promise.all(tasks).then(() => undefined),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, timeoutMs);
+          }),
+        ]).finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        });
+  return settle.finally(() => {
+    try {
+      win.location.reload();
+    } catch {
+      // Ignore reload errors in non-browser harnesses.
+    }
+  });
+}
+
+function getAndroidHostSwitcher(): (() => void) | undefined {
+  if (typeof window === "undefined") return undefined;
+  const bridge = (window as unknown as RecoveryWindowLike).__codexhostAndroidHostSwitcher;
+  return typeof bridge?.openHostSwitcher === "function"
+    ? () => {
+        try {
+          bridge.openHostSwitcher?.();
+        } catch {
+          // Ignore Android WebView bridge invocation errors.
+        }
+      }
+    : undefined;
 }
 
 async function copyErrorDetails(text: string): Promise<boolean> {
@@ -73,13 +151,13 @@ export function SlotErrorFallbackCard({
   errorDetails,
 }: SlotErrorFallbackCardProps): ReactNode {
   const [copied, setCopied] = useState(false);
+  const [reloading, setReloading] = useState(false);
   const compact = slotKey === "sidebar.workspaces";
-  const title = resolveCommonCopy(
-    locale,
-    "slot.viewErrorTitle",
-    "View failed to load",
-    "视图加载异常",
-  );
+  const isRoot = slotKey === "root";
+  const openAndroidHostSwitcher = isRoot ? getAndroidHostSwitcher() : undefined;
+  const title = isRoot
+    ? resolveCommonCopy(locale, "slot.rootErrorTitle", "Interface failed to load", "界面加载异常")
+    : resolveCommonCopy(locale, "slot.viewErrorTitle", "View failed to load", "视图加载异常");
   const description = compact
     ? resolveCommonCopy(
         locale,
@@ -87,16 +165,39 @@ export function SlotErrorFallbackCard({
         "Session list could not be displayed. Retry or reload to recover.",
         "会话列表暂时无法显示，可重试或刷新恢复。",
       )
-    : resolveCommonCopy(
-        locale,
-        "slot.viewErrorDescription",
-        "This conversation could not be displayed. Reload to recover.",
-        "当前会话暂时无法显示，请刷新恢复。",
-      );
+    : isRoot
+      ? resolveCommonCopy(
+          locale,
+          "slot.rootErrorDescription",
+          "The app interface could not be displayed. Retry or reload to recover.",
+          "应用界面暂时无法显示，可重试或刷新恢复。",
+        )
+      : resolveCommonCopy(
+          locale,
+          "slot.viewErrorDescription",
+          "This conversation could not be displayed. Reload to recover.",
+          "当前会话暂时无法显示，请刷新恢复。",
+        );
   const retryLabel = resolveCommonCopy(locale, "retry", "Retry", "重试");
   const reloadLabel = resolveCommonCopy(locale, "reload", "Reload", "刷新");
+  const switchHostLabel = resolveCommonCopy(
+    locale,
+    "slot.switchHost",
+    "Switch computer",
+    "切换电脑",
+  );
   const copyLabel = resolveCommonCopy(locale, "slot.copyError", "Copy error", "复制错误");
   const copiedLabel = resolveCommonCopy(locale, "copied", "Copied", "复制成功");
+
+  const handleReload = (): void => {
+    if (reloading) return;
+    if (onReload !== undefined) {
+      onReload();
+      return;
+    }
+    setReloading(true);
+    void clearShellCachesAndReload();
+  };
 
   const handleCopy = (): void => {
     if (!errorDetails) return;
@@ -107,12 +208,14 @@ export function SlotErrorFallbackCard({
     });
   };
 
+  const containerClassName = compact
+    ? `${css.container} ${css.compact}`
+    : isRoot
+      ? `${css.container} ${css.fullViewport}`
+      : css.container;
+
   return (
-    <div
-      className={compact ? `${css.container} ${css.compact}` : css.container}
-      data-slot-error={slotKey}
-      role="alert"
-    >
+    <div className={containerClassName} data-slot-error={slotKey} role="alert">
       <div className={css.card}>
         <div className={css.header}>
           <span className={css.iconBadge} aria-hidden="true">
@@ -151,10 +254,21 @@ export function SlotErrorFallbackCard({
             type="button"
             className={`${css.button} ${onRetry !== undefined ? css.secondary : css.primary}`}
             data-slot-error-action="reload"
-            onClick={onReload ?? reloadCurrentPage}
+            disabled={reloading}
+            onClick={handleReload}
           >
             {reloadLabel}
           </button>
+          {openAndroidHostSwitcher !== undefined && (
+            <button
+              type="button"
+              className={`${css.button} ${css.secondary}`}
+              data-slot-error-action="switch-host"
+              onClick={openAndroidHostSwitcher}
+            >
+              {switchHostLabel}
+            </button>
+          )}
           {errorDetails && (
             <button
               type="button"

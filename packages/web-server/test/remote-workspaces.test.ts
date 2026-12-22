@@ -144,6 +144,19 @@ it("tracks, clears, validates, and forwards roleSlug on remote project drafts", 
     thinkingOptionId: "high",
   });
 
+  await draft.select(
+    {
+      provider: "pi",
+      model: "claude-sonnet",
+      reasoningEffort: "legacy-high",
+      roleSlug: "reviewer",
+    },
+    catalogLoader,
+  );
+  const legacyStart = await draft.startOperation(catalogLoader);
+  assert.equal(legacyStart.kind, "startSelected");
+  assert.equal(decodeHarnessPluginRoute(legacyStart.model)?.thinkingOptionId, "legacy-high");
+
   // Switching to a plain Harness without roleSlug clears the Role.
   await draft.select(
     { provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },

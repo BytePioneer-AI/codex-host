@@ -7,6 +7,7 @@ import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controlle
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_KB,
@@ -869,4 +870,33 @@ export function resolveGroupEditorWorktreeState(input: {
     return { canUseWorktree, noticeKind: "no-commits" };
   }
   return { canUseWorktree, noticeKind: "head-unresolved" };
+}
+
+function normalizeWorkspacePathKey(path: string): string {
+  const normalized = path.trim().replaceAll("\\", "/").replace(/\/+$/u, "");
+  return /^[A-Za-z]:/u.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Resolve a Group Chat room's workspace display label from registered workspaces
+ * (preserving custom display aliases on the matching host), falling back to the
+ * directory basename when no registered workspace matches `defaultCwd`.
+ */
+export function resolveGroupWorkspaceLabel(
+  defaultCwd: string,
+  workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined,
+  remoteHostId?: string | undefined,
+): string {
+  const normalizedCwd = normalizeWorkspacePathKey(defaultCwd);
+  if (normalizedCwd !== "" && workspacesSnapshot !== undefined) {
+    const targetHostId = remoteHostId ?? "";
+    for (const workspace of workspacesSnapshot.items) {
+      if ((workspace.remote?.hostId ?? "") !== targetHostId) continue;
+      if (workspace.path && normalizeWorkspacePathKey(workspace.path) === normalizedCwd) {
+        const title = workspace.title.trim();
+        if (title !== "") return title;
+      }
+    }
+  }
+  return workspaceTitleOf(defaultCwd) || defaultCwd;
 }

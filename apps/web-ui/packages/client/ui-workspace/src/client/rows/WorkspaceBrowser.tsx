@@ -1,5 +1,12 @@
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
 import {
+  defaultWorkspaceStoredTitle,
+  hasCustomWorkspaceTitle,
+  hasWorkspaceRenameConflict,
+  resolveWorkspaceRenameTitle,
+  type WorkspaceRenameTarget,
+} from "./workspace-rename.ts";
+import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
   sortGroupsByActivity,
@@ -32,6 +39,7 @@ import {
   type UIEventHandler,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -78,6 +86,7 @@ import type {
 import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
+import { abbreviateHomePath } from "@deepseek-ai/dsh-util-workspace-path";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
@@ -3668,13 +3677,12 @@ function WorkspaceBrowserContent({
   }, [normalizedQuery, searchSessions]);
 
   // Rename dialog (browser-owned so it outlives row unmounts during collapse).
-  // The stored title decides whether confirming is a real rename; the draft is
-  // seeded with the label on screen. They differ for a Workspace still
-  // carrying its automatic title, so confirming the prefill pins that name.
-  const [renameTarget, setRenameTarget] = useState<{
-    workspaceId: WorkspaceId;
-    storedTitle: string;
-  } | null>(null);
+  // Tracks both stored and default folder names so users can set a display alias
+  // without touching disk paths and restore the default directory name in one click.
+  const renameInputId = useId();
+  const renamePathId = useId();
+  const renameErrorId = useId();
+  const [renameTarget, setRenameTarget] = useState<WorkspaceRenameTarget | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [defaultHarnessTarget, setDefaultHarnessTarget] = useState<{
     workspaceId: WorkspaceId;
@@ -3690,29 +3698,29 @@ function WorkspaceBrowserContent({
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const renameTrimmed = renameDraft.trim();
-  // Self is excluded by identity, not by title: the draft is seeded with the
-  // localized label, which for an automatically titled Workspace equals its
-  // own displayed title without being a conflict with itself.
+  const renameResolvedTitle =
+    renameTarget === null ? "" : resolveWorkspaceRenameTitle(renameDraft, renameTarget);
   const renameDuplicate =
     renameTarget !== null &&
     renameTrimmed !== "" &&
-    workspaces.some((w) => w.workspaceId !== renameTarget.workspaceId && w.title === renameTrimmed);
+    hasWorkspaceRenameConflict(workspaces, renameTarget, renameTrimmed, renameResolvedTitle);
   const renameBlocked =
     renaming ||
     renameTrimmed === "" ||
     renameTarget === null ||
-    renameTrimmed === renameTarget.storedTitle ||
+    renameResolvedTitle === renameTarget.storedTitle ||
     renameDuplicate;
+  const canRestoreDefault =
+    renameTarget !== null && hasCustomWorkspaceTitle(renameTarget.storedTitle, renameTarget.path);
   const closeRename = () => {
     if (renaming) return;
     setRenameTarget(null);
     setRenameError(null);
   };
-  const confirmRename = () => {
-    if (renameBlocked) return;
+  const submitRename = (workspaceId: WorkspaceId, nextTitle: string) => {
     setRenaming(true);
     setRenameError(null);
-    renameWorkspace(renameTarget.workspaceId, renameTrimmed)
+    renameWorkspace(workspaceId, nextTitle)
       .then(() => {
         setRenaming(false);
         setRenameTarget(null);
@@ -3721,6 +3729,14 @@ function WorkspaceBrowserContent({
         setRenaming(false);
         setRenameError(reason instanceof Error ? reason.message : String(reason));
       });
+  };
+  const confirmRename = () => {
+    if (renameBlocked || renameTarget === null) return;
+    submitRename(renameTarget.workspaceId, renameResolvedTitle);
+  };
+  const restoreDefaultName = () => {
+    if (renaming || !canRestoreDefault || renameTarget === null) return;
+    submitRename(renameTarget.workspaceId, renameTarget.defaultStoredTitle);
   };
 
   // The search results' restore button; the row actions own the rest of the
@@ -4167,11 +4183,21 @@ function WorkspaceBrowserContent({
               home={home}
               t={t}
               onRenameRequest={(workspaceId, displayTitle) => {
+                const stored = storedWorkspaces.find((w) => w.workspaceId === workspaceId);
+                const path = stored?.path ?? "";
+                const defaultStoredTitle = defaultWorkspaceStoredTitle(path);
+                const defaultDisplayTitle =
+                  defaultStoredTitle === ""
+                    ? ""
+                    : workspaceDisplayTitle(defaultStoredTitle, defaultWorkspaceName);
                 setRenameTarget({
                   workspaceId,
-                  storedTitle:
-                    storedWorkspaces.find((w) => w.workspaceId === workspaceId)?.title ??
-                    displayTitle,
+                  storedTitle: stored?.title ?? displayTitle,
+                  displayTitle,
+                  path,
+                  remoteHostId: stored?.remote?.hostId,
+                  defaultStoredTitle,
+                  defaultDisplayTitle,
                 });
                 setRenameDraft(displayTitle);
                 setRenameError(null);
@@ -4211,8 +4237,19 @@ function WorkspaceBrowserContent({
         onClose={closeRename}
         closeLabel={t("close")}
         title={t("rename.workspace.title")}
+        description={t("rename.workspace.desc")}
         footer={
           <>
+            {canRestoreDefault && (
+              <Button
+                variant="outline"
+                className={css.renameResetButton}
+                disabled={renaming}
+                onClick={restoreDefaultName}
+              >
+                {t("rename.workspace.restoreDefault")}
+              </Button>
+            )}
             <Button variant="outline" disabled={renaming} onClick={closeRename}>
               {t("cancel")}
             </Button>
@@ -4222,10 +4259,23 @@ function WorkspaceBrowserContent({
           </>
         }
       >
+        <label className={css.renameFieldLabel} htmlFor={renameInputId}>
+          {t("field.workspaceName")}
+        </label>
         <input
+          id={renameInputId}
           className={css.renameInput}
           value={renameDraft}
-          aria-label={t("field.workspaceName")}
+          placeholder={renameTarget?.defaultDisplayTitle || undefined}
+          aria-invalid={renameDuplicate || renameError !== null ? "true" : undefined}
+          aria-describedby={
+            [
+              renameTarget?.path ? renamePathId : undefined,
+              renameDuplicate || renameError !== null ? renameErrorId : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
           data-modal-autofocus
           disabled={renaming}
           onFocus={(e) => {
@@ -4242,19 +4292,34 @@ function WorkspaceBrowserContent({
             composingRef.current = false;
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !composingRef.current) {
+            if (e.key === "Enter") {
               e.preventDefault();
+              if (
+                e.nativeEvent.isComposing ||
+                e.nativeEvent.keyCode === 229 ||
+                composingRef.current
+              ) {
+                return;
+              }
               confirmRename();
             }
           }}
         />
+        {renameTarget?.path !== undefined && renameTarget.path !== "" && (
+          <div id={renamePathId} className={css.renamePathRow}>
+            <span className={css.renamePathLabel}>{t("rename.workspace.pathLabel")}</span>
+            <span className={css.renamePathValue} title={renameTarget.path}>
+              {abbreviateHomePath(renameTarget.path, home)}
+            </span>
+          </div>
+        )}
         {renameDuplicate && (
-          <div className={css.renameError} role="alert">
+          <div id={renameErrorId} className={css.renameError} role="alert">
             {t("conflict.named", { name: renameTrimmed })}
           </div>
         )}
         {renameError !== null && (
-          <div className={css.renameError} role="alert">
+          <div id={renameErrorId} className={css.renameError} role="alert">
             {renameError}
           </div>
         )}

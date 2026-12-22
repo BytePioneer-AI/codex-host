@@ -977,7 +977,7 @@ describe("HarnessDelegationCoordinator", () => {
       readonly openInputs: Parameters<FakeHarnessAdapter["open"]>[0][] = [];
       selectThinking = true;
       rejectOpen = false;
-      rejectSelection = false;
+      rejectSelection: false | "unsupported" | "authenticationRequired" | "protocolError" = false;
       normalizeStoredThinkingOptionId(id: string, catalog: typeof activeOnlyCatalog) {
         return id === "old-max" && catalog.thinkingOptions.some((option) => option.id === max)
           ? max
@@ -1027,8 +1027,11 @@ describe("HarnessDelegationCoordinator", () => {
           const opened = await super.open(input);
           if (opened.ok && this.rejectSelection) {
             (opened.value as FakeHarnessSession).rejectNextThinkingSelection({
-              code: "unsupported",
-              message: "Native Thinking selector unavailable",
+              code: this.rejectSelection,
+              message:
+                this.rejectSelection === "unsupported"
+                  ? "Native Thinking selector unavailable"
+                  : `Native Thinking selector failed with ${this.rejectSelection}`,
               retryable: false,
             });
           }
@@ -1178,13 +1181,26 @@ describe("HarnessDelegationCoordinator", () => {
       expect(live.configuration?.requested).toEqual({ model: otherModel, thinkingOptionId: max });
       expect(adapter.sessions.at(-1)?.state.effectiveThinkingOptionId).toBe(max);
 
-      adapter.rejectSelection = true;
+      adapter.rejectSelection = "unsupported";
       const rejected = await value.coordinator.start({
         ...base,
         task: "native selector refuses saved option",
       });
       expect(rejected.configuration?.requested).toEqual({ model: otherModel });
       expect(adapter.sessions.at(-1)?.state.effectiveThinkingOptionId).toBe("high");
+
+      for (const code of ["authenticationRequired", "protocolError"] as const) {
+        adapter.rejectSelection = code;
+        await expect(
+          value.coordinator.start({
+            ...base,
+            task: `native selector fails with ${code}`,
+          }),
+        ).rejects.toMatchObject({
+          code: "DELEGATION_FAILED",
+          message: `Native Thinking selector failed with ${code}`,
+        });
+      }
       adapter.rejectSelection = false;
 
       // When native default supports explicit Thinking, an unobserved saved Model falls back to it.

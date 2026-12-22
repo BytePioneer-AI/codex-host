@@ -203,6 +203,7 @@ async function applySavedThinking(
   if (!session.capabilities.configuration.selectThinkingOption) return undefined;
   const model = state.effectiveModel ?? requestedModel;
   const options = state.availableThinkingOptions;
+  let thinkingOptionId: HarnessThinkingOptionId | undefined;
   try {
     const catalog =
       model && options
@@ -218,7 +219,7 @@ async function applySavedThinking(
             thinkingOptionsScope: "activeModel" as const,
           }
         : session.modelCatalog?.();
-    const { thinkingOptionId } = await normalizeStoredSelection(
+    const normalized = await normalizeStoredSelection(
       { model, thinkingOptionId: id },
       catalog,
       adapter.harnessId,
@@ -226,15 +227,21 @@ async function applySavedThinking(
       false,
       "unknown",
     );
-    if (!thinkingOptionId || (options && !options.some((option) => option.id === thinkingOptionId)))
-      return undefined;
-    if (thinkingOptionId === state.effectiveThinkingOptionId) return thinkingOptionId;
-    const result = await session.execute({ type: "thinking.select", thinkingOptionId });
-    return result.ok ? thinkingOptionId : undefined;
+    thinkingOptionId = normalized.thinkingOptionId;
   } catch {
-    // Unsupported saved defaults leave the native selection and user preferences intact.
     return undefined;
   }
+  if (!thinkingOptionId || (options && !options.some((option) => option.id === thinkingOptionId)))
+    return undefined;
+  if (thinkingOptionId === state.effectiveThinkingOptionId) return thinkingOptionId;
+  const result = await session.execute({ type: "thinking.select", thinkingOptionId });
+  if (result.ok) return thinkingOptionId;
+  // Unsupported saved defaults leave the native selection and user preferences intact;
+  // propagate authentication, protocol, and transport failures verbatim.
+  if (result.error.code === "invalidRequest" || result.error.code === "unsupported") {
+    return undefined;
+  }
+  throw new DelegationControlError("DELEGATION_FAILED", result.error.message);
 }
 
 export class HarnessDelegationCoordinator {

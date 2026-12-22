@@ -27,7 +27,6 @@ import {
   type PeerDelegationResponse,
   type PeerDelegationHostSummary,
 } from "@codexhost/shared-contracts";
-import { formatDelegationModel } from "./delegation-model-argument.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import {
   DelegationControlError,
@@ -990,7 +989,7 @@ export async function dispatchPeerDelegationRequest(
                 parentThreadId,
               } as DelegationStartInput)
             : undefined;
-        const configHash = peerStartConfigHash({
+        const baseConfigHashInput = {
           parentThreadId,
           harnessId: startRest.harnessId,
           ...(typeof startRest.roleSlug === "string" ? { roleSlug: startRest.roleSlug } : {}),
@@ -998,13 +997,22 @@ export async function dispatchPeerDelegationRequest(
           cwd: startRest.cwd,
           worktree,
           base,
-          // Version 1 persisted the CLI spelling, including the service tier suffix.
-          model:
-            identity?.model && typeof identity.model !== "string"
-              ? formatDelegationModel(identity.model)
-              : (identity?.model ?? startRest.model),
+        };
+        // Structured canonical digest keeps literal `~fast` Model IDs distinct from priority tiers.
+        const configHash = peerStartConfigHash({
+          ...baseConfigHashInput,
+          model: identity?.model ?? startRest.model,
           thinkingOptionId: identity?.thinkingOptionId ?? startRest.thinkingOptionId,
         });
+        // Preserve compatibility with pre-normalization formatVersion: 1 records written with
+        // either CLI strings or MCP Model Ref objects verbatim.
+        const legacyConfigHash = peerStartConfigHash({
+          ...baseConfigHashInput,
+          model: startRest.model,
+          thinkingOptionId: startRest.thinkingOptionId,
+        });
+        const matchesConfigHash = (storedHash: string) =>
+          storedHash === configHash || storedHash === legacyConfigHash;
         const runStart = async () => {
           const startedAt = new Date().toISOString();
           let adoptableWorktree: { path: string; branch: string; base: string } | undefined;
@@ -1014,7 +1022,7 @@ export async function dispatchPeerDelegationRequest(
           if (requestId) {
             const cached = options.idempotency?.getCachedStart?.(requestId);
             if (cached) {
-              if (cached.configHash !== configHash) {
+              if (!matchesConfigHash(cached.configHash)) {
                 throw new DelegationControlError(
                   "INVALID_ARGUMENT",
                   "Request ID is already associated with another Delegation configuration",
@@ -1027,7 +1035,7 @@ export async function dispatchPeerDelegationRequest(
               hadPriorPersistedRecord = true;
               if (
                 persistedRecord.parentThreadId !== parentThreadId ||
-                persistedRecord.configHash !== configHash
+                !matchesConfigHash(persistedRecord.configHash)
               ) {
                 throw new DelegationControlError(
                   "INVALID_ARGUMENT",

@@ -698,55 +698,68 @@ describe("Peer remote delegation routing & security boundaries", () => {
   });
 
   it.each([
-    ["first", undefined],
-    ["first~fast", "priority"],
-    ["first~ultrafast", "ultrafast"],
-  ] as const)("preserves the v1 Peer digest for CLI Model %s", async (model, serviceTier) => {
-    const input = {
-      harnessId: "pi",
-      task: "review",
-      cwd: "/synthetic",
-      requestId: "retry",
-      model,
-      thinkingOptionId: "high",
-    };
-    const request = { operation: "start", hopCount: 1, sourceId: "peer-a", input };
-    const oldHash = createHash("sha256")
-      .update(
-        JSON.stringify({
-          parentThreadId: "peer:peer-a",
-          harnessId: input.harnessId,
-          task: input.task,
-          cwd: path.resolve(input.cwd),
-          worktree: null,
-          base: null,
-          model,
-          thinkingOptionId: "high",
+    ["CLI string", "first", { id: "first" }],
+    ["CLI fast", "first~fast", { id: "first", serviceTier: "priority" as const }],
+    ["CLI ultrafast", "first~ultrafast", { id: "first", serviceTier: "ultrafast" as const }],
+    ["MCP object", { id: "first" }, { id: "first" }],
+  ])(
+    "matches pre-normalization v1 Peer persisted digests for %s while keeping structured canonical digests",
+    async (_label, rawModel, canonicalModel) => {
+      const input = {
+        harnessId: "pi",
+        task: "review",
+        cwd: "/synthetic",
+        requestId: "retry",
+        model: rawModel,
+        thinkingOptionId: "high",
+      };
+      const request = { operation: "start", hopCount: 1, sourceId: "peer-a", input };
+      const oldHash = createHash("sha256")
+        .update(
+          JSON.stringify({
+            parentThreadId: "peer:peer-a",
+            harnessId: input.harnessId,
+            task: input.task,
+            cwd: path.resolve(input.cwd),
+            worktree: null,
+            base: null,
+            model: rawModel,
+            thinkingOptionId: "high",
+          }),
+        )
+        .digest("hex");
+      const persistedResult = { threadId: "thread-persisted", status: "completed" };
+      const response = await dispatchPeerDelegationRequest(localRegistration(), request, {
+        normalizeStartSelection: async () => ({
+          model: harnessModelRefSchema.parse(canonicalModel),
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
         }),
-      )
-      .digest("hex");
-    let savedHash: string | undefined;
-    const response = await dispatchPeerDelegationRequest(localRegistration(), request, {
-      normalizeStartSelection: async () => ({
-        model: harnessModelRefSchema.parse({ id: "first", serviceTier }),
-        thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
-      }),
-      idempotency: {
-        savePersistedStart: async (record) => {
-          savedHash = record.configHash;
+        idempotency: {
+          getPersistedStart: async () => ({
+            requestId: "retry",
+            parentThreadId: "peer:peer-a",
+            configHash: oldHash,
+            state: "completed",
+            createdAt: "2026-12-22T00:00:00.000Z",
+            result: persistedResult,
+          }),
         },
-      },
-    });
-    expect(response).toMatchObject({ ok: true });
-    expect(savedHash).toBe(oldHash);
-  });
+      });
+      expect(response).toEqual({ ok: true, value: persistedResult });
+    },
+  );
 
-  it("uses the receiving Host's selection identity for peer request retries", async () => {
+  it("uses structured selection identity for peer retries and separates literal ~fast from priority tier", async () => {
     const registry = new DelegationControlRegistry();
     registry.register(
       localRegistration("local", {
         normalizeStartSelection: async ({ model, thinkingOptionId }) => ({
-          model: model === "old-model" ? harnessModelRefSchema.parse({ id: "current" }) : model,
+          model:
+            model === "old-model" || model === "current"
+              ? harnessModelRefSchema.parse({ id: "current" })
+              : model === "first~fast"
+                ? harnessModelRefSchema.parse({ id: "first", serviceTier: "priority" })
+                : model,
           thinkingOptionId:
             thinkingOptionId === "legacy-high"
               ? harnessThinkingOptionIdSchema.parse("high")
@@ -754,7 +767,11 @@ describe("Peer remote delegation routing & security boundaries", () => {
         }),
       }),
     );
-    const start = (model: string, thinkingOptionId: string) =>
+    const start = (
+      requestId: string,
+      model: string | { id: string; serviceTier?: "priority" | "ultrafast" },
+      thinkingOptionId: string,
+    ) =>
       registry.handlePeerDelegationChannelRequest({
         operation: "start",
         hopCount: 1,
@@ -763,15 +780,22 @@ describe("Peer remote delegation routing & security boundaries", () => {
           harnessId: "pi",
           task: "review",
           cwd: "/synthetic",
-          requestId: "alias",
+          requestId,
           model,
           thinkingOptionId,
         },
       });
-    const first = await start("old-model", "legacy-high");
+    const first = await start("alias", "old-model", "legacy-high");
     expect(first.result).toMatchObject({ ok: true });
-    expect(await start("current", "high")).toEqual(first);
-    expect((await start("current", "low")).result).toMatchObject({
+    expect(await start("alias", "current", "high")).toEqual(first);
+    expect((await start("alias", "current", "low")).result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_ARGUMENT" },
+    });
+
+    const tierFirst = await start("tier-vs-literal", "first~fast", "high");
+    expect(tierFirst.result).toMatchObject({ ok: true });
+    expect((await start("tier-vs-literal", { id: "first~fast" }, "high")).result).toMatchObject({
       ok: false,
       error: { code: "INVALID_ARGUMENT" },
     });

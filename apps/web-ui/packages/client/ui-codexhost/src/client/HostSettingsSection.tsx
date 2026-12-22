@@ -90,7 +90,8 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-page__content[data-page="accounts"],
 .settings-page__content[data-page="usage-statistics"],
 .settings-page__content[data-page="resources"],
-.settings-page__content[data-page="delegation"] {
+.settings-page__content[data-page="delegation"],
+.settings-page__content[data-page="sponsor"] {
   max-width: 820px;
 }
 

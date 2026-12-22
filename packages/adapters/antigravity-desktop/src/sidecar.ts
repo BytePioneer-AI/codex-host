@@ -355,6 +355,9 @@ export async function serve(
         imported?.projectId ?? projectId,
         boundary.afterLines,
         session.turns.length,
+        before === undefined
+          ? undefined
+          : { afterStep: boundary.afterStep, executorBoundary: before },
       );
       const bind = {
         executorBoundary: before,

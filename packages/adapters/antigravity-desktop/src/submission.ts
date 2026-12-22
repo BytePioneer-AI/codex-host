@@ -52,6 +52,8 @@ type Entry = Conversation & {
   position: number;
   projectId: string;
   afterLines: number;
+  afterStep?: number;
+  executorBoundary?: number;
   imported?: true;
   expectedId?: string;
   conversationId?: string;
@@ -178,7 +180,13 @@ export function submission(home: string, input: Start, turnId: string, threadId?
       }
       return recover(home, file, signal, fingerprint, !id && threadId ? turnKey : undefined);
     },
-    async reserve(requestId: string, projectId: string, afterLines: number, position: number) {
+    async reserve(
+      requestId: string,
+      projectId: string,
+      afterLines: number,
+      position: number,
+      boundary?: { afterStep: number; executorBoundary: number },
+    ) {
       const expectedId =
         id ?? (input.planner || hasSkillReference(input.text) ? randomUUID() : undefined);
       const row: Entry = {
@@ -191,6 +199,7 @@ export function submission(home: string, input: Start, turnId: string, threadId?
         position,
         projectId,
         afterLines,
+        ...boundary,
         ...(expectedId ? { expectedId } : {}),
         deadline: Date.now() + submissionTimeout,
       };

@@ -1,16 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { connect } from "../src/bridge.js";
 import { executorBoundary } from "../src/cancel.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
 import { canCancel, finishBinding, handleStop, recheckStop } from "../src/stop.js";
 import { submission } from "../src/submission.js";
+
+// A Windows reader can hold either file open across receipt publication.
+const locked = vi.hoisted(() => ({ file: "" }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    link: vi.fn(fs.link),
+    async unlink(path: string) {
+      if (locked.file && path.endsWith(locked.file))
+        throw Object.assign(new Error("Locked file"), { code: "EPERM" });
+      return fs.unlink(path);
+    },
+  };
+});
 
 const conversationId = randomUUID();
 const requestId = randomUUID();
@@ -38,6 +53,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  locked.file = "";
   await rm(home, { recursive: true, force: true });
 });
 
@@ -90,6 +106,22 @@ function taskNotice(index: number, done: boolean, id: string = conversationId) {
 }
 
 const running = { type: "GENERIC", source: "MODEL", status: "RUNNING" };
+
+it.each(["task", "tool"])(
+  "waits for both a task and a same-numbered tool when the %s finishes first",
+  async (first) => {
+    const tool = { ...running, type: "RUN_COMMAND" };
+    const done = { ...tool, step_index: 1, status: "DONE" };
+    const task = taskNotice(1, true);
+    const partial = [input, tool, taskNotice(1, false), first === "task" ? task : done];
+    await steps(...partial, { ...model, content: "progress" });
+    await stop();
+    expect(await readdir(completed)).toEqual([]);
+    await steps(...partial, first === "task" ? done : task, model);
+    await recheck();
+    expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
+  },
+);
 
 it("keeps the same follow-up across concurrent task notices and publishes only the final answer", async () => {
   await bind({ afterLines: 1 });
@@ -170,6 +202,23 @@ it.each(["early", "first", "follow-up", "running", "tool"])(
     await recheck();
     expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
     expect(await readdir(dirname(pending))).toEqual([]);
+  },
+);
+
+it.each(["pending", "temp"])(
+  "preserves the publication result when %s cleanup is denied",
+  async (file) => {
+    await steps(input, model);
+    locked.file = file === "pending" ? pending : ".tmp";
+    if (file === "temp") {
+      vi.mocked(link).mockRejectedValueOnce(
+        Object.assign(new Error("No space"), { code: "ENOSPC" }),
+      );
+      await expect(stop()).rejects.toMatchObject({ code: "ENOSPC" });
+      await expect(result()).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    await stop();
+    expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
   },
 );
 

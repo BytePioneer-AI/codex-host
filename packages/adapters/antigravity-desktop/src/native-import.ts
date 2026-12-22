@@ -18,7 +18,7 @@ import { boundAnswer, recheckStop } from "./stop.js";
 import { storedSession, savedPrompts } from "./submission.js";
 import { toolNames } from "./tool-calls.js";
 import { matchesInput, peerHeader, sdkReminder, taskNotification } from "./transcript-step.js";
-import { boundTrajectory, systemNotice, peerAfterAnswer } from "./cancel.js";
+import { boundTrajectory, executorConfirms, systemNotice, peerAfterAnswer } from "./cancel.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -154,10 +154,29 @@ export async function resumeSource(home: string, id: string) {
         turn.reply !== completed.reply ||
         turn.plannerStep === undefined ||
         turn.plannerStep + turn.reminders.length !== step)) ||
-    (completed.status === "cancelled" && turn.terminal !== "CANCELED") ||
-    (completed.status === "failed" && turn.terminal !== "ERROR")
+    (completed.status === "cancelled" && turn.terminal !== "CANCELED")
   )
     throw busy();
+  if (completed.status === "failed" && turn.terminal !== "ERROR") {
+    // A normal Stop can publish a failed receipt for an empty final planner.
+    // Recheck the exact planner, executor tail and idle Hub before resuming.
+    if (
+      completed.reply !== "" ||
+      turn.terminal !== "DONE" ||
+      turn.reply === undefined ||
+      turn.reply.trim() ||
+      turn.plannerStep === undefined ||
+      turn.plannerStep + turn.reminders.length !== step ||
+      recovery.reason === 2 ||
+      !(await executorConfirms(
+        home,
+        { conversationId: id, marker: "[codexhost:" + receipt.requestId + "]", afterStep: -1 },
+        turn,
+        "normal",
+      ))
+    )
+      throw busy();
+  }
   return {
     candidate: { cwd: recovery.cwd, running: false },
     projectId: recovery.projectId,
@@ -404,6 +423,9 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           hiddenPeer = false;
           planner = -1;
           reminders.length = 0;
+          // A clipped prefix may contain an earlier occurrence of any restarted index.
+          // A leading planner can fill the apparent step span without its original input.
+          if (mode === "align" && firstStep > 0 && segmentStart > 0 && !key) throw busy();
           // The request marker identifies the turn even before Stop publishes its receipt.
           const base = key ?? "step-" + s.step_index;
           const count = (occurrences.get(base) ?? 0) + 1;

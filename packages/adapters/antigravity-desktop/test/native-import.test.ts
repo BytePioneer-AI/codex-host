@@ -458,10 +458,17 @@ it("matches idle summaries to logical steps across streamed updates and numberin
             { requestId: "step-0-2", text: "last" },
           ]);
           // Removing the first turn must not reassign its Host key to the remaining one.
-          await save([rows.at(-1)!, answer]);
-          await expect(client.history(id, home, "align")).rejects.toMatchObject({
-            code: "sessionBusy",
-          });
+          for (const prefix of [[], [rows[2]!]]) {
+            await save([...prefix, rows.at(-1)!, answer]);
+            await expect(client.history(id, home, "align")).rejects.toMatchObject({
+              code: "sessionBusy",
+            });
+          }
+          // A clipped planner followed by a continuing index preserves the App turn key.
+          await save([rows[2]!, { ...rows.at(-1), step_index: 2 }, { ...answer, step_index: 3 }]);
+          expect(await client.history(id, home, "align")).toMatchObject([
+            { requestId: "step-2", text: "last" },
+          ]);
           // Native transcripts can skip step indices without clipping a turn.
           await save([rows[0]!, { ...answer, step_index: 3 }]);
           expect(await client.history(id, home, "align")).toMatchObject([

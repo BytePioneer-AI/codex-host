@@ -917,6 +917,87 @@ it("requires an idle import and a settled transcript again at dispatch", async (
   }
 });
 
+it("recovers a dispatched follow-up after prefix clipping only with matching native evidence", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(7000);
+  await client.start({ cwd: home, text: "first" }, signal);
+  await finish();
+  const db = await nativeConversation();
+  try {
+    db.exec(
+      "ALTER TABLE steps ADD COLUMN status INTEGER; INSERT INTO executor_metadata VALUES(0,X'08041801')",
+    );
+    await close();
+    close = await startSidecar(undefined, async () => {
+      throw Error("transport lost");
+    });
+    const turnId = randomUUID();
+    const follow = { cwd: home, conversationId: app, text: "second" };
+    const recover = () => client.start(follow, signal, turnId);
+    await expect(recover()).rejects.toThrow(/unconfirmed/iu);
+    const file = transcriptPath(home, app);
+    const content = prompts[1]!;
+    const user = { step_index: 2, type: "USER_INPUT", source: "USER_EXPLICIT", content };
+    const answer = {
+      step_index: 3,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      content: "final",
+    };
+    const save = (step: object) =>
+      writeFile(file, JSON.stringify(step) + "\n" + JSON.stringify(answer));
+    const index = new DatabaseSync(
+      join(home, ".gemini", "antigravity", "conversation_summaries.db"),
+    );
+    try {
+      index.exec(
+        "CREATE TABLE conversation_summaries(conversation_id,status,not_fully_idle,step_count)",
+      );
+      index
+        .prepare("INSERT INTO conversation_summaries VALUES(?, 'CASCADE_RUN_STATUS_IDLE', 0, 4)")
+        .run(app);
+    } finally {
+      index.close();
+    }
+    await save(user);
+    const input = db.prepare("INSERT OR REPLACE INTO steps VALUES(2,?,14,3)");
+    input.run(Buffer.from("different request"));
+    db.exec(
+      "INSERT INTO steps VALUES(3,'final',15,3); INSERT INTO executor_metadata VALUES(1,X'08041803')",
+    );
+    await handleStop(home, {
+      conversationId: app,
+      rootConversationId: app,
+      transcriptPath: file,
+      hookEventName: "Stop",
+      fullyIdle: true,
+      terminationReason: "NO_TOOL_CALL",
+    });
+    await expect(recover()).rejects.toThrow(/unconfirmed/iu);
+    expect(await readdir(join(dataRoot(home), "completed"))).toHaveLength(1);
+    input.run(Buffer.from(content));
+    db.exec("DELETE FROM executor_metadata WHERE idx=1");
+    await expect(recover()).rejects.toThrow(/unconfirmed/iu);
+    db.exec("INSERT INTO executor_metadata VALUES(1,X'08041803')");
+    await save({ ...user, content: content + "\nquoted" });
+    await expect(recover()).rejects.toThrow(/unconfirmed/iu);
+    await save(user);
+    const accepted = await recover();
+    expect(await client.wait(accepted.requestId, signal)).toMatchObject({
+      status: "succeeded",
+      reply: "final",
+    });
+    expect((await client.history(app, home, "align")).map((t) => t.reply)).toEqual([
+      "answer 0",
+      "final",
+    ]);
+    expect(prompts).toHaveLength(2);
+  } finally {
+    db.close();
+  }
+});
+
 it("retries a follow-up only after its native executor boundary can be read", async () => {
   const client = await connect(home, home);
   const signal = AbortSignal.timeout(5000);
@@ -1323,6 +1404,7 @@ it("keeps the original Host identity when the session closes during native accep
     {
       type: "turn.completed",
       turnId,
+      ephemeral: true,
       nativeTurnRef: { nativeSessionId: app, nativeTurnKey: expect.any(String) },
     },
   ]);
@@ -1887,10 +1969,10 @@ it("opens an already bound import when the Desktop summary is missing and rechec
     { type: "SYSTEM_MESSAGE", source: "SYSTEM", content: header + "info" },
     { type: "PLANNER_RESPONSE", source: "MODEL", content: "original reply" },
   ];
-  const save = () =>
+  const save = (steps: object[] = rows) =>
     writeFile(
       file,
-      rows.map((s, step_index) => JSON.stringify({ step_index, status: "DONE", ...s })).join("\n"),
+      steps.map((s, step_index) => JSON.stringify({ step_index, status: "DONE", ...s })).join("\n"),
     );
   await save();
   await writeFile(
@@ -2001,6 +2083,49 @@ it("opens an already bound import when the Desktop summary is missing and rechec
       await readFile(join(root, "completed", next.requestId + ".json"), "utf8").then(JSON.parse),
     ).toMatchObject({ reply: "second answer" });
     expect((await read()).ok).toBe(true);
+
+    // A normal, fully idle Stop with a blank planner records a failed Turn.
+    const blank = await send();
+    const planner = { type: "PLANNER_RESPONSE", source: "MODEL", content: "  " };
+    rows.push({ type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[1]! });
+    await save([...rows, planner]);
+    db.prepare("INSERT INTO steps VALUES(5,?,14,3,NULL)").run(Buffer.from(prompts[1]!));
+    db.exec(
+      "INSERT INTO steps VALUES(6,'',15,3,NULL); INSERT INTO executor_metadata VALUES(2,X'08041806')",
+    );
+    summary.stepCount = 7;
+    summary.lastUserInputStepIndex = 5;
+    await handleStop(home, {
+      conversationId: app,
+      rootConversationId: app,
+      transcriptPath: file,
+      hookEventName: "Stop",
+      fullyIdle: true,
+      terminationReason: "NO_TOOL_CALL",
+    });
+    expect(
+      await readFile(join(root, "completed", blank.requestId + ".json"), "utf8").then(JSON.parse),
+    ).toMatchObject({ status: "failed", reply: "" });
+
+    for (const tail of [
+      [{ ...planner, tool_calls: [{ name: "read" }] }],
+      [{ ...planner, content: "different" }],
+      [planner, { type: "USER_INPUT", source: "USER_EXPLICIT", content: "later" }],
+    ]) {
+      await save([...rows, ...tail]);
+      expect((await read()).ok).toBe(false);
+    }
+    await save([...rows, planner]);
+    db.exec("UPDATE steps SET status=7 WHERE idx=6");
+    expect((await read()).ok).toBe(false);
+    db.exec("UPDATE steps SET status=3 WHERE idx=6");
+    summary.hasActiveChildren = true;
+    await expect(send()).rejects.toMatchObject({ code: "sessionBusy" });
+    expect(prompts).toHaveLength(2);
+    summary.hasActiveChildren = false;
+    expect((await read()).ok).toBe(true);
+    await expect(send()).resolves.toMatchObject({ conversationId: app });
+    expect(prompts).toHaveLength(3);
   } finally {
     await adapter.close();
     db.close();

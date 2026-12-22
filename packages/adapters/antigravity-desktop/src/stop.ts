@@ -9,6 +9,7 @@ import type { Receipt } from "./bridge.js";
 import { executorConfirms, latestInput, missingConversation, systemNotice } from "./cancel.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
+import { relocatedInput } from "./native-acceptance.js";
 import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
 import { hasMarker, peerHeader, turnInput } from "./transcript-step.js";
 
@@ -183,17 +184,21 @@ async function readTurn(path: string, pending: Pending, home: string) {
   let reply: string | undefined;
   let terminal: unknown;
   let awaitingToolReply = false;
-  const running = new Set<number>();
+  const runningSteps = new Map<number, "placeholder" | "step">();
+  const runningTasks = new Set<number>();
   try {
     for await (const line of lines) {
       if (!line.trim()) continue;
       const step: unknown = JSON.parse(line);
       if (!record(step) || typeof step.step_index !== "number") return;
       position++;
-      if (
-        pending.afterLines !== undefined
-          ? position <= pending.afterLines
-          : step.step_index <= pending.afterStep
+      if (pending.afterLines === undefined) {
+        if (step.step_index <= pending.afterStep) continue;
+      } else if (
+        !matched &&
+        position <= pending.afterLines &&
+        (!line.includes(pending.marker) ||
+          !(await relocatedInput(home, pending.conversationId, pending.marker, step, pending)))
       )
         continue;
       const message = turnInput(step, pending.conversationId, pending.marker);
@@ -221,8 +226,12 @@ async function readTurn(path: string, pending: Pending, home: string) {
               };
             return;
           }
-          if (message.finished) running.delete(message.task);
-          else running.add(message.task);
+          if (message.finished) {
+            runningTasks.delete(message.task);
+            // Desktop can finish a GENERIC model placeholder solely via its
+            // task notice. Other steps have an independent completion event.
+            if (runningSteps.get(message.task) === "placeholder") runningSteps.delete(message.task);
+          } else runningTasks.add(message.task);
           reply = undefined;
           terminal = undefined;
           plannerStep = undefined;
@@ -237,9 +246,11 @@ async function readTurn(path: string, pending: Pending, home: string) {
       } else if (matched) {
         reminders.length = 0;
         const planner = step.type === "PLANNER_RESPONSE" && step.source === "MODEL";
-        if (step.status === "RUNNING") running.add(step.step_index);
-        else if (step.status === "DONE" || step.status === "ERROR" || step.status === "CANCELED")
-          running.delete(step.step_index);
+        if (step.status === "RUNNING") {
+          const placeholder = step.type === "GENERIC" && step.source === "MODEL";
+          runningSteps.set(step.step_index, placeholder ? "placeholder" : "step");
+        } else if (step.status === "DONE" || step.status === "ERROR" || step.status === "CANCELED")
+          runningSteps.delete(step.step_index);
         // DONE can close a tool request before the planner has written its final text.
         if (planner)
           awaitingToolReply = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
@@ -250,7 +261,8 @@ async function readTurn(path: string, pending: Pending, home: string) {
           planner || step.type === "ERROR_MESSAGE" || step.status === "DONE"
             ? step.status
             : undefined;
-        if ((awaitingToolReply || running.size) && terminal === "DONE") terminal = undefined;
+        if ((awaitingToolReply || runningSteps.size || runningTasks.size) && terminal === "DONE")
+          terminal = undefined;
         plannerStep =
           planner && !awaitingToolReply && (terminal === "DONE" || terminal === "ERROR")
             ? step.step_index
@@ -313,16 +325,14 @@ async function publish(root: string, pending: Pending, value: object) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
       throw error;
     }
-    // Only the publisher removes the binding. Concurrent unlinks can fail with EPERM on Windows.
-    await unlink(join(root, "pending", name)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    });
+    // The link commits the receipt. Locked cleanup files must not change that outcome.
+    await unlink(join(root, "pending", name)).catch(() => {});
     for (const reason of reasons)
       await unlink(notice(join(root, "pending"), requestId, conversationId, reason)).catch(
         () => {},
       );
   } finally {
-    await unlink(temp);
+    await unlink(temp).catch(() => {});
   }
 }
 

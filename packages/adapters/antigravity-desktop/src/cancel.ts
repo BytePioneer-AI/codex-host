@@ -3,31 +3,7 @@ import { join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { dataRoot, isId } from "./paths.js";
 import { call } from "./pipe.js";
-
-// Consult only the database of the bound conversation and only for that turn.
-async function withConversation<T>(
-  home: string,
-  id: string,
-  read: (db: DatabaseSync) => T,
-): Promise<T | undefined> {
-  if (!isId(id)) return;
-  const path = join(home, ".gemini", "antigravity", "conversations", id + ".db");
-  try {
-    if (relative(path, await realpath(path)) || !(await stat(path)).isFile()) return;
-    const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(path, { readOnly: true });
-    try {
-      const owners = db.prepare("SELECT cascade_id FROM trajectory_meta LIMIT 2").all();
-      if (owners.length !== 1 || owners[0]?.cascade_id !== id) return;
-      return read(db);
-    } finally {
-      db.close();
-    }
-  } catch {
-    // A missing, busy or incompatible native store is not evidence of completion.
-    return;
-  }
-}
+import { withConversation } from "./native-acceptance.js";
 
 export function executorBoundary(home: string, conversationId: string) {
   return withConversation(home, conversationId, (db) => {

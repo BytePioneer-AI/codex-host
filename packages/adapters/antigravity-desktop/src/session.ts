@@ -436,6 +436,8 @@ export class DesktopSession implements HarnessSession {
         type: "turn.completed",
         turnId: this.#active.turnId,
         nativeTurnRef: turnRef(this.#ref, this.#active.requestId),
+        // Keep the accepted request identifiable without persisting a local shutdown as its outcome.
+        ephemeral: true,
         outcome: {
           status: "failed",
           error: {

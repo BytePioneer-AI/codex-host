@@ -86,9 +86,10 @@ function desktop(home = cwd) {
     async cancel() {},
     async wait(requestId, signal) {
       const result = await pending.promise;
-      signal.throwIfAborted();
       const turn = { requestId, text: submissions.at(-1)!.text, ...result };
+      // Desktop stores the receipt independently of the Host's wait.
       history.push(turn);
+      signal.throwIfAborted();
       return turn;
     },
     async history(id, directory) {
@@ -546,6 +547,7 @@ describe("Antigravity Desktop public session", () => {
     accepted(await session.execute({ ...prompt, turnId: hostTurnIdSchema.parse("retry") }));
     const failed = await events(iterator);
     expect(failed.at(-2)).toEqual({ type: "usage.history", complete: false });
+    expect(failed.at(-1)).not.toHaveProperty("ephemeral");
     expect(failed.at(-1)).toMatchObject({
       nativeTurnRef: { nativeTurnKey: acceptedId },
       outcome: { status: "failed", error: { message: "Bearer [redacted]" } },
@@ -600,21 +602,35 @@ describe("Antigravity Desktop public session", () => {
     await adapter.close();
   });
 
-  it("ends the stream once on close without claiming cancellation or publishing a late reply", async () => {
-    const { adapter, pending } = desktop();
+  it("ends the stream once on close and restores a late native reply on resume", async () => {
+    const { adapter, bridge, pending, ref } = desktop();
     const session = accepted(await adapter.open({ kind: "create", cwd }));
     accepted(await session.execute(prompt));
     await Promise.all([adapter.close(), session.close()]);
     pending.resolve({ status: "succeeded", reply: "late" });
     const iterator = session.outputs[Symbol.asyncIterator]();
-    expect(await events(iterator)).toMatchObject([
+    const output = await events(iterator);
+    expect(output).toMatchObject([
       { type: "usage.history", complete: true },
       { type: "turn.started" },
-      { type: "session.state.changed" },
+      { type: "session.state.changed", state: { nativeRef: ref } },
       { type: "usage.history", complete: false },
-      { type: "turn.completed", outcome: { status: "failed", error: { code: "invalidState" } } },
+      {
+        type: "turn.completed",
+        turnId: prompt.turnId,
+        ephemeral: true,
+        outcome: { status: "failed", error: { code: "invalidState" } },
+      },
     ]);
     expect(await iterator.next()).toMatchObject({ done: true });
     expect(await session.execute(prompt)).toMatchObject({ error: { code: "invalidState" } });
+    const restarted = new DesktopAdapter(context, async () => bridge);
+    const resumed = accepted(await restarted.open({ kind: "resume", cwd, nativeRef: ref }));
+    const turns = accepted(await resumed.readSnapshot()).turns;
+    expect(turns).toMatchObject([
+      { outcome: { status: "succeeded" }, items: [{ item: { text: "late" } }] },
+    ]);
+    expect(output.at(-1)).toMatchObject({ nativeTurnRef: turns[0]!.nativeTurnRef });
+    await restarted.close();
   });
 });

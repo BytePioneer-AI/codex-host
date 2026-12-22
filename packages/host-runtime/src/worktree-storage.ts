@@ -27,6 +27,7 @@ import {
   type StorageCacheCleanResult,
   type StorageOpenFolderParams,
   type StorageOpenFolderResult,
+  type StorageSummaryParams,
   type StorageSummaryResult,
   type WorktreeStorageCleanItemResult,
   type WorktreeStorageCleanParams,
@@ -63,6 +64,8 @@ import { USAGE_CACHE_VERSION } from "./usage-statistics-store.js";
 
 const RECENT_WORKTREE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SIZE_CALCULATION_CONCURRENCY = 4;
+const SIZE_CACHE_TTL_MS = 5 * 60 * 1000;
+const DU_TIMEOUT_MS = 60_000;
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_REMOVE_TIMEOUT_MS = 60_000;
 const ENOTEMPTY_RETRY_DELAY_MS = 120;
@@ -113,7 +116,146 @@ interface ScannedPoolRoot {
 interface CleanableCacheTarget {
   readonly category: StorageCacheCategoryId;
   readonly path: string;
-  readonly sizeBytes: number;
+  readonly sizeBytes: number | null;
+}
+
+interface CachedSizeEntry {
+  readonly bytes: number;
+  readonly expiresAt: number;
+}
+
+const directorySizeCache = new Map<string, CachedSizeEntry>();
+const directorySizeInFlight = new Map<string, Promise<number>>();
+
+/** Clear in-memory directory size cache (used after mutations and in tests). */
+export function clearWorktreeStorageSizeCache(): void {
+  directorySizeCache.clear();
+}
+
+function sizeCacheKey(targetPath: string, skipTopLevelNames?: ReadonlySet<string>): string {
+  const base = normalizePathKey(path.resolve(targetPath));
+  if (!skipTopLevelNames || skipTopLevelNames.size === 0) return base;
+  return `${base}\0skip:${[...skipTopLevelNames].sort().join(",")}`;
+}
+
+function readCachedDirectoryBytes(
+  targetPath: string,
+  now: number,
+  skipTopLevelNames?: ReadonlySet<string>,
+): number | null {
+  const key = sizeCacheKey(targetPath, skipTopLevelNames);
+  const cached = directorySizeCache.get(key);
+  if (!cached) return null;
+  if (cached.expiresAt <= now) {
+    directorySizeCache.delete(key);
+    return null;
+  }
+  return cached.bytes;
+}
+
+function runDuSkBytes(targets: readonly string[], signal?: AbortSignal): Promise<number | null> {
+  if (targets.length === 0) return Promise.resolve(0);
+  if (signal?.aborted) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile(
+      "du",
+      ["-sk", "--", ...targets],
+      {
+        timeout: DU_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        ...(signal ? { signal } : {}),
+      },
+      (error, stdout) => {
+        if (error && !stdout) {
+          resolve(null);
+          return;
+        }
+        let totalKib = 0;
+        let parsedAny = false;
+        for (const line of stdout.split(/\r?\n/u)) {
+          const match = /^\s*(\d+)\s+/u.exec(line);
+          if (match?.[1]) {
+            totalKib += Number(match[1]);
+            parsedAny = true;
+          }
+        }
+        resolve(parsedAny ? totalKib * 1024 : null);
+      },
+    );
+  });
+}
+
+async function measureDirectoryBytesUncached(
+  dir: string,
+  options?: {
+    readonly skipTopLevelNames?: ReadonlySet<string>;
+    readonly signal?: AbortSignal;
+    readonly platform?: NodeJS.Platform;
+  },
+): Promise<number> {
+  const platform = options?.platform ?? process.platform;
+  if (platform !== "win32") {
+    if (!options?.skipTopLevelNames || options.skipTopLevelNames.size === 0) {
+      const duBytes = await runDuSkBytes([dir], options?.signal);
+      if (duBytes !== null) return duBytes;
+    } else {
+      const topEntries = await readdir(dir, { withFileTypes: true }).catch(() => null);
+      if (topEntries) {
+        const targets: string[] = [];
+        for (const entry of topEntries) {
+          if (options.skipTopLevelNames.has(entry.name)) continue;
+          if (entry.isSymbolicLink()) continue;
+          targets.push(path.join(dir, entry.name));
+        }
+        if (targets.length === 0) return 0;
+        const duBytes = await runDuSkBytes(targets, options?.signal);
+        if (duBytes !== null) return duBytes;
+      }
+    }
+  }
+  return calculateDirectoryBytes(dir, {
+    ...(options?.skipTopLevelNames ? { skipTopLevelNames: options.skipTopLevelNames } : {}),
+    ...(options?.signal ? { signal: options.signal } : {}),
+  });
+}
+
+async function measureDirectoryBytes(
+  dir: string,
+  options?: {
+    readonly skipTopLevelNames?: ReadonlySet<string>;
+    readonly signal?: AbortSignal;
+    readonly platform?: NodeJS.Platform;
+    readonly now?: number;
+    readonly forceRefresh?: boolean;
+  },
+): Promise<number> {
+  const now = options?.now ?? Date.now();
+  const key = sizeCacheKey(dir, options?.skipTopLevelNames);
+  if (!options?.forceRefresh) {
+    const cached = directorySizeCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.bytes;
+    }
+    const pending = directorySizeInFlight.get(key);
+    if (pending) return pending;
+  }
+
+  const task = measureDirectoryBytesUncached(dir, options)
+    .then((bytes) => {
+      if (!options?.signal?.aborted) {
+        directorySizeCache.set(key, { bytes, expiresAt: now + SIZE_CACHE_TTL_MS });
+      }
+      return bytes;
+    })
+    .finally(() => {
+      if (directorySizeInFlight.get(key) === task) {
+        directorySizeInFlight.delete(key);
+      }
+    });
+
+  directorySizeInFlight.set(key, task);
+  return task;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -449,6 +591,7 @@ export async function setWorktreeStorageSettings(
     await rm(tempFile, { force: true }).catch(() => undefined);
     throw error;
   }
+  clearWorktreeStorageSizeCache();
   return getWorktreeStorageSettings(environment);
 }
 
@@ -697,8 +840,10 @@ export async function listManagedWorktrees(
   options: WorktreeStorageOptions = {},
 ): Promise<WorktreeStorageListResult> {
   const environment = options.environment ?? process.env;
+  const platform = options.platform ?? process.platform;
   const now = (options.now ?? Date.now)();
   const includeSizes = params.includeSizes === true;
+  const forceRefresh = params.forceRefresh === true;
 
   const poolRoots = await discoverCandidatePoolRoots(options);
   const rawTargets: Array<{
@@ -740,13 +885,35 @@ export async function listManagedWorktrees(
 
   const entries = inspected.filter((item): item is ManagedWorktreeEntry => item !== undefined);
 
-  if (includeSizes && entries.length > 0) {
-    await mapWithConcurrency(entries, SIZE_CALCULATION_CONCURRENCY, async (entry) => {
-      if (options.signal?.aborted) return;
-      entry.sizeBytes = await calculateDirectoryBytes(entry.path, {
-        ...(options.signal ? { signal: options.signal } : {}),
+  let sizesIncluded = false;
+  if (includeSizes) {
+    sizesIncluded = true;
+    if (entries.length > 0) {
+      await mapWithConcurrency(entries, SIZE_CALCULATION_CONCURRENCY, async (entry) => {
+        if (options.signal?.aborted) return;
+        entry.sizeBytes = await measureDirectoryBytes(entry.path, {
+          platform,
+          now,
+          forceRefresh,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
       });
-    });
+    }
+  } else if (entries.length > 0 && !forceRefresh) {
+    let allCached = true;
+    for (const entry of entries) {
+      const cached = readCachedDirectoryBytes(entry.path, now);
+      if (cached === null) {
+        allCached = false;
+        break;
+      }
+      entry.sizeBytes = cached;
+    }
+    if (allCached) {
+      sizesIncluded = true;
+    } else {
+      for (const entry of entries) entry.sizeBytes = null;
+    }
   }
 
   entries.sort(
@@ -786,9 +953,9 @@ export async function listManagedWorktrees(
     dirtyCount,
     activeCount,
     legacyCount,
-    sizesIncluded: includeSizes,
-    totalBytes: includeSizes ? totalBytes : null,
-    cleanableBytes: includeSizes ? cleanableBytes : null,
+    sizesIncluded,
+    totalBytes: sizesIncluded ? totalBytes : null,
+    cleanableBytes: sizesIncluded ? cleanableBytes : null,
   };
 }
 
@@ -985,10 +1152,12 @@ export async function cleanManagedWorktrees(
   const touchedBuckets = new Set<string>();
   const touchedLegacyRoots = new Set<string>();
 
+  const platform = options.platform ?? process.platform;
+  const now = (options.now ?? Date.now)();
   const bytesBeforeList = await mapWithConcurrency(
     targetsToRemove,
     SIZE_CALCULATION_CONCURRENCY,
-    ({ entry }) => calculateDirectoryBytes(entry.path).catch(() => 0),
+    ({ entry }) => measureDirectoryBytes(entry.path, { platform, now }).catch(() => 0),
   );
 
   for (let i = 0; i < targetsToRemove.length; i += 1) {
@@ -1029,6 +1198,9 @@ export async function cleanManagedWorktrees(
   }
   for (const legacyRoot of touchedLegacyRoots) {
     await tryRemoveEmptyDir(legacyRoot);
+  }
+  if (removedCount > 0) {
+    clearWorktreeStorageSizeCache();
   }
 
   const skippedCount = items.filter((item) => item.status === "skipped").length;
@@ -1077,8 +1249,10 @@ async function resolveActiveHostBuildKeys(
 async function discoverCleanableCacheTargets(
   dataDir: string,
   options: WorktreeStorageOptions,
+  sizing: { readonly includeSizes: boolean; readonly forceRefresh: boolean; readonly now: number },
 ): Promise<CleanableCacheTarget[]> {
-  const targets: CleanableCacheTarget[] = [];
+  const platform = options.platform ?? process.platform;
+  const targets: Array<{ readonly category: StorageCacheCategoryId; readonly path: string }> = [];
 
   // 1. Stale host-builds snapshots (keep running build + newest 1 snapshot + `.preparing-*`).
   const buildsDir = path.join(dataDir, "host-builds");
@@ -1097,14 +1271,10 @@ async function discoverCleanableCacheTargets(
       snapshots.push({ path: real, key: normalizePathKey(real), mtimeMs: info.mtimeMs });
     }
     snapshots.sort((a, b) => b.mtimeMs - a.mtimeMs || b.path.localeCompare(a.path));
-    // Keep the newest 1 snapshot plus any running build directory.
     const newestKey = snapshots[0]?.key;
     for (const snap of snapshots) {
       if (snap.key === newestKey || activeKeys.has(snap.key)) continue;
-      const sizeBytes = await calculateDirectoryBytes(snap.path, {
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      targets.push({ category: "host-builds", path: snap.path, sizeBytes });
+      targets.push({ category: "host-builds", path: snap.path });
     }
   }
 
@@ -1115,11 +1285,7 @@ async function discoverCleanableCacheTargets(
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const match = /^v(\d+)$/u.exec(entry.name);
     if (!match?.[1] || Number(match[1]) >= USAGE_CACHE_VERSION) continue;
-    const fullPath = path.join(usageDir, entry.name);
-    const sizeBytes = await calculateDirectoryBytes(fullPath, {
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
-    targets.push({ category: "usage-statistics-old", path: fullPath, sizeBytes });
+    targets.push({ category: "usage-statistics-old", path: path.join(usageDir, entry.name) });
   }
 
   // 3. Safe top-level recovery/backup/legacy-web directories.
@@ -1127,55 +1293,106 @@ async function discoverCleanableCacheTargets(
     const fullPath = path.join(dataDir, category);
     const info = await lstat(fullPath).catch(() => undefined);
     if (!info?.isDirectory() || info.isSymbolicLink()) continue;
-    const sizeBytes = await calculateDirectoryBytes(fullPath, {
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
-    targets.push({ category, path: fullPath, sizeBytes });
+    targets.push({ category, path: fullPath });
   }
 
-  return targets;
+  if (!sizing.includeSizes) {
+    return targets.map((target) => ({
+      ...target,
+      sizeBytes: sizing.forceRefresh ? null : readCachedDirectoryBytes(target.path, sizing.now),
+    }));
+  }
+
+  return mapWithConcurrency(targets, SIZE_CALCULATION_CONCURRENCY, async (target) => ({
+    ...target,
+    sizeBytes: await measureDirectoryBytes(target.path, {
+      platform,
+      now: sizing.now,
+      forceRefresh: sizing.forceRefresh,
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
+  }));
 }
 
-/** Compute CodexHost data directory size (excluding legacy `worktrees/`) and safe cache summary. */
+/**
+ * Compute CodexHost data directory summary (excluding legacy `worktrees/`) and safe cache list.
+ * Supports fast mode (`includeSizes: false`) that skips recursive directory crawling unless
+ * fresh cached sizes are already available in memory.
+ */
 export async function getStorageSummary(
+  params: StorageSummaryParams = {},
   options: WorktreeStorageOptions = {},
 ): Promise<StorageSummaryResult> {
   const environment = options.environment ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const now = (options.now ?? Date.now)();
   const dataDir = codexhostDataDirectory(environment);
   const legacyWorktreesDir = legacyManagedWorktreesRoot(environment);
+  const skipWorktrees = new Set([LEGACY_WORKTREES_SUBDIR]);
+  const wantSizes = params.includeSizes !== false;
+  const forceRefresh = params.forceRefresh === true;
 
-  const [dataDirBytes, legacyInfo, cacheTargets] = await Promise.all([
-    calculateDirectoryBytes(dataDir, {
-      skipTopLevelNames: new Set([LEGACY_WORKTREES_SUBDIR]),
-      ...(options.signal ? { signal: options.signal } : {}),
-    }),
+  const [legacyInfo, cacheTargets] = await Promise.all([
     lstat(legacyWorktreesDir).catch(() => undefined),
-    discoverCleanableCacheTargets(dataDir, options),
+    discoverCleanableCacheTargets(dataDir, options, {
+      includeSizes: wantSizes,
+      forceRefresh,
+      now,
+    }),
   ]);
 
-  const byCategory = new Map<StorageCacheCategoryId, { itemCount: number; sizeBytes: number }>();
+  let dataDirBytes: number | null;
+  if (wantSizes) {
+    dataDirBytes = await measureDirectoryBytes(dataDir, {
+      skipTopLevelNames: skipWorktrees,
+      platform,
+      now,
+      forceRefresh,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+  } else {
+    dataDirBytes = forceRefresh ? null : readCachedDirectoryBytes(dataDir, now, skipWorktrees);
+  }
+
+  const allTargetsSized = cacheTargets.every((target) => target.sizeBytes !== null);
+  const sizesIncluded = dataDirBytes !== null && allTargetsSized;
+
+  const byCategory = new Map<
+    StorageCacheCategoryId,
+    { itemCount: number; sizeBytes: number | null }
+  >();
   let cleanableCacheBytes = 0;
   let cleanableCacheCount = 0;
   for (const target of cacheTargets) {
-    cleanableCacheBytes += target.sizeBytes;
     cleanableCacheCount += 1;
-    const current = byCategory.get(target.category) ?? { itemCount: 0, sizeBytes: 0 };
+    if (sizesIncluded && target.sizeBytes !== null) {
+      cleanableCacheBytes += target.sizeBytes;
+    }
+    const current = byCategory.get(target.category) ?? {
+      itemCount: 0,
+      sizeBytes: sizesIncluded ? 0 : null,
+    };
     current.itemCount += 1;
-    current.sizeBytes += target.sizeBytes;
+    if (sizesIncluded && current.sizeBytes !== null && target.sizeBytes !== null) {
+      current.sizeBytes += target.sizeBytes;
+    } else {
+      current.sizeBytes = null;
+    }
     byCategory.set(target.category, current);
   }
 
   const cacheCategories: StorageCacheCategory[] = [...byCategory.entries()].map(([id, stats]) => ({
     id,
     itemCount: stats.itemCount,
-    sizeBytes: stats.sizeBytes,
+    sizeBytes: sizesIncluded ? stats.sizeBytes : null,
   }));
 
   return {
     dataDir,
-    dataDirBytes,
+    sizesIncluded,
+    dataDirBytes: sizesIncluded ? dataDirBytes : null,
     hasLegacyWorktrees: legacyInfo?.isDirectory() === true,
-    cleanableCacheBytes,
+    cleanableCacheBytes: sizesIncluded ? cleanableCacheBytes : null,
     cleanableCacheCount,
     cacheCategories,
   };
@@ -1187,12 +1404,17 @@ export async function cleanStorageCache(
   options: WorktreeStorageOptions = {},
 ): Promise<StorageCacheCleanResult> {
   const environment = options.environment ?? process.env;
+  const now = (options.now ?? Date.now)();
   const dataDir = codexhostDataDirectory(environment);
   const dataReal = await realpath(dataDir).catch(() => path.resolve(dataDir));
   const dataKey = normalizePathKey(dataReal);
 
   const allowedCategories = params.categories ? new Set(params.categories) : null;
-  const targets = await discoverCleanableCacheTargets(dataDir, options);
+  const targets = await discoverCleanableCacheTargets(dataDir, options, {
+    includeSizes: true,
+    forceRefresh: false,
+    now,
+  });
 
   let removedCount = 0;
   let skippedCount = 0;
@@ -1218,11 +1440,15 @@ export async function cleanStorageCache(
     try {
       await rmDirWithRetry(realTarget);
       removedCount += 1;
-      freedBytes += target.sizeBytes;
+      freedBytes += target.sizeBytes ?? 0;
       removedPaths.push(realTarget);
     } catch {
       failedCount += 1;
     }
+  }
+
+  if (removedCount > 0) {
+    clearWorktreeStorageSizeCache();
   }
 
   return {

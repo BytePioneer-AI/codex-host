@@ -76,7 +76,9 @@ import {
   type StorageOpenFolderParams,
   type StorageOpenFolderResult,
   STORAGE_SUMMARY_METHOD,
+  storageSummaryParamsSchema,
   storageSummaryResultSchema,
+  type StorageSummaryParams,
   type StorageSummaryResult,
   WORKTREE_STORAGE_CLEAN_METHOD,
   worktreeStorageCleanParamsSchema,
@@ -980,9 +982,10 @@ export function createRendererModelClient(
         await manager.sendRequest(WORKTREE_STORAGE_CLEAN_METHOD, params),
       );
     },
-    async getStorageSummary(): Promise<StorageSummaryResult> {
+    async getStorageSummary(input: StorageSummaryParams = {}): Promise<StorageSummaryResult> {
+      const params = storageSummaryParamsSchema.parse(input);
       return storageSummaryResultSchema.parse(
-        await manager.sendRequest(STORAGE_SUMMARY_METHOD, {}),
+        await manager.sendRequest(STORAGE_SUMMARY_METHOD, params),
       );
     },
     async cleanStorageCache(input: StorageCacheCleanParams = {}): Promise<StorageCacheCleanResult> {

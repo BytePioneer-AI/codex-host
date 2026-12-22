@@ -74,6 +74,7 @@ export type WorktreeStorageSettingsSetParams = z.infer<
 
 export const worktreeStorageListParamsSchema = z.strictObject({
   includeSizes: z.boolean().optional(),
+  forceRefresh: z.boolean().optional(),
 });
 export type WorktreeStorageListParams = z.infer<typeof worktreeStorageListParamsSchema>;
 
@@ -156,18 +157,22 @@ export type StorageCacheCategoryId = z.infer<typeof storageCacheCategoryIdSchema
 export const storageCacheCategorySchema = z.object({
   id: storageCacheCategoryIdSchema,
   itemCount: z.number().int().nonnegative(),
-  sizeBytes: z.number().int().nonnegative(),
+  sizeBytes: z.number().int().nonnegative().nullable(),
 });
 export type StorageCacheCategory = z.infer<typeof storageCacheCategorySchema>;
 
-export const storageSummaryParamsSchema = z.strictObject({});
+export const storageSummaryParamsSchema = z.strictObject({
+  includeSizes: z.boolean().optional(),
+  forceRefresh: z.boolean().optional(),
+});
 export type StorageSummaryParams = z.infer<typeof storageSummaryParamsSchema>;
 
 export const storageSummaryResultSchema = z.object({
   dataDir: z.string().min(1),
-  dataDirBytes: z.number().int().nonnegative(),
+  sizesIncluded: z.boolean(),
+  dataDirBytes: z.number().int().nonnegative().nullable(),
   hasLegacyWorktrees: z.boolean(),
-  cleanableCacheBytes: z.number().int().nonnegative(),
+  cleanableCacheBytes: z.number().int().nonnegative().nullable(),
   cleanableCacheCount: z.number().int().nonnegative(),
   cacheCategories: z.array(storageCacheCategorySchema),
 });

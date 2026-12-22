@@ -348,17 +348,32 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
       activeHostBuildDirs: [path.join(buildRunning, "app", "host-runtime.mjs")],
     };
 
-    const summary = await getStorageSummary(opts);
+    const fastSummary = await getStorageSummary({ includeSizes: false }, opts);
+    expect(fastSummary.sizesIncluded).toBe(false);
+    expect(fastSummary.dataDirBytes).toBeNull();
+    expect(fastSummary.cleanableCacheBytes).toBeNull();
+    expect(fastSummary.cleanableCacheCount).toBe(4);
+    expect(fastSummary.hasLegacyWorktrees).toBe(true);
+
+    const summary = await getStorageSummary({ includeSizes: true }, opts);
+    expect(summary.sizesIncluded).toBe(true);
     expect(summary.hasLegacyWorktrees).toBe(true);
-    // Must exclude the 100KB legacy worktrees blob!
-    expect(summary.dataDirBytes).toBeLessThan(50_000);
+    // Must exclude the 100KB legacy worktrees blob (accounting for 4KB filesystem blocks under du -sk)!
+    expect(summary.dataDirBytes).not.toBeNull();
+    expect(summary.dataDirBytes!).toBeLessThan(80_000);
     expect(summary.cleanableCacheCount).toBe(4); // buildStale + oldUsage + recovery + legacy-web
-    expect(summary.cleanableCacheBytes).toBe(2048 + 3000 + 1500 + 1200);
+    expect(summary.cleanableCacheBytes).not.toBeNull();
+    expect(summary.cleanableCacheBytes!).toBeGreaterThanOrEqual(2048 + 3000 + 1500 + 1200);
+
+    // Subsequent fast summary hits the in-memory cache without re-crawling.
+    const cachedSummary = await getStorageSummary({ includeSizes: false }, opts);
+    expect(cachedSummary.sizesIncluded).toBe(true);
+    expect(cachedSummary.dataDirBytes).toBe(summary.dataDirBytes);
 
     const cleaned = await cleanStorageCache({}, opts);
     expect(cleaned.removedCount).toBe(4);
     expect(cleaned.failedCount).toBe(0);
-    expect(cleaned.freedBytes).toBe(2048 + 3000 + 1500 + 1200);
+    expect(cleaned.freedBytes).toBe(summary.cleanableCacheBytes);
 
     // Core data, running build, newest build, .preparing dir, current usage cache, and legacy worktrees remain untouched!
     expect((await lstat(path.join(dataDir, "roles", "architect.json"))).isFile()).toBe(true);

@@ -6,6 +6,7 @@ import {
   type StorageCacheCleanResult,
   type StorageOpenFolderParams,
   type StorageOpenFolderResult,
+  type StorageSummaryParams,
   type StorageSummaryResult,
   type WorktreeStorageCleanParams,
   type WorktreeStorageCleanResult,
@@ -27,7 +28,7 @@ export interface StorageWorktreesClient {
   ): Promise<WorktreeStorageSettings>;
   listManagedWorktrees?(input?: WorktreeStorageListParams): Promise<WorktreeStorageListResult>;
   cleanManagedWorktrees?(input: WorktreeStorageCleanParams): Promise<WorktreeStorageCleanResult>;
-  getStorageSummary?(): Promise<StorageSummaryResult>;
+  getStorageSummary?(input?: StorageSummaryParams): Promise<StorageSummaryResult>;
   cleanStorageCache?(input?: StorageCacheCleanParams): Promise<StorageCacheCleanResult>;
   openStorageFolder?(input: StorageOpenFolderParams): Promise<StorageOpenFolderResult>;
 }
@@ -40,10 +41,11 @@ const BTN_DANGER =
   "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-settings-danger px-2.5 text-xs leading-4 font-medium text-white transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
 const BTN_ICON =
   "inline-flex size-8 pointer-coarse:size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-settings-border bg-settings-surface text-settings-muted transition-colors hover:bg-settings-surface-hover hover:text-settings-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+// Visual reference: PickUI `affectui-dialog` (MIT) — crisp hairline dialog with bottom-sheet mobile adaptation.
 const DIALOG_CLASS =
-  "m-auto w-[min(640px,calc(100vw-24px))] max-h-[82vh] overflow-hidden rounded-2xl border border-settings-border bg-settings-panel p-0 text-settings-text shadow-[0_20px_50px_rgb(0_0_0/0.35)] backdrop:bg-black/50";
+  "m-auto w-[min(640px,calc(100vw-24px))] max-h-[82vh] max-sm:mb-0 max-sm:mt-auto max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-2xl overflow-hidden rounded-2xl border border-settings-border bg-settings-panel p-0 text-settings-text shadow-[0_20px_50px_rgb(0_0_0/0.35)] backdrop:bg-black/50";
 const DIALOG_SMALL_CLASS =
-  "m-auto w-[min(460px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-settings-border bg-settings-panel p-0 text-settings-text shadow-[0_20px_50px_rgb(0_0_0/0.35)] backdrop:bg-black/50";
+  "m-auto w-[min(460px,calc(100vw-24px))] max-sm:mb-0 max-sm:mt-auto max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-2xl overflow-hidden rounded-2xl border border-settings-border bg-settings-panel p-0 text-settings-text shadow-[0_20px_50px_rgb(0_0_0/0.35)] backdrop:bg-black/50";
 
 const STATUS_BADGE_CLASSES: Record<ManagedWorktreeStatus, string> = {
   active:
@@ -124,12 +126,79 @@ function setButtonLabel(button: HTMLButtonElement, label: string): void {
   else button.textContent = label;
 }
 
+/**
+ * Slim horizontal storage meter visually inspired by PickUI `coss-ui-meter` (MIT):
+ * crisp label + tabular-nums percentage above a 6px pill track with smooth fill transition.
+ */
+interface StorageMeterHandle {
+  readonly root: HTMLElement;
+  update(opts: {
+    readonly visible: boolean;
+    readonly label: string;
+    readonly value: number;
+    readonly max: number;
+    readonly tone: "success" | "warning" | "neutral";
+  }): void;
+}
+
+function createStorageMeter(document: Document): StorageMeterHandle {
+  const root = document.createElement("div");
+  root.className = "mt-1.5 flex w-full max-w-[360px] flex-col gap-1";
+  root.hidden = true;
+
+  const meta = document.createElement("div");
+  meta.className =
+    "flex items-center justify-between gap-2 text-[11px] leading-4 text-settings-muted";
+  const labelEl = document.createElement("span");
+  labelEl.className = "min-w-0 truncate tabular-nums";
+  const pctEl = document.createElement("span");
+  pctEl.className = "shrink-0 font-medium text-settings-text tabular-nums";
+  meta.append(labelEl, pctEl);
+
+  const track = document.createElement("div");
+  track.setAttribute("role", "meter");
+  track.setAttribute("aria-valuemin", "0");
+  track.className =
+    "block h-1.5 w-full overflow-hidden rounded-full bg-settings-surface ring-1 ring-settings-border ring-inset";
+  const indicator = document.createElement("div");
+  indicator.className = "h-full rounded-full transition-[width] duration-300 ease-out";
+  indicator.style.width = "0%";
+  track.append(indicator);
+  root.append(meta, track);
+
+  const toneClass: Record<"success" | "warning" | "neutral", string> = {
+    success: "bg-settings-success",
+    warning: "bg-settings-warning",
+    neutral: "bg-settings-subtle",
+  };
+
+  return {
+    root,
+    update({ visible, label, value, max, tone }) {
+      root.hidden = !visible;
+      if (!visible) return;
+      const safeMax = Math.max(1, max);
+      const clamped = Math.max(0, Math.min(value, safeMax));
+      const pct = Math.round((clamped / safeMax) * 100);
+      labelEl.textContent = label;
+      pctEl.textContent = `${pct}%`;
+      track.setAttribute("aria-valuemax", String(safeMax));
+      track.setAttribute("aria-valuenow", String(clamped));
+      track.setAttribute("aria-label", label);
+      indicator.className = `h-full rounded-full transition-[width] duration-300 ease-out ${toneClass[tone]}`;
+      indicator.style.width = `${clamped > 0 ? Math.max(4, pct) : 0}%`;
+    },
+  };
+}
+
 function openDialogModal(dialog: HTMLDialogElement): void {
+  dialog.tabIndex = -1;
   if (typeof dialog.showModal === "function") {
     dialog.showModal();
   } else {
     dialog.setAttribute("open", "");
   }
+  dialog.focus({ preventScroll: true });
 }
 
 function closeDialogModal(dialog: HTMLDialogElement): void {
@@ -191,13 +260,24 @@ export function mountStorageWorktreesControls(
   const { group, header, card } = createPreferenceGroup(document, copy.sectionTitle);
   group.dataset.storageWorktreesSection = "true";
 
-  // Transient inline status feedback in the section header (hidden when idle).
+  // Transient inline status feedback + on-demand space measurement trigger in the section header.
+  const headerRight = document.createElement("div");
+  headerRight.className = "ml-auto flex min-w-0 items-center gap-2";
   const feedback = document.createElement("div");
   feedback.setAttribute("role", "status");
   feedback.className =
-    "ml-auto min-w-0 truncate text-xs leading-[18px] text-settings-muted data-[tone=error]:text-settings-danger data-[tone=success]:text-settings-success";
+    "min-w-0 truncate text-xs leading-[18px] text-settings-muted data-[tone=error]:text-settings-danger data-[tone=success]:text-settings-success";
   feedback.hidden = true;
-  header.append(feedback);
+  const measureSizesButton = makeButton(
+    document,
+    copy.measureSizesButton,
+    BTN_SECONDARY,
+    "refresh",
+  );
+  measureSizesButton.dataset.storageAction = "measure-sizes";
+  measureSizesButton.disabled = true;
+  headerRight.append(feedback, measureSizesButton);
+  header.append(headerRight);
 
   let disposed = false;
   let feedbackTimer: number | undefined;
@@ -273,7 +353,8 @@ export function mountStorageWorktreesControls(
   const wtSummaryEl = document.createElement("div");
   wtSummaryEl.className = "text-xs leading-[18px] text-settings-muted tabular-nums";
   wtSummaryEl.textContent = copy.worktreesLoading;
-  wtCopy.append(wtHeader, wtSummaryEl);
+  const wtMeter = createStorageMeter(document);
+  wtCopy.append(wtHeader, wtSummaryEl, wtMeter.root);
 
   const wtActions = document.createElement("div");
   wtActions.className = "flex shrink-0 flex-wrap items-center gap-1.5";
@@ -298,7 +379,8 @@ export function mountStorageWorktreesControls(
   const dataSummaryEl = document.createElement("div");
   dataSummaryEl.className = "text-xs leading-[18px] text-settings-muted tabular-nums";
   dataSummaryEl.textContent = copy.dataLoading;
-  dataCopy.append(dataTitle, dataSummaryEl);
+  const dataMeter = createStorageMeter(document);
+  dataCopy.append(dataTitle, dataSummaryEl, dataMeter.root);
 
   const dataActions = document.createElement("div");
   dataActions.className = "flex shrink-0 flex-wrap items-center gap-1.5";
@@ -382,6 +464,18 @@ export function mountStorageWorktreesControls(
       }
     }
 
+    // Header "Measure space" button
+    const hasMeasuredSizes = Boolean(worktrees?.sizesIncluded || summary?.sizesIncluded);
+    measureSizesButton.disabled = busy || sizingInProgress || (!worktrees && !summary);
+    setButtonLabel(
+      measureSizesButton,
+      sizingInProgress
+        ? copy.measuringSizesButton
+        : hasMeasuredSizes
+          ? copy.remeasureSizesButton
+          : copy.measureSizesButton,
+    );
+
     // Row 2
     if (worktrees) {
       manageButton.disabled = busy;
@@ -394,6 +488,7 @@ export function mountStorageWorktreesControls(
       }
       if (worktrees.totalCount === 0) {
         wtSummaryEl.textContent = copy.worktreesEmpty;
+        wtMeter.update({ visible: false, label: "", value: 0, max: 1, tone: "neutral" });
       } else {
         const totalLabel =
           worktrees.sizesIncluded && worktrees.totalBytes !== null
@@ -411,6 +506,24 @@ export function mountStorageWorktreesControls(
           parts.push(copy.worktreesSizing);
         }
         wtSummaryEl.textContent = parts.join(" · ");
+
+        const showWtMeter =
+          worktrees.sizesIncluded &&
+          worktrees.totalBytes !== null &&
+          worktrees.totalBytes > 0 &&
+          worktrees.cleanableBytes !== null;
+        wtMeter.update({
+          visible: showWtMeter,
+          label: showWtMeter
+            ? copy.meterWorktreesCleanable(
+                formatStorageBytes(worktrees.cleanableBytes!),
+                formatStorageBytes(worktrees.totalBytes!),
+              )
+            : "",
+          value: worktrees.cleanableBytes ?? 0,
+          max: worktrees.totalBytes ?? 1,
+          tone: (worktrees.cleanableBytes ?? 0) > 0 ? "success" : "neutral",
+        });
       }
     }
 
@@ -419,52 +532,107 @@ export function mountStorageWorktreesControls(
       dataSummaryEl.title = summary.dataDir;
       openDataButton.disabled = busy;
       cleanCacheButton.disabled = busy || summary.cleanableCacheCount === 0;
-      const dataSize = formatStorageBytes(summary.dataDirBytes);
-      const cacheSize =
-        summary.cleanableCacheCount > 0 ? formatStorageBytes(summary.cleanableCacheBytes) : null;
-      dataSummaryEl.textContent = cacheSize
-        ? copy.dataSummary(dataSize, cacheSize)
-        : `${copy.dataSummary(dataSize, null)} · ${copy.dataNoCache}`;
+      if (summary.sizesIncluded && summary.dataDirBytes !== null) {
+        const dataSize = formatStorageBytes(summary.dataDirBytes);
+        const cacheSize =
+          summary.cleanableCacheCount > 0 && summary.cleanableCacheBytes !== null
+            ? formatStorageBytes(summary.cleanableCacheBytes)
+            : null;
+        dataSummaryEl.textContent = cacheSize
+          ? copy.dataSummary(dataSize, cacheSize)
+          : `${copy.dataSummary(dataSize, null)} · ${copy.dataNoCache}`;
+
+        const showDataMeter =
+          summary.dataDirBytes > 0 &&
+          summary.cleanableCacheBytes !== null &&
+          summary.cleanableCacheCount > 0;
+        dataMeter.update({
+          visible: showDataMeter,
+          label: showDataMeter
+            ? copy.meterCacheCleanable(
+                formatStorageBytes(summary.cleanableCacheBytes!),
+                formatStorageBytes(summary.dataDirBytes),
+              )
+            : "",
+          value: summary.cleanableCacheBytes ?? 0,
+          max: summary.dataDirBytes,
+          tone: "warning",
+        });
+      } else {
+        dataSummaryEl.textContent = sizingInProgress
+          ? `${copy.dataFastSummary(summary.cleanableCacheCount)} · ${copy.worktreesSizing}`
+          : copy.dataFastSummary(summary.cleanableCacheCount);
+        dataMeter.update({ visible: false, label: "", value: 0, max: 1, tone: "neutral" });
+      }
     }
 
     activeManageDialog?.render();
   };
 
-  const refreshWorktrees = async (fetchSizes = true): Promise<void> => {
+  const refreshWorktrees = async (fetchSizes = false, forceRefresh = false): Promise<void> => {
     const client = getClient();
     if (!client?.listManagedWorktrees) return;
     const generation = ++scanGeneration;
-    sizingInProgress = false;
-    const fast = await client.listManagedWorktrees({ includeSizes: false });
-    if (disposed || signal.aborted || generation !== scanGeneration) return;
-    worktrees = fast;
-    if (fetchSizes && fast.totalCount > 0) {
-      sizingInProgress = true;
+    if (!fetchSizes) {
+      const fast = await client.listManagedWorktrees({ includeSizes: false });
+      if (disposed || signal.aborted || generation !== scanGeneration) return;
+      worktrees = fast;
       renderRows();
-      try {
-        const sized = await client.listManagedWorktrees({ includeSizes: true });
-        if (disposed || signal.aborted || generation !== scanGeneration) return;
-        worktrees = sized;
-      } catch {
-        // Keep fast status snapshot if sizing fails.
-      } finally {
-        if (generation === scanGeneration) {
-          sizingInProgress = false;
-          renderRows();
-        }
+      return;
+    }
+    sizingInProgress = true;
+    renderRows();
+    try {
+      const sized = await client.listManagedWorktrees({ includeSizes: true, forceRefresh });
+      if (disposed || signal.aborted || generation !== scanGeneration) return;
+      worktrees = sized;
+    } finally {
+      if (generation === scanGeneration) {
+        sizingInProgress = false;
+        renderRows();
       }
-    } else {
-      renderRows();
     }
   };
 
-  const refreshSummary = async (): Promise<void> => {
+  const refreshSummary = async (includeSizes = false, forceRefresh = false): Promise<void> => {
     const client = getClient();
     if (!client?.getStorageSummary) return;
-    const next = await client.getStorageSummary();
+    const next = await client.getStorageSummary({ includeSizes, forceRefresh });
     if (disposed || signal.aborted) return;
     summary = next;
     renderRows();
+  };
+
+  const measureAllSizes = async (forceRefresh = false): Promise<void> => {
+    const client = getClient();
+    if (!client || sizingInProgress || busy) return;
+    const generation = ++scanGeneration;
+    sizingInProgress = true;
+    renderRows();
+    try {
+      const [nextWorktrees, nextSummary] = await Promise.all([
+        client.listManagedWorktrees
+          ? client.listManagedWorktrees({ includeSizes: true, forceRefresh })
+          : Promise.resolve(worktrees),
+        client.getStorageSummary
+          ? client.getStorageSummary({ includeSizes: true, forceRefresh })
+          : Promise.resolve(summary),
+      ]);
+      if (disposed || signal.aborted || generation !== scanGeneration) return;
+      if (nextWorktrees) worktrees = nextWorktrees;
+      if (nextSummary) summary = nextSummary;
+    } catch (error) {
+      if (disposed || signal.aborted) return;
+      showFeedback(
+        `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      if (generation === scanGeneration) {
+        sizingInProgress = false;
+        renderRows();
+      }
+    }
   };
 
   const refreshAll = async (): Promise<void> => {
@@ -477,8 +645,8 @@ export function mountStorageWorktreesControls(
     try {
       const [nextSettings] = await Promise.all([
         client.getWorktreeStorageSettings(),
-        refreshWorktrees(true),
-        refreshSummary(),
+        refreshWorktrees(false),
+        refreshSummary(false),
       ]);
       if (disposed || signal.aborted) return;
       settings = nextSettings;
@@ -633,7 +801,7 @@ export function mountStorageWorktreesControls(
         closeDialogModal(dialog);
         showFeedback(copy.changeDialogSaved, "success");
         renderRows();
-        void refreshWorktrees(true);
+        void refreshWorktrees(false);
       } catch (error) {
         err.textContent = error instanceof Error ? error.message : String(error);
         err.hidden = false;
@@ -717,7 +885,7 @@ export function mountStorageWorktreesControls(
           "success",
         );
       }
-      await Promise.all([refreshWorktrees(true), refreshSummary()]);
+      await Promise.all([refreshWorktrees(false), refreshSummary(false)]);
     } catch (error) {
       showFeedback(
         `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
@@ -757,7 +925,7 @@ export function mountStorageWorktreesControls(
       });
       if (disposed || signal.aborted) return;
       showFeedback(copy.deleteSuccess, "success");
-      await Promise.all([refreshWorktrees(true), refreshSummary()]);
+      await Promise.all([refreshWorktrees(false), refreshSummary(false)]);
     } catch (error) {
       showFeedback(
         `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,
@@ -832,7 +1000,15 @@ export function mountStorageWorktreesControls(
     };
 
     const renderModal = (): void => {
-      refreshBtn.disabled = busy;
+      refreshBtn.disabled = busy || sizingInProgress;
+      setButtonLabel(
+        refreshBtn,
+        sizingInProgress
+          ? copy.measuringSizesButton
+          : worktrees?.sizesIncluded
+            ? copy.manageDialogRefresh
+            : copy.measureSizesButton,
+      );
       modalCleanBtn.disabled = busy || !worktrees || worktrees.cleanableCount === 0;
       if (!worktrees) {
         modalSummary.textContent = copy.worktreesLoading;
@@ -980,7 +1156,10 @@ export function mountStorageWorktreesControls(
       listBody.replaceChildren(fragment);
     };
 
-    refreshBtn.addEventListener("click", () => void refreshWorktrees(true));
+    refreshBtn.addEventListener(
+      "click",
+      () => void measureAllSizes(Boolean(worktrees?.sizesIncluded)),
+    );
     modalCleanBtn.addEventListener("click", () => void triggerSafeClean());
     closeIconBtn.addEventListener("click", () => closeDialogModal(dialog));
     modalCloseBtn.addEventListener("click", () => closeDialogModal(dialog));
@@ -1010,12 +1189,13 @@ export function mountStorageWorktreesControls(
     group.append(dialog);
     renderModal();
     openDialogModal(dialog);
-    if (!worktrees?.sizesIncluded && !sizingInProgress) {
-      void refreshWorktrees(true);
-    }
   };
 
   // --- Wire row events ---
+  measureSizesButton.addEventListener("click", () => {
+    const alreadyMeasured = Boolean(worktrees?.sizesIncluded || summary?.sizesIncluded);
+    void measureAllSizes(alreadyMeasured);
+  });
   openDirButton.addEventListener("click", () => {
     if (settings) void openOrCopyPath(settings.effectiveDir);
   });
@@ -1029,7 +1209,7 @@ export function mountStorageWorktreesControls(
     try {
       settings = await client.setWorktreeStorageSettings({ worktreesDir: null });
       showFeedback(copy.restoredDefault, "success");
-      await refreshWorktrees(true);
+      await refreshWorktrees(false);
     } catch (error) {
       showFeedback(
         `${copy.operationFailed}: ${error instanceof Error ? error.message : String(error)}`,

@@ -22,7 +22,8 @@ function makeFixtureData(): {
   settings: WorktreeStorageSettings;
   listFast: WorktreeStorageListResult;
   listSized: WorktreeStorageListResult;
-  summary: StorageSummaryResult;
+  summaryFast: StorageSummaryResult;
+  summarySized: StorageSummaryResult;
 } {
   const settings: WorktreeStorageSettings = {
     configuredDir: null,
@@ -102,15 +103,25 @@ function makeFixtureData(): {
       sizeBytes: idx === 0 ? 900_000_000 : 300_000_000,
     })),
   };
-  const summary: StorageSummaryResult = {
+  const summaryFast: StorageSummaryResult = {
     dataDir: "/Users/demo/.codexhost",
+    sizesIncluded: false,
+    dataDirBytes: null,
+    hasLegacyWorktrees: true,
+    cleanableCacheBytes: null,
+    cleanableCacheCount: 2,
+    cacheCategories: [{ id: "host-builds", itemCount: 2, sizeBytes: null }],
+  };
+  const summarySized: StorageSummaryResult = {
+    dataDir: "/Users/demo/.codexhost",
+    sizesIncluded: true,
     dataDirBytes: 180_000_000,
     hasLegacyWorktrees: true,
     cleanableCacheBytes: 42_000_000,
     cleanableCacheCount: 2,
     cacheCategories: [{ id: "host-builds", itemCount: 2, sizeBytes: 42_000_000 }],
   };
-  return { settings, listFast, listSized, summary };
+  return { settings, listFast, listSized, summaryFast, summarySized };
 }
 
 describe("storage-worktrees-controls", () => {
@@ -172,7 +183,9 @@ describe("storage-worktrees-controls", () => {
         input?.includeSizes ? fixture.listSized : fixture.listFast,
       ),
       cleanManagedWorktrees,
-      getStorageSummary: vi.fn(async () => fixture.summary),
+      getStorageSummary: vi.fn(async (input) =>
+        input?.includeSizes ? fixture.summarySized : fixture.summaryFast,
+      ),
       cleanStorageCache,
       openStorageFolder,
     };
@@ -193,10 +206,45 @@ describe("storage-worktrees-controls", () => {
     await flushMicrotasks();
     await flushMicrotasks();
 
+    // First paint uses fast metadata only (no recursive size scan until user clicks "统计空间").
+    expect(client.listManagedWorktrees).toHaveBeenCalledWith({ includeSizes: false });
+    expect(client.getStorageSummary).toHaveBeenCalledWith({
+      includeSizes: false,
+      forceRefresh: false,
+    });
     expect(host.textContent).toContain("/Users/demo/.codexhost-worktrees");
     expect(host.textContent).toContain("共 3 个");
     expect(host.textContent).toContain("含 1 个旧目录");
     expect(host.textContent).toContain("不含 Worktrees");
+    expect(host.querySelectorAll('[role="meter"]')).toHaveLength(2);
+    expect(
+      [...host.querySelectorAll<HTMLElement>('[role="meter"]')].every(
+        (el) => el.parentElement?.hidden === true,
+      ),
+    ).toBe(true);
+
+    // Clicking "统计空间" computes sizes on demand and reveals the capacity meters.
+    const measureBtn = host.querySelector<HTMLButtonElement>(
+      '[data-storage-action="measure-sizes"]',
+    );
+    expect(measureBtn).not.toBeNull();
+    measureBtn!.click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(client.listManagedWorktrees).toHaveBeenCalledWith({
+      includeSizes: true,
+      forceRefresh: false,
+    });
+    expect(client.getStorageSummary).toHaveBeenCalledWith({
+      includeSizes: true,
+      forceRefresh: false,
+    });
+    expect(host.textContent).toContain("1.40 GB");
+    expect(
+      [...host.querySelectorAll<HTMLElement>('[role="meter"]')].every(
+        (el) => el.parentElement?.hidden === false,
+      ),
+    ).toBe(true);
 
     // Open Manage modal: active entry delete disabled, dirty entry requires secondary confirm
     const manageBtn = host.querySelector<HTMLButtonElement>(
@@ -277,9 +325,8 @@ describe("storage-worktrees-controls", () => {
         legacyCount: 0,
       })),
       getStorageSummary: vi.fn(async () => ({
-        ...fixture.summary,
+        ...fixture.summaryFast,
         cleanableCacheCount: 0,
-        cleanableCacheBytes: 0,
       })),
     };
 

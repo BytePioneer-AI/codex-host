@@ -664,7 +664,7 @@ export class DesktopControlRequests {
               );
               return;
             }
-            result = await getStorageSummary(storageOptions);
+            result = await getStorageSummary(parsed.data, storageOptions);
           } else if (request.method === STORAGE_CACHE_CLEAN_METHOD) {
             const parsed = storageCacheCleanParamsSchema.safeParse(request.params ?? {});
             if (!parsed.success) {

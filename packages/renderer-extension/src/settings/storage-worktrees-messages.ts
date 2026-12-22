@@ -34,6 +34,9 @@ export interface StorageWorktreesMessages {
   readonly worktreesLegacyBadge: (count: number) => string;
   readonly worktreesSizing: string;
   readonly manageButton: string;
+  readonly measureSizesButton: string;
+  readonly measuringSizesButton: string;
+  readonly remeasureSizesButton: string;
   readonly cleanAllButton: string;
   readonly cleaningButton: string;
   readonly cleanConfirmTitle: string;
@@ -75,7 +78,10 @@ export interface StorageWorktreesMessages {
   readonly dataTitle: string;
   readonly dataLoading: string;
   readonly dataSummary: (dataSize: string, cacheSize: string | null) => string;
+  readonly dataFastSummary: (cacheCount: number) => string;
   readonly dataNoCache: string;
+  readonly meterWorktreesCleanable: (cleanable: string, total: string) => string;
+  readonly meterCacheCleanable: (cache: string, total: string) => string;
   readonly cleanCacheButton: string;
   readonly cleaningCacheButton: string;
   readonly cleanCacheSuccess: (removedCount: number, freedLabel: string) => string;
@@ -128,6 +134,9 @@ export const storageWorktreesEnglish: StorageWorktreesMessages =
     worktreesLegacyBadge: (count) => `${count} legacy`,
     worktreesSizing: "Calculating sizes…",
     manageButton: "Manage…",
+    measureSizesButton: "Measure space",
+    measuringSizesButton: "Measuring…",
+    remeasureSizesButton: "Recalculate",
     cleanAllButton: "Clean up",
     cleaningButton: "Cleaning…",
     cleanConfirmTitle: "Clean safe managed worktrees?",
@@ -173,7 +182,13 @@ export const storageWorktreesEnglish: StorageWorktreesMessages =
       cacheSize
         ? `${dataSize} (excluding worktrees) · ${cacheSize} cleanable cache`
         : `${dataSize} (excluding worktrees)`,
+    dataFastSummary: (cacheCount) =>
+      cacheCount > 0
+        ? `Excluding worktrees · ${cacheCount} cleanable cache item${cacheCount === 1 ? "" : "s"}`
+        : "Excluding worktrees · No stale cache",
     dataNoCache: "No stale cache",
+    meterWorktreesCleanable: (cleanable, total) => `Cleanable ${cleanable} of ${total}`,
+    meterCacheCleanable: (cache, total) => `Cache ${cache} of ${total}`,
     cleanCacheButton: "Clear cache",
     cleaningCacheButton: "Clearing…",
     cleanCacheSuccess: (removedCount, freedLabel) =>
@@ -225,6 +240,9 @@ export const storageWorktreesChinese: StorageWorktreesMessages =
     worktreesLegacyBadge: (count) => `含 ${count} 个旧目录`,
     worktreesSizing: "正在统计体积…",
     manageButton: "管理…",
+    measureSizesButton: "统计空间",
+    measuringSizesButton: "统计中…",
+    remeasureSizesButton: "重新统计",
     cleanAllButton: "一键清理",
     cleaningButton: "清理中…",
     cleanConfirmTitle: "确认一键清理安全 Worktrees？",
@@ -271,7 +289,13 @@ export const storageWorktreesChinese: StorageWorktreesMessages =
       cacheSize
         ? `${dataSize}（不含 Worktrees）· 可清理缓存 ${cacheSize}`
         : `${dataSize}（不含 Worktrees）`,
+    dataFastSummary: (cacheCount) =>
+      cacheCount > 0
+        ? `不含 Worktrees · 发现 ${cacheCount} 项可清理缓存`
+        : "不含 Worktrees · 暂无可清理缓存",
     dataNoCache: "暂无可清理缓存",
+    meterWorktreesCleanable: (cleanable, total) => `可安全清理 ${cleanable} / 共 ${total}`,
+    meterCacheCleanable: (cache, total) => `可清理缓存 ${cache} / 自身 ${total}`,
     cleanCacheButton: "清理缓存",
     cleaningCacheButton: "清理中…",
     cleanCacheSuccess: (removedCount, freedLabel) =>

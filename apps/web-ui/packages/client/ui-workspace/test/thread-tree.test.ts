@@ -1701,3 +1701,137 @@ it("preserves full group projection prefixes on Show more overflow keys", () => 
     assert.equal(keys.at(-1), `${prefix}:overflow-children:${id("member-a")}`);
   }
 });
+
+it("resolves host-matched remote group members with delegated children and former seats while isolating cross-host and transitive seats", () => {
+  const remoteRow = (
+    sessionId: string,
+    hostId: string,
+    parent: string | null,
+    updatedAt: number,
+    remoteState = "connected",
+  ) => ({
+    ...row(sessionId, parent, updatedAt),
+    projectionValues: {
+      threadTreeParent: parent,
+      threadReference: { hostId, threadId: sessionId },
+      remoteHost: {
+        hostId,
+        displayName: hostId === "remote-peer:p1" ? "Peer 1" : "Peer 2",
+        state: remoteState,
+      },
+    },
+  });
+
+  const list = catalog(
+    remoteRow("web-remote:p1-m1", "remote-peer:p1", null, 300),
+    remoteRow("web-remote:p1-child", "remote-peer:p1", "web-remote:p1-m1", 320),
+    remoteRow("web-remote:p1-former", "remote-peer:p1", null, 200),
+    remoteRow("web-remote:p1-offline-cached", "remote-peer:p1", null, 250, "disconnected"),
+    // Same ID on a different remote host must not match a Peer 1 room.
+    remoteRow("web-remote:p2-other", "remote-peer:p2", null, 400),
+    // Colliding node on peer-2 matching transitive seat's threadId must never be resolved.
+    remoteRow("web-remote:p1-transitive-p2", "remote-peer:p2", null, 500),
+  );
+  const forest = deriveThreadForest(list, state, new Map());
+  const forestById = indexThreadForest(forest);
+
+  const nodes = resolveGroupMemberNodes(
+    {
+      roomId: "remote-room-1",
+      title: "Remote Squad",
+      pinned: false,
+      updatedAt: 500,
+      remote: { hostId: "remote-peer:p1", displayName: "Peer 1", state: "connected" },
+      members: [
+        {
+          memberId: "m-online",
+          threadId: id("web-remote:p1-m1"),
+          formerThreadIds: [id("web-remote:p1-former"), id("web-remote:p2-other")],
+          displayName: "Online Member",
+          openable: true,
+          remote: { hostId: "remote-peer:p1", displayName: "Peer 1", online: true },
+        },
+        {
+          memberId: "m-offline-cached",
+          threadId: id("web-remote:p1-offline-cached"),
+          displayName: "Cached Offline Member",
+          openable: false,
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer 1",
+            state: "disconnected",
+            online: false,
+          },
+        },
+        {
+          memberId: "m-offline-unloaded",
+          threadId: id("web-remote:p1-unloaded"),
+          displayName: "Unloaded Offline Member",
+          openable: false,
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer 1",
+            state: "offline",
+            online: false,
+          },
+        },
+        {
+          memberId: "m-wrong-host",
+          threadId: id("web-remote:p2-other"),
+          displayName: "Wrong Host Collision",
+          openable: true,
+          remote: { hostId: "remote-peer:p1", displayName: "Peer 1", online: true },
+        },
+        {
+          memberId: "m-transitive",
+          threadId: id("web-remote:p1-transitive-p2"),
+          displayName: "Transitive Peer 2",
+          openable: false,
+          remote: { hostId: "remote-peer:p2", displayName: "Peer 2", online: false },
+        },
+      ],
+    },
+    "recent-group:remote-room-1",
+    forestById,
+    { list },
+    { includeFormerThreads: true },
+  );
+
+  assert.deepEqual(
+    nodes.map((node) => node.id),
+    [
+      id("web-remote:p1-m1"),
+      id("web-remote:p1-offline-cached"),
+      id("web-remote:p1-unloaded"),
+      id("web-remote:p2-other"),
+      id("web-remote:p1-transitive-p2"),
+    ],
+  );
+  // 1. Online remote member resolves from forestById with delegated child + same-host former seat only
+  assert.equal(nodes[0]?.groupMemberFallback, undefined);
+  assert.deepEqual(
+    nodes[0]?.tree?.children.map((child) => child.id),
+    [id("web-remote:p1-child"), id("web-remote:p1-former")],
+  );
+  // 2. Cached offline remote member resolves from forestById
+  assert.equal(nodes[1]?.groupMemberFallback, undefined);
+  assert.equal(nodes[1]?.remote?.state, "disconnected");
+  // 3. Unloaded offline remote member stays disabled fallback with remote marker
+  assert.deepEqual(nodes[2]?.groupMemberFallback, {
+    displayName: "Unloaded Offline Member",
+    openable: false,
+  });
+  assert.equal(nodes[2]?.remote?.state, "offline");
+  // 4. Cross-host ID collision does not resolve peer-2 node under peer-1 member
+  assert.deepEqual(nodes[3]?.groupMemberFallback, {
+    displayName: "Wrong Host Collision",
+    openable: true,
+  });
+  assert.equal(nodes[3]?.blank, true);
+  // 5. Transitive foreign-peer member never resolves forestById and stays disabled
+  assert.deepEqual(nodes[4]?.groupMemberFallback, {
+    displayName: "Transitive Peer 2",
+    openable: false,
+  });
+  assert.equal(nodes[4]?.blank, true);
+});

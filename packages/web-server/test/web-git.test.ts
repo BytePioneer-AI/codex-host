@@ -22,7 +22,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
-import { WebGit } from "../src/web-git.ts";
+import { disabledReadHooksPath, WebGit } from "../src/web-git.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -1428,4 +1428,10 @@ test("status detects in-progress merge conflicts and abortOperation cleanly rest
   } finally {
     await rm(repo, { recursive: true, force: true });
   }
+});
+
+test("disabledReadHooksPath uses NUL on win32 and /dev/null on POSIX platforms", () => {
+  assert.equal(disabledReadHooksPath("win32"), "NUL");
+  assert.equal(disabledReadHooksPath("darwin"), "/dev/null");
+  assert.equal(disabledReadHooksPath("linux"), "/dev/null");
 });

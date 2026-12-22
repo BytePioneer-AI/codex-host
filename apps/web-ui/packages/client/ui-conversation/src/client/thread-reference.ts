@@ -1,3 +1,5 @@
+import { encodeThreadLinkComponent } from "@codexhost/shared-contracts/constants";
+
 /** Native Thread references shared by messages, sidebar drag, menu, and Composer. */
 export const THREAD_REFERENCE_MIME = "application/x-codexhost-thread-reference";
 export const THREAD_REFERENCE_SOURCE = "codexhost-thread";
@@ -5,7 +7,7 @@ const REMOTE_HOST_ID_PATTERN = /^remote-(?:peer:|ssh(?:-|:)|control:).+/u;
 
 /** Bare message links, excluding surrounding prose punctuation and embedded URL schemes. */
 export const THREAD_LINK_PATTERN =
-  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、]+(?<![.,;!])/gu;
+  /(?<![\w:/])(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()\[\]`"'，。！？；：、（）【】「」『』《》“”‘’]+(?<![.,;:!])/gu;
 
 export interface ThreadReference {
   threadId: string;
@@ -35,23 +37,33 @@ export function threadReferenceOf(session: {
 }
 
 export function threadReferenceUri(reference: ThreadReference): string {
-  const id = encodeURIComponent(reference.threadId).replace(
-    /[!'()*]/gu,
-    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-  return `thread://${id}?hostId=${encodeURIComponent(reference.hostId)}`;
+  return `thread://${encodeThreadLinkComponent(reference.threadId)}?hostId=${encodeThreadLinkComponent(reference.hostId)}`;
 }
 
-/** Web Session identity for an explicit native Thread link, never inferred from titles. */
-export function localThreadId(href: string): string | undefined {
+/**
+ * Web Session identity for a native Thread link, optionally scoped to the viewing Session's host.
+ * Explicit `thread://<id>?hostId=<hostId>` always honors its declared host; `codex://threads/<id>`
+ * resolves on `defaultHostId`; bare `thread://<id>` resolves only when scoped to a valid remote host.
+ */
+export function resolveThreadLinkSessionId(
+  href: string,
+  defaultHostId = "local",
+): string | undefined {
   if (href.trim() !== href) return;
-  const match =
-    /^codex:\/\/threads\/([^/?#\s<>]+)$/u.exec(href) ??
-    /^thread:\/\/([^/?#\s<>]+)\?hostId=([^&#\s]+)$/u.exec(href);
+  const hostScopedMatch = /^thread:\/\/([^/?#\s<>]+)\?hostId=([^&#\s]+)$/u.exec(href);
+  const codexMatch =
+    hostScopedMatch === null ? /^codex:\/\/threads\/([^/?#\s<>]+)$/u.exec(href) : null;
+  const bareThreadMatch =
+    hostScopedMatch === null && codexMatch === null
+      ? /^thread:\/\/([^/?#\s<>]+)$/u.exec(href)
+      : null;
+  const match = hostScopedMatch ?? codexMatch ?? bareThreadMatch;
   if (match?.[1] === undefined) return;
+  if (bareThreadMatch !== null && defaultHostId === "local") return;
   try {
     const id = decodeURIComponent(match[1]);
-    const hostId = decodeURIComponent(match[2] ?? "local");
+    const hostId =
+      hostScopedMatch?.[2] !== undefined ? decodeURIComponent(hostScopedMatch[2]) : defaultHostId;
     if (!id || !hostId || /[\u0000-\u001f\u007f]/u.test(id + hostId)) return;
     if (hostId === "local") return id;
     if (!REMOTE_HOST_ID_PATTERN.test(hostId)) return;
@@ -66,6 +78,11 @@ export function localThreadId(href: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Web Session identity for an explicit native Thread link, never inferred from titles. */
+export function localThreadId(href: string): string | undefined {
+  return resolveThreadLinkSessionId(href, "local");
 }
 
 export function threadReferenceInsert(reference: ThreadReference) {

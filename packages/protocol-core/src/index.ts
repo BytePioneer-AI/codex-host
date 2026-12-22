@@ -74,6 +74,7 @@ export type {
   DecodedThreadManagementRequest,
   DecodedThreadMetadataUpdateRequest,
   DecodedThreadSectionMoveRequest,
+  HostThreadListBackwardsPrefix,
   HostThreadListCursor,
   OfficialThreadListSortKey,
   OfficialThreadListPage,

@@ -54,6 +54,7 @@ import {
 
 export const CLOSE_CODE_BAD_REQUEST = 4400;
 export const CLOSE_CODE_UNAUTHORIZED = 4401;
+export const CLOSE_CODE_FORBIDDEN = 4403;
 export const CLOSE_CODE_OFFLINE = 4404;
 export const CLOSE_CODE_TIMEOUT = 4408;
 export const CLOSE_CODE_REPLACED = 4409;
@@ -174,6 +175,20 @@ export function buildRelayInfoUrl(relayUrl) {
   return parsed.toString();
 }
 
+/**
+ * Convert an entry/origin URL into the HTTP `/v2/nodes.json` directory URL.
+ */
+export function buildRelayNodesUrl(entryUrl) {
+  const parsed = new URL(entryUrl);
+  if (parsed.protocol === "wss:") parsed.protocol = "https:";
+  else if (parsed.protocol === "ws:") parsed.protocol = "http:";
+  const basePath = parsed.pathname.replace(/\/index\.html$/iu, "").replace(/\/+$/, "");
+  parsed.pathname = `${basePath}/v2/nodes.json`;
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
 export class RelayV2MuxSession {
   constructor({
     relayUrl,
@@ -243,6 +258,33 @@ export class RelayV2MuxSession {
       this._failAllStreams(new Error("Reconnecting tunnel"));
     }
     this._openSocket();
+  }
+
+  /**
+   * Switch an active session to another Relay v2 node URL (used by multi-node failover
+   * when the host has migrated to a sibling node without requiring a new QR scan).
+   * When `prePairedWs` is supplied, reuses the already-paired socket directly for the E2EE
+   * handshake without closing and re-dialing.
+   */
+  switchRelayUrl(nextRelayUrl, { prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
+    if (this._closedByUser || !nextRelayUrl) {
+      if (prePairedWs) {
+        try {
+          prePairedWs.close(1000, "cancelled");
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    if (nextRelayUrl === this.relayUrl && !prePairedWs) return;
+    this.relayUrl = nextRelayUrl;
+    this._reconnectAttempt = 0;
+    this._clearTimers();
+    this._clearResumeState();
+    this._teardownSocket({ preserveSession: false });
+    this._failAllStreams(new Error("Switching relay node"));
+    this._openSocket({ prePairedWs, pairedCdnBaseUrl });
   }
 
   /**
@@ -502,24 +544,32 @@ export class RelayV2MuxSession {
     }
   }
 
-  _openSocket() {
-    const preserveSession = this._hasResumableSession();
+  _openSocket({ prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
+    const preserveSession = !prePairedWs && this._hasResumableSession();
     this._teardownSocket({ preserveSession });
-    let wsUrl;
-    try {
-      wsUrl = buildRelayConnectWsUrl(this.relayUrl, this.hostId);
-    } catch (err) {
-      this._setState("error", { reason: "invalid-url", message: err.message });
-      return;
+    let ws;
+    if (prePairedWs) {
+      ws = prePairedWs;
+      ws.binaryType = "arraybuffer";
+      this._ws = ws;
+      this.pairedCdnBaseUrl = typeof pairedCdnBaseUrl === "string" ? pairedCdnBaseUrl.trim() : "";
+    } else {
+      let wsUrl;
+      try {
+        wsUrl = buildRelayConnectWsUrl(this.relayUrl, this.hostId);
+      } catch (err) {
+        this._setState("error", { reason: "invalid-url", message: err.message });
+        return;
+      }
+      this._setState("connecting", { attempt: this._reconnectAttempt, resuming: preserveSession });
+      this.pairedCdnBaseUrl = "";
+      ws = new this._WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+      this._ws = ws;
     }
 
-    this._setState("connecting", { attempt: this._reconnectAttempt, resuming: preserveSession });
-    this.pairedCdnBaseUrl = "";
-    const ws = new this._WebSocket(wsUrl);
-    ws.binaryType = "arraybuffer";
-    this._ws = ws;
-
-    let phase = "pairing"; // pairing -> resuming | handshaking -> ready
+    let phase = prePairedWs ? "handshaking" : "pairing"; // pairing -> resuming | handshaking -> ready
+    let opened = Boolean(prePairedWs);
     let finishHandshake = null;
     let pendingResume = null;
     let drainDelayMs = null;
@@ -579,8 +629,12 @@ export class RelayV2MuxSession {
         });
     };
 
+    // Start handshake timeout immediately so hung TCP/TLS dials also respect the budget.
+    armHandshakeTimeout();
+
     ws.onopen = () => {
       if (this._ws !== ws) return;
+      opened = true;
       armHandshakeTimeout();
     };
 
@@ -867,9 +921,13 @@ export class RelayV2MuxSession {
       this._ws = null;
       this._transportReady = false;
 
+      const closeReason = typeof event.reason === "string" ? event.reason.trim() : "";
+      const lowerCloseReason = closeReason.toLowerCase();
+
       const preserve =
         !this._closedByUser &&
         event.code !== CLOSE_CODE_UNAUTHORIZED &&
+        event.code !== CLOSE_CODE_FORBIDDEN &&
         this.state !== "auth-error" &&
         this._hasResumableSession() &&
         (phase === "ready" || this._disconnectedAt > 0);
@@ -887,14 +945,36 @@ export class RelayV2MuxSession {
       if (event.code === CLOSE_CODE_UNAUTHORIZED || this.state === "auth-error") {
         const err = new Error("Access key rejected by host");
         err.code = "AUTH_FAILED";
-        this._setState("auth-error", { code: event.code });
+        this._setState("auth-error", {
+          code: event.code,
+          closeReason,
+          nodeFailoverEligible: false,
+        });
+        this._rejectReadyWaiters(err);
+        return;
+      }
+
+      if (event.code === CLOSE_CODE_FORBIDDEN) {
+        const err = new Error("Host disabled on relay");
+        err.code = "HOST_DISABLED";
+        this._setState("error", {
+          reason: "disabled",
+          closeReason: closeReason || "disabled",
+          code: event.code,
+          nodeFailoverEligible: false,
+        });
         this._rejectReadyWaiters(err);
         return;
       }
 
       if (drainDelayMs !== null) {
         const waitMs = Math.max(250, drainDelayMs);
-        this._scheduleReconnect(waitMs, "draining", { code: event.code, retryInMs: waitMs });
+        this._scheduleReconnect(waitMs, "draining", {
+          code: event.code,
+          closeReason,
+          retryInMs: waitMs,
+          nodeFailoverEligible: true,
+        });
         return;
       }
 
@@ -906,25 +986,50 @@ export class RelayV2MuxSession {
         const offlineWait = Math.max(backoff, 1500);
         this._scheduleReconnect(offlineWait, "offline", {
           code: event.code,
+          closeReason,
           retryInMs: offlineWait,
+          nodeFailoverEligible: true,
         });
         return;
       }
       if (event.code === CLOSE_CODE_TOO_MANY) {
-        this._scheduleReconnect(Math.max(backoff, 4000), "error", {
-          reason: "too-many",
+        const isNodeMonthlyQuota =
+          lowerCloseReason === "monthly_quota_draining" ||
+          lowerCloseReason === "monthly_quota_exceeded";
+        const reason = isNodeMonthlyQuota
+          ? lowerCloseReason
+          : lowerCloseReason === "daily_quota_exceeded"
+            ? "daily_quota_exceeded"
+            : "too-many";
+        const waitMs = Math.max(backoff, 4000);
+        this._scheduleReconnect(waitMs, "error", {
+          reason,
+          closeReason,
           code: event.code,
-          retryInMs: Math.max(backoff, 4000),
+          retryInMs: waitMs,
+          nodeFailoverEligible: isNodeMonthlyQuota,
         });
         return;
       }
+      const preUpgradeFailure = !opened;
       this._scheduleReconnect(backoff, "reconnecting", {
         code: event.code,
-        reason: event.reason || "disconnected",
+        reason: closeReason || "disconnected",
+        closeReason,
         retryInMs: backoff,
         resumable: preserve,
+        preUpgradeFailure,
+        nodeFailoverEligible: !preserve || preUpgradeFailure,
       });
     };
+
+    if (prePairedWs) {
+      this._setState("handshaking", {
+        pairedCdnBaseUrl: this.pairedCdnBaseUrl,
+        resuming: false,
+      });
+      startFullHandshake();
+    }
   }
 
   _scheduleReconnect(delayMs, stateName, detail) {

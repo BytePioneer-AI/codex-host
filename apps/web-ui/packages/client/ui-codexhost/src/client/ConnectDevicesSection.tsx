@@ -376,6 +376,14 @@ function ShareThisComputerPanel({
             await refresh();
           });
         }}
+        onProbeRelayNodes={
+          adapter.accessToken.probeRelayNodes !== undefined
+            ? async () => {
+                await adapter.accessToken.probeRelayNodes?.();
+                await refresh();
+              }
+            : undefined
+        }
         onOpenV2Migration={
           adapter.accessToken.migrateToV2 !== undefined
             ? () => {

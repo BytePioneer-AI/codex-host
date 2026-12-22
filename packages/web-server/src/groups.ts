@@ -1080,6 +1080,19 @@ export class WebGroups {
               member: projectRemoteMember(peer.hostId, result.member),
             };
       this.recordRoomVisibility(projected.room);
+      if (peer !== undefined) {
+        const cached = this.remoteRoomsCache.get(peer.hostId);
+        if (cached !== undefined) {
+          this.remoteRoomsCache.set(
+            peer.hostId,
+            cached.some((room) => room.roomId === projected.room.roomId)
+              ? cached.map((room) =>
+                  room.roomId === projected.room.roomId ? projected.room : room,
+                )
+              : [...cached, projected.room],
+          );
+        }
+      }
       this.emitChangedAfterWrite(
         projected.room.roomId,
         watermark,

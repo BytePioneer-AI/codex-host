@@ -1999,18 +1999,43 @@ export class Workspaces {
       );
       if (native) return native;
       const workspace = this.require(request.workspaceId);
-      for (const other of this.state.items) {
-        if (other !== workspace && other.sessionIds.includes(request.sessionId)) {
-          other.sessionIds = other.sessionIds.filter((id) => id !== request.sessionId);
-          this.touch(other);
+      if (!this.state.items.includes(workspace))
+        throw new RpcError(
+          "workspace/not-found",
+          `Unknown local workspace ${request.workspaceId}`,
+          {
+            workspaceId: request.workspaceId,
+          },
+        );
+      const updatedAt = new Date().toISOString();
+      const updates = new Map<WorkspaceView, WorkspaceView>();
+      for (const item of this.state.items) {
+        if (item === workspace) {
+          updates.set(item, {
+            ...item,
+            sessionIds: insertSessionId(
+              item.sessionIds,
+              request.sessionId,
+              request.beforeSessionId,
+            ),
+            updatedAt,
+          });
+        } else if (item.sessionIds.includes(request.sessionId)) {
+          updates.set(item, {
+            ...item,
+            sessionIds: item.sessionIds.filter((id) => id !== request.sessionId),
+            updatedAt,
+          });
         }
       }
-      workspace.sessionIds = insertSessionId(
-        workspace.sessionIds,
-        request.sessionId,
-        request.beforeSessionId,
-      );
-      this.touch(workspace);
+      const before = this.list().map((item) => ({ ...item }));
+      this.data.writeJson(FILE, {
+        ...this.state,
+        items: this.state.items.map((item) => updates.get(item) ?? item),
+      });
+      // Keep existing Workspace references current after the complete move is saved.
+      for (const [item, next] of updates) Object.assign(item, next);
+      this.publishWorkspaceChanges(before);
       return { workspace };
     });
     const setMembership =

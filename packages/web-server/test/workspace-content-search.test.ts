@@ -62,7 +62,8 @@ test("searchWorkspaceContent finds matches, excludes .git/node_modules/binary/sy
 test("WebFileReferences registers codexhost/workspaceFiles/searchContent RPC with validation and scope guards", async () => {
   const root = await mkdtemp(join(tmpdir(), "ch-content-rpc-"));
   try {
-    await writeFile(join(root, "notes.md"), "hello workbench search\n", "utf8");
+    const body = "x".repeat(199);
+    await writeFile(join(root, "notes.md"), `hello workbench search\n😀${body}😀\n`, "utf8");
     const refs = new WebFileReferences((id) => (id === "s1" ? root : undefined));
     const rpc = new RpcRegistry();
     refs.register(rpc);
@@ -96,6 +97,30 @@ test("WebFileReferences registers codexhost/workspaceFiles/searchContent RPC wit
     assert.equal(invalid.ok, false);
     if (!invalid.ok) assert.equal(invalid.error.code, "gateway/bad-request");
 
+    const malformed = await Promise.all(
+      [`\ude00${body}`, `${body}\ud83d`].map((query) =>
+        rpc.dispatch(WORKSPACE_CONTENT_SEARCH_METHOD, {
+          args: { sessionId: "s1", query, caseSensitive: true },
+        }),
+      ),
+    );
+    assert.deepEqual(
+      malformed.map((result) => (result.ok ? result.value : result.error.code)),
+      ["gateway/bad-request", "gateway/bad-request"],
+    );
+
+    const query = `${body.slice(1)}😀`;
+    const exact = await rpc.dispatch(WORKSPACE_CONTENT_SEARCH_METHOD, {
+      args: { sessionId: "s1", query, caseSensitive: true },
+    });
+    assert.deepEqual(exact, {
+      ok: true,
+      value: {
+        matches: [{ path: "notes.md", line: 2, column: 4, preview: `…${query}` }],
+        truncated: false,
+      },
+    });
+
     refs.close();
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -123,5 +148,29 @@ test("searchWorkspaceContent maps case-insensitive column and preview offsets ba
     assert.equal(res2.matches[0]?.preview.includes("TargetHit_EndMarker"), true);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("long-line previews retain the match and never split a Unicode code point", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ch-content-preview-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const query = "start" + "x".repeat(163) + "end";
+  const padding = "a".repeat(250);
+  await writeFile(
+    join(root, "preview.txt"),
+    [
+      query + padding,
+      "😀" + "a".repeat(47) + "needle" + padding,
+      "needle" + "a".repeat(193) + "😀" + padding,
+    ].join("\n"),
+  );
+
+  const long = await searchWorkspaceContent(root, query);
+  assert.ok(long.matches[0]?.preview.startsWith(query));
+  const short = await searchWorkspaceContent(root, "needle");
+  assert.equal(short.matches.length, 2);
+  for (const { preview } of short.matches) {
+    assert.ok(preview.includes("needle"));
+    assert.ok(preview.isWellFormed());
   }
 });

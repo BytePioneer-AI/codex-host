@@ -10,6 +10,7 @@ import {
   type StateVector,
   type StateVectorKey,
 } from "@codexhost/shared-contracts/constants";
+import { GROUPS_CHANGED_EVENT } from "@codexhost/shared-contracts/group-chat";
 
 export type StateVectorListener = (snapshot: StateVector, key: StateVectorKey) => void;
 
@@ -87,7 +88,7 @@ const MODELS_EVENTS: ReadonlySet<string> = new Set([
 
 const EXTENSIONS_EVENTS: ReadonlySet<string> = new Set(["plugin-manager/changed"]);
 
-const GROUPS_EVENTS: ReadonlySet<string> = new Set(["codexhost/groups-changed"]);
+const GROUPS_EVENTS: ReadonlySet<string> = new Set([GROUPS_CHANGED_EVENT]);
 
 const PERMISSIONS_EVENTS: ReadonlySet<string> = new Set([
   "codexhost/remote-peer-ssh-auth-prompt",
@@ -156,6 +157,7 @@ export function stateVectorKeysForRealtimeEvent(event: {
 }): readonly StateVectorKey[] {
   if (event.type === "hello") return STATE_VECTOR_KEYS;
   if (event.type === "extensions-changed") return ["extensionsRev"];
+  if (event.type === "groups-changed") return ["groupsRev"];
   if (
     event.type === "harness-inspection-changed" ||
     event.type === "harness-accounts-changed" ||

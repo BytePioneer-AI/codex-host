@@ -256,6 +256,7 @@
 .sessionRow {
   --dsh-row-surface: var(--dsw-specific-sidebar-fill);
   position: relative;
+  isolation: isolate;
   z-index: 1;
   display: flex;
   align-items: center;
@@ -270,6 +271,15 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.rowSurface {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--dsh-row-surface);
+  pointer-events: none;
+}
+
 .projectRow:is(:focus-visible, :has(:focus-visible), .menuOpen),
 .sessionRow:is(:focus-visible, :has(:focus-visible), .menuOpen) {
   --dsh-row-surface: color-mix(
@@ -277,6 +287,12 @@
     var(--dsw-alias-label-primary) 4%,
     var(--dsw-specific-sidebar-fill)
   );
+}
+
+:global([role="tree"]:not([data-glide-active="true"]))
+  :is(.projectRow, .sessionRow):not(.selected):not([aria-current="location"]):not(.menuOpen):not(
+    [data-touch-dragging]
+  ):is(:focus-visible, :has(:focus-visible)) {
   background: var(--dsh-row-surface);
 }
 
@@ -286,7 +302,6 @@
     var(--dsw-alias-label-primary) 6%,
     var(--dsw-specific-sidebar-fill)
   );
-  background: var(--dsh-row-surface);
   color: var(--ch-sidebar-text-selected, var(--dsw-alias-label-primary));
   font-weight: 500;
 }
@@ -311,16 +326,16 @@
       var(--dsw-alias-label-primary) 4%,
       var(--dsw-specific-sidebar-fill)
     );
-    background: var(--dsh-row-surface);
   }
 
-  /* When the list's compositor glide capsule is active, let the pill paint
-     the hover fill so unselected rows glide smoothly without double-tinting. */
-  :global([role="tree"][data-glide-active="true"])
-    .projectRow:not([aria-current="location"]):not(.menuOpen)[data-hovered="true"],
-  :global([role="tree"][data-glide-active="true"])
-    .sessionRow:not(.selected):not(.menuOpen)[data-hovered="true"] {
-    background: transparent;
+  /* Fallback hover fill when the list's compositor glide capsule is inactive. */
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .projectRow:not([aria-current="location"]):not(.menuOpen):not(
+      [data-touch-dragging]
+    )[data-hovered="true"],
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .sessionRow:not(.selected):not(.menuOpen):not([data-touch-dragging])[data-hovered="true"] {
+    background: var(--dsh-row-surface);
   }
 
   :is(.projectRow[aria-current="location"], .sessionRow.selected)[data-hovered="true"] {
@@ -452,7 +467,6 @@
     var(--dsw-specific-sidebar-fill)
   );
   z-index: 2;
-  background: var(--dsh-row-surface);
   outline: 1px solid var(--dsw-alias-state-business-primary);
   outline-offset: -1px;
   box-shadow: var(--dsw-elevation-prominent);
@@ -1208,12 +1222,18 @@
    Hover alone stays clear; menu/press feedback is weaker than selection. */
 :global([data-phone-drawer]) :is(.projectRow, .sessionRow) {
   --dsh-row-surface: transparent;
-  background: var(--dsh-row-surface);
 }
 
 :global([data-phone-drawer])
   :is(.projectRow, .sessionRow):is(:active, :focus-visible, :has(:focus-visible), .menuOpen) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
+}
+
+:global([data-phone-drawer])
+  :is(.projectRow, .sessionRow):not(.selected):not([aria-current="location"]):not(.menuOpen):not(
+    [data-touch-dragging]
+  ):is(:active, :focus-visible, :has(:focus-visible)) {
+  background: var(--dsh-row-surface);
 }
 
 :global([data-phone-drawer]) :is(.projectRow[aria-current="location"], .sessionRow.selected) {

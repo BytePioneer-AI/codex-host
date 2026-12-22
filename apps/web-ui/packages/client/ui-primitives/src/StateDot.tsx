@@ -63,6 +63,7 @@ function pinSpinner(element: SVGSVGElement): void {
  * @param props.size - outer diameter in px; defaults to 14 for ongoing and 10 for solid states.
  * @param props.className - extra class for layout placement.
  * @param props.appearance - compact dot by default; step uses a filled check or hollow pending circle.
+ * @param props.inheritColor - when true on `ongoing`, inherit color from the enclosing control instead of forcing tertiary grey.
  * @returns the dot element (aria-hidden; pair with text for accessibility).
  */
 export function StateDot({
@@ -70,11 +71,13 @@ export function StateDot({
   size,
   className,
   appearance = "dot",
+  inheritColor = false,
 }: {
   state: StateDotState;
   size?: number | undefined;
   className?: string | undefined;
   appearance?: "dot" | "step";
+  inheritColor?: boolean | undefined;
 }) {
   const edge = size ?? (state === "ongoing" ? 14 : 10);
   if (state === "ongoing") {
@@ -83,6 +86,7 @@ export function StateDot({
         ref={syncSpinner}
         className={clsx(css.spinner, className)}
         data-state="ongoing"
+        data-inherit-color={inheritColor || undefined}
         width={edge}
         height={edge}
         viewBox="0 0 24 24"

@@ -160,6 +160,8 @@ export type QuotaNoticeHostProps = PropsRuntime<"shell.overlay"> &
 /** Product-owned application links and their directory presentation. */
 export interface ChatLinks {
   resolve: MarkdownLinkResolver;
+  /** Session-scoped link resolver so host-relative links inherit a remote Session's host. */
+  resolveForSession?: (sessionId: SessionId) => MarkdownLinkResolver;
   saveAs?: (sessionId: SessionId, path: string) => Promise<void>;
   describe?: (href: string) => { title: string; icon: ReactNode } | undefined;
   /** Resolve a Thread watch notice target on `hostId` (or `sessionId`'s host when omitted), loading its summary on demand when absent from the list. */
@@ -237,6 +239,11 @@ export interface MessageRewindReceipt {
   readonly interrupted?: boolean | undefined;
   readonly turnsRemoved?: number | undefined;
   readonly message?: string | undefined;
+}
+export interface MessageForkController {
+  readonly pendingSeq: number | null;
+  readonly error: { readonly seq: number; readonly message: string } | null;
+  fork(seq: number): void;
 }
 export interface MessageRewindController {
   readonly targets: ReadonlyMap<number, MessageRewindTarget>;
@@ -400,6 +407,7 @@ export interface ChatNodeOwnerProps {
   openFile: (path: string, options?: OpenFileOptions) => void;
   inspectCall: ((callId: ToolCallId) => void) | undefined;
   forkAt?: ((seq: number) => Promise<void>) | undefined;
+  messageFork?: MessageForkController | undefined;
   handoffAt?: ((seq: number) => void) | undefined;
   bringToMain?: ((text: string) => boolean) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;

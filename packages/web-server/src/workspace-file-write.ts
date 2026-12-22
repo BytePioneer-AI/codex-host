@@ -65,6 +65,32 @@ const DEFAULT_FS_OPS: WorkspaceFileWriteFsOps = {
   platform: process.platform,
 };
 
+// Shared by all workspace file writes in this Web server process.
+const fileOperationTails = new Map<string, Promise<void>>();
+
+async function withFileLock<T>(
+  realPath: string,
+  platform: NodeJS.Platform,
+  signal: AbortSignal | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  const normalized = pathOpsFor(platform).normalize(realPath);
+  const key = platform === "win32" ? normalized.toLowerCase() : normalized;
+  const previous = fileOperationTails.get(key);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  fileOperationTails.set(key, promise);
+  try {
+    await previous;
+    if (signal?.aborted) {
+      throw new RpcError("gateway/cancelled", "The request was cancelled.");
+    }
+    return await work();
+  } finally {
+    resolve();
+    if (fileOperationTails.get(key) === promise) fileOperationTails.delete(key);
+  }
+}
+
 type PathOps = typeof posix | typeof win32;
 
 function pathOpsFor(platform: NodeJS.Platform): PathOps {
@@ -394,6 +420,15 @@ async function readCurrentFileSnapshot(
 ): Promise<FileSnapshot> {
   let handle: FileHandle | undefined;
   try {
+    // A queued write may have waited while a target's parent was replaced by a symlink.
+    const pathOps = pathOpsFor(fsOps.platform);
+    if (!(await hasNoSymlinkComponentsFromRoot(pathOps.dirname(realPath), pathOps, fsOps))) {
+      throw new RpcError(
+        "workspace-file/outside-workspace",
+        `"${displayPath}" is outside the workspace`,
+        { path: displayPath },
+      );
+    }
     const preStat = await fsOps.lstat(realPath, { bigint: true });
     if (preStat.isSymbolicLink() || !preStat.isFile()) {
       const kind = statKind(preStat);
@@ -628,7 +663,10 @@ export async function writeConfinedWorkspaceFile(input: {
     ...(input.signal ? { signal: input.signal } : {}),
   });
 
-  const current = await readCurrentFileSnapshot(realPath, input.path, fsOps, input.signal);
+  // Read the baseline under the same lock so another save cannot rename between lstat and open.
+  const current = await withFileLock(realPath, fsOps.platform, input.signal, () =>
+    readCurrentFileSnapshot(realPath, input.path, fsOps, input.signal),
+  );
 
   if (input.force !== true) {
     const versionMismatch =
@@ -656,34 +694,45 @@ export async function writeConfinedWorkspaceFile(input: {
     throw new RpcError("gateway/cancelled", "The request was cancelled.");
   }
 
-  // Re-verify target is still not a symlink and check once more for concurrent external changes.
-  const preCommit = await readCurrentFileSnapshot(realPath, input.path, fsOps, input.signal);
-  if (input.force !== true && preCommit.version !== current.version) {
-    return {
-      ok: false,
-      conflict: true,
-      currentVersion: preCommit.version,
-      currentSha256: preCommit.sha256,
-      ...(preCommit.utf8Text !== undefined ? { currentContent: preCommit.utf8Text } : {}),
-      bytes: Number(preCommit.stat.size),
-      mtimeMs: Number(preCommit.stat.mtimeMs),
-    };
-  }
-  assertEditableTextTarget(preCommit, input.path);
-
-  const afterStat = await writeAtomicFile(
+  // Keep the final snapshot, atomic replacement and resulting version in one critical section.
+  return withFileLock<WorkspaceFileWriteResult>(
     realPath,
-    contentBuffer,
-    Number(preCommit.stat.mode),
-    fsOps,
+    fsOps.platform,
+    input.signal,
+    async () => {
+      // Re-verify target is still not a symlink and check once more for concurrent external changes.
+      const preCommit = await readCurrentFileSnapshot(realPath, input.path, fsOps, input.signal);
+      if (input.force !== true && preCommit.version !== current.version) {
+        return {
+          ok: false,
+          conflict: true,
+          currentVersion: preCommit.version,
+          currentSha256: preCommit.sha256,
+          ...(preCommit.utf8Text !== undefined ? { currentContent: preCommit.utf8Text } : {}),
+          bytes: Number(preCommit.stat.size),
+          mtimeMs: Number(preCommit.stat.mtimeMs),
+        };
+      }
+      assertEditableTextTarget(preCommit, input.path);
+      if (input.signal?.aborted) {
+        throw new RpcError("gateway/cancelled", "The request was cancelled.");
+      }
+
+      const afterStat = await writeAtomicFile(
+        realPath,
+        contentBuffer,
+        Number(preCommit.stat.mode),
+        fsOps,
+      );
+      return {
+        ok: true,
+        version: workspaceFileVersionOf(afterStat),
+        sha256: sha256Hex(contentBuffer),
+        bytes: Number(afterStat.size),
+        mtimeMs: Number(afterStat.mtimeMs),
+      };
+    },
   );
-  return {
-    ok: true,
-    version: workspaceFileVersionOf(afterStat),
-    sha256: sha256Hex(contentBuffer),
-    bytes: Number(afterStat.size),
-    mtimeMs: Number(afterStat.mtimeMs),
-  };
 }
 
 /** Register `codexhost/workspaceFiles/write` on the Web server's RPC registry. */

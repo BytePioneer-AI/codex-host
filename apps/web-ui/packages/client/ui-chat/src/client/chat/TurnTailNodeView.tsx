@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ChatNodeViewProps, TurnTailOwnerProps } from "../contract/slots.ts";
 import { MessageIconActions } from "./MessageIconActions.tsx";
@@ -39,6 +39,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   readOnly,
   openFile,
   forkAt,
+  messageFork,
   handoffAt,
   bringToMain,
   loadTurnDiffs,
@@ -50,8 +51,15 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
 }: TurnTailNodeViewProps) {
   const historyReady = useSession((snapshot) => snapshot.openState === "open");
   const forking = useRef(false);
-  const [forkPending, setForkPending] = useState(false);
-  const [forkError, setForkError] = useState<string>();
+  const mounted = useRef(true);
+  const [localForkPending, setLocalForkPending] = useState(false);
+  const [localForkError, setLocalForkError] = useState<string>();
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
   const data = node.data;
   const nodeStore = useChat((snapshot) => snapshot.nodes);
   const hasLaterChatNode = useChat(
@@ -93,6 +101,19 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
       ? null
       : renderSlot("conversation.chat.assistant-actions", { messageId });
   const replyText = assistantText(closing.blocks);
+  const canFork = messageFork !== undefined || forkAt !== undefined;
+  const branchPending =
+    messageFork !== undefined ? messageFork.pendingSeq === data.seq : localForkPending;
+  const branchDisabled =
+    messageFork !== undefined
+      ? messageFork.pendingSeq !== null && messageFork.pendingSeq !== data.seq
+      : false;
+  const forkError =
+    messageFork !== undefined
+      ? messageFork.error?.seq === data.seq
+        ? messageFork.error.message
+        : undefined
+      : localForkError;
   return (
     <div
       className={css.root}
@@ -120,26 +141,33 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
         // The branch action owns boundary resolution: it sends the real
         // turn/end seq it already has, and the Host cuts exactly there.
         onBranch={
-          forkAt === undefined
+          !canFork
             ? undefined
             : () => {
-                if (forking.current || !historyReady) return;
+                if (!historyReady) return;
+                if (messageFork !== undefined) {
+                  messageFork.fork(data.seq);
+                  return;
+                }
+                if (forkAt === undefined || forking.current) return;
                 forking.current = true;
-                setForkPending(true);
-                setForkError(undefined);
-                void forkAt(data.seq)
+                setLocalForkPending(true);
+                setLocalForkError(undefined);
+                void Promise.resolve()
+                  .then(() => forkAt(data.seq))
                   .catch((error: unknown) => {
-                    setForkError(error instanceof Error ? error.message : String(error));
+                    if (!mounted.current) return;
+                    setLocalForkError(error instanceof Error ? error.message : String(error));
                   })
                   .finally(() => {
                     forking.current = false;
-                    setForkPending(false);
+                    if (mounted.current) setLocalForkPending(false);
                   });
               }
         }
-        branchUnavailable={
-          !historyReady || forkPending || data.branchUnavailable || hasLaterChatNode
-        }
+        branchPending={branchPending}
+        branchDisabled={branchDisabled}
+        branchUnavailable={!historyReady || data.branchUnavailable || hasLaterChatNode}
         onHandoff={
           handoffAt === undefined
             ? undefined
@@ -154,7 +182,9 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
         t={t}
       />
       {forkError !== undefined && (
-        <p role="alert">{t("message.branchFailed", { message: forkError })}</p>
+        <p role="alert" className={css.forkError}>
+          {t("message.branchFailed", { message: forkError })}
+        </p>
       )}
     </div>
   );

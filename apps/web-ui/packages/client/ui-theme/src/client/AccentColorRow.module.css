@@ -1,4 +1,4 @@
-/* Accent-color preference row: compact swatch trigger with expandable ColorPickerPanel. */
+/* Accent-color preference row: compact swatch trigger with anchored ColorPickerPanel popover. */
 
 .wrapper {
   display: flex;
@@ -41,23 +41,26 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-width: 100px;
-  max-width: 180px;
+  min-width: 96px;
+  max-width: 176px;
   height: 34px;
-  padding: 0 12px;
+  padding: 0 10px;
   box-sizing: border-box;
-  border: 0;
-  border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-bg-module-platform);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--dsw-control-shadow);
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: var(--dsw-font-xs-13-font-size);
+  font-weight: 500;
   line-height: var(--dsw-font-xs-13-line-height);
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
     box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
     transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
@@ -65,14 +68,20 @@
 
 .trigger:active {
   background: var(--dsw-alias-interactive-bg-active);
+  box-shadow: var(--dsw-control-shadow-active);
   transform: scale(var(--dsw-press-scale));
 }
 
-.trigger:focus-visible,
 .triggerOpen {
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.trigger:focus-visible {
   outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
   box-shadow: 0 0 0 var(--dsw-focus-ring-width)
-    color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent);
 }
 
 .triggerLabel {
@@ -84,11 +93,19 @@
   text-align: left;
 }
 
+.triggerLabelHex {
+  font-family: var(--ds-font-family-code);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+}
+
 .swatch {
   flex: none;
   width: 14px;
   height: 14px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent);
 }
 
@@ -105,27 +122,24 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.panelTray {
-  padding: 16px 14px 14px;
-  margin: 0 0 14px;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-  animation: accentTrayEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
-}
-
-@keyframes accentTrayEnter {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+.popover {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  padding: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .trigger:hover {
+    border-color: var(--dsw-alias-border-l3);
     background: var(--dsw-alias-interactive-bg-hover);
   }
 }
@@ -141,18 +155,23 @@
   }
 
   .trigger {
-    min-height: 34px;
-    height: 34px;
-    padding: 0 12px;
+    min-height: 36px;
+    height: 36px;
+    padding: 0 11px;
+  }
+}
+
+@media (pointer: coarse) {
+  .trigger {
+    min-height: 44px;
+    height: 44px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .trigger,
-  .chevron,
-  .panelTray {
+  .chevron {
     transition: none;
-    animation: none;
   }
 
   .trigger:active {

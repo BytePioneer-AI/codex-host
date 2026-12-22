@@ -46,7 +46,10 @@ import {
 import { useGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
 import type { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
-import type { FormattedGroupSystemNotice } from "./group-system-notice.ts";
+import type {
+  FormattedGroupSystemNotice,
+  InlineSteerReceiptSummary,
+} from "./group-system-notice.ts";
 import { formatMessageClock } from "./derive.ts";
 import type { GroupPreviewImageState } from "./GroupLinkMenu.tsx";
 import {
@@ -203,6 +206,7 @@ export function formatGroupPrivateVisibilityLabel(
 
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
+  readonly deliveryReceipt?: InlineSteerReceiptSummary | undefined;
   readonly privateVisibilityLabel?: string | undefined;
   readonly interactionAnswerMemberName?: string | undefined;
   readonly systemNotice?: FormattedGroupSystemNotice | undefined;
@@ -245,6 +249,7 @@ export interface GroupTimelineRowProps {
 
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
+  deliveryReceipt,
   privateVisibilityLabel,
   interactionAnswerMemberName,
   systemNotice,
@@ -357,6 +362,19 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   }
 
   const clock = formatMessageClock(msg.createdAt);
+  const receiptNodes =
+    deliveryReceipt && deliveryReceipt.parts.length > 0
+      ? deliveryReceipt.parts.map((part, idx) => (
+          <span
+            key={idx}
+            className={part.isError ? css.deliveryReceiptError : undefined}
+            data-group-steer-receipt={part.isError ? "error" : "ok"}
+          >
+            {clock || idx > 0 ? " · " : ""}
+            {part.text}
+          </span>
+        ))
+      : null;
   const replyQuoteNode =
     msg.replyToSeq !== undefined && replyToSender !== undefined ? (
       <div className={css.replyQuote}>
@@ -610,7 +628,12 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             </div>
           )
         )}
-        {clock && <div className={css.userMeta}>{clock}</div>}
+        {(clock || receiptNodes) && (
+          <div className={css.userMeta}>
+            {clock}
+            {receiptNodes}
+          </div>
+        )}
       </div>
     );
   }
@@ -662,7 +685,12 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
             </span>
           )}
-          {clock && <span className={css.msgTime}>· {clock}</span>}
+          {(clock || receiptNodes) && (
+            <span className={css.msgTime}>
+              · {clock}
+              {receiptNodes}
+            </span>
+          )}
           {(msg.durationMs !== undefined || resolvedThreadId !== undefined) && (
             <span className={css.msgWorkMeta}>
               {msg.durationMs !== undefined && (
@@ -723,6 +751,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             onOpenExternalLink={onOpenExternalLink}
             onOpenFileLink={onOpenFileLink}
             onOpenContextMenu={onOpenContextMenu}
+            onJumpThread={onJumpThread}
           />
           {draftStore !== undefined && (
             <GroupResponseAnnotationMarks

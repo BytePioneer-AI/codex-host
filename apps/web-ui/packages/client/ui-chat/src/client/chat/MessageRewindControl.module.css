@@ -4,17 +4,16 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   padding: 0;
-  width: calc(26px + var(--dsh-content-font-delta, 0px));
-  height: calc(26px + var(--dsh-content-font-delta, 0px));
+  width: calc(28px + var(--dsh-content-font-delta, 0px));
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
   border-radius: var(--dsw-radius-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    transform 100ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .action:hover:not([aria-disabled="true"]) {
@@ -22,8 +21,10 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.action:active:not([aria-disabled="true"]) {
-  transform: scale(0.92);
+.action:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 .action[data-open="true"] {
@@ -37,8 +38,14 @@
 }
 
 .action svg {
-  width: calc(14px + var(--dsh-content-font-delta, 0px));
-  height: calc(14px + var(--dsh-content-font-delta, 0px));
+  display: block;
+  width: calc(16px + var(--dsh-content-font-delta, 0px));
+  height: calc(16px + var(--dsh-content-font-delta, 0px));
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.action:active:not([aria-disabled="true"]) svg {
+  transform: scale(0.9);
 }
 
 @media (pointer: coarse) {
@@ -153,6 +160,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .action,
+  .action svg,
   .popover {
     animation: none;
     transition: none;

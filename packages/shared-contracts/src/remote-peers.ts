@@ -74,6 +74,9 @@ export const remotePeerTransportKindSchema = z.enum([
 ]);
 export type RemotePeerTransportKind = z.infer<typeof remotePeerTransportKindSchema>;
 
+export const remotePeerRelayV2TrustDomainSchema = z.enum(["official", "self-hosted"]);
+export type RemotePeerRelayV2TrustDomain = z.infer<typeof remotePeerRelayV2TrustDomainSchema>;
+
 export const remotePeerRelayV2ConfigSchema = z.object({
   relayUrl: z.string().trim().min(1).max(1024),
   hostId: z.string().regex(/^[a-z2-7]{26}$/),
@@ -81,6 +84,7 @@ export const remotePeerRelayV2ConfigSchema = z.object({
     .string()
     .regex(/^[A-Za-z0-9_-]{43}$/)
     .optional(),
+  trustDomain: remotePeerRelayV2TrustDomainSchema.optional(),
 });
 export type RemotePeerRelayV2Config = z.infer<typeof remotePeerRelayV2ConfigSchema>;
 

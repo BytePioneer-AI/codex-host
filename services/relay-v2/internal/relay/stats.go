@@ -1020,6 +1020,15 @@ func (l *StatsLedger) liveBpsLocked(now time.Time) (uploadBps, downloadBps, tota
 	return uploadBps, downloadBps, totalBps
 }
 
+// CurrentTotalBps returns the current rolling-window bidirectional throughput in bytes/sec.
+func (l *StatsLedger) CurrentTotalBps() int64 {
+	now := l.now()
+	l.mu.Lock()
+	_, _, totalBps := l.liveBpsLocked(now)
+	l.mu.Unlock()
+	return totalBps
+}
+
 // Snapshot builds a consistent stats snapshot for /api/stats or the aggregate-only status page.
 func (l *StatsLedger) Snapshot(opts SnapshotOptions) StatsSnapshot {
 	days := opts.Days

@@ -61,8 +61,10 @@ import {
 } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
+import { useMessageFork } from "./use-message-fork.ts";
 import { SelectionActions } from "./SelectionActions.tsx";
 import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
+import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffHistory } from "./HandoffHistory.tsx";
@@ -497,6 +499,7 @@ export function ChatView({
     hasActiveEdit: messageEditing.draft !== null,
     onPendingSeqChange: setRewindPendingSeq,
   });
+  const messageFork = useMessageFork({ sessionId, forkAt });
   const editNodeVisible =
     messageEditing.draft !== null &&
     order.some((key) => {
@@ -756,6 +759,8 @@ export function ChatView({
   const virtualItems = scroll.virtualizer.getVirtualItems();
   const totalSize = scroll.virtualizer.getTotalSize();
 
+  useAssistantReplyHoverReveal(scroll.columnRef, sessionId);
+
   const renderVirtualRowContent = (row: ChatVirtualRow): ReactNode => {
     switch (row.kind) {
       case "handoff":
@@ -803,6 +808,7 @@ export function ChatView({
             openSkill={openSkill}
             inspectCall={inspectCall}
             forkAt={forkAt}
+            messageFork={messageFork}
             handoffAt={handoffEnabled ? openHandoffAt : undefined}
             loadTurnDiffs={loadTurnDiffs}
             messageEditing={messageEditing}
@@ -831,6 +837,7 @@ export function ChatView({
             openSkill={openSkill}
             inspectCall={inspectCall}
             forkAt={forkAt}
+            messageFork={messageFork}
             handoffAt={handoffEnabled ? openHandoffAt : undefined}
             loadTurnDiffs={loadTurnDiffs}
             messageEditing={messageEditing}

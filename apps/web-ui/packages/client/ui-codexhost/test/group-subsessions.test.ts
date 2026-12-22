@@ -34,6 +34,7 @@ function makeRoom(
   members: ReadonlyArray<{
     readonly memberId: string;
     readonly threadId: string;
+    readonly hostId?: GroupRoom["members"][number]["hostId"];
     readonly formerThreadIds?: string[];
     readonly displayName?: string;
     readonly status?: "active" | "muted" | "removed";
@@ -59,6 +60,7 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
       ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.displayName ?? member.memberId,
@@ -794,5 +796,84 @@ describe("group delegated subsession derivation", () => {
       threadHarnessName: "Codex",
     });
     expect(derived.items[1]?.threadRoleSnapshot).toBeUndefined();
+  });
+
+  it("tracks remote member delegated subsessions, former-seat activity, hidden sets, and return origin inside a local mixed room", () => {
+    const remoteHostId = "remote-peer:peer-1";
+    const remoteMemberId = `web-remote:${Buffer.from(JSON.stringify([remoteHostId, "t-rem"])).toString("base64url")}`;
+    const remoteFormerId = `web-remote:${Buffer.from(JSON.stringify([remoteHostId, "t-rem-old"])).toString("base64url")}`;
+    const remoteChildId = `web-remote:${Buffer.from(JSON.stringify([remoteHostId, "t-rem-child"])).toString("base64url")}`;
+    const remoteGrandchildId = `web-remote:${Buffer.from(JSON.stringify([remoteHostId, "t-rem-grand"])).toString("base64url")}`;
+
+    const makeMixedRoom = (remoteVisible: boolean) =>
+      makeRoom("room-local-mixed", "Mixed Squad", [
+        { memberId: "m-local", threadId: "t-local", displayName: "Local", showInSidebar: false },
+        {
+          memberId: "m-remote",
+          threadId: remoteMemberId,
+          hostId: remoteHostId,
+          formerThreadIds: [remoteFormerId],
+          displayName: "Remote Peer 1",
+          showInSidebar: remoteVisible,
+        },
+      ]);
+
+    const list = makeList([
+      makeSummary("t-local", { title: "Local Root" }),
+      makeSummary("t-local-child", { title: "Local Child", parent: "t-local" }),
+      makeSummary(remoteMemberId, { title: "Remote Root", hostId: remoteHostId }),
+      makeSummary(remoteFormerId, {
+        title: "Remote Former Root",
+        hostId: remoteHostId,
+        running: true,
+      }),
+      makeSummary(remoteChildId, {
+        title: "Remote Child",
+        parent: remoteMemberId,
+        hostId: remoteHostId,
+        running: true,
+      }),
+      makeSummary(remoteGrandchildId, {
+        title: "Remote Grandchild",
+        parent: remoteChildId,
+        hostId: remoteHostId,
+      }),
+      // Cross-host collision with another peer must not be attributed.
+      makeSummary("collision-other-peer", {
+        title: "Wrong Peer Child",
+        parent: remoteMemberId,
+        hostId: "remote-peer:peer-2",
+        running: true,
+      }),
+    ]);
+
+    const hiddenRoom = makeMixedRoom(false);
+    const hiddenIds = collectHiddenGroupThreadIds([hiddenRoom], list);
+    expect([...hiddenIds].sort()).toEqual(
+      ["t-local", "t-local-child", remoteChildId, remoteGrandchildId, remoteMemberId].sort(),
+    );
+
+    const visibleRoom = makeMixedRoom(true);
+    const hiddenOnlyLocal = collectHiddenGroupThreadIds([visibleRoom], list);
+    expect([...hiddenOnlyLocal].sort()).toEqual(["t-local", "t-local-child"]);
+
+    const delegated = deriveRoomDelegatedThreads(hiddenRoom, list, new Map());
+    expect(delegated.items.map((item) => item.threadId).sort()).toEqual(
+      ["t-local-child", remoteChildId, remoteGrandchildId].sort(),
+    );
+    expect(delegated.activeSubsessionsByMember["m-remote"]).toEqual({
+      totalCount: 2,
+      runningCount: 1,
+      needsYouCount: 0,
+      activeCount: 1,
+    });
+
+    const activity = deriveRoomActivity(hiddenRoom, list, new Map());
+    // 1 running delegated child (remoteChildId) + 1 running former remote seat (remoteFormerId)
+    expect(activity.runningCount).toBe(2);
+
+    const origin = resolveThreadGroupOrigin([hiddenRoom], SessionId(remoteGrandchildId), list);
+    expect(origin?.room.roomId).toBe("room-local-mixed");
+    expect(origin?.delegatedByMember?.memberId).toBe("m-remote");
   });
 });

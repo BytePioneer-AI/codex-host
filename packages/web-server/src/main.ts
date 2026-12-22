@@ -948,6 +948,9 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
       url: tailscale.url,
     });
   }
+  if (relay.isOfficialV2DirectoryAllowed()) {
+    void relay.refreshV2Nodes(options?.forceRefresh === true);
+  }
   return {
     host,
     access: {

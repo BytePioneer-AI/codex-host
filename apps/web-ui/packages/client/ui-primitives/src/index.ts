@@ -49,6 +49,8 @@ export type {
 export { MenuSurface } from "./MenuSurface.tsx";
 export type { MenuSurfaceProps } from "./MenuSurface.tsx";
 export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
+export { BottomSheet } from "./BottomSheet.tsx";
+export type { BottomSheetProps } from "./BottomSheet.tsx";
 export { Modal } from "./Modal.tsx";
 export { RiskConfirmation } from "./RiskConfirmation.tsx";
 export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";
@@ -388,7 +390,10 @@ export {
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureExactBlockHeight,
+  measureVirtualRowHeight,
   OLDER_HISTORY_PREFETCH_PX,
+  readResizeObserverBoxSize,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
 } from "./chat-scroll/virtual-helpers.ts";
+export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";

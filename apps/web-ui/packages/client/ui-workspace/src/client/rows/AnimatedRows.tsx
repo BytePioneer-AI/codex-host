@@ -98,6 +98,7 @@ function isHoverPointer(pointerType: string): boolean {
 export class AnimatedRows extends Component<AnimatedRowsProps> {
   private armed = false;
   private readonly localList = createRef<HTMLDivElement>();
+  private readonly content = createRef<HTMLDivElement>();
   private readonly overlay = createRef<HTMLDivElement>();
   private readonly glidePill = createRef<HTMLDivElement>();
   private readonly movements = new Map<HTMLElement, Animation>();
@@ -407,8 +408,9 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   private positionGlide(row: HTMLElement | null): void {
     const list = this.list.current;
+    const content = this.content.current;
     const pill = this.glidePill.current;
-    if (list === null || pill === null || row === null || !list.contains(row)) {
+    if (list === null || content === null || pill === null || row === null || !list.contains(row)) {
       this.hideGlide();
       return;
     }
@@ -420,14 +422,14 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     if (this.movements.has(row)) return;
     if (this.glideTarget === row && this.glideVisible) return;
 
-    const listRect = list.getBoundingClientRect();
+    const contentRect = content.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
     if (rowRect.width <= 0 || rowRect.height <= 0) {
       this.hideGlide();
       return;
     }
-    const x = Math.round(rowRect.left - listRect.left + list.scrollLeft);
-    const y = Math.round(rowRect.top - listRect.top + list.scrollTop);
+    const x = Math.round(rowRect.left - contentRect.left);
+    const y = Math.round(rowRect.top - contentRect.top);
     const w = Math.round(rowRect.width);
     const h = Math.round(rowRect.height);
     const radius = getComputedStyle(row).borderRadius;
@@ -563,8 +565,10 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
             this.armed = true;
           }}
         >
-          <div ref={this.glidePill} className={css.glidePill} aria-hidden="true" />
-          {this.props.children}
+          <div ref={this.content} className={css.content}>
+            <div ref={this.glidePill} className={css.glidePill} aria-hidden="true" />
+            {this.props.children}
+          </div>
         </div>
         <div ref={this.overlay} className={css.exits} aria-hidden="true" />
       </>

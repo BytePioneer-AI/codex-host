@@ -65,7 +65,12 @@ import {
   GroupTimelineRow,
   type GroupTimelineMemberVisual,
 } from "./GroupTimelineRow.tsx";
-import { formatGroupSystemNotice } from "./group-system-notice.ts";
+import {
+  collectInlineSteerReceipts,
+  extractInlineSteerReceipt,
+  formatGroupSystemNotice,
+  type GroupSteerReceiptRecord,
+} from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import {
   groupAnnotationLabels,
@@ -112,6 +117,8 @@ export interface GroupTimelineProps {
   readonly preview?: MemberPreviewControl | undefined;
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
+  readonly steerReceiptsBySeq?:
+    Readonly<Record<number, readonly GroupSteerReceiptRecord[]>> | undefined;
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
@@ -185,6 +192,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   preview,
   room,
   messages,
+  steerReceiptsBySeq,
   hasMore,
   loadingOlder,
   liveEntries,
@@ -219,6 +227,15 @@ export const GroupTimeline = memo(function GroupTimeline({
     () => filterGroupMessages(messages, activeFilterIds),
     [messages, activeFilterIds],
   );
+  const displayMessages = useMemo(() => {
+    const foldableTargetSeqs = new Set(
+      filteredMessages.filter((row) => row.senderType !== "system").map((row) => row.seq),
+    );
+    return filteredMessages.filter((msg) => {
+      const inlineReceipt = extractInlineSteerReceipt(msg, t);
+      return !(inlineReceipt !== null && foldableTargetSeqs.has(inlineReceipt.targetSeq));
+    });
+  }, [filteredMessages, t]);
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -227,7 +244,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     roomId: room.roomId,
     viewKey,
     isFilterActive,
-    messages: filteredMessages,
+    messages: displayMessages,
     allMessages: messages,
     activeFilterIds,
     matchesFilter: matchesSenderFilter,
@@ -633,6 +650,16 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [room, isRemoteRoom, workspacesSnapshot, peersByHostId]);
 
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
+  const inlineSteerReceipts = useMemo(
+    () =>
+      collectInlineSteerReceipts({
+        messages,
+        room,
+        recordedReceiptsBySeq: steerReceiptsBySeq,
+        t,
+      }),
+    [messages, room, steerReceiptsBySeq, t],
+  );
 
   useLayoutEffect(() => {
     if (!isFilterActive) return;
@@ -851,6 +878,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     return (
       <GroupTimelineRow
         msg={msg}
+        deliveryReceipt={inlineSteerReceipts.get(msg.seq)}
         privateVisibilityLabel={privateVisibilityLabel}
         interactionAnswerMemberName={interactionAnswerMemberName}
         systemNotice={systemNotice}
@@ -965,13 +993,13 @@ export const GroupTimeline = memo(function GroupTimeline({
               </div>
             )}
 
-            {filteredMessages.length > 0 && (
+            {displayMessages.length > 0 && (
               <>
                 {beforeSpacerHeight > 0 && (
                   <div style={{ height: beforeSpacerHeight }} aria-hidden="true" />
                 )}
                 {virtualItems.map((virtualItem, i) => {
-                  const msg = filteredMessages[virtualItem.index];
+                  const msg = displayMessages[virtualItem.index];
                   if (msg === undefined) return null;
                   return (
                     <div

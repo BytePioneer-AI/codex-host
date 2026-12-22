@@ -1833,8 +1833,11 @@
 
 .userMeta {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+  max-width: 100%;
   padding-right: 4px;
   font-size: 11.5px;
   color: var(--dsw-alias-label-tertiary);
@@ -1905,6 +1908,11 @@
 .msgTime {
   font-size: 11.5px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.deliveryReceiptError {
+  color: var(--dsw-alias-state-error-primary, var(--dsw-alias-label-primary));
+  font-weight: 500;
 }
 
 .msgWorkMeta {
@@ -3747,6 +3755,422 @@
   color: var(--dsw-alias-state-warn-secondary);
 }
 
+/* ==================== Mobile Plan B Header (<= 720px) ==================== */
+
+.headerMobilePlanB {
+  gap: 4px;
+  padding: calc(7px + env(safe-area-inset-top)) 10px 7px 8px;
+}
+
+.mobileHeaderRow1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 40px;
+  min-width: 0;
+  padding-inline-end: max(0px, calc(var(--dsh-frame-trailing-clearance, 0px) - 10px));
+}
+
+.mobileHeaderLeft {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-inline-start: max(38px, calc(var(--dsh-frame-leading-clearance, 58px) - 20px));
+}
+
+.mobileIdentityBtn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 40px;
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-app-region: no-drag;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.mobileIdentityBtn::after {
+  content: "";
+  position: absolute;
+  inset-block: -2px;
+  inset-inline: 0;
+}
+
+.mobileIdentityBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.mobileIdentityBtn:active {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.mobileIdentityBtn:focus-visible,
+.mobileGhostBtn:focus-visible,
+.mobileMemberChip:focus-visible,
+.mobileFilterPill:focus-visible,
+.mobileFilterClearBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.mobileTitleStack {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mobileTitleLine {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mobileRoomTitle {
+  margin: 0;
+  font-size: var(--dsw-font-s-14-font-size);
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.mobileTitleChevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.mobileSubtitle {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobileSubBase {
+  flex: none;
+}
+
+.mobileSubSegmentWrap {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.mobileSubNoShrink {
+  flex: none;
+}
+
+.mobileSubSep {
+  flex: none;
+  margin-inline: 4px;
+  opacity: 0.7;
+}
+
+.mobileSubSegment {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobileSubAccent {
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 550;
+}
+
+.mobileSubWarn {
+  color: var(--dsw-alias-state-warn-label);
+  font-weight: 600;
+}
+
+:global(body[data-ds-dark-theme]) .mobileSubWarn {
+  color: var(--dsw-alias-state-warn-secondary);
+}
+
+.mobileHeaderRight {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+
+.mobileGhostBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  flex: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.mobileGhostBtn::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+
+.mobileGhostBtn:hover,
+.mobileGhostBtnActive {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.mobileControlsAlertDot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-pill);
+  border: 1.5px solid var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-state-warn-primary);
+  pointer-events: none;
+}
+
+/* Plan B Row 2: Borderless compact member strip + right-pinned Filter pill */
+
+.mobileHeaderRow2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding-inline-start: 4px;
+  min-width: 0;
+}
+
+.mobileMemberStrip {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 6px 14px 6px 0;
+  margin-block: -6px;
+  -webkit-overflow-scrolling: touch;
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+}
+
+.mobileMemberStrip::-webkit-scrollbar {
+  display: none;
+}
+
+.mobileMemberSlot {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.memberStripFiltering .mobileMemberSlot:not([data-group-member-filtered="true"]) {
+  opacity: 0.45;
+}
+
+.mobileMemberChip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 5px 0 2px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-app-region: no-drag;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.mobileMemberChip::after {
+  content: "";
+  position: absolute;
+  inset-block: -10px;
+  inset-inline: -2px;
+}
+
+.mobileMemberChipActive {
+  padding: 0 8px 0 3px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.mobileMemberChipWarn {
+  padding: 0 8px 0 3px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+:global(body[data-ds-dark-theme]) .mobileMemberChipWarn {
+  color: var(--dsw-alias-state-warn-secondary);
+}
+
+.mobileMemberChipFiltered {
+  padding: 0 8px 0 3px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.mobileMemberName {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobileMemberPct {
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  color: var(--dsw-alias-label-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.mobileMemberChipWarn .mobileMemberPct,
+.mobileMemberPctWarn {
+  color: var(--dsw-alias-state-warn-label);
+  font-weight: 600;
+}
+
+:global(body[data-ds-dark-theme]) .mobileMemberChipWarn .mobileMemberPct,
+:global(body[data-ds-dark-theme]) .mobileMemberPctWarn {
+  color: var(--dsw-alias-state-warn-secondary);
+}
+
+.mobileMemberPctCritical {
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 600;
+}
+
+.mobileFilterGroup {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+  -webkit-app-region: no-drag;
+}
+
+.mobileFilterGroupActive {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+}
+
+.mobileFilterPill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--dsw-radius-pill);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobileFilterPill::after {
+  content: "";
+  position: absolute;
+  inset-block: -10px;
+  inset-inline: -4px;
+}
+
+.mobileFilterPillActive {
+  padding-inline-end: 6px;
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 600;
+}
+
+.mobileFilterClearBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 24px;
+  padding: 0 2px 0 0;
+  border: 0;
+  border-radius: 0 var(--dsw-radius-pill) var(--dsw-radius-pill) 0;
+  background: transparent;
+  color: var(--dsw-alias-state-business-primary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mobileFilterClearBtn::after {
+  content: "";
+  position: absolute;
+  inset-block: -10px;
+  inset-inline: -2px -8px;
+}
+
+@media (pointer: coarse) {
+  .mobileFilterClearBtn {
+    min-width: 34px;
+    padding: 0 4px 0 2px;
+  }
+}
+
 /* ==================== Mobile 390x844 Safe Layout ==================== */
 
 @media (max-width: 720px) {
@@ -3757,6 +4181,10 @@
 
   .header {
     padding: calc(10px + env(safe-area-inset-top)) 12px 8px;
+  }
+
+  .headerMobilePlanB {
+    padding: calc(7px + env(safe-area-inset-top)) 10px 7px 8px;
   }
 
   .memberPillName {

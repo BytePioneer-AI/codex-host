@@ -388,23 +388,24 @@ describe("usage statistics page performance & lifecycle", () => {
 
       const summaryNode = content.querySelector(".console-usage-tiles")!;
       const trendSvgNode = content.querySelector("svg.console-usage-chart")!;
-      const modelTableNode = content
-        .querySelector('[data-focus-key="model:sort:name"]')!
-        .closest("table")!;
       const sessionsTableNode = content
         .querySelector('[data-focus-key="sessions:copy:claude-code:sess-1"]')!
         .closest("table")!;
 
-      // 1. Sorting By Harness updates ONLY the harness table; trend SVG & model table stay untouched.
+      // 1. Switching breakdown tab to Harness and sorting updates ONLY the breakdown ledger;
+      // summary tiles, trend SVG & sessions table stay untouched.
+      content.querySelector<HTMLButtonElement>('[data-breakdown-tab="harness"]')!.click();
       const harnessSortBtn = content.querySelector<HTMLButtonElement>(
         '[data-focus-key="harness:sort:name"]',
       )!;
       harnessSortBtn.click();
       expect(content.querySelector(".console-usage-tiles")).toBe(summaryNode);
       expect(content.querySelector("svg.console-usage-chart")).toBe(trendSvgNode);
-      expect(content.querySelector('[data-focus-key="model:sort:name"]')?.closest("table")).toBe(
-        modelTableNode,
-      );
+      expect(
+        content
+          .querySelector('[data-focus-key="sessions:copy:claude-code:sess-1"]')
+          ?.closest("table"),
+      ).toBe(sessionsTableNode);
 
       // 2. Copy session ID updates ONLY the button text without rebuilding the sessions table.
       const copyBtn = content.querySelector<HTMLButtonElement>(
@@ -420,7 +421,8 @@ describe("usage statistics page performance & lifecycle", () => {
           ?.closest("table"),
       ).toBe(sessionsTableNode);
 
-      // 3. Project table initially renders 10 rows and expands incrementally by 50 without rebuilding trend SVG.
+      // 3. Project tab initially renders 10 rows and expands incrementally by 50 without rebuilding trend SVG.
+      content.querySelector<HTMLButtonElement>('[data-breakdown-tab="project"]')!.click();
       const projectRows = () =>
         content
           .querySelector('[data-focus-key="project:sort:name"]')!
@@ -742,22 +744,26 @@ describe("usage statistics page performance & lifecycle", () => {
       await flushMicrotasks();
       expect(pluginReplies).toHaveLength(2);
 
+      const readHarnessOptionLabels = () =>
+        [
+          ...content.querySelectorAll<HTMLButtonElement>(
+            '[data-segmented-key="harness"] .console-usage-segment',
+          ),
+        ].map((item) => item.textContent?.trim() ?? "");
+
       // Newer forced read resolves first with "Claude Fresh", older initial read resolves later with "Claude Stale".
       pluginReplies[1]!.resolve({
         plugins: [{ id: "claude-code", name: "Claude Fresh", version: "1.0.0" }],
       });
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Fresh",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Fresh");
 
       pluginReplies[0]!.resolve({
         plugins: [{ id: "claude-code", name: "Claude Stale", version: "1.0.0" }],
       });
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Fresh",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Fresh");
+      expect(readHarnessOptionLabels()).not.toContain("Claude Stale");
 
       // Switch host away and back: cached local name must still be "Claude Fresh" (never overwritten).
       const hostBtn = content.querySelector<HTMLButtonElement>(
@@ -769,9 +775,7 @@ describe("usage statistics page performance & lifecycle", () => {
       ];
       options.find((item) => item.textContent?.includes("Studio"))!.click();
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Remote Claude",
-      );
+      expect(readHarnessOptionLabels()).toContain("Remote Claude");
 
       hostBtn.click();
       const backOptions = [
@@ -779,9 +783,7 @@ describe("usage statistics page performance & lifecycle", () => {
       ];
       backOptions.find((item) => item.textContent?.includes("This machine"))!.click();
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Fresh",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Fresh");
       // Returning to local reused the cache without issuing a 3rd plugin read.
       expect(pluginReplies).toHaveLength(2);
     } finally {
@@ -1012,18 +1014,20 @@ describe("usage statistics page performance & lifecycle", () => {
 
     const { content, dispose } = mountPage(request);
     try {
+      const readHarnessOptionLabels = () =>
+        [
+          ...content.querySelectorAll<HTMLButtonElement>(
+            '[data-segmented-key="harness"] .console-usage-segment',
+          ),
+        ].map((item) => item.textContent?.trim() ?? "");
       await flushMicrotasks();
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Code",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Code");
 
       // Manual refresh forces readHostPlugins(hostId, true); failure must keep cached "Claude Code".
       content.querySelector<HTMLButtonElement>(".console-usage-icon-button")!.click();
       await flushMicrotasks();
       expect(pluginCalls).toBe(2);
-      expect(content.querySelector('[data-focus-key="harness:claude-code"]')?.textContent).toBe(
-        "Claude Code",
-      );
+      expect(readHarnessOptionLabels()).toContain("Claude Code");
     } finally {
       dispose();
     }
@@ -1559,6 +1563,238 @@ describe("usage statistics run receipt", () => {
       expect(totalVal).toBe("—");
       expect(dialog?.querySelector(".console-receipt__footnote")).toBeNull();
       expect(dialog?.textContent).not.toContain("$0.00");
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("usage statistics 4-zone ledger overhaul", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+        this.removeAttribute("open");
+      });
+    }
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    window.localStorage.clear();
+  });
+
+  it("renders AffectUI Clean unified Hero Card, 1-row filter bar with removable chips, tabbed Breakdown with tfoot totals, DeliveryHeatmap, and merged Sessions tabs", async () => {
+    const today = new Date();
+    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+    const yesterdayIso = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
+
+    const richTotals = {
+      ...emptyTotals(),
+      requests: 10,
+      inputTokens: 100_000,
+      cachedInputTokens: 60_000,
+      cacheWriteInputTokens: 10_000,
+      cacheKnownInputTokens: 100_000,
+      cacheHitCachedInputTokens: 60_000,
+      cacheHitInputTokens: 100_000,
+      outputTokens: 20_000,
+      costUsd: 5.25,
+    };
+
+    const request = vi.fn<RendererUsageStatisticsRequest>((method, params) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({
+          plugins: [
+            { id: "claude-code", name: "Claude Code", version: "1.0.0" },
+            { id: "codex-usage", name: "Codex", version: "1.0.0" },
+          ],
+        });
+      }
+      const typed = params as UsageStatisticsParams;
+      if (typed.range === "today") {
+        return Promise.resolve(
+          makeResult({
+            range: "today",
+            from: todayIso,
+            to: todayIso,
+            totals: totals(2, 1.25, 200),
+            daily: [{ date: todayIso, harness: "claude-code", ...totals(2, 1.25, 200) }],
+            hourly: [{ weekday: today.getDay(), hour: 14, ...totals(2, 1.25, 200) }],
+          }),
+        );
+      }
+      return Promise.resolve(
+        makeResult({
+          range: "7d",
+          from: yesterdayIso,
+          to: todayIso,
+          filters: {
+            harness: typed.harness ?? null,
+            model: typed.model ?? null,
+            unknownModel: typed.unknownModel ?? false,
+            project: typed.project ?? null,
+            unknownProject: typed.unknownProject ?? false,
+            date: typed.date ?? null,
+          },
+          totals: richTotals,
+          daily: [
+            { date: yesterdayIso, harness: "claude-code", ...totals(4, 2.0, 8_000) },
+            { date: todayIso, harness: "claude-code", ...totals(4, 2.25, 8_000) },
+            { date: todayIso, harness: "codex-usage", ...totals(2, 1.0, 4_000) },
+          ],
+          hourly: [
+            { weekday: 1, hour: 10, ...totals(4, 2.0, 8_000) },
+            { weekday: 3, hour: 15, ...totals(6, 3.25, 12_000) },
+          ],
+          byModel: [
+            { model: "claude-sonnet-4", harnessPricedRequests: 0, ...totals(6, 4.25, 16_000) },
+            {
+              model: "custom-unpriced",
+              harnessPricedRequests: 0,
+              ...totals(4, 0, 4_000),
+              unpricedRequests: 4,
+            },
+          ],
+          byHarness: [
+            { harness: "claude-code", ...totals(8, 4.25, 16_000) },
+            { harness: "codex-usage", ...totals(2, 1.0, 4_000) },
+          ],
+          byProject: [
+            { project: "/workspace/alpha", ...totals(7, 3.75, 14_000) },
+            { project: "/workspace/beta", ...totals(3, 1.5, 6_000) },
+          ],
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+
+      // Filter bar: range segmented control + Model/Project ComboBoxes + expanded Harness segmented row; chips hidden when idle.
+      expect(content.querySelector('[data-filter-combo="harness"]')).toBeNull();
+      expect(
+        content.querySelector('[data-segmented-key="range"] .console-usage-segmented__thumb'),
+      ).not.toBeNull();
+      expect(
+        content.querySelector('[data-segmented-key="harness"] .console-usage-segmented__thumb'),
+      ).not.toBeNull();
+      expect(content.querySelector('[data-filter-combo="model"]')).not.toBeNull();
+      expect(content.querySelector('[data-filter-combo="project"]')).not.toBeNull();
+      expect(content.querySelector<HTMLElement>(".console-usage-chips")?.hidden).toBe(true);
+
+      // Unified Hero Card: 3-column hairline KPI strip + embedded trend chart; no sparkline / RGB bar / green meter.
+      const hero = content.querySelector('[data-usage-zone="hero"]')!;
+      expect(hero).not.toBeNull();
+      expect(hero.querySelector('[data-tile="cost"] svg.console-usage-sparkline')).toBeNull();
+      expect(hero.querySelector('[data-tile="cost"]')?.textContent).toContain("10 requests");
+      expect(hero.querySelectorAll('[data-tile="tokens"] .console-usage-segbar__seg')).toHaveLength(
+        0,
+      );
+      const tokensValue = hero.querySelector<HTMLElement>('[data-tile="tokens"] strong')!;
+      expect(tokensValue.textContent).toBe("120K");
+      expect(tokensValue.title).toBe("120,000");
+      expect(hero.querySelector('[data-tile="cache"] strong')?.textContent).toBe("60%");
+      expect(hero.querySelector('[data-tile="cache"] .console-usage-meter__fill')).toBeNull();
+
+      // Embedded trend chart: Today's bar renders solid (no diagonal hatch) & bottom Harness legend displays totals.
+      expect(hero.querySelector('[data-usage-zone="trend"] g[data-today="true"]')).not.toBeNull();
+      expect(hero.querySelector('[data-usage-zone="trend"] defs pattern')).toBeNull();
+      const legendItems = hero.querySelectorAll(
+        '[data-usage-zone="trend"] .console-usage-legend__item',
+      );
+      expect(legendItems.length).toBe(2);
+      expect(legendItems[0]?.textContent).toContain("Claude Code");
+      expect(legendItems[0]?.textContent).toContain("$4.25");
+
+      // Selecting Harness from the expanded segmented row reveals removable filter chips and clears cleanly.
+      const claudeHarnessBtn = content.querySelector<HTMLButtonElement>(
+        '[data-focus-key="harness:claude-code"]',
+      )!;
+      expect(claudeHarnessBtn).not.toBeNull();
+      claudeHarnessBtn.click();
+      await flushMicrotasks();
+      expect(content.querySelector<HTMLElement>(".console-usage-chips")?.hidden).toBe(false);
+      expect(content.querySelector('[data-active-chip="harness"]')?.textContent).toContain(
+        "Claude Code",
+      );
+      content.querySelector<HTMLButtonElement>('[data-active-chip="harness"]')!.click();
+      await flushMicrotasks();
+      expect(content.querySelector<HTMLElement>(".console-usage-chips")?.hidden).toBe(true);
+
+      // Breakdown single-layer card: underline tabs with counts + clean tfoot totals row.
+      const breakdown = () => content.querySelector('[data-usage-zone="breakdown"]')!;
+      expect(
+        breakdown().querySelector('[data-breakdown-tab="model"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(
+        breakdown().querySelector('[data-breakdown-tab="model"] .console-usage-tab__count')
+          ?.textContent,
+      ).toBe("2");
+      expect(breakdown().querySelector('[data-focus-key="model:unpriced"]')).not.toBeNull();
+      const tfoot = breakdown().querySelector("table tfoot")!;
+      expect(tfoot).not.toBeNull();
+      expect(tfoot.textContent).toContain("Total");
+      expect(tfoot.textContent).toContain("10");
+      expect(tfoot.textContent).toContain("60%");
+      expect(tfoot.textContent).toContain("$5.25");
+
+      // Switching tabs keeps single Breakdown card and switches dimensions cleanly.
+      breakdown().querySelector<HTMLButtonElement>('[data-breakdown-tab="harness"]')!.click();
+      expect(
+        breakdown().querySelector('[data-breakdown-tab="harness"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(breakdown().querySelector('[data-focus-key="harness:sort:name"]')).not.toBeNull();
+      expect(breakdown().querySelector("table tfoot")?.textContent).toContain("$5.25");
+
+      breakdown().querySelector<HTMLButtonElement>('[data-breakdown-tab="project"]')!.click();
+      expect(breakdown().querySelector('[data-focus-key="project:sort:name"]')).not.toBeNull();
+      expect(breakdown().querySelector("table tfoot")?.textContent).toContain("$5.25");
+
+      // DeliveryHeatmap renders 24 dot-matrix summary cols, 7x24 slot cells, and 7 weekday rails.
+      const hourly = content.querySelector('[data-usage-zone="hourly"]')!;
+      expect(hourly.querySelectorAll(".console-usage-heatmap__dotcol")).toHaveLength(24);
+      expect(hourly.querySelectorAll(".console-usage-heatmap__cell")).toHaveLength(7 * 24);
+      expect(hourly.querySelectorAll(".console-usage-heatmap__rail")).toHaveLength(7);
+
+      // Keyboard navigation highlights the vertical guide column and reveals the tooltip.
+      const heatmapGrid = hourly.querySelector<HTMLElement>(".console-usage-heatmap")!;
+      heatmapGrid.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      expect(hourly.querySelectorAll(".is-col-active").length).toBeGreaterThan(0);
+      expect(hourly.querySelector<HTMLElement>(".console-usage-tooltip")?.hidden).toBe(false);
+      heatmapGrid.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(hourly.querySelectorAll(".is-col-active")).toHaveLength(0);
+
+      // Merged Sessions card switches between Top and Latest tabs preserving Receipt trigger.
+      const sessions = () => content.querySelector('[data-usage-zone="sessions"]')!;
+      expect(
+        sessions().querySelector('[data-sessions-tab="sessions"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(
+        sessions().querySelector('[data-session-receipt="claude-code:sess-1"]'),
+      ).not.toBeNull();
+
+      sessions().querySelector<HTMLButtonElement>('[data-sessions-tab="recent"]')!.click();
+      expect(
+        sessions().querySelector('[data-sessions-tab="recent"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(sessions().querySelector('[data-session-receipt="codex:sess-2"]')).not.toBeNull();
+      expect(sessions().querySelector('[data-session-receipt="claude-code:sess-1"]')).toBeNull();
+
+      // Single-day range hides trend inside Hero Card and switches DeliveryHeatmap to 24h bars.
+      content.querySelector<HTMLButtonElement>('[data-focus-key="range:today"]')!.click();
+      await flushMicrotasks();
+      expect(content.querySelector('[data-usage-zone="trend"]')).toBeNull();
+      expect(content.querySelectorAll(".console-usage-hours__column")).toHaveLength(24);
     } finally {
       dispose();
     }

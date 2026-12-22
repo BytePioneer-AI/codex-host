@@ -5,20 +5,20 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 24px;
+  width: 28px;
   height: 28px;
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .toggle[data-enabled] {

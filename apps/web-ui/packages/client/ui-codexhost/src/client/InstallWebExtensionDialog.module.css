@@ -85,11 +85,26 @@
   white-space: nowrap;
 }
 
-.fieldRow,
-.fieldRowLabels {
+.fieldRow {
+  box-sizing: border-box;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 10px 12px;
+  padding: 12px 16px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fieldLabel {
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xs-strong-13-font-size);
+  line-height: var(--dsw-font-xs-strong-13-line-height);
+  font-weight: 500;
 }
 
 .footer {
@@ -136,15 +151,15 @@
 }
 
 @media (max-width: 520px) {
-  .fieldRow,
-  .fieldRowLabels {
+  .fieldRow {
     grid-template-columns: 1fr;
+    padding: 12px 14px;
   }
 }
 
-:global([data-phone]) .fieldRow,
-:global([data-phone]) .fieldRowLabels {
+:global([data-phone]) .fieldRow {
   grid-template-columns: 1fr;
+  padding: 12px 14px;
 }
 
 :global([data-phone]) .footerActions {

@@ -18,7 +18,7 @@
 
 .dangerConfirmBtn {
   background: var(--dsw-alias-state-error-primary);
-  color: var(--dsw-alias-label-primary-foreground);
+  color: var(--dsw-alias-state-error-foreground);
 }
 
 @media (hover: hover) and (pointer: fine) {

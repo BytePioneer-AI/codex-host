@@ -109,6 +109,13 @@
   }
 }
 
+@media (pointer: coarse) {
+  .resetButton {
+    min-height: 44px;
+    height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .browserWrap,
   .browserInner {

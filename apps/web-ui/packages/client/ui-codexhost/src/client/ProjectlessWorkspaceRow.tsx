@@ -222,6 +222,7 @@ export function ProjectlessWorkspaceRow({
             <Button
               variant="ghost"
               size="sm"
+              className={css.resetButton}
               disabled={saving}
               onClick={() => {
                 save(null);

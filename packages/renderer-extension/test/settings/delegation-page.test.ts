@@ -1207,9 +1207,13 @@ describe("Delegation settings page", () => {
 
     // Clicking trigger opens a floating listbox marked with data-menu-popup.
     codexModel.dispatch("click", { stopPropagation() {} });
+    expect(codexModel.getAttribute("role")).toBe("combobox");
     expect(codexModel.getAttribute("aria-expanded")).toBe("true");
     const listbox = activeListbox(doc);
     expect(listbox?.getAttribute("data-menu-popup")).toBe("");
+    const activeId = codexModel.getAttribute("aria-activedescendant");
+    expect(activeId).toBeTruthy();
+    expect(listbox?.getAttribute("aria-activedescendant")).toBeNull();
 
     // Escape stops propagation so outer modal stays open while closing the listbox.
     const stopPropagation = vi.fn();
@@ -1220,6 +1224,7 @@ describe("Delegation settings page", () => {
     });
     expect(stopPropagation).toHaveBeenCalledTimes(1);
     expect(codexModel.getAttribute("aria-expanded")).toBe("false");
+    expect(codexModel.getAttribute("aria-activedescendant")).toBeNull();
     expect(activeListbox(doc)).toBeUndefined();
 
     // ArrowDown opens, ArrowDown moves highlight to "GPT-5.4", Enter commits.
@@ -1236,6 +1241,46 @@ describe("Delegation settings page", () => {
     expect(codexModel.getAttribute("aria-expanded")).toBe("true");
     doc.dispatch("pointerdown", { target: content, composedPath: () => [content] });
     expect(codexModel.getAttribute("aria-expanded")).toBe("false");
+
+    // ShadowRoot scroll capture listener repositions/closes when scrolled out of view and detaches on close.
+    const shadowListeners = new Map<string, Array<(event?: unknown) => void>>();
+    const fakeShadowRoot = {
+      append: (...nodes: unknown[]) => doc.body.append(...nodes),
+      addEventListener: vi.fn((name: string, listener: (event?: unknown) => void) => {
+        const list = shadowListeners.get(name) ?? [];
+        list.push(listener);
+        shadowListeners.set(name, list);
+      }),
+      removeEventListener: vi.fn((name: string, listener: (event?: unknown) => void) => {
+        const list = shadowListeners.get(name);
+        if (!list) return;
+        const idx = list.indexOf(listener);
+        if (idx >= 0) list.splice(idx, 1);
+      }),
+    };
+    let rectTop = 100;
+    (codexModel as unknown as { getRootNode: () => unknown }).getRootNode = () => fakeShadowRoot;
+    (codexModel as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect =
+      () => ({ top: rectTop, bottom: rectTop + 32, left: 20, width: 160, height: 32 }) as DOMRect;
+
+    codexModel.dispatch("click", { stopPropagation() {} });
+    expect(codexModel.getAttribute("aria-expanded")).toBe("true");
+    expect(fakeShadowRoot.addEventListener).toHaveBeenCalledWith(
+      "scroll",
+      expect.any(Function),
+      true,
+    );
+    rectTop = -120;
+    for (const listener of [...(shadowListeners.get("scroll") ?? [])]) {
+      listener({ target: content, composedPath: () => [content] });
+    }
+    expect(codexModel.getAttribute("aria-expanded")).toBe("false");
+    expect(codexModel.getAttribute("aria-activedescendant")).toBeNull();
+    expect(fakeShadowRoot.removeEventListener).toHaveBeenCalledWith(
+      "scroll",
+      expect.any(Function),
+      true,
+    );
 
     cleanup?.();
     scope.dispose();

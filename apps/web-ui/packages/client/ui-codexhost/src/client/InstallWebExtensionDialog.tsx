@@ -373,22 +373,14 @@ export function InstallWebExtensionDialog({
                   }}
                 />
               </SettingsRow>
-              <SettingsRow
-                layout="vertical"
-                title={
-                  <div className={css.fieldRowLabels}>
-                    <span>{t("extensions.installDialog.refLabel")}</span>
-                    <span>{t("extensions.installDialog.subpathLabel")}</span>
-                  </div>
-                }
-              >
-                <div className={css.fieldRow}>
+              <div className={css.fieldRow}>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>{t("extensions.installDialog.refLabel")}</span>
                   <input
                     type="text"
                     className={settingsControlStyles.input}
                     value={refName}
                     placeholder="main"
-                    aria-label={t("extensions.installDialog.refLabel")}
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
@@ -398,12 +390,16 @@ export function InstallWebExtensionDialog({
                       setLocalError(null);
                     }}
                   />
+                </label>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>
+                    {t("extensions.installDialog.subpathLabel")}
+                  </span>
                   <input
                     type="text"
                     className={settingsControlStyles.input}
                     value={subpath}
                     placeholder="packages/my-plugin"
-                    aria-label={t("extensions.installDialog.subpathLabel")}
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
@@ -413,24 +409,16 @@ export function InstallWebExtensionDialog({
                       setLocalError(null);
                     }}
                   />
-                </div>
-              </SettingsRow>
-              <SettingsRow
-                layout="vertical"
-                title={
-                  <div className={css.fieldRowLabels}>
-                    <span>{t("extensions.installDialog.tagLabel")}</span>
-                    <span>{t("extensions.installDialog.assetLabel")}</span>
-                  </div>
-                }
-              >
-                <div className={css.fieldRow}>
+                </label>
+              </div>
+              <div className={css.fieldRow}>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>{t("extensions.installDialog.tagLabel")}</span>
                   <input
                     type="text"
                     className={settingsControlStyles.input}
                     value={tag}
                     placeholder={t("extensions.installDialog.tagPlaceholder")}
-                    aria-label={t("extensions.installDialog.tagLabel")}
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
@@ -440,12 +428,14 @@ export function InstallWebExtensionDialog({
                       setLocalError(null);
                     }}
                   />
+                </label>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>{t("extensions.installDialog.assetLabel")}</span>
                   <input
                     type="text"
                     className={settingsControlStyles.input}
                     value={asset}
                     placeholder="my-plugin.zip"
-                    aria-label={t("extensions.installDialog.assetLabel")}
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
@@ -455,8 +445,8 @@ export function InstallWebExtensionDialog({
                       setLocalError(null);
                     }}
                   />
-                </div>
-              </SettingsRow>
+                </label>
+              </div>
             </SettingsGroup>
           </div>
         )}

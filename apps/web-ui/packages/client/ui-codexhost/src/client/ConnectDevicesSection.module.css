@@ -921,4 +921,7 @@
     animation: none;
     transition: none;
   }
+  .spin {
+    animation: none;
+  }
 }

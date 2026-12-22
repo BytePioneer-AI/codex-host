@@ -151,6 +151,7 @@ export function SettingsRow({
   mainClassName,
   controlClassName,
   expandedClassName,
+  onClick,
   ...rest
 }: SettingsRowProps) {
   const textNode = (
@@ -184,7 +185,7 @@ export function SettingsRow({
 
   return (
     <div className={clsx(css.row, layout === "vertical" && css.rowVertical, className)} {...rest}>
-      <div className={clsx(css.rowMain, mainClassName)}>
+      <div className={clsx(css.rowMain, mainClassName)} onClick={onClick}>
         {layout === "vertical" ? (
           <>
             {control != null ? (

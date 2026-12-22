@@ -272,6 +272,7 @@ body {
   --dsw-alias-file-diff-deleted-marker: rgb(186, 39, 35);
   --dsw-alias-state-error-primary: var(--dsw-static-red-600);
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
+  --dsw-alias-state-error-foreground: var(--dsw-static-neutral-bluish-00);
   --dsw-alias-state-idle-primary: var(--dsw-static-neutral-300);
   --dsw-alias-state-success-primary: var(--dsw-static-green-500);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
@@ -425,6 +426,7 @@ body[data-ds-dark-theme] {
   --dsw-alias-file-diff-deleted-marker: rgb(250, 66, 62);
   --dsw-alias-state-error-primary: var(--dsw-static-red-400);
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
+  --dsw-alias-state-error-foreground: var(--dsw-static-neutral-bluish-950);
   --dsw-alias-state-idle-primary: var(--dsw-static-neutral-600);
   --dsw-alias-state-success-primary: var(--dsw-static-green-500);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);

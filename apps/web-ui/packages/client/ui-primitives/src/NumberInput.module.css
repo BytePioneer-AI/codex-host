@@ -211,7 +211,8 @@
     padding: 3px;
   }
 
-  .input {
+  .input,
+  .root[data-size="sm"] .input {
     font-size: var(--dsw-font-base-16-font-size);
     line-height: var(--dsw-font-base-16-line-height);
   }

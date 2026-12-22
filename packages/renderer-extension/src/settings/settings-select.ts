@@ -133,6 +133,7 @@ export function createSettingsSelect(
   trigger.className = config.className
     ? `settings-select__trigger ${config.className}`
     : "settings-select__trigger";
+  trigger.setAttribute("role", "combobox");
   trigger.setAttribute("aria-haspopup", "listbox");
   trigger.setAttribute("aria-expanded", "false");
   trigger.setAttribute("aria-controls", listboxId);
@@ -152,6 +153,7 @@ export function createSettingsSelect(
   let activeIndex = -1;
   let popoverEl: HTMLDivElement | null = null;
   let optionButtons: HTMLButtonElement[] = [];
+  let scrollRootTarget: EventTarget | null = null;
 
   const enabledIndices = (): number[] => {
     const indices: number[] = [];
@@ -177,14 +179,14 @@ export function createSettingsSelect(
       const active = i === activeIndex;
       toggleClass(btn, "is-active", active);
       if (active) {
-        popoverEl?.setAttribute("aria-activedescendant", btn.id);
+        trigger.setAttribute("aria-activedescendant", btn.id);
         if (scrollIntoView && typeof btn.scrollIntoView === "function") {
           btn.scrollIntoView({ block: "nearest" });
         }
       }
     }
     if (activeIndex < 0) {
-      popoverEl?.removeAttribute?.("aria-activedescendant");
+      trigger.removeAttribute("aria-activedescendant");
     }
   };
 
@@ -383,6 +385,11 @@ export function createSettingsSelect(
       ownerWindow.addEventListener("resize", onWindowViewportChange);
       ownerWindow.addEventListener("scroll", onWindowViewportChange, true);
     }
+    const root = typeof trigger.getRootNode === "function" ? trigger.getRootNode() : null;
+    if (root && root !== doc && typeof (root as EventTarget).addEventListener === "function") {
+      scrollRootTarget = root as EventTarget;
+      scrollRootTarget.addEventListener("scroll", onWindowViewportChange, true);
+    }
   };
 
   const detachGlobalListeners = (): void => {
@@ -393,12 +400,17 @@ export function createSettingsSelect(
       ownerWindow.removeEventListener("resize", onWindowViewportChange);
       ownerWindow.removeEventListener("scroll", onWindowViewportChange, true);
     }
+    if (scrollRootTarget && typeof scrollRootTarget.removeEventListener === "function") {
+      scrollRootTarget.removeEventListener("scroll", onWindowViewportChange, true);
+    }
+    scrollRootTarget = null;
   };
 
   const closeMenu = (restoreFocus = false): void => {
     if (!isOpen) return;
     isOpen = false;
     trigger.setAttribute("aria-expanded", "false");
+    trigger.removeAttribute("aria-activedescendant");
     toggleClass(trigger, "is-open", false);
     detachGlobalListeners();
 

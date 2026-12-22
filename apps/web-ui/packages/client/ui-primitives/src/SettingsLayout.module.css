@@ -172,6 +172,7 @@
 }
 
 .rowTitle {
+  min-width: 0;
   color: var(--dsw-alias-label-primary);
   font-size: var(--dsw-font-xs-strong-13-font-size);
   line-height: var(--dsw-font-xs-strong-13-line-height);
@@ -370,6 +371,15 @@
   }
 
   .pageHeader {
+    justify-content: flex-end;
+    margin-bottom: 12px;
+  }
+
+  .pageHeader:not(:has(.pageActions)) {
+    display: none;
+  }
+
+  .pageHeading {
     display: none;
   }
 

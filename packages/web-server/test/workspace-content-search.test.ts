@@ -125,3 +125,27 @@ test("searchWorkspaceContent maps case-insensitive column and preview offsets ba
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("long-line previews retain the match and never split a Unicode code point", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ch-content-preview-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const query = "start" + "x".repeat(163) + "end";
+  const padding = "a".repeat(250);
+  await writeFile(
+    join(root, "preview.txt"),
+    [
+      query + padding,
+      "😀" + "a".repeat(47) + "needle" + padding,
+      "needle" + "a".repeat(193) + "😀" + padding,
+    ].join("\n"),
+  );
+
+  const long = await searchWorkspaceContent(root, query);
+  assert.ok(long.matches[0]?.preview.startsWith(query));
+  const short = await searchWorkspaceContent(root, "needle");
+  assert.equal(short.matches.length, 2);
+  for (const { preview } of short.matches) {
+    assert.ok(preview.includes("needle"));
+    assert.ok(preview.isWellFormed());
+  }
+});

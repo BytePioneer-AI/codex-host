@@ -310,6 +310,53 @@ describe("native RPC steering owner discovery", () => {
       }
     },
   );
+  it("bounds the lost reservation tokens sent to each page and stops sending expired tokens", async () => {
+    const f = fixture();
+    const expressions: string[] = [];
+    let now = Date.now();
+    const client = {
+      ...f.client,
+      async evaluate<T>(expression: string): Promise<T> {
+        expressions.push(expression);
+        // Lose the reservation request before it can create any page state.
+        if (expression.includes("window.__codexhostRpcSteeringDiscoveryV1 ="))
+          throw new Error("CDP request lost");
+        return f.client.evaluate<T>(expression);
+      },
+    };
+    const tokens = (expression: string) =>
+      expression.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gu) ?? [];
+    for (let i = 0; i < 40; i++) await installRendererRpcSteeringDirect(client, () => now);
+    expect(
+      Math.max(...expressions.map((expression) => tokens(expression).length)),
+    ).toBeLessThanOrEqual(33);
+    expect(expressions).toHaveLength(40);
+    expect(f.command).not.toHaveBeenCalled();
+    const firstToken = tokens(expressions[0] as string).at(-1);
+    const lastToken = tokens(expressions.at(-1) as string).at(-1);
+
+    // A healthy unrelated page needs only one evaluation, even with lost tokens.
+    f.window.__codexhostRpcSteeringV1 = {
+      controller: f.controller,
+      forHost: f.controller.forHost,
+    };
+    const probe = {
+      ...f.client,
+      async evaluate<T>(expression: string): Promise<T> {
+        expressions.push(expression);
+        return f.client.evaluate<T>(expression);
+      },
+    };
+    now += 300_000;
+    await installRendererRpcSteeringDirect(probe, () => now);
+    expect(expressions).toHaveLength(41);
+    expect(tokens(expressions.at(-1) as string)).toContain(lastToken);
+    expect(tokens(expressions.at(-1) as string)).not.toContain(firstToken);
+    now += 300_001;
+    await installRendererRpcSteeringDirect(probe, () => now);
+    expect(expressions).toHaveLength(42);
+    expect(tokens(expressions.at(-1) as string)).toHaveLength(1);
+  });
   it("restores the budget after installation even if a later evaluation fails", async () => {
     const f = fixture();
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);

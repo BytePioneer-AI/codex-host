@@ -40,6 +40,7 @@
     "test:web": "npm run test --workspace=@codexhost/web-server",
     "test:web:bundle": "npm run test:bundle --workspace=@codexhost/web-server",
     "test:web:distribution": "npm run test:distribution --workspace=@codexhost/web-server",
+    "smoke:web-ui": "node tools/web-gui-smoke/run.mjs",
     "test:shared-host": "npm run build:typescript && npm run build:renderer && npm run test:shared-host:run",
     "test:shared-host:run": "cargo build --locked --package codexhost-launcher && node --import tsx --test packages/host-runtime/test/native/*.test.ts",
     "build:renderer": "npm run build --workspace=@codexhost/renderer-extension",

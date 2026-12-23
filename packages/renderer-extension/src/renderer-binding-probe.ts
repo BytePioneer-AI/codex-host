@@ -13,6 +13,7 @@ import { isOrbitComposer, orbitComposerKind } from "./renderer-composer-kind.js"
 import { handleRemoteConnectionsRequest } from "./remote-connections-request.js";
 import {
   GROUPS_LIST_METHOD,
+  THREAD_TREE_ATTACH_METHOD,
   ROLES_AVATAR_METHOD,
   ROLES_LIST_METHOD,
   catalogModelForRef,
@@ -5522,6 +5523,14 @@ export function installRendererBindingProbe(
       !disposed && window.__codexhostRendererBindingProbeV1?.status().adapter.state === "ready",
     sidebar: sidebarDom,
     watchTree: treeRelay.subscribe,
+    async attachThread(threadId, parentThreadId) {
+      const client = modelClientForHost("local");
+      if (!client?.sendDesktopSurfaceRequest) throw new Error("Local Thread tree is unavailable");
+      return client.sendDesktopSurfaceRequest(THREAD_TREE_ATTACH_METHOD, {
+        threadId,
+        parentThreadId,
+      });
+    },
     watchGroups: groupsRelay.subscribe,
     watchUnread: createDesktopThreadUnreadWatcher(window),
     describe: (id) => {

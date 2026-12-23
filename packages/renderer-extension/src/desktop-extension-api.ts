@@ -8,6 +8,8 @@ import type {
 } from "@codexhost/shared-contracts";
 import {
   buildThreadGroupsSnapshot,
+  clientThreadTreeAttachParamsSchema,
+  clientThreadTreeAttachResultSchema,
   hostThreadIdSchema,
   THREAD_TREE_MAX_NODES,
 } from "@codexhost/shared-contracts";
@@ -81,6 +83,7 @@ export interface DesktopExtensionBridge {
   ready(): boolean;
   sidebar: { rows(): readonly ObservableSidebarRow[]; observe(onChange: () => void): () => void };
   watchTree: WatchTree;
+  attachThread?(threadId: string, parentThreadId: string): Promise<unknown>;
   watchGroups?: WatchGroups;
   watchUnread?(
     threadIds: readonly string[],
@@ -377,6 +380,17 @@ export function createDesktopExtensionApi(
         guard();
         return track(bridge.watchTree((snapshot) => delivery(callback, snapshot)));
       },
+      ...(bridge.attachThread
+        ? {
+            async attach(threadId: string, parentThreadId: string) {
+              guard();
+              const params = clientThreadTreeAttachParamsSchema.parse({ threadId, parentThreadId });
+              const result = await bridge.attachThread!(params.threadId, params.parentThreadId);
+              guard();
+              return clientThreadTreeAttachResultSchema.parse(result);
+            },
+          }
+        : {}),
       ...(bridge.watchGroups
         ? {
             watchGroups(callback: (snapshot: ThreadGroupsSnapshot) => void) {

@@ -345,6 +345,7 @@ export const CODEX_ACCOUNT_CHANGED_METHOD = "codexhost/account/changed";
 import {
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_WATCH_METHOD,
   threadTreeWatchResultSchema,
   type ThreadTreeSnapshot,
@@ -545,7 +546,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
   subscribeHarnessAccounts?(listener: (event: HarnessAccountsChanged) => void): () => void;
-  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, model/list, or config/read JSON-RPC request. */
+  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread tree, model/list, or config/read JSON-RPC request. */
   sendDesktopSurfaceRequest?<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
@@ -1679,6 +1680,7 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   ROLES_LIKE_METHOD,
   ROLES_AVATAR_METHOD,
   "codexhost/thread/tree/read",
+  THREAD_TREE_ATTACH_METHOD,
   "thread/list",
   "thread/read",
   "thread/turns/list",

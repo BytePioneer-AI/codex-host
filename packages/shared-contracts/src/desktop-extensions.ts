@@ -386,6 +386,15 @@ export interface DesktopExtensionApiV1 {
   sidebar: { observeRows(cb: (rows: readonly DesktopSidebarRow[]) => void): () => void };
   threads: {
     watchTree(cb: (tree: ThreadTreeSnapshot) => void): () => void;
+    /** Explicit user action only. Moves a local Thread out of pins/sections into the tree. */
+    attach?(
+      threadId: string,
+      parentThreadId: string,
+    ): Promise<{
+      attached: boolean;
+      parentThreadId: string;
+      previousParentThreadId: string | null;
+    }>;
     /** Read-only, client-scoped native unread markers, including Threads without a sidebar row.
      * Internal native subagent Threads are excluded. Older hosts may omit this method. */
     watchUnread?(

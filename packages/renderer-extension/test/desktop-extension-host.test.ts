@@ -21,6 +21,35 @@ import {
   type DesktopExtensionRuntimeApiV1,
 } from "../src/desktop-extension-api.js";
 
+it("validates manual parent changes and rejects use after extension unload", async () => {
+  const requests: string[][] = [];
+  const resources = createDesktopExtensionApi(
+    "tree",
+    {
+      ready: () => true,
+      sidebar: { rows: () => [], observe: () => () => {} },
+      watchTree: () => () => {},
+      async attachThread(child, parent) {
+        requests.push([child, parent]);
+        return { attached: true, parentThreadId: parent, previousParentThreadId: null };
+      },
+      describe: () => undefined,
+      openThread: async () => {},
+    },
+    () => {},
+  );
+  const attach = resources.api.threads.attach!;
+  await expect(attach("a", "a")).rejects.toThrow();
+  await expect(attach("a", "b")).resolves.toEqual({
+    attached: true,
+    parentThreadId: "b",
+    previousParentThreadId: null,
+  });
+  resources.reclaim();
+  await expect(attach("a", "c")).rejects.toThrow();
+  expect(requests).toEqual([["a", "b"]]);
+});
+
 it("validates unread subscriptions and reclaims them without delivering after unload", () => {
   let receive: ((value: Readonly<Record<string, boolean | null>>) => void) | undefined;
   const stop = vi.fn();

@@ -27,7 +27,13 @@ import {
   resolvePeerProxyUrl,
   type PeerOutboundFetchInit,
 } from "./peer-outbound-proxy.ts";
-import { peerRequestError, peerRequestFailureMessage, readPeerJson } from "./peer-request-error.ts";
+import {
+  parsePeerErrorPayload,
+  peerRequestError,
+  peerRequestFailureMessage,
+  readPeerJson,
+  retryTransientPeerRead,
+} from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
@@ -191,17 +197,7 @@ export async function peerFetch(
       return res;
     const failure = await res
       .json()
-      .then((payload: unknown) => {
-        if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
-        const err = payload.error;
-        if (typeof err === "string") return { message: err };
-        if (err && typeof err === "object" && "message" in err && typeof err.message === "string")
-          return {
-            message: err.message,
-            code: "code" in err && typeof err.code === "number" ? err.code : undefined,
-          };
-        return undefined;
-      })
+      .then((payload: unknown) => parsePeerErrorPayload(payload))
       .catch((error: unknown) => {
         if (error instanceof SyntaxError) return undefined;
         throw error;
@@ -229,20 +225,6 @@ export async function peerFetch(
 }
 
 const MAX_PROBE_RESPONSE_BYTES = 8 * 1024 * 1024;
-
-function parsePeerErrorPayload(payload: unknown): { message: string; code?: number } | undefined {
-  if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
-  const err = payload.error;
-  if (typeof err === "string") return { message: err };
-  if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
-    const code = "code" in err && typeof err.code === "number" ? err.code : undefined;
-    return {
-      message: err.message,
-      ...(code === undefined ? {} : { code }),
-    };
-  }
-  return undefined;
-}
 
 /**
  * Perform an SSRF-validated GET request for peer probing: validates the target host and any locally
@@ -705,22 +687,32 @@ export class PeerHostClient {
     if (!this.isHttpReady) {
       throw new RpcError("remote/offline", "Remote peer is not connected");
     }
-    const res = await this.fetch(
-      `/api/ch/v1/${route}`,
-      "POST",
+    const result = await retryTransientPeerRead(
+      route,
       body,
+      () => this.isHttpReady,
+      this.life.signal,
+      async (attemptTimeoutMs) => {
+        const res = await this.fetch(
+          `/api/ch/v1/${route}`,
+          "POST",
+          body,
+          undefined,
+          attemptTimeoutMs,
+        );
+        const payload = await readPeerJson(
+          res,
+          "remote/read-failed",
+          "Remote peer returned invalid JSON",
+        );
+        if (!payload || typeof payload !== "object" || !("result" in payload)) {
+          throw new RpcError("remote/read-failed", "Remote peer response missing result");
+        }
+        return (payload as { result: T }).result;
+      },
       undefined,
       options?.timeoutMs,
     );
-    const payload = await readPeerJson(
-      res,
-      "remote/read-failed",
-      "Remote peer returned invalid JSON",
-    );
-    if (!payload || typeof payload !== "object" || !("result" in payload)) {
-      throw new RpcError("remote/read-failed", "Remote peer response missing result");
-    }
-    const result = (payload as { result: T }).result;
     if (route === "snapshot") {
       this.rememberSnapshotTurns(body, result);
     }

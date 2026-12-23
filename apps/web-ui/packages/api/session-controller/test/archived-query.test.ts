@@ -617,6 +617,37 @@ it("notifies on summaryOnly clearance, projection-only removal, subagent status 
     projectionsGate.resolve({ ok: true, value: null });
     await refresh;
     expect(manager.projectionValues(ordinary)?.title).toBe("Confirmed");
+
+    // 5. Same-seq remoteHistoryError update during in-flight refreshProjections is not clobbered by the late RPC baseline.
+    const sameSeqGate = Promise.withResolvers<RemoteResult<unknown>>();
+    projections.mockReturnValueOnce(sameSeqGate.promise as Promise<RemoteResult<null>>);
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId: ordinary,
+      key: "remoteHistoryError",
+      value: { code: "remote/request-failed", message: "HTTP 502" },
+      seq: 10,
+    });
+    const staleRefresh = manager.refreshProjections(ordinary, true);
+    manager.handleControlFrame({
+      type: "projection",
+      sessionId: ordinary,
+      key: "remoteHistoryError",
+      value: null,
+      seq: 10,
+    });
+    sameSeqGate.resolve({
+      ok: true,
+      value: {
+        asOfSeq: 10,
+        values: {
+          title: "Confirmed",
+          remoteHistoryError: { code: "remote/request-failed", message: "HTTP 502" },
+        },
+      },
+    });
+    await staleRefresh;
+    expect(manager.projectionValues(ordinary)?.remoteHistoryError).toBeNull();
   } finally {
     unsubscribe();
     await manager.dispose();

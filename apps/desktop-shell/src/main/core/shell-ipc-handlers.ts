@@ -64,6 +64,7 @@ export interface ShellIpcBindingState {
   readonly supportsSidebarBrowser: boolean;
   readonly sidebarBrowserVersion: number;
   allowForeground(): boolean;
+  listSystemFonts(): Promise<string[]>;
   getPage(): ShellPage;
   setPage(next: ShellPage): void;
   getHomeLogin(): string | null;
@@ -385,19 +386,23 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     notificationRequestPermission: () => ctx.notifications.requestPermission(),
     notificationSetEnabled: async (enabled: boolean) => {
       const result = await ctx.notifications.setEnabled(enabled);
-      ctx.setNotificationFlags(result, result ? ctx.getNotificationsEnabled() : false);
+      const state = await ctx.notifications.getState();
+      ctx.setNotificationFlags(
+        state.enabled,
+        state.enabled && (state.mode === "badge" || state.mode === "both"),
+      );
       return result;
     },
     notificationSetMode: async (mode: NotificationMode) => {
       const result = await ctx.notifications.setMode(mode);
-      const enabled = ctx.getNotificationsEnabled();
-      ctx.setNotificationFlags(enabled, enabled && (result === "badge" || result === "both"));
+      const state = await ctx.notifications.getState();
+      ctx.setNotificationFlags(
+        state.enabled,
+        state.enabled && (state.mode === "badge" || state.mode === "both"),
+      );
       return result;
     },
-    notificationSetBadgeCount: async (count: number) => {
-      ctx.trayAndMenu.setBadgeCount(count);
-      return ctx.notifications.setBadgeCount(count);
-    },
+    notificationSetBadgeCount: async (count: number) => ctx.notifications.setBadgeCount(count),
     notificationSend: (payload: NotificationSendPayload) => ctx.notifications.send(payload),
     notificationOpenSettings: () => ctx.notifications.openSettings(),
 
@@ -406,9 +411,21 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       if (!homeOrigin) {
         throw new Error("Downloads require an authenticated Web origin");
       }
+      let cookieHeader: string | undefined;
+      const mainWin = ctx.mainWindow.getWindow();
+      if (mainWin && !mainWin.isDestroyed()) {
+        try {
+          const cookies = await mainWin.webContents.session.cookies.get({ url: homeOrigin });
+          if (cookies.length > 0) {
+            cookieHeader = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+          }
+        } catch {
+          // Proceed without cookies if session cookie lookup fails.
+        }
+      }
       ctx.setActiveDownloads(true);
       try {
-        await ctx.downloads.start(params, homeOrigin);
+        await ctx.downloads.start(params, homeOrigin, cookieHeader);
       } catch (error) {
         ctx.setActiveDownloads(false);
         throw error;
@@ -440,6 +457,6 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       await ctx.sidebar.close(tabId);
     },
 
-    listSystemFonts: () => ctx.launcher.listSystemFonts(),
+    listSystemFonts: () => ctx.listSystemFonts(),
   };
 }

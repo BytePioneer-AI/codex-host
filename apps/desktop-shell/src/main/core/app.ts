@@ -73,6 +73,7 @@ import {
   pageAcceptsWebEvents,
   pageRelaunchShowsChooser,
   type HomeComputerMeta,
+  type NativeCapabilities,
   type PendingHostSwitch,
   type ShellPage,
   type ShellRuntimeOptions,
@@ -102,12 +103,17 @@ export class ShellApplication {
   private readonly recovery = new WebContentRecovery();
 
   private sidebar: NativeSidebarController = createFallbackSidebarController();
-  private downloads: NativeDownloadController = createFallbackDownloadController();
+  private downloads: NonNullable<NativeCapabilities["downloads"]> =
+    createFallbackDownloadController();
   private notifications: NativeNotificationController = createFallbackNotificationController();
-  private trayAndMenu: NativeTrayAndMenuController = createFallbackTrayAndMenuController();
+  private trayAndMenu: NonNullable<NativeCapabilities["trayAndMenu"]> =
+    createFallbackTrayAndMenuController();
   private occlusion: NativeOcclusionBridge = createFallbackOcclusionBridge();
   private extensionWindows: ExtensionWindowManager = createFallbackExtensionWindowManager();
   private allowForegroundFn: () => boolean = () => false;
+  private listSystemFontsFn: (() => Promise<string[]>) | null = null;
+  private disposeDownloadFallback: (() => void) | null = null;
+  private attachedDownloadSession: unknown = null;
   private supportsSidebarBrowser = false;
   private supportsNativeDownloads = true;
   private sidebarBrowserVersion = 1;
@@ -298,6 +304,8 @@ export class ShellApplication {
         supportsSidebarBrowser: this.supportsSidebarBrowser,
         sidebarBrowserVersion: this.sidebarBrowserVersion,
         allowForeground: () => this.allowForegroundFn(),
+        listSystemFonts: () =>
+          this.listSystemFontsFn ? this.listSystemFontsFn() : this.launcher.listSystemFonts(),
         getPage: () => this.page,
         setPage: (next) => {
           this.page = next;
@@ -385,18 +393,23 @@ export class ShellApplication {
       getHomeOrigin: () => originString(this.homeLogin),
       getLauncherExecutable: () => this.launcher.executable,
       emitToMainRenderer: (channel, payload) => {
-        if (channel === "download") {
+        if (channel === "download" || channel === "codexhost:download-event") {
           const phase = (payload as { phase?: string } | null)?.phase;
-          if (phase === "started" || phase === "progress") this.activeDownloads = true;
+          if (phase === "started" || phase === "progress" || phase === "downloading") {
+            this.activeDownloads = true;
+          }
           if (phase === "completed" || phase === "failed" || phase === "cancelled") {
             this.activeDownloads = false;
           }
           this.mainWindow?.emitEvent({ type: "download", payload });
-        } else if (channel === "sidebar-browser") {
+        } else if (channel === "sidebar-browser" || channel === "codexhost:sidebar-browser-state") {
           const kind = (payload as { kind?: string } | null)?.kind;
           if (kind === "closed") this.activeSidebarTab = false;
           this.mainWindow?.emitEvent({ type: "sidebar-browser", payload });
-        } else if (channel === "notification-click") {
+        } else if (
+          channel === "notification-click" ||
+          channel === "codexhost://notification-click"
+        ) {
           this.mainWindow?.emitEvent({ type: "notification-click", payload });
         } else {
           this.mainWindow?.emitEvent({ type: channel, payload });
@@ -416,9 +429,17 @@ export class ShellApplication {
       },
     };
 
+    const windowLookup = {
+      getMainWindow: () => this.mainWindow?.getWindow() ?? null,
+      getWindowById: (windowId: string) => {
+        if (windowId === MAIN_LABEL) return this.mainWindow?.getWindow() ?? null;
+        return this.sessionWindows?.getByLabel(windowId) ?? null;
+      },
+    };
+
     const nativeCap =
       typeof this.runtimeOptions.nativeCapabilities === "function"
-        ? this.runtimeOptions.nativeCapabilities(hostContext)
+        ? this.runtimeOptions.nativeCapabilities(hostContext, windowLookup)
         : this.runtimeOptions.nativeCapabilities;
     if (nativeCap) {
       if (nativeCap.sidebar) {
@@ -430,6 +451,7 @@ export class ShellApplication {
       if (nativeCap.trayAndMenu) this.trayAndMenu = nativeCap.trayAndMenu;
       if (nativeCap.occlusion) this.occlusion = nativeCap.occlusion;
       if (nativeCap.allowSetForegroundAny) this.allowForegroundFn = nativeCap.allowSetForegroundAny;
+      if (nativeCap.listSystemFonts) this.listSystemFontsFn = nativeCap.listSystemFonts;
       if (typeof nativeCap.supportsNativeDownloads === "boolean") {
         this.supportsNativeDownloads = nativeCap.supportsNativeDownloads;
       }
@@ -485,10 +507,13 @@ export class ShellApplication {
     else this.scheduleHibernate();
 
     if (visible) {
+      const wasVisible = win.isVisible();
+      this.ensureMainSessionDownloadFallback(win);
       this.applyMacActivationPolicy("regular");
       win.show();
       if (win.isMinimized()) win.restore();
       win.focus();
+      this.trayAndMenu.syncBadgeAfterWindowShow?.(wasVisible);
       this.windowState.setShown(true);
       this.mainWindow.syncVisibilityExplicit(false);
     } else {
@@ -768,6 +793,9 @@ export class ShellApplication {
     this.watcher?.stop();
     this.disposeIpc?.();
     this.disposeIpc = null;
+    this.disposeDownloadFallback?.();
+    this.disposeDownloadFallback = null;
+    this.attachedDownloadSession = null;
     this.sidebar.closeAll();
     this.downloads.cancelAll();
     this.extensionWindows.closeAll();
@@ -779,5 +807,15 @@ export class ShellApplication {
     this.trayAndMenu.dispose();
     this.readyFile?.removeIfOwned();
     this.instanceServer?.shutdownSync();
+  }
+
+  private ensureMainSessionDownloadFallback(win: import("electron").BrowserWindow): void {
+    const attach = this.downloads.attachSessionFallback;
+    if (!attach || win.isDestroyed()) return;
+    const session = win.webContents.session;
+    if (this.attachedDownloadSession === session) return;
+    this.disposeDownloadFallback?.();
+    this.attachedDownloadSession = session;
+    this.disposeDownloadFallback = attach(session, () => originString(this.homeLogin));
   }
 }

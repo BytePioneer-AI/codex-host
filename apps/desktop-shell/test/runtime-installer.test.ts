@@ -11,19 +11,12 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-// The specifier is a variable so the type checker does not need Vitest installed.
-const vitestSpecifier = "vitest";
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const runner: any = process.env.VITEST ? await import(vitestSpecifier) : await import("node:test");
-const beforeAll = runner.beforeAll ?? runner.before;
-const afterAll = runner.afterAll ?? runner.after;
-const TIMEOUT_MS = 30_000;
-const test = (name: string, body: () => Promise<void>) =>
-  process.env.VITEST
-    ? runner.it(name, body, TIMEOUT_MS)
-    : runner.it(name, { timeout: TIMEOUT_MS }, body);
+import { afterAll, beforeAll, describe, it } from "vitest";
 
-const INSTALLER = path.resolve(import.meta.dirname, "../runtime-installer.mjs");
+const TIMEOUT_MS = 30_000;
+const test = (name: string, body: () => Promise<void>) => it(name, body, TIMEOUT_MS);
+
+const INSTALLER = path.resolve(__dirname, "../runtime-installer.mjs");
 const EXECUTABLE = "CodexHost.app/Contents/MacOS/CodexHost";
 const RUNTIME_VERSION = "45.8.2-1";
 const TARGET = "darwin-arm64";
@@ -170,7 +163,7 @@ afterAll(async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-runner.describe("runtime-installer", () => {
+describe("runtime-installer", () => {
   test("downloads from the fastest mirror and atomically publishes a ready runtime", async () => {
     const slow = await startMirror({ delayMs: 600 });
     const fast = await startMirror();

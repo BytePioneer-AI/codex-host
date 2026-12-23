@@ -80,6 +80,11 @@ export class SessionWindowManager {
     return this.byWebContentsId.get(webContentsId) ?? null;
   }
 
+  getByLabel(label: string): BrowserWindow | null {
+    const entry = this.byLabel.get(label);
+    return entry && !entry.window.isDestroyed() ? entry.window : null;
+  }
+
   applyZoomFactorToAll(factor: number, excludingWebContentsId?: number): void {
     for (const entry of this.byLabel.values()) {
       if (!entry.window.isDestroyed() && entry.window.webContents.id !== excludingWebContentsId) {

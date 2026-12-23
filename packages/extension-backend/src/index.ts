@@ -529,6 +529,7 @@ export class ExtensionBackendProcess {
           DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
           LANG: process.env.LANG,
           LC_ALL: process.env.LC_ALL,
+          CODEXHOST_LAUNCHER_EXECUTABLE: process.env.CODEXHOST_LAUNCHER_EXECUTABLE,
           ...options.env,
           NODE_OPTIONS: undefined,
         },

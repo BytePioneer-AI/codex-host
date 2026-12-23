@@ -1,3 +1,5 @@
+import type { BrowserWindow, Session } from "electron";
+
 import type {
   ExtensionWindowManager,
   NativeDownloadController,
@@ -88,18 +90,34 @@ export interface PreloadBootstrapConfig {
   homeOriginNonce: string;
 }
 
+export interface ShellWindowLookup {
+  getMainWindow(): BrowserWindow | null;
+  getWindowById(windowId: string): BrowserWindow | null;
+}
+
 /**
  * Injection bundle provided by Track B (native integrations) and Track D (extension windows).
  * Any omitted capability falls back to a safe core stub so Track A can build and run standalone.
  */
 export interface NativeCapabilities {
   sidebar?: NativeSidebarController;
-  downloads?: NativeDownloadController;
+  downloads?: NativeDownloadController & {
+    attachSessionFallback?: (
+      session: Session,
+      resolveHomeOrigin: () => string | null,
+    ) => () => void;
+  };
   notifications?: NativeNotificationController;
-  trayAndMenu?: NativeTrayAndMenuController;
+  trayAndMenu?: NativeTrayAndMenuController & {
+    syncBadgeAfterWindowShow?: (wasVisible: boolean) => void;
+  };
   occlusion?: NativeOcclusionBridge;
   /** Optional custom macOS/Windows foreground handoff (falls back to false). */
   allowSetForegroundAny?: () => boolean;
+  /** Optional system font family lister (defaults to launcher `internal list-fonts`). */
+  listSystemFonts?: () => Promise<string[]>;
+  /** Optional combined disposer. */
+  dispose?: () => void;
   /** Optional platform sidebar browser support flag (defaults to true when sidebar is injected). */
   supportsSidebarBrowser?: boolean;
   /** Optional native download support flag (defaults to true). */
@@ -108,7 +126,10 @@ export interface NativeCapabilities {
   sidebarBrowserVersion?: number;
 }
 
-export type NativeCapabilitiesFactory = (host: ShellCoreHostContext) => NativeCapabilities;
+export type NativeCapabilitiesFactory = (
+  host: ShellCoreHostContext,
+  windows: ShellWindowLookup,
+) => NativeCapabilities;
 
 export type ExtensionWindowManagerFactory = (host: ShellCoreHostContext) => ExtensionWindowManager;
 

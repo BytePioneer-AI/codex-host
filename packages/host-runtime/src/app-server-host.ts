@@ -215,6 +215,7 @@ import {
   GroupWakeSuperseded,
   readOfficialGroupFinalResult,
   startOfficialGroupTurn,
+  steerOfficialGroupTurn,
 } from "./group-native-turns.js";
 import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
@@ -2215,6 +2216,10 @@ export class AppServerHost {
           this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
         ),
       steerTurn: (...args) => maintenanceOperation(() => this.#steerGroupTurn(...args)),
+      interruptTurn: (member, turnId) =>
+        member.hostId
+          ? this.#remoteGroupMembers.interruptTurn(member, turnId)
+          : this.handleClientRequest("turn/interrupt", { threadId: member.threadId, turnId }),
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
@@ -6587,31 +6592,17 @@ export class AppServerHost {
     const thread = this.#externalRuntime.get(threadId);
     if (!thread) {
       if (this.#liveActiveOfficialTurnId(threadId) !== turnId) return false;
-      let sent = false;
-      try {
-        const input = [
-          { type: "text", text: context },
-          ...imagePaths.map((path) => ({ type: "localImage", path })),
-        ];
-        const { error, result } = await this.#requestOfficial(
-          "turn/steer",
-          { threadId, expectedTurnId: turnId, input },
-          true,
-          () => {
-            beforeSend();
-            sent = true;
-          },
-        );
-        if (error) return false;
-        return isRecord(result) && result.turnId === turnId ? true : "unconfirmed";
-      } catch (error) {
-        if (!sent) throw error;
-        this.#diagnose(error);
-        return "unconfirmed";
-      }
+      return steerOfficialGroupTurn(
+        (method, params, send) => this.#requestOfficial(method, params, true, send),
+        threadId,
+        turnId,
+        context,
+        imagePaths,
+        beforeSend,
+        (error) => this.#diagnose(error),
+      );
     }
     return this.#desktopRequests.groupSteer(threadId, turnId, async () => {
-      // A group correction must never take the cancel-and-restart fallback.
       if (
         !(await canConfirmGroupSteer(thread, imagePaths.length > 0)) ||
         !thread.running ||

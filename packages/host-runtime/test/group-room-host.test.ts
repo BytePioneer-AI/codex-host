@@ -2335,17 +2335,16 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
 
   // Already posted: steer only the latest waiting trigger. Stale clicks cannot take its place.
   const extra = await post(roomId, "check index", { targetMemberIds: [b!.memberId] });
-  const steer = async (triggerSeq: number, expectedTurnId = turnB) =>
+  const steer = async (triggerSeq: number) =>
     groupsSteerWakeResultSchema.parse(
       await call(GROUPS_STEER_WAKE_METHOD, {
         roomId,
         memberId: b!.memberId,
-        expectedTurnId,
+        expectedTurnId: turnB,
         triggerSeq,
       }),
     );
   expect((await steer(prior.message.seq)).steered).toBe(false);
-  expect((await steer(extra.message.seq, turnA)).steered).toBe(false);
   expect((await steer(extra.message.seq)).steered).toBe(true);
   expect((await steer(extra.message.seq)).steered).toBe(false);
   expect(sessionB.steers.map((s) => s.turnId)).toEqual([turnB, turnB]);
@@ -2506,7 +2505,50 @@ it.each(interruptedSteerCases)(
   },
 );
 
-it("keeps image and submission-only corrections queued for a text-only external member", async () => {
+it.each(["unsupported", "changed Turn", "direct chat"])(
+  "interrupts before sending only the selected wake, then delivers earlier work once (%s)",
+  async (scenario) => {
+    const { fixture, create, post, call, started, answer, read } = await setup();
+    fixture.adapter.supportsSteer = scenario !== "unsupported";
+    const { roomId, members } = await create([
+      { kind: "harness", harnessId: "pi", handle: "target" },
+    ]);
+    const { threadId, memberId } = members[0]!;
+    if (scenario === "direct chat") {
+      await call("turn/start", { threadId, input: [{ type: "text", text: "private history" }] });
+    } else await post(roomId, "start", { targetMemberIds: [memberId] });
+    const expectedTurnId = await started(threadId);
+    const session = fixture.adapter.sessions[0]!;
+    session.appendText("partial reply");
+    await post(roomId, "ordinary-A", { targetMemberIds: [memberId] });
+    await post(roomId, "ordinary-B", { targetMemberIds: [memberId] });
+    const selected = await post(roomId, "urgent-C", { targetMemberIds: [memberId] });
+    await call(GROUPS_STEER_WAKE_METHOD, {
+      roomId,
+      memberId,
+      expectedTurnId: scenario === "changed Turn" ? "earlier-turn" : expectedTurnId,
+      triggerSeq: selected.message.seq,
+    });
+    await vi.waitFor(() => session.completeCancellation());
+    expect(session.steers).toHaveLength(0);
+    const replacement = await started(threadId);
+    await answer(replacement, 0, GROUP_NO_REPLY_MARKER);
+    await answer(await started(threadId), 0, GROUP_NO_REPLY_MARKER);
+    const snapshot = await session.readSnapshot();
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    const inputs = snapshot.value.turns.map((t) => t.input[0]?.text);
+    expect(inputs).toHaveLength(3);
+    expect(inputs.slice(1).join(" ")).not.toMatch(/private history|partial reply/u);
+    expect(inputs[1]).toContain("urgent-C");
+    expect(inputs[1]).not.toContain("ordinary-");
+    expect(inputs[2]).toContain("ordinary-A");
+    expect(inputs[2]).toContain("ordinary-B");
+    expect(inputs[2]).not.toContain("urgent-C");
+    expect((await read(roomId)).filter((m) => m.senderType === "agent")).toEqual([]);
+  },
+);
+
+it("restarts for images and submission-only corrections even with synchronous cancellation", async () => {
   const { fixture, create, post, started, answer } = await setup();
   fixture.adapter.supportsSteer = true;
   const {
@@ -2516,7 +2558,8 @@ it("keeps image and submission-only corrections queued for a text-only external 
   await post(roomId, "work", { mentionAll: true });
   const running = await started(member!.threadId);
   const session = fixture.adapter.sessions[0]!;
-  const photo = await post(roomId, "@!b see image", {
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b see image", {
     attachments: [
       {
         kind: "image",
@@ -2527,21 +2570,20 @@ it("keeps image and submission-only corrections queued for a text-only external 
       },
     ],
   });
-  expect(photo.room.pendingWakes?.[0]?.triggerSeq).toBe(photo.message.seq);
-  delete session.capabilities.confirmedSteer;
-  const text = await post(roomId, "@!b keep queued");
-  expect(text.room.pendingWakes?.[0]?.triggerSeq).toBe(text.message.seq);
-  expect(session.steers).toHaveLength(0);
-  await answer(running, 0, "done");
   const next = await started(member!.threadId, running);
-  await answer(next, 0, GROUP_NO_REPLY_MARKER);
+  delete session.capabilities.confirmedSteer;
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b new direction");
+  await answer(await started(member!.threadId, next), 0, GROUP_NO_REPLY_MARKER);
+  expect(session.steers).toHaveLength(0);
   const snapshot = await session.readSnapshot();
   if (!snapshot.ok) throw new Error(snapshot.error.message);
   expect(snapshot.value.turns[1]?.input[0]?.text).toContain("demo.png");
-  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("keep queued");
+  expect(snapshot.value.turns[2]?.input[0]?.text).toContain("new direction");
+  expect(snapshot.value.turns[2]?.input[0]?.text).not.toContain("demo.png");
 });
 
-it("routes urgent teammate mentions through native insertion and queues refusals without interruption", async () => {
+it("routes urgent teammate mentions through native insertion and interrupts on refusal", async () => {
   const { fixture, create, post, read, started, answer } = await setup();
   fixture.adapter.supportsSteer = true;
   const {
@@ -2561,23 +2603,19 @@ it("routes urgent teammate mentions through native insertion and queues refusals
   expect(session.steers[0]?.turnId).toBe(turnB);
   expect(session.steers[0]?.input[0]?.text).toContain(roleLink);
   session.refuseNextSteer();
-  const queued = await post(roomId, "@!b normal fallback");
-  expect(queued.room.pendingWakes).toMatchObject([
-    { memberId: b!.memberId, triggerSeq: queued.message.seq },
-  ]);
-  const whisper = await post(roomId, "@!b confidential", { private: true });
-  expect(whisper.room.pendingWakes).toMatchObject([
-    { memberId: b!.memberId, triggerSeq: whisper.message.seq },
-  ]);
-  expect(session.steers).toHaveLength(1);
-  await answer(turnB, 1, "accepted new API");
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b normal fallback");
   const next = await started(b!.threadId, turnB);
-  await answer(next, 1, "private result");
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b confidential", { private: true });
+  expect(session.steers).toHaveLength(1);
+  await answer(await started(b!.threadId, next), 1, "private result");
   const snapshot = await session.readSnapshot();
   if (!snapshot.ok) throw new Error(snapshot.error.message);
   const context = snapshot.value.turns[1]?.input[0]?.text;
   expect(context).toContain("normal fallback");
-  expect(context).toContain("confidential");
+  expect(context).not.toContain("confidential");
+  expect(snapshot.value.turns[2]?.input[0]?.text).toContain("confidential");
   expect(context).not.toContain("use the new API");
   await vi.waitFor(async () =>
     expect((await read(roomId)).at(-1)).toMatchObject({

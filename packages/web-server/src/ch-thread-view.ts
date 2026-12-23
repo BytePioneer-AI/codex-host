@@ -1,4 +1,5 @@
 /** In-memory projection of the CH protocol onto the existing Web UI wire format. */
+import { commandItem } from "./ch-command-actions.ts";
 import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
@@ -330,14 +331,7 @@ function itemOf(
       // Require the exact preview pair so a Harness command literally named
       // `thinking` remains a genuine command.
       if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) return undefined;
-      return {
-        type: "commandExecution",
-        itemId,
-        command: String(item.command ?? ""),
-        cwd: String(item.cwd ?? ""),
-        output: String(item.aggregatedOutput ?? ""),
-        exitCode: typeof item.exitCode === "number" ? item.exitCode : null,
-      };
+      return commandItem(item);
     case "mcpToolCall":
       return {
         type: "toolExecution",

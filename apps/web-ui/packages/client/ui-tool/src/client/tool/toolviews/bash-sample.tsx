@@ -1,8 +1,16 @@
 import { memo, useCallback, useMemo, type KeyboardEvent } from "react";
+import {
+  shellActions,
+  commandBody,
+  shellCategory,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { Context } from "@deepseek-ai/cordis";
 import clsx from "clsx";
 import {
   IconApiOutlineRegular,
+  IconBrowseOutlineRegular,
+  IconFolderOpenOutlineRegular,
+  IconSearchOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   IconInspectOutlineRegular,
@@ -95,10 +103,32 @@ export const BashRow = memo(function BashRow({
         : null,
     [genericBody, model.bodyRaw, model.variant, open],
   );
-  const normalSummary = terminal?.description ?? model.summary;
+  const actions = useMemo(
+    () => (state === "ok" ? shellActions(toolName, block) : undefined),
+    [state, toolName, block],
+  );
+  const kind = actions?.[0] && shellCategory(actions[0]);
+  const icon =
+    kind === "read" ? (
+      <IconBrowseOutlineRegular size={14} />
+    ) : kind === "directory" ? (
+      <IconFolderOpenOutlineRegular size={14} />
+    ) : kind === "search" ? (
+      <IconSearchOutlineRegular size={14} />
+    ) : (
+      BASH_ICON
+    );
+  const summary = actions
+    ?.map(({ kind, target }) => t(`shell.${kind}`, { target }))
+    .join(t("shell.join"));
+  const normalSummary = terminal?.description ?? summary ?? model.summary;
+  const failedCommand =
+    state === "error" && !block.args.text("description") ? block.args.text("command") : undefined;
   const settlementLine =
     state === "error"
-      ? (model.errorSummary ?? normalSummary)
+      ? failedCommand
+        ? commandBody(failedCommand)
+        : (model.errorSummary ?? normalSummary)
       : state === "stopped"
         ? t("bash.stopped")
         : null;
@@ -120,11 +150,11 @@ export const BashRow = memo(function BashRow({
     <IconChevronUpOutlineRegular className={css.chevron} />
   ) : expandable ? (
     <>
-      <span className={css.iconIdle}>{BASH_ICON}</span>
+      <span className={css.iconIdle}>{icon}</span>
       <IconChevronDownOutlineRegular className={clsx(css.chevron, css.chevronHover)} />
     </>
   ) : (
-    BASH_ICON
+    icon
   );
   return (
     <div className={css.card}>
@@ -143,8 +173,14 @@ export const BashRow = memo(function BashRow({
         <span className={css.leading}>{leading}</span>
         {status !== null && <span className={css.visuallyHidden}>{status}</span>}
         <TextShimmer active={running}>
-          <TextShimmer className={css.title}>{t(model.titleKey)}</TextShimmer>
-          <span className={css.sep} data-shimmer-decoration aria-hidden />
+          {!summary && (
+            <>
+              <TextShimmer className={clsx(css.title, failedCommand && css.errorSummary)}>
+                {failedCommand ? t("shell.failure") : t(model.titleKey)}
+              </TextShimmer>
+              <span className={css.sep} data-shimmer-decoration aria-hidden />
+            </>
+          )}
           <span
             className={clsx(
               css.summary,

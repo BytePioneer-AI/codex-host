@@ -7,6 +7,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   }
 }
 
+export { shellActions, commandBody, shellCategory } from "./shell-actions.ts";
 export { apply, Config, inject } from "./apply.ts";
 export type { Config as ConversationConfig } from "./apply.ts";
 export { UiConversation } from "./conversation/assembly.ts";

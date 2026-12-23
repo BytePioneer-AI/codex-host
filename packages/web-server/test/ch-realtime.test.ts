@@ -939,7 +939,12 @@ it("projects running tool output and individual completion without rebroadcastin
     command: "replacement",
   });
   command.status = "completed";
+  command.commandActions = [{ type: "read", name: "demo.txt", cmd: "ignored" }];
   view.update(structuredClone(row));
+  const result = defined(view.log.events.find((event) => event.type === "tool/result"));
+  assert.deepEqual((result.data as { meta: unknown }).meta, {
+    commandActions: [{ kind: "read", target: "demo.txt" }],
+  });
   assert.deepEqual(view.log.projectionBaseline().values.codexhostToolOutput, {});
   assert.equal(view.log.events.filter((event) => event.type === "tool/result").length, 1);
   view.update(structuredClone(row));

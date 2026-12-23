@@ -122,8 +122,8 @@ import {
 import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
 import { SidebarBrowser } from "./sidebar-browser.ts";
 import { registerMisc } from "./misc.ts";
-import { PushNotifier, type PushMessage } from "./push.ts";
-import { ChPushNotifications } from "./ch-push-notifications.ts";
+import { createWebNotificationStack } from "./apns-push.ts";
+import { relayIdentity } from "./remote-relay/identity.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
 import { SEARCH_INDEX_FILENAME } from "./session-message-search.ts";
@@ -132,7 +132,7 @@ import { RelatedThreadsService } from "./related-threads.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
-import { RemoteSessions, remoteSessionId } from "./remote-sessions.ts";
+import { RemoteSessions } from "./remote-sessions.ts";
 import { DesktopSshFiles } from "./desktop-ssh-files.ts";
 import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
@@ -152,7 +152,7 @@ import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { WebRoles } from "./roles.ts";
-import { remoteGroupRoomId, WebGroups } from "./groups.ts";
+import { WebGroups } from "./groups.ts";
 import { WebGit } from "./web-git.ts";
 import {
   GROUP_ATTACHMENT_DOWNLOAD_PATH,
@@ -502,26 +502,23 @@ const dsh = await DshWebServices.open({
   return undefined;
 });
 const settings = new Settings(data, events);
-const push = new PushNotifier(data);
+let cachedRelayHostId: string | undefined;
+const notifications = createWebNotificationStack({
+  data,
+  events,
+  realtime: chHost.realtime,
+  accessTokens,
+  localCredential: LOCAL_CREDENTIAL,
+  hostId: () => (cachedRelayHostId ??= relayIdentity(data).id),
+  hostName: () => localComputerNameStore.get().localHostname,
+});
 const downloadTickets = new WorkspaceDownloadTickets();
 if (accessTokens !== undefined) {
-  push.retainOwners((owner) => owner === LOCAL_CREDENTIAL || accessTokens.has(owner));
   accessTokens.onRevoked((id) => {
     connections.revoke(id);
-    push.dropOwner(id);
     downloadTickets.revokeOwner(id);
   });
 }
-const broadcastNotification = (message: PushMessage): void => {
-  events.emit("codexhost/notification", message);
-};
-const hasNotificationListeners = (): boolean => events.clientCount > 0;
-const pushNotifications = chHost.realtime
-  ? new ChPushNotifications(chHost.realtime, push, {
-      onNotification: broadcastNotification,
-      hasListeners: hasNotificationListeners,
-    })
-  : undefined;
 const devWebUi = resolveDevWebUi(values["dev-web-ui"], process.env[DEV_WEB_UI_ENV], RELEASE_WEB);
 const devBuildRoot =
   !RELEASE_WEB && values["web-build-root"] !== undefined
@@ -744,12 +741,7 @@ const peerManager = new PeerHostManager(
     launcherPath: launcher,
     projector: (threadId) => peerAttachments.projector(threadId),
     onPeerRealtime: (hostId, realtime) => {
-      const peerNotifications = new ChPushNotifications(realtime, push, {
-        onNotification: broadcastNotification,
-        hasListeners: hasNotificationListeners,
-        sessionId: (threadId) => remoteSessionId(hostId, threadId),
-        roomId: (roomId) => remoteGroupRoomId(hostId, roomId),
-      });
+      const peerNotifications = notifications.watchPeer(hostId, realtime);
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,
         peerRealtime: realtime,
@@ -938,7 +930,7 @@ remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility()
 groups.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
-push.register(rpc);
+notifications.register(rpc);
 const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
@@ -1799,7 +1791,7 @@ function shutdown(exitCode = 0): Promise<void> {
       await sidebarBrowser.close();
       await dsh?.close();
       await extensions.cleanup(true);
-      pushNotifications?.close();
+      notifications.close();
       stopWatchSets?.();
       relatedThreads.close();
       await sessions.close();

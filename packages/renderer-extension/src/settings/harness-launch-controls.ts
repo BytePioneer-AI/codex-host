@@ -60,16 +60,14 @@ function createHarnessLaunchControls(
   section.className = "settings-harness-launch";
   section.dataset.harnessLaunch = agent;
   const label = document.createElement("label");
-  const pathLabel = dsh ? (zh ? "DSH 启动路径" : "DSH launch path") : messages.launchPathLabel;
+  const pathLabel = dsh ? messages.dshLaunchPathLabel : messages.launchPathLabel;
   label.textContent = pathLabel;
   const input = document.createElement("input");
   input.type = "text";
   input.autocomplete = "off";
   input.spellcheck = false;
   input.placeholder = dsh
-    ? zh
-      ? "桌面端安装目录或 dsh 命令的绝对路径"
-      : "Desktop folder or dsh CLI"
+    ? messages.dshLaunchPathPlaceholder
     : zh
       ? "应用安装目录的绝对路径"
       : "Absolute installation directory";
@@ -80,11 +78,7 @@ function createHarnessLaunchControls(
     messages.locale === "zh-CN"
       ? "填写插件对应应用的安装目录；清除后恢复自动发现。修改后需重启 codexhost。"
       : "Choose the application's installation directory; clear it to restore automatic discovery. Restart codexhost after changing it.";
-  help.textContent = dsh
-    ? zh
-      ? "自动发现失败或切换安装版本时填写。修改后重启 CodexHost 生效。"
-      : "Use an absolute path to fix detection or switch installations. Restart CodexHost to apply."
-    : defaultHelp;
+  help.textContent = dsh ? messages.dshLaunchPathHelp : defaultHelp;
   const actions = document.createElement("div");
   actions.className = "settings-harness-launch__actions";
   const save = document.createElement("button");
@@ -94,16 +88,22 @@ function createHarnessLaunchControls(
   const reset = document.createElement("button");
   reset.type = "button";
   reset.className = "settings-command-button settings-command-button--secondary";
-  reset.textContent = dsh ? (zh ? "恢复默认路径" : "Reset path") : messages.launchPathReset;
+  reset.textContent = dsh ? messages.dshLaunchPathReset : messages.launchPathReset;
   const status = document.createElement("p");
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
   actions.append(save, reset);
   section.append(label, help, actions, status);
   const summary = advanced ? document.createElement("summary") : null;
-  if (advanced && summary) {
-    summary.className = "cursor-pointer text-xs font-medium py-1";
-    summary.textContent = zh ? "高级设置" : "Advanced settings";
+  const summaryLabel = advanced ? document.createElement("span") : null;
+  if (advanced && summary && summaryLabel) {
+    advanced.className = "group/dsh";
+    summary.className =
+      "flex cursor-pointer list-none items-center gap-1 py-1 text-xs font-medium [&::-webkit-details-marker]:hidden";
+    const chevron = createRendererSettingsIcon("chevron-right", 14);
+    chevron.classList.add("group-open/dsh:rotate-90");
+    summaryLabel.textContent = messages.dshAdvancedSettings;
+    summary.append(chevron, summaryLabel);
     advanced.append(summary, section);
   }
 
@@ -136,15 +136,8 @@ function createHarnessLaunchControls(
     }
   };
   const show = (value: HarnessLaunchSettings) => {
-    if (advanced && summary) {
-      const mode = value.path
-        ? zh
-          ? "自定义路径"
-          : "Custom path"
-        : zh
-          ? "未指定路径"
-          : "No override";
-      summary.textContent = (zh ? "高级设置 · " : "Advanced settings · ") + mode;
+    if (advanced && summaryLabel) {
+      summaryLabel.textContent = value.path ? messages.dshCustomPath : messages.dshDefaultPath;
       if (value.restartRequired) advanced.open = true;
     }
     loadFailed = false;
@@ -248,7 +241,7 @@ function createHarnessLaunchControls(
         link.rel = "noopener noreferrer";
         link.className = "mt-2 flex items-center gap-1 text-settings-focus hover:underline";
         link.append(
-          zh ? "查看完整验证记录" : "View verification history",
+          messages.dshVerificationHistory,
           createRendererSettingsIcon("external-link", 12),
         );
         notice.append(link);

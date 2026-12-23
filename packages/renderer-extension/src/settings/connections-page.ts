@@ -595,10 +595,7 @@ function renderConnectionInspector(
       if (item.agentSnapshot?.agent === "deepseek-harness") {
         const hint = document.createElement("p");
         hint.className = "settings-connection-compatibility";
-        hint.textContent =
-          messages.locale === "zh-CN"
-            ? "桌面端与 Web 的模型服务配置相互独立。缺少模型时，请在 Web 中配置。"
-            : "Desktop and Web use separate provider settings. If models are missing, configure them in Web.";
+        hint.textContent = messages.dshWebProviderHint;
         body.append(hint);
       }
     }

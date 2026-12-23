@@ -15,6 +15,8 @@
  * - default: streams reasoning + an echoed reply.
  */
 
+import { randomUUID } from "node:crypto";
+
 const HARNESS_ID = "fake-smoke";
 
 const MODEL_CATALOG = {
@@ -197,10 +199,26 @@ class FakeSmokeSession {
     this.#state = clone(this.initialState);
     this.#turns = clone(turns);
     this.#turnSeq = this.#turns.length;
+    this.#itemSeq = turns.reduce((count, turn) => count + turn.items.length, 0);
   }
 
   get state() {
     return clone(this.#state);
+  }
+
+  resume() {
+    if (!this.#closed) return this;
+    const session = new FakeSmokeSession({
+      harnessId: this.harnessId,
+      nativeRef: this.#state.nativeRef,
+      cwd: this.cwd,
+      model: this.#state.effectiveModel,
+      thinkingOptionId: this.#state.effectiveThinkingOptionId,
+      permissionModeId: this.#state.effectivePermissionModeId,
+      turns: this.#turns,
+    });
+    session.#interactionSeq = this.#interactionSeq;
+    return session;
   }
 
   persistedTurns() {
@@ -829,13 +847,15 @@ class FakeSmokeSession {
 }
 
 export function createHarnessAdapter() {
-  let sessionSeq = 0;
   let closed = false;
   const sessions = new Map();
 
   function createSession(cwd, model, thinkingOptionId, permissionModeId, turns = []) {
-    sessionSeq += 1;
-    const nativeSessionId = `fake-smoke-session-${sessionSeq}`;
+    const nativeSessionId = `fake-smoke-session-${randomUUID()}`;
+    for (const turn of turns) {
+      turn.nativeTurnRef.nativeSessionId = nativeSessionId;
+      turn.checkpoint.nativeSessionId = nativeSessionId;
+    }
     const session = new FakeSmokeSession({
       harnessId: HARNESS_ID,
       nativeRef: {
@@ -923,7 +943,9 @@ export function createHarnessAdapter() {
       }
 
       if (input.kind === "resume") {
-        return { ok: true, value: existing };
+        const session = existing.resume();
+        sessions.set(sourceRef.nativeSessionId, session);
+        return { ok: true, value: session };
       }
 
       const history = existing.persistedTurns();
@@ -951,7 +973,10 @@ export function createHarnessAdapter() {
       }
 
       const checkpointIndex = history.findIndex(
-        (turn) => turn.checkpoint?.checkpointId === input.checkpoint.checkpointId,
+        (turn) =>
+          input.checkpoint.harnessId === HARNESS_ID &&
+          input.checkpoint.nativeSessionId === sourceRef.nativeSessionId &&
+          turn.checkpoint.checkpointId === input.checkpoint.checkpointId,
       );
       if (checkpointIndex < 0) {
         return {

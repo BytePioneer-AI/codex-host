@@ -81,7 +81,7 @@ function cleanBaseEnv() {
 }
 
 async function stopProcess(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise((resolveExit) => {
     child.once("exit", () => resolveExit());
   });
@@ -109,7 +109,7 @@ async function waitForFileContent(filePath, timeoutMs, isAborted) {
   throw new Error(`Timed out waiting for ready file ${filePath}`);
 }
 
-async function startIsolatedRuntime(tempRoot, timeoutMs, onFatalExit) {
+async function startIsolatedRuntime(tempRoot, timeoutMs, children, onFatalExit) {
   const homeDir = join(tempRoot, "home");
   const dataDir = join(tempRoot, "data");
   const webDataDir = join(tempRoot, "web-data");
@@ -146,7 +146,6 @@ async function startIsolatedRuntime(tempRoot, timeoutMs, onFatalExit) {
 
   const hostLogs = [];
   const webLogs = [];
-  let shuttingDown = false;
   let hostExitedReason = null;
 
   const hostChild = spawn(
@@ -169,10 +168,15 @@ async function startIsolatedRuntime(tempRoot, timeoutMs, onFatalExit) {
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  children.host = hostChild;
+  hostChild.once("error", (error) => {
+    hostExitedReason = `Shared Host failed: ${error.message}`;
+    if (!children.stopping) onFatalExit(hostExitedReason);
+  });
   hostChild.stdout.on("data", (chunk) => hostLogs.push(String(chunk)));
   hostChild.stderr.on("data", (chunk) => hostLogs.push(String(chunk)));
   hostChild.once("exit", (code, signal) => {
-    if (!shuttingDown) {
+    if (!children.stopping) {
       hostExitedReason = `Shared Host exited prematurely (code=${String(code)}, signal=${String(signal)})`;
       onFatalExit(hostExitedReason);
     }
@@ -183,6 +187,7 @@ async function startIsolatedRuntime(tempRoot, timeoutMs, onFatalExit) {
     throw new Error(`Shared Host failed to start: ${readyMessage}\n${hostLogs.join("")}`);
   }
 
+  if (children.stopping) throw new Error("Smoke run interrupted");
   const webChild = spawn(
     process.execPath,
     [
@@ -209,10 +214,11 @@ async function startIsolatedRuntime(tempRoot, timeoutMs, onFatalExit) {
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  children.web = webChild;
   webChild.stdout.on("data", (chunk) => webLogs.push(String(chunk)));
   webChild.stderr.on("data", (chunk) => webLogs.push(String(chunk)));
   webChild.once("exit", (code, signal) => {
-    if (!shuttingDown) {
+    if (!children.stopping) {
       onFatalExit(`Web server exited prematurely (code=${String(code)}, signal=${String(signal)})`);
     }
   });
@@ -258,38 +264,34 @@ async function startIsolatedRuntime(tempRoot, timeoutMs, onFatalExit) {
         web: webLogs.join("").slice(-4000),
       };
     },
-    async stop() {
-      shuttingDown = true;
-      await stopProcess(webChild);
-      await stopProcess(hostChild);
-    },
   };
 }
 
 async function launchBrowser(browserPath) {
-  const launchArgs = process.platform === "linux" ? ["--no-sandbox"] : [];
+  // The runner must finish stopping Host and Web before exiting on Ctrl+C.
+  const launchOptions = {
+    headless: true,
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    args: process.platform === "linux" ? ["--no-sandbox"] : [],
+  };
   if (browserPath) {
     const browser = await chromium.launch({
-      headless: true,
+      ...launchOptions,
       executablePath: browserPath,
-      args: launchArgs,
     });
     return { browser, kind: `executable:${browserPath}` };
   }
 
   try {
     const browser = await chromium.launch({
-      headless: true,
+      ...launchOptions,
       channel: "chrome",
-      args: launchArgs,
     });
     return { browser, kind: "channel:chrome" };
   } catch (chromeError) {
     try {
-      const browser = await chromium.launch({
-        headless: true,
-        args: launchArgs,
-      });
+      const browser = await chromium.launch(launchOptions);
       return { browser, kind: "playwright:chromium" };
     } catch (chromiumError) {
       throw new Error(
@@ -391,8 +393,7 @@ async function checkDomHealth(page, fatalErrors) {
     if (postMountRecovery) {
       return `Visible post-mount recovery overlay: ${postMountRecovery.textContent?.trim().slice(0, 200) ?? ""}`;
     }
-    const slotError = document.querySelector("[data-slot-error]");
-    if (slotError) {
+    for (const slotError of document.querySelectorAll("[data-slot-error]")) {
       const rect = slotError.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         return `Visible SlotErrorBoundary (${slotError.getAttribute("data-slot-error")}): ${slotError.textContent?.trim().slice(0, 200) ?? ""}`;
@@ -600,23 +601,27 @@ async function run() {
     }
   };
 
-  const handleSignal = async (signal) => {
+  const children = {};
+  const cleanup = async () => {
     await browser?.close().catch(() => undefined);
-    await runtime?.stop().catch(() => undefined);
+    children.stopping ??= Promise.all([stopProcess(children.web), stopProcess(children.host)]);
+    await children.stopping;
     if (!options.keepTemp) {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  };
+  const handleSignal = async (signal) => {
+    await cleanup();
     process.exit(signal === "SIGINT" ? 130 : 143);
   };
   process.once("SIGINT", () => void handleSignal("SIGINT"));
   process.once("SIGTERM", () => void handleSignal("SIGTERM"));
 
-  let ok = false;
   let failureMessage;
 
   try {
     await runStep("boot-isolated-runtime", async () => {
-      runtime = await startIsolatedRuntime(tempRoot, options.timeoutMs, (reason) => {
+      runtime = await startIsolatedRuntime(tempRoot, options.timeoutMs, children, (reason) => {
         fatalErrors.push({ kind: "process-exit", message: reason });
       });
       return { serverUrl: runtime.serverUrl };
@@ -746,16 +751,12 @@ async function run() {
       const allowButton = approvalPanel
         .locator('button:has-text("Allow"), button:has-text("允许")')
         .first();
-      if (await allowButton.isVisible().catch(() => false)) {
-        await allowButton.click();
-      } else {
-        await approvalPanel.locator("button:not(:disabled)").last().click();
-      }
+      await allowButton.click({ timeout: options.timeoutMs });
 
       await approvalPanel.waitFor({ state: "hidden", timeout: options.timeoutMs });
       // Wait for the streamed post-approval completion message to settle.
       await desktopPage.waitForFunction(
-        () => document.body.innerText.includes("fake-smoke-ok"),
+        () => document.body.innerText.includes("verified the Fake Smoke turn completed cleanly."),
         null,
         { timeout: options.timeoutMs },
       );
@@ -795,12 +796,9 @@ async function run() {
       await input.click();
       await input.fill("Run smoke diff tool check");
       await desktopPage.keyboard.press("Enter");
-      await desktopPage.waitForFunction(
-        () => document.body.innerText.includes("smoke-check.txt"),
-        null,
-        { timeout: options.timeoutMs },
-      );
-      await desktopPage.waitForTimeout(450);
+      await desktopPage
+        .locator("[data-turn-changes]", { hasText: "smoke-check.txt" })
+        .waitFor({ state: "visible", timeout: options.timeoutMs });
       const screenshot = await takeScreenshot(desktopPage, "08-desktop-dark-zh-diff-turn.png");
       return { screenshot };
     });
@@ -848,21 +846,15 @@ async function run() {
 
     await mobileContext.close();
     currentPage = null;
-
-    if (fatalErrors.length > 0) {
-      throw new Error(fatalErrors.map((e) => `[${e.kind}] ${e.message}`).join("\n"));
-    }
-
-    ok = true;
   } catch (error) {
     failureMessage = error instanceof Error ? error.message : String(error);
-    process.exitCode = 1;
   } finally {
-    await browser?.close().catch(() => undefined);
-    await runtime?.stop().catch(() => undefined);
-    if (!options.keepTemp) {
-      rmSync(tempRoot, { recursive: true, force: true });
+    await cleanup();
+    if (fatalErrors.length > 0) {
+      failureMessage ??= fatalErrors.map((e) => `[${e.kind}] ${e.message}`).join("\n");
     }
+    const ok = failureMessage === undefined;
+    if (!ok) process.exitCode = 1;
 
     const elapsedMs = Date.now() - startMs;
     const report = {

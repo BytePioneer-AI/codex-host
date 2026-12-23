@@ -6,7 +6,14 @@
  *   node tools/fake-harness/install.mjs --data /tmp/codexhost-try
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -42,7 +49,8 @@ export function installFakeHarnessPlugin(dataDirectory, options = {}) {
   return { pluginsRoot, pluginDir, enabledPath, pluginId: FAKE_HARNESS_ID };
 }
 
-const executedFile = process.argv[1] ? resolve(process.argv[1]) : undefined;
+const executedFile =
+  process.argv[1] && existsSync(process.argv[1]) ? realpathSync(process.argv[1]) : undefined;
 if (executedFile === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({
     options: {

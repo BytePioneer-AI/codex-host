@@ -259,6 +259,7 @@ jobs:
         run: npm run test:web:bundle
 
       - name: Run Web GUI smoke
+        timeout-minutes: 5
         if: needs.changes.outputs.web == 'true'
         run: npm run smoke:web-ui -- --out "$RUNNER_TEMP/web-gui-smoke"
 

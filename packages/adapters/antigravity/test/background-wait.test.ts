@@ -451,4 +451,273 @@ describe("AntigravityBackgroundWaitDetector", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(onSettledConfirmed).toHaveBeenCalledTimes(1);
   });
+
+  it("never settles during quiet fallback after intro text while a large tool call is still generating", async () => {
+    vi.useFakeTimers();
+    const onSettled = vi.fn();
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => ({
+        stepIndex: 10,
+        type: "USER_INPUT",
+        status: "DONE",
+        hasToolCalls: false,
+      }),
+      canSettle: () => true,
+      onSettled,
+    });
+
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Model streams an intro sentence, then spends >10s generating a large run_command payload
+    // without emitting usage.context or tool.call yet.
+    detector.onEvent({ type: "agent.text", text: "Checking PR status and running cleanup..." });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onSettled).not.toHaveBeenCalled();
+
+    // Also must not settle on quiet fallback when transcript is absent.
+    const onSettledNull = vi.fn();
+    const detectorNull = new AntigravityBackgroundWaitDetector({
+      readTail: async () => null,
+      canSettle: () => true,
+      onSettled: onSettledNull,
+    });
+    detectorNull.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+    detectorNull.onEvent({ type: "agent.text", text: "Starting long tool..." });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onSettledNull).not.toHaveBeenCalled();
+  });
+
+  it("aborts immediately when a trailing GENERIC record has a fresh tool-calling latestPlanner", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const onSettled = vi.fn();
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => {
+        reads += 1;
+        if (reads === 1) {
+          return { stepIndex: 10, type: "USER_INPUT", status: "DONE", hasToolCalls: false };
+        }
+        return {
+          stepIndex: 12,
+          type: "GENERIC",
+          status: "RUNNING",
+          hasToolCalls: false,
+          latestPlanner: {
+            stepIndex: 11,
+            status: "DONE",
+            hasToolCalls: true,
+          },
+        };
+      },
+      canSettle: () => true,
+      onSettled,
+    });
+
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    detector.onEvent({ type: "agent.text", text: "Running command in background..." });
+    detector.onEvent({ type: "usage.context", used: 2_000, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(onSettled).not.toHaveBeenCalled();
+    expect(reads).toBe(2); // baseline + single check, aborted without retrying
+  });
+
+  it("does not blindly settle after usage.context when an existing transcript never confirms a fresh no-tool reply", async () => {
+    vi.useFakeTimers();
+    const onSettled = vi.fn();
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => ({
+        stepIndex: 10,
+        type: "USER_INPUT",
+        status: "DONE",
+        hasToolCalls: false,
+      }),
+      canSettle: () => true,
+      onSettled,
+    });
+
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    detector.onEvent({ type: "agent.text", text: "Intro before slow tool..." });
+    detector.onEvent({ type: "usage.context", used: 2_200, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onSettled).not.toHaveBeenCalled();
+  });
+
+  it("extracts completedTaskIds from trailing SYSTEM_MESSAGE entries and notifies onTailRead before canSettle", async () => {
+    const filePath = await makeTempTranscript([
+      JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE" }),
+      JSON.stringify({
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-55" finished with result:\nCommand exited with code 0.',
+      }),
+      JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    ]);
+
+    const tail = await readLatestAntigravityTranscriptTail(filePath);
+    expect(tail).toEqual({
+      stepIndex: 3,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+      completedTaskIds: ["sess-1/task-55"],
+    });
+
+    vi.useFakeTimers();
+    const activeCommands = new Set(["sess-1/task-55"]);
+    const onSettled = vi.fn();
+    let readCount = 0;
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => {
+        readCount += 1;
+        if (readCount === 1) {
+          return { stepIndex: 1, type: "USER_INPUT", status: "DONE", hasToolCalls: false };
+        }
+        return tail;
+      },
+      onTailRead: (observed) => {
+        for (const id of observed.completedTaskIds ?? []) activeCommands.delete(id);
+      },
+      canSettle: () => activeCommands.size === 0,
+      onSettled,
+    });
+
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+    detector.onEvent({ type: "agent.text", text: "Command done, waiting on timer." });
+    detector.onEvent({ type: "usage.context", used: 1_800, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks settlement when transcript shows an unresolved non-schedule background task until a post-completion reply lands", async () => {
+    const fileStep7 = await makeTempTranscript([
+      JSON.stringify({
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"sleep 12 && echo BG_CMD_DONE_999"' } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 6,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-6\nTask Description: sleep 12 && echo BG_CMD_DONE_999",
+      }),
+      JSON.stringify({ step_index: 7, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    ]);
+
+    const tailStep7 = await readLatestAntigravityTranscriptTail(fileStep7);
+    expect(tailStep7).toMatchObject({
+      stepIndex: 7,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+      hasPendingBackgroundTask: true,
+    });
+
+    const fileStep9 = await makeTempTranscript([
+      JSON.stringify({
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"sleep 12 && echo BG_CMD_DONE_999"' } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 6,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-6\nTask Description: sleep 12 && echo BG_CMD_DONE_999",
+      }),
+      JSON.stringify({ step_index: 7, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+      JSON.stringify({
+        step_index: 8,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-6" finished with result:\nBG_CMD_DONE_999',
+      }),
+      JSON.stringify({ step_index: 9, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    ]);
+
+    const tailStep9 = await readLatestAntigravityTranscriptTail(fileStep9);
+    expect(tailStep9).toMatchObject({
+      stepIndex: 9,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+      completedTaskIds: ["sess-1/task-6"],
+    });
+    expect(tailStep9?.hasPendingBackgroundTask).toBeUndefined();
+
+    // Daemon run_command and schedule tasks do NOT set hasPendingBackgroundTask.
+    const fileDaemonAndSchedule = await makeTempTranscript([
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"npm run dev"', IsDaemon: "true" } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-2\nTask Description: npm run dev",
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-3\nTask Description: Timer: 90s, Prompt: ping",
+      }),
+      JSON.stringify({ step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    ]);
+    const tailDaemon = await readLatestAntigravityTranscriptTail(fileDaemonAndSchedule);
+    expect(tailDaemon?.hasPendingBackgroundTask).toBeUndefined();
+
+    // Detector refuses to settle at Step 7 and settles cleanly once Step 9 lands.
+    vi.useFakeTimers();
+    let currentTail: AntigravityTranscriptTail | null = {
+      stepIndex: 4,
+      type: "USER_INPUT",
+      status: "DONE",
+      hasToolCalls: false,
+    };
+    const onSettled = vi.fn();
+    const detector = new AntigravityBackgroundWaitDetector({
+      readTail: async () => currentTail,
+      canSettle: () => true,
+      onSettled,
+    });
+    detector.startTurn(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    currentTail = tailStep7;
+    detector.onEvent({ type: "agent.text", text: "Command moved to background, waiting..." });
+    detector.onEvent({ type: "usage.context", used: 1_500, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onSettled).not.toHaveBeenCalled();
+
+    currentTail = tailStep9;
+    detector.onEvent({ type: "agent.text", text: "FINAL_AFTER_CMD_999" });
+    detector.onEvent({ type: "usage.context", used: 1_900, size: 1_000_000 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
 });

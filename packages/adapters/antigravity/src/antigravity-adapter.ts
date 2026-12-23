@@ -588,6 +588,7 @@ export class AntigravitySession implements HarnessSession {
       this.#pending.size > 0 ||
       this.#hasActiveDetachedWork() ||
       this.#schedules.hasActiveSchedules() ||
+      this.#schedules.hasBlockingBackgroundCommands() ||
       Boolean(this.#transport?.hasParkedPrompt?.())
     );
   }
@@ -1993,11 +1994,13 @@ export class AntigravitySession implements HarnessSession {
       };
       turn.backgroundWait = new AntigravityBackgroundWaitDetector({
         readTail: readTranscriptTail,
+        onTailRead: (tail) => this.#schedules.reconcileCompletedTaskIds(tail.completedTaskIds),
         canSettle: () =>
           this.#isCurrent(turn) &&
           !turn.cancelled &&
           turn.promptPhase === "submitted" &&
           this.#schedules.hasBlockingSchedules() &&
+          !this.#schedules.hasBlockingBackgroundCommands() &&
           !this.#subagents.running &&
           this.#pending.size === 0 &&
           !(turn.tracker?.hasActiveNonDaemonTools() ?? false),

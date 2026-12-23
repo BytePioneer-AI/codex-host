@@ -4,6 +4,14 @@ import type { AntigravityAcpEvent } from "./acp-types.js";
 
 const TAIL_BYTES = 256 * 1024;
 const MAX_LOOKBACK_LINES = 16;
+const MAX_TASK_COMPLETION_LOOKBACK_LINES = 64;
+const COMPLETED_TASK_ID_PATTERN =
+  /Task id\s+"([^"]+)"\s+(?:finished|was cancel+ed|cancel+ed|failed|stopped|timed out)/gi;
+const STARTED_BG_TASK_PATTERN = /Tool is running as a background task with task id:\s*([^\s"'`]+)/i;
+const TASK_DESCRIPTION_PATTERN = /Task Description:\s*([^\r\n]+)/i;
+const SCHEDULE_DESCRIPTION_PATTERN = /^(?:Cron|Timer):/i;
+const CANCELLED_TASK_GENERIC_PATTERN = /Task\s+"([^"]+)"\s+(?:cancel+ed|killed|stopped)/i;
+const NO_BG_TASKS_GENERIC_PATTERN = /No background tasks are currently running/i;
 
 export const DEFAULT_SETTLE_MS = 300;
 export const DEFAULT_FALLBACK_MS = 1_500;
@@ -21,10 +29,13 @@ export interface AntigravityTranscriptTail {
   status: string;
   hasToolCalls: boolean;
   latestPlanner?: AntigravityPlannerTail | null;
+  completedTaskIds?: readonly string[];
+  hasPendingBackgroundTask?: boolean;
 }
 
 export interface AntigravityBackgroundWaitOptions {
   readTail?: (() => Promise<AntigravityTranscriptTail | null>) | null;
+  onTailRead?: (tail: AntigravityTranscriptTail) => void;
   canSettle: () => boolean;
   onSettled: () => void;
   settleMs?: number;
@@ -56,10 +67,100 @@ export function parseAntigravityTranscriptTail(line: string): AntigravityTranscr
   };
 }
 
+function parseRecord(line: string): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed as Record<string, unknown>;
+}
+
+function unquoteArg(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "string") return parsed;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+function extractDaemonCommandLines(record: Record<string, unknown>): string[] {
+  if (record.type !== "PLANNER_RESPONSE" || !Array.isArray(record.tool_calls)) return [];
+  const lines: string[] = [];
+  for (const call of record.tool_calls) {
+    if (call === null || typeof call !== "object" || Array.isArray(call)) continue;
+    const obj = call as Record<string, unknown>;
+    if (obj.name !== "run_command") continue;
+    const args = obj.args;
+    if (args === null || typeof args !== "object" || Array.isArray(args)) continue;
+    const argObj = args as Record<string, unknown>;
+    const isDaemon =
+      argObj.IsDaemon === true ||
+      unquoteArg(argObj.IsDaemon).toLowerCase() === "true" ||
+      argObj.isDaemon === true ||
+      unquoteArg(argObj.isDaemon).toLowerCase() === "true";
+    if (!isDaemon) continue;
+    const cmd = unquoteArg(argObj.CommandLine ?? argObj.commandLine).trim();
+    if (cmd) lines.push(cmd);
+  }
+  return lines;
+}
+
+function extractCompletedTaskIdsFromRecord(record: Record<string, unknown>): string[] {
+  if (typeof record.content !== "string") return [];
+  const ids: string[] = [];
+  if (record.type === "SYSTEM_MESSAGE") {
+    COMPLETED_TASK_ID_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = COMPLETED_TASK_ID_PATTERN.exec(record.content)) !== null) {
+      const id = match[1]?.trim();
+      if (id) ids.push(id);
+    }
+  } else if (record.type === "GENERIC") {
+    const match = CANCELLED_TASK_GENERIC_PATTERN.exec(record.content);
+    if (match?.[1]) ids.push(match[1].trim());
+  }
+  return ids;
+}
+
+interface StartedBackgroundTaskRecord {
+  taskId: string;
+  stepIndex: number;
+  description: string;
+}
+
+function extractStartedNonScheduleTask(
+  record: Record<string, unknown>,
+  stepIndex: number,
+): StartedBackgroundTaskRecord | null {
+  if (record.type !== "GENERIC" || typeof record.content !== "string") return null;
+  const idMatch = STARTED_BG_TASK_PATTERN.exec(record.content);
+  const taskId = idMatch?.[1]?.trim();
+  if (!taskId) return null;
+  const descMatch = TASK_DESCRIPTION_PATTERN.exec(record.content);
+  const description = descMatch?.[1]?.trim() ?? "";
+  if (SCHEDULE_DESCRIPTION_PATTERN.test(description)) return null;
+  return { taskId, stepIndex, description };
+}
+
 /**
  * Reads up to 256 KiB from the tail of an Antigravity `transcript.jsonl`, skipping `CHECKPOINT`
  * lines. When the newest record is neither `PLANNER_RESPONSE` nor `USER_INPUT`, scans back up to
- * 16 lines (stopping at `USER_INPUT`) to include `latestPlanner`.
+ * 16 lines (stopping at `USER_INPUT`) to include `latestPlanner`. Also scans up to 64 trailing
+ * lines for background task start/completion records so unresolved non-schedule background tasks
+ * (such as commands that exceeded `WaitMsBeforeAsync`) prevent premature turn settlement.
  */
 export async function readLatestAntigravityTranscriptTail(
   filePath: string,
@@ -106,10 +207,17 @@ export async function readLatestAntigravityTranscriptTail(
 
   let latest: AntigravityTranscriptTail | null = null;
   let latestPlanner: AntigravityPlannerTail | null = null;
+  let plannerSearchDone = false;
   let scanned = 0;
+  let totalScanned = 0;
+  const completedTaskIdSet = new Set<string>();
+  const completedTaskSteps = new Map<string, number>();
+  const startedTasks: StartedBackgroundTaskRecord[] = [];
+  const daemonCommandLines: string[] = [];
+  let latestNoBgTasksStep = -1;
   let end = buffer.length;
 
-  while (end > startBound) {
+  while (end > startBound && totalScanned < MAX_TASK_COMPLETION_LOOKBACK_LINES) {
     const newline = buffer.lastIndexOf(0x0a, end - 1);
     const lineStart = newline >= startBound ? newline + 1 : startBound;
     let lineEnd = end;
@@ -119,31 +227,88 @@ export async function readLatestAntigravityTranscriptTail(
     end = newline >= startBound ? newline : startBound;
 
     if (lineEnd <= lineStart) continue;
-    const entry = parseAntigravityTranscriptTail(
-      buffer.subarray(lineStart, lineEnd).toString("utf8"),
-    );
-    if (entry === null || entry.type === "CHECKPOINT") continue;
+    const rawLine = buffer.subarray(lineStart, lineEnd).toString("utf8");
+    const record = parseRecord(rawLine);
+    if (record === null) continue;
+    const entry = parseAntigravityTranscriptTail(rawLine);
+    if (entry === null) continue;
+    totalScanned += 1;
+
+    if (entry.type === "SYSTEM_MESSAGE" || entry.type === "GENERIC") {
+      for (const id of extractCompletedTaskIdsFromRecord(record)) {
+        completedTaskIdSet.add(id);
+        const prev = completedTaskSteps.get(id) ?? -1;
+        if (entry.stepIndex > prev) completedTaskSteps.set(id, entry.stepIndex);
+      }
+      if (
+        entry.type === "GENERIC" &&
+        typeof record.content === "string" &&
+        NO_BG_TASKS_GENERIC_PATTERN.test(record.content)
+      ) {
+        if (entry.stepIndex > latestNoBgTasksStep) latestNoBgTasksStep = entry.stepIndex;
+      }
+      const started = extractStartedNonScheduleTask(record, entry.stepIndex);
+      if (started) startedTasks.push(started);
+    } else if (entry.type === "PLANNER_RESPONSE") {
+      daemonCommandLines.push(...extractDaemonCommandLines(record));
+    }
+
+    if (entry.type === "CHECKPOINT") continue;
 
     if (latest === null) {
       latest = entry;
-      if (entry.type === "PLANNER_RESPONSE" || entry.type === "USER_INPUT") break;
+      if (entry.type === "PLANNER_RESPONSE" || entry.type === "USER_INPUT") {
+        plannerSearchDone = true;
+      }
       continue;
     }
 
-    scanned += 1;
-    if (entry.type === "PLANNER_RESPONSE") {
-      latestPlanner = {
-        stepIndex: entry.stepIndex,
-        status: entry.status,
-        hasToolCalls: entry.hasToolCalls,
-      };
-      break;
+    if (!plannerSearchDone) {
+      scanned += 1;
+      if (entry.type === "PLANNER_RESPONSE") {
+        latestPlanner = {
+          stepIndex: entry.stepIndex,
+          status: entry.status,
+          hasToolCalls: entry.hasToolCalls,
+        };
+        plannerSearchDone = true;
+      } else if (entry.type === "USER_INPUT" || scanned >= MAX_LOOKBACK_LINES) {
+        plannerSearchDone = true;
+      }
     }
-    if (entry.type === "USER_INPUT" || scanned >= MAX_LOOKBACK_LINES) break;
   }
 
   if (latest === null) return null;
-  return latestPlanner !== null ? { ...latest, latestPlanner } : latest;
+  const latestPlannerStep =
+    latest.type === "PLANNER_RESPONSE" ? latest.stepIndex : (latestPlanner?.stepIndex ?? -1);
+  let hasPendingBackgroundTask = false;
+  for (const started of startedTasks) {
+    if (started.stepIndex < latestNoBgTasksStep) continue;
+    const isDaemonCommand =
+      started.description.length > 0 &&
+      daemonCommandLines.some(
+        (cmd) => cmd.startsWith(started.description) || started.description.startsWith(cmd),
+      );
+    if (isDaemonCommand) continue;
+    const completedStep = completedTaskSteps.get(started.taskId);
+    // Block settlement while a non-schedule background task has not finished yet, OR finished
+    // after the latest PLANNER_RESPONSE (so the model has not processed its completion yet).
+    if (
+      completedStep === undefined ||
+      completedStep <= started.stepIndex ||
+      latestPlannerStep <= completedStep
+    ) {
+      hasPendingBackgroundTask = true;
+      break;
+    }
+  }
+  const completedTaskIds = completedTaskIdSet.size > 0 ? [...completedTaskIdSet] : undefined;
+  return {
+    ...latest,
+    ...(latestPlanner !== null ? { latestPlanner } : {}),
+    ...(completedTaskIds ? { completedTaskIds } : {}),
+    ...(hasPendingBackgroundTask ? { hasPendingBackgroundTask: true } : {}),
+  };
 }
 
 function isFinishedNoToolReply(
@@ -175,6 +340,7 @@ function hasFreshNoToolPlanner(
  */
 export class AntigravityBackgroundWaitDetector {
   readonly #readTail: (() => Promise<AntigravityTranscriptTail | null>) | null;
+  readonly #onTailRead: ((tail: AntigravityTranscriptTail) => void) | undefined;
   readonly #canSettle: () => boolean;
   readonly #onSettled: () => void;
   readonly #settleMs: number;
@@ -203,6 +369,7 @@ export class AntigravityBackgroundWaitDetector {
 
   constructor(options: AntigravityBackgroundWaitOptions) {
     this.#readTail = options.readTail ?? null;
+    this.#onTailRead = options.onTailRead;
     this.#canSettle = options.canSettle;
     this.#onSettled = options.onSettled;
     this.#settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
@@ -437,15 +604,18 @@ export class AntigravityBackgroundWaitDetector {
     return true;
   }
 
-  #canConfirmNow(generation: number): boolean {
+  #canConfirmPreTail(generation: number): boolean {
     return (
       this.#active &&
       !this.#settled &&
       this.#generation === generation &&
       this.#pendingInteractions === 0 &&
-      this.#activeStepToolIds.size === 0 &&
-      this.#canSettle()
+      this.#activeStepToolIds.size === 0
     );
+  }
+
+  #canConfirmNow(generation: number): boolean {
+    return this.#canConfirmPreTail(generation) && this.#canSettle();
   }
 
   async #confirmSettle(
@@ -454,16 +624,22 @@ export class AntigravityBackgroundWaitDetector {
     isFallback: boolean,
     attempt: number,
   ): Promise<void> {
-    if (!this.#canConfirmNow(generation)) return;
+    if (!this.#canConfirmPreTail(generation)) return;
 
     if (this.#readTail) {
       if (this.#baseline) await this.#baseline;
-      if (!this.#canConfirmNow(generation)) return;
+      if (!this.#canConfirmPreTail(generation)) return;
 
       const tail = await this.#readTail().catch(() => null);
+      if (tail) this.#onTailRead?.(tail);
       if (!this.#canConfirmNow(generation)) return;
 
       if (tail) {
+        if (tail.hasPendingBackgroundTask) {
+          // A non-schedule background task (such as a run_command that exceeded WaitMsBeforeAsync)
+          // has not finished and been processed by a subsequent PLANNER_RESPONSE yet.
+          return;
+        }
         const fresh = isFreshStep(tail.stepIndex, this.#baselineStep);
         if (isFinishedNoToolReply(tail) && fresh) {
           this.#baselineStep = Math.max(this.#baselineStep ?? -1, tail.stepIndex);
@@ -471,20 +647,38 @@ export class AntigravityBackgroundWaitDetector {
           // A fresh PLANNER_RESPONSE with tool calls or non-DONE status did not yield control.
           return;
         } else if (hasFreshNoToolPlanner(tail, this.#baselineStep)) {
+          if (tail.type === "SYSTEM_MESSAGE" && attempt === 0) {
+            if (this.#scheduleRetry(generation, hadText, isFallback, attempt)) {
+              return;
+            }
+          }
           this.#baselineStep = Math.max(this.#baselineStep ?? -1, tail.stepIndex);
+        } else if (
+          tail.latestPlanner &&
+          isFreshStep(tail.latestPlanner.stepIndex, this.#baselineStep)
+        ) {
+          // A fresh trailing non-planner record (such as GENERIC for a backgrounded command)
+          // whose latestPlanner called tools or is not DONE did not yield control.
+          return;
         } else {
           if (this.#scheduleRetry(generation, hadText, isFallback, attempt)) {
             return;
           }
-          if (!hadText) return;
+          // When transcript.jsonl exists on disk, never blindly settle without confirming a fresh
+          // tool-less DONE PLANNER_RESPONSE (for example while a model spends >6.9s generating a
+          // large tool-call argument payload after streaming an intro sentence).
+          return;
         }
       } else {
         if (this.#scheduleRetry(generation, hadText, isFallback, attempt)) {
           return;
         }
-        if (!hadText) return;
+        // Without usage.context confirmation (quiet fallback), never settle when transcript is absent.
+        if (isFallback || !hadText || this.#baselineStep !== null) return;
       }
-    } else if (!hadText) {
+    } else if (isFallback || !hadText) {
+      return;
+    } else if (!this.#canConfirmNow(generation)) {
       return;
     }
 

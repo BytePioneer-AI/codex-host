@@ -736,11 +736,11 @@ export class ExternalThreadRuntime {
     this.#coldHistoryCache.delete(threadId);
   }
 
-  /** Refuse a busy Side Chat under the lifecycle lock, before closing its Session. */
-  async deleteThread(hostThreadId: ExternalThread["id"], ready = () => true): Promise<boolean> {
+  async deleteThread(hostThreadId: ExternalThread["id"], ready = () => true, checkOnly = false) {
     return this.#withLifecycle(hostThreadId, async () => {
       const t = this.#threads.get(hostThreadId);
       if (!ready() || (t?.record.attachedToThreadId && !this.#idleForRestore(t))) return false;
+      if (checkOnly) return true;
       if (t) {
         t.sessionUnavailable = true;
         t.stateObserver.fault(new Error("External Thread is being deleted"));

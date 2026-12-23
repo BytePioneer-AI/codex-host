@@ -388,7 +388,7 @@ export function HoverCard({
           : undefined
       }
       onPointerEnter={(event) => {
-        if (disabled || (inline && event.pointerType === "touch")) return;
+        if (disabled || event.buttons !== 0 || (inline && event.pointerType === "touch")) return;
         // Coming back inside during the grace (the gap, or the card itself)
         // keeps the current card rather than restarting the dwell.
         cancelClose();
@@ -408,6 +408,7 @@ export function HoverCard({
         if (open) armClose();
       }}
       onPointerDownCapture={dismissFromAnchor}
+      onDragStartCapture={dismissFromAnchor}
       onClickCapture={dismissFromAnchor}
     >
       <TooltipSuppression.Provider value={setSuppressed}>{anchor}</TooltipSuppression.Provider>

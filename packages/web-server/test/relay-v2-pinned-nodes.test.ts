@@ -68,32 +68,35 @@ describe("Relay v2 pinnedNodes catalog validation", () => {
       pinnedNodes: [
         {
           id: "CN-SH-1",
-          url: "HTTPS://203.0.113.10:28443/",
+          url: "HTTPS://8.8.8.10:28443/",
           pin: validPin,
           region: "cn-east",
           label: "Shanghai",
         },
         {
           id: "cn-v6-1",
-          url: "https://[2001:0db8::0001]:18443",
+          url: "https://[2606:4700::0001]:18443",
           pin: validPin2,
           healthy: false,
         },
         // Invalid entries that must be dropped:
-        { id: "dup-cn", url: "https://198.51.100.1:8443", pin: validPin },
-        { id: "cn-sh-1", url: "https://198.51.100.2:8443", pin: validPin }, // duplicate id
+        { id: "dup-cn", url: "https://1.1.1.1:8443", pin: validPin },
+        { id: "cn-sh-1", url: "https://1.1.1.2:8443", pin: validPin }, // duplicate id
         { id: "domain-1", url: "https://cn-1.n.chost.dev:8443", pin: validPin },
-        { id: "plain-http", url: "http://203.0.113.10:8443", pin: validPin },
-        { id: "port-443", url: "https://203.0.113.10:443", pin: validPin },
-        { id: "port-80", url: "https://203.0.113.10:80", pin: validPin },
-        { id: "port-1023", url: "https://203.0.113.10:1023", pin: validPin },
-        { id: "no-port", url: "https://203.0.113.10", pin: validPin },
-        { id: "with-path", url: "https://203.0.113.10:8443/prefix", pin: validPin },
+        { id: "plain-http", url: "http://8.8.8.10:8443", pin: validPin },
+        { id: "port-443", url: "https://8.8.8.10:443", pin: validPin },
+        { id: "port-80", url: "https://8.8.8.10:80", pin: validPin },
+        { id: "port-1023", url: "https://8.8.8.10:1023", pin: validPin },
+        { id: "no-port", url: "https://8.8.8.10", pin: validPin },
+        { id: "with-path", url: "https://8.8.8.10:8443/prefix", pin: validPin },
         { id: "priv-10", url: "https://10.0.0.1:8443", pin: validPin },
         { id: "priv-172", url: "https://172.16.0.1:8443", pin: validPin },
         { id: "priv-192", url: "https://192.168.1.1:8443", pin: validPin },
         { id: "loopback-4", url: "https://127.0.0.1:8443", pin: validPin },
         { id: "linklocal-4", url: "https://169.254.169.254:8443", pin: validPin },
+        { id: "doc4", url: "https://203.0.113.10:8443", pin: validPin },
+        { id: "doc6", url: "https://[2001:db8::1]:8443", pin: validPin },
+        { id: "numeric", url: "https://0x08080808:8443", pin: validPin },
         { id: "cgnat-low", url: "https://100.64.0.1:8443", pin: validPin },
         { id: "cgnat-high", url: "https://100.127.255.254:8443", pin: validPin },
         { id: "multicast-4", url: "https://224.0.0.1:8443", pin: validPin },
@@ -101,17 +104,17 @@ describe("Relay v2 pinnedNodes catalog validation", () => {
         { id: "loopback-6", url: "https://[::1]:8443", pin: validPin },
         { id: "ula-6", url: "https://[fd12::1]:8443", pin: validPin },
         { id: "linklocal-6", url: "https://[fe80::1]:8443", pin: validPin },
-        { id: "mapped-6", url: "https://[::ffff:203.0.113.10]:8443", pin: validPin },
-        { id: "bad-pin-short", url: "https://203.0.113.11:8443", pin: "short" },
-        { id: "bad-pin-pad", url: "https://203.0.113.12:8443", pin: `${validPin.slice(0, 42)}=` },
-        { id: "bad-tier", url: "https://203.0.113.13:8443", pin: validPin, tier: "community" },
+        { id: "mapped-6", url: "https://[::ffff:8.8.8.10]:8443", pin: validPin },
+        { id: "bad-pin-short", url: "https://8.8.8.11:8443", pin: "short" },
+        { id: "bad-pin-pad", url: "https://8.8.8.12:8443", pin: `${validPin.slice(0, 42)}=` },
+        { id: "bad-tier", url: "https://8.8.8.13:8443", pin: validPin, tier: "community" },
       ],
     });
 
     assert.deepEqual(parsed, [
       {
         id: "cn-sh-1",
-        url: "https://203.0.113.10:28443",
+        url: "https://8.8.8.10:28443",
         pin: validPin,
         region: "cn-east",
         label: "Shanghai",
@@ -120,25 +123,25 @@ describe("Relay v2 pinnedNodes catalog validation", () => {
       },
       {
         id: "cn-v6-1",
-        url: "https://[2001:db8::1]:18443",
+        url: "https://[2606:4700::1]:18443",
         pin: validPin2,
         tier: "official",
         healthy: false,
       },
       {
         id: "dup-cn",
-        url: "https://198.51.100.1:8443",
+        url: "https://1.1.1.1:8443",
         pin: validPin,
         tier: "official",
         healthy: true,
       },
     ]);
 
-    assert.equal(isPublicPinnedIp("203.0.113.10"), true);
-    assert.equal(isPublicPinnedIp("2001:db8::1"), true);
+    assert.equal(isPublicPinnedIp("8.8.8.10"), true);
+    assert.equal(isPublicPinnedIp("2606:4700::1"), true);
     assert.equal(isPublicPinnedIp("100.64.0.1"), false);
     assert.equal(isPublicPinnedIp("127.0.0.1"), false);
-    assert.equal(isPublicPinnedIp("::ffff:203.0.113.10"), false);
+    assert.equal(isPublicPinnedIp("::ffff:8.8.8.10"), false);
 
     // Test-only allowPrivatePinnedIp permits loopback while still rejecting domains & port 443.
     assert.equal(
@@ -165,7 +168,7 @@ describe("Relay v2 pinnedNodes catalog validation", () => {
             version: 1,
             nodes: [{ id: "us-1", url: "https://ws.chost.dev", healthy: true }],
             pinnedNodes: [
-              { id: "cn-1", url: "https://203.0.113.10:28443", pin: validPin, healthy: true },
+              { id: "cn-1", url: "https://8.8.8.10:28443", pin: validPin, healthy: true },
               { id: "bad-priv", url: "https://10.0.0.2:28443", pin: validPin, healthy: true },
             ],
           }),
@@ -422,7 +425,7 @@ describe("RemoteRelay official dual-channel (public + SPKI pinned IP)", () => {
     const conns: FakeConn[] = [];
     const pinned1: RelayV2PinnedDirectoryNode = {
       id: "cn-1",
-      url: "https://203.0.113.10:28443",
+      url: "https://8.8.8.10:28443",
       pin: VALID_SELF_SIGNED_PIN,
       region: "cn-east",
       tier: "official",
@@ -430,13 +433,16 @@ describe("RemoteRelay official dual-channel (public + SPKI pinned IP)", () => {
     };
     const pinned2: RelayV2PinnedDirectoryNode = {
       id: "cn-2",
-      url: "https://198.51.100.20:28443",
+      url: "https://1.1.1.20:28443",
       pin: WRONG_SPKI_PIN,
       region: "cn-south",
       tier: "official",
       healthy: true,
     };
 
+    let catalog = [pinned1, pinned2];
+    let pendingProbe: Promise<void> | undefined;
+    let probing = false;
     const probeReachable = new Set<string>(["https://hk-1.n.chost.dev", pinned1.url, pinned2.url]);
 
     const relay = new RemoteRelay(data, true, localServer, new RequestTrust(), undefined, {
@@ -455,9 +461,13 @@ describe("RemoteRelay official dual-channel (public + SPKI pinned IP)", () => {
             healthy: true,
           },
         ],
-        pinnedNodes: [pinned1, pinned2],
+        pinnedNodes: catalog,
       }),
       probeNode: async (url) => {
+        if (pendingProbe && url === pinned2.url) {
+          probing = true;
+          await pendingProbe;
+        }
         if (!probeReachable.has(url)) {
           return { reachable: false, successCount: 0, totalCount: 2 };
         }
@@ -481,7 +491,7 @@ describe("RemoteRelay official dual-channel (public + SPKI pinned IP)", () => {
           drainForCutover: () => {
             entry.drained = true;
           },
-          activeBridgeCount: () => 0,
+          activeBridgeCount: () => 1,
           revokeInvalidSessions: () => {
             entry.revocations += 1;
           },
@@ -533,6 +543,7 @@ describe("RemoteRelay official dual-channel (public + SPKI pinned IP)", () => {
     tokens.regenerate();
     assert.equal(primaryConn.revocations, 1);
     assert.equal(pinned2Conn.revocations, 1);
+    assert.equal(pinned1Conn.revocations, 1);
 
     // 3. All pinned nodes go down -> pinned channel drops cleanly while primary stays connected!
     probeReachable.delete(pinned1.url);
@@ -553,10 +564,26 @@ describe("RemoteRelay official dual-channel (public + SPKI pinned IP)", () => {
     );
     const recoveredPinnedConn = conns[conns.length - 1]!;
 
-    // 5. relay.close() closes both primary and pinned handles.
+    // A directory withdrawal during failover must supersede the pending probe.
+    probeReachable.add(pinned2.url);
+    let release!: () => void;
+    pendingProbe = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    recoveredPinnedConn.opts.attemptFailed?.({ consecutiveFailures: 1, reason: "unreachable" });
+    await waitUntil(() => probing, 2000, "pending failover probe");
+    catalog = [];
+    await relay.probeV2Nodes();
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(relay.activePinnedV2Slot, undefined);
+    assert.equal(conns.at(-1), recoveredPinnedConn);
+
+    // Closing also terminates draining bridges.
     relay.close();
     assert.equal(primaryConn.closed, true);
     assert.equal(recoveredPinnedConn.closed, true);
+    assert.equal(pinned1Conn.closed, true);
     assert.equal(relay.activePinnedV2Slot, undefined);
   });
 });

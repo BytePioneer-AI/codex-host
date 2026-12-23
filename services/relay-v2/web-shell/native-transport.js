@@ -98,6 +98,7 @@ export function decodeNativeBridgeBase64(raw) {
 function parseIpv4Octets(ip) {
   if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return null;
   const parts = ip.split(".").map((n) => Number(n));
+  if (parts.join(".") !== ip) return null;
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return null;
   }
@@ -149,6 +150,9 @@ export function isValidPinnedNodeIp(rawIp) {
     if (a === 169 && b === 254) return false; // Link-local
     if (a === 172 && b >= 16 && b <= 31) return false; // RFC1918
     if (a === 192 && b === 0 && c === 0) return false; // IETF protocol
+    if (a === 192 && ((b === 0 && c === 2) || (b === 88 && c === 99))) return false;
+    if (a === 198 && b === 51 && c === 100) return false;
+    if (a === 203 && b === 0 && c === 113) return false;
     if (a === 192 && b === 168) return false; // RFC1918
     if (a === 198 && (b === 18 || b === 19)) return false; // Benchmarking
     return true;
@@ -168,6 +172,10 @@ export function isValidPinnedNodeIp(rawIp) {
       return false;
     }
     // Require IANA Global Unicast (2000::/3).
+    // Exclude documentation, benchmark and 6to4 prefixes.
+    if (groups[0] === 0x2001 && (groups[1] === 0xdb8 || (groups[1] === 2 && groups[2] === 0)))
+      return false;
+    if (groups[0] === 0x2002 || (groups[0] === 0x3fff && groups[1] < 0x1000)) return false;
     return (groups[0] & 0xe000) === 0x2000;
   }
   return false;
@@ -175,6 +183,9 @@ export function isValidPinnedNodeIp(rawIp) {
 
 export function normalizePinnedCatalogNodeUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
+  // Check the literal before URL canonicalizes numeric IPv4 aliases and dot segments.
+  const literal = /^https:\/\/(\[[0-9a-f:.]+\]|[0-9.]+):[1-9]\d{3,4}\/*$/i.exec(rawUrl.trim());
+  if (!literal || (!literal[1].startsWith("[") && !parseIpv4Octets(literal[1]))) return "";
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== "https:") return "";
@@ -200,7 +211,7 @@ export function parsePinnedNodesCatalog(raw) {
     if (!item || typeof item !== "object") continue;
     const id = typeof item.id === "string" ? item.id.trim().toLowerCase() : "";
     if (!PINNED_NODE_ID_RE.test(id) || seen.has(id)) continue;
-    const normalizedUrl = normalizePinnedCatalogNodeUrl(String(item.url || ""));
+    const normalizedUrl = normalizePinnedCatalogNodeUrl(item.url);
     if (!normalizedUrl) continue;
     const pin = typeof item.pin === "string" ? item.pin.trim() : "";
     if (!PINNED_SPKI_PIN_RE.test(pin)) continue;
@@ -229,9 +240,18 @@ export function parsePinnedNodesCatalog(raw) {
   return out;
 }
 
+function validateNativeTarget(url, protocol, pin) {
+  const target = new URL(url);
+  if (target.protocol !== protocol || target.username || target.password) {
+    throw new Error("Native relay requires TLS without URL credentials");
+  }
+  if (pin && !PINNED_SPKI_PIN_RE.test(pin)) throw new Error("Invalid relay SPKI pin");
+}
+
 export async function fetchJsonViaNativeBridge(bridge, { url, pin = "", timeoutMs = 4000 }) {
   if (!bridge || !url) return { ok: false, status: 0, data: null };
   try {
+    validateNativeTarget(url, "https:", pin);
     const req = {
       url,
       ...(pin ? { pin } : {}),
@@ -350,6 +370,7 @@ export function createNativeRelayWebSocketClass(bridge, { pin = "" } = {}) {
       };
 
       try {
+        validateNativeTarget(this._url, "wss:", pin);
         if (typeof bridge.subscribeWebSocket === "function") {
           this._socketId = bridge.openWebSocket(req);
           this._unsubscribe = bridge.subscribeWebSocket(this._socketId, handlers);
@@ -357,6 +378,13 @@ export function createNativeRelayWebSocketClass(bridge, { pin = "" } = {}) {
           this._socketId = bridge.openWebSocket(req, handlers);
         }
       } catch (err) {
+        if (this._socketId) {
+          try {
+            bridge.closeWebSocket(this._socketId, 1000, "subscription failed");
+          } catch {
+            // The native socket may already be closed.
+          }
+        }
         const message = err?.message || String(err);
         queueMicrotask(() => {
           if (this._readyState === 3) return;

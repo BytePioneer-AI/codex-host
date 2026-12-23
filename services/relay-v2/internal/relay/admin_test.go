@@ -851,7 +851,7 @@ func TestAdminNodesPreservesAndUpdatesPinnedNodes(t *testing.T) {
     { "id": "us-1", "url": "https://us-1.example.com", "region": "us-west", "healthy": true }
   ],
   "pinnedNodes": [
-    { "id": "cn-1", "url": "https://203.0.113.10:28443", "pin": "` + pin1 + `", "region": "cn-east", "label": "Shanghai", "healthy": true }
+    { "id": "cn-1", "url": "https://8.8.8.10:28443", "pin": "` + pin1 + `", "region": "cn-east", "label": "Shanghai", "healthy": true }
   ]
 }
 `
@@ -903,6 +903,11 @@ func TestAdminNodesPreservesAndUpdatesPinnedNodes(t *testing.T) {
 		t.Fatalf("unexpected initial pinnedNodes: %+v", got.PinnedNodes)
 	}
 
+	// Rotate on disk during the reload cooldown, before a public-only PUT.
+	if err := os.WriteFile(nodesPath, []byte(strings.Replace(initial, pin1, pin2, 1)), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
 	// 2. PUT /api/nodes omitting pinnedNodes preserves existing pinnedNodes!
 	putRes, putRaw := adminDo(http.MethodPut, "/api/nodes", `{"nodes":[{"id":"hk-1","url":"https://hk-1.example.com","healthy":true}]}`)
 	if putRes.StatusCode != http.StatusOK {
@@ -913,7 +918,7 @@ func TestAdminNodesPreservesAndUpdatesPinnedNodes(t *testing.T) {
 	if len(kept.Nodes) != 1 || kept.Nodes[0].ID != "hk-1" {
 		t.Fatalf("expected updated nodes=[hk-1], got %+v", kept.Nodes)
 	}
-	if len(kept.PinnedNodes) != 1 || kept.PinnedNodes[0].ID != "cn-1" || kept.PinnedNodes[0].Pin != pin1 {
+	if len(kept.PinnedNodes) != 1 || kept.PinnedNodes[0].ID != "cn-1" || kept.PinnedNodes[0].Pin != pin2 {
 		t.Fatalf("expected pinnedNodes to be preserved when omitted, got %+v", kept.PinnedNodes)
 	}
 
@@ -924,13 +929,13 @@ func TestAdminNodesPreservesAndUpdatesPinnedNodes(t *testing.T) {
 	}
 
 	// 4. PUT /api/nodes with valid pinnedNodes replaces them and refreshes /v2/nodes.json immediately.
-	updRes, updRaw := adminDo(http.MethodPut, "/api/nodes", `{"nodes":[{"id":"hk-1","url":"https://hk-1.example.com","healthy":true}],"pinnedNodes":[{"id":"cn-2","url":"https://198.51.100.25:38443/","pin":"`+pin2+`","region":"cn-south","healthy":true}]}`)
+	updRes, updRaw := adminDo(http.MethodPut, "/api/nodes", `{"nodes":[{"id":"hk-1","url":"https://hk-1.example.com","healthy":true}],"pinnedNodes":[{"id":"cn-2","url":"https://1.1.1.25:38443/","pin":"`+pin2+`","region":"cn-south","healthy":true}]}`)
 	if updRes.StatusCode != http.StatusOK {
 		t.Fatalf("PUT /api/nodes with pinnedNodes status=%d body=%s", updRes.StatusCode, string(updRaw))
 	}
 	var updated AdminNodesResponse
 	_ = json.Unmarshal(updRaw, &updated)
-	if len(updated.PinnedNodes) != 1 || updated.PinnedNodes[0].ID != "cn-2" || updated.PinnedNodes[0].URL != "https://198.51.100.25:38443" || updated.PinnedNodes[0].Pin != pin2 {
+	if len(updated.PinnedNodes) != 1 || updated.PinnedNodes[0].ID != "cn-2" || updated.PinnedNodes[0].URL != "https://1.1.1.25:38443" || updated.PinnedNodes[0].Pin != pin2 {
 		t.Fatalf("unexpected replaced pinnedNodes: %+v", updated.PinnedNodes)
 	}
 

@@ -149,22 +149,25 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       version: 1,
       nodes: [{ id: "us-1", url: "https://ws.chost.dev" }],
       pinnedNodes: [
-        { id: "CN-1", url: "https://203.0.113.10:28443/", pin: PIN_1, region: "cn-east" },
-        { id: "cn-v6", url: "https://[2001:db8::1]:18443", pin: PIN_2, healthy: false },
+        { id: "CN-1", url: "https://8.8.8.10:28443/", pin: PIN_1, region: "cn-east" },
+        { id: "cn-v6", url: "https://[2606:4700::1]:18443", pin: PIN_2, healthy: false },
         { id: "priv", url: "https://10.0.0.1:8443", pin: PIN_1 },
+        { id: "doc4", url: "https://203.0.113.10:8443", pin: PIN_1 },
+        { id: "doc6", url: "https://[2001:db8::1]:8443", pin: PIN_1 },
+        { id: "numeric", url: "https://0x08080808:8443", pin: PIN_1 },
         { id: "cgnat", url: "https://100.64.0.5:8443", pin: PIN_1 },
-        { id: "port443", url: "https://203.0.113.11:443", pin: PIN_1 },
+        { id: "port443", url: "https://8.8.8.11:443", pin: PIN_1 },
         { id: "domain", url: "https://cn.n.chost.dev:8443", pin: PIN_1 },
-        { id: "badpin", url: "https://203.0.113.12:8443", pin: "short" },
+        { id: "badpin", url: "https://8.8.8.12:8443", pin: "short" },
       ],
     });
     assert.equal(parsed.length, 2);
     assert.equal(parsed[0].id, "cn-1");
-    assert.equal(parsed[0].url, "https://203.0.113.10:28443");
+    assert.equal(parsed[0].url, "https://8.8.8.10:28443");
     assert.equal(parsed[0].pin, PIN_1);
     assert.equal(parsed[0].healthy, true);
     assert.equal(parsed[1].id, "cn-v6");
-    assert.equal(parsed[1].url, "https://[2001:db8::1]:18443");
+    assert.equal(parsed[1].url, "https://[2606:4700::1]:18443");
     assert.equal(parsed[1].healthy, false);
   });
 
@@ -200,9 +203,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
         return {
           version: 1,
           nodes: [{ id: "hk-1", url: "https://hk-1.n.chost.dev", healthy: true }],
-          pinnedNodes: [
-            { id: "cn-1", url: "https://203.0.113.10:28443", pin: PIN_1, healthy: true },
-          ],
+          pinnedNodes: [{ id: "cn-1", url: "https://8.8.8.10:28443", pin: PIN_1, healthy: true }],
         };
       },
     });
@@ -251,13 +252,13 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
               version: 1,
               nodes: [{ id: "us-1", url: "https://ws.chost.dev", healthy: true }],
               pinnedNodes: [
-                { id: "cn-1", url: "https://203.0.113.10:28443", pin: PIN_1, healthy: true },
-                { id: "cn-2", url: "https://198.51.100.20:28443", pin: PIN_2, healthy: true },
+                { id: "cn-1", url: "https://8.8.8.10:28443", pin: PIN_1, healthy: true },
+                { id: "cn-2", url: "https://1.1.1.20:28443", pin: PIN_2, healthy: true },
               ],
             }),
           };
         }
-        if (req.url === "https://203.0.113.10:28443/v2/info") {
+        if (req.url === "https://8.8.8.10:28443/v2/info") {
           assert.equal(req.pin, PIN_1);
           return {
             status: 200,
@@ -268,7 +269,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       },
       onOpenSocket: (record, ctrl) => {
         eventOrder.push(`openWS:${record.req.url}`);
-        if (record.req.url.startsWith("wss://203.0.113.10:28443/")) {
+        if (record.req.url.startsWith("wss://8.8.8.10:28443/")) {
           pairedSocketId = record.id;
           ctrl.emitOpen(record.id, "");
           ctrl.emitText(record.id, JSON.stringify({ type: "paired", cdnBaseUrl: "" }));
@@ -299,15 +300,18 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
         ephemeral: true,
       });
 
+      const updatedKey = "A" + PSK.slice(1);
+      app.updateCurrentHostKey(updatedKey);
       await waitUntil(
-        () => Boolean(app.session && app.session.relayUrl === "https://203.0.113.10:28443"),
+        () => Boolean(app.session && app.session.relayUrl === "https://8.8.8.10:28443"),
         2000,
         "pinned session started",
       );
 
+      assert.equal(app.session.key, updatedKey);
       // Must fetch /v2/nodes.json via bridge.fetchJson BEFORE opening any node WebSocket.
       assert.equal(eventOrder[0], "fetchJson:https://app.chost.dev/v2/nodes.json");
-      assert.ok(eventOrder.some((e) => e.startsWith("openWS:wss://203.0.113.10:28443/")));
+      assert.ok(eventOrder.some((e) => e.startsWith("openWS:wss://8.8.8.10:28443/")));
       assert.equal(openedPublicUrls.length, 0, "should not dial public fallback when pinned wins");
       assert.equal(app.session.pin, PIN_1);
       // Saved activeProfile keeps public official relayUrl (no bare IP card pollution).
@@ -324,14 +328,14 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
         [
           {
             id: "cn-2",
-            url: "https://198.51.100.20:28443",
+            url: "https://1.1.1.20:28443",
             pin: PIN_2,
             tier: "official",
             healthy: true,
           },
           {
             id: "cn-1",
-            url: "https://203.0.113.10:28443",
+            url: "https://8.8.8.10:28443",
             pin: PIN_1,
             tier: "official",
             healthy: true,
@@ -342,7 +346,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       assert.equal(reordered[0].id, "cn-1");
 
       // Verify fetchRelayInfo routes through bridge.fetchJson with pin.
-      const info = await fetchRelayInfo("https://203.0.113.10:28443", { pin: PIN_1 });
+      const info = await fetchRelayInfo("https://8.8.8.10:28443", { pin: PIN_1 });
       assert.equal(info.cdnBaseUrl, "https://cdn.chost.dev");
 
       app.session?.close();
@@ -369,7 +373,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
               version: 1,
               nodes: [{ id: "us-1", url: "https://ws.chost.dev", healthy: true }],
               pinnedNodes: [
-                { id: "cn-1", url: "https://203.0.113.10:28443", pin: PIN_1, healthy: true },
+                { id: "cn-1", url: "https://8.8.8.10:28443", pin: PIN_1, healthy: true },
               ],
             }),
           };
@@ -419,9 +423,15 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       assert.equal(app.session.pin, "");
       app.session?.close();
 
+      app.connect(app.activeProfile);
+      app.signOut();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(Boolean(app.session), false);
+      assert.equal(openedPublicUrls.length, 1);
+
       // Self-hosted profile with explicit pin also connects directly via native bridge with pin.
       app.connect({
-        relayUrl: "https://198.51.100.42:8443",
+        relayUrl: "https://1.1.1.42:8443",
         hostId: HOST_ID,
         key: PSK,
         pin: PIN_2,
@@ -431,7 +441,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       assert.equal(control.calls.openWebSocket.length, 2);
       assert.equal(
         control.calls.openWebSocket[1].req.url,
-        `wss://198.51.100.42:8443/v2/connect/${HOST_ID}`,
+        `wss://1.1.1.42:8443/v2/connect/${HOST_ID}`,
       );
       assert.equal(control.calls.openWebSocket[1].req.pin, PIN_2);
       app.session?.close();
@@ -452,7 +462,11 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
     });
 
     const NativeWs = createNativeRelayWebSocketClass(bridge, { pin: PIN_1 });
-    const ws = new NativeWs(`wss://203.0.113.10:28443/v2/connect/${HOST_ID}`);
+    const insecure = new NativeWs(`ws://8.8.8.10:28443/v2/connect/${HOST_ID}`);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(insecure.readyState, NativeWs.CLOSED);
+    assert.deepEqual(control.calls.openWebSocket, []);
+    const ws = new NativeWs(`wss://8.8.8.10:28443/v2/connect/${HOST_ID}`);
     ws.binaryType = "arraybuffer";
 
     const received = [];
@@ -493,7 +507,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
     // Verify RelayV2MuxSession enters reconnecting with reason "app_resumed" and opens a new socket.
     const states = [];
     const session = new RelayV2MuxSession({
-      relayUrl: "https://203.0.113.10:28443",
+      relayUrl: "https://8.8.8.10:28443",
       hostId: HOST_ID,
       key: PSK,
       pin: PIN_1,
@@ -536,7 +550,12 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
                 { id: "hk-1", url: "https://hk-1.n.chost.dev", healthy: true },
               ],
               pinnedNodes: [
-                { id: "cn-1", url: "https://203.0.113.10:28443", pin: PIN_1, healthy: true },
+                {
+                  id: "cn-1",
+                  url: "https://8.8.8.10:28443",
+                  pin: pinnedSocketId ? PIN_2 : PIN_1,
+                  healthy: true,
+                },
               ],
             }),
           };
@@ -544,7 +563,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
         return { status: 404, bodyText: "" };
       },
       onOpenSocket: (record, ctrl) => {
-        if (record.req.url.startsWith("wss://203.0.113.10:28443/") && !pinnedSocketId) {
+        if (record.req.url.startsWith("wss://8.8.8.10:28443/") && !pinnedSocketId) {
           pinnedSocketId = record.id;
           ctrl.emitOpen(record.id, "");
           ctrl.emitText(record.id, JSON.stringify({ type: "paired", cdnBaseUrl: "" }));
@@ -572,7 +591,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
       });
 
       await waitUntil(
-        () => Boolean(app.session && app.session.relayUrl === "https://203.0.113.10:28443"),
+        () => Boolean(app.session && app.session.relayUrl === "https://8.8.8.10:28443"),
         2000,
         "initial pinned session started",
       );
@@ -586,6 +605,7 @@ describe("Native relay transport adapter (window.__codexhostNativeRelayTransport
         "failover to sibling public domain via native bridge",
       );
 
+      assert.ok(control.calls.openWebSocket.some(({ req }) => req.pin === PIN_2));
       const hkCall = control.calls.openWebSocket.find((c) =>
         c.req.url.startsWith(`wss://hk-1.n.chost.dev/v2/connect/${HOST_ID}`),
       );

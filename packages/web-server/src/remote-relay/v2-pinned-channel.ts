@@ -11,7 +11,7 @@ import type { AccessTokenStore } from "../access-tokens.ts";
 import type { WebRelayKind, WebRelayProtocol, WebRelayState } from "@codexhost/shared-contracts";
 import type { relayIdentity } from "./identity.ts";
 import { OFFICIAL_RELAY_V2_URL } from "./settings.ts";
-import { connectRelayV2, type RelayV2ClientHandle } from "../remote-relay-v2/client.ts";
+import type { connectRelayV2, RelayV2ClientHandle } from "../remote-relay-v2/client.ts";
 import type { RelayV2TransportMode } from "../remote-relay-v2/links.ts";
 import {
   normalizeRelayV2NodeUrl,
@@ -219,6 +219,7 @@ export class OfficialV2PinnedChannel {
     }
     if (session !== this.session) {
       this.session = session;
+      this.lastFailoverAt = 0;
       this.failedUrls.clear();
       this.failoverInFlight = false;
       this.clearTimers();
@@ -246,18 +247,18 @@ export class OfficialV2PinnedChannel {
       return;
     }
 
+    // Stop new registrations on a removed address or pin while probing its replacement.
+    this.clearTimers();
+    this.drainCurrentSlot();
     const selected = await this.selectBestPinnedNode(healthy);
     if (gen !== this.generation || session !== this.session || epoch !== this.syncEpoch) return;
     if (!this.deps.isOfficialActive()) return;
 
     if (!selected) {
-      this.drainCurrentSlot();
       this.scheduleRetry(gen, session);
       return;
     }
 
-    this.clearTimers();
-    this.drainCurrentSlot();
     this.attachSlot(gen, session, selected.node, selected.transport);
   }
 
@@ -356,8 +357,8 @@ export class OfficialV2PinnedChannel {
     const connectV2 = this.deps.getConnectV2();
     const failureThreshold = this.deps.getFailoverFailureThreshold();
     let detached = false;
-    const isCurrent = (): boolean =>
-      !detached && gen === this.generation && session === this.session;
+    // A retained slot follows the promoted session. Detached slots never receive new work.
+    const isCurrent = (): boolean => !detached && gen === this.generation;
     const handleRef: { current?: RelayV2ClientHandle } = {};
 
     const slot: ActivePinnedV2Slot = {
@@ -387,12 +388,12 @@ export class OfficialV2PinnedChannel {
       },
       quotaWarning: ({ retryAfterMs }) => {
         if (isCurrent()) {
-          this.requestFailover(gen, session, node.url, retryAfterMs);
+          this.requestFailover(gen, this.session, node.url, retryAfterMs);
         }
       },
       attemptFailed: ({ consecutiveFailures, reason }) => {
         if (isCurrent() && (reason === "draining" || consecutiveFailures >= failureThreshold)) {
-          this.requestFailover(gen, session, node.url);
+          this.requestFailover(gen, this.session, node.url);
         }
       },
       connecting: () => {
@@ -403,7 +404,7 @@ export class OfficialV2PinnedChannel {
         if (!isCurrent()) return;
         if (quotaDraining || quotaExceeded) {
           slot.status = "connecting";
-          this.requestFailover(gen, session, node.url);
+          this.requestFailover(gen, this.session, node.url);
           return;
         }
         this.failedUrls.clear();
@@ -473,9 +474,15 @@ export class OfficialV2PinnedChannel {
     retryAfterMs?: number,
   ): Promise<void> {
     this.failedUrls.add(normalizeNodeUrlKey(failedUrl));
+    const slot = this.activeSlot;
+    if (!slot || slot.node.url !== failedUrl) return;
+    const epoch = this.syncEpoch;
     const healthy = this.catalog.filter((n) => n.healthy);
     const next = await this.selectBestPinnedNode(healthy, this.failedUrls);
-    if (gen !== this.generation || session !== this.session) return;
+    if (gen !== this.generation || session !== this.session || slot !== this.activeSlot) return;
+    if (epoch !== this.syncEpoch) {
+      return this.performFailover(gen, session, failedUrl, retryAfterMs);
+    }
 
     this.drainCurrentSlot();
     if (!next) {

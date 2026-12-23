@@ -375,7 +375,6 @@ export class RemoteRelay {
     try {
       const catalog = await this.refreshV2Nodes(false);
       if (session !== this.v2Session) return;
-      void this.v2PinnedChannel.syncCatalog(session, this.v2PinnedCatalog);
       const candidates = filterRelayV2CandidateNodes(catalog);
       if (candidates.length === 0) {
         this.v2OptimizeCandidateStreak = undefined;
@@ -588,11 +587,20 @@ export class RemoteRelay {
    * (short-lived stale fallback only). Self-hosted hosts never query the official directory.
    */
   async refreshV2Nodes(force = false): Promise<readonly RelayV2DirectoryNode[]> {
-    if (!this.isOfficialV2DirectoryAllowed()) {
-      return [];
+    if (!this.isOfficialV2DirectoryAllowed()) return [];
+    const session = this.v2Session;
+    const catalog = await this.loadV2Catalog(force);
+    const { protocol, status } = this.state;
+    const active = protocol === "v2" && (status === "connecting" || status === "connected");
+    if (active && session === this.v2Session) {
+      void this.v2PinnedChannel.syncCatalog(session, this.v2PinnedCatalog);
     }
-    const now = Date.now();
-    if (!force && this.v2CatalogHasSuccess && now - this.v2CatalogFetchedAt < V2_CATALOG_TTL_MS) {
+    return catalog;
+  }
+
+  private async loadV2Catalog(force: boolean): Promise<readonly RelayV2DirectoryNode[]> {
+    const age = Date.now() - this.v2CatalogFetchedAt;
+    if (!force && this.v2CatalogHasSuccess && age < V2_CATALOG_TTL_MS) {
       return this.v2Catalog;
     }
     if (this.v2CatalogInFlight) return this.v2CatalogInFlight;
@@ -608,9 +616,8 @@ export class RemoteRelay {
           : { ok: true, nodes: raw };
         if (result.ok) {
           const officialOnly = result.nodes.filter((node) => node.tier === "official");
-          const pinnedOnly = (result.pinnedNodes ?? []).filter((node) => node.tier === "official");
           this.v2Catalog = officialOnly;
-          this.v2PinnedCatalog = pinnedOnly;
+          this.v2PinnedCatalog = result.pinnedNodes ?? [];
           this.v2CatalogFetchedAt = Date.now();
           this.v2CatalogHasSuccess = true;
           const validUrls = new Set(officialOnly.map((node) => node.url));
@@ -653,14 +660,6 @@ export class RemoteRelay {
     if (!this.isOfficialV2DirectoryAllowed()) return [];
     const session = this.v2Session;
     const catalog = await this.refreshV2Nodes(true);
-    if (
-      this.authenticated &&
-      readServiceOptions(this.data).relayEnabled &&
-      this.isOfficialV2DirectoryAllowed() &&
-      session === this.v2Session
-    ) {
-      void this.v2PinnedChannel.syncCatalog(session, this.v2PinnedCatalog);
-    }
     const healthyNodes = catalog.filter((node) => node.tier === "official" && node.healthy);
     let probed: RelayV2RankedNode[] = [];
     if (healthyNodes.length > 0) {
@@ -850,7 +849,6 @@ export class RemoteRelay {
       forceRefresh: options.forceRefresh,
     });
     if (session !== this.v2Session) return;
-    void this.v2PinnedChannel.syncCatalog(session, this.v2PinnedCatalog);
 
     const target = ranked[0] ?? pickOfficialV2FallbackNode(fallbackCandidates);
     if (!target) {
@@ -1267,6 +1265,7 @@ export class RemoteRelay {
     reason: "unauthorized" | "banned" | "replaced" | "unsupported-version",
   ): void {
     this.clearV2OptimizeTimer();
+    this.v2PinnedChannel.stop();
     if (reason === "unauthorized" || reason === "banned") {
       this.setEnabled(false);
       this.state = { status: "off", protocol: "v2", reason };

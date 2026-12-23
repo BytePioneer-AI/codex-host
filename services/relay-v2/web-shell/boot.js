@@ -6224,6 +6224,7 @@ export class ShellApp {
   }
 
   signOut() {
+    this._connectSeq += 1;
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
@@ -6388,7 +6389,7 @@ export class ShellApp {
         const session = new RelayV2MuxSession({
           relayUrl: winner.url,
           hostId: profile.hostId,
-          key: profile.key,
+          key: this.activeProfile.key,
           pin: winner.pin,
           WebSocketImpl: pinnedWsImpl,
           onStateChange: (ev) => this._onSessionState(session, ev),
@@ -6408,7 +6409,7 @@ export class ShellApp {
     const session = new RelayV2MuxSession({
       relayUrl: profile.relayUrl,
       hostId: profile.hostId,
-      key: profile.key,
+      key: this.activeProfile.key,
       pin: "",
       WebSocketImpl: this._resolvePublicWebSocketImpl(bridge),
       onStateChange: (ev) => this._onSessionState(session, ev),
@@ -6441,7 +6442,14 @@ export class ShellApp {
         const infoTargetUrl = session.relayUrl || this.activeProfile.relayUrl;
         const infoPin = session.pin || "";
         void fetchRelayInfo(infoTargetUrl, { pin: infoPin }).then((info) => {
-          if (this.session !== session || this.cdnBaseUrl || !info.cdnBaseUrl) return;
+          if (
+            this.session !== session ||
+            session.relayUrl !== infoTargetUrl ||
+            session.pin !== infoPin ||
+            this.cdnBaseUrl ||
+            !info.cdnBaseUrl
+          )
+            return;
           this.cdnBaseUrl = info.cdnBaseUrl;
           this.swBridge?.setCdnBaseUrl(info.cdnBaseUrl);
         });
@@ -6714,7 +6722,11 @@ export class ShellApp {
         const pinnedCandidates = orderPinnedCandidatesForHost(
           catalogResult.pinnedNodes,
           profile.hostId,
-        ).filter((node) => node.url.toLowerCase() !== currentSessionUrl.toLowerCase());
+        ).filter(
+          (node) =>
+            node.url.toLowerCase() !== currentSessionUrl.toLowerCase() ||
+            node.pin !== currentSessionPin,
+        );
         if (pinnedCandidates.length > 0) {
           const pinnedWinner = await probeHostOnCandidateNodes({
             candidates: pinnedCandidates,
@@ -6755,6 +6767,7 @@ export class ShellApp {
         }
       }
 
+      if (this.session !== session || session.state === "ready") return;
       const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
         pin: profile.pin || "",
         trustDomain: profile.trustDomain || "",
@@ -6813,7 +6826,7 @@ export class ShellApp {
         pin: "",
       });
     } finally {
-      this._nodeDiscoveryInFlight = false;
+      if (this.session === session) this._nodeDiscoveryInFlight = false;
     }
   }
 

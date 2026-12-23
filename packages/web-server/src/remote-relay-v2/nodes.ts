@@ -14,14 +14,12 @@ import {
   request as httpsRequest,
 } from "node:https";
 import { isIP } from "node:net";
-import type { TLSSocket } from "node:tls";
 import {
   webRelayPinSchema,
   type WebRelayV2Node,
   type WebRelayV2NodeStatus,
 } from "@codexhost/shared-contracts";
 import {
-  attachSpkiPinVerifier,
   createDirectConnectionOptions,
   createPinnedTlsConnection,
   isEnvProxyActiveForUrl,
@@ -280,6 +278,9 @@ export function isPublicPinnedIp(rawIp: string): boolean {
     if (a === 169 && b === 254) return false; // 169.254.0.0/16 (link-local)
     if (a === 172 && b >= 16 && b <= 31) return false; // 172.16.0.0/12 (RFC 1918)
     if (a === 192 && b === 0 && c === 0) return false; // 192.0.0.0/24 (IETF protocol)
+    if (a === 192 && ((b === 0 && c === 2) || (b === 88 && c === 99))) return false;
+    if (a === 198 && b === 51 && c === 100) return false;
+    if (a === 203 && b === 0 && c === 113) return false;
     if (a === 192 && b === 168) return false; // 192.168.0.0/16 (RFC 1918)
     if (a === 198 && (b === 18 || b === 19)) return false; // 198.18.0.0/15 (benchmarking)
     if (a >= 224) return false; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
@@ -300,6 +301,10 @@ export function isPublicPinnedIp(rawIp: string): boolean {
       return false;
     }
     // Require IANA Global Unicast (2000::/3).
+    // Exclude documentation, benchmark and 6to4 prefixes.
+    if (groups[0] === 0x2001 && (groups[1] === 0xdb8 || (groups[1] === 2 && groups[2] === 0)))
+      return false;
+    if (groups[0] === 0x2002 || (groups[0] === 0x3fff && groups[1]! < 0x1000)) return false;
     return (groups[0]! & 0xe000) === 0x2000;
   }
   return false;
@@ -309,6 +314,9 @@ export function normalizePinnedRelayV2NodeUrl(
   rawUrl: string,
   options?: { readonly allowPrivatePinnedIp?: boolean | undefined },
 ): string | undefined {
+  // Check the literal before URL canonicalizes numeric IPv4 aliases and dot segments.
+  const literal = /^https:\/\/(\[[0-9a-f:.]+\]|[0-9.]+):[1-9]\d{3,4}\/*$/i.exec(rawUrl.trim());
+  if (!literal || (!literal[1]!.startsWith("[") && isIP(literal[1]!) !== 4)) return undefined;
   const trimmed = rawUrl.trim();
   if (!trimmed) return undefined;
   let parsed: URL;
@@ -645,20 +653,10 @@ function createProbeAgent(
 ): HttpAgent | HttpsAgent {
   const isHttps = targetUrl.protocol === "https:";
   const useProxyEnv = transport === "proxy" && isGlobalEnvProxyEnabled(isHttps);
-  const bareHost =
-    targetUrl.hostname.startsWith("[") && targetUrl.hostname.endsWith("]")
-      ? targetUrl.hostname.slice(1, -1)
-      : targetUrl.hostname;
   const agentOptions = {
     keepAlive: true,
     maxSockets: 1,
     ...(useProxyEnv ? { proxyEnv: process.env } : {}),
-    ...(isHttps && pin
-      ? {
-          rejectUnauthorized: false,
-          servername: isIP(bareHost) === 0 ? bareHost : "",
-        }
-      : {}),
   };
   const agent = isHttps
     ? new HttpsAgent(agentOptions as ConstructorParameters<typeof HttpsAgent>[0])
@@ -676,13 +674,10 @@ function createProbeAgent(
   return agent;
 }
 
-const verifiedProxyPinnedSockets = new WeakSet<TLSSocket>();
-
 function singleHealthzProbe(
   targetUrl: URL,
   timeoutMs: number,
   agent: HttpAgent | HttpsAgent,
-  proxyPin?: string,
 ): Promise<SingleHealthzSample | undefined> {
   const startedAt = performance.now();
 
@@ -708,19 +703,6 @@ function singleHealthzProbe(
             agent,
             headers,
           });
-
-    if (proxyPin && targetUrl.protocol === "https:") {
-      req.on("socket", (socket) => {
-        const tlsSocket = socket as TLSSocket;
-        if (
-          typeof tlsSocket.getPeerCertificate === "function" &&
-          !verifiedProxyPinnedSockets.has(tlsSocket)
-        ) {
-          verifiedProxyPinnedSockets.add(tlsSocket);
-          attachSpkiPinVerifier(tlsSocket, proxyPin);
-        }
-      });
-    }
 
     const timer = setTimeout(
       () => {
@@ -827,10 +809,6 @@ async function probeRelayV2NodeSingleTransport(
   let successCount = 0;
   let attemptedCount = 0;
 
-  const useProxyPinCheck =
-    validatedPin !== undefined &&
-    transport === "proxy" &&
-    isGlobalEnvProxyEnabled(targetUrl.protocol === "https:");
   const agent = createProbeAgent(targetUrl, transport, validatedPin);
   try {
     for (let i = 0; i < totalCount; i += 1) {
@@ -844,12 +822,7 @@ async function probeRelayV2NodeSingleTransport(
       }
       attemptedCount += 1;
       const attemptStartedAt = performance.now();
-      const sample = await singleHealthzProbe(
-        targetUrl,
-        attemptTimeoutMs,
-        agent,
-        useProxyPinCheck ? validatedPin : undefined,
-      );
+      const sample = await singleHealthzProbe(targetUrl, attemptTimeoutMs, agent);
       if (sample !== undefined) {
         successCount += 1;
         const { rttMs, ...meta } = sample;
@@ -958,6 +931,8 @@ export async function probeRelayV2Node(
     env?: Readonly<Record<string, string | undefined>> | undefined;
   } = {},
 ): Promise<RelayV2NodeProbeResult> {
+  // The pinned WebSocket uses a dedicated direct TLS socket. Probe that same path.
+  if (options.pin !== undefined) return probeRelayV2NodeSingleTransport(url, options, "direct");
   if (options.transport !== undefined) {
     return probeRelayV2NodeSingleTransport(url, options, options.transport);
   }

@@ -202,9 +202,12 @@ func (c *NodeCatalog) ReplaceCatalog(nodes []NodeEntry, pinnedNodes *[]PinnedNod
 			nextPinned = make([]PinnedNodeEntry, len(*pinnedNodes))
 			copy(nextPinned, *pinnedNodes)
 		}
-	} else if len(c.snap.doc.PinnedNodes) > 0 {
-		nextPinned = make([]PinnedNodeEntry, len(c.snap.doc.PinnedNodes))
-		copy(nextPinned, c.snap.doc.PinnedNodes)
+	} else {
+		// A file rotation can precede the next periodic snapshot refresh.
+		if err := c.reloadLocked(true); err != nil {
+			return NodesDocument{}, err
+		}
+		nextPinned = c.snap.doc.PinnedNodes
 	}
 
 	now := c.now().UTC()
@@ -488,17 +491,27 @@ func normalizePinnedNodeEntries(rawNodes []rawPinnedNodeEntry) ([]PinnedNodeEntr
 
 var (
 	ipv4DisallowedPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/8"),      // "This" network / unspecified
-		netip.MustParsePrefix("10.0.0.0/8"),     // RFC 1918 private
-		netip.MustParsePrefix("100.64.0.0/10"),  // RFC 6598 CGNAT
-		netip.MustParsePrefix("127.0.0.0/8"),    // Loopback
-		netip.MustParsePrefix("169.254.0.0/16"), // Link-local
-		netip.MustParsePrefix("172.16.0.0/12"),  // RFC 1918 private
-		netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
-		netip.MustParsePrefix("192.168.0.0/16"), // RFC 1918 private
-		netip.MustParsePrefix("198.18.0.0/15"),  // Benchmarking
-		netip.MustParsePrefix("224.0.0.0/4"),    // Multicast
-		netip.MustParsePrefix("240.0.0.0/4"),    // Reserved + limited broadcast
+		netip.MustParsePrefix("0.0.0.0/8"),       // "This" network / unspecified
+		netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918 private
+		netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT
+		netip.MustParsePrefix("127.0.0.0/8"),     // Loopback
+		netip.MustParsePrefix("169.254.0.0/16"),  // Link-local
+		netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918 private
+		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+		netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+		netip.MustParsePrefix("192.88.99.0/24"),  // Deprecated 6to4 relay
+		netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+		netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+		netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918 private
+		netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking
+		netip.MustParsePrefix("224.0.0.0/4"),     // Multicast
+		netip.MustParsePrefix("240.0.0.0/4"),     // Reserved + limited broadcast
+	}
+	ipv6DisallowedPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("2001:2::/48"),   // Benchmarking
+		netip.MustParsePrefix("2001:db8::/32"), // Documentation
+		netip.MustParsePrefix("2002::/16"),     // 6to4
+		netip.MustParsePrefix("3fff::/20"),     // Documentation
 	}
 	ipv6GlobalUnicastPrefix = netip.MustParsePrefix("2000::/3")
 )
@@ -521,6 +534,11 @@ func isPublicPinnedIP(addr netip.Addr) bool {
 	if addr.Is6() {
 		// Restrict IPv6 strictly to IANA Global Unicast (2000::/3), excluding ULA,
 		// link-local, loopback, unspecified, multicast, and IPv4-mapped ranges.
+		for _, prefix := range ipv6DisallowedPrefixes {
+			if prefix.Contains(addr) {
+				return false
+			}
+		}
 		return ipv6GlobalUnicastPrefix.Contains(addr)
 	}
 	return false
@@ -557,6 +575,9 @@ func normalizePinnedNodeURL(raw string) (string, error) {
 	addr, err := netip.ParseAddr(hostname)
 	if err != nil {
 		return "", fmt.Errorf("url %q must use a bare IP literal", raw)
+	}
+	if addr.Is6() != strings.HasPrefix(parsed.Host, "[") {
+		return "", fmt.Errorf("url %q must bracket IPv6 only", raw)
 	}
 	if !isPublicPinnedIP(addr) {
 		return "", fmt.Errorf("url %q must use a public IP address", raw)

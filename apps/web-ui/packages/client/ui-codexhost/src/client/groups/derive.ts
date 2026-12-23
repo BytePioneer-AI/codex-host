@@ -903,3 +903,10 @@ export function resolveGroupWorkspaceLabel(
   }
   return workspaceTitleOf(defaultCwd) || defaultCwd;
 }
+
+export function resolveRoomWorkspaceLabel(
+  room: Pick<GroupRoom, "defaultCwd" | "remote">,
+  workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined,
+): string {
+  return resolveGroupWorkspaceLabel(room.defaultCwd, workspacesSnapshot, room.remote?.hostId);
+}

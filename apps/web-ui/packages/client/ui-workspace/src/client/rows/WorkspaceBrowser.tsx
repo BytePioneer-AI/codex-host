@@ -1,11 +1,6 @@
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
-import {
-  defaultWorkspaceStoredTitle,
-  hasCustomWorkspaceTitle,
-  hasWorkspaceRenameConflict,
-  resolveWorkspaceRenameTitle,
-  type WorkspaceRenameTarget,
-} from "./workspace-rename.ts";
+import { defaultWorkspaceStoredTitle, type WorkspaceRenameTarget } from "./workspace-rename.ts";
+import { WorkspaceRenameDialog } from "./WorkspaceRenameDialog.tsx";
 import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
@@ -39,7 +34,6 @@ import {
   type UIEventHandler,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -86,7 +80,6 @@ import type {
 import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
-import { abbreviateHomePath } from "@deepseek-ai/dsh-util-workspace-path";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
@@ -3516,7 +3509,6 @@ function WorkspaceBrowserContent({
     phoneSidebar,
     shortcutState.addRequested,
   ]);
-  const composingRef = useRef(false);
 
   const openSearchResult = (sessionId: SessionId, options?: SessionOpenOptions): void => {
     if (archivedSessionIds.includes(sessionId)) {
@@ -3677,14 +3669,7 @@ function WorkspaceBrowserContent({
   }, [normalizedQuery, searchSessions]);
 
   // Rename dialog (browser-owned so it outlives row unmounts during collapse).
-  // Tracks both stored and default folder names so users can set a display alias
-  // without touching disk paths and restore the default directory name in one click.
-  const renameInputId = useId();
-  const renamePathId = useId();
-  const renameErrorId = useId();
-  const renameSubmitErrorId = useId();
   const [renameTarget, setRenameTarget] = useState<WorkspaceRenameTarget | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
   const [defaultHarnessTarget, setDefaultHarnessTarget] = useState<{
     workspaceId: WorkspaceId;
     title: string;
@@ -3696,49 +3681,6 @@ function WorkspaceBrowserContent({
     defaultHarnessReturnFocusRef.current = null;
     if (returnFocusTo?.isConnected) returnFocusTo.focus();
   }, [defaultHarnessTarget]);
-  const [renaming, setRenaming] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const renameTrimmed = renameDraft.trim();
-  const renameResolvedTitle =
-    renameTarget === null ? "" : resolveWorkspaceRenameTitle(renameDraft, renameTarget);
-  const renameDuplicate =
-    renameTarget !== null &&
-    renameTrimmed !== "" &&
-    hasWorkspaceRenameConflict(workspaces, renameTarget, renameTrimmed, renameResolvedTitle);
-  const renameBlocked =
-    renaming ||
-    renameTrimmed === "" ||
-    renameTarget === null ||
-    renameResolvedTitle === renameTarget.storedTitle ||
-    renameDuplicate;
-  const canRestoreDefault =
-    renameTarget !== null && hasCustomWorkspaceTitle(renameTarget.storedTitle, renameTarget.path);
-  const closeRename = () => {
-    if (renaming) return;
-    setRenameTarget(null);
-    setRenameError(null);
-  };
-  const submitRename = (workspaceId: WorkspaceId, nextTitle: string) => {
-    setRenaming(true);
-    setRenameError(null);
-    renameWorkspace(workspaceId, nextTitle)
-      .then(() => {
-        setRenaming(false);
-        setRenameTarget(null);
-      })
-      .catch((reason: unknown) => {
-        setRenaming(false);
-        setRenameError(reason instanceof Error ? reason.message : String(reason));
-      });
-  };
-  const confirmRename = () => {
-    if (renameBlocked || renameTarget === null) return;
-    submitRename(renameTarget.workspaceId, renameResolvedTitle);
-  };
-  const restoreDefaultName = () => {
-    if (renaming || !canRestoreDefault || renameTarget === null) return;
-    submitRename(renameTarget.workspaceId, renameTarget.defaultStoredTitle);
-  };
 
   // The search results' restore button; the row actions own the rest of the
   // Session verbs as slot entries.
@@ -4200,8 +4142,6 @@ function WorkspaceBrowserContent({
                   defaultStoredTitle,
                   defaultDisplayTitle,
                 });
-                setRenameDraft(displayTitle);
-                setRenameError(null);
               }}
               onDeleteRequest={(workspaceId, title) => {
                 setDeleteTarget({ workspaceId, title });
@@ -4233,99 +4173,14 @@ function WorkspaceBrowserContent({
         />
       )}
 
-      <Modal
-        open={renameTarget !== null}
-        onClose={closeRename}
-        closeLabel={t("close")}
-        title={t("rename.workspace.title")}
-        description={t("rename.workspace.desc")}
-        footer={
-          <>
-            {canRestoreDefault && (
-              <Button
-                variant="outline"
-                className={css.renameResetButton}
-                disabled={renaming}
-                onClick={restoreDefaultName}
-              >
-                {t("rename.workspace.restoreDefault")}
-              </Button>
-            )}
-            <Button variant="outline" disabled={renaming} onClick={closeRename}>
-              {t("cancel")}
-            </Button>
-            <Button variant="primary" disabled={renameBlocked} onClick={confirmRename}>
-              {t("rename")}
-            </Button>
-          </>
-        }
-      >
-        <label className={css.renameFieldLabel} htmlFor={renameInputId}>
-          {t("field.workspaceName")}
-        </label>
-        <input
-          id={renameInputId}
-          className={css.renameInput}
-          value={renameDraft}
-          placeholder={renameTarget?.defaultDisplayTitle || undefined}
-          aria-invalid={renameDuplicate || renameError !== null ? "true" : undefined}
-          aria-describedby={
-            [
-              renameTarget?.path ? renamePathId : undefined,
-              renameDuplicate ? renameErrorId : undefined,
-              renameError !== null ? renameSubmitErrorId : undefined,
-            ]
-              .filter(Boolean)
-              .join(" ") || undefined
-          }
-          data-modal-autofocus
-          disabled={renaming}
-          onFocus={(e) => {
-            e.target.select();
-          }}
-          onChange={(e) => {
-            setRenameDraft(e.target.value);
-            setRenameError(null);
-          }}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              if (
-                e.nativeEvent.isComposing ||
-                e.nativeEvent.keyCode === 229 ||
-                composingRef.current
-              ) {
-                return;
-              }
-              confirmRename();
-            }
-          }}
-        />
-        {renameTarget?.path !== undefined && renameTarget.path !== "" && (
-          <div id={renamePathId} className={css.renamePathRow}>
-            <span className={css.renamePathLabel}>{t("rename.workspace.pathLabel")}</span>
-            <span className={css.renamePathValue} title={renameTarget.path}>
-              {abbreviateHomePath(renameTarget.path, home)}
-            </span>
-          </div>
-        )}
-        {renameDuplicate && (
-          <div id={renameErrorId} className={css.renameError} role="alert">
-            {t("conflict.named", { name: renameTrimmed })}
-          </div>
-        )}
-        {renameError !== null && (
-          <div id={renameSubmitErrorId} className={css.renameError} role="alert">
-            {renameError}
-          </div>
-        )}
-      </Modal>
+      <WorkspaceRenameDialog
+        target={renameTarget}
+        workspaces={workspaces}
+        home={home}
+        renameWorkspace={renameWorkspace}
+        onClose={() => setRenameTarget(null)}
+        t={t}
+      />
 
       <Modal
         open={deleteTarget !== null}

@@ -43,8 +43,8 @@ import {
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   isRemoteGroupPeerOffline,
-  resolveGroupWorkspaceLabel,
   resolveMemberHost,
+  resolveRoomWorkspaceLabel,
   roomRemoteHostSummaries,
   visibleRoomMembers,
   type RemotePeerSummaryLike,
@@ -526,10 +526,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     () => deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
     [room, sessionList, sessionStatuses],
   );
-  const workspaceName = useMemo(
-    () => resolveGroupWorkspaceLabel(room.defaultCwd, workspacesSnapshot, room.remote?.hostId),
-    [room.defaultCwd, room.remote?.hostId, workspacesSnapshot],
-  );
+  const workspaceName = resolveRoomWorkspaceLabel(room, workspacesSnapshot);
   const mobileSummary = useMemo(
     () =>
       deriveMobileGroupHeaderSummary({

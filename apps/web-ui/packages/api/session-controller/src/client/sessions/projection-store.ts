@@ -266,11 +266,13 @@ export class ProjectionValueStore {
    * @param baseline - the response's projections block.
    * @param liveKeys - follow-owned keys whose ordered openings can replace values at equal seq.
    * @param preservedKeys - keys owned by another stream, retained when absent from this baseline.
+   * @param allowSameSeqKeys - whether `SAME_SEQ_BASELINE_KEYS` may overwrite equal-seq rows.
    */
   seed(
     baseline: ProjectionsBaseline,
     liveKeys?: ReadonlySet<string>,
     preservedKeys?: ReadonlySet<string>,
+    allowSameSeqKeys = true,
   ): void {
     // Erased walk: the framework crosses the open key space; per-key typing
     // is re-established at the consumer (useProjection's map lookup).
@@ -281,7 +283,7 @@ export class ProjectionValueStore {
       this.changed(key);
     }
     for (const key of Object.keys(values)) {
-      if (liveKeys?.has(key) || SAME_SEQ_BASELINE_KEYS.has(key)) {
+      if (liveKeys?.has(key) || (allowSameSeqKeys && SAME_SEQ_BASELINE_KEYS.has(key))) {
         this.applyLive(key, values[key], baseline.asOfSeq);
       } else {
         this.apply(key, values[key], baseline.asOfSeq);

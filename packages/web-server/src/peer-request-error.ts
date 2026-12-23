@@ -196,13 +196,17 @@ export async function retryTransientPeerRead<T>(
   body: object,
   canRetry: () => boolean,
   signal: AbortSignal,
-  attempt: () => Promise<T>,
+  attempt: (timeoutMs?: number) => Promise<T>,
   delaysMs: readonly number[] = DEFAULT_TRANSIENT_READ_RETRY_DELAYS_MS,
+  timeoutMs?: number,
 ): Promise<T> {
   const retryable = isRetryablePeerRead(route, body);
+  const hasDeadline = timeoutMs !== undefined && Number.isFinite(timeoutMs);
+  const deadlineMs = hasDeadline ? Date.now() + Math.max(0, timeoutMs) : undefined;
+  let attemptTimeoutMs = timeoutMs;
   for (let index = 0; ; index += 1) {
     try {
-      return await attempt();
+      return await attempt(attemptTimeoutMs);
     } catch (error) {
       const delayMs = retryable ? delaysMs[index] : undefined;
       if (
@@ -213,6 +217,9 @@ export async function retryTransientPeerRead<T>(
       ) {
         throw error;
       }
+      if (deadlineMs !== undefined && deadlineMs - Date.now() <= delayMs) {
+        throw error;
+      }
       try {
         await sleep(delayMs, undefined, { signal });
       } catch {
@@ -220,6 +227,13 @@ export async function retryTransientPeerRead<T>(
       }
       if (signal.aborted || !canRetry()) {
         throw error;
+      }
+      if (deadlineMs !== undefined) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          throw error;
+        }
+        attemptTimeoutMs = remainingMs;
       }
     }
   }

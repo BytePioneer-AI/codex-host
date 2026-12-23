@@ -191,7 +191,8 @@ describe("Session open and event stream error containment", () => {
     });
 
     // Fresh follow/control baseline at the same seq (10) supersedes the stale error and notifies
-    // both the per-key face and list-level subscribers.
+    // both the per-key face and list-level subscribers. Drain the initial error notification first.
+    await Promise.resolve();
     anyNotified = 0;
     let attempt = 0;
     const session = new Session(

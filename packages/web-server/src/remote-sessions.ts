@@ -3722,6 +3722,7 @@ export class RemoteSessions {
           };
           current.view?.log.setProjection("remoteHistoryError", current.historyError);
           this.events.emit("api-session/added", this.summary(id, current));
+          this.schedulePeerHistoryRecovery(id, current, error);
         }
         throw error;
       }

@@ -692,13 +692,13 @@ export class PeerHostClient {
       body,
       () => this.isHttpReady,
       this.life.signal,
-      async () => {
+      async (attemptTimeoutMs) => {
         const res = await this.fetch(
           `/api/ch/v1/${route}`,
           "POST",
           body,
           undefined,
-          options?.timeoutMs,
+          attemptTimeoutMs,
         );
         const payload = await readPeerJson(
           res,
@@ -710,6 +710,8 @@ export class PeerHostClient {
         }
         return (payload as { result: T }).result;
       },
+      undefined,
+      options?.timeoutMs,
     );
     if (route === "snapshot") {
       this.rememberSnapshotTurns(body, result);

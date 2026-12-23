@@ -8,6 +8,7 @@ import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { HOST_EXTENSIONS_RPC } from "@codexhost/shared-contracts";
 import { PeerChHostClient } from "../src/peer-ch-host-client.ts";
 import { PeerHostClient, peerFetch } from "../src/peer-host-client.ts";
+import { retryTransientPeerRead } from "../src/peer-request-error.ts";
 import { RpcError } from "../src/transport.ts";
 
 it("round-trips rpc, snapshot, respond, projects, and pins over /api/ch/v1/*", async (t) => {
@@ -850,4 +851,61 @@ it("retries transient 502/503/504 on idempotent reads, exhausts bounded retries 
       (err.details as { httpStatus?: unknown }).httpStatus === 502,
   );
   assert.equal(respondAttempts, 1);
+});
+
+it("bounds retryTransientPeerRead backoff and follow-up attempt timeouts to the caller deadline", async () => {
+  const controller = new AbortController();
+  const transient502 = new RpcError("remote/request-failed", "Remote peer returned HTTP 502", {
+    httpStatus: 502,
+  });
+
+  // Remaining budget below backoff delay fails immediately without launching another attempt.
+  let attempts = 0;
+  const startShort = Date.now();
+  await assert.rejects(
+    () =>
+      retryTransientPeerRead(
+        "rpc",
+        { method: "thread/read" },
+        () => true,
+        controller.signal,
+        async (timeoutMs) => {
+          attempts += 1;
+          assert.equal(timeoutMs, 100);
+          await sleep(60);
+          throw transient502;
+        },
+        [80],
+        100,
+      ),
+    (err: unknown) => err === transient502,
+  );
+  assert.equal(attempts, 1);
+  assert.ok(Date.now() - startShort < 250);
+
+  // Follow-up attempt receives the remaining budget after the first attempt and backoff delay.
+  const seenTimeouts: Array<number | undefined> = [];
+  const value = await retryTransientPeerRead(
+    "rpc",
+    { method: "thread/read" },
+    () => true,
+    controller.signal,
+    async (timeoutMs) => {
+      seenTimeouts.push(timeoutMs);
+      if (seenTimeouts.length === 1) {
+        await sleep(30);
+        throw transient502;
+      }
+      return "ok";
+    },
+    [30],
+    300,
+  );
+  assert.equal(value, "ok");
+  assert.equal(seenTimeouts.length, 2);
+  assert.equal(seenTimeouts[0], 300);
+  assert.ok(
+    seenTimeouts[1] !== undefined && seenTimeouts[1] > 0 && seenTimeouts[1] <= 260,
+    `expected reduced retry timeout, got ${String(seenTimeouts[1])}`,
+  );
 });

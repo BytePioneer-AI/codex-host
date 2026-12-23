@@ -1137,6 +1137,44 @@ it("reconciles a lost Side Chat delete reply only after a complete absence check
   assert.equal(host.requests.filter((r) => r.method === "thread/delete").length, 1);
 });
 
+it("revalidates each native Side Chat right before deletion when archive state changes mid-batch", async (t) => {
+  const { host, root, call, rpc } = setup(t, nativeCodex(new FakeChHost()));
+  const first = host.add("side-first", root);
+  first.attachedToThreadId = "active";
+  const second = host.add("native-second", root, "second");
+  second.attachedToThreadId = "active";
+  second.modelProvider = "openai";
+  second.path = `${root}/sessions/native-second.jsonl`;
+  const base = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sideChat/delete") {
+      if (params.mode === "check") return { ready: true } as T;
+      const deleted = host.threads.delete(String(params.threadId));
+      // Simulate another client archiving the pending native Side Chat during earlier deletion,
+      // signaled through the native rollout path when thread/read omits the boolean.
+      host.archivedIds.add(second.id);
+      second.path = `${root}/archived_sessions/native-second.jsonl`;
+      return { deleted } as T;
+    }
+    if (method === "thread/read" && params.threadId === second.id) {
+      const reply = (await base(method, params)) as { thread: Record<string, unknown> };
+      const { archived: _omitted, ...withoutArchived } = reply.thread;
+      return { thread: withoutArchived } as T;
+    }
+    return base<T>(method, params);
+  };
+  const method = "codexhost/deleteSessionSideChats";
+  const sessionIds = ["active"];
+  const confirmed = await call(method, { sessionIds });
+  assert.equal(confirmed.length, 2);
+  const result = await rpc.dispatch(method, { args: { request: { sessionIds, confirmed } } });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error.code, "session/side-chats-changed");
+  assert.equal(host.threads.has(first.id), false);
+  assert.equal(host.threads.has(second.id), true);
+  assert.equal(host.requests.filter((r) => r.method === "thread/delete").length, 0);
+});
+
 it("removes a 0-turn unmaterialized official handoff thread cleanly when archive returns deleted", async (t) => {
   const host = nativeCodex(new FakeChChannel());
   const bench = setup(t, host);

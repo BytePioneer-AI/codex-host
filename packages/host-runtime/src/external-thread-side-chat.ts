@@ -14,7 +14,9 @@ import { errorMessage } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
 
-export function isDeferredPendingRecord(record: StoredThreadRecordV1): boolean {
+export function isDeferredPendingRecord(
+  record: Pick<StoredThreadRecordV1, "state" | "nativeSessionRef" | "pendingInjectedText">,
+): boolean {
   return (
     record.state === "creating" &&
     !record.nativeSessionRef &&

@@ -422,11 +422,23 @@ describe("External Side Chats", () => {
       const target = { parentId, threadId, archived: false };
       const method = "codexhost/thread/sideChat/delete";
       expect(
+        await fixture.host.handleClientRequest("thread/inject_items", {
+          threadId,
+          items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "c" }] }],
+        }),
+      ).toMatchObject({ result: {} });
+      expect(
+        await fixture.host.handleClientRequest(method, { threadId: parentId, mode: "checkParent" }),
+      ).toMatchObject({ error: { code: -32602 } });
+      expect(
         await fixture.host.handleClientRequest(method, { ...target, mode: "check" }),
       ).toMatchObject({ result: { ready: true } });
       expect(
         await fixture.host.handleClientRequest(method, { ...target, mode: "delete" }),
       ).toMatchObject({ result: { deleted: true } });
+      expect(
+        await fixture.host.handleClientRequest(method, { threadId: parentId, mode: "checkParent" }),
+      ).toMatchObject({ result: { ready: true } });
       expect(await fixture.mappingStore.getThread(id)).toBeNull();
     } finally {
       await stopFixture(fixture);
@@ -503,6 +515,7 @@ describe("External Side Chats", () => {
         const threadId = await openSideChat(fixture, parentId, 3);
         await completePiTurn(fixture, threadId, 5, 1);
         const session = fixture.adapter.sessions[1]!;
+        const realClose = session.close.bind(session);
         const close = vi.spyOn(session, "close");
         const hasBackgroundWork = vi.fn(() => true);
         Object.assign(
@@ -536,9 +549,28 @@ describe("External Side Chats", () => {
         }
         expect(close).not.toHaveBeenCalled();
         hasBackgroundWork.mockReturnValue(false);
+        if (kind === "broker") {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const releaseGate = Promise.withResolvers<void>();
+          close.mockImplementationOnce(async () => {
+            hasBackgroundWork.mockImplementation(() => {
+              throw new Error("Broker session is closed");
+            });
+            await releaseGate.promise;
+            await realClose();
+          });
+          const firstDelete = guarded("delete");
+          await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(await firstDelete).toMatchObject({ error: { code: -32075 } });
+          releaseGate.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        }
         expect(await guarded("delete")).toMatchObject({ result: { deleted: true } });
         expect(close).toHaveBeenCalledOnce();
       } finally {
+        vi.useRealTimers();
         await stopFixture(fixture);
       }
     },

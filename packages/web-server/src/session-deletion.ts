@@ -1,5 +1,6 @@
 import {
   EXTERNAL_SIDE_CHAT_DELETE_METHOD,
+  isArchivedOfficialThread,
   threadOwnershipListResultSchema,
   webDeleteSessionSideChatsSchema,
   type WebSessionSideChat,
@@ -40,6 +41,88 @@ function attached(thread: ChThread, parentId: string): boolean {
     relation.kind === "sidechat" &&
     relation.parentId === parentId
   );
+}
+
+function readArchivedState(thread: ChThread & { path?: unknown }): boolean | undefined {
+  if (typeof thread.archived === "boolean") return thread.archived;
+  if (typeof thread.path === "string" && thread.path.length > 0)
+    return isArchivedOfficialThread(thread);
+  return undefined;
+}
+
+function readRunningState(thread: ChThread): boolean {
+  const status = thread.status?.type;
+  const running = ["active", "running", "inProgress"].includes(status);
+  if (
+    !running &&
+    ![
+      "idle",
+      "completed",
+      "interrupted",
+      "cancelled",
+      "failed",
+      "error",
+      "errored",
+      "notLoaded",
+    ].includes(status)
+  )
+    changed();
+  return running;
+}
+
+async function isListedInPartition(
+  host: ChHostClient,
+  parentId: string,
+  childId: string,
+  archived: boolean,
+): Promise<boolean> {
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const page: { data: ChThread[]; nextCursor?: string | null } = await host.request(
+      "thread/list",
+      {
+        attachedToThreadId: parentId,
+        archived,
+        limit: 50,
+        sortKey: "recency_at",
+        sortDirection: "desc",
+        modelProviders: [],
+        ...(cursor ? { cursor } : {}),
+      },
+    );
+    if (page.data.some((row) => row.id === childId && !row.ephemeral && attached(row, parentId)))
+      return true;
+    cursor = page.nextCursor ?? null;
+    if (cursor && seen.has(cursor)) changed();
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return false;
+}
+
+async function verifyNativeSideChat(
+  host: ChHostClient,
+  item: Pick<WebSessionSideChat, "parentId" | "childId" | "archived">,
+): Promise<void> {
+  const { thread } = await host.request<{ thread: ChThread }>("thread/read", {
+    threadId: item.childId,
+    includeTurns: false,
+  });
+  const threadArchived = thread ? readArchivedState(thread) : undefined;
+  if (
+    !thread ||
+    thread.id !== item.childId ||
+    !attached(thread, item.parentId) ||
+    thread.modelProvider === "codexhost" ||
+    readRunningState(thread) ||
+    (threadArchived !== undefined && threadArchived !== item.archived)
+  )
+    changed();
+  if (
+    threadArchived === undefined &&
+    !(await isListedInPartition(host, item.parentId, item.childId, item.archived))
+  )
+    changed();
 }
 
 // The sidebar's display tree omits attachments. Even an archived source can have
@@ -121,30 +204,16 @@ async function listAttachments(
           threadId: row.id,
           includeTurns: false,
         });
+        const threadArchived = thread ? readArchivedState(thread) : undefined;
         if (
           !thread ||
           thread.id !== row.id ||
           !attached(thread, parentId) ||
           thread.modelProvider !== row.modelProvider ||
-          (typeof thread.archived === "boolean" && thread.archived !== archived)
+          (threadArchived !== undefined && threadArchived !== archived)
         )
           changed();
-        const status = thread.status?.type;
-        const running = ["active", "running", "inProgress"].includes(status);
-        if (
-          !running &&
-          ![
-            "idle",
-            "completed",
-            "interrupted",
-            "cancelled",
-            "failed",
-            "error",
-            "errored",
-            "notLoaded",
-          ].includes(status)
-        )
-          changed();
+        const running = readRunningState(thread);
         result.set(row.id, {
           parentId,
           childId: row.id,
@@ -232,6 +301,7 @@ export function registerSessionDeletion(
     for (const item of confirmed) if (item.external) await deleteSideChat(host, item, "check");
     for (const item of confirmed) {
       const { childId, parentId } = item;
+      if (!item.external) await verifyNativeSideChat(host, item);
       try {
         await deleteSideChat(host, item, "delete");
       } catch (error) {

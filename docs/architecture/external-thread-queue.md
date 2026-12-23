@@ -34,6 +34,6 @@ Web 在输入框上方直接列出待发消息。拖动行首的队列图标即�
 
 - 队列只存在于 Host 进程内存，Host 重启后丢失；Harness Session 不持有排队输入。Web 的 `turn/start { delivery: "queue" }` 与 Desktop 的 `thread/queue/add` 写入同一队列。
 - 普通外部 Thread 在故障后查询非空队列时会恢复 Harness Session，队列保持暂停，不自动重发。未加载 Session 且队列为空时，`thread/queue/list` 只确认归属并返回空队列。Desktop 按同一 Thread 的请求顺序处理。
-- 持久侧边聊天的 `thread/queue/list` 和 `thread/queue/delete` 在确认归属后直接访问内存队列。即使故障后无法恢复 Harness Session，用户仍可查看队列、按 ID 移除未被认领的消息。
+- 持久侧边聊天的 `thread/queue/list` 和 `thread/queue/delete` 在确认归属且旧 Session 释放无阻塞后直接访问内存队列。即使故障后无法恢复 Harness Session，用户仍可查看队列、按 ID 移除未被认领的消息；旧 Session 释放失败时仍按生命周期规则拒绝，直至确认释放或重启。
 - 输入必须含文本，与外部 `turn/start` 一致；附带的注解及其他输入对象保留在队列中。
 - 删除普通外部 Thread 时同时清除其队列。持久侧边聊天只要还有待发消息就拒绝删除，已暂停的队列也须先由用户处理。

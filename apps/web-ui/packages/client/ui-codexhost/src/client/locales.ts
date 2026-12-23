@@ -1706,6 +1706,10 @@ export const en = {
   "session.detachFromParentDone": "Moved to top level",
   "session.detachFromParentFailed": "Could not move to top level",
   "session.detachFromParentPeerForbidden": "Remote-delegated sessions cannot move to top level",
+  "needsYou.label": "Needs you",
+  "needsYou.untitled": "Untitled session",
+  "needsYou.ariaSingle": "Switch to session needing you: {title}",
+  "needsYou.ariaMultiple": "{count} sessions need you, switch to: {title}",
 } as const;
 
 export type ImportLocaleKey = keyof typeof en;
@@ -3298,4 +3302,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "session.detachFromParentDone": "已独立为顶层会话",
   "session.detachFromParentFailed": "无法独立为顶层会话",
   "session.detachFromParentPeerForbidden": "远端委派来源会话无法独立为顶层会话",
+  "needsYou.label": "待处理",
+  "needsYou.untitled": "未命名会话",
+  "needsYou.ariaSingle": "切换到待处理会话：{title}",
+  "needsYou.ariaMultiple": "有 {count} 个待处理会话，切换到：{title}",
 };

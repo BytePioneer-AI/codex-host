@@ -3,6 +3,7 @@ import type {
   VoiceErrorCode,
   VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
+import { triggerMobileHapticImpact } from "@deepseek-ai/dsh-client-ui-primitives";
 import { isNativeShell } from "./shell-notifications.ts";
 import {
   GROUP_VOICE_KEY_PREFIX,
@@ -443,6 +444,7 @@ export class VoiceInput {
         }, UNDO_WINDOW_MS);
       };
       recorder.start();
+      triggerMobileHapticImpact("light");
       // Retain before reporting `recording` so navigating away cannot evict this SessionBinding
       // before unmount cleanup runs `stop(sessionId)`.
       this.ensureRetain(sessionId, entry);
@@ -543,6 +545,7 @@ export class VoiceInput {
     this.recorder = undefined;
     this.activeMicSessionId = null;
     this.updateEntry(sessionId, entry, { phase: "transcribing", seconds: entry.state.seconds });
+    triggerMobileHapticImpact("light");
     recorder.stop();
   }
 
@@ -561,6 +564,9 @@ export class VoiceInput {
   cancel(sessionId: string): void {
     const entry = this.entries.get(sessionId);
     if (!entry) return;
+    if (entry.state.phase === "recording") {
+      triggerMobileHapticImpact("light");
+    }
     if (
       entry.state.phase === "recording" &&
       entry.state.seconds >= VOICE_UNDO_AFTER_SECONDS &&

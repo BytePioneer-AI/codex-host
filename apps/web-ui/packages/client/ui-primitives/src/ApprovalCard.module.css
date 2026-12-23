@@ -621,6 +621,10 @@
     padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
   }
 
+  .footer > * {
+    min-width: 0;
+  }
+
   .footer[data-action-count="1"] {
     grid-template-columns: 1fr;
   }
@@ -628,17 +632,24 @@
   .pill,
   .splitGroup {
     width: 100%;
+    min-width: 0;
     min-height: 44px;
     height: 44px;
     font-size: 14px;
   }
 
+  .pill {
+    overflow: hidden;
+  }
+
   .splitMenuAnchor {
     width: 100%;
+    min-width: 0;
   }
 
   .splitPrimary {
     flex: 1 1 auto;
+    min-width: 0;
     min-height: 44px;
     padding: 0 8px 0 14px;
     font-size: 14px;
@@ -651,6 +662,17 @@
     padding: 0;
   }
 
+  .expandToggle {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .kbd {
+    display: none;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
   .kbd {
     display: none;
   }

@@ -12,10 +12,17 @@ export { projectCodexThreadUsage } from "./codex-usage.js";
 export type { CodexThreadUsageProjectionInput } from "./codex-usage.js";
 export {
   observeCodexRateLimitResetCredits,
+  observeCodexRateLimitSnapshot,
   observeCodexRateLimits,
+  parseCodexResetCreditExpiries,
+  projectCodexRateLimitSnapshotToCredits,
   projectCodexRateLimitsToCredits,
 } from "./codex-native-usage.js";
-export type { CodexRateLimitResetCredits } from "./codex-native-usage.js";
+export type {
+  CodexRateLimitResetCredits,
+  CodexRateLimitSnapshot,
+  CodexRateLimitWindow,
+} from "./codex-native-usage.js";
 export {
   CodexTurnProjector,
   DETACHED_ITEM_IDLE_TTL_MS,
@@ -35,6 +42,7 @@ export type {
 export {
   decodeThreadForkRequest,
   decodeThreadRevertRequest,
+  decodeThreadRewindRequest,
   decodeThreadRollbackRequest,
   mapExternalThreadHarnessError,
   threadForkResult,
@@ -66,6 +74,7 @@ export type {
   DecodedThreadManagementRequest,
   DecodedThreadMetadataUpdateRequest,
   DecodedThreadSectionMoveRequest,
+  HostThreadListBackwardsPrefix,
   HostThreadListCursor,
   OfficialThreadListSortKey,
   OfficialThreadListPage,

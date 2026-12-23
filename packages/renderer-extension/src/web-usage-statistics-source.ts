@@ -11,9 +11,13 @@ import type {
 import type { RendererUsageStatisticsRequest } from "./console/pages/usage-statistics.js";
 
 /** Calls one Web server RPC (`api/<method>`), as the Web UI's own client does. */
-export type WebServerCall = (method: string, args: Record<string, unknown>) => Promise<unknown>;
+export type WebServerCall = (
+  method: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+) => Promise<unknown>;
 
-export const webServerCall: WebServerCall = async (method, args) => {
+export const webServerCall: WebServerCall = async (method, args, signal) => {
   const response = await fetch(`api/${method}`, {
     method: "POST",
     credentials: "same-origin",
@@ -26,6 +30,7 @@ export const webServerCall: WebServerCall = async (method, args) => {
       method,
       payload: { args },
     }),
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
@@ -48,18 +53,22 @@ export function createWebUsageStatisticsSource(options: {
   call: WebServerCall;
 }): { request: RendererUsageStatisticsRequest; hosts: RendererUsageStatisticsHostsProvider } {
   return {
-    async request(method, params, hostId) {
+    async request(method, params, hostId, signal) {
       const peerId = peerIdFromRemoteHostId(hostId);
-      if (peerId === undefined) return options.local(method, params, hostId);
+      if (peerId === undefined) return options.local(method, params, hostId, signal);
       if (!FORWARDED.has(method)) throw new Error(`${method} is not available for ${hostId}`);
-      return options.call(REMOTE_PEERS_METHODS.usage, {
-        peerId,
-        method,
-        params: params ?? {},
-      });
+      return options.call(
+        REMOTE_PEERS_METHODS.usage,
+        {
+          peerId,
+          method,
+          params: params ?? {},
+        },
+        signal,
+      );
     },
-    async hosts() {
-      const value = await options.call(REMOTE_PEERS_METHODS.list, {});
+    async hosts(signal) {
+      const value = await options.call(REMOTE_PEERS_METHODS.list, {}, signal);
       const peers =
         value !== null && typeof value === "object" && "peers" in value
           ? (value as { peers?: unknown }).peers

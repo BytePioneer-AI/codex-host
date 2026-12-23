@@ -309,6 +309,42 @@ describe("WatchSetsStore", () => {
     store.dispose();
   });
 
+  it("keeps completed waves hidden through delivery but resurfaces delivery problems", async () => {
+    const completed = (id: string, deliveryState: WatchSetDeliveryState, revision: number) =>
+      makeWave(id, {
+        revision,
+        deliveryState,
+        completedCount: 1,
+        members: [{ threadId: id, label: "Worker", state: "completed", lastObservedAt: null }],
+      });
+    const list = vi
+      .fn<WatchSetsTransport["list"]>()
+      .mockResolvedValueOnce(
+        makeResponse("parent", [
+          completed("a", "pendingDelivery", 1),
+          completed("b", "inFlight", 1),
+          makeWave("active"),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        makeResponse("parent", [completed("a", "inFlight", 2), completed("b", "undeliverable", 2)]),
+      )
+      .mockResolvedValueOnce(makeResponse("parent", [completed("a", "delivered", 3)]));
+    const store = new WatchSetsStore({ list });
+    const snapshot = () => store.getSnapshot("parent");
+    const visible = () => snapshot().visibleWatchSets.map((ws) => ws.watchSetId);
+    store.ensureLoaded("parent");
+    await vi.waitFor(() => expect(visible()).toHaveLength(3));
+    expect(store.dismiss("parent", ["a", "b", "active"])).toBe(true);
+    expect(visible()).toEqual(["active"]);
+    store.refresh("parent");
+    await vi.waitFor(() => expect(visible()).toEqual(["b"]));
+    store.refresh("parent");
+    await vi.waitFor(() => expect(snapshot().watchSets[0]?.deliveryState).toBe("delivered"));
+    expect(visible()).toEqual([]);
+    store.dispose();
+  });
+
   it("retries a failed refresh when returning to a thread with cached progress", async () => {
     const list = vi
       .fn<WatchSetsTransport["list"]>()

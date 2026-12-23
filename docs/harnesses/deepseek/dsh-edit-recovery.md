@@ -1,6 +1,6 @@
 # DSH 消息修订、恢复与原生停止确认
 
-Adapter 只支持写 Session Format V4 的 DSH，最低版本为 `0.1.7-rc.1`；已在 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5` 和 `0.3.0-rc.1` 上验证，通过 codexhost 托管、认证的 Web Remote 创建、恢复和 Fork 原生 Session。更低版本在启动托管 Web 前以 `unsupported` 拒绝并提示升级；不低于门槛的其他规范 SemVer 版本按 V4 尝试，仍须通过原生协议校验。V0/V3 profile 与 Legacy 协议均已移除，证据与边界见[版本验证记录](dsh-version-validation.md)。
+Adapter 只支持写 Session Format V4 的 DSH，最低版本为 `0.1.7-rc.1`；已在 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.3` 上验证，通过 codexhost 托管、认证的 Web Remote 创建、恢复和 Fork 原生 Session。更低版本在启动托管 Web 前以 `unsupported` 拒绝并提示升级；不低于门槛的其他规范 SemVer 版本按 V4 尝试，仍须通过原生协议校验。V0/V3 profile 与 Legacy 协议均已移除，证据与边界见[版本验证记录](dsh-version-validation.md)。
 
 修订上一条消息使用原生历史操作，仅回滚最后一个回合；Fork 根据原生 seed 标记和已验证的历史前缀确认继承关系，不改写源会话。恢复通过公开历史 API 读取，保持 Native Session ID 和原生配置语义。
 
@@ -15,6 +15,18 @@ DSH 在打开旧 Session 时自行迁移到 V4；codexhost 不迁移原生文件
 原生 Fork 可能继承下一回合的待处理输入。Adapter 在接纳新子会话前，仅通过原生队列接口移除可证明来自继承前缀的待办，再读取确认，避免冷恢复重新执行已经回滚的输入；来源不明或无法确认时明确失败。
 
 系统消息和开发者指令参与原生 surface 引用和替换，不作为用户回合展示。DSH 的限时提问回复以 `user-question-reply` 来源的 `user/message` 写入日志，同样不投影为用户输入。
+
+## 用量与投影恢复
+
+Session 累计消费直接读取 DSH 的 `tokenUsage`，四个独立桶 `uncachedInputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens` 分别映射为 Host 的 `inputTokens`、`outputTokens`、`cachedInputTokens`、`cacheWriteInputTokens`。输入不额外加上缓存；reasoning 已包含在 output 中。原生同 turn/step 的后续样本可替换前一份，`llm/retry-started` 结束替换槽，因此 Host 整体替换四桶并接受下降，不按 settlement seq 再次累加。`compaction/summary.usage` 不在该原生投影的累计范围内。
+
+冷恢复时 control baseline 可能暂时没有目标 Session，但 journal opening snapshot 的投影 seed 已覆盖其 `cursor`。Adapter 先将 seed 按 `asOfSeq` 协调进 control store，再初始化用量；更晚的 control 行不被旧 seed 覆盖，同序号冲突仍是协议错误。control 更新可先于对应 journal 事件到达，只更新 Session 用量，不强行绑定当时的活动 Turn。journal replacement 只处理新增后缀，不把 seed 四桶和历史消费相加。
+
+投影缺失表示累计值未知；明确的四桶全零才表示零消费。首次非法投影也视为未知；已有有效投影时，非法桶值保留最后确认的累计值，后续有效值可恢复。每个桶必须为非负安全整数，不夹紧、不补零；投影被权威 baseline 删除时清除累计值。Adapter 用 `tokenUsageUnknown: true` 明确通知 Host 累计未知，即使仍有上下文或最近缓存率，Host 也不能补回保存的旧累计值；该标记不进入 UI 或快照文件。没有 `tokenUsage` 的自定义 profile 不回退到 Host 全历史累计，独立上下文与请求计量仍可使用。Adapter 的上下文取当前 `contextPressure`；独立上下文的 Host 恢复规则不受累计 Token 未知标记影响。
+
+最近请求缓存命中率仍从 journal 的有效 durable settlement 读取，初始化扫描一次，实时只处理新事件；非法样本及 surface replacement 不覆盖此前有效比例。该比例不是累计缓存比例。`usage.request` 和 `usage.history` 保持原有请求身份、模型、缓存、reasoning、时间与完整性语义，由 Host 继续派生价格、平均缓存率和速度。原生四桶没有独立 reasoning 累计值，Adapter 不再报告 Session 的 `reasoningOutputTokens`，也不额外合成 `totalTokens`；逐请求 reasoning 保留。历史转录投影不再计算累计消费，usage 发布不触发完整历史重投影。
+
+control transport 的一次可恢复断流允许立即打开一个 replacement。只有完整接纳 baseline 后连续存活至少 10 秒，才在下一次断流时重新获得恢复机会；使用单调时钟计算，不要求安静的 control 流产生 projection，也不因收到 baseline 或短时间内的 projection 更新提前续期。Remote 在逻辑流终止、开始 socket 清理前通知 control store 记录结束时间，关闭握手和超时清理不计入健康窗口，但仍等待原有有界清理结束才完成迭代器。replacement 在该稳定窗口内再次断流，或在 opening 阶段失败，均显式 fault，避免 baseline 后反复断流造成无限重连。健康判断不创建额外定时器或等待，关闭仍取消当前流和 opening baseline 等待。同序号冲突、落后 watermark、缺少已附着 Session 和资源超限仍终止恢复，不因稳定时间满足而放宽。此规则不改变 journal 或交互事件流各自的恢复预算。
 
 ## 工具调用恢复
 

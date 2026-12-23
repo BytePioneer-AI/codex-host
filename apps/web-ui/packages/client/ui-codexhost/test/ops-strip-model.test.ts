@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CLI_UPDATES_DISMISSED_VERSIONS_KEY,
   CLI_UPDATES_MUTED_KEY,
   DEFAULT_ORB_POSITION,
   QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
   QUOTA_ORB_HIDDEN_KEY,
   QUOTA_ORB_POSITION_KEY,
   QUOTA_ORB_TOP_RATIO_KEY,
+  areCliUpdatesDismissed,
+  dismissCliUpdateVersions,
   opsPreferencesStore,
   reloadOpsPreferences,
   setCliUpdatesMuted,
@@ -904,6 +907,7 @@ describe("ops-preferences-store", () => {
   it("persists CLI mute, orb visibility, and 2D free-floating or edge-docked position", () => {
     expect(opsPreferencesStore.getSnapshot()).toEqual({
       cliUpdatesMuted: false,
+      dismissedCliUpdateVersions: {},
       quotaOrbHidden: false,
       quotaOrbPosition: DEFAULT_ORB_POSITION,
       hasCustomOrbPosition: false,
@@ -924,6 +928,7 @@ describe("ops-preferences-store", () => {
     });
     expect(opsPreferencesStore.getSnapshot()).toEqual({
       cliUpdatesMuted: true,
+      dismissedCliUpdateVersions: {},
       quotaOrbHidden: true,
       quotaOrbPosition: { xRatio: 0.42, yRatio: 0.35, edge: null },
       hasCustomOrbPosition: true,
@@ -939,6 +944,55 @@ describe("ops-preferences-store", () => {
       yRatio: 0,
       edge: "top",
     });
+  });
+
+  it("dismisses a batch of CLI versions and resurfaces when any newer version appears", () => {
+    const batch = [
+      { harnessId: "claude-code", latestVersion: "1.2.0" },
+      { harnessId: "codex", latestVersion: "0.170.0" },
+    ];
+    dismissCliUpdateVersions(batch);
+
+    expect(JSON.parse(storage.get(CLI_UPDATES_DISMISSED_VERSIONS_KEY) ?? "{}")).toEqual({
+      "claude-code": "1.2.0",
+      codex: "0.170.0",
+    });
+
+    // Reload from storage to confirm persistence across sessions.
+    reloadOpsPreferences();
+    const dismissed = opsPreferencesStore.getSnapshot().dismissedCliUpdateVersions;
+    expect(areCliUpdatesDismissed(batch, dismissed)).toBe(true);
+    // Remaining subset of the same versions stays silenced.
+    expect(
+      areCliUpdatesDismissed([{ harnessId: "claude-code", latestVersion: "1.2.0" }], dismissed),
+    ).toBe(true);
+    // Any CLI publishing a newer version resurfaces the reminder.
+    expect(
+      areCliUpdatesDismissed(
+        [
+          { harnessId: "claude-code", latestVersion: "1.2.1" },
+          { harnessId: "codex", latestVersion: "0.170.0" },
+        ],
+        dismissed,
+      ),
+    ).toBe(false);
+    // A newly available CLI resurfaces the reminder.
+    expect(
+      areCliUpdatesDismissed(
+        [...batch, { harnessId: "gemini-cli", latestVersion: "0.5.0" }],
+        dismissed,
+      ),
+    ).toBe(false);
+
+    // Toggling the master switch off and back on clears dismissed versions.
+    setCliUpdatesMuted(true);
+    expect(opsPreferencesStore.getSnapshot().dismissedCliUpdateVersions).toEqual({
+      "claude-code": "1.2.0",
+      codex: "0.170.0",
+    });
+    setCliUpdatesMuted(false);
+    expect(opsPreferencesStore.getSnapshot().dismissedCliUpdateVersions).toEqual({});
+    expect(storage.has(CLI_UPDATES_DISMISSED_VERSIONS_KEY)).toBe(false);
   });
 
   it("migrates legacy right-edge top ratio and ignores blank stored values", () => {
@@ -1545,5 +1599,98 @@ describe("quota orb hidden-account preferences", () => {
     storage.set(QUOTA_ORB_HIDDEN_ACCOUNTS_KEY, "{not json");
     reloadOpsPreferences();
     expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([]);
+  });
+});
+
+describe("Codex Free monthly quota and creditBalance summarization", () => {
+  it("retains Codex accounts with monthly window + creditBalance and credits-only Codex accounts", () => {
+    const labels = {
+      fiveHour: "5 小时额度",
+      fiveHourShort: "5 小时",
+      sevenDay: "7 天额度",
+      sevenDayShort: "7 天",
+      daily: "日额度",
+      dailyShort: "日额度",
+      weekly: "周额度",
+      weeklyShort: "周额度",
+      monthly: "月额度",
+      monthlyShort: "月额度",
+      fallback: "额度",
+    };
+
+    const summarized = summarizeAccountQuotas({
+      codexAccounts: [
+        {
+          account: {
+            accountId: "acct-free",
+            label: "free@example.test",
+            email: "free@example.test",
+            planType: "free",
+          },
+          usage: {
+            accountId: "acct-free",
+            usage: null,
+            accountCredits: {
+              usedPercent: 0,
+              periodType: "monthly",
+              resetsAt: "2026-12-23T12:00:00.000Z",
+              creditBalance: { balance: 62103.09905 },
+            },
+            freshness: "live",
+            observedAt: "2026-12-15T10:00:00.000Z",
+          },
+        },
+        {
+          account: {
+            accountId: "acct-credits-only",
+            label: "credits@example.test",
+            email: "credits@example.test",
+            planType: "team",
+          },
+          usage: {
+            accountId: "acct-credits-only",
+            usage: null,
+            accountCredits: {
+              periodType: "unknown",
+              creditBalance: { balance: 1200 },
+            },
+            freshness: "live",
+            observedAt: "2026-12-15T10:00:00.000Z",
+          },
+        },
+      ],
+      harnessInspections: [],
+      locale: "zh-CN",
+      labels,
+    });
+
+    expect(summarized).toHaveLength(2);
+    const free = summarized.find((a) => a.accountLabel === "free@example.test");
+    expect(free?.plan).toBe("Free");
+    expect(free?.tightest?.period).toBe("monthly");
+    expect(free?.tightest?.remainingPercent).toBe(100);
+    expect(free?.creditBalance).toEqual({ balance: 62103.09905 });
+
+    const creditsOnly = summarized.find((a) => a.accountLabel === "credits@example.test");
+    expect(creditsOnly?.tightest).toBeUndefined();
+    expect(creditsOnly?.windows).toEqual([]);
+    expect(creditsOnly?.creditBalance).toEqual({ balance: 1200 });
+
+    // Live quota merge also retains a credits-only Codex update.
+    const merged = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: {
+          periodType: "unknown",
+          creditBalance: { unlimited: true },
+        },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.creditBalance).toEqual({ unlimited: true });
   });
 });

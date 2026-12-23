@@ -375,7 +375,7 @@ function catalogRemovedChild(list: SessionListState, parent: SessionId, child: S
     list.phase === "ready" &&
     catalog?.state !== "loading" &&
     catalog?.state !== "error" &&
-    catalog?.values.subagentCatalog !== undefined &&
+    Array.isArray(catalog?.values.subagentCatalog) &&
     !catalog.values.subagentCatalog.some((entry) => entry.id === child)
   );
 }

@@ -1,9 +1,14 @@
 import type { KeyboardEvent } from "react";
+import { threadTreeRowKeyPrefix } from "../thread-tree.ts";
 
 const rowSelector = "[data-row-key]";
 
+function hasNavigableAttributes(row: HTMLElement): boolean {
+  return !row.closest("[hidden], [inert]") && !row.matches(":disabled");
+}
+
 function isNavigableRow(row: HTMLElement): boolean {
-  if (row.closest("[hidden], [inert]") || row.matches(":disabled")) return false;
+  if (!hasNavigableAttributes(row)) return false;
   if (typeof row.checkVisibility === "function")
     return row.checkVisibility({ checkVisibilityCSS: true });
 
@@ -15,6 +20,74 @@ function isNavigableRow(row: HTMLElement): boolean {
     if (style.display === "none" || style.contentVisibility === "hidden") return false;
   }
   return true;
+}
+
+const pendingTabStopTrees = new WeakSet<HTMLElement>();
+
+function hasLikelySidebarTabStop(tree: HTMLElement): boolean {
+  const current = tree.querySelector<HTMLElement>(`${rowSelector}[tabindex="0"]`);
+  return current !== null && hasNavigableAttributes(current);
+}
+
+/**
+ * Assign an immediate fallback Tab entry using DOM attributes alone (no
+ * `checkVisibility` / `getComputedStyle` style recalc during mount/commit).
+ * The post-paint `syncSidebarTabStop` verifies CSS visibility afterwards.
+ */
+function seedSidebarTabStopWithoutStyleRecalc(tree: HTMLElement): void {
+  const rows = [...tree.querySelectorAll<HTMLElement>(rowSelector)];
+  const focused = document.activeElement?.closest<HTMLElement>(rowSelector);
+  const entry =
+    rows.find((row) => row === focused && hasNavigableAttributes(row)) ??
+    rows.find(
+      (row) => row.getAttribute("aria-selected") === "true" && hasNavigableAttributes(row),
+    ) ??
+    rows.find(hasNavigableAttributes);
+  for (const row of rows) {
+    const next = row === entry ? 0 : -1;
+    if (!row.hasAttribute("tabindex") || row.tabIndex !== next) row.tabIndex = next;
+  }
+}
+
+/**
+ * Coalesce non-urgent tab-stop refreshes into a post-paint macrotask to avoid mid-frame style recalcs.
+ * When the tree currently has no DOM-eligible tab stop (initial mount, search results mount,
+ * or after the active entry row was removed), assign an attribute-only fallback immediately
+ * without calling `checkVisibility()`, then verify CSS visibility after paint.
+ */
+export function scheduleSidebarTabStop(tree: HTMLElement | null): void {
+  if (!tree) return;
+  if (typeof requestAnimationFrame !== "function") {
+    syncSidebarTabStop(tree);
+    return;
+  }
+  if (!hasLikelySidebarTabStop(tree)) {
+    seedSidebarTabStopWithoutStyleRecalc(tree);
+  }
+  if (pendingTabStopTrees.has(tree)) return;
+  pendingTabStopTrees.add(tree);
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      pendingTabStopTrees.delete(tree);
+      if (tree.isConnected) syncSidebarTabStop(tree);
+    }, 120);
+  });
+}
+
+/** Move an initialized tree's Tab entry without checking visibility on unrelated rows. */
+export function focusSidebarTabStop(tree: HTMLElement | null, target: EventTarget | null): void {
+  if (!tree) return;
+  const row = target instanceof Element ? target.closest<HTMLElement>(rowSelector) : null;
+  if (row && tree.contains(row) && row.hasAttribute("tabindex") && isNavigableRow(row)) {
+    const entries = tree.querySelectorAll<HTMLElement>(`${rowSelector}[tabindex="0"]`);
+    if (entries.length === 1) {
+      const previous = entries[0]!;
+      if (previous !== row) previous.tabIndex = -1;
+      if (row.tabIndex !== 0) row.tabIndex = 0;
+      return;
+    }
+  }
+  syncSidebarTabStop(tree);
 }
 
 /** One Tab entry per tree. Tab within a focused row still reaches its actions. */
@@ -79,13 +152,15 @@ export function navigateSidebar(event: KeyboardEvent<HTMLDivElement>): void {
       else {
         const parent = row.dataset.threadParent;
         if (parent !== undefined) {
-          // A tree's rows share one key prefix: `recent:`, `session:` or `linked:<group>:`.
+          // A tree's rows share one key prefix: `recent:`, `session:`, `linked:<group>:`,
+          // or `<placement>-group:<roomId>:` / `group:<roomId>:`.
           const key = row.dataset.rowKey ?? "";
-          const prefix = key.startsWith("linked:")
-            ? key.slice(0, key.indexOf(":", "linked:".length) + 1)
-            : key.startsWith("recent:")
-              ? "recent:"
-              : "session:";
+          const direct = rows.find((candidate) => candidate.dataset.rowKey === parent);
+          if (direct) {
+            next = direct;
+            break;
+          }
+          const prefix = threadTreeRowKeyPrefix(key);
           next = rows.find((candidate) => candidate.dataset.rowKey === `${prefix}${parent}`);
           break;
         }

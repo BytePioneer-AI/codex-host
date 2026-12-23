@@ -320,6 +320,9 @@ it("supports native and saved defaults for headless Codex delegations and export
       slug: role.slug,
       avatar: role.avatar,
     });
+    await expect(api.read({ threadId: roleChild.threadId, view: "result" })).resolves.toMatchObject(
+      { roleSlug: role.slug, roleName: role.name },
+    );
     const standalone = await host.handleClientRequest("thread/start", {
       roleSlug: role.slug,
       cwd: directory,

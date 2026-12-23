@@ -1704,6 +1704,7 @@ describe("Claude Code HarnessAdapter", () => {
       history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
       subagents: { observe: true, readTranscript: true },
       persistentPlan: true,
+      confirmedSteer: "textAndImages",
       // No CLI has reported its init capabilities yet.
       steer: false,
     });
@@ -1798,6 +1799,23 @@ describe("Claude Code HarnessAdapter", () => {
       expect(transport.steers[0]?.text).toEqual([{ type: "text", text: steered }, block(small)]);
       transport.recordSteer(transport.steers[0]?.messageId ?? "");
       await expect(steering).resolves.toEqual({ ok: true, value: { accepted: true } });
+      const groupCommand = {
+        type: "turn.steer" as const,
+        turnId: hostTurnIdSchema.parse("turn-1"),
+        input: [{ type: "text" as const, text: "group correction" }],
+      };
+      await expect(
+        session.execute({ ...groupCommand, imagePaths: [shot, panorama] }),
+      ).resolves.toMatchObject({ ok: false });
+      const group = session.execute({ ...groupCommand, imagePaths: [shot] });
+      await vi.waitFor(() =>
+        expect(transport.steers[1]?.text).toEqual([
+          { type: "text", text: "group correction" },
+          block(small),
+        ]),
+      );
+      transport.recordSteer(transport.steers[1]!.messageId);
+      await expect(group).resolves.toMatchObject({ ok: true });
       transport.finish({ status: "succeeded" });
       await session.close();
       await adapter.close();
@@ -2245,6 +2263,50 @@ describe("Claude Code HarnessAdapter", () => {
     });
     expect(dependencies.createInspector).toHaveBeenCalledTimes(4);
     expect(close).toHaveBeenCalledTimes(4);
+
+    // Explicit refresh: true bypasses an in-flight inspection instead of reusing it.
+    const inFlightPending = deferred<{
+      models: Array<{ value: string; displayName: string }>;
+      canSelectModel: boolean;
+      canSelectPermissionMode: boolean;
+    }>();
+    dependencies.createInspector
+      .mockReturnValueOnce({
+        inspect: () => inFlightPending.promise,
+        close,
+      })
+      .mockReturnValueOnce({
+        inspect: async () => ({
+          models: [
+            { value: "default", displayName: "Default" },
+            { value: "claude-sonnet-4-6", displayName: "Sonnet 4.6" },
+          ],
+          canSelectModel: true,
+          canSelectPermissionMode: true,
+        }),
+        close,
+      });
+    const staleInFlight = adapter.inspect({ cwd: "/refresh-in-flight" });
+    const forcedRefresh = adapter.inspect({ cwd: "/refresh-in-flight", refresh: true });
+    expect(dependencies.createInspector).toHaveBeenCalledTimes(6);
+    await expect(forcedRefresh).resolves.toMatchObject({
+      status: "ready",
+      catalog: {
+        models: expect.arrayContaining([expect.objectContaining({ label: "Sonnet 4.6" })]),
+      },
+    });
+    inFlightPending.resolve({
+      models: [{ value: "default", displayName: "Default" }],
+      canSelectModel: true,
+      canSelectPermissionMode: true,
+    });
+    await staleInFlight;
+    await expect(adapter.inspect({ cwd: "/refresh-in-flight" })).resolves.toMatchObject({
+      status: "ready",
+      catalog: {
+        models: expect.arrayContaining([expect.objectContaining({ label: "Sonnet 4.6" })]),
+      },
+    });
   });
 
   it("reports a missing installation without starting a Transport", async () => {
@@ -7034,7 +7096,7 @@ describe("Claude Code HarnessAdapter", () => {
     await session.close();
   });
 
-  it("uses auto Permission Mode for unattended delegation sessions", async () => {
+  it("uses bypass permissions for unattended delegation sessions", async () => {
     const { adapter, dependencies } = fixture();
     const opened = await adapter.open({
       kind: "create",
@@ -7045,8 +7107,34 @@ describe("Claude Code HarnessAdapter", () => {
 
     await opened.value.execute(textTurn("unattended"));
     expect(dependencies.createTransport).toHaveBeenCalledWith(
-      expect.objectContaining({ permissionMode: "auto" }),
+      expect.objectContaining({
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+      }),
     );
+    await opened.value.close();
+  });
+
+  it("falls back to auto Permission Mode for unattended sessions when bypass is unavailable", async () => {
+    const { adapter, dependencies, transports } = fixture(
+      {},
+      { bypassPermissionsAvailable: false },
+    );
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: "/synthetic",
+      executionPolicy: "unattended-full-access",
+    });
+    if (!opened.ok) throw new Error(opened.error.message);
+
+    await opened.value.execute(textTurn("unattended-without-bypass"));
+    expect(dependencies.createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permissionMode: "auto",
+        allowDangerouslySkipPermissions: false,
+      }),
+    );
+    transports[0]?.finish({ status: "succeeded" });
     await opened.value.close();
   });
 

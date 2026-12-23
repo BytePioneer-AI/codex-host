@@ -24,10 +24,12 @@ export async function readProjectCredential(
   origin: string,
   account: { userId: string; sessionRevision: string; linkedAccessToken: string | undefined },
 ): Promise<ProjectCredential | undefined> {
-  const key = `project-key-location:v1:${encodeURIComponent(
+  const suffix = encodeURIComponent(
     JSON.stringify([origin, family, identity, null, 1, "non-team"]),
-  )}`;
-  const raw = await credential(key);
+  );
+  const raw =
+    (await credential(`project-key-location:v2:${suffix}`)).trim() ||
+    (await credential(`project-key-location:v1:${suffix}`)).trim();
   if (!raw) return undefined;
   const location = locationSchema.parse(JSON.parse(raw));
   const login = (

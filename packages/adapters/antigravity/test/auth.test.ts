@@ -6,6 +6,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 
+import { createAuthSlotStore } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { startHarnessBrokerServer } from "@codexhost/harness-broker";
 import { harnessAuthStatusSchema, harnessIdSchema } from "@codexhost/shared-contracts";
@@ -36,6 +37,7 @@ import {
   type AntigravityOAuthTokenPayload,
   type AntigravityProcessRunner,
 } from "../src/index.js";
+import { defaultAntigravityProcessRunner } from "../src/antigravity-auth-storage.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
 const agyId = harnessIdSchema.parse("antigravity");
@@ -179,6 +181,66 @@ afterEach(async () => {
 });
 
 describe("Antigravity auth storage & Keyring codecs", () => {
+  it.runIf(process.platform === "win32")(
+    "switches Windows credentials without overwriting the standby account",
+    async () => {
+      const home = await makeTempDir("cx-agy-win-");
+      const store = createAuthSlotStore({ harnessId: agyId, authSlotsDir: home });
+      const prefix = `codexhost.test.${randomUUID()}.`;
+      const runCommand: AntigravityProcessRunner = (command, args, options) => {
+        // Isolate every native operation, including live reads and logout, from the user's AGY.
+        const [action, service, account, data] = options!.stdin!.split("\n");
+        return defaultAntigravityProcessRunner(command, args, {
+          stdin: `${action}\n${prefix}${service}\n${account}\n${data}\n`,
+        });
+      };
+      const dependencies = { homeDirectory: home, runCommand };
+      const storage = new AntigravityAuthStorage({}, dependencies);
+      const controller = new AntigravityAuthController({
+        environment: { HOME: home },
+        authSlotsDir: home,
+        hasActiveTurn: () => false,
+        closeIdleSessions: vi.fn(async () => undefined),
+        onAuthChanged: vi.fn(),
+        dependencies: { storage: dependencies },
+      });
+      const a = { id_token_email: "a@example.com", refresh_token: "本地" };
+      const b = { id_token_email: "b@example.com", refresh_token: "standby", unified: true };
+      const slotB = randomUUID();
+      let slotA: string | undefined;
+      try {
+        await storage.writeLiveCredential(a);
+        const status = await controller.handle({ harnessId: agyId, action: "status" });
+        slotA = status.activeAccountId;
+        expect(status.accounts[0]?.email).toBe(a.id_token_email);
+        await expect(storage.loadSlotPayload(store, slotA!)).rejects.toThrow(/missing/);
+        await storage.saveSlotPayload(store, slotB, b);
+        const index = await store.readIndex();
+        index.slots.push({ ...index.slots[0]!, id: slotB, email: b.id_token_email });
+        await store.writeIndex(index);
+        const switched = await controller.handle({
+          harnessId: agyId,
+          action: "switchAccount",
+          accountId: slotB,
+        });
+        expect(switched.activeAccountId).toBe(slotB);
+        expect(await storage.readLiveCredential()).toEqual(b);
+        expect(await storage.loadSlotPayload(store, slotA!)).toEqual(a);
+        await expect(
+          storage.writeLiveCredential({ refresh_token: "界".repeat(900) }),
+        ).rejects.toThrow(/2560/);
+        expect(await storage.readLiveCredential()).toEqual(b);
+      } finally {
+        await controller.dispose();
+        await storage.deleteLiveCredential();
+        await storage.deleteSlotPayload(store, slotB);
+        if (slotA) await storage.deleteSlotPayload(store, slotA);
+      }
+      expect(await storage.readLiveCredential()).toBeNull();
+      await expect(storage.loadSlotPayload(store, slotB)).rejects.toThrow(/missing/);
+    },
+  );
+
   it("encodes go-keyring-base64 via security -i stdin and decodes go-keyring-base64, go-keyring-encoded, and raw JSON", () => {
     const payload: AntigravityOAuthTokenPayload = {
       id_token_email: "alice@example.com",
@@ -255,6 +317,11 @@ describe("Antigravity auth storage & Keyring codecs", () => {
     await dbusStorage.writeLiveCredential(payload);
     expect(secretStore.get("gemini:antigravity")).toBe(JSON.stringify(payload));
     expect(await dbusStorage.readLiveCredential()).toEqual(payload);
+    await dbusStorage.writeLiveCredential({ ...payload, unified: true });
+    expect(await dbusStorage.hasUnifiedSessionMarker()).toBe(true);
+    expect(secretStore.has("gemini:antigravity-unified")).toBe(true);
+    await dbusStorage.writeLiveCredential(payload);
+    expect(await dbusStorage.hasUnifiedSessionMarker()).toBe(false);
     await dbusStorage.deleteLiveCredential();
     expect(await dbusStorage.readLiveCredential()).toBeNull();
 
@@ -267,7 +334,10 @@ describe("Antigravity auth storage & Keyring codecs", () => {
       },
       { platform: "linux", homeDirectory: home, isWsl: async () => true },
     );
+    await wslStorage.writeLiveCredential({ ...payload, unified: true });
+    expect(await wslStorage.hasUnifiedSessionMarker()).toBe(true);
     await wslStorage.writeLiveCredential(payload);
+    expect(await wslStorage.hasUnifiedSessionMarker()).toBe(false);
     const tokenFile = wslStorage.fallbackTokenFilePath;
     expect(JSON.parse(await readFile(tokenFile, "utf8"))).toEqual(payload);
     if (process.platform !== "win32") {
@@ -923,7 +993,7 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
     }
   });
 
-  it("clears stale legacy/unified Keyring slot when switching between legacy and unified accounts without marker", async () => {
+  it("keeps the native session marker and Keyring in sync across mixed account switches and rollback", async () => {
     const home = await makeTempDir("cx-agy-mixed-");
     const slotsDir = await makeTempDir("cx-agy-mixed-slots-");
     const keyring = createMockMacKeyring();
@@ -969,26 +1039,45 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       const legacySlotId = statusLeg.accounts.find((a) => a.email === "legacy@example.com")!.id;
       expect(statusLeg.activeAccountId).toBe(legacySlotId);
 
-      // Switching from legacy -> unified must write `antigravity-unified` AND clear stale `antigravity`
-      // so immediate readLiveCredential() verification succeeds without rolling back!
+      const marker = antigravityUnifiedSessionMarkerPath(home);
+      // If agy cannot select the new credential, keep the old account usable.
+      await mkdir(marker, { recursive: true });
+      await expect(
+        controller.handle({ harnessId: agyId, action: "switchAccount", accountId: unifiedSlotId }),
+      ).rejects.toThrow();
+      expect(keyring.items.has(unifiedKey)).toBe(false);
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(legacyKey)!)).toEqual(legacyPayload);
+      await rm(marker, { recursive: true });
+
       const switchedToUnified = await controller.handle({
         harnessId: agyId,
         action: "switchAccount",
         accountId: unifiedSlotId,
       });
       expect(switchedToUnified.activeAccountId).toBe(unifiedSlotId);
+      expect(await readFile(marker, "utf8")).toBe("");
       expect(keyring.items.has(legacyKey)).toBe(false);
       expect(decodeAntigravityKeyringPayload(keyring.items.get(unifiedKey)!)).toEqual(
         unifiedPayload,
       );
 
-      // Switching back unified -> legacy must write `antigravity` AND clear stale `antigravity-unified`.
+      keyring.tamperReadAfterNextLiveWrite = () => encodeGoKeyringBase64(unifiedPayload);
+      await expect(
+        controller.handle({ harnessId: agyId, action: "switchAccount", accountId: legacySlotId }),
+      ).rejects.toThrow(/readback verification failed/iu);
+      expect(await readFile(marker, "utf8")).toBe("");
+      expect(keyring.items.has(legacyKey)).toBe(false);
+      expect(decodeAntigravityKeyringPayload(keyring.items.get(unifiedKey)!)).toEqual(
+        unifiedPayload,
+      );
+
       const switchedToLegacy = await controller.handle({
         harnessId: agyId,
         action: "switchAccount",
         accountId: legacySlotId,
       });
       expect(switchedToLegacy.activeAccountId).toBe(legacySlotId);
+      await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
       expect(keyring.items.has(unifiedKey)).toBe(false);
       expect(decodeAntigravityKeyringPayload(keyring.items.get(legacyKey)!)).toEqual(legacyPayload);
     } finally {
@@ -1147,8 +1236,13 @@ describe("AntigravityAuthController 6-step switch & zero-PTY login", () => {
       });
       keyring.items.delete(liveKey);
 
-      await new Promise((resolve) => setTimeout(resolve, 160));
-      expect(killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+      await vi.waitFor(
+        () => {
+          expect(killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+          expect(keyring.items.get(liveKey)).toBeDefined();
+        },
+        { timeout: 2_000 },
+      );
       expect(decodeAntigravityKeyringPayload(keyring.items.get(liveKey)!)).toEqual(originalPayload);
 
       const status = await controller.handle({

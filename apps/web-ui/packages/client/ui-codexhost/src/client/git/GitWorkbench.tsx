@@ -24,7 +24,9 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import {
   FileTypeIcon,
   SelectField,
+  SlidingTabs,
   type SelectFieldOption,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitAddRepoModal } from "./GitAddRepoModal.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
@@ -1081,6 +1083,17 @@ export function GitWorkbench({
   const diffLabels = useMemo(() => buildGitDiffViewLabels(t), [t]);
   const commitLabels = useMemo(() => buildGitCommitGraphLabels(t), [t]);
   const changeCount = totalChangesAcrossRepos(state.statusByRepo, state.status);
+  const sectionTabOptions = useMemo<SlidingTabOption<"changes" | "commits">[]>(
+    () => [
+      {
+        value: "changes",
+        label: t("tabs.changes"),
+        count: changeCount > 0 ? changeCount : undefined,
+      },
+      { value: "commits", label: t("tabs.commits") },
+    ],
+    [changeCount, t],
+  );
 
   const navigableTargets = useMemo(() => {
     const target = state.selectedTarget;
@@ -1263,34 +1276,17 @@ export function GitWorkbench({
       />
 
       {hasAnyRepo && (
-        <div className={css.sectionTabs} role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={state.activeSection !== "commits"}
-            className={
-              state.activeSection !== "commits"
-                ? `${css.sectionTab} ${css.sectionTabActive}`
-                : css.sectionTab
-            }
-            onClick={() => store.setActiveSection(sessionId, "changes")}
-          >
-            <span>{t("tabs.changes")}</span>
-            {changeCount > 0 && <span className={css.tabBadge}>{changeCount}</span>}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={state.activeSection === "commits"}
-            className={
-              state.activeSection === "commits"
-                ? `${css.sectionTab} ${css.sectionTabActive}`
-                : css.sectionTab
-            }
-            onClick={() => store.setActiveSection(sessionId, "commits")}
-          >
-            <span>{t("tabs.commits")}</span>
-          </button>
+        <div className={css.sectionTabs}>
+          <SlidingTabs
+            className={css.sectionTabsControl}
+            variant="underline"
+            size="sm"
+            kind="tabs"
+            aria-label={t("tabs.changes")}
+            value={state.activeSection === "commits" ? "commits" : "changes"}
+            options={sectionTabOptions}
+            onChange={(next) => store.setActiveSection(sessionId, next)}
+          />
         </div>
       )}
 

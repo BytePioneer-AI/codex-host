@@ -24,6 +24,14 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 原生同轮插入成功后，Host 在当前 Turn 发布 `userMessage` Item。Desktop 提交带 `clientUserMessageId` 时，投影把它写入 Item 的 `clientId`，用于结算 Desktop 的乐观 steer 消息；Adapter 不发布这条 Host Item。Host 会让并发的 Turn 终态投影等待这条已接受输入完成实时投影，避免 Harness 接受输入后立刻结束时遗漏乐观消息结算。刷新后的历史仍完全按 Adapter 的原生历史解析，不把不同的原生 Turn 强行合并。
 
+### 群聊插话
+
+Antigravity 的群聊文字插话复用并发 ACP `session/prompt`。提交前核对本轮已提交的所有输入均已写入原生历史，并记录最后一条输入的步骤编号。缺少有效边界时拒绝原生插入，由群聊中断旧轮并优先发起新轮。提交后最多等待 15 秒，只在下一条原生用户输入已提交且与本次文本完全一致时确认。旧 prompt 结束、原生工具输出、旧记录中的相同文字都不算回执。结果不明时保留群消息序号并提示核对，不自动重发。单聊仍沿用原有的提交时机。
+
+Aqua Broker 的客户端和服务端按 Session 等待群聊插话回执。同一 Session 的后续普通请求仍按序处理，其他 Session 无需等待这份回执。等待期间，客户端在现有请求上限内为停止和交互答复各保留一个位置，避免一种请求占用另一种请求的名额。达到上限时，尚未发出的群聊插话按明确拒绝处理。客户端在即将写出请求帧时再次检查群聊是否允许投递，等待期间发生的暂停或停止可以阻止这次写入。群聊插话进入线程队列后，Desktop 发来的中断请求只要线程和轮次 ID 都匹配，就能直接处理，无需等插话开始或回执返回。
+
+群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。群聊在读取能力和发送 `turn.steer` 时都传入 `requireConfirmation: true`。Antigravity 只对明确要求确认的能力查询返回 `confirmedSteer`，旧 Host 读取普通能力时仍会保留排队。若只拿到请求已提交的回执，Adapter 不能报告成功。不支持原生插入、无法完整送入图片或明确拒收时，群聊先保留这条消息的优先位置，再中断活跃轮，等结算后单独投递。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
+
 ### 后续 Adapter 接入
 
 已有原生同轮插入能力的 Harness，只需在自己的 Adapter 中声明能力、处理 `turn.steer`、保证写入前校验与失败语义，并适配本 Harness 的原生历史读取。Host、Broker 和 Renderer 不按 Harness ID 增加分支。公共输入目前仅支持文本；只有原生控制流能证明输入会进入尚未结束的当前 Turn 时，才可声明此能力；单纯 queued／入队回执不足。真实原生执行、取消和历史行为仍需由各 Adapter 验证。
@@ -67,7 +75,7 @@ Desktop **26.1029.61003 / build 24614** 的提交和队列协调器由主进程�
 - 原生 Coordinator 对每次提交都先以 `steer` 模式调用 preparation，线程空闲时也一样。因此先读 `getThreadExecutionState`：Thread 未加载或没有进行中的 Turn 时，不查询 Host、不加标记，原样交回原生流程，由它走普通 start。只有 Thread 确实在运行时才进入上述分流。
 - Composer 在 Thread 运行中直接提交且送达方式为 `newTurn` 时，包装把 `acceptLocally` 改为 `false`。否则消息先进入本地队列：替换需要先停旧轮，超过原生 250ms 的队列行显示延迟，旧轮 interrupted 又会给它打上暂停标记，界面闪出“队列已暂停”。这是原生支持的直接提交路径，消息由 start 的乐观展示接管；失败时保留在 Composer 并显示错误。官方 Thread、`activeTurn`、空闲 Thread 和判断失败时保留原生请求。
 - 目标 Turn 不可确认、连接更换、绑定卸载或 preparation 失败时，发送前拒绝；已经接受的消息不因清理失败重发。旧 Turn 恰好在提交途中结束时，带标记的 `turn/start` 会以 `-32074` 被拒绝，队列条目恢复原位或文字留在 Composer，不自动重发。
-- 绑定未就绪时，只有外部 Composer 的提交保持禁用；Adapter 总体状态仍为 `ready`，原因字段报告 `native-steering-policy-unavailable`，官方 Codex 提交不受影响。发现失败不抛出，也不重建 Renderer Session；Controller 的监控循环按 5 秒起、最长 5 分钟的退避重试，避免反复遍历堆。
+- 绑定未就绪时，只有外部 Composer 的提交保持禁用；Adapter 总体状态仍为 `ready`，原因字段报告 `native-steering-policy-unavailable`，官方 Codex 提交不受影响。发现失败不抛出，也不重建 Renderer Session；同一页面最多连续失败三次，前两次退避 5 秒、10 秒，安装成功或页面更换后恢复预算。Controller 在进程内保留最近 10 分钟内最多 32 个未收到回执的预留 token，在同一次页面调用中核对恢复与新预留，支持 CDP 重连和多个页面独立协调。恢复回执丢失时可以再次核对；过期或被淘汰的预留保守地计入原页面预算。失败退避最多补写一次，两次均未写入时保留原 60 秒租约。
 
 ### Renderer 内 Manager 的路径
 

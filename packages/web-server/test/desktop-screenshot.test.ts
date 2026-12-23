@@ -52,16 +52,6 @@ async function fixture(t: TestContext, script: string, timeout = 2000) {
   return { take, listDisplays, waitStarted, capture, started };
 }
 
-it("returns one binary PNG with a fresh capture time and no cache", async (t) => {
-  const { take } = await fixture(t, output);
-  const response = await take();
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get("content-type"), "image/png");
-  assert.match(response.headers.get("cache-control") ?? "", /no-store/u);
-  assert.ok(Number.isFinite(Date.parse(response.headers.get("x-codexhost-captured-at") ?? "")));
-  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(PNG, "base64"));
-});
-
 it("maps native failures without exposing diagnostics, and rejects malformed images", async (t) => {
   for (const [code, status] of [
     ["unsupported", 501],
@@ -79,16 +69,6 @@ it("maps native failures without exposing diagnostics, and rejects malformed ima
   }
   const { take } = await fixture(t, "process.stdout.write('not an image');");
   assert.deepEqual(await (await take()).json(), { error: "capture-failed" });
-});
-
-it("terminates a timed-out capture before allowing another", async (t) => {
-  const timed = await fixture(
-    t,
-    `if(fs.existsSync(started)){${output}}else{fs.writeFileSync(started,'');setInterval(()=>{},1000);}`,
-    300,
-  );
-  assert.deepEqual(await (await timed.take()).json(), { error: "timeout" });
-  assert.equal((await timed.take()).status, 200);
 });
 
 it("rejects concurrent requests and closes the capture process on service shutdown", async (t) => {

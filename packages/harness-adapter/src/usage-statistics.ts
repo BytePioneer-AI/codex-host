@@ -221,7 +221,7 @@ export function parseHarnessUsageEntry(value: unknown): HarnessUsageEntry | null
   return entry as unknown as HarnessUsageEntry;
 }
 
-const JSONL_CHUNK_BYTES = 128 * 1024;
+const JSONL_CHUNK_BYTES = 256 * 1024;
 const JSONL_HEADER_CHUNK_BYTES = 16 * 1024;
 
 /**
@@ -326,30 +326,316 @@ async function* jsonlLineSlices(
   }
 }
 
+function skipJsonWhitespace(buf: Buffer, pos: number, limit: number): number {
+  while (pos < limit) {
+    const byte = buf[pos]!;
+    if (byte !== 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d) break;
+    pos += 1;
+  }
+  return pos;
+}
+
+function skipJsonString(buf: Buffer, quotePos: number, limit: number): number {
+  let i = quotePos + 1;
+  while (i < limit) {
+    const nextQuote = buf.indexOf(0x22, i);
+    if (nextQuote < 0 || nextQuote >= limit) return -1;
+    let backslashes = 0;
+    for (let j = nextQuote - 1; j >= i && buf[j] === 0x5c; j -= 1) {
+      backslashes += 1;
+    }
+    if ((backslashes & 1) === 0) return nextQuote + 1;
+    i = nextQuote + 1;
+  }
+  return -1;
+}
+
+const PREFIX_KEY_CACHE = new Map<string, Buffer>();
+
+function keyBytes(key: string): Buffer {
+  let bytes = PREFIX_KEY_CACHE.get(key);
+  if (bytes === undefined) {
+    bytes = Buffer.from(key, "utf8");
+    PREFIX_KEY_CACHE.set(key, bytes);
+  }
+  return bytes;
+}
+
+function matchUnescapedJsonKey(
+  buf: Buffer,
+  quotePos: number,
+  target: Buffer,
+  limit: number,
+): { matched: boolean; nextPos: number } | null {
+  const endQuote = buf.indexOf(0x22, quotePos + 1);
+  if (endQuote < 0 || endQuote >= limit) return null;
+  const backslash = buf.indexOf(0x5c, quotePos + 1);
+  if (backslash >= 0 && backslash < endQuote) return null;
+  const start = quotePos + 1;
+  const len = endQuote - start;
+  let matched = len === target.length;
+  if (matched) {
+    for (let i = 0; i < len; i += 1) {
+      if (buf[start + i] !== target[i]) {
+        matched = false;
+        break;
+      }
+    }
+  }
+  return { matched, nextPos: endQuote + 1 };
+}
+
+function readUnescapedJsonString(
+  buf: Buffer,
+  quotePos: number,
+  limit: number,
+): { value: string; nextPos: number } | null {
+  const endQuote = buf.indexOf(0x22, quotePos + 1);
+  if (endQuote < 0 || endQuote >= limit) return null;
+  const backslash = buf.indexOf(0x5c, quotePos + 1);
+  if (backslash >= 0 && backslash < endQuote) return null;
+  return {
+    value: buf.toString("utf8", quotePos + 1, endQuote),
+    nextPos: endQuote + 1,
+  };
+}
+
+function skipJsonValue(buf: Buffer, startPos: number, limit: number): number {
+  let pos = skipJsonWhitespace(buf, startPos, limit);
+  if (pos >= limit) return -1;
+  const first = buf[pos]!;
+  if (first === 0x22) return skipJsonString(buf, pos, limit);
+  if (first === 0x7b || first === 0x5b) {
+    let depth = 1;
+    pos += 1;
+    while (pos < limit) {
+      const byte = buf[pos]!;
+      if (byte === 0x22) {
+        pos = skipJsonString(buf, pos, limit);
+        if (pos < 0) return -1;
+        continue;
+      }
+      if (byte === 0x7b || byte === 0x5b) {
+        depth += 1;
+      } else if (byte === 0x7d || byte === 0x5d) {
+        depth -= 1;
+        if (depth === 0) return pos + 1;
+      }
+      pos += 1;
+    }
+    return -1;
+  }
+  while (pos < limit) {
+    const byte = buf[pos]!;
+    if (
+      byte === 0x20 ||
+      byte === 0x09 ||
+      byte === 0x0a ||
+      byte === 0x0d ||
+      byte === 0x2c ||
+      byte === 0x7d ||
+      byte === 0x5d
+    ) {
+      return pos;
+    }
+    pos += 1;
+  }
+  return -1;
+}
+
+function scanJsonPrefixStringField(
+  buf: Buffer,
+  startPos: number,
+  fieldPath: readonly string[],
+  depth: number,
+  limit: number,
+): string | undefined | null {
+  let pos = skipJsonWhitespace(buf, startPos, limit);
+  if (pos >= limit || buf[pos] !== 0x7b) return null;
+  pos = skipJsonWhitespace(buf, pos + 1, limit);
+  if (pos >= limit) return null;
+  if (buf[pos] === 0x7d) return undefined;
+
+  const targetKey = keyBytes(fieldPath[depth]!);
+  while (pos < limit) {
+    if (buf[pos] !== 0x22) return null;
+    const key = matchUnescapedJsonKey(buf, pos, targetKey, limit);
+    if (key === null) return null;
+    pos = skipJsonWhitespace(buf, key.nextPos, limit);
+    if (pos >= limit || buf[pos] !== 0x3a) return null;
+    pos = skipJsonWhitespace(buf, pos + 1, limit);
+    if (pos >= limit) return null;
+
+    if (key.matched) {
+      if (depth + 1 === fieldPath.length) {
+        if (buf[pos] !== 0x22) return undefined;
+        const value = readUnescapedJsonString(buf, pos, limit);
+        return value === null ? null : value.value;
+      }
+      if (buf[pos] !== 0x7b) return undefined;
+      return scanJsonPrefixStringField(buf, pos, fieldPath, depth + 1, limit);
+    }
+
+    pos = skipJsonValue(buf, pos, limit);
+    if (pos < 0) return null;
+    pos = skipJsonWhitespace(buf, pos, limit);
+    if (pos >= limit) return null;
+    const sep = buf[pos]!;
+    if (sep === 0x2c) {
+      pos = skipJsonWhitespace(buf, pos + 1, limit);
+      continue;
+    }
+    if (sep === 0x7d) return undefined;
+    return null;
+  }
+  return null;
+}
+
 /**
- * The JSON objects of the lines of a `.jsonl` file that contain `marker`. Other lines (tool
- * output, conversation text) are skipped in Buffer form before UTF-8 decoding; malformed lines
- * are skipped.
+ * Reads an unescaped string property along `fieldPath` from the opening prefix of a JSON object
+ * line without full UTF-8 decoding or JSON parsing.
+ *
+ * Returns:
+ * - `string`: exact unescaped string value at `fieldPath`
+ * - `undefined`: object scanned cleanly and the field is absent or not a string
+ * - `null`: uncertain (exceeded `maxScanBytes`, backslash escape in key/value, or non-object/invalid
+ *   prefix), so callers must fall back conservatively to `JSON.parse`.
+ */
+export function jsonlPrefixStringField(
+  rawLine: Buffer,
+  fieldPath: readonly string[],
+  maxScanBytes = 4096,
+): string | undefined | null {
+  if (fieldPath.length === 0) return null;
+  const limit = Math.min(rawLine.length, maxScanBytes);
+  return scanJsonPrefixStringField(rawLine, 0, fieldPath, 0, limit);
+}
+
+export interface JsonlRecordFilter {
+  /**
+   * Optional early decision on a multi-chunk line's opening prefix before buffering the rest of
+   * the line. Return `false` to discard the entire line immediately without concatenating further
+   * chunks, `true` to parse once complete, or `null` to decide via `match` on the complete line.
+   */
+  readonly matchPrefix?: (prefix: Buffer) => boolean | null;
+  readonly match: (rawLine: Buffer) => boolean;
+}
+
+/**
+ * The JSON objects of the lines of a `.jsonl` file that match `marker` (a substring, a raw-Buffer
+ * predicate, or a `{ matchPrefix, match }` filter). Non-matching lines (tool output, conversation
+ * text) are skipped in Buffer form before UTF-8 decoding; malformed lines are skipped.
  */
 export async function* jsonlRecords(
   file: string,
-  marker: string,
+  marker: string | ((rawLine: Buffer) => boolean) | JsonlRecordFilter,
   signal: AbortSignal,
 ): AsyncGenerator<Record<string, unknown>> {
-  const markerBytes = marker.length > 0 ? Buffer.from(marker, "utf8") : null;
-  for await (const rawLine of jsonlLineSlices(file, signal, JSONL_CHUNK_BYTES)) {
-    if (markerBytes && !rawLine.includes(markerBytes)) continue;
+  const predicate =
+    typeof marker === "function"
+      ? marker
+      : typeof marker === "object" && marker !== null
+        ? marker.match
+        : null;
+  const matchPrefix =
+    typeof marker === "object" && marker !== null ? (marker.matchPrefix ?? null) : null;
+  const markerBytes =
+    typeof marker === "string" && marker.length > 0 ? Buffer.from(marker, "utf8") : null;
+
+  const parseAndMatch = (rawLine: Buffer): Record<string, unknown> | null => {
+    if (predicate) {
+      if (!predicate(rawLine)) return null;
+    } else if (markerBytes && !rawLine.includes(markerBytes)) {
+      return null;
+    }
     const line = rawLine.toString("utf8");
-    if (!line.includes(marker)) continue;
+    if (typeof marker === "string" && marker.length > 0 && !line.includes(marker)) return null;
     let value: unknown;
     try {
       value = JSON.parse(line);
     } catch {
-      continue;
+      return null;
     }
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-      yield value as Record<string, unknown>;
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  };
+
+  const stream = createReadStream(file, { highWaterMark: JSONL_CHUNK_BYTES, signal });
+  let parts: Buffer[] = [];
+  let buffered = 0;
+  let skippingLine = false;
+  let prefixChecked = false;
+  try {
+    for await (const raw of stream) {
+      signal.throwIfAborted();
+      const chunk = raw as Buffer;
+      let start = 0;
+      let end: number;
+      while ((end = chunk.indexOf(0x0a, start)) >= 0) {
+        if (skippingLine) {
+          skippingLine = false;
+          prefixChecked = false;
+          start = end + 1;
+          continue;
+        }
+        const lineEnd = end > start && chunk[end - 1] === 0x0d ? end - 1 : end;
+        const slice = chunk.subarray(start, lineEnd);
+        let rawLine: Buffer;
+        if (buffered === 0) {
+          rawLine = slice;
+        } else {
+          if (slice.length > 0) {
+            parts.push(slice);
+            buffered += slice.length;
+          }
+          const combined = concatParts(parts, buffered);
+          parts = [];
+          buffered = 0;
+          prefixChecked = false;
+          rawLine =
+            combined.length > 0 && combined[combined.length - 1] === 0x0d
+              ? combined.subarray(0, combined.length - 1)
+              : combined;
+        }
+        const record = parseAndMatch(rawLine);
+        if (record !== null) yield record;
+        start = end + 1;
+      }
+      if (start < chunk.length && !skippingLine) {
+        const rest = chunk.subarray(start);
+        if (matchPrefix && !prefixChecked && buffered === 0 && rest.length >= 4096) {
+          prefixChecked = true;
+          if (matchPrefix(rest) === false) {
+            skippingLine = true;
+            continue;
+          }
+        }
+        parts.push(rest);
+        buffered += rest.length;
+        if (matchPrefix && !prefixChecked && buffered >= 4096) {
+          prefixChecked = true;
+          const prefix = concatParts(parts, buffered);
+          parts = [prefix];
+          if (matchPrefix(prefix) === false) {
+            parts = [];
+            buffered = 0;
+            skippingLine = true;
+          }
+        }
+      }
     }
+    if (!skippingLine && buffered > 0) {
+      const combined = concatParts(parts, buffered);
+      const rawLine =
+        combined.length > 0 && combined[combined.length - 1] === 0x0d
+          ? combined.subarray(0, combined.length - 1)
+          : combined;
+      const record = parseAndMatch(rawLine);
+      if (record !== null) yield record;
+    }
+  } finally {
+    stream.destroy();
   }
 }
 

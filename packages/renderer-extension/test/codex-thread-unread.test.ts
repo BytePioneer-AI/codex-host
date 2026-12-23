@@ -12,7 +12,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function fixture() {
+function fixture(options: { readerStyle?: "inline-markers" | "derived-set" } = {}) {
   let ready = true;
   let identity = "first-account";
   let snapshot: Record<string, string[]> = {
@@ -33,6 +33,7 @@ function fixture() {
   };
   const catalog = Symbol("native-sidebar-catalog");
   const markers = Symbol("native-markers");
+  const unreadSet = Symbol("native-derived-unread-set");
   const live = Symbol("native-live-sidebar-unread");
   const entries = new Map([
     [
@@ -49,6 +50,14 @@ function fixture() {
     if (key === catalog) return { byKey: entries };
     if (key === markers)
       return new Map(Object.entries(snapshot).map(([host, ids]) => [host, new Set(ids)]));
+    if (key === unreadSet) {
+      const result = new Set<string>();
+      for (const [entryKey, entry] of entries) {
+        if (snapshot[entry.summary.hostId]?.includes(entry.summary.conversationId))
+          result.add(entryKey);
+      }
+      return result;
+    }
     if (key === live) return liveUnread.get(arg ?? "") ?? false;
     throw Error("Unknown native dependency");
   };
@@ -56,6 +65,7 @@ function fixture() {
   interface NativeGet {
     (key: typeof catalog): { byKey: typeof entries };
     (key: typeof markers): Map<string, Set<string>>;
+    (key: typeof unreadSet): Set<string>;
     (key: typeof live, id: string): boolean;
   }
   function nativeUnread(e: NativeGet, t: string, n = e(catalog).byKey.get(t) ?? null) {
@@ -63,6 +73,15 @@ function fixture() {
       ? (e(markers)?.get(n.summary.hostId)?.has(n.summary.conversationId) ??
           n.summary.hasUnreadTurn)
       : e(live, t);
+  }
+  // Desktop 26.1212 precomputes the catalog unread set in a derived atom.
+  function nativeUnreadSet(e: NativeGet, t: string) {
+    return e(catalog).byKey.has(t) ? e(unreadSet).has(t) : e(live, t);
+  }
+  function nativeUnreadFactory(e: NativeGet) {
+    const t = e(catalog).byKey;
+    const n = e(unreadSet);
+    return (r: string) => (t.has(r) ? n.has(r) : e(live, r));
   }
   // Desktop also exports a catalog-entry reader with the same marker dependencies.
   function nativeSummary(e: NativeGet, t: string) {
@@ -74,6 +93,15 @@ function fixture() {
       ? n
       : { ...n, summary: { ...n.summary, hasUnreadTurn: r } };
   }
+  function nativeSummarySet(e: NativeGet, t: string) {
+    const n = e(catalog).byKey.get(t);
+    if (n == null) return null;
+    const r = e(unreadSet).has(t);
+    return n.summary.hasUnreadTurn === r
+      ? n
+      : { ...n, summary: { ...n.summary, hasUnreadTurn: r } };
+  }
+  const activeUnread = options.readerStyle === "derived-set" ? nativeUnreadSet : nativeUnread;
   const scope = {
     node: { parent: null, familyBindings: new Map() },
     chain: [],
@@ -101,7 +129,20 @@ function fixture() {
       urls: ["app://-/assets/loaded.js"],
     },
   } as unknown as Window;
-  const imported = async () => ({ state, arbitraryUnreadAlias: nativeUnread, nativeSummary });
+  const callableProxy = new Proxy(function (_a: unknown, _b: unknown) {}, {
+    get(target, property, receiver) {
+      if (property === "length") throw new TypeError("RPC proxy does not support inspection");
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const imported = async () => ({
+    state,
+    callableProxy,
+    arbitraryUnreadAlias: activeUnread,
+    nativeUnreadFactory,
+    nativeSummary,
+    nativeSummarySet,
+  });
   const watch = createDesktopThreadUnreadWatcher(owner, imported);
   const received: DesktopThreadUnreadSnapshot[] = [];
   const stop = watch(["absent-child", "read", "internal", "side-parent"], (value) =>
@@ -113,7 +154,11 @@ function fixture() {
     owner,
     state,
     nativeUnread,
+    nativeUnreadSet,
+    nativeUnreadFactory,
     nativeSummary,
+    nativeSummarySet,
+    callableProxy,
     imported,
     watch,
     stop,
@@ -140,34 +185,37 @@ function fixture() {
   };
 }
 
-it("uses native sidebar semantics without mounted rows, follows reads, and isolates accounts and hosts", async () => {
-  const f = fixture();
-  await new Promise((resolve) => setTimeout(resolve));
-  expect(f.received.at(-1)).toEqual({
-    "absent-child": true,
-    read: false,
-    internal: false,
-    "side-parent": true,
-  });
-  expect(Object.isFrozen(f.received.at(-1))).toBe(true);
-  f.sideRead();
-  expect(f.received.at(-1)?.["side-parent"]).toBe(false);
-  f.change({ local: [], remote: ["absent-child"] });
-  expect(f.received.at(-1)?.["absent-child"]).toBe(false);
-  f.unavailable();
-  expect(Object.values(f.received.at(-1)!)).toEqual([null, null, null, null]);
-  expect(f.scopeListeners.size).toBe(0);
-  f.change({ local: ["read"] }, "second-account");
-  f.available();
-  expect(f.received.at(-1)).toMatchObject({ "absent-child": false, read: true });
-  expect(f.scopeListeners.size).toBe(1);
-  const count = f.received.length;
-  f.stop();
-  expect(f.stateListeners.size).toBe(0);
-  expect(f.scopeListeners.size).toBe(0);
-  f.change({ local: [] });
-  expect(f.received).toHaveLength(count);
-});
+it.each(["inline-markers", "derived-set"] as const)(
+  "uses native sidebar semantics (%s) without mounted rows, follows reads, and isolates accounts and hosts",
+  async (readerStyle) => {
+    const f = fixture({ readerStyle });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(f.received.at(-1)).toEqual({
+      "absent-child": true,
+      read: false,
+      internal: false,
+      "side-parent": true,
+    });
+    expect(Object.isFrozen(f.received.at(-1))).toBe(true);
+    f.sideRead();
+    expect(f.received.at(-1)?.["side-parent"]).toBe(false);
+    f.change({ local: [], remote: ["absent-child"] });
+    expect(f.received.at(-1)?.["absent-child"]).toBe(false);
+    f.unavailable();
+    expect(Object.values(f.received.at(-1)!)).toEqual([null, null, null, null]);
+    expect(f.scopeListeners.size).toBe(0);
+    f.change({ local: ["read"] }, "second-account");
+    f.available();
+    expect(f.received.at(-1)).toMatchObject({ "absent-child": false, read: true });
+    expect(f.scopeListeners.size).toBe(1);
+    const count = f.received.length;
+    f.stop();
+    expect(f.stateListeners.size).toBe(0);
+    expect(f.scopeListeners.size).toBe(0);
+    f.change({ local: [] });
+    expect(f.received).toHaveLength(count);
+  },
+);
 
 it("does not attach native listeners after unloading during discovery or guess with missing bindings", async () => {
   const f = fixture();
@@ -182,6 +230,16 @@ it("does not attach native listeners after unloading during discovery or guess w
   expect(received).toEqual([{ "absent-child": null }]);
   expect(isNativeSidebarUnread(() => true)).toBe(false);
   expect(isNativeSidebarUnread(f.nativeSummary)).toBe(false);
+  expect(isNativeSidebarUnread(f.nativeSummarySet)).toBe(false);
+  expect(isNativeSidebarUnread(f.nativeUnreadFactory)).toBe(false);
+  expect(isNativeSidebarUnread(f.callableProxy)).toBe(false);
+  const sharedSetAndLive = new Function(
+    "e",
+    "t",
+    "return e(catalog).byKey.has(t) ? e(shared).has(t) : e(shared, t);",
+  );
+  expect(sharedSetAndLive.length).toBe(2);
+  expect(isNativeSidebarUnread(sharedSetAndLive)).toBe(false);
   let close = () => {};
   close = f.watch(["read"], (value) => {
     if (typeof value.read === "boolean") close();

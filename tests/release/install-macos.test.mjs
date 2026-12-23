@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
       out="$2"
       shift 2
       ;;
-    --connect-timeout|--max-time|-H|--header|-A|--user-agent)
+    --connect-timeout|--max-time|--proto|--proto-redir|--max-redirs|-H|--header|-A|--user-agent)
       shift 2
       ;;
     -*)
@@ -265,7 +265,7 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
     ]);
   });
 
-  it("falls back to CNB release-manifest.json and CNB/GitHub download when ext-stats fails", async () => {
+  it("falls back to R2/CNB release-manifest.json and mirror downloads when ext-stats fails", async () => {
     const root = await makeTempWorkspace();
     const dmgName = "codexhost-0.46.0-macos-arm64.dmg";
     const dmgPayload = "github-fallback-dmg-bytes";
@@ -275,6 +275,7 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
 
     const { binDir, logFile } = await createCurlStub(root, {
       "https://ext-stats.chost.dev/release/latest.json": { ok: false, exitCode: 28 },
+      "https://dl.chost.dev/releases/latest/release-manifest.json": { ok: false, exitCode: 22 },
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/latest/download/release-manifest.json":
         {
           ok: true,
@@ -292,6 +293,11 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
         ok: false,
         exitCode: 28,
         partialBody: "partial-corrupt-gateway-bytes",
+      },
+      [`https://dl.chost.dev/releases/v0.46.0/${dmgName}`]: {
+        ok: false,
+        exitCode: 22,
+        partialBody: "partial-r2-bytes",
       },
       [`https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.46.0/${dmgName}`]: {
         ok: false,
@@ -324,10 +330,64 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
     const requests = (await readFile(logFile, "utf8")).trim().split("\n");
     expect(requests).toEqual([
       "https://ext-stats.chost.dev/release/latest.json",
+      "https://dl.chost.dev/releases/latest/release-manifest.json",
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/latest/download/release-manifest.json",
       `https://ext-stats.chost.dev/dl/v0.46.0/${dmgName}`,
+      `https://dl.chost.dev/releases/v0.46.0/${dmgName}`,
       `https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.46.0/${dmgName}`,
       `https://github.com/BytePioneer-AI/codex-host/releases/download/v0.46.0/${dmgName}`,
+    ]);
+  });
+
+  it("uses R2 (dl.chost.dev) manifest and DMG when ext-stats fails", async () => {
+    const root = await makeTempWorkspace();
+    const dmgName = "codexhost-0.47.0-macos-arm64.dmg";
+    const dmgPayload = "r2-mirror-dmg-bytes";
+    const dmgSha = sha256Hex(dmgPayload);
+    const dmgPath = path.join(root, dmgName);
+    const cacheFile = path.join(root, "latest-manifest.json");
+
+    const { binDir, logFile } = await createCurlStub(root, {
+      "https://ext-stats.chost.dev/release/latest.json": { ok: false, exitCode: 28 },
+      "https://dl.chost.dev/releases/latest/release-manifest.json": {
+        ok: true,
+        body: JSON.stringify({
+          schemaVersion: 1,
+          tagName: "v0.47.0",
+          version: "0.47.0",
+          assets: [{ name: dmgName, size: dmgPayload.length, sha256: dmgSha }],
+        }),
+      },
+      [`https://ext-stats.chost.dev/dl/v0.47.0/${dmgName}`]: { ok: false, exitCode: 28 },
+      [`https://dl.chost.dev/releases/v0.47.0/${dmgName}`]: {
+        ok: true,
+        body: dmgPayload,
+      },
+    });
+
+    const result = runInstallerSnippet(
+      `
+      source "${INSTALL_SCRIPT}"
+      ver="$(resolve_version "${cacheFile}")"
+      tag="v\${ver}"
+      sha="$(resolve_expected_sha256 "\${tag}" "${dmgName}" "${root}" "${cacheFile}")"
+      download_and_verify_dmg "\${tag}" "${dmgName}" "${dmgPath}" "\${sha}"
+      echo "version=\${ver}"
+      `,
+      { binDir },
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("version=0.47.0");
+    expect(result.stdout).toContain("==> Verified SHA-256 checksum.");
+    expect(await readFile(dmgPath, "utf8")).toBe(dmgPayload);
+
+    const requests = (await readFile(logFile, "utf8")).trim().split("\n");
+    expect(requests).toEqual([
+      "https://ext-stats.chost.dev/release/latest.json",
+      "https://dl.chost.dev/releases/latest/release-manifest.json",
+      `https://ext-stats.chost.dev/dl/v0.47.0/${dmgName}`,
+      `https://dl.chost.dev/releases/v0.47.0/${dmgName}`,
     ]);
   });
 
@@ -342,6 +402,10 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
       [`https://ext-stats.chost.dev/dl/v0.46.0/${dmgName}`]: {
         ok: true,
         body: "corrupted-edge-response",
+      },
+      [`https://dl.chost.dev/releases/v0.46.0/${dmgName}`]: {
+        ok: true,
+        body: "corrupted-r2-response",
       },
       [`https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.46.0/${dmgName}`]: {
         ok: true,
@@ -365,6 +429,7 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
     const requests = (await readFile(logFile, "utf8")).trim().split("\n");
     expect(requests).toEqual([
       `https://ext-stats.chost.dev/dl/v0.46.0/${dmgName}`,
+      `https://dl.chost.dev/releases/v0.46.0/${dmgName}`,
       `https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.46.0/${dmgName}`,
     ]);
   });
@@ -377,6 +442,7 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
 
     const { binDir } = await createCurlStub(root, {
       [`https://ext-stats.chost.dev/dl/v0.46.0/${dmgName}`]: { ok: true, body: "bad-1" },
+      [`https://dl.chost.dev/releases/v0.46.0/${dmgName}`]: { ok: true, body: "bad-r2" },
       [`https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.46.0/${dmgName}`]: {
         ok: true,
         body: "bad-2",
@@ -442,16 +508,19 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
     const requests = (await readFile(logFile, "utf8")).trim().split("\n");
     expect(requests).toEqual([
       "https://ext-stats.chost.dev/release/latest.json",
+      "https://dl.chost.dev/releases/v0.40.0/release-manifest.json",
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.40.0/release-manifest.json",
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v0.40.0/release-manifest.json",
+      "https://dl.chost.dev/releases/v0.40.0/SHA256SUMS.txt",
+      "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.40.0/SHA256SUMS.txt",
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v0.40.0/SHA256SUMS.txt",
     ]);
   });
 
-  it("rejects malformed version strings from upstream metadata and falls back to valid source", async () => {
+  it("rejects malformed version strings from upstream metadata and falls back to static GitHub release-manifest.json without calling api.github.com", async () => {
     const root = await makeTempWorkspace();
 
-    const { binDir } = await createCurlStub(root, {
+    const { binDir, logFile } = await createCurlStub(root, {
       "https://ext-stats.chost.dev/release/latest.json": {
         ok: true,
         body: '{"tagName":"../bad/version"}',
@@ -461,10 +530,11 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
           ok: true,
           body: '{"tagName":"v"}',
         },
-      "https://api.github.com/repos/BytePioneer-AI/codex-host/releases/latest": {
-        ok: true,
-        body: '{"tag_name": "v0.46.1-rc.1+build.2"}',
-      },
+      "https://github.com/BytePioneer-AI/codex-host/releases/latest/download/release-manifest.json":
+        {
+          ok: true,
+          body: '{"schemaVersion":1,"tagName":"v0.46.1-rc.1+build.2","version":"0.46.1-rc.1+build.2","assets":[]}',
+        },
     });
 
     const result = runInstallerSnippet(
@@ -477,6 +547,26 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe("0.46.1-rc.1+build.2");
+    const requests = (await readFile(logFile, "utf8")).trim().split("\n");
+    expect(requests.some((url) => url.includes("api.github.com"))).toBe(false);
+  });
+
+  it("refuses to download official DMG when expected SHA-256 is missing", async () => {
+    const root = await makeTempWorkspace();
+    const dmgName = "codexhost-0.46.0-macos-arm64.dmg";
+    const dmgPath = path.join(root, dmgName);
+    const { binDir } = await createCurlStub(root, {});
+
+    const result = runInstallerSnippet(
+      `
+      source "${INSTALL_SCRIPT}"
+      download_and_verify_dmg "v0.46.0" "${dmgName}" "${dmgPath}" ""
+      `,
+      { binDir },
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("SHA-256");
   });
 
   it("never accesses ext-stats.chost.dev or cnb.cool when CODEXHOST_RELEASE_REPO is customized", async () => {
@@ -488,6 +578,10 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
     const dmgPath = path.join(root, dmgName);
 
     const { binDir, logFile } = await createCurlStub(root, {
+      [`https://github.com/${customRepo}/releases/latest/download/release-manifest.json`]: {
+        ok: false,
+        exitCode: 22,
+      },
       [`https://api.github.com/repos/${customRepo}/releases/latest`]: {
         ok: true,
         body: '{"tag_name":"v1.2.3"}',
@@ -525,13 +619,48 @@ describe.skipIf(process.platform === "win32")("scripts/install-macos.sh", () => 
 
     const requests = (await readFile(logFile, "utf8")).trim().split("\n");
     expect(requests).toEqual([
+      `https://github.com/${customRepo}/releases/latest/download/release-manifest.json`,
       `https://api.github.com/repos/${customRepo}/releases/latest`,
       `https://github.com/${customRepo}/releases/download/v1.2.3/release-manifest.json`,
       `https://github.com/${customRepo}/releases/download/v1.2.3/${dmgName}`,
     ]);
     for (const url of requests) {
       expect(url).not.toContain("ext-stats.chost.dev");
+      expect(url).not.toContain("dl.chost.dev");
       expect(url).not.toContain("cnb.cool");
     }
+  });
+
+  it("detects Developer ID Application signatures to clear quarantine only on unsigned or community builds", async () => {
+    const root = await makeTempWorkspace();
+    const result = runInstallerSnippet(
+      `
+      source "${INSTALL_SCRIPT}"
+      official=$'Executable=/Applications/codexhost.app/Contents/MacOS/codexhost\nAuthority=Developer ID Application: Example Dev (ABC123DEF4)\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA'
+      spoofed=$'Authority=Developer ID Application: Spoofed Local'
+      adhoc=$'Executable=/Applications/codexhost.app/Contents/MacOS/codexhost\nSignature=adhoc'
+      other=$'Authority=Self Signed Dev'
+      codesign_output_has_developer_id "$official" && echo "official=yes" || echo "official=no"
+      codesign_output_has_developer_id "$spoofed" && echo "spoofed=yes" || echo "spoofed=no"
+      codesign_output_has_developer_id "$adhoc" && echo "adhoc=yes" || echo "adhoc=no"
+      codesign_output_has_developer_id "$other" && echo "other=yes" || echo "other=no"
+      `,
+      { binDir: path.join(root, "bin") },
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "official=yes",
+      "spoofed=no",
+      "adhoc=no",
+      "other=no",
+    ]);
+
+    const source = await readFile(INSTALL_SCRIPT, "utf8");
+    expect(source).toContain('if is_developer_id_signed_app "$STAGED_APP"; then');
+    expect(source).toContain('if [[ "$has_developer_id" -eq 0 ]]; then');
+    expect(source).toContain("com.apple.quarantine");
+    expect(source).not.toContain("macos-signing");
+    expect(source).not.toContain("macos-local-signing");
   });
 });

@@ -248,7 +248,7 @@ it("switches remote Codex speed tiers and skips unchanged Refs without consultin
   assert.equal(writes, 4);
 });
 
-it("skips remote thinking selection when switching an external thread to a model with incompatible availableThinkingOptions", async () => {
+it("forwards remote thinking selection to the peer after switching an external thread model", async () => {
   let activeModel = "gemini-3.1-pro";
   let activeThinking: string | undefined = "high";
   let availableThinkingOptions: Array<{ id: string; label: string }> = [
@@ -284,15 +284,13 @@ it("skips remote thinking selection when switching an external thread to a model
         activeModel = setting.modelId;
         activeThinking = undefined;
         availableThinkingOptions = [];
-      } else if ("thinkingOptionId" in setting) {
-        throw new Error("should not select unsupported thinking after model switch");
       }
     },
     async () => {
       entry.controls = makeEntry().controls;
     },
   );
-  assert.deepEqual(writes, [{ modelId: "orchestrator-neon" }]);
+  assert.deepEqual(writes, [{ modelId: "orchestrator-neon" }, { thinkingOptionId: "high" }]);
 
   // When model is unchanged, explicit thinking selection is still forwarded.
   await selectRemoteModel(
@@ -304,5 +302,9 @@ it("skips remote thinking selection when switching an external thread to a model
     },
     async () => undefined,
   );
-  assert.deepEqual(writes, [{ modelId: "orchestrator-neon" }, { thinkingOptionId: "high" }]);
+  assert.deepEqual(writes, [
+    { modelId: "orchestrator-neon" },
+    { thinkingOptionId: "high" },
+    { thinkingOptionId: "high" },
+  ]);
 });

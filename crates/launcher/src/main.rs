@@ -18,7 +18,8 @@ mod host_service;
 mod installation_layout;
 mod launch_preferences;
 mod loopback_http;
-mod macos_signing;
+#[cfg(any(target_os = "macos", test))]
+mod macos_desktop_screenshot;
 mod native_harness_broker;
 mod runtime_instance;
 #[cfg(unix)]
@@ -34,7 +35,7 @@ mod web_service;
 
 use std::env;
 use std::error::Error;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::fmt::{self, Display, Formatter};
 use std::io::{IsTerminal, Read, Write};
@@ -43,6 +44,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::process::ExitStatus;
 use std::process::{Command, ExitCode, Stdio};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -100,6 +103,17 @@ const REMOTE_SSH_MANAGED_ENV: &str = "CODEXHOST_REMOTE_SSH_MANAGED";
 const PI_COMMAND_ENV: &str = "CODEXHOST_PI_COMMAND";
 const LAUNCHER_PID_ENV: &str = "CODEXHOST_LAUNCHER_PID";
 const LAUNCHER_EXECUTABLE_ENV: &str = "CODEXHOST_LAUNCHER_EXECUTABLE";
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const LAUNCHER_EXEC_DISCLAIMED_ENV: &str = "CODEXHOST_LAUNCHER_EXEC_DISCLAIMED";
+#[cfg(any(target_os = "macos", test))]
+const UPDATE_RECOVERY_DISCLAIMED_SUBCOMMAND: &str = "update-recovery-disclaimed";
+#[cfg(target_os = "macos")]
+static UPDATE_RECOVERY_DISCLAIM_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn is_update_recovery_disclaim_active() -> bool {
+    UPDATE_RECOVERY_DISCLAIM_ACTIVE.load(Ordering::Relaxed)
+}
 const RUNTIME_DESCRIPTOR_PATH_ENV: &str = "CODEXHOST_RUNTIME_DESCRIPTOR_PATH";
 const CONTROL_PORT_ENV: &str = "CODEXHOST_CONTROL_PORT";
 const CONTROL_NONCE_ENV: &str = "CODEXHOST_CONTROL_NONCE";
@@ -118,6 +132,11 @@ const NPM_UPDATE_RUNTIME_ENV: [&str; 4] = [
     NPM_PACKAGE_ROOT_ENV,
 ];
 const START_MENU_ARGUMENT: &str = "--start-menu";
+/// Node.js runtime flags for long-lived and networked services started by the Launcher.
+/// Every Node version supported by codexhost (`>=22.19.0 <23.0.0 || >=24.0.0`, including
+/// the bundled Node 24 runtime) supports `--use-system-ca` (added in Node 22.15.0 / 23.9.0 / 24.0.0).
+pub(crate) const NODE_RUNTIME_ARGS: [&str; 2] =
+    ["--disable-warning=UNDICI-EHPA", "--use-system-ca"];
 const READY_LINE: &str = "ready";
 const STARTUP_TRACE_ENV: &str = "CODEXHOST_STARTUP_TRACE";
 const CONTROLLER_STOP_GRACE: Duration = Duration::from_secs(1);
@@ -156,52 +175,19 @@ impl Display for UnmanagedDesktopConflict {
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 impl Error for UnmanagedDesktopConflict {}
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug)]
 struct TransientAppxStartupError(String);
 
-#[cfg(target_os = "windows")]
-impl Display for TransientAppxStartupError {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+#[cfg(any(target_os = "windows", test))]
+impl std::fmt::Display for TransientAppxStartupError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.0)
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 impl Error for TransientAppxStartupError {}
-
-#[cfg(target_os = "windows")]
-#[derive(Debug)]
-struct WindowsDirectStartupError(Box<dyn Error>);
-
-#[cfg(target_os = "windows")]
-impl Display for WindowsDirectStartupError {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        Display::fmt(&self.0, formatter)
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Error for WindowsDirectStartupError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.0.source()
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn wrap_windows_direct_startup_error(
-    windows_direct: bool,
-    error: Box<dyn Error>,
-) -> Box<dyn Error> {
-    if windows_direct
-        && error.downcast_ref::<UnmanagedDesktopConflict>().is_none()
-        && error.to_string() != UNMANAGED_DESKTOP_MESSAGE
-    {
-        Box::new(WindowsDirectStartupError(error))
-    } else {
-        error
-    }
-}
 
 #[cfg(target_os = "windows")]
 fn appx_startup_failure_hint() -> String {
@@ -229,15 +215,9 @@ fn finalize_startup_error(error: Box<dyn Error>, windows_direct: bool) -> Box<dy
 }
 
 #[cfg(target_os = "windows")]
-fn host_chain_startup_error(
-    retryable_appx: bool,
-    windows_direct: bool,
-    message: String,
-) -> Box<dyn Error> {
+fn host_chain_startup_error(retryable_appx: bool, message: String) -> Box<dyn Error> {
     if retryable_appx {
         Box::new(TransientAppxStartupError(message))
-    } else if windows_direct {
-        Box::new(WindowsDirectStartupError(message.into()))
     } else {
         message.into()
     }
@@ -245,80 +225,61 @@ fn host_chain_startup_error(
 
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WindowsLaunchAttemptState {
-    spawn_windows_direct: bool,
-    can_fallback_to_appx: bool,
-    windows_direct_attempted: bool,
-    appx_retries_remaining: u8,
-}
-
-#[cfg(any(target_os = "windows", test))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AppxFailureAction {
+enum WindowsLaunchAttempt {
+    Portable,
+    Appx,
+    OwlAppx,
     RetryAppx,
-    FallbackWindowsDirect,
-    FallbackAppx,
-    Fail,
+    WindowsDirect,
 }
 
 #[cfg(any(target_os = "windows", test))]
-impl WindowsLaunchAttemptState {
+impl WindowsLaunchAttempt {
     fn new(windows_direct: bool, installation: &DesktopInstallation) -> Self {
-        let auto_windows_direct = !windows_direct && installation.prefers_windows_direct();
-        let spawn_windows_direct = windows_direct || auto_windows_direct;
-        Self {
-            spawn_windows_direct,
-            can_fallback_to_appx: auto_windows_direct,
-            windows_direct_attempted: spawn_windows_direct,
-            appx_retries_remaining: 1,
+        if windows_direct {
+            return Self::WindowsDirect;
         }
-    }
-
-    fn on_launch_failure(
-        &mut self,
-        installation: &DesktopInstallation,
-        is_transient_appx: bool,
-        is_windows_direct_startup: bool,
-    ) -> AppxFailureAction {
-        let has_appx_activation = matches!(
+        if !matches!(
             installation.identity,
             DesktopIdentity::WindowsPackage {
                 appx_activation: Some(_),
                 ..
             }
-        );
-        if self.spawn_windows_direct {
-            if self.can_fallback_to_appx && is_windows_direct_startup && has_appx_activation {
-                self.can_fallback_to_appx = false;
-                self.spawn_windows_direct = false;
-                return AppxFailureAction::FallbackAppx;
-            }
-            return AppxFailureAction::Fail;
+        ) {
+            return Self::Portable;
         }
-        if !is_transient_appx {
-            return AppxFailureAction::Fail;
+        if installation.is_windows_store_owl() {
+            Self::OwlAppx
+        } else {
+            Self::Appx
         }
-        if self.appx_retries_remaining > 0 {
-            self.appx_retries_remaining -= 1;
-            return AppxFailureAction::RetryAppx;
-        }
-        if !self.windows_direct_attempted && has_appx_activation {
-            self.spawn_windows_direct = true;
-            self.windows_direct_attempted = true;
-            return AppxFailureAction::FallbackWindowsDirect;
-        }
-        AppxFailureAction::Fail
     }
-}
 
-#[cfg(any(target_os = "windows", test))]
-fn should_reclassify_unmanaged_conflict(
-    windows_direct: bool,
-    interactive: bool,
-    spawn_windows_direct: bool,
-    current_installation_running: bool,
-) -> bool {
-    !windows_direct && interactive && (!spawn_windows_direct || current_installation_running)
+    fn after_failure(self, error: &(dyn Error + 'static)) -> Option<Self> {
+        let host_failed = error.is::<TransientAppxStartupError>();
+        let activation_failed = matches!(
+            error.downcast_ref::<codexhost_platform::PlatformError>(),
+            Some(codexhost_platform::PlatformError::AppxActivation(_))
+        );
+        match self {
+            Self::Appx if host_failed => Some(Self::RetryAppx),
+            Self::RetryAppx if host_failed => Some(Self::WindowsDirect),
+            // A second Owl cold start could repeat the full Host timeout.
+            Self::OwlAppx if host_failed || activation_failed => Some(Self::WindowsDirect),
+            _ => None,
+        }
+    }
+
+    fn should_reclassify_conflict(
+        self,
+        explicit_direct: bool,
+        interactive: bool,
+        current_installation_running: bool,
+    ) -> bool {
+        // An older Store version cannot be handled by the current installation's prompt.
+        let checks_all_versions = matches!(self, Self::WindowsDirect | Self::OwlAppx);
+        !explicit_direct && interactive && (!checks_all_versions || current_installation_running)
+    }
 }
 
 const USAGE: &str = "usage:
@@ -337,7 +298,6 @@ const USAGE: &str = "usage:
   codexhost autostart on|off|status
   codexhost shortcut install|remove|status [--json]
   codexhost shortcut install|remove --windows-taskbar
-  codexhost macos-signing status|setup|remove [--app <path>] [--json]
   codexhost console
   codexhost update
   codexhost launch [--windows-direct] [--shim <absolute-file>] [--node <absolute-file>] [--host-runtime <absolute-file>] [--desktop-controller <absolute-file>] [--renderer <absolute-file>] [--pi <absolute-file>] [--custom-install <absolute-directory>]
@@ -814,8 +774,8 @@ fn desktop_controller_command(
     let mut command = Command::new(&options.node);
     command
         .env_remove("CODEXHOST_CONTROLLER_LIFECYCLE")
-        // Keep proxy support without surfacing its experimental API notice.
-        .arg("--disable-warning=UNDICI-EHPA")
+        // Keep proxy support without surfacing its experimental API notice, and trust system CAs.
+        .args(NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&options.desktop_controller))
         .arg("--renderer-cdp-endpoint")
         .arg(&control.renderer_cdp_endpoint)
@@ -1220,9 +1180,10 @@ fn supervise_desktop(
     environment: &ManagedDesktopEnvironment,
     control: &RuntimeControl,
     descriptor_path: &Path,
-    windows_direct: bool,
+    attempt: WindowsLaunchAttempt,
     ensure_tray: bool,
 ) -> Result<(), Box<dyn Error>> {
+    let windows_direct = attempt == WindowsLaunchAttempt::WindowsDirect;
     let mode = if windows_direct {
         startup_trace("launching Codex Desktop via --windows-direct");
         DesktopLaunchMode::WindowsDirect
@@ -1247,8 +1208,7 @@ fn supervise_desktop(
         &desktop_arguments,
         &environment.variables,
         environment.removed,
-    )
-    .map_err(|error| wrap_windows_direct_startup_error(windows_direct, error.into()))?;
+    )?;
     startup_trace("Codex Desktop launched");
     let desktop_pid = desktop.id();
     if let Err(error) =
@@ -1259,17 +1219,14 @@ fn supervise_desktop(
             let _ = desktop.kill();
             let _ = desktop.wait();
         }
-        return Err(wrap_windows_direct_startup_error(windows_direct, error));
+        return Err(error);
     }
     let desktop_snapshot = match codexhost_platform::process_snapshot(desktop_pid) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             let _ = desktop.kill();
             let _ = desktop.wait();
-            return Err(wrap_windows_direct_startup_error(
-                windows_direct,
-                error.into(),
-            ));
+            return Err(error.into());
         }
     };
     let mut controller = match start_desktop_controller(options, control, &environment.variables) {
@@ -1280,14 +1237,12 @@ fn supervise_desktop(
             return Err(error);
         }
     };
-    let retryable_appx = !windows_direct
-        && matches!(
-            installation.identity,
-            DesktopIdentity::WindowsPackage {
-                appx_activation: Some(_),
-                ..
-            }
-        );
+    let retryable_appx = matches!(
+        attempt,
+        WindowsLaunchAttempt::Appx
+            | WindowsLaunchAttempt::RetryAppx
+            | WindowsLaunchAttempt::OwlAppx
+    );
     startup_trace("waiting for Host chain");
     match wait_for_host_chain_outcome(
         &desktop_snapshot,
@@ -1309,27 +1264,21 @@ fn supervise_desktop(
             let _ = desktop.kill();
             let _ = desktop.wait();
             return match result {
-                Err(error) => Err(wrap_windows_direct_startup_error(windows_direct, error)),
+                Err(error) => Err(error),
                 Ok(HostChainWaitOutcome::DesktopExited) => {
                     let mut message =
                         "Codex Desktop exited before starting the codexhost Host chain".to_owned();
                     if let Some(status) = desktop_exit_status.as_ref() {
                         message.push_str(&format!(" (exit status: {status})"));
                     }
-                    Err(host_chain_startup_error(
-                        retryable_appx,
-                        windows_direct,
-                        message,
-                    ))
+                    Err(host_chain_startup_error(retryable_appx, message))
                 }
                 Ok(HostChainWaitOutcome::DirectStockCliWithoutShim) => Err(host_chain_startup_error(
                     retryable_appx,
-                    windows_direct,
                     "Codex Desktop started the official Codex CLI without the codexhost Shim (AppX environment was not applied)".to_owned(),
                 )),
                 Ok(_) => Err(host_chain_startup_error(
                     retryable_appx,
-                    windows_direct,
                     "Codex Desktop did not start the codexhost Host chain before timeout"
                         .to_owned(),
                 )),
@@ -1416,6 +1365,11 @@ fn desktop_environment(
         (
             OsString::from(LAUNCHER_EXECUTABLE_ENV),
             launcher_executable.as_os_str().to_owned(),
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            OsString::from(LAUNCHER_EXEC_DISCLAIMED_ENV),
+            OsString::from("1"),
         ),
         (
             OsString::from(RUNTIME_DESCRIPTOR_PATH_ENV),
@@ -1749,9 +1703,9 @@ fn launch_gui(
 
     // An existing controlled Desktop keeps its settings. Validate before any recovery can stop a process.
     let proxy_arguments = desktop_proxy::from_environment()?;
-    let mut launch_state = WindowsLaunchAttemptState::new(windows_direct, &installation);
-    if !windows_direct && launch_state.spawn_windows_direct {
-        startup_trace("Codex Desktop owl runtime detected; using WindowsDirect spawn");
+    let mut attempt = WindowsLaunchAttempt::new(windows_direct, &installation);
+    if attempt == WindowsLaunchAttempt::OwlAppx {
+        startup_trace("launching Owl with AppX identity and early package environment release");
     }
     loop {
         let descriptor_path = default_descriptor_path()?;
@@ -1821,17 +1775,16 @@ fn launch_gui(
             &environment,
             &control,
             &descriptor_path,
-            launch_state.spawn_windows_direct,
+            attempt,
             ensure_tray,
         );
         match result {
             Err(error)
                 if (error.downcast_ref::<UnmanagedDesktopConflict>().is_some()
                     || error.to_string() == UNMANAGED_DESKTOP_MESSAGE)
-                    && should_reclassify_unmanaged_conflict(
+                    && attempt.should_reclassify_conflict(
                         windows_direct,
                         interactive,
-                        launch_state.spawn_windows_direct,
                         desktop_root_process_ids_for_installation(&installation)
                             .is_ok_and(|pids| !pids.is_empty()),
                     ) =>
@@ -1843,40 +1796,19 @@ fn launch_gui(
                 return Ok(());
             }
             Err(error) => {
-                let is_transient_appx = error.downcast_ref::<TransientAppxStartupError>().is_some();
-                let is_windows_direct_startup =
-                    error.downcast_ref::<WindowsDirectStartupError>().is_some();
-                match launch_state.on_launch_failure(
-                    &installation,
-                    is_transient_appx,
-                    is_windows_direct_startup,
-                ) {
-                    AppxFailureAction::RetryAppx => {
-                        startup_trace(&format!(
-                            "retrying Codex Desktop AppX launch after transient startup failure: {error}"
-                        ));
-                        thread::sleep(Duration::from_secs(1));
-                        continue;
-                    }
-                    AppxFailureAction::FallbackWindowsDirect => {
-                        startup_trace(&format!(
-                            "Codex Desktop AppX launch failed after retry; falling back to WindowsDirect: {error}"
-                        ));
-                        continue;
-                    }
-                    AppxFailureAction::FallbackAppx => {
-                        startup_trace(&format!(
-                            "Codex Desktop automatic WindowsDirect launch failed; falling back to AppX: {error}"
-                        ));
-                        continue;
-                    }
-                    AppxFailureAction::Fail => {
-                        return Err(finalize_startup_error(
-                            error,
-                            launch_state.spawn_windows_direct,
-                        ));
-                    }
+                let Some(next) = attempt.after_failure(error.as_ref()) else {
+                    return Err(finalize_startup_error(
+                        error,
+                        attempt == WindowsLaunchAttempt::WindowsDirect,
+                    ));
+                };
+                startup_trace(&format!(
+                    "Codex Desktop {attempt:?} failed; trying {next:?}: {error}"
+                ));
+                if next == WindowsLaunchAttempt::RetryAppx {
+                    thread::sleep(Duration::from_secs(1));
                 }
+                attempt = next;
             }
         }
     }
@@ -2159,7 +2091,6 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("autostart") => autostart::run(&arguments[1..]),
         Some("shortcut") => shortcut::run(&arguments[1..]),
-        Some("macos-signing") => macos_signing::run(&arguments[1..]),
         Some("console") if arguments.len() == 1 => run_console_command("open"),
         Some("update") if arguments.len() == 1 => run_console_command("update"),
         Some("update") => Err("update accepts no arguments".into()),
@@ -2167,8 +2098,8 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         Some("launch") => launch(parse_launch_options(&arguments[1..])?),
         Some("open-file") if arguments.len() == 2 => {
             let path = PathBuf::from(&arguments[1]).canonicalize()?;
-            if !path.is_file() {
-                return Err("native file opener requires a regular file".into());
+            if !path.is_file() && !path.is_dir() {
+                return Err("native file opener requires a regular file or directory".into());
             }
             let path = path.to_str().ok_or("file path must be valid UTF-8")?;
             codexhost_platform::open_external_url(path).map_err(Into::into)
@@ -2224,21 +2155,27 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     match codexhost_platform::parse_desktop_screenshot_args(arguments)? {
         codexhost_platform::DesktopScreenshotCommand::ListDisplays => {
-            let displays = codexhost_platform::list_desktop_displays()?;
+            let displays = macos_desktop_screenshot::list_desktop_displays()?;
             let encoded = codexhost_platform::serialize_desktop_displays(&displays)?;
             std::io::stdout().lock().write_all(&encoded)?;
             Ok(())
         }
         codexhost_platform::DesktopScreenshotCommand::Capture { display_id } => {
-            let image = codexhost_platform::capture_desktop(display_id)?;
+            let image = macos_desktop_screenshot::capture_desktop(display_id)?;
             std::io::stdout().lock().write_all(&image)?;
             Ok(())
         }
     }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let _ = codexhost_platform::parse_desktop_screenshot_args(arguments)?;
+    Err(codexhost_platform::DesktopScreenshotError::Unsupported.into())
 }
 
 #[cfg(target_os = "windows")]
@@ -2295,8 +2232,184 @@ fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
 fn run_internal(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     match arguments.first().map(String::as_str) {
         Some("ssh-askpass") => ssh_askpass::run(&arguments[1..]),
-        _ => Err("usage: codexhost internal ssh-askpass [prompt...]".into()),
+        _ => Err(
+            "usage: codexhost internal <ssh-askpass [prompt...] | exec-disclaimed -- <absolute-program> [args...]>"
+                .into(),
+        ),
     }
+}
+
+fn parse_exec_disclaimed_args(arguments: &[OsString]) -> Result<(&Path, &[OsString]), String> {
+    let Some(separator) = arguments.first() else {
+        return Err(
+            "usage: codexhost internal exec-disclaimed -- <absolute-program> [args...]".into(),
+        );
+    };
+    if separator != OsStr::new("--") {
+        return Err(
+            "codexhost internal exec-disclaimed requires '--' before the target program".into(),
+        );
+    }
+    let Some(program) = arguments.get(1) else {
+        return Err("codexhost internal exec-disclaimed requires an absolute program path".into());
+    };
+    let program = Path::new(program);
+    if !program.is_absolute() {
+        return Err(format!(
+            "codexhost internal exec-disclaimed requires an absolute program path: {}",
+            program.display()
+        ));
+    }
+    Ok((program, &arguments[2..]))
+}
+
+fn run_exec_disclaimed(arguments: &[OsString]) -> Result<(), Box<dyn Error>> {
+    let (program, target_args) = parse_exec_disclaimed_args(arguments)?;
+    #[cfg(target_os = "macos")]
+    {
+        Err(codexhost_platform::exec_disclaimed_absolute(program, target_args).into())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(Command::new(program).args(target_args).exec().into())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let status = Command::new(program).args(target_args).status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_update_recovery_invocation(arguments: &[OsString]) -> bool {
+    let Some(first) = arguments.first().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    match first {
+        "app" => arguments.len() == 2 && arguments[1] == OsStr::new("--update-recovery"),
+        "launch" => {
+            let mut found = false;
+            let mut index = 1;
+            while index < arguments.len() {
+                match arguments[index].to_str() {
+                    Some("--help" | "-h") => return false,
+                    Some("--update-recovery") => found = true,
+                    Some(
+                        "--shim"
+                        | "--node"
+                        | "--host-runtime"
+                        | "--web-runtime"
+                        | "--desktop-controller"
+                        | "--renderer"
+                        | "--pi"
+                        | "--custom-install",
+                    ) => {
+                        index += 1;
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            found
+        }
+        "web" => {
+            let mut background = false;
+            let mut update_recovery = false;
+            let mut index = 1;
+            while index < arguments.len() {
+                match arguments[index].to_str() {
+                    Some("--help" | "-h" | "pair" | "--pair" | "ssh-handshake") => return false,
+                    Some("--background") => background = true,
+                    Some("--update-recovery") => update_recovery = true,
+                    Some(
+                        "--node" | "--host-runtime" | "--web-runtime" | "--data" | "--host"
+                        | "--port" | "--public-url" | "--trusted-proxy" | "--relay" | "--lang",
+                    ) => {
+                        index += 1;
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            background && update_recovery
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn should_disclaim_update_recovery(
+    arguments: &[OsString],
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
+    stderr_is_terminal: bool,
+) -> bool {
+    is_update_recovery_invocation(arguments)
+        && !stdin_is_terminal
+        && !stdout_is_terminal
+        && !stderr_is_terminal
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn strip_update_recovery_disclaimed_prefix(arguments: &[OsString]) -> Option<&[OsString]> {
+    if arguments.first().map(OsString::as_os_str) == Some(OsStr::new("internal"))
+        && arguments.get(1).map(OsString::as_os_str)
+            == Some(OsStr::new(UPDATE_RECOVERY_DISCLAIMED_SUBCOMMAND))
+        && arguments.get(2).map(OsString::as_os_str) == Some(OsStr::new("--"))
+    {
+        Some(&arguments[3..])
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn update_recovery_disclaimed_args(arguments: &[OsString]) -> Vec<OsString> {
+    let mut wrapped = Vec::with_capacity(arguments.len() + 3);
+    wrapped.push(OsString::from("internal"));
+    wrapped.push(OsString::from(UPDATE_RECOVERY_DISCLAIMED_SUBCOMMAND));
+    wrapped.push(OsString::from("--"));
+    wrapped.extend(arguments.iter().cloned());
+    wrapped
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum UpdateRecoveryDisclaimAction<'a> {
+    PassThrough(&'a [OsString]),
+    DisclaimInPlace(&'a [OsString]),
+    AlreadyDisclaimed(&'a [OsString]),
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn plan_update_recovery_disclaim(
+    raw_arguments: &[OsString],
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
+    stderr_is_terminal: bool,
+    current_pid: u32,
+    responsible_pid: Option<u32>,
+) -> UpdateRecoveryDisclaimAction<'_> {
+    if let Some(stripped) = strip_update_recovery_disclaimed_prefix(raw_arguments) {
+        return UpdateRecoveryDisclaimAction::AlreadyDisclaimed(stripped);
+    }
+    if should_disclaim_update_recovery(
+        raw_arguments,
+        stdin_is_terminal,
+        stdout_is_terminal,
+        stderr_is_terminal,
+    ) {
+        if responsible_pid.is_some_and(|responsible| responsible != current_pid) {
+            return UpdateRecoveryDisclaimAction::DisclaimInPlace(raw_arguments);
+        }
+        return UpdateRecoveryDisclaimAction::AlreadyDisclaimed(raw_arguments);
+    }
+    UpdateRecoveryDisclaimAction::PassThrough(raw_arguments)
 }
 
 fn is_delegation_cli_command(command: &str) -> bool {
@@ -2314,7 +2427,80 @@ fn is_delegation_host_command(arguments: &[String]) -> bool {
 }
 
 fn main() -> ExitCode {
-    let arguments = env::args().skip(1).collect::<Vec<_>>();
+    let raw_arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    // Handle `internal exec-disclaimed` before UTF-8 arg conversion so non-UTF-8
+    // target paths and arguments pass through intact.
+    if raw_arguments.first().map(OsString::as_os_str) == Some(OsStr::new("internal"))
+        && raw_arguments.get(1).map(OsString::as_os_str) == Some(OsStr::new("exec-disclaimed"))
+    {
+        return match run_exec_disclaimed(&raw_arguments[2..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("codexhost launcher: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(target_os = "macos")]
+    let effective_arguments: &[OsString] = {
+        let current_pid = std::process::id();
+        match plan_update_recovery_disclaim(
+            &raw_arguments,
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+            std::io::stderr().is_terminal(),
+            current_pid,
+            codexhost_platform::responsible_pid(current_pid),
+        ) {
+            UpdateRecoveryDisclaimAction::PassThrough(arguments) => arguments,
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(arguments) => {
+                UPDATE_RECOVERY_DISCLAIM_ACTIVE.store(true, Ordering::Relaxed);
+                arguments
+            }
+            UpdateRecoveryDisclaimAction::DisclaimInPlace(arguments) => {
+                UPDATE_RECOVERY_DISCLAIM_ACTIVE.store(true, Ordering::Relaxed);
+                match env::current_exe() {
+                    Ok(executable) => {
+                        let wrapped = update_recovery_disclaimed_args(arguments);
+                        let error =
+                            codexhost_platform::exec_disclaimed_absolute(&executable, &wrapped);
+                        eprintln!("codexhost launcher: update-recovery disclaim skipped: {error}");
+                    }
+                    Err(error) => {
+                        eprintln!("codexhost launcher: update-recovery disclaim skipped: {error}");
+                    }
+                }
+                arguments
+            }
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let effective_arguments: &[OsString] = &raw_arguments;
+    let arguments = match effective_arguments
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .map(str::to_owned)
+                .ok_or("launcher arguments must be valid UTF-8")
+        })
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            eprintln!("codexhost launcher: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    #[cfg(target_os = "macos")]
+    if arguments.len() == 2 && arguments[0] == codexhost_platform::DETACHED_GUI_SPAWN_ARGUMENT {
+        return match codexhost_platform::run_detached_gui_spawn_helper(Path::new(&arguments[1])) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("codexhost launcher: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(synopsis) = cli_help::subcommand_usage(&arguments) {
         println!("usage: {synopsis}");
         return ExitCode::SUCCESS;
@@ -2887,7 +3073,9 @@ mod tests {
     }
 
     #[test]
-    fn windows_launch_attempt_state_selects_owl_direct_and_falls_back_after_appx_retry() {
+    fn windows_launch_attempt_state_preserves_store_identity_and_bounds_fallbacks() {
+        use super::{TransientAppxStartupError, WindowsLaunchAttempt as Attempt};
+        use codexhost_platform::PlatformError;
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2921,86 +3109,56 @@ mod tests {
             executable_codex_cli: root.join("app/resources/codex.exe"),
         };
 
-        let store_electron = make_installation(true);
-        let mut state = super::WindowsLaunchAttemptState::new(false, &store_electron);
-        assert!(!state.spawn_windows_direct);
+        let store = make_installation(true);
+        let host_failed = TransientAppxStartupError("Host chain unavailable".into());
+        let activation_failed = PlatformError::AppxActivation("activation failed".into());
+        let conflict = PlatformError::UnmanagedDesktopConflict;
+        let electron = Attempt::new(false, &store);
+        assert_eq!(electron, Attempt::Appx);
         assert_eq!(
-            state.on_launch_failure(&store_electron, true, false),
-            super::AppxFailureAction::RetryAppx
+            electron.after_failure(&host_failed),
+            Some(Attempt::RetryAppx)
         );
-        assert!(!state.spawn_windows_direct);
+        assert_eq!(electron.after_failure(&activation_failed), None);
         assert_eq!(
-            state.on_launch_failure(&store_electron, true, false),
-            super::AppxFailureAction::FallbackWindowsDirect
-        );
-        assert!(state.spawn_windows_direct);
-        assert_eq!(
-            state.on_launch_failure(&store_electron, false, true),
-            super::AppxFailureAction::Fail
-        );
-
-        let mut non_transient = super::WindowsLaunchAttemptState::new(false, &store_electron);
-        assert_eq!(
-            non_transient.on_launch_failure(&store_electron, false, false),
-            super::AppxFailureAction::Fail
-        );
-
-        let portable = make_installation(false);
-        let mut portable_state = super::WindowsLaunchAttemptState::new(false, &portable);
-        assert!(!portable_state.spawn_windows_direct);
-        assert_eq!(
-            portable_state.on_launch_failure(&portable, true, false),
-            super::AppxFailureAction::RetryAppx
-        );
-        assert_eq!(
-            portable_state.on_launch_failure(&portable, true, false),
-            super::AppxFailureAction::Fail
+            Attempt::RetryAppx.after_failure(&host_failed),
+            Some(Attempt::WindowsDirect)
         );
 
         fs::write(resources.join("owl-electron-app.json"), b"{}")
             .expect("write owl-electron-app.json");
-        let mut owl_state = super::WindowsLaunchAttemptState::new(false, &store_electron);
-        assert!(owl_state.spawn_windows_direct);
+        let owl = Attempt::new(false, &store);
+        assert_eq!(owl, Attempt::OwlAppx, "Owl needs AppX identity for updates");
         assert_eq!(
-            owl_state.on_launch_failure(&store_electron, false, false),
-            super::AppxFailureAction::Fail
+            owl.after_failure(&host_failed),
+            Some(Attempt::WindowsDirect)
         );
         assert_eq!(
-            owl_state.on_launch_failure(&store_electron, false, true),
-            super::AppxFailureAction::FallbackAppx
+            owl.after_failure(&activation_failed),
+            Some(Attempt::WindowsDirect)
         );
-        assert!(!owl_state.spawn_windows_direct);
+        assert_eq!(owl.after_failure(&conflict), None);
         assert_eq!(
-            owl_state.on_launch_failure(&store_electron, true, false),
-            super::AppxFailureAction::RetryAppx
-        );
-        assert_eq!(
-            owl_state.on_launch_failure(&store_electron, true, false),
-            super::AppxFailureAction::Fail
+            owl.after_failure(&std::io::Error::other("controller failed")),
+            None
         );
 
-        let mut explicit_direct = super::WindowsLaunchAttemptState::new(true, &store_electron);
-        assert!(explicit_direct.spawn_windows_direct);
-        assert_eq!(
-            explicit_direct.on_launch_failure(&store_electron, false, true),
-            super::AppxFailureAction::Fail
-        );
+        let portable = Attempt::new(false, &make_installation(false));
+        assert_eq!(portable, Attempt::Portable);
+        let direct = Attempt::new(true, &store);
+        assert_eq!(direct, Attempt::WindowsDirect);
+        for terminal in [portable, direct] {
+            assert_eq!(terminal.after_failure(&host_failed), None);
+            assert_eq!(terminal.after_failure(&activation_failed), None);
+        }
 
-        assert!(super::should_reclassify_unmanaged_conflict(
-            false, true, false, false
-        ));
-        assert!(super::should_reclassify_unmanaged_conflict(
-            false, true, true, true
-        ));
-        assert!(!super::should_reclassify_unmanaged_conflict(
-            false, true, true, false
-        ));
-        assert!(!super::should_reclassify_unmanaged_conflict(
-            true, true, true, true
-        ));
-        assert!(!super::should_reclassify_unmanaged_conflict(
-            false, false, false, true
-        ));
+        assert!(electron.should_reclassify_conflict(false, true, false));
+        for attempt in [owl, direct] {
+            assert!(attempt.should_reclassify_conflict(false, true, true));
+            assert!(!attempt.should_reclassify_conflict(false, true, false));
+        }
+        assert!(!direct.should_reclassify_conflict(true, true, true));
+        assert!(!electron.should_reclassify_conflict(false, false, true));
 
         fs::remove_dir_all(root).expect("remove launch state fixture");
     }
@@ -3113,6 +3271,7 @@ mod tests {
             command.get_args().collect::<Vec<_>>(),
             [
                 "--disable-warning=UNDICI-EHPA",
+                "--use-system-ca",
                 "/opt/desktop-controller.mjs",
                 "--renderer-cdp-endpoint",
                 "http://127.0.0.1:43123",
@@ -3168,6 +3327,13 @@ mod tests {
             value(LAUNCHER_EXECUTABLE_ENV),
             Some(&OsString::from("/opt/codexhost"))
         );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            value(super::LAUNCHER_EXEC_DISCLAIMED_ENV),
+            Some(&OsString::from("1"))
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(value(super::LAUNCHER_EXEC_DISCLAIMED_ENV), None);
         assert_eq!(
             value(RUNTIME_DESCRIPTOR_PATH_ENV),
             Some(&OsString::from(
@@ -3717,9 +3883,14 @@ mod tests {
         };
         let command = desktop_controller_command(&options, &runtime_control(), &[]);
 
+        let args: Vec<_> = command.get_args().collect();
         assert_eq!(
-            command.get_args().nth(1),
-            Some(OsStr::new(r"C:\Program Files\codexhost\controller.mjs")),
+            &args[..3],
+            [
+                OsStr::new("--disable-warning=UNDICI-EHPA"),
+                OsStr::new("--use-system-ca"),
+                OsStr::new(r"C:\Program Files\codexhost\controller.mjs"),
+            ],
         );
     }
 
@@ -3746,6 +3917,151 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_exec_disclaimed_args_requires_separator_and_absolute_program() {
+        let to_os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(super::parse_exec_disclaimed_args(&to_os(&[])).is_err());
+        assert!(super::parse_exec_disclaimed_args(&to_os(&["/bin/echo"])).is_err());
+        assert!(super::parse_exec_disclaimed_args(&to_os(&["--"])).is_err());
+        assert!(super::parse_exec_disclaimed_args(&to_os(&["--", "echo", "hi"])).is_err());
+
+        let absolute = if cfg!(windows) {
+            r"C:\Windows\System32\cmd.exe"
+        } else {
+            "/bin/echo"
+        };
+        let args = to_os(&["--", absolute, "--help", "hello"]);
+        let (program, rest) = super::parse_exec_disclaimed_args(&args).expect("valid args");
+        assert_eq!(program, Path::new(absolute));
+        assert_eq!(rest, &to_os(&["--help", "hello"])[..]);
+    }
+
+    #[test]
+    fn update_recovery_disclaim_only_triggers_for_non_terminal_recovery_invocations() {
+        let to_os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        for recovery in [
+            &[
+                "web",
+                "--background",
+                "--update-recovery",
+                "--data",
+                "/tmp/d",
+            ][..],
+            &["launch", "--update-recovery"][..],
+            &["launch", "--node", "/opt/node", "--update-recovery"][..],
+            &["app", "--update-recovery"][..],
+        ] {
+            let args = to_os(recovery);
+            assert!(
+                super::should_disclaim_update_recovery(&args, false, false, false),
+                "expected non-terminal recovery to trigger: {recovery:?}"
+            );
+            assert!(
+                !super::should_disclaim_update_recovery(&args, true, false, false),
+                "terminal stdin must never disclaim: {recovery:?}"
+            );
+            assert!(
+                !super::should_disclaim_update_recovery(&args, false, true, false),
+                "terminal stdout must never disclaim: {recovery:?}"
+            );
+            assert!(
+                !super::should_disclaim_update_recovery(&args, false, false, true),
+                "terminal stderr must never disclaim: {recovery:?}"
+            );
+        }
+
+        for non_recovery in [
+            &[][..],
+            &["web", "--background"][..],
+            &["web", "--update-recovery"][..],
+            &["web", "--background", "--update-recovery", "--help"][..],
+            &["web", "--data", "--update-recovery", "--background"][..],
+            &["launch"][..],
+            &["launch", "--pi", "--update-recovery"][..],
+            &["launch", "--update-recovery", "--help"][..],
+            &["app"][..],
+            &["app", "--onboarding"][..],
+            &[
+                "internal",
+                "exec-disclaimed",
+                "--",
+                "/bin/echo",
+                "--update-recovery",
+            ][..],
+        ] {
+            let args = to_os(non_recovery);
+            assert!(
+                !super::should_disclaim_update_recovery(&args, false, false, false),
+                "expected non-recovery not to trigger: {non_recovery:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_recovery_disclaimed_prefix_strips_once_and_prevents_reexec_loops() {
+        use super::UpdateRecoveryDisclaimAction;
+
+        let to_os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        let original = to_os(&[
+            "web",
+            "--background",
+            "--update-recovery",
+            "--data",
+            "/tmp/data",
+        ]);
+
+        // Different responsible PID triggers a single in-place re-exec with the internal prefix.
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&original, false, false, false, 200, Some(100)),
+            UpdateRecoveryDisclaimAction::DisclaimInPlace(&original)
+        );
+        let wrapped = super::update_recovery_disclaimed_args(&original);
+        assert_eq!(
+            wrapped,
+            to_os(&[
+                "internal",
+                "update-recovery-disclaimed",
+                "--",
+                "web",
+                "--background",
+                "--update-recovery",
+                "--data",
+                "/tmp/data",
+            ])
+        );
+
+        // Re-entry strips the 3 prefix arguments and never re-execs again even if responsible_pid != pid.
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&wrapped, false, false, false, 200, Some(100)),
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(&original)
+        );
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&wrapped, false, false, false, 200, Some(200)),
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(&original)
+        );
+
+        // Already responsible for itself (or symbol missing): skip re-exec, keep recovery mode active.
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&original, false, false, false, 200, Some(200)),
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(&original)
+        );
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&original, false, false, false, 200, None),
+            UpdateRecoveryDisclaimAction::AlreadyDisclaimed(&original)
+        );
+
+        // Terminal or ordinary invocations pass through unchanged.
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&original, true, false, false, 200, Some(100)),
+            UpdateRecoveryDisclaimAction::PassThrough(&original)
+        );
+        let normal = to_os(&["launch"]);
+        assert_eq!(
+            super::plan_update_recovery_disclaim(&normal, false, false, false, 200, Some(100)),
+            UpdateRecoveryDisclaimAction::PassThrough(&normal)
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn controller_must_emit_strict_json_readiness() {
@@ -3763,5 +4079,18 @@ mod tests {
             .expect("Controller ready");
         controller.wait().expect("wait fake Controller");
         controller.disarm_cleanup();
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[test]
+    fn non_macos_non_windows_desktop_screenshot_is_unsupported() {
+        for arguments in [
+            vec![],
+            vec!["--list-displays".into()],
+            vec!["--display".into(), "1".into()],
+        ] {
+            let error = super::run_desktop_screenshot(&arguments).expect_err("must be unsupported");
+            assert_eq!(error.to_string(), "desktop-screenshot/unsupported");
+        }
     }
 }

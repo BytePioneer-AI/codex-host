@@ -31,11 +31,26 @@ pub(crate) enum NotificationPermission {
     Unsupported,
 }
 
+/// How the shell reminds the user once notifications are enabled. Unknown persisted
+/// values deserialize as `Banner` so a downgrade or a hand-edited record never turns
+/// notifications off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum NotificationMode {
+    Badge,
+    Both,
+    #[default]
+    #[serde(other)]
+    Banner,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NotificationStatePayload {
     pub enabled: bool,
     pub permission: NotificationPermission,
+    pub mode: NotificationMode,
+    pub badge_supported: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -52,7 +67,6 @@ pub(crate) struct NotificationSendPayload {
     #[serde(default)]
     pub room_id: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
     pub kind: Option<String>,
 }
 
@@ -65,9 +79,11 @@ pub(crate) struct NotificationClickPayload {
     pub room_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct NotificationRecord {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NotificationRecord {
     enabled: bool,
+    #[serde(default)]
+    mode: NotificationMode,
 }
 
 #[cfg(target_os = "macos")]
@@ -103,26 +119,51 @@ mod macos_app_nap {
     }
 }
 
+/// Whether this platform can show an unread count on the application icon.
+pub(crate) const BADGE_SUPPORTED: bool = cfg!(target_os = "macos");
+
 pub(crate) struct NotificationController {
     enabled: bool,
+    mode: NotificationMode,
     recent_sends: VecDeque<Instant>,
 }
 
 impl NotificationController {
     pub(crate) fn load(data_dir: &Path) -> Self {
         let path = data_dir.join(NOTIFICATIONS_FILE);
-        let enabled = fs::read(&path)
+        let record = fs::read(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<NotificationRecord>(&bytes).ok())
-            .is_some_and(|record| record.enabled);
+            .and_then(|bytes| serde_json::from_slice::<NotificationRecord>(&bytes).ok());
         Self {
-            enabled,
+            enabled: record.is_some_and(|record| record.enabled),
+            mode: record.map_or(NotificationMode::default(), |record| record.mode),
             recent_sends: VecDeque::new(),
         }
     }
 
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub(crate) fn mode(&self) -> NotificationMode {
+        self.mode
+    }
+
+    pub(crate) fn record(&self) -> NotificationRecord {
+        NotificationRecord {
+            enabled: self.enabled,
+            mode: self.mode,
+        }
+    }
+
+    /// `true` when system banners should be shown for a notification.
+    pub(crate) fn banner_enabled(&self) -> bool {
+        self.enabled && self.mode != NotificationMode::Badge
+    }
+
+    /// `true` when the application icon badge should reflect the unread session count.
+    pub(crate) fn badge_enabled(&self) -> bool {
+        self.enabled && self.mode != NotificationMode::Banner
     }
 
     pub(crate) fn set_enabled(
@@ -136,6 +177,12 @@ impl NotificationController {
         changed
     }
 
+    pub(crate) fn set_mode(&mut self, mode: NotificationMode) -> bool {
+        let changed = self.mode != mode;
+        self.mode = mode;
+        changed
+    }
+
     pub(crate) fn sync_background_activity(&mut self, permission: NotificationPermission) {
         // App Nap is allowed while idle; macOS delivery acquires a short-lived activity
         // assertion only during `macos_native::show_native`.
@@ -145,7 +192,7 @@ impl NotificationController {
     pub(crate) fn release_background_activity(&mut self) {}
 
     pub(crate) fn try_acquire_send_slot(&mut self, now: Instant) -> bool {
-        if !self.enabled {
+        if !self.banner_enabled() {
             return false;
         }
         while let Some(&oldest) = self.recent_sends.front() {
@@ -163,12 +210,16 @@ impl NotificationController {
     }
 }
 
-pub(crate) fn persist(data_dir: &Path, enabled: bool) -> Result<PathBuf, std::io::Error> {
+/// Writes the enabled flag and reminder mode atomically.
+pub(crate) fn persist(
+    data_dir: &Path,
+    record: NotificationRecord,
+) -> Result<PathBuf, std::io::Error> {
     fs::create_dir_all(data_dir)?;
     let path = data_dir.join(NOTIFICATIONS_FILE);
     // NamedTempFile creates the temporary file with 0o600 permissions on Unix.
     let mut file = tempfile::NamedTempFile::new_in(data_dir)?;
-    serde_json::to_writer(&mut file, &NotificationRecord { enabled })?;
+    serde_json::to_writer(&mut file, &record)?;
     writeln!(file)?;
     file.as_file().sync_all()?;
     file.persist(&path).map_err(|error| error.error)?;
@@ -473,12 +524,19 @@ pub(crate) fn show_native(
     }
 }
 
-pub(crate) fn click_dispatch_script(payload: &NotificationClickPayload) -> String {
-    let json = serde_json::to_string(payload)
-        .unwrap_or_else(|_| "{}".to_owned())
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    format!("window.__codexhostDispatchNotificationClick?.({json});")
+/// Shows `count` on the application icon; `0` clears it. Platforms without badge
+/// support ignore the call.
+pub(crate) fn set_badge_count(app: &AppHandle, count: u64) {
+    if !BADGE_SUPPORTED {
+        return;
+    }
+    // A window that hosts child webviews is no longer resolved as a single
+    // webview window; the window itself keeps owning the application icon.
+    let Some(window) = app.get_window(crate::MAIN) else {
+        return;
+    };
+    let count = u32::try_from(count).unwrap_or(u32::MAX);
+    let _ = window.set_badge_count((count > 0).then_some(i64::from(count)));
 }
 
 pub(crate) fn sanitize_click_session_id(raw: Option<&str>) -> Option<String> {
@@ -502,9 +560,15 @@ pub(crate) fn dispatch_notification_click(
     };
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        crate::set_visible(&handle, true);
-        if let Some(webview) = handle.get_webview(crate::MAIN) {
-            let _ = webview.eval(click_dispatch_script(&payload));
+        let shell = handle.state::<crate::Shell>();
+        shell.view.lock().unwrap().pending_notification = Some(payload);
+        crate::show_main(&handle, None);
+        // Never inject identifiers into a loading or outgoing document. A fresh
+        // bridge also pulls the latest click when its first listener subscribes.
+        if matches!(shell.view.lock().unwrap().page, crate::Page::Web)
+            && let Some(webview) = handle.get_webview(crate::MAIN)
+        {
+            let _ = webview.eval("window.__codexhostTakeNotificationClick?.();");
         }
     });
 }
@@ -596,11 +660,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persists_and_reloads_enabled_state_atomically() {
+    fn persists_and_reloads_notification_record_atomically() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!NotificationController::load(dir.path()).enabled());
 
-        let saved = persist(dir.path(), true).unwrap();
+        let record = NotificationRecord {
+            enabled: true,
+            mode: NotificationMode::Both,
+        };
+        let saved = persist(dir.path(), record).unwrap();
         assert_eq!(saved, dir.path().join(NOTIFICATIONS_FILE));
         #[cfg(unix)]
         {
@@ -608,10 +676,94 @@ mod tests {
             let mode = fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        assert!(NotificationController::load(dir.path()).enabled());
+        assert_eq!(NotificationController::load(dir.path()).record(), record);
+
+        fs::write(&saved, r#"{"enabled":true}"#).unwrap();
+        let legacy = NotificationController::load(dir.path());
+        assert!(legacy.enabled());
+        assert_eq!(legacy.mode(), NotificationMode::Banner);
 
         fs::write(&saved, "{corrupt json").unwrap();
         assert!(!NotificationController::load(dir.path()).enabled());
+    }
+
+    #[test]
+    fn defaults_to_banner_for_missing_or_unknown_mode() {
+        assert_eq!(NotificationMode::default(), NotificationMode::Banner);
+        let record: NotificationRecord =
+            serde_json::from_str(r#"{"enabled":true,"mode":"future-mode"}"#).unwrap();
+        assert!(record.enabled);
+        assert_eq!(record.mode, NotificationMode::Banner);
+    }
+
+    #[test]
+    fn gates_banner_slots_and_badges_by_enabled_state_and_mode() {
+        use NotificationMode::{Badge, Banner, Both};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = NotificationController::load(dir.path());
+        let now = Instant::now();
+        for enabled in [false, true] {
+            controller.set_enabled(enabled, NotificationPermission::Granted);
+            for (mode, banner, badge) in [
+                (Banner, true, false),
+                (Badge, false, true),
+                (Both, true, true),
+            ] {
+                controller.set_mode(mode);
+                assert_eq!(controller.banner_enabled(), enabled && banner, "{mode:?}");
+                assert_eq!(controller.badge_enabled(), enabled && badge, "{mode:?}");
+                assert_eq!(
+                    controller.try_acquire_send_slot(now),
+                    enabled && banner,
+                    "{mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn declares_background_command_permissions() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/desktop-notifications.json"))
+                .unwrap();
+        let permissions = capability["permissions"].as_array().unwrap();
+        for command in [
+            "notification_set_mode",
+            "notification_set_badge_count",
+            "notification_take_click",
+            "window_set_memory_draft",
+        ] {
+            let permission = format!("allow-{}", command.replace('_', "-"));
+            assert!(
+                permissions
+                    .iter()
+                    .any(|item| item.as_str() == Some(permission.as_str())),
+                "{permission}"
+            );
+            assert!(
+                include_str!("../build.rs").contains(&format!(r#""{command}""#)),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn sets_the_badge_on_the_window_that_survives_child_webviews() {
+        let source = include_str!("notifications.rs");
+        let prod_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production section of notifications.rs");
+        assert!(
+            !prod_source.contains("get_webview_window("),
+            "get_webview_window returns None once the main window hosts a child webview, so the Dock badge must use get_window(MAIN)"
+        );
+        assert!(
+            prod_source.contains("app.get_window(crate::MAIN)")
+                && prod_source.contains("window.set_badge_count("),
+            "the Dock badge must be set on the main window"
+        );
     }
 
     #[test]
@@ -674,34 +826,14 @@ mod tests {
     }
 
     #[test]
-    fn formats_click_dispatch_script_safely() {
+    fn serializes_click_targets_for_the_web_bridge() {
+        let payload = NotificationClickPayload {
+            session_id: Some("session-1".into()),
+            room_id: Some("remote:room\"1".into()),
+        };
         assert_eq!(
-            click_dispatch_script(&NotificationClickPayload {
-                session_id: Some("web-remote:abc\"def".into()),
-                room_id: None,
-            }),
-            r#"window.__codexhostDispatchNotificationClick?.({"sessionId":"web-remote:abc\"def"});"#
-        );
-        assert_eq!(
-            click_dispatch_script(&NotificationClickPayload {
-                session_id: Some("session-1".into()),
-                room_id: Some("remote:room\"1".into()),
-            }),
-            r#"window.__codexhostDispatchNotificationClick?.({"sessionId":"session-1","roomId":"remote:room\"1"});"#
-        );
-        assert_eq!(
-            click_dispatch_script(&NotificationClickPayload {
-                session_id: None,
-                room_id: Some("room-9".into()),
-            }),
-            r#"window.__codexhostDispatchNotificationClick?.({"roomId":"room-9"});"#
-        );
-        assert_eq!(
-            click_dispatch_script(&NotificationClickPayload {
-                session_id: None,
-                room_id: None,
-            }),
-            r#"window.__codexhostDispatchNotificationClick?.({});"#
+            serde_json::to_value(payload).unwrap(),
+            serde_json::json!({"sessionId": "session-1", "roomId": "remote:room\"1"})
         );
     }
 

@@ -19,9 +19,9 @@ export interface RendererUsageStatisticsHost {
  * Machines the embedding entry can offer. The Desktop adds its connected remote Hosts; the web
  * console has no route to them and omits the provider entirely.
  */
-export type RendererUsageStatisticsHostsProvider = () => Promise<
-  readonly RendererUsageStatisticsHost[]
->;
+export type RendererUsageStatisticsHostsProvider = (
+  signal?: AbortSignal,
+) => Promise<readonly RendererUsageStatisticsHost[]>;
 
 export interface UsageHostOption {
   /** Opaque key; the page maps it back to the Host ID. */

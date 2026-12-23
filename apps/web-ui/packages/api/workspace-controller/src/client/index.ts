@@ -147,7 +147,11 @@ function acceptIncrement(accept: WorkspaceFollowSink, frame: WorkspaceFollowIncr
       accept.replacePinnedWorkspaces(frame.pinnedWorkspaceIds);
       return;
     case "threadSections":
-      accept.replaceThreadSections(frame.threadSections, frame.threadSectionsV1);
+      accept.replaceThreadSections(
+        frame.threadSections,
+        frame.threadSectionsV1,
+        frame.threadSectionsComplete,
+      );
       return;
     /* v8 ignore next -- the generated Remote codec validates this closed union */
     default:

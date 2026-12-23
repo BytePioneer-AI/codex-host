@@ -985,6 +985,7 @@ class OmpHarnessSession implements HarnessSession {
       },
       history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },
       subagents: { observe: true, readTranscript: true },
+      confirmedSteer: "text" as const,
       get steer(): boolean {
         return session.#canSteerActiveTurn();
       },
@@ -3158,20 +3159,15 @@ export class OmpAdapter implements HarnessAdapter {
     if (this.#closePromise) return closedInspection();
     const cwd = input.cwd ?? process.cwd();
     if (input.refresh) {
-      const catalog =
-        input.purpose === "availability" ? undefined : this.#inspectionInFlight.get(cwd);
-      const availability =
-        input.purpose === "availability" ? this.#availabilityInFlight.get(cwd) : undefined;
       this.#inspectionCache.clear();
       this.#inspectionInFlight.clear();
       this.#availabilityInFlight.clear();
-      if (catalog) this.#inspectionInFlight.set(cwd, catalog);
-      if (availability) this.#availabilityInFlight.set(cwd, availability);
+    } else {
+      const inFlight = this.#inspectionInFlight.get(cwd);
+      if (inFlight) return inFlight;
+      const cached = this.#inspectionCache.get(cwd);
+      if (cached) return cached;
     }
-    const inFlight = this.#inspectionInFlight.get(cwd);
-    if (inFlight) return inFlight;
-    const cached = this.#inspectionCache.get(cwd);
-    if (cached) return cached;
     if (input.purpose === "availability") return this.#inspectAvailability(cwd);
     return this.#startFullInspection(cwd);
   }

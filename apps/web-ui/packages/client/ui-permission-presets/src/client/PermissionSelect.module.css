@@ -1,25 +1,29 @@
 .trigger {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
   max-width: 220px;
   height: 28px;
-  padding: 0 4px 0 8px;
+  padding: 0 6px 0 8px;
   border: none;
-  /* Rounded chip chrome, matching the sibling model trigger. */
   border-radius: var(--dsw-radius-sm);
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
+  line-height: 18px;
+  font-weight: 450;
+  letter-spacing: var(--dsw-tracking-control, -0.006em);
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .trigger:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .trigger.triggerDangerous:not(:disabled) {

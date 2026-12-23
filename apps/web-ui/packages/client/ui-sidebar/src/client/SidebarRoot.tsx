@@ -28,10 +28,8 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { ChevronDown, PanelLeft, SquarePen } from "lucide-react";
 import {
-  IconNewChatOutlineMedium,
-  IconNewChatOutlineRegular,
-  IconPanelLeftOutlineRegular,
   isDarwinDesktop,
   ShortcutKeys,
   Tooltip,
@@ -44,10 +42,8 @@ import type {
   SidebarRootInjected,
   SidebarSectionOwnerProps,
 } from "./contract/slots.ts";
-import {
-  NavigationVisibilityContextMenu,
-  SidebarPeekContextMenu,
-} from "./NavigationVisibility.tsx";
+import { HistoryNavigation } from "./HistoryNavigation.tsx";
+import { NavigationVisibilityContextMenu } from "./NavigationVisibility.tsx";
 import css from "./SidebarRoot.module.css";
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
@@ -105,6 +101,7 @@ function PanelNavigationRow({
   icon: ReactNode;
   onClick: () => void;
 }) {
+  const phoneSidebar = usePhoneSidebar();
   return (
     <Tooltip label={label} delayMs={500} disabled={wide}>
       <button
@@ -113,7 +110,10 @@ function PanelNavigationRow({
         data-sidebar-entry={entryId}
         aria-label={label}
         aria-current={active ? "page" : undefined}
-        onClick={onClick}
+        onClick={() => {
+          phoneSidebar?.close();
+          onClick();
+        }}
       >
         <span className={css.panelGlyph} aria-hidden="true">
           {icon}
@@ -134,7 +134,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
       wide={wide}
       active={active}
       icon={renderSlot("sidebar.panellist", { size: wide ? 16 : 18, active }, { only: id })}
-      onClick={() => selectPanel(id)}
+      onClick={() => selectPanel(active ? null : id)}
     />
   );
 }
@@ -146,17 +146,17 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
  */
 export function SidebarRoot({
   collapsed,
-  peeking = false,
   width,
   startSession,
   toggleSidebar,
   selectPanel,
   toggleHiddenEntry,
-  toggleSidebarPeek,
+  goBack,
+  goForward,
+  useNavigationHistory,
   usePanels,
   usePrimaryActions,
   useHiddenEntries,
-  useSidebarPeekEnabled,
   useShortcuts,
   usePanelInfo,
   t,
@@ -165,49 +165,31 @@ export function SidebarRoot({
   const panels = usePanels((snapshot) => snapshot);
   const primaryActions = usePrimaryActions((snapshot) => snapshot);
   const hiddenEntries = useHiddenEntries((snapshot) => snapshot);
-  const sidebarPeekEnabled = useSidebarPeekEnabled((enabled) => enabled);
   const navigationEntries = [...panels, ...primaryActions];
   const visiblePanels = panels.filter(({ id }) => !hiddenEntries.has(id));
   const visiblePrimaryActions = primaryActions.filter(({ id }) => !hiddenEntries.has(id));
   const hasVisibleNavEntries = visiblePanels.length > 0 || visiblePrimaryActions.length > 0;
   const phoneSidebar = usePhoneSidebar();
   const [contextMenuPoint, setContextMenuPoint] = useState<DOMRect | null>(null);
-  const [toggleMenuPoint, setToggleMenuPoint] = useState<DOMRect | null>(null);
   const closeContextMenu = useCallback((): void => {
     setContextMenuPoint(null);
   }, []);
-  const closeToggleMenu = useCallback((): void => {
-    setToggleMenuPoint(null);
-  }, []);
   const handleNavContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
-    if (phoneSidebar !== null) return;
+    if (phoneSidebar !== null || navigationEntries.length === 0) return;
     event.preventDefault();
-    setToggleMenuPoint(null);
     setContextMenuPoint(new DOMRect(event.clientX, event.clientY, 0, 0));
   };
-  const handleToggleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>): void => {
-    if (phoneSidebar !== null) return;
-    event.preventDefault();
-    event.stopPropagation();
-    setContextMenuPoint(null);
-    setToggleMenuPoint(new DOMRect(event.clientX, event.clientY, 0, 0));
-  };
   useEffect(() => {
-    if (phoneSidebar !== null && (contextMenuPoint !== null || toggleMenuPoint !== null)) {
+    if (phoneSidebar !== null && contextMenuPoint !== null) {
       setContextMenuPoint(null);
-      setToggleMenuPoint(null);
     }
-  }, [phoneSidebar, contextMenuPoint, toggleMenuPoint]);
+  }, [phoneSidebar, contextMenuPoint]);
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "sidebar.left.toggle"));
   const newShortcut = useShortcuts((rows) => rows.find((row) => row.id === "session.new"));
   const toggleLabel = collapsed ? t("toggle.open") : t("toggle.collapse");
   // Wide content stays mounted while the collapse animates (fading via
   // .collapsed .wide), unmounts at settle, and remounts right away on expand.
-  // Hover Peek renders wide immediately while collapsed and returns straight to
-  // the settled rail when peek closes (skipping the regular collapse crossfade).
-  const effectiveCollapsed = collapsed && !peeking;
-  const wasPeeking = useRef(peeking);
-  const [settled, setSettled] = useState(effectiveCollapsed);
+  const [settled, setSettled] = useState(collapsed);
   const [panelsExpanded, setPanelsExpanded] = useState<boolean>(() => readPanelsExpanded());
   const togglePanelsExpanded = (): void => {
     setPanelsExpanded((prev) => {
@@ -221,14 +203,8 @@ export function SidebarRoot({
     });
   };
   useEffect(() => {
-    const exitingPeek = wasPeeking.current && !peeking && collapsed;
-    wasPeeking.current = peeking;
-    if (!effectiveCollapsed) {
+    if (!collapsed) {
       setSettled(false);
-      return;
-    }
-    if (exitingPeek) {
-      setSettled(true);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -237,28 +213,23 @@ export function SidebarRoot({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [collapsed, effectiveCollapsed, peeking]);
+  }, [collapsed]);
   const windowsTitlebar = document.documentElement.hasAttribute("data-windows-titlebar");
-  const wide = peeking
-    ? true
-    : windowsTitlebar
-      ? !effectiveCollapsed
-      : !effectiveCollapsed || !settled;
+  const wide = windowsTitlebar ? !collapsed : !collapsed || !settled;
   // The Windows caption menus occupy the strip to the right of these controls
   // (that is what --dsh-windows-menu-start reserves), so a right-side bubble
   // lands under their text. Below the caption is the only clear side.
   const captionTooltipSide = windowsTitlebar ? "bottom" : "right";
-  // Freeze the content at its expanded width while it fades out (effectiveCollapsed
+  // Freeze the content at its expanded width while it fades out (collapsed
   // && wide): the sliding column then clips it instead of reflowing it. The
   // rail layout (.collapsed styles) only applies once the fade settles.
   const lastWideWidth = useRef(width);
-  if (!effectiveCollapsed) lastWideWidth.current = width;
+  if (!collapsed) lastWideWidth.current = width;
 
   // Rail-in only crossfades a live collapse: a refresh straight into the
-  // collapsed state (or exiting Hover Peek) renders the rail statically.
+  // collapsed state renders the rail statically (no delay-hidden icons).
   const everWide = useRef(!collapsed);
   if (!collapsed) everWide.current = true;
-  if (peeking) everWide.current = false;
 
   // Scrollbars in the column follow the pointer (.quietBars rebinds them
   // away): drawn while it is inside, and for SCROLLBAR_LINGER_MS after it
@@ -424,28 +395,49 @@ export function SidebarRoot({
         onClick={() => {
           toggleSidebar();
         }}
-        onContextMenu={handleToggleContextMenu}
       >
-        <IconPanelLeftOutlineRegular
+        <PanelLeft
           className={css.panelIcon}
-          size={wide || windowsTitlebar ? 16 : 18}
+          size={wide || windowsTitlebar ? 15 : 17}
+          strokeWidth={1.7}
+          aria-hidden="true"
         />
         {!wide && renderSlot("sidebar.toggle.badge", {})}
       </button>
     </Tooltip>
   );
 
+  // Back/Forward ride the toggle's row: the macOS strip beside the traffic
+  // lights, the Windows caption row, or the expanded browser logo row. The
+  // browser's collapsed rail and compact (< 180px) sidebar have no room and
+  // keep the shortcuts and mouse buttons; the phone drawer leaves Back to the
+  // system gesture.
+  const history = (className: string) =>
+    phoneSidebar === null && (
+      <HistoryNavigation
+        className={className}
+        goBack={goBack}
+        goForward={goForward}
+        useNavigationHistory={useNavigationHistory}
+        useShortcuts={useShortcuts}
+        t={t}
+        tooltipSide="bottom"
+      />
+    );
+
+  const expandedWidth = collapsed ? lastWideWidth.current : width;
   return (
     <div
       ref={column}
       className={clsx(
         css.root,
         !wide && css.collapsed,
+        wide && expandedWidth < 180 && css.compact,
         !wide && everWide.current && css.railIn,
-        effectiveCollapsed && wide && css.fading,
+        collapsed && wide && css.fading,
         !pointerInside && css.quietBars,
       )}
-      style={wide ? { width: effectiveCollapsed ? lastWideWidth.current : width } : undefined}
+      style={wide ? { width: expandedWidth } : undefined}
       onPointerEnter={() => {
         cancelLinger();
         setPointerInside(true);
@@ -453,14 +445,17 @@ export function SidebarRoot({
       onPointerLeave={() => {
         armLinger();
       }}
-      data-sidebar-peeking={peeking ? "true" : undefined}
       data-cx-region="sidebar"
     >
+      <div className={css.hostSwitchProgress} aria-hidden="true">
+        <span className={css.hostSwitchProgressBar} />
+      </div>
       {/* macOS hiddenInset titlebar: the strip shares the row with the
           traffic lights and keeps the toggle at the sidebar's top-right. */}
       {darwinDesktop && (
         <div className={css.topStrip} data-window-drag>
           {toggle}
+          {history(css.topStripHistory)}
         </div>
       )}
       <div className={css.logoRow} data-window-drag>
@@ -508,6 +503,7 @@ export function SidebarRoot({
               </button>
             );
           })()}
+        {!darwinDesktop && (windowsTitlebar || wide) && history(css.logoRowHistory)}
         {!darwinDesktop && toggle}
       </div>
 
@@ -538,11 +534,11 @@ export function SidebarRoot({
           >
             <span className={css.newSessionLabelMask}>
               <span className={css.newSessionContent}>
-                {wide ? (
-                  <IconNewChatOutlineMedium size={18} />
-                ) : (
-                  <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />
-                )}
+                <SquarePen
+                  size={wide ? 16 : windowsTitlebar ? 15 : 17}
+                  strokeWidth={1.85}
+                  aria-hidden="true"
+                />
                 {wide && (
                   <span className={clsx(css.newSessionLabel, css.wide)}>{t("session.new")}</span>
                 )}
@@ -564,25 +560,15 @@ export function SidebarRoot({
               aria-expanded={panelsExpanded}
               onClick={togglePanelsExpanded}
             >
-              <svg
+              <ChevronDown
                 className={clsx(
                   css.panelToggleChevron,
                   panelsExpanded && css.panelToggleChevronOpen,
                 )}
-                width="14"
-                height="14"
-                viewBox="0 0 14 14"
-                fill="none"
+                size={13}
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                <path
-                  d="M3.75 5.5L7 8.75L10.25 5.5"
-                  stroke="currentColor"
-                  strokeWidth="1.45"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              />
             </button>
           </Tooltip>
         )}
@@ -695,18 +681,6 @@ export function SidebarRoot({
         onToggle={toggleHiddenEntry}
         onClose={closeContextMenu}
         heading={t("panels.customizeHeading")}
-        hoverPeek={{
-          enabled: sidebarPeekEnabled,
-          label: t("peek.toggle"),
-          onToggle: toggleSidebarPeek,
-        }}
-      />
-      <SidebarPeekContextMenu
-        point={phoneSidebar === null ? toggleMenuPoint : null}
-        enabled={sidebarPeekEnabled}
-        label={t("peek.toggle")}
-        onToggle={toggleSidebarPeek}
-        onClose={closeToggleMenu}
       />
 
       {/* The browsing region fills the column between the controls and the

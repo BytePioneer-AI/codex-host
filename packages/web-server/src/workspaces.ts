@@ -2,8 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   THREAD_SECTION_CAPABILITY,
   desktopProjectPathKey,
@@ -15,6 +14,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { nativeProjectRootOwners } from "./ch-project-groups.ts";
+import { expandHomePath } from "./data-paths.ts";
 import { type DataDir, requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
 
@@ -176,7 +176,7 @@ function mergeDisplayOrder(
 }
 
 function workspacePath(path: string): string {
-  const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
+  const expanded = expandHomePath(path);
   if (!isAbsolute(expanded))
     throw new RpcError("workspace/invalid-path", `Workspace path must be absolute: ${path}`, {
       path,
@@ -858,6 +858,7 @@ export class Workspaces {
   private referenceThreadSections: ThreadSectionView[] = [];
   private legacyThreadSections: ThreadSectionView[] = [];
   private referenceThreadSectionsV1: true | undefined;
+  private referenceThreadSectionsComplete = false;
   private referenceSectionWorkspaceIdsDirty = false;
 
   hasThreadSection(id: string): boolean {
@@ -881,7 +882,7 @@ export class Workspaces {
   ): void {
     if (!sections) {
       this.officialThreadSectionsV1 = undefined;
-      this.publishProjectSections();
+      this.publishProjectSections(false);
       return;
     }
     const paths = this.nativeWorkspaces
@@ -944,7 +945,12 @@ export class Workspaces {
     this.officialThreadSections = next;
     this.referenceSectionWorkspaceIdsDirty = false;
     this.officialThreadSectionsV1 = threadSectionsV1;
-    this.publishProjectSections();
+    this.publishProjectSections(threadSectionsV1 === true && !officialUnavailable);
+  }
+
+  /** Keep the last projection during a failed read without confirming deletions. */
+  invalidateThreadSectionCatalog(): void {
+    if (this.referenceThreadSectionsComplete) this.publishProjectSections(false);
   }
 
   /** Removes persisted workspace section placements/order for an explicitly deleted section. */
@@ -996,6 +1002,7 @@ export class Workspaces {
     sections: ReadonlyArray<Omit<ThreadSectionView, "workspaceIds">>,
     threadSectionsV1: true | undefined,
     movedId?: string,
+    officialUnavailable = false,
   ): boolean {
     const current = this.officialThreadSections ?? [];
     if (
@@ -1031,11 +1038,13 @@ export class Workspaces {
       const workspaceIds = current[i]?.workspaceIds;
       return workspaceIds === undefined ? section : { ...section, workspaceIds };
     });
-    this.publishProjectSections();
+    this.publishProjectSections(threadSectionsV1 === true && !officialUnavailable);
     return true;
   }
 
-  private publishProjectSections(): void {
+  private publishProjectSections(
+    threadSectionsComplete = this.referenceThreadSectionsComplete,
+  ): void {
     const official = this.officialThreadSections ?? [];
     const registered = this.localWorkspaceIds();
     const rawOverrides = this.state.projectSectionOverrides;
@@ -1081,18 +1090,21 @@ export class Workspaces {
     const projected = threadSectionsV1 ? next : legacy;
     if (
       threadSectionsV1 === this.referenceThreadSectionsV1 &&
+      threadSectionsComplete === this.referenceThreadSectionsComplete &&
       JSON.stringify(projected) === JSON.stringify(this.referenceThreadSections)
     )
       return;
     const legacyChanged = JSON.stringify(legacy) !== JSON.stringify(this.legacyThreadSections);
     this.referenceThreadSections = projected;
     this.referenceThreadSectionsV1 = threadSectionsV1;
+    this.referenceThreadSectionsComplete = threadSectionsComplete;
     this.legacyThreadSections = legacy;
     this.broadcast(
       {
         type: "threadSections",
         threadSections: projected,
         ...(threadSectionsV1 ? { [THREAD_SECTION_CAPABILITY]: true } : {}),
+        ...(threadSectionsComplete ? { threadSectionsComplete: true } : {}),
       },
       true,
     );
@@ -1987,18 +1999,43 @@ export class Workspaces {
       );
       if (native) return native;
       const workspace = this.require(request.workspaceId);
-      for (const other of this.state.items) {
-        if (other !== workspace && other.sessionIds.includes(request.sessionId)) {
-          other.sessionIds = other.sessionIds.filter((id) => id !== request.sessionId);
-          this.touch(other);
+      if (!this.state.items.includes(workspace))
+        throw new RpcError(
+          "workspace/not-found",
+          `Unknown local workspace ${request.workspaceId}`,
+          {
+            workspaceId: request.workspaceId,
+          },
+        );
+      const updatedAt = new Date().toISOString();
+      const updates = new Map<WorkspaceView, WorkspaceView>();
+      for (const item of this.state.items) {
+        if (item === workspace) {
+          updates.set(item, {
+            ...item,
+            sessionIds: insertSessionId(
+              item.sessionIds,
+              request.sessionId,
+              request.beforeSessionId,
+            ),
+            updatedAt,
+          });
+        } else if (item.sessionIds.includes(request.sessionId)) {
+          updates.set(item, {
+            ...item,
+            sessionIds: item.sessionIds.filter((id) => id !== request.sessionId),
+            updatedAt,
+          });
         }
       }
-      workspace.sessionIds = insertSessionId(
-        workspace.sessionIds,
-        request.sessionId,
-        request.beforeSessionId,
-      );
-      this.touch(workspace);
+      const before = this.list().map((item) => ({ ...item }));
+      this.data.writeJson(FILE, {
+        ...this.state,
+        items: this.state.items.map((item) => updates.get(item) ?? item),
+      });
+      // Keep existing Workspace references current after the complete move is saved.
+      for (const [item, next] of updates) Object.assign(item, next);
+      this.publishWorkspaceChanges(before);
       return { workspace };
     });
     const setMembership =
@@ -2045,6 +2082,9 @@ export class Workspaces {
           threadSections: capable ? this.referenceThreadSections : this.legacyThreadSections,
           ...(capable && this.referenceThreadSectionsV1
             ? { [THREAD_SECTION_CAPABILITY]: true }
+            : {}),
+          ...(capable && this.referenceThreadSectionsComplete
+            ? { threadSectionsComplete: true }
             : {}),
           archivedSessionIds: this.archivedSessionIds(),
           ...(this.referenceOnlyDefault ? { canStartProjectless: true } : {}),

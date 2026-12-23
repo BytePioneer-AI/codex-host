@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -11,6 +11,7 @@ import {
   isGrokMethodNotFound,
   parseGrokForkResponse,
 } from "../src/grok-fork.js";
+import { writeUnifiedGrokSession } from "./unified-storage-fixture.js";
 
 describe("Grok Fork ACP envelope", () => {
   it("uses the underscore-prefixed wire method and camelCase params", () => {
@@ -113,5 +114,53 @@ describe("Grok Fork ACP envelope", () => {
       cwd: path.resolve(cwd),
       sourceWorkspaceDir: path.resolve("/original/workspace"),
     });
+    await rm(grokHome, { recursive: true, force: true });
+  });
+
+  it("locates a Grok 2.0.x unified Native Session cwd from agent-host/sessions/<id>/meta.json", async () => {
+    const grokHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-grok-locate-unified-"));
+    try {
+      const sessionId = "01a0locate-2000-7000-8000-000000000002";
+      const cwd = "/source/unified-project";
+      await writeUnifiedGrokSession(grokHome, {
+        cwd,
+        sessionId,
+        turns: [{ promptId: "p-1", userText: "Hello", assistantText: "World" }],
+      });
+      await expect(
+        locateGrokNativeSession({ environment: { GROK_HOME: grokHome } }, sessionId),
+      ).resolves.toEqual({
+        cwd: path.resolve(cwd),
+      });
+
+      // Same workspace in both legacy and unified deduplicates without ambiguity.
+      await mkdir(
+        path.join(grokHome, "sessions", encodeURIComponent(path.resolve(cwd)), sessionId),
+        {
+          recursive: true,
+        },
+      );
+      await writeFile(
+        path.join(
+          grokHome,
+          "sessions",
+          encodeURIComponent(path.resolve(cwd)),
+          sessionId,
+          "summary.json",
+        ),
+        JSON.stringify({
+          info: { id: sessionId, cwd },
+          source_workspace_dir: "/original/unified-workspace",
+        }),
+      );
+      await expect(
+        locateGrokNativeSession({ environment: { GROK_HOME: grokHome } }, sessionId),
+      ).resolves.toEqual({
+        cwd: path.resolve(cwd),
+        sourceWorkspaceDir: path.resolve("/original/unified-workspace"),
+      });
+    } finally {
+      await rm(grokHome, { recursive: true, force: true });
+    }
   });
 });

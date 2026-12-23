@@ -161,7 +161,7 @@ submitted as Host text Turns.
 
 DeepSeek declares exactly `/compact`, `/dsh-goal`, and `/plan` in its static Adapter catalog, for both new and existing Threads. Neither catalog display nor command admission queries native `commands/list`. Execution retains ID, argument, busy-state, cancellation, and native-result validation; an unsupported native deployment reports its execution error rather than being probed beforehand. Native `feedback`, `permission`, `export`, the Client-side `/model`, and unknown commands are not exposed through this surface.
 
-DeepSeek has been tested with `0.1.7-rc.1`, `0.1.7-rc.2`, `0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.1`, `0.2.1-rc.2`, `0.2.1-rc.3`, `0.2.1-rc.4`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5` and `0.3.0-rc.1`; versions below `0.1.7-rc.1` are rejected as `unsupported` before the managed Web starts, and other SemVer versions from `0.1.7-rc.1` on may attempt native protocol validation. The Adapter sends `submittedAttachments: []` with `commands/execute`; this native argument does not add attachment input or native descriptor discovery to the public command surface.
+DeepSeek has been tested with `0.1.7-rc.1`, `0.1.7-rc.2`, `0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.1`, `0.2.1-rc.2`, `0.2.1-rc.3`, `0.2.1-rc.4`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2` and `0.3.0-rc.3`; versions below `0.1.7-rc.1` are rejected as `unsupported` before the managed Web starts, and other SemVer versions from `0.1.7-rc.1` on may attempt native protocol validation. The Adapter sends `submittedAttachments: []` with `commands/execute`; this native argument does not add attachment input or native descriptor discovery to the public command surface.
 
 OpenCode exposes only the fixed `/compact` command, implemented through native Session summarization. Dynamic native command discovery and execution are not part of its Host integration.
 
@@ -234,7 +234,11 @@ prompt/queue/Steer path; after Web attachment context is prepared, the existing 
 matching. File and image context therefore remains in the command arguments instead of
 hiding a plain slash token behind `# Files mentioned by the user`. Internal argument
 spaces, tabs and indentation are preserved; carrier separators follow the existing Host
-normalization. Copy and saved drafts retain the carrier, and undo/removal stays local.
+normalization. Official Codex native Skill carriers (`$skill`) are restored in place
+instead: every distinct mentioned Skill is resolved from one workspace `skills/list` call
+and appended as a native `type: "skill"` input, and the submission is rejected if any
+mentioned Skill is unavailable. Copy and saved drafts retain the carrier, and
+undo/removal stays local.
 Manual `/compact arguments` retains that ordinary submission behavior. Web neither registers
 native entries with the DSH interface command executor nor reads Skill bodies.
 

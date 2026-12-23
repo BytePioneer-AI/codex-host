@@ -469,6 +469,12 @@ const workspaceRemote = defineClientRemote("@deepseek-ai/dsh-api-workspace-contr
     service: "workspaceController",
     params: ["request"],
   },
+  {
+    namespace: "workspace",
+    method: "reorderPinnedSession",
+    service: "workspaceController",
+    params: ["request"],
+  },
   { namespace: "workspace", method: "rename", service: "workspaceController", params: ["request"] },
   {
     namespace: "workspace",

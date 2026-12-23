@@ -81,6 +81,69 @@ func TestLinkSubcommand(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "tls-key.pem")); err != nil {
 		t.Fatalf("expected persisted tls-key.pem: %v", err)
 	}
+
+	// ACME --tls-domain mode: defaults to https://<domain> with no pin and no self-signed cert creation.
+	acmeDir := t.TempDir()
+	stdout.Reset()
+	stderr.Reset()
+	err = run([]string{
+		"link",
+		"--data-dir", acmeDir,
+		"--tls-domain", "Relay.Example.COM",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("run link (--tls-domain): %v (stderr=%s)", err, stderr.String())
+	}
+	link3 := strings.TrimSpace(stdout.String())
+	u3, err := url.Parse(link3)
+	if err != nil {
+		t.Fatalf("parse link3: %v", err)
+	}
+	if u3.Scheme != "https" || u3.Host != "relay.example.com" || u3.Path != "" {
+		t.Fatalf("unexpected base URL in link3: %q", link3)
+	}
+	frag3, err := url.ParseQuery(u3.Fragment)
+	if err != nil {
+		t.Fatalf("parse fragment3: %v", err)
+	}
+	if !strings.HasPrefix(frag3.Get("accessKey"), relay.AccessKeyPrefix) {
+		t.Fatalf("expected accessKey in fragment3, got %q", u3.Fragment)
+	}
+	if frag3.Get("pin") != "" {
+		t.Fatalf("did not expect pin with --tls-domain, got %q", frag3.Get("pin"))
+	}
+	if _, err := os.Stat(filepath.Join(acmeDir, "tls-cert.pem")); !os.IsNotExist(err) {
+		t.Fatalf("did not expect self-signed tls-cert.pem in --tls-domain mode")
+	}
+
+	// ACME --tls-domain mode with non-443 --listen preserves custom port.
+	stdout.Reset()
+	stderr.Reset()
+	err = run([]string{
+		"link",
+		"--data-dir", acmeDir,
+		"--tls-domain", "relay.example.com",
+		"--listen", ":8443",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("run link (--tls-domain custom port): %v (stderr=%s)", err, stderr.String())
+	}
+	link4 := strings.TrimSpace(stdout.String())
+	if !strings.HasPrefix(link4, "https://relay.example.com:8443#accessKey=") {
+		t.Fatalf("unexpected link4: %q", link4)
+	}
+
+	// Mutually exclusive TLS flags rejected in link subcommand.
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{
+		"link",
+		"--data-dir", acmeDir,
+		"--tls-domain", "relay.example.com",
+		"--tls-self-signed",
+	}, &stdout, &stderr); err == nil {
+		t.Fatalf("expected error for mutually exclusive --tls-domain and --tls-self-signed in link")
+	}
 }
 
 func TestServeFlagValidation(t *testing.T) {
@@ -88,6 +151,9 @@ func TestServeFlagValidation(t *testing.T) {
 		{"--monthly-quota", "-10GB"},
 		{"--daily-quota", "10XB"},
 		{"--rate", "bad"},
+		{"--soft-max-conns", "-1"},
+		{"--soft-bandwidth", "-3Mbps"},
+		{"--soft-bandwidth", "not-a-rate"},
 		{"--billing-day", "0"},
 		{"--billing-day", "29"},
 		{"--open", "--data-dir", t.TempDir(), "--status-path", "/v2/status"},
@@ -97,6 +163,12 @@ func TestServeFlagValidation(t *testing.T) {
 		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "[::]:8444"},
 		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "10.0.0.5:8444"},
 		{"--open", "--data-dir", t.TempDir(), "--admin-listen", "admin.example.com:8444"},
+		{"--open", "--data-dir", t.TempDir(), "--tls-domain", "relay.example.com", "--tls-self-signed"},
+		{"--open", "--data-dir", t.TempDir(), "--tls-domain", "relay.example.com", "--tls-cert", "/tmp/c", "--tls-key", "/tmp/k"},
+		{"--open", "--data-dir", t.TempDir(), "--tls-self-signed", "--tls-cert", "/tmp/c", "--tls-key", "/tmp/k"},
+		{"--open", "--data-dir", t.TempDir(), "--tls-domain", "198.51.100.10"},
+		{"--open", "--data-dir", t.TempDir(), "--tls-domain", "relay.example.com", "--acme-http-listen", "bad-addr"},
+		{"--open", "--data-dir", t.TempDir(), "--tls-domain", "relay.example.com", "--listen", ":80", "--acme-http-listen", ":80"},
 	}
 	for _, args := range cases {
 		var stdout, stderr bytes.Buffer

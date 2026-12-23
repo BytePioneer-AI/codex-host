@@ -11,6 +11,8 @@ const TITLEBAR_FOCUS_MAIN_SELECTOR = '[data-app-shell-focus-area="main"]';
 const FLOATING_LEFT_PANEL_SELECTOR = "aside[data-app-shell-floating-left-panel]";
 const DOCKED_LEFT_PANEL_SELECTOR =
   "aside[data-app-shell-left-panel-appearance]:not([data-app-shell-floating-left-panel])";
+const DOCKED_LEFT_PANEL_FALLBACK_SELECTOR = "aside:not([data-app-shell-floating-left-panel])";
+const DOCKED_LEFT_PANEL_CONTENT_SELECTOR = `#app-shell-sidebar, ${SIDEBAR_NAVIGATION_ROOT_SELECTOR}`;
 const ACTIVE_PAGE_SELECTOR = '[data-app-shell-active-page="true"]';
 const INACTIVE_PAGE_SELECTOR =
   '[data-app-shell-active-page="false"], [hidden], [inert], [aria-hidden="true"]';
@@ -482,12 +484,29 @@ export function findSidebarNavListInsertionPoint(
   return null;
 }
 
-export function findDockedLeftPanel(ownerDocument: Document): HTMLElement | null {
+function pickDockedLeftPanel(
+  candidates: Iterable<HTMLElement>,
+  predicate?: (panel: HTMLElement) => boolean,
+): HTMLElement | null {
   let fallback: HTMLElement | null = null;
-  for (const panel of ownerDocument.querySelectorAll<HTMLElement>(DOCKED_LEFT_PANEL_SELECTOR)) {
+  for (const panel of candidates) {
     if (!isVisibleBox(panel) || panel.closest(INACTIVE_PAGE_SELECTOR)) continue;
+    if (predicate && !predicate(panel)) continue;
     if (panel.closest(ACTIVE_PAGE_SELECTOR)) return panel;
     fallback ??= panel;
   }
   return fallback;
+}
+
+export function findDockedLeftPanel(ownerDocument: Document): HTMLElement | null {
+  const legacy = pickDockedLeftPanel(
+    ownerDocument.querySelectorAll<HTMLElement>(DOCKED_LEFT_PANEL_SELECTOR),
+  );
+  if (legacy) return legacy;
+  return pickDockedLeftPanel(
+    ownerDocument.querySelectorAll<HTMLElement>(DOCKED_LEFT_PANEL_FALLBACK_SELECTOR),
+    (panel) =>
+      panel.matches(DOCKED_LEFT_PANEL_CONTENT_SELECTOR) ||
+      panel.querySelector(DOCKED_LEFT_PANEL_CONTENT_SELECTOR) !== null,
+  );
 }

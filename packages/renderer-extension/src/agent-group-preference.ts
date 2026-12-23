@@ -165,8 +165,52 @@ export function createAgentGroupPreferenceStore(
     },
   };
 }
-let sharedStore: AgentGroupPreferenceStore | null = null;
+// Each Host owns its own `harness-display-settings-v1.json`, so each Host has its own store.
+const hostStores = new Map<string, AgentGroupPreferenceStore>();
+export function getAgentGroupPreferenceStore(hostId = "local"): AgentGroupPreferenceStore {
+  let store = hostStores.get(hostId);
+  if (!store) {
+    store = createAgentGroupPreferenceStore();
+    hostStores.set(hostId, store);
+    store.subscribe(() => {
+      if (hostId === composerHostId) notifyComposerStore();
+    });
+  }
+  return store;
+}
+
+let composerHostId = "local";
+const composerListeners = new Set<() => void>();
+function notifyComposerStore(): void {
+  for (const listener of [...composerListeners]) listener();
+}
+/** Points the shared store at the Composer's Host; the local Host when none is connected. */
+export function setComposerAgentGroupHost(hostId: string): void {
+  if (hostId === composerHostId) return;
+  composerHostId = hostId;
+  notifyComposerStore();
+}
+
+const current = () => getAgentGroupPreferenceStore(composerHostId);
+const composerStore: AgentGroupPreferenceStore = {
+  list: (notInstalled, catalog) => current().list(notInstalled, catalog),
+  sectionOf: (agent, notInstalled) => current().sectionOf(agent, notInstalled),
+  moveAgent: (agent, section, beforeAgent, catalog) =>
+    current().moveAgent(agent, section, beforeAgent, catalog),
+  resetToDefault: () => current().resetToDefault(),
+  subscribe(listener) {
+    composerListeners.add(listener);
+    return () => {
+      composerListeners.delete(listener);
+    };
+  },
+  legacyEntries: () => current().legacyEntries(),
+  replace: (entries) => current().replace(entries),
+  syncStatus: () => current().syncStatus(),
+  setSyncStatus: (status) => current().setSyncStatus(status),
+  setWriter: (writer) => current().setWriter(writer),
+};
+/** Follows the Composer's Host store, so the quick menu shows that Host's order. */
 export function getSharedAgentGroupPreferenceStore(): AgentGroupPreferenceStore {
-  if (!sharedStore) sharedStore = createAgentGroupPreferenceStore();
-  return sharedStore;
+  return composerStore;
 }

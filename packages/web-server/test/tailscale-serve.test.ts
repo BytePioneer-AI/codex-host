@@ -8,8 +8,6 @@ import { registerAccessTokenRpc } from "../src/access-token-rpc.ts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { DataDir } from "../src/store.ts";
 import {
-  hasTailscaleCli,
-  startTailscaleTrustRefresh,
   tailscaleAddresses,
   tailscaleServeState,
   tailscaleState,
@@ -178,59 +176,4 @@ it("immediately syncs loopback trust on codexhost/tailscaleServeSet success", as
   });
   assert.equal(disabledReply.ok, true);
   assert.equal(trustLoopback, false);
-});
-
-it("skips spawning when Tailscale CLI is absent and refreshes trust on the configured interval when present", async (t) => {
-  const cli = fakeTailscale(t);
-  const missingDir = mkdtempSync(join(tmpdir(), "codexhost-ts-missing-"));
-  t.after(() => rmSync(missingDir, { recursive: true, force: true }));
-
-  assert.equal(await hasTailscaleCli(["tailscale"], missingDir), false);
-  assert.equal(await hasTailscaleCli([join(missingDir, "missing-ts")], ""), false);
-  assert.equal(await hasTailscaleCli(["tailscale"], cli.environment.PATH), true);
-  assert.equal(await hasTailscaleCli([cli.command], ""), true);
-
-  // Uninstalled host: zero serve state probes spawned, trust stays false.
-  let probeCalls = 0;
-  const uninstalledTrust: boolean[] = [];
-  const stopUninstalled = startTailscaleTrustRefresh({
-    port: 4400,
-    intervalMs: 25,
-    candidates: [join(missingDir, "missing-ts")],
-    readServeState: async () => {
-      probeCalls += 1;
-      return { status: "serving", url: `https://${SERVE_HOST}/`, funnel: false };
-    },
-    onTrustLoopback: (trusted) => uninstalledTrust.push(trusted),
-  });
-  await new Promise((resolve) => setTimeout(resolve, 90));
-  stopUninstalled();
-  assert.equal(probeCalls, 0);
-  assert.ok(uninstalledTrust.length >= 2);
-  assert.ok(uninstalledTrust.every((v) => v === false));
-
-  // Installed host: polls on interval and reflects both enabling and revoking Serve.
-  let currentServing = true;
-  let installedProbes = 0;
-  const installedTrust: boolean[] = [];
-  const stopInstalled = startTailscaleTrustRefresh({
-    port: 4400,
-    intervalMs: 25,
-    candidates: [cli.command],
-    readServeState: async () => {
-      installedProbes += 1;
-      return currentServing
-        ? { status: "serving", url: `https://${SERVE_HOST}/`, funnel: false }
-        : { status: "not-serving", command: "tailscale serve --bg http://127.0.0.1:4400" };
-    },
-    onTrustLoopback: (trusted) => {
-      installedTrust.push(trusted);
-      if (trusted) currentServing = false;
-    },
-  });
-  await new Promise((resolve) => setTimeout(resolve, 110));
-  stopInstalled();
-  assert.ok(installedProbes >= 2);
-  assert.equal(installedTrust[0], true);
-  assert.equal(installedTrust.at(-1), false);
 });

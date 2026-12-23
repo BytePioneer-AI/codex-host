@@ -1,14 +1,10 @@
-import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import path from "node:path";
-import { promisify } from "node:util";
 import {
   harnessAccountSnapshotSchema,
   type HarnessAccountSnapshot,
 } from "@codexhost/shared-contracts";
 
-const execute = promisify(execFile);
+import { readCursorAccessToken } from "./cursor-credentials.js";
+
 const ENDPOINT = "https://api2.cursor.sh/aiserver.v1.DashboardService/";
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -65,38 +61,6 @@ export function projectCursorAccountUsage(
   return result.success ? result.data : null;
 }
 
-async function accessToken(environment: NodeJS.ProcessEnv): Promise<string | undefined> {
-  if (environment.CURSOR_API_KEY?.trim() || environment.AGENT_CLI_CREDENTIAL_STORE === "memory")
-    return undefined;
-  if (process.platform === "darwin" && environment.AGENT_CLI_CREDENTIAL_STORE !== "file") {
-    const result = await execute(
-      "/usr/bin/security",
-      ["find-generic-password", "-s", "cursor-access-token", "-a", "cursor-user", "-w"],
-      { timeout: 5000, maxBuffer: 64 * 1024 },
-    );
-    return result.stdout.trim() || undefined;
-  }
-  const home = environment.HOME ?? environment.USERPROFILE ?? homedir();
-  const authPath =
-    process.platform === "darwin"
-      ? path.join(home, ".cursor", "auth.json")
-      : process.platform === "win32"
-        ? path.join(
-            environment.APPDATA ?? path.join(home, "AppData", "Roaming"),
-            "Cursor",
-            "auth.json",
-          )
-        : path.join(
-            environment.XDG_CONFIG_HOME ?? path.join(home, ".config"),
-            "cursor",
-            "auth.json",
-          );
-  const auth = record(JSON.parse(await readFile(authPath, "utf8")));
-  return typeof auth.accessToken === "string" && auth.accessToken.trim()
-    ? auth.accessToken
-    : undefined;
-}
-
 export async function fetchCursorAccount(
   input: {
     environment?: NodeJS.ProcessEnv;
@@ -111,7 +75,7 @@ export async function fetchCursorAccount(
       return null;
     const token = await (input.readAccessToken
       ? input.readAccessToken()
-      : accessToken(environment));
+      : readCursorAccessToken(environment));
     if (!token) return null;
     const signal = input.signal
       ? AbortSignal.any([input.signal, AbortSignal.timeout(10_000)])

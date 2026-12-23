@@ -104,6 +104,49 @@ describe("delegation snapshot", () => {
       expect(snapshot).not.toHaveProperty(field);
   });
 
+  it("projects Role identity when present and omits it without a Role", () => {
+    const snapshot = projectDelegationThreadSnapshot({
+      ...input,
+      view: "result",
+      roleSnapshot: {
+        slug: "reviewer",
+        name: "Reviewer",
+        avatar: "builtin:reviewer-otter",
+        accentColor: "sage",
+      },
+    });
+    expect(snapshot).toMatchObject({ roleSlug: "reviewer", roleName: "Reviewer" });
+
+    const fromThread = projectDelegationThreadSnapshot({
+      ...input,
+      view: "result",
+      thread: { ...input.thread, roleSnapshot: { slug: "lead", name: "Lead" } },
+    });
+    expect(fromThread).toMatchObject({ roleSlug: "lead", roleName: "Lead" });
+
+    const partial = projectDelegationThreadSnapshot({
+      ...input,
+      view: "result",
+      roleSnapshot: { slug: "reviewer", name: "   " },
+    });
+    expect(partial).toMatchObject({ roleSlug: "reviewer" });
+    expect(partial).not.toHaveProperty("roleName");
+
+    const nameOnly = projectDelegationThreadSnapshot({
+      ...input,
+      view: "result",
+      roleSnapshot: { name: "Reviewer" },
+    });
+    expect(nameOnly).toMatchObject({ roleName: "Reviewer" });
+    expect(nameOnly).not.toHaveProperty("roleSlug");
+
+    const plain = projectDelegationThreadSnapshot({ ...input, view: "result" });
+    expect(plain).not.toHaveProperty("roleSlug");
+    expect(plain).not.toHaveProperty("roleName");
+    expect(JSON.parse(JSON.stringify(plain))).not.toHaveProperty("roleSlug");
+    expect(JSON.parse(JSON.stringify(plain))).not.toHaveProperty("roleName");
+  });
+
   it("returns only user input and the final reply in a whole Turn", () => {
     const snapshot = projectDelegationThreadSnapshot({
       ...input,

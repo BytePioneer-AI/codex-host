@@ -1,5 +1,5 @@
 import { localizeHarnessPresentation } from "./harness-presentation-pure.js";
-import type { AccountCreditsSnapshot } from "./thread-usage.js";
+import type { AccountCreditBalance, AccountCreditsSnapshot } from "./thread-usage.js";
 
 type CreditsWindow = {
   [K in "label" | "periodType" | "scope" | "localizations"]?: AccountCreditsSnapshot[K] | undefined;
@@ -65,18 +65,22 @@ export function groupAccountCreditsWindows(
   groupedPeriodLabel: (period: AccountCreditsSnapshot["periodType"]) => string = periodLabel,
 ): AccountCreditsPresentedSection[] {
   const entries = [
-    {
-      label: credits.label,
-      periodType: credits.periodType,
-      scope: credits.scope,
-      localizations: credits.localizations,
-      usedPercent: credits.usedPercent,
-      used: credits.used,
-      limit: credits.limit,
-      unit: credits.unit,
-      resetsAt: credits.resetsAt,
-      isPrimary: true,
-    },
+    ...(credits.usedPercent !== undefined
+      ? [
+          {
+            label: credits.label,
+            periodType: credits.periodType,
+            scope: credits.scope,
+            localizations: credits.localizations,
+            usedPercent: credits.usedPercent,
+            used: credits.used,
+            limit: credits.limit,
+            unit: credits.unit,
+            resetsAt: credits.resetsAt,
+            isPrimary: true,
+          },
+        ]
+      : []),
     ...(credits.productUsage ?? []).map((item) => ({
       product: item.product,
       periodType: item.periodType,
@@ -236,4 +240,35 @@ export function formatAccountCreditsCompactExpiry(
   if (minutes === 0) return chinese ? "即将到期" : "expires soon";
   const compact = compactDurationText(minutes);
   return chinese ? `${compact} 后到期` : `in ${compact}`;
+}
+
+/**
+ * Formats a coexisting credit balance (such as Codex Credits) for display:
+ * - `unlimited: true` -> "无限额度" / "Unlimited"
+ * - `balance: null` (shared workspace pool) -> "可用" / "Available"
+ * - positive number -> rounded-up whole integer with thousands separators (e.g. `62,104`)
+ * - absent or non-positive -> `null` (caller hides the readout)
+ */
+export function formatAccountCreditBalance(
+  creditBalance: AccountCreditBalance | null | undefined,
+  locale: string,
+): string | null {
+  if (!creditBalance) return null;
+  const chinese = isChineseLocale(locale);
+  if (creditBalance.unlimited === true) {
+    return chinese ? "无限额度" : "Unlimited";
+  }
+  if (creditBalance.balance === null) {
+    return chinese ? "可用" : "Available";
+  }
+  if (
+    typeof creditBalance.balance === "number" &&
+    Number.isFinite(creditBalance.balance) &&
+    creditBalance.balance > 0
+  ) {
+    return new Intl.NumberFormat(chinese ? "zh-CN" : "en-US", {
+      maximumFractionDigits: 0,
+    }).format(Math.ceil(creditBalance.balance));
+  }
+  return null;
 }

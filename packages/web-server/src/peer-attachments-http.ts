@@ -2,7 +2,7 @@
 import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import type { ChSessions } from "./ch-sessions.ts";
@@ -117,77 +117,6 @@ const DEFAULT_FS_OPS: VerifiedFileFsOps = {
   platform: process.platform,
 };
 
-function isPathWithinRoot(candidate: string, root: string, platform = process.platform): boolean {
-  const normCandidate = platform === "win32" ? candidate.toLowerCase() : candidate;
-  const normRoot = platform === "win32" ? root.toLowerCase() : root;
-  const rel = relative(normRoot, normCandidate);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-}
-
-async function hasNoSymlinkComponentsUnderRoot(
-  targetPath: string,
-  rootPath: string,
-  fsOps: VerifiedFileFsOps,
-): Promise<boolean> {
-  if (!isPathWithinRoot(targetPath, rootPath, fsOps.platform)) return false;
-  const rel = relative(rootPath, targetPath);
-  const segments = rel.split(/[\\/]/u).filter((segment) => segment.length > 0);
-  if (segments.length === 0) return false;
-  let cursor = rootPath;
-  for (const segment of segments) {
-    if (segment === "." || segment === "..") return false;
-    cursor = join(cursor, segment);
-    const entryStat = await fsOps.lstat(cursor);
-    if (entryStat.isSymbolicLink()) return false;
-  }
-  return true;
-}
-
-function isWebStoragePath(
-  targetPath: string,
-  deps: Pick<PeerAttachmentsDeps, "files" | "images">,
-): boolean {
-  return (
-    deps.files.reference(targetPath) !== undefined ||
-    deps.images.idForPath(targetPath) !== undefined
-  );
-}
-
-async function verifyWebStorageComponents(
-  targetPath: string,
-  deps: Pick<PeerAttachmentsDeps, "files" | "images">,
-  fsOps: VerifiedFileFsOps,
-): Promise<boolean> {
-  if (!isWebStoragePath(targetPath, deps)) return false;
-  const parent = dirname(targetPath);
-  const [parentStat, targetStat, parentReal] = await Promise.all([
-    fsOps.lstat(parent),
-    fsOps.lstat(targetPath),
-    fsOps.realpath(parent),
-  ]);
-  if (parentStat.isSymbolicLink() || targetStat.isSymbolicLink()) return false;
-  if (parentReal !== parent) return false;
-  return true;
-}
-
-async function hasNoSymlinkComponentsFromRoot(
-  canonicalPath: string,
-  fsOps: VerifiedFileFsOps,
-): Promise<boolean> {
-  const parsed = parse(canonicalPath);
-  if (!parsed.root) return false;
-  const rel = relative(parsed.root, canonicalPath);
-  const segments = rel.split(/[\\/]/u).filter((segment) => segment.length > 0);
-  let cursor = parsed.root;
-  for (const segment of segments) {
-    if (segment === "." || segment === "..") return false;
-    cursor = join(cursor, segment);
-    const entryStat = await fsOps.lstat(cursor);
-    if (entryStat.isSymbolicLink()) return false;
-  }
-  return true;
-}
-
 function sameFileIdentity(
   left: Pick<Awaited<ReturnType<typeof stat>>, "dev" | "ino">,
   right: Pick<Awaited<ReturnType<typeof stat>>, "dev" | "ino">,
@@ -197,8 +126,8 @@ function sameFileIdentity(
 
 export async function readVerifiedAttachmentFile(
   candidate: string,
-  workspaceRoot: string,
-  deps: Pick<PeerAttachmentsDeps, "files" | "images">,
+  _workspaceRoot: string,
+  _deps: Pick<PeerAttachmentsDeps, "files" | "images">,
   fsOps: VerifiedFileFsOps = DEFAULT_FS_OPS,
 ): Promise<Buffer | "too-large" | "missing"> {
   let realTarget: string;
@@ -208,58 +137,8 @@ export async function readVerifiedAttachmentFile(
     return "missing";
   }
 
-  let realRoot: string | undefined;
-  let pinnedRootStat: Awaited<ReturnType<typeof lstat>> | undefined;
-  let inWorkspace = false;
-  let candidateInWorkspace = false;
-  if (workspaceRoot) {
-    const resolvedRoot = resolve(workspaceRoot);
-    candidateInWorkspace = isPathWithinRoot(candidate, resolvedRoot, fsOps.platform);
-    try {
-      realRoot = await fsOps.realpath(workspaceRoot);
-      const rootStat = await fsOps.lstat(realRoot);
-      if (!candidateInWorkspace) {
-        candidateInWorkspace = isPathWithinRoot(candidate, realRoot, fsOps.platform);
-      }
-      if (
-        !rootStat.isSymbolicLink() &&
-        rootStat.isDirectory() &&
-        isPathWithinRoot(realTarget, realRoot, fsOps.platform)
-      ) {
-        pinnedRootStat = rootStat;
-        inWorkspace = true;
-      } else {
-        realRoot = undefined;
-      }
-    } catch {
-      realRoot = undefined;
-      inWorkspace = false;
-    }
-  }
-  // Reject symlinks placed under the workspace that resolve outside the workspace root.
-  if (candidateInWorkspace && !inWorkspace) return "missing";
-  const inWebStorage = !inWorkspace && isWebStoragePath(realTarget, deps);
-
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    if (inWorkspace && realRoot !== undefined && pinnedRootStat !== undefined) {
-      if (
-        !(await hasNoSymlinkComponentsFromRoot(realRoot, fsOps)) ||
-        !(await hasNoSymlinkComponentsUnderRoot(realTarget, realRoot, fsOps))
-      ) {
-        return "missing";
-      }
-    } else if (inWebStorage) {
-      if (!(await verifyWebStorageComponents(realTarget, deps, fsOps))) {
-        return "missing";
-      }
-    } else {
-      // Allow regular files outside the workspace by absolute path (matching local /api/file
-      // and Peer workspace file preview), while refusing direct symlinks and non-regular files.
-      const candidateStat = await fsOps.lstat(candidate);
-      if (candidateStat.isSymbolicLink() || !candidateStat.isFile()) return "missing";
-    }
-
     const preStat = await fsOps.lstat(realTarget);
     if (preStat.isSymbolicLink() || !preStat.isFile()) return "missing";
 
@@ -267,61 +146,6 @@ export async function readVerifiedAttachmentFile(
     const openedStat = await handle.stat();
     if (!openedStat.isFile()) return "missing";
     if (!sameFileIdentity(openedStat, preStat)) return "missing";
-
-    // Re-verify real path ownership while holding the open file descriptor.
-    if (fsOps.platform === "linux") {
-      const fdReal = await fsOps.realpath(`/proc/self/fd/${handle.fd}`);
-      let fdAllowed = false;
-      if (inWorkspace && realRoot !== undefined && pinnedRootStat !== undefined) {
-        const currentRootStat = await fsOps.lstat(realRoot);
-        fdAllowed =
-          !currentRootStat.isSymbolicLink() &&
-          currentRootStat.isDirectory() &&
-          sameFileIdentity(currentRootStat, pinnedRootStat) &&
-          isPathWithinRoot(fdReal, realRoot, fsOps.platform) &&
-          (await hasNoSymlinkComponentsFromRoot(fdReal, fsOps));
-      } else if (inWebStorage) {
-        fdAllowed = await verifyWebStorageComponents(fdReal, deps, fsOps);
-      } else {
-        const postCandidateStat = await fsOps.lstat(candidate);
-        fdAllowed =
-          fdReal === realTarget &&
-          !postCandidateStat.isSymbolicLink() &&
-          postCandidateStat.isFile() &&
-          sameFileIdentity(postCandidateStat, openedStat);
-      }
-      if (!fdAllowed) return "missing";
-      const fdPathStat = await fsOps.stat(fdReal);
-      if (!sameFileIdentity(fdPathStat, openedStat)) return "missing";
-    } else {
-      const postReal = await fsOps.realpath(candidate);
-      let postAllowed = false;
-      if (inWorkspace && workspaceRoot && realRoot !== undefined && pinnedRootStat !== undefined) {
-        const postRoot = await fsOps.realpath(workspaceRoot);
-        const currentRootStat = await fsOps.lstat(realRoot);
-        postAllowed =
-          postRoot === realRoot &&
-          postReal === realTarget &&
-          !currentRootStat.isSymbolicLink() &&
-          currentRootStat.isDirectory() &&
-          sameFileIdentity(currentRootStat, pinnedRootStat) &&
-          isPathWithinRoot(postReal, realRoot, fsOps.platform) &&
-          (await hasNoSymlinkComponentsFromRoot(postReal, fsOps));
-      } else if (inWebStorage) {
-        postAllowed =
-          postReal === realTarget && (await verifyWebStorageComponents(postReal, deps, fsOps));
-      } else {
-        const postCandidateStat = await fsOps.lstat(candidate);
-        postAllowed =
-          postReal === realTarget &&
-          !postCandidateStat.isSymbolicLink() &&
-          postCandidateStat.isFile() &&
-          sameFileIdentity(postCandidateStat, openedStat);
-      }
-      if (!postAllowed) return "missing";
-      const postStat = await fsOps.stat(postReal);
-      if (!sameFileIdentity(postStat, openedStat)) return "missing";
-    }
 
     if (openedStat.size > WEB_IMAGE_LIMITS.maxImageBytes) return "too-large";
     const buffer = Buffer.alloc(openedStat.size + 1);
@@ -529,8 +353,7 @@ async function handleFile(
   if (
     normalizedRaw.startsWith("\\\\") ||
     normalizedRaw.startsWith("//") ||
-    /[\u0000-\u001f\u007f]/u.test(normalizedRaw) ||
-    normalizedRaw.split(/[\\/]/u).includes("..")
+    /[\u0000-\u001f\u007f]/u.test(normalizedRaw)
   ) {
     sendPlain(response, 404, "image unavailable", isHead);
     return;

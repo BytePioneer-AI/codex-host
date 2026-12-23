@@ -376,6 +376,68 @@ describe("tool lifecycle and file changes", () => {
       outcome: { status: "failed" },
     });
   });
+  it("unwraps ACP { output, exit_code? } wrappers while preserving other structured rawOutput", () => {
+    const { tools, events } = tracker();
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "cmd-wrapped",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { CommandLine: "echo hi" },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "cmd-wrapped",
+      status: "completed",
+      rawOutput: {
+        output: "Command exited with code 2.\n\nCommand output:\nhi\n",
+        exit_code: 2,
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "cmd-single-key",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { CommandLine: "echo ok" },
+      status: "completed",
+      rawOutput: { output: "ok\n" },
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "structured",
+      name: "custom_tool",
+      status: "completed",
+      rawOutput: { output: "summary", meta: "extra" },
+    });
+    expect(events).toContainEqual({
+      type: "item.updated",
+      turnId,
+      itemId: expect.any(String),
+      update: {
+        type: "output.append",
+        text: "Command exited with code 2.\n\nCommand output:\nhi\n",
+      },
+    });
+    expect(tools.completedSnapshots()[0]?.item).toMatchObject({
+      type: "commandExecution",
+      command: "echo hi",
+      output: "Command exited with code 2.\n\nCommand output:\nhi\n",
+      exitCode: 2,
+    });
+    expect(tools.completedSnapshots()[1]?.item).toMatchObject({
+      type: "commandExecution",
+      command: "echo ok",
+      output: "ok\n",
+      exitCode: 0,
+    });
+    expect(tools.completedSnapshots()[2]?.item).toMatchObject({
+      type: "toolExecution",
+      toolName: "custom_tool",
+      output: { content: [{ type: "text", text: '{"output":"summary","meta":"extra"}' }] },
+    });
+  });
   it("projects ask_question as an active toolExecution item and exposes itemId + raw input for elicitation", () => {
     const { tools, events } = tracker();
     tools.handleToolEvent({
@@ -758,6 +820,219 @@ describe("tool lifecycle and file changes", () => {
     expect(replayed[0]?.items[0]?.item).toMatchObject({
       type: "subagentDelegation",
       subagents: [{ nativeSubagentId: id, background: true, status: "completed" }],
+    });
+  });
+  it("projects single and batch swarm(action=add) workers with split model/effort and keeps non-add actions as tools", () => {
+    const singleId = "52345678-1234-1234-1234-123456789abc";
+    const batchId1 = "62345678-1234-1234-1234-123456789abc";
+    const batchId2 = "72345678-1234-1234-1234-123456789abc";
+    const singleOutput = JSON.stringify({
+      status: "added",
+      name: "opus-reviewer",
+      model: "claude-opus-5-5-high",
+      model_display_name: "Claude Opus 5.5 (High)",
+      conversation_id: singleId,
+      open_board: "Run /swarm board (default shortcut alt+s) to open the live board.",
+      note: "The brief is on the board as #1.",
+    });
+    const batchOutput = JSON.stringify({
+      status: "added",
+      names: ["pt-1", "pt-2"],
+      model: "gemini-pro-orchestrator-neon",
+      conversation_ids: [batchId1, batchId2],
+    });
+    const events: HostEvent[] = [];
+    const spawned = vi.fn();
+    const tools = new AntigravityToolTracker({
+      turnId,
+      cwd,
+      emit: (event) => events.push(event),
+      onSubagentSpawned: spawned,
+      parentConfiguration: { model: "gemini-4-neon", reasoningEffort: "xhigh" },
+      readNativeToolOutput: (toolCallId) =>
+        toolCallId === "swarm-single"
+          ? singleOutput
+          : toolCallId === "swarm-batch"
+            ? batchOutput
+            : undefined,
+    });
+
+    // Non-add swarm actions stay ordinary tools and do not trigger subagent SQLite lookup.
+    for (const action of ["models", "status", "model", "kill", "title"]) {
+      const id = `swarm-${action}`;
+      tools.handleToolEvent({
+        type: "tool.call",
+        toolCallId: id,
+        name: "swarm",
+        title: "Run swarm",
+        args: { action, name: "opus-reviewer" },
+      });
+      expect(
+        tools.needsNativeSubagentLookup({
+          type: "tool.update",
+          toolCallId: id,
+          status: "completed",
+        }),
+      ).toBe(false);
+      tools.handleToolEvent({
+        type: "tool.update",
+        toolCallId: id,
+        status: "completed",
+      });
+    }
+    expect(tools.completedSnapshots().every(({ item }) => item.type === "toolExecution")).toBe(
+      true,
+    );
+
+    // Single swarm worker: splits model+effort, uses roster name, recovers omitted ACP rawOutput.
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "swarm-single",
+      name: "swarm",
+      title: "Run swarm",
+      args: {
+        action: "add",
+        name: "opus-reviewer",
+        model: "claude-opus-5-5-high",
+        brief: "Audit the release plan.",
+      },
+    });
+    expect(
+      tools.needsNativeSubagentLookup({
+        type: "tool.update",
+        toolCallId: "swarm-single",
+        status: "completed",
+      }),
+    ).toBe(true);
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "swarm-single",
+      status: "completed",
+    });
+
+    // Batch swarm workers (tasks/n): emits every worker and does not leak parent effort onto effort-less models.
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "swarm-batch",
+      name: "swarm",
+      title: "Run swarm",
+      args: {
+        action: "add",
+        name: "pt",
+        tasks: ["alpha", "beta"],
+        model: "gemini-pro-orchestrator-neon",
+        brief: "Check assigned slice.",
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "swarm-batch",
+      status: "completed",
+    });
+
+    // Failed add preserves error output as resultSummary without spawning children.
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "swarm-failed",
+      name: "swarm",
+      title: "Run swarm",
+      args: { action: "add", name: "bad-worker", brief: "Do work" },
+      status: "failed",
+      rawOutput: "model unavailable",
+    });
+
+    expect(spawned.mock.calls.map(([id]) => id)).toEqual([singleId, batchId1, batchId2]);
+    const delegations = tools
+      .completedSnapshots()
+      .filter(({ item }) => item.type === "subagentDelegation");
+    expect(delegations).toHaveLength(3);
+    expect(delegations[0]?.item).toEqual({
+      type: "subagentDelegation",
+      itemId: delegations[0]?.item.itemId,
+      operation: "spawn",
+      prompt: "Audit the release plan.",
+      subagents: [
+        {
+          subagentId: singleId,
+          nativeSubagentId: singleId,
+          description: "opus-reviewer",
+          role: "worker",
+          model: "claude-opus-5-5",
+          reasoningEffort: "high",
+          background: true,
+          status: "running",
+        },
+      ],
+    });
+    expect(delegations[1]?.item).toEqual({
+      type: "subagentDelegation",
+      itemId: delegations[1]?.item.itemId,
+      operation: "spawn",
+      prompt: "Check assigned slice.",
+      subagents: [
+        {
+          subagentId: batchId1,
+          nativeSubagentId: batchId1,
+          description: "pt-1",
+          role: "worker",
+          model: "gemini-pro-orchestrator-neon",
+          background: true,
+          status: "running",
+        },
+        {
+          subagentId: batchId2,
+          nativeSubagentId: batchId2,
+          description: "pt-2",
+          role: "worker",
+          model: "gemini-pro-orchestrator-neon",
+          background: true,
+          status: "running",
+        },
+      ],
+    });
+    expect(delegations[2]).toMatchObject({
+      item: {
+        type: "subagentDelegation",
+        subagents: [
+          {
+            subagentId: "swarm-failed",
+            description: "bad-worker",
+            status: "failed",
+            resultSummary: "model unavailable",
+          },
+        ],
+      },
+      outcome: { status: "failed" },
+    });
+
+    // Cold history replay settles swarm workers as completed with deterministic IDs.
+    const replayed = projectReplayedEventsToTurns({
+      nativeSessionId: "parent",
+      cwd,
+      events: [
+        { type: "user.text", text: "/swarm go", nativeTurnIndex: 0 },
+        {
+          type: "tool.call",
+          toolCallId: "swarm-batch",
+          name: "swarm",
+          args: { action: "add", name: "pt", tasks: ["alpha", "beta"], brief: "Check slice." },
+        },
+        {
+          type: "tool.update",
+          toolCallId: "swarm-batch",
+          status: "completed",
+          rawOutput: batchOutput,
+        },
+      ],
+    });
+    expect(replayed[0]?.items[0]?.item).toMatchObject({
+      type: "subagentDelegation",
+      operation: "spawn",
+      prompt: "Check slice.",
+      subagents: [
+        { nativeSubagentId: batchId1, description: "pt-1", status: "completed" },
+        { nativeSubagentId: batchId2, description: "pt-2", status: "completed" },
+      ],
     });
   });
 });

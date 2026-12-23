@@ -93,6 +93,104 @@ interface DiscoveryClient {
   command(method: string, params?: Record<string, unknown>): Promise<unknown>;
 }
 
+const LEXICAL_SCOPE_DESCRIPTION = /^(?:Block|Closure)(?: \(|$)/u;
+
+/** Locate each Controller and its paired app scope across the lexical Block/Closure
+ * scopes of `collectAppStateSnapshot` without inspecting Module or Global scopes. */
+export async function findNativeRpcControllerOwners(
+  client: DiscoveryClient,
+  group: string,
+): Promise<{ controller: string; scope: string }[] | null> {
+  const command = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
+    client.command(method, params) as Promise<T>;
+  const properties = (objectId: string) =>
+    command<Properties>("Runtime.getProperties", { objectId, ownProperties: true });
+  const call = (
+    objectId: string,
+    functionDeclaration: string,
+    args: { value?: unknown; objectId?: string }[] = [],
+  ) =>
+    command<Evaluation>("Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration,
+      arguments: args,
+      objectGroup: group,
+      returnByValue: true,
+    });
+  // Query only async functions in this Realm; inspect only the small lexical
+  // scopes of Desktop's snapshot method, never the large application module scope.
+  const prototype = await command<Evaluation>("Runtime.evaluate", {
+    expression: "Object.getPrototypeOf(async function(){})",
+    objectGroup: group,
+  });
+  if (!prototype.result.objectId) return null;
+  const objects = await command<{ objects: RemoteObject }>("Runtime.queryObjects", {
+    prototypeObjectId: prototype.result.objectId,
+    objectGroup: group,
+  });
+  if (!objects.objects.objectId) return null;
+  const filtered = await command<Evaluation>("Runtime.callFunctionOn", {
+    objectId: objects.objects.objectId,
+    functionDeclaration:
+      'function(){return this.filter(fn=>fn.name==="collectAppStateSnapshot"&&String(fn).includes("collectSnapshot")).slice(0,9)}',
+    objectGroup: group,
+  });
+  if (!filtered.result.objectId) return null;
+  const snapshots = (await properties(filtered.result.objectId)).result.flatMap((entry) =>
+    entry.value?.type === "function" && entry.value.objectId ? [entry.value.objectId] : [],
+  );
+  if (snapshots.length > 8) return null;
+  const pushUnique = async (list: string[], id: string): Promise<void> => {
+    for (const existing of list) {
+      if (
+        existing === id ||
+        (await call(existing, "function(other){return this===other}", [{ objectId: id }])).result
+          .value === true
+      )
+        return;
+    }
+    list.push(id);
+  };
+  const owners: { controller: string; scope: string }[] = [];
+  for (const fn of snapshots) {
+    const scopes = (await properties(fn)).internalProperties?.find(
+      (entry) => entry.name === "[[Scopes]]",
+    )?.value?.objectId;
+    if (!scopes) continue;
+    const controllers: string[] = [],
+      handles: string[] = [];
+    for (const scope of (await properties(scopes)).result) {
+      if (!scope.value?.objectId || !LEXICAL_SCOPE_DESCRIPTION.test(scope.value.description ?? ""))
+        continue;
+      const candidates = (await properties(scope.value.objectId)).result;
+      for (const binding of candidates) {
+        if (binding.value?.type !== "object" || !binding.value.objectId) continue;
+        const id = binding.value.objectId;
+        const response = await call(
+          id,
+          `function(){return (${nativeRpcObjectShape.toString()})(this)}`,
+        );
+        const shape = response.result.value as ReturnType<typeof nativeRpcObjectShape> | undefined;
+        if (shape?.scope) await pushUnique(handles, id);
+        if (
+          shape?.controller &&
+          (
+            await call(id, "function(fn){return this.collectAppStateSnapshot===fn}", [
+              { objectId: fn },
+            ])
+          ).result.value === true
+        )
+          await pushUnique(controllers, id);
+      }
+    }
+    const controller = controllers[0],
+      handle = handles[0];
+    if (controllers.length === 1 && handles.length === 1 && controller && handle)
+      owners.push({ controller, scope: handle });
+  }
+  return owners;
+}
+
 /** All object handles share one CDP group/default Realm. The caller installs
  * before release; nothing gets published when discovery is missing/ambiguous. */
 export async function withNativeRpcComponents(
@@ -215,67 +313,9 @@ export async function withNativeRpcComponents(
     const serviceId = services[0];
     if (services.length !== 1 || !serviceId) return false;
     await attach("services", serviceId);
-    // Query only async functions in this Realm; inspect only the small closures
-    // of Desktop's snapshot method, never the large application module scope.
-    const prototype = await evaluate("Object.getPrototypeOf(async function(){})");
-    if (!prototype.result.objectId) return false;
-    const objects = await command<{ objects: RemoteObject }>("Runtime.queryObjects", {
-      prototypeObjectId: prototype.result.objectId,
-      objectGroup: group,
-    });
-    if (!objects.objects.objectId) return false;
-    const filtered = await command<Evaluation>("Runtime.callFunctionOn", {
-      objectId: objects.objects.objectId,
-      functionDeclaration:
-        'function(){return this.filter(fn=>fn.name==="collectAppStateSnapshot"&&String(fn).includes("collectSnapshot")).slice(0,9)}',
-      objectGroup: group,
-    });
-    if (!filtered.result.objectId) return false;
-    const snapshots = (await properties(filtered.result.objectId)).result.filter(
-      (entry) => entry.value?.type === "function",
-    );
-    if (snapshots.length > 8) return false;
-    const owners: { controller: string; scope: string }[] = [];
-    for (const snapshot of snapshots) {
-      const fn = snapshot.value?.objectId;
-      if (!fn) continue;
-      const scopes = (await properties(fn)).internalProperties?.find(
-        (entry) => entry.name === "[[Scopes]]",
-      )?.value?.objectId;
-      if (!scopes) continue;
-      for (const scope of (await properties(scopes)).result) {
-        if (!scope.value?.description?.startsWith("Closure") || !scope.value.objectId) continue;
-        const candidates = (await properties(scope.value.objectId)).result;
-        const controllers: string[] = [],
-          handles: string[] = [];
-        for (const binding of candidates) {
-          if (binding.value?.type !== "object" || !binding.value.objectId) continue;
-          const id = binding.value.objectId;
-          const response = await call(
-            id,
-            `function(){return (${nativeRpcObjectShape.toString()})(this)}`,
-          );
-          const shape = response.result.value as
-            ReturnType<typeof nativeRpcObjectShape> | undefined;
-          if (shape?.scope) handles.push(id);
-          if (
-            shape?.controller &&
-            (
-              await call(id, "function(fn){return this.collectAppStateSnapshot===fn}", [
-                { objectId: fn },
-              ])
-            ).result.value === true
-          )
-            controllers.push(id);
-        }
-        const controller = controllers[0],
-          handle = handles[0];
-        if (controllers.length === 1 && handles.length === 1 && controller && handle)
-          owners.push({ controller, scope: handle });
-      }
-    }
-    const owner = owners[0];
-    if (owners.length !== 1 || !owner) return false;
+    const owners = await findNativeRpcControllerOwners(client, group);
+    const owner = owners?.[0];
+    if (!owners || owners.length !== 1 || !owner) return false;
     await attach("controller", owner.controller);
     await attach("scope", owner.scope);
     return await install(holder);

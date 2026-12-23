@@ -118,13 +118,15 @@
 }
 
 .body:not([hidden]):not(.expandedBody) {
+  display: flex;
+  flex-direction: column-reverse;
+  overflow-y: auto;
   animation: dsh-group-body-reveal 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* WebKit can retain horizontal overflow after a rendered group is collapsed.
-   Keep browser-find reveal available without painting the hidden body's scrollbar. */
-.body[hidden="until-found"] {
-  overflow: clip;
+.body:not([hidden]):not(.expandedBody) > .content {
+  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .label {
@@ -187,4 +189,10 @@
   max-height: none;
   overflow: visible;
   scrollbar-gutter: auto;
+}
+
+.evictedPlaceholder {
+  width: 100%;
+  contain: strict;
+  pointer-events: none;
 }

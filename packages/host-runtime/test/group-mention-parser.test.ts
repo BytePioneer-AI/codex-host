@@ -38,6 +38,24 @@ it("matches structured group-member:// carriers by memberId or handle and ignore
   ).toBe("@代码审查员1");
 });
 
+it("keeps @! scoped to named members outside Markdown examples, links and escaped text", () => {
+  const a = groupMember("a");
+  const b = groupMember("b", { displayName: "审查员" });
+  const c = groupMember("c");
+  const members = [a, b, c];
+  const content = canonicalizeAgentGroupMentions(
+    "请@!审查员先看 @a! `@!c` [@!c](https://example.org) \\@!c @!all",
+    members,
+  );
+  expect(parseGroupMentions({ content, members, senderType: "agent" })).toEqual({
+    memberIds: [a.memberId, b.memberId],
+    steerMemberIds: [b.memberId],
+    mentionAll: false,
+    addressed: true,
+  });
+  expect(stripGroupMentionLinks(content)).toContain("@!审查员");
+});
+
 it("broadcasts group-member://all only for humans and excludes self, muted, and removed members", () => {
   const pi = groupMember("pi");
   const other = groupMember("other");

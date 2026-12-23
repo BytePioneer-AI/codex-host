@@ -7,7 +7,11 @@ import {
 } from "@codexhost/shared-contracts";
 import type { ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import { resolveThinkingEfforts } from "../src/client/groups/GroupEditorModal.tsx";
-import { resolveThinkingOptionsForSnapshot } from "../src/client/groups/GroupMemberManagement.tsx";
+import {
+  resolveMemberSidebarVisibilityTooltipKey,
+  resolveThinkingOptionsForSnapshot,
+} from "../src/client/groups/GroupMemberManagement.tsx";
+import { en as groupsEn, zh as groupsZh } from "../src/client/groups/locales.ts";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "../src/client/roles/locales.ts";
 import { resolveRoleThinkingEfforts } from "../src/client/roles/RoleEditorDrawer.tsx";
 import {
@@ -220,5 +224,22 @@ describe("group & role thinking option scoping", () => {
     expect(formatRoleThinkingEffortLabel("xhigh", "xhigh", tEn)).toBe("Extra High");
     expect(formatRoleThinkingEffortLabel("ultracode", "Ultracode", tZh)).toBe("Ultracode");
     expect(formatRoleThinkingEffortLabel("custom-tier", undefined, tZh)).toBe("custom-tier");
+  });
+
+  it("picks distinct sidebar visibility tooltip copy for pinned hidden members", () => {
+    expect(resolveMemberSidebarVisibilityTooltipKey(true, false)).toBe(
+      "member.sidebarVisibleTooltip",
+    );
+    expect(resolveMemberSidebarVisibilityTooltipKey(true, true)).toBe(
+      "member.sidebarVisibleTooltip",
+    );
+    expect(resolveMemberSidebarVisibilityTooltipKey(false, false)).toBe(
+      "member.sidebarHiddenTooltip",
+    );
+    expect(resolveMemberSidebarVisibilityTooltipKey(false, true)).toBe(
+      "member.sidebarHiddenPinnedTooltip",
+    );
+    expect(groupsEn["member.sidebarHiddenPinnedTooltip"]).toContain("Pinned");
+    expect(groupsZh["member.sidebarHiddenPinnedTooltip"]).toContain("置顶区");
   });
 });

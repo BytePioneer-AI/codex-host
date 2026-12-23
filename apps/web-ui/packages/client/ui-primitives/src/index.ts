@@ -8,6 +8,10 @@
 export { Button } from "./Button.tsx";
 export type { ButtonVariant } from "./Button.tsx";
 export { Input } from "./Input.tsx";
+export { NumberInput } from "./NumberInput.tsx";
+export type { NumberInputProps } from "./NumberInput.tsx";
+export { ColorPickerPanel } from "./ColorPickerPanel.tsx";
+export type { ColorPickerPanelProps, ColorPreset } from "./ColorPickerPanel.tsx";
 export { Textarea } from "./Textarea.tsx";
 export type { TextareaProps } from "./Textarea.tsx";
 export { SelectField } from "./SelectField.tsx";
@@ -16,10 +20,20 @@ export { SearchField } from "./SearchField.tsx";
 export { InlineEditor } from "./InlineEditor.tsx";
 export { Switch } from "./Switch.tsx";
 export { Checkbox } from "./Checkbox.tsx";
+export type { CheckboxProps } from "./Checkbox.tsx";
 export { SegmentedControl } from "./SegmentedControl.tsx";
 export type { SegmentedControlOption } from "./SegmentedControl.tsx";
 export { SegmentedTabs } from "./SegmentedTabs.tsx";
 export type { SegmentedTab } from "./SegmentedTabs.tsx";
+export { SlidingTabs } from "./SlidingTabs.tsx";
+export type {
+  SlidingTabOption,
+  SlidingTabsProps,
+  SlidingTabsSize,
+  SlidingTabsVariant,
+} from "./SlidingTabs.tsx";
+export { SlidingListHighlight } from "./SlidingListHighlight.tsx";
+export type { SlidingListHighlightProps } from "./SlidingListHighlight.tsx";
 
 /* ==================== Overlays, Menus & Feedback ==================== */
 
@@ -35,6 +49,8 @@ export type {
 export { MenuSurface } from "./MenuSurface.tsx";
 export type { MenuSurfaceProps } from "./MenuSurface.tsx";
 export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
+export { BottomSheet } from "./BottomSheet.tsx";
+export type { BottomSheetProps } from "./BottomSheet.tsx";
 export { Modal } from "./Modal.tsx";
 export { RiskConfirmation } from "./RiskConfirmation.tsx";
 export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";
@@ -43,7 +59,93 @@ export type { TooltipSide } from "./Tooltip.tsx";
 export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
-export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export type { ImageLightboxLabels, ImageLightboxNavigation } from "./ImageLightbox.tsx";
+export {
+  ImageLightboxGalleryProvider,
+  OPEN_IMAGE_LIGHTBOX_EVENT,
+  dedupeAdjacentGalleryEntries,
+  findGalleryEntryIndex,
+  useImageLightboxGallery,
+} from "./ImageLightboxGallery.tsx";
+export type {
+  ImageLightboxGalleryContextValue,
+  ImageLightboxGalleryLabels,
+  ImageLightboxGalleryProviderProps,
+  LightboxGalleryEntry,
+  LightboxOriginalLease,
+  OpenImageLightboxEventDetail,
+  OpenLightboxImageRequest,
+} from "./ImageLightboxGallery.tsx";
+export {
+  extractMarkdownImages,
+  isLightboxRenderableImagePath,
+  lightboxImageNameOf,
+  normalizeGalleryFilePath,
+  normalizeLightboxImageUrl,
+} from "./markdown/extract-images.ts";
+export type {
+  ExtractMarkdownImagesOptions,
+  ExtractedMarkdownImage,
+} from "./markdown/extract-images.ts";
+export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
+export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
+export {
+  ANNOTATED_IMAGE_INSERT_EVENT,
+  ANNOTATION_COLORS,
+  ANNOTATION_SIZE_PRESETS,
+  DEFAULT_IMAGE_ANNOTATOR_LABELS,
+  buildAnnotatedFilename,
+  constrainDragPoint,
+  interpolateMosaicPoints,
+  nextAnnotationNumber,
+  renderAnnotationItem,
+  resolveImageAnnotatorLabels,
+  routeAnnotatedFileToComposer,
+  scaleAnnotationItem,
+  scaleStrokeWidth,
+} from "./image-annotator-core.ts";
+export type {
+  AnnotatedImageInsertDetail,
+  AnnotationItem,
+  AnnotationPoint,
+  AnnotationSizeKey,
+  AnnotationSizePreset,
+  AnnotationTool,
+  ImageAnnotatorLabels,
+  ImageLightboxAnnotateProps,
+} from "./image-annotator-core.ts";
+export {
+  PAN_EDGE_PADDING,
+  SMALL_AUTO_MAX_ZOOM,
+  TALL_IMAGE_MIN_RATIO,
+  ZOOM_STEPS,
+  clamp,
+  clampPan,
+  clientToImagePoint,
+  computeActualTarget,
+  computeDoubleClickTarget,
+  computeFitTarget,
+  computeFitWidthTarget,
+  computeInitialViewport,
+  computeStageBounds,
+  computeWheelZoom,
+  computeZoomLimits,
+  detectZoomPreset,
+  getImageVisualRect,
+  isPointInRect,
+  normalizeWheelDelta,
+  stepZoom,
+  zoomAtAnchor,
+} from "./image-viewport-math.ts";
+export type {
+  InitialViewportMode,
+  InitialViewportResult,
+  StageBounds,
+  ViewportState,
+  VisualRect,
+  ZoomLimits,
+  ZoomPreset,
+} from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 
@@ -61,6 +163,8 @@ export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export { Skeleton } from "./Skeleton.tsx";
+export type { SkeletonProps } from "./Skeleton.tsx";
 export { ShortcutKeys } from "./ShortcutKeys.tsx";
 export { ApprovalCard, partitionApprovalCardActions } from "./ApprovalCard.tsx";
 export type {
@@ -108,9 +212,12 @@ export {
 export type { ResponseAnnotationAnchor } from "./response-selection.ts";
 export { projectUserText, type UserTextReferences } from "./user-text.tsx";
 
-/* ==================== Settings Form ==================== */
+/* ==================== Settings Form & Layout ==================== */
 
 export { default as preferenceRowStyles } from "./settings-form/PreferenceRow.module.css";
+export { default as settingsControlStyles } from "./SettingsLayout.module.css";
+export { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsLayout.tsx";
+export type { SettingsGroupProps, SettingsPageProps, SettingsRowProps } from "./SettingsLayout.tsx";
 export { SettingsForm } from "./settings-form/SettingsForm.tsx";
 export type { SettingsFormLabels, SettingsFormProps } from "./settings-form/SettingsForm.tsx";
 export { SettingsSecretField, SettingsValueField } from "./settings-form/fields.tsx";
@@ -216,6 +323,7 @@ export {
   subscribeRoleAvatars,
 } from "./role-avatars.ts";
 export type { RoleAvatarIdentity } from "./role-avatars.ts";
+export { groupAvatarUrl, setGroupAvatarUrlResolver } from "./group-avatars.ts";
 export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
 export { IconBellOutlineRegular } from "./icons/bell.tsx";
 export * from "./icons/index.tsx";
@@ -228,6 +336,7 @@ export {
   IconSettingsExtensionsOutline,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
+  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";
@@ -243,6 +352,8 @@ export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./Ref
 export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
 export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
 export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";
+export { OsPlatformIcon, normalizeOsPlatform } from "./OsPlatformIcon.tsx";
+export type { OsPlatformIconProps, OsPlatformKind } from "./OsPlatformIcon.tsx";
 export { FileTypeIcon, classifyFileType, fileExtension } from "./FileTypeIcon.tsx";
 export type {
   CodeFileType,
@@ -267,6 +378,9 @@ export { useAnchoredMaxHeight } from "./useAnchoredMaxHeight.ts";
 export { useAnchoredPosition } from "./useAnchoredPosition.ts";
 export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
 export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
+export { usePresenceExit } from "./usePresenceExit.ts";
+export type { PresenceExitState } from "./usePresenceExit.ts";
+export { observeCapsLockComposition, bindCapsLockTextarea } from "./caps-lock-composition.ts";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
 export {
@@ -281,6 +395,16 @@ export {
   useModalLayer,
 } from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
+export {
+  triggerMobileHapticImpact,
+  triggerMobileHapticNotification,
+  triggerMobileHapticSelection,
+} from "./mobile-haptics.ts";
+export type {
+  MobileHapticImpactStyle,
+  MobileHapticNotificationType,
+  MobileHapticsBridge,
+} from "./mobile-haptics.ts";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";
 export { writeClipboard } from "./clipboard.ts";
@@ -288,3 +412,60 @@ export { relativeTime } from "./relative-time.ts";
 export type { RelativeTime, RelativeTimeUnit } from "./relative-time.ts";
 export { rankByName } from "./rank-by-name.ts";
 export { isDarwinDesktop } from "./darwin-desktop.ts";
+
+/* ==================== Virtualized Transcript Scroll Primitives ==================== */
+
+export {
+  canWriteFollow,
+  computeDistanceFromBottom,
+  computePreSubmitDistanceFromBottom,
+  computeShowReturnButton,
+  createFollowPolicyState,
+  hasUnseenScrollWrite,
+  MAX_PROGRAMMATIC_MARKS,
+  OWN_INPUT_FOLLOW_THRESHOLD_PX,
+  PROGRAMMATIC_SCROLL_TOLERANCE_PX,
+  ProgrammaticScrollMarks,
+  REATTACH_DISTANCE_PX,
+  reduceFollowPolicy,
+  shouldAdjustForRowResize,
+  SHOW_RETURN_BUTTON_DISTANCE_PX,
+} from "./chat-scroll/follow-policy.ts";
+export type {
+  FollowMetrics,
+  FollowMode,
+  FollowPolicyAction,
+  FollowPolicyState,
+  ProgrammaticScrollMark,
+  ScrollCause,
+  ScrollDirection,
+} from "./chat-scroll/follow-policy.ts";
+export {
+  applyMarkedReflowScroll,
+  isReversedVerticalScroller,
+  logicalToRawScrollTop,
+  normalizedScrollMetrics,
+  normalizeScrollPosition,
+  registerReflowScrollWriter,
+  scrollMetrics,
+  writeLogicalScrollTop,
+} from "./chat-scroll/scroll-metrics.ts";
+export type { NormalizedScrollMetrics, ViewportMetrics } from "./chat-scroll/scroll-metrics.ts";
+export {
+  MAX_KEPT_ROW_SIZE_SESSIONS,
+  SessionRowSizeCache,
+  sessionRowSizeCache,
+} from "./chat-scroll/session-row-sizes.ts";
+export type { SessionRowSizeEntry } from "./chat-scroll/session-row-sizes.ts";
+export {
+  estimateMarkdownVisualLines,
+  isEditableScrollTarget,
+  isIOSWebKitBrowser,
+  measureExactBlockHeight,
+  measureVirtualRowHeight,
+  OLDER_HISTORY_PREFETCH_PX,
+  readResizeObserverBoxSize,
+  useRetainedKeySequence,
+  VIRTUAL_WINDOW_OVERSCAN,
+} from "./chat-scroll/virtual-helpers.ts";
+export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";

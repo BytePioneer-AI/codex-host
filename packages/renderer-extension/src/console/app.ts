@@ -5,11 +5,12 @@ import {
 } from "./api.js";
 import { mountConsoleAnnouncement } from "./announcement.js";
 import { startAgentGroupSync } from "../agent-group-sync.js";
-import { getSharedAgentGroupPreferenceStore } from "../agent-group-preference.js";
+import { getAgentGroupPreferenceStore } from "../agent-group-preference.js";
 import { createConsoleConnectionDiagnostics } from "./connection-diagnostics.js";
 import consoleCss from "./console.css";
 import consoleComponentsCss from "./components.css";
 import connectDevicesCss from "./pages/connect-devices.css";
+import receiptCss from "./receipt.css";
 import usageCss from "./usage/usage.css";
 import { h } from "./dom.js";
 import { consoleMessages, type ConsoleMessages } from "./messages.js";
@@ -131,7 +132,7 @@ export function startConsoleApp(document: Document): void {
   const modelClient = createRendererModelClient([manager]);
   if (!modelClient) throw new Error("Console Host client is unavailable");
   const stopGroupSync = startAgentGroupSync(
-    getSharedAgentGroupPreferenceStore(),
+    getAgentGroupPreferenceStore("local"),
     () => modelClient,
     { migrateLegacy: false },
   );
@@ -156,7 +157,7 @@ export function startConsoleApp(document: Document): void {
     null,
     () => null,
     () => remoteConnections,
-    (method, params) => manager.sendRequest(method, params),
+    (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
   );
   const navigate = (pageId: string): void => {
     window.location.hash = pageId;
@@ -200,7 +201,7 @@ export function startConsoleApp(document: Document): void {
   // Constructable sheets: the page CSP forbids inline style elements.
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(
-    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${consoleComponentsCss}\n${usageCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
+    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
   );
   shadow.adoptedStyleSheets = [sheet];
 

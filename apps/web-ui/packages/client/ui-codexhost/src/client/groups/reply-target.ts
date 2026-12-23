@@ -1,7 +1,9 @@
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   formatGroupMemberMentionLink,
+  isEscapedGroupMention,
   maskGroupMentionCode,
+  maskGroupMentionLinks,
   splitGroupMentionSegments,
 } from "@codexhost/shared-contracts/group-chat";
 import type {
@@ -71,12 +73,12 @@ export interface LatestPolicyQueue {
 export type GroupReplyTargetResolution =
   | {
       readonly kind: "all" | "members";
-      readonly source: "explicit" | "default";
+      readonly source: "explicit" | "reply" | "default";
       readonly members: readonly GroupMember[];
     }
   | {
       readonly kind: "none";
-      readonly source: "explicit" | "default";
+      readonly source: "explicit" | "reply" | "default";
       readonly members: readonly [];
       readonly reason?:
         | "no_last_speaker"
@@ -392,7 +394,8 @@ function isIndentedCodeLine(line: string): boolean {
 
 function serializeSpans(draft: MentionDraft): string {
   const sorted = [...draft.spans].sort((a, b) => a.start - b.start);
-  const prose = sorted.length > 0 ? maskGroupMentionCode(draft.text) : draft.text;
+  const prose =
+    sorted.length > 0 ? maskGroupMentionLinks(maskGroupMentionCode(draft.text)) : draft.text;
   let output = "";
   let cursor = 0;
   for (const span of sorted) {
@@ -433,7 +436,7 @@ export function serializeMentionDraft(
   }
   tokens.sort((a, b) => b.length - a.length);
   const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@-])@(${tokens.map(escapeRegex).join("|")})`,
+    `(?<![A-Za-z0-9_+./@-])@(!?)(${tokens.map(escapeRegex).join("|")})`,
     "giu",
   );
 
@@ -445,8 +448,10 @@ export function serializeMentionDraft(
       offset += segment.raw.length;
       continue;
     }
-    for (const match of segment.text.matchAll(pattern)) {
-      const label = match[1]!;
+    for (const match of maskGroupMentionLinks(segment.text).matchAll(pattern)) {
+      const steer = match[1] === "!";
+      if (steer && isEscapedGroupMention(segment.text, match.index)) continue;
+      const label = match[2]!;
       const end = match.index + match[0].length;
       const nextChar = segment.text[end];
       if (
@@ -457,9 +462,9 @@ export function serializeMentionDraft(
         continue;
       }
       const target = targets.get(label.toLowerCase());
-      if (target === undefined) continue;
+      if (target === undefined || (steer && target === GROUP_MEMBER_MENTION_ALL_TARGET)) continue;
       output += message.slice(cursor, offset + match.index);
-      output += formatGroupMemberMentionLink(label, target);
+      output += formatGroupMemberMentionLink((steer ? "!" : "") + label, target);
       cursor = offset + end;
     }
     offset += segment.text.length;
@@ -467,13 +472,27 @@ export function serializeMentionDraft(
   return output + message.slice(cursor);
 }
 
+/** Explicit same-turn corrections bypass the unsent queue, even if all targets are busy. */
+export function hasGroupSteerMention(content: string): boolean {
+  return splitGroupMentionSegments(maskGroupMentionCode(content)).some(
+    (segment) =>
+      segment.kind === "mention" &&
+      segment.label.startsWith("!") &&
+      segment.target !== GROUP_MEMBER_MENTION_ALL_TARGET,
+  );
+}
+
 /** Resolve the live indicator from the same serialized content that will be posted to the Host. */
 export function deriveGroupComposerReplyTarget({
   room,
   content,
+  replyToMemberId,
+  replyWake,
 }: {
   readonly room: ReplyTargetRoom;
   readonly content: string;
+  readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
 }): GroupReplyTargetResolution {
   const activeMembers = room.members.filter((member) => member.status === "active");
   const addressed = new Set<string>();
@@ -524,6 +543,15 @@ export function deriveGroupComposerReplyTarget({
           reason: hasRemovedMention && !hasMutedMention ? "removed_mention" : "muted_mention",
         };
   }
+  if (replyWake === false) {
+    return { kind: "none", source: "reply", members: [] };
+  }
+  if (replyToMemberId !== undefined) {
+    const replyMember = activeMembers.find((member) => member.memberId === replyToMemberId);
+    if (replyMember !== undefined) {
+      return { kind: "members", source: "reply", members: [replyMember] };
+    }
+  }
   if (room.unmentionedMemberId !== undefined) {
     const member = room.members.find((member) => member.memberId === room.unmentionedMemberId);
     if (member?.status === "active") {
@@ -550,7 +578,11 @@ export function deriveGroupComposerReplyTarget({
   return { kind: "none", source: "default", members: [] };
 }
 
-/** True when the message explicitly @mentions at least one active member and never @all. */
+/** True when the message explicitly @mentions or replies to at least one active member and never @all. */
 export function isValidPrivateReplyTarget(reply: GroupReplyTargetResolution): boolean {
-  return reply.source === "explicit" && reply.kind === "members" && reply.members.length > 0;
+  return (
+    (reply.source === "explicit" || reply.source === "reply") &&
+    reply.kind === "members" &&
+    reply.members.length > 0
+  );
 }

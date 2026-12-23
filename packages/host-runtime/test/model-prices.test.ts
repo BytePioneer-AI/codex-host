@@ -4,6 +4,24 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const fsReadFileHook = vi.hoisted(() => ({
+  intercept: null as
+    ((filePath: unknown, actual: () => Promise<unknown>) => Promise<unknown>) | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) => {
+      if (fsReadFileHook.intercept) {
+        return fsReadFileHook.intercept(args[0], () => actual.readFile(...args));
+      }
+      return actual.readFile(...args);
+    },
+  };
+});
+
 import {
   ModelPriceCatalog,
   ModelPriceLookup,
@@ -13,6 +31,7 @@ import {
   type ModelPriceTableData,
 } from "../src/model-prices.js";
 import { bundledModelPrices } from "../src/model-prices.generated.js";
+import { UsageStatistics } from "../src/usage-statistics.js";
 
 const table: ModelPriceTableData = {
   fetchedAtMs: 0,
@@ -269,6 +288,112 @@ describe("ModelPriceCatalog", () => {
     await writeFile(file, "{ not json");
     expect((await catalog.lookup()).find("my-local-model")).toBeNull();
     expect(diagnostics).toHaveLength(1);
+  });
+
+  it("publishes updated pricing.json atomically to concurrent and subsequent lookups while readFile is pending", async () => {
+    const directory = await tempDirectory();
+    const overridesFile = path.join(directory, "pricing.json");
+    const catalog = new ModelPriceCatalog({
+      directory,
+      now: () => bundledModelPrices.fetchedAtMs,
+    });
+    const stats = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: catalog,
+      now: () => Date.UTC(2026, 9, 5, 12),
+    });
+    stats.attach(() => [
+      {
+        harness: "pi",
+        capability: {
+          listSources: async () => [{ id: "one", fingerprint: "1" }],
+          readSource: async () => [
+            {
+              id: "r1",
+              occurredAtMs: Date.UTC(2026, 9, 5, 12),
+              model: "concurrent-custom-model",
+              inputTokens: 1_000_000,
+              cachedInputTokens: 0,
+              cacheWriteInputTokens: 0,
+              outputTokens: 1_000_000,
+            },
+          ],
+        },
+      },
+    ]);
+    try {
+      await catalog.start();
+      await stats.get("all");
+      await stats.settled();
+      const initialLookup = await catalog.lookup();
+      expect(initialLookup.find("concurrent-custom-model")).toBeNull();
+      expect((await stats.get("all")).totals.costUsd).toBe(0);
+
+      await writeFile(
+        overridesFile,
+        JSON.stringify({
+          models: {
+            "concurrent-custom-model": { input: 17, output: 25, cacheRead: 0, cacheWrite: 0 },
+          },
+        }),
+      );
+
+      const readStarted = Promise.withResolvers<void>();
+      const releaseRead = Promise.withResolvers<void>();
+      let intercepted = 0;
+      fsReadFileHook.intercept = (target, actual) => {
+        if (target === overridesFile && intercepted === 0) {
+          intercepted += 1;
+          readStarted.resolve();
+          return releaseRead.promise.then(() => actual());
+        }
+        return actual();
+      };
+
+      const firstLookup = catalog.lookup();
+      await readStarted.promise;
+      // Second concurrent caller arrives while the first pricing.json read is still pending.
+      const secondLookup = catalog.lookup();
+      const concurrentStats = Promise.all([stats.get("all"), stats.get("all")]);
+      releaseRead.resolve();
+
+      const [lookupA, lookupB, [statsA, statsB]] = await Promise.all([
+        firstLookup,
+        secondLookup,
+        concurrentStats,
+      ]);
+      const lookupC = await catalog.lookup();
+      const statsC = await stats.get("all");
+
+      expect(lookupA.find("concurrent-custom-model")).toEqual({
+        input: 17,
+        output: 25,
+        cacheRead: 0,
+        cacheWrite: 0,
+      });
+      expect(lookupB.find("concurrent-custom-model")).toEqual({
+        input: 17,
+        output: 25,
+        cacheRead: 0,
+        cacheWrite: 0,
+      });
+      expect(lookupC.find("concurrent-custom-model")).toEqual({
+        input: 17,
+        output: 25,
+        cacheRead: 0,
+        cacheWrite: 0,
+      });
+      expect(lookupA.revision).toBeGreaterThan(initialLookup.revision);
+      expect(lookupB.revision).toBe(lookupA.revision);
+      expect(lookupC.revision).toBe(lookupA.revision);
+      expect(statsA.totals.costUsd).toBe(42);
+      expect(statsB.totals.costUsd).toBe(42);
+      expect(statsC.totals.costUsd).toBe(42);
+    } finally {
+      fsReadFileHook.intercept = null;
+      stats.close();
+      catalog.close();
+    }
   });
 
   it("uses only the bundled snapshot without options", async () => {

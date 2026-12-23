@@ -113,3 +113,73 @@ it("names a session from custom-title, else the first user prompt", async () => 
     expect.objectContaining({ sessionId: "named", sessionTitle: "Renamed chat" }),
   ]);
 });
+
+it("preserves assistant lines without usage, usage clearing, late title updates, whitespace, and late-key fallbacks", async () => {
+  const project = path.join(home, "projects", "-work-app");
+  await mkdir(project, { recursive: true });
+  await writeFile(
+    path.join(project, "edge.jsonl"),
+    [
+      // Ignored local-command user line must not stop searching for the first real user prompt.
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: "<local-command-stdout>ok</local-command-stdout>" },
+      }),
+      // First real user prompt with extra whitespace.
+      ' { "type" : "user" , "message" : { "role" : "user" , "content" : "Real first prompt" } } ',
+      // Huge subsequent user tool_result & progress & file-history-snapshot lines are skipped safely.
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: `${"z".repeat(300_000)} "assistant"` },
+      }),
+      JSON.stringify({ type: "progress", data: "p".repeat(300_000) }),
+      JSON.stringify({ type: "file-history-snapshot", snapshot: "s".repeat(300_000) }),
+      // First line for m-dated has NO usage yet, but must decide timestamp, sessionId, and cwd!
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-10-05T23:59:00.000Z",
+        sessionId: "s-edge",
+        cwd: "/work/edge",
+        message: { id: "m-dated", model: "claude-sonnet-4-5" },
+      }),
+      // Second line for m-dated has usage on next day and "type" placed after a >4KiB message blob.
+      JSON.stringify({
+        message: {
+          id: "m-dated",
+          model: "claude-sonnet-4-5",
+          content: "c".repeat(5000),
+          usage: {
+            input_tokens: 10,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            output_tokens: 4,
+          },
+        },
+        timestamp: "2026-10-06T00:01:00.000Z",
+        type: "assistant",
+      }),
+      // m-cleared first reports usage, then a subsequent assistant line clears usage -> must be excluded.
+      assistant("m-cleared", "2026-10-05T10:00:00.000Z", 5),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-10-05T10:00:05.000Z",
+        message: { id: "m-cleared", model: "claude-sonnet-4-5" },
+      }),
+      // Late ai-title with escaped "type" key must still apply.
+      '{"\\u0074ype":"ai-title","aiTitle":"Generated Late Title"}',
+    ].join("\n"),
+  );
+
+  const capability = createClaudeUsageStatistics({ CLAUDE_CONFIG_DIR: home });
+  const entries = await capability.readSource(path.join(project, "edge.jsonl"), signal);
+  expect(entries).toEqual([
+    expect.objectContaining({
+      id: "m-dated",
+      occurredAtMs: Date.parse("2026-10-05T23:59:00.000Z"),
+      outputTokens: 4,
+      sessionId: "s-edge",
+      cwd: "/work/edge",
+      sessionTitle: "Generated Late Title",
+    }),
+  ]);
+});

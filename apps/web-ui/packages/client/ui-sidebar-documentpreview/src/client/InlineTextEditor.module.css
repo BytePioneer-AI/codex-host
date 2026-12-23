@@ -46,7 +46,61 @@
   font-weight: 600;
 }
 
+.textareaHost {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.highlightBackdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 14px 18px 44px 14px;
+  overflow: hidden;
+  color: transparent;
+  font-family: var(--dsw-font-mono, var(--ds-font-family-code, ui-monospace, monospace));
+  font-size: 13px;
+  font-variant-ligatures: none;
+  line-height: 22px;
+  tab-size: 2;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  pointer-events: none;
+  user-select: none;
+}
+
+.findMark {
+  color: transparent;
+  background: rgba(250, 204, 21, 0.34);
+  border-radius: 2px;
+}
+
+.findMarkActive {
+  color: transparent;
+  background: rgba(245, 158, 11, 0.56);
+  border-radius: 2px;
+}
+
+:global(:root[data-theme="dark"]) .findMark,
+:global(.dark) .findMark {
+  background: rgba(250, 204, 21, 0.24);
+}
+
+:global(:root[data-theme="dark"]) .findMarkActive,
+:global(.dark) .findMarkActive {
+  background: rgba(245, 158, 11, 0.48);
+}
+
 .textarea {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
@@ -139,6 +193,7 @@
 /* Mobile & touch: keep text inputs >= 16px to prevent iOS Safari auto-zoom. */
 @media (pointer: coarse) {
   .gutter,
+  .highlightBackdrop,
   .textarea {
     font-size: 16px;
     line-height: 24px;

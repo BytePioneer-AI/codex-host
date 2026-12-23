@@ -49,6 +49,7 @@ const createSchema = z
 const resumeSchema = z
   .object({
     kind: z.literal("resume"),
+    restoreSelection: z.literal(true).optional(),
     environment: brokerEnvironmentSchema.optional(),
     permissionModeId: harnessPermissionModeIdSchema.optional(),
     model: harnessModelRefSchema.optional(),
@@ -96,6 +97,12 @@ export const brokerInspectInputSchema = z
   .strict();
 
 export const brokerAuthHandleParamsSchema = harnessAuthParamsSchema;
+
+export const brokerNormalizeStoredThinkingOptionIdSchema = z.strictObject({
+  id: harnessThinkingOptionIdSchema,
+  catalog: harnessModelCatalogSchema,
+  model: harnessModelRefSchema.optional(),
+});
 
 export const brokerNormalizeStoredModelRefSchema = z.strictObject({
   ref: harnessModelRefSchema,
@@ -150,8 +157,10 @@ const turnStartSchema = z
 const turnSteerSchema = z
   .object({
     type: z.literal("turn.steer"),
+    requireConfirmation: z.literal(true).optional(),
     turnId: hostTurnIdSchema,
     input: z.array(textInputSchema),
+    imagePaths: z.array(z.string().min(1)).optional(),
   })
   .strict();
 const turnCancelSchema = z
@@ -211,6 +220,10 @@ export const brokerCommandInvocationSchema = z
 export const sessionParamsSchema = z
   .object({ sessionId: z.string().uuid(), sessionGeneration: z.number().int().positive() })
   .strict();
+
+export const sessionReadCapabilitiesParamsSchema = sessionParamsSchema.extend({
+  requireConfirmation: z.literal(true).optional(),
+});
 
 export const sessionExecuteParamsSchema = sessionParamsSchema.extend({
   command: brokerHostCommandSchema,

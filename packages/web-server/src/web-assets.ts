@@ -204,15 +204,23 @@ const THEME_SCRIPT = `(() => {
   const dark = preference === 'dark' || systemDark
   const root = document.documentElement
   root.dataset.dsThemeSource = preference
+  if (!root.hasAttribute('data-dsh-os') && typeof navigator !== 'undefined') {
+    const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ''
+    if (/^win/i.test(p) || /windows/i.test(navigator.userAgent || '')) {
+      root.setAttribute('data-dsh-os', 'win32')
+    }
+  }
   if (uiFont) {
-    const uiStack = JSON.stringify(uiFont) + ', -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif'
+    const uiStack = JSON.stringify(uiFont) + ', -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif'
     root.dataset.dshUiFont = uiFont
     root.style.setProperty('--dsw-font-family', uiStack)
     root.style.setProperty('--dsh-ui-font-family', uiStack)
   }
   if (codeFont) {
+    const codeStack = JSON.stringify(codeFont) + ', "JetBrains Mono", "Cascadia Mono", Consolas, "SF Mono", "SFMono-Regular", Menlo, "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei"'
     root.dataset.dshCodeFont = codeFont
-    root.style.setProperty('--ds-font-family-code', JSON.stringify(codeFont) + ', "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei"')
+    root.style.setProperty('--dsw-font-mono', codeStack)
+    root.style.setProperty('--ds-font-family-code', codeStack)
   }
   document.body.toggleAttribute('data-ds-dark-theme', dark)
   document.body.style.setProperty('--dsh-content-font-size', fontSize + 'px')

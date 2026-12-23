@@ -61,15 +61,31 @@ export function createUsageStatisticsCalendar(timeZone?: string): UsageStatistic
   });
   return withMinuteCache(zone, (ms) => {
     const parts = format.formatToParts(ms);
-    const part = (type: Intl.DateTimeFormatPartTypes): number =>
-      Number(parts.find((value) => value.type === type)?.value);
-    const year = part("year"),
-      month = part("month"),
-      day = part("day");
+    let year = 0;
+    let month = 0;
+    let day = 0;
+    let hour = 0;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i]!;
+      switch (part.type) {
+        case "year":
+          year = Number(part.value);
+          break;
+        case "month":
+          month = Number(part.value);
+          break;
+        case "day":
+          day = Number(part.value);
+          break;
+        case "hour":
+          hour = Number(part.value);
+          break;
+      }
+    }
     return {
       date: dateKey(year, month, day),
       weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay(),
-      hour: part("hour"),
+      hour,
     };
   });
 }

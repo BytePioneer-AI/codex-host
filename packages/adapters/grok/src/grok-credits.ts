@@ -255,8 +255,8 @@ export async function fetchGrokCredits(
   input: FetchGrokCreditsInput = {},
 ): Promise<GrokCreditsSnapshot | null> {
   const account = await fetchGrokAccount({ ...input, includePlan: false });
-  if (!account?.credits) return null;
-  const { credits } = account;
+  const credits = account?.credits;
+  if (!credits || credits.usedPercent === undefined) return null;
   return {
     usedPercent: credits.usedPercent,
     periodType:

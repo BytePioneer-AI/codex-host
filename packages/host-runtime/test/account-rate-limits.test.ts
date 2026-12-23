@@ -75,4 +75,37 @@ describe("Account quota cache", () => {
     cache.reset("a");
     expect(cache.getResetCredits("a")).toBeNull();
   });
+
+  it("succeeds for a Free account with only a 30-day monthly window and Credits balance", async () => {
+    const cache = new AccountRateLimits();
+    const outcome = await cache.refresh("free-acct", async () => ({
+      result: {
+        rateLimits: {
+          planType: "free",
+          primary: { usedPercent: 0, windowDurationMins: 43_200, resetsAt: 1_900_000_000 },
+          secondary: null,
+          credits: { hasCredits: true, unlimited: false, balance: "62103.0990500000" },
+        },
+      },
+    }));
+    expect(outcome.status).toBe("live");
+    expect(cache.get("free-acct")).toBeNull();
+    expect(cache.getSnapshot("free-acct")).toEqual({
+      planType: "free",
+      primary: {
+        usedPercent: 0,
+        periodType: "monthly",
+        windowDurationMins: 43_200,
+        resetsAtUnix: 1_900_000_000,
+      },
+      secondary: null,
+      creditBalance: { balance: 62103.09905 },
+    });
+
+    // Cached read within TTL reuses the stored snapshot without re-fetching.
+    const read = vi.fn(async () => response(10));
+    const cached = await cache.refresh("free-acct", read);
+    expect(cached.status).toBe("cached");
+    expect(read).not.toHaveBeenCalled();
+  });
 });

@@ -8,6 +8,7 @@ import {
   type DelegationThreadStatus,
   type ThreadReadInput,
 } from "./delegation-types.js";
+import { threadRoleFields } from "./role-threads.js";
 
 const DEFAULT_TURN_COUNT = 10;
 const MAX_TURN_COUNT = 50;
@@ -35,9 +36,13 @@ function textFromUserItem(item: JsonObject): string {
     .join("\n");
 }
 
-function threadStatus(value: unknown, running: boolean): DelegationThreadStatus {
-  if (running) return "running";
-  if (isRecord(value) && value.type === "active") return "running";
+export function delegationThreadStatus(
+  value: unknown,
+  useOfficialError: boolean,
+): DelegationThreadStatus {
+  if (!isRecord(value)) return "completed";
+  if (value.type === "active") return "running";
+  if (useOfficialError && value.type === "systemError") return "failed";
   return "completed";
 }
 
@@ -196,6 +201,7 @@ export function projectDelegationThreadSnapshot(
     thread: JsonObject;
     turns: readonly (JsonObject | undefined)[];
     running: boolean;
+    roleSnapshot?: unknown;
   },
 ): DelegationThreadSnapshot {
   validateReadOptions(input);
@@ -206,7 +212,7 @@ export function projectDelegationThreadSnapshot(
     ? "running"
     : latestTurnStatus === "failed" || latestTurnStatus === "interrupted"
       ? latestTurnStatus
-      : threadStatus(input.thread.status, input.running);
+      : delegationThreadStatus(input.thread.status, input.harnessId === "codex" && !latestTurn);
   const latestTurnMessages = latestAgentMessages(latestTurn);
   const final = latestTurnMessages.filter((message) => message.phase === "final").at(-1);
   const progress =
@@ -226,11 +232,16 @@ export function projectDelegationThreadSnapshot(
             : {}),
         } as const);
   const title = threadTitle(input.thread);
+  const role = threadRoleFields(
+    input.roleSnapshot !== undefined ? input.roleSnapshot : input.thread.roleSnapshot,
+  );
   const snapshot: DelegationThreadSnapshot = {
     threadId: input.threadId,
     harnessId: input.harnessId,
     ...(typeof input.thread.cwd === "string" && input.thread.cwd ? { cwd: input.thread.cwd } : {}),
     ...(title ? { title } : {}),
+    ...(role.roleSlug !== undefined ? { roleSlug: role.roleSlug } : {}),
+    ...(role.roleName !== undefined ? { roleName: role.roleName } : {}),
     status,
     turn:
       latestTurnId && latestTurnStatus ? { turnId: latestTurnId, status: latestTurnStatus } : null,

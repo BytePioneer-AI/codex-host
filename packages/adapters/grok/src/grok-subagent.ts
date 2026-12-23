@@ -152,6 +152,7 @@ export function grokNativeSubagentId(...candidates: unknown[]): string | undefin
   return (
     fromKey("subagent_id") ??
     fromText(/subagent_id:\s*([^\s]+)/i) ??
+    fromText(/^agent\s+id:\s*([^\s]+)/im) ??
     fromKey("task_id") ??
     fromKey("id") ??
     fromText(/task_id:\s*([^\s]+)/i) ??

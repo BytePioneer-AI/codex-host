@@ -90,8 +90,12 @@ export function registerSplitPaneSidebarAction(ctx: Context): void {
       splitMaxPanes: ctx.conversation.splitMaxPanes ?? ABSENT_SPLIT_MAX_PANES,
     },
     openInSplit: (sessionId) => {
-      ctx.layout.selectPanel(null);
-      ctx.conversation.openSessionInSplit?.(sessionId, "split-right");
+      if (ctx.conversation.openSessionInSplit === undefined) {
+        ctx.layout.selectPanel(null);
+        return;
+      }
+      // Opening the split switches the main session first and reveals the main area afterwards.
+      ctx.conversation.openSessionInSplit(sessionId, "split-right");
     },
   });
 

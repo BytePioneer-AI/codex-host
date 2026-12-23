@@ -9,6 +9,53 @@
   font-family: var(--dsw-font-family);
   overflow: hidden;
   box-sizing: border-box;
+  -webkit-app-region: no-drag;
+  --dsh-frame-leading-clearance: var(--codexhost-surface-leading-clearance, 0px);
+  --dsh-frame-trailing-clearance: var(--codexhost-surface-trailing-clearance, 0px);
+  --dsh-frame-titlebar-height: var(--codexhost-surface-titlebar-height, 0px);
+}
+
+.shell :global([data-window-drag]) {
+  -webkit-app-region: drag;
+}
+
+.shell
+  :global([data-window-drag])
+  :is(
+    button,
+    a,
+    input,
+    select,
+    textarea,
+    summary,
+    [contenteditable="true"],
+    [tabindex],
+    [role="dialog"],
+    [role="alertdialog"],
+    [role="menu"],
+    [role="listbox"],
+    [role="tooltip"],
+    [role="button"],
+    [role="link"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="menuitemcheckbox"],
+    [role="menuitemradio"],
+    [role="option"],
+    [role="checkbox"],
+    [role="radio"],
+    [role="switch"],
+    [role="slider"],
+    [role="combobox"],
+    [role="textbox"],
+    [role="listitem"],
+    [data-menu-popup],
+    [data-role-prompt-popover],
+    [data-group-member-pill],
+    [data-group-mixed-host],
+    [data-window-no-drag]
+  ) {
+  -webkit-app-region: no-drag;
 }
 
 .transparentShell {
@@ -70,10 +117,13 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  --dsh-frame-top-clearance: max(0px, calc(var(--codexhost-surface-titlebar-height, 0px) - 20px));
 }
 
-/* Native Codex Desktop sidebar embedded Group Chats section — aligned to Codex's native
-   `置顶` / `项目` section heading (25px height, 50% muted label, no divider line) and 30px thread rows. */
+/* Native Codex Desktop sidebar embedded Group Chats section. The heading shares the workspace
+   sections' token-driven typography (--dsw-font-s-14 size, tertiary label, --dsw-tracking-ui
+   spacing), so all sidebar section headings read as one list of peers; the sidebar shell owns
+   the text face. 25px heading height, no divider line, 30px thread rows. */
 .sidebarHost {
   width: 100%;
   padding: 0 8px;
@@ -81,7 +131,6 @@
   border-bottom: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 .sidebarHeading {
@@ -89,14 +138,11 @@
   padding: 2px 8px;
   gap: 5px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
-  line-height: 21px;
-  color: rgba(26, 28, 31, 0.5);
-}
-
-:global(body[data-ds-dark-theme]) .sidebarHeading {
-  color: rgba(255, 255, 255, 0.5);
+  line-height: 20px;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .sidebarHeading:hover {
@@ -163,172 +209,6 @@
   --dsh-row-surface: rgb(44, 44, 46);
 }
 
-.sidebarMembers {
-  display: flex;
-  flex-direction: column;
-}
-
-.sidebarMemberRow {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 6px;
-  cursor: pointer;
-}
-
-.sidebarRows .sidebarMemberRow {
-  padding-inline-start: 33px;
-}
-
-.sidebarMemberRow[aria-disabled="true"] {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.sidebarMemberRow.selected {
-  font-weight: 500;
-}
-
-.sidebarMemberRow:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-.sidebarMemberAvatar {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-}
-
-.sidebarMemberName {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebarDelegatedRow {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 6px;
-  cursor: pointer;
-}
-
-.sidebarRows .sidebarDelegatedRow {
-  padding-inline-start: 56px;
-}
-
-.sidebarRows .sidebarDelegatedRow[data-depth="2"] {
-  padding-inline-start: 78px;
-}
-
-/* Tree guide lines, one per level. The stem and curved hook share one mask so the translucent
-   token is never stacked at joins. The axis sits under the delegating icon center: 41px for a
-   16px member avatar at 33px, 63px for a level-one 14px Harness icon at 56px. */
-.sidebarDelegatedChildren {
-  --delegated-guide-axis: 41px;
-  position: relative;
-}
-
-.sidebarDelegatedChildren[data-delegated-guide="nested"] {
-  --delegated-guide-axis: 63px;
-}
-
-.sidebarDelegatedBranch {
-  position: relative;
-}
-
-.sidebarDelegatedChildren[data-delegated-guide]::before,
-.sidebarDelegatedChildren[data-delegated-guide] > .sidebarDelegatedBranch::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: var(--delegated-guide-axis);
-  background: var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.28));
-  pointer-events: none;
-  z-index: 1;
-}
-
-/* Bridge the breathing gap below the parent icon down to the first branch. */
-.sidebarDelegatedChildren[data-delegated-guide]::before {
-  top: -4px;
-  width: 1px;
-  height: 4px;
-}
-
-.sidebarDelegatedChildren[data-delegated-guide] > .sidebarDelegatedBranch::before {
-  --delegated-guide-stem-end: 0px;
-  top: 0;
-  bottom: 0;
-  width: 10px;
-  mask:
-    linear-gradient(black, black) 0 0 / 1px calc(100% - var(--delegated-guide-stem-end)) no-repeat,
-    url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 8" preserveAspectRatio="none"><path d="M.5 0V1Q.5 3.3 2.5 4.5L10.5 7.5" fill="none" stroke="black" stroke-width="1" vector-effect="non-scaling-stroke"/></svg>')
-      0 7px / 100% 8px no-repeat;
-}
-
-.sidebarDelegatedChildren[data-delegated-guide] > .sidebarDelegatedBranch:last-of-type::before {
-  --delegated-guide-stem-end: 8px;
-  bottom: calc(100% - 15px);
-}
-
-.sidebarDelegatedRow.selected {
-  font-weight: 500;
-}
-
-.sidebarDelegatedRow:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-.sidebarDelegatedTitle {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebarDelegatedToggle {
-  display: flex;
-  align-items: center;
-  height: 30px;
-  padding: 0 8px 0 56px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  font-family: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.sidebarDelegatedToggle:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-.sidebarDelegatedToggle:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-.sidebarMemberMuted {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-}
-
-.sidebarMemberStatus {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 20px;
-}
-
 .portalHost {
   position: fixed;
   inset: 0;
@@ -338,12 +218,13 @@
     --codexhost-surface-inset-left,
     var(--codexhost-settings-rail-right, 0px)
   );
-  --dsh-portal-inset-top: var(
-    --codexhost-surface-inset-top,
-    var(--codexhost-settings-rail-top, 0px)
+  --dsh-portal-inset-top: max(
+    var(--codexhost-surface-inset-top, var(--codexhost-settings-rail-top, 0px)),
+    var(--codexhost-surface-titlebar-height, 0px)
   );
 }
 
 .portalHost > * {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
 }

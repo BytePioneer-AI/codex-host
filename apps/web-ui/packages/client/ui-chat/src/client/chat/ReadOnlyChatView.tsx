@@ -12,40 +12,53 @@ import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-c
 import type {
   ConversationBinding,
   GroupKey,
+  InputState,
+  RenderMessageImages,
   RenderEntry,
   UiConversation,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {
+  SessionEventSource,
   SessionEventLikeEntry,
   SessionEventWindow,
-  SessionState,
+  SessionSnapshot,
 } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { InputState } from "@deepseek-ai/dsh-client-ui-input/client";
+import type { ChatPresentationPolicy } from "../presentation-policy.ts";
 import type { Context } from "@deepseek-ai/cordis";
 import type {
   PropsLocale,
+  PropsRuntime,
   RenderOpts,
   ScopedStandardSourceBinding,
   StandardSourceBinding,
 } from "@deepseek-ai/dsh-client-ui-slots";
-import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { MarkdownLinkResolver } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { EMPTY_CHAT_SNAPSHOT, type ChatSnapshot } from "../contract/snapshot.ts";
 import type {
+  ChatNodeOwnerProps,
   ChatViewSlotProps,
   ReadOnlyChatOwnerProps,
-  RenderMessageImages,
   UsePresentation,
 } from "../contract/slots.ts";
 import type { ChatStoreState, TurnProcessViewEntry } from "../contract/store.ts";
 import type { NS } from "../locale.ts";
+import { usePreviewScroll } from "./use-preview-scroll.ts";
+import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
+import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
-import { ChatNodeList } from "./ChatView.tsx";
+import { ChatNodeList } from "./ChatRows.tsx";
+import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
 import css from "./ChatView.module.css";
 
 const EMPTY_INPUT_STATE: InputState = {
-  value: "",
-  attachments: [],
+  draft: "",
+  attachmentIds: [],
+  draftRev: 0,
+  phase: "plain",
+  occurrences: [],
+  queue: [],
   responseAnnotations: [],
 };
 const EMPTY_INPUT_SOURCE: ObservableSnapshot<InputState> = {
@@ -58,8 +71,14 @@ const NOOP_SKILL = (): void => {};
 const EMPTY_MENTIONS = (): undefined => undefined;
 const NOOP_SUBSCRIBE = (): (() => void) => () => {};
 
-function makeSessionState(running: boolean): SessionState {
+function makeSessionState(id: string, running: boolean): SessionSnapshot {
   return {
+    sessionId: SessionId(id),
+    blank: false,
+    lastAgentError: null,
+    promptError: null,
+    promptAttempted: false,
+    awaitingFirstTurn: false,
     openState: "open",
     openError: null,
     running,
@@ -69,10 +88,11 @@ function makeSessionState(running: boolean): SessionState {
     subagent: null,
     removed: false,
     pendingSubmissions: [],
-  } as unknown as SessionState;
+  };
 }
 
 export interface ReadOnlyChatInjected {
+  readonly showTurnNavigation?: boolean;
   readonly uiConversation: UiConversation;
   readonly ScopeBindingProvider: (props: {
     binding: StandardSourceBinding;
@@ -83,10 +103,10 @@ export interface ReadOnlyChatInjected {
     ownerProps?: object,
     opts?: RenderOpts,
   ) => ReactNode;
-  readonly presentation: ObservableSnapshot<
-    import("../contract/presentation.ts").ChatPresentationPolicy
-  >;
+  readonly presentation: ObservableSnapshot<ChatPresentationPolicy>;
+  readonly resolveLink?: MarkdownLinkResolver | undefined;
   readonly openExternalLink: (url: string) => void;
+  readonly openFile?: ChatNodeOwnerProps["openFile"];
   readonly openLinkInSidebar?: (url: string) => boolean;
 }
 
@@ -101,17 +121,135 @@ export type ReadOnlyChatViewProps = ReadOnlyChatOwnerProps &
  * renderers inside an isolated `ScopeBindingProvider`.
  */
 export function ReadOnlyChatView(props: ReadOnlyChatViewProps): ReactNode {
-  return <ReadOnlyChatViewInner key={props.readOnlyId} {...props} />;
+  return <SnapshotTranscript key={props.readOnlyId} {...props} />;
 }
 
-function ReadOnlyChatViewInner({
+function SnapshotTranscript({ events, ...props }: ReadOnlyChatViewProps) {
+  const toWindowEntries = (
+    list: ReadOnlyChatOwnerProps["events"],
+  ): readonly SessionEventLikeEntry[] => list.map((event) => ({ type: "event", event }));
+  const revisionRef = useRef(1);
+  const [feed] = useState(() => {
+    const initialEntries = toWindowEntries(events);
+    return createSnapshotStore<SessionEventWindow>({
+      entries: initialEntries,
+      hasMore: false,
+      revision: 1,
+      change: { kind: "replace", entries: initialEntries },
+    });
+  });
+  const committedEventsRef = useRef(events);
+  useLayoutEffect(() => {
+    if (committedEventsRef.current === events) return;
+    committedEventsRef.current = events;
+    revisionRef.current += 1;
+    const nextEntries = toWindowEntries(events);
+    feed.set({
+      entries: nextEntries,
+      hasMore: false,
+      revision: revisionRef.current,
+      change: { kind: "replace", entries: nextEntries },
+    });
+  }, [events, feed]);
+  return <ReadOnlyChatViewInner {...props} feed={feed} />;
+}
+
+export interface SessionPreviewInjected extends ReadOnlyChatInjected {
+  readonly source: SessionEventSource;
+  readonly loadImage: ReadOnlyChatOwnerProps["loadImage"];
+  readonly loadTurnDiffs?: ReadOnlyChatOwnerProps["loadTurnDiffs"];
+  readonly loadOlder: () => Promise<void>;
+}
+
+/** The real Session owns history and stream deltas. The isolated view owns only presentation. */
+export function ReadOnlySessionPreview({
+  useSession,
+  useProjection,
+  sessionId,
+  useSessions,
+  source,
+  loadOlder,
+  empty,
+  unavailable,
+  loading,
+  t,
+  ...props
+}: PropsRuntime<"conversation.chat.preview"> & SessionPreviewInjected & PropsLocale<typeof NS>) {
+  const state = useSession((s) => s);
+  const cwd = useSessions((s) => s.byId[sessionId]?.cwd);
+  const times = useProjection("codexhostTurnTimes");
+  const changes = useProjection("codexhostTurnChanges");
+  const historyError = useProjection("remoteHistoryError");
+  if (state.removed || state.openState === "error" || historyError) return unavailable;
+  if (state.openState !== "open" && !source.getSnapshot().entries.length) return loading;
+  return (
+    <ReadOnlyChatViewInner
+      {...props}
+      key={sessionId}
+      readOnlyId={`readonly:preview:${sessionId}`}
+      feed={source}
+      live
+      autoLoadOlder={!state.olderError}
+      running={state.running}
+      cwd={cwd}
+      turnTimes={times}
+      turnChanges={changes}
+      hasOlder={state.hasMore}
+      loadingOlder={state.loadingOlder}
+      loadOlderLabel={state.olderError ? t("chat.retryOlder") : t("chat.loadOlder")}
+      onLoadOlder={loadOlder}
+      empty={empty}
+      t={t}
+    />
+  );
+}
+
+type TranscriptProps = Omit<ReadOnlyChatViewProps, "events"> & {
+  readonly feed: SessionEventSource;
+  readonly live?: boolean;
+  readonly autoLoadOlder?: boolean;
+};
+
+function ReadOnlyChatViewInner({ feed, ...props }: TranscriptProps): ReactNode {
+  const { uiConversation, readOnlyId } = props;
+  const [attached, setAttached] = useState<{
+    readonly binding: ConversationBinding;
+    readonly uiConversation: UiConversation;
+    readonly feed: SessionEventSource;
+    readonly readOnlyId: string;
+  }>();
+  // A live preview subscribes to a shared source. Attach only after commit, so
+  // a suspended or discarded render cannot leave a hidden listener behind.
+  useLayoutEffect(() => {
+    const binding = uiConversation.createDetachedBinding(feed, readOnlyId);
+    setAttached({ binding, uiConversation, feed, readOnlyId });
+    return () => binding.dispose();
+  }, [uiConversation, feed, readOnlyId]);
+  const binding =
+    attached &&
+    attached.uiConversation === uiConversation &&
+    attached.feed === feed &&
+    attached.readOnlyId === readOnlyId
+      ? attached.binding
+      : undefined;
+  return binding ? <BoundTranscript {...props} feed={feed} detached={binding} /> : null;
+}
+
+function BoundTranscript({
+  detached,
   readOnlyId,
-  events,
+  feed,
+  live,
+  autoLoadOlder,
+  showTurnNavigation,
   turnIds,
+  readingKey,
   running,
   cwd,
   turnTimes,
   turnChanges,
+  loadTurnDiffs,
+  bringToMain,
   loadImage,
   topBanner,
   hasOlder,
@@ -124,26 +262,13 @@ function ReadOnlyChatViewInner({
   ScopeBindingProvider,
   renderDeclaredSlot,
   presentation,
+  resolveLink,
   openExternalLink,
   openLinkInSidebar,
+  openFile = NOOP_FILE,
   t,
-}: ReadOnlyChatViewProps): ReactNode {
-  const toWindowEntries = (
-    list: readonly import("@deepseek-ai/dsh-session/types").SessionEvent[],
-  ): readonly SessionEventLikeEntry[] => list.map((event) => ({ type: "event", event }));
-  const revisionRef = useRef(1);
-  const [feed] = useState(() => {
-    const initialEntries = toWindowEntries(events);
-    return createSnapshotStore<SessionEventWindow>({
-      entries: initialEntries,
-      hasMore: false,
-      revision: 1,
-      change: { kind: "replace", entries: initialEntries },
-    });
-  });
-  const [sessionStore] = useState(() =>
-    createSnapshotStore<SessionState>(makeSessionState(running)),
-  );
+}: TranscriptProps & { readonly detached: ConversationBinding }): ReactNode {
+  const [sessionStore] = useState(() => createSnapshotStore(makeSessionState(readOnlyId, running)));
   const [turnTimesStore] = useState(() =>
     createSnapshotStore<
       | Readonly<Record<string, { readonly start: number | null; readonly end: number | null }>>
@@ -177,52 +302,23 @@ function ReadOnlyChatViewInner({
   }, [localStore, turnIds]);
 
   // Sync incoming props into detached observable stores before paint.
-  const prevEventsRef = useRef(events);
-  if (prevEventsRef.current !== events) {
-    prevEventsRef.current = events;
-    revisionRef.current += 1;
-    const nextEntries = toWindowEntries(events);
-    feed.set({
-      entries: nextEntries,
-      hasMore: false,
-      revision: revisionRef.current,
-      change: { kind: "replace", entries: nextEntries },
-    });
-  }
-  const prevRunningRef = useRef(running);
-  if (prevRunningRef.current !== running) {
-    prevRunningRef.current = running;
-    sessionStore.set(makeSessionState(running));
-  }
-  const prevTimesRef = useRef(turnTimes);
-  if (prevTimesRef.current !== turnTimes) {
-    prevTimesRef.current = turnTimes;
-    turnTimesStore.set(turnTimes);
-  }
-  const prevChangesRef = useRef(turnChanges);
-  if (prevChangesRef.current !== turnChanges) {
-    prevChangesRef.current = turnChanges;
-    turnChangesStore.set(turnChanges);
-  }
-
-  const [detached, setDetached] = useState<ConversationBinding & { dispose(): void }>(() =>
-    uiConversation.createDetachedBinding(feed, readOnlyId),
-  );
-  const detachedDisposedRef = useRef(false);
-  useEffect(() => {
-    let active = detached;
-    if (detachedDisposedRef.current) {
-      detachedDisposedRef.current = false;
-      active = uiConversation.createDetachedBinding(feed, readOnlyId);
-      setDetached(active);
+  const committedRunningRef = useRef(running);
+  const committedTimesRef = useRef(turnTimes);
+  const committedChangesRef = useRef(turnChanges);
+  useLayoutEffect(() => {
+    if (committedRunningRef.current !== running) {
+      committedRunningRef.current = running;
+      sessionStore.set(makeSessionState(readOnlyId, running));
     }
-    return () => {
-      detachedDisposedRef.current = true;
-      active.dispose();
-    };
-    // `detached` is intentionally excluded: StrictMode remount recreates it only after cleanup.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uiConversation, feed, readOnlyId]);
+    if (committedTimesRef.current !== turnTimes) {
+      committedTimesRef.current = turnTimes;
+      turnTimesStore.set(turnTimes);
+    }
+    if (committedChangesRef.current !== turnChanges) {
+      committedChangesRef.current = turnChanges;
+      turnChangesStore.set(turnChanges);
+    }
+  }, [readOnlyId, running, turnTimes, turnChanges, sessionStore, turnTimesStore, turnChangesStore]);
 
   const rawChatTarget = detached.target("chat");
   const chatSource = useMemo<ObservableSnapshot<ChatSnapshot>>(
@@ -246,6 +342,13 @@ function ReadOnlyChatViewInner({
     conversationSource.getSnapshot,
   );
   const entries: readonly RenderEntry[] = conversationSnapshot.views.grouped("chat")?.entries ?? [];
+
+  const frameRef = useReadOnlyScroll(
+    uiConversation,
+    readingKey,
+    previousTurnIds,
+    entries.length > 0,
+  );
 
   const usePresentation = useMemo<UsePresentation>(
     () =>
@@ -379,7 +482,7 @@ function ReadOnlyChatViewInner({
         },
       },
       props: {
-        sessionId: readOnlyId as SessionId,
+        sessionId: SessionId(readOnlyId),
         inputActions: undefined,
       },
     }),
@@ -406,8 +509,20 @@ function ReadOnlyChatViewInner({
     [loadImage, renderDeclaredSlot],
   );
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+  useAssistantReplyHoverReveal(columnRef, readOnlyId);
+  usePreviewScroll(
+    listRef,
+    columnRef,
+    live ? feed : undefined,
+    onLoadOlder,
+    !!(autoLoadOlder && hasOlder && !loadingOlder),
+    loadingOlder === true,
+  );
+  const navigation = showTurnNavigation ? chatSnapshot.navigation.items() : undefined;
   const runningStartTime = useMemo(() => {
-    if (!running) return null;
+    if (!running) return undefined;
     const latestTurn = chatSnapshot.timeline.turnOrder.at(-1);
     if (latestTurn === undefined) return Date.now();
     const start = turnTimes?.[String(latestTurn)]?.start;
@@ -416,10 +531,14 @@ function ReadOnlyChatViewInner({
 
   return (
     <ScopeBindingProvider binding={readOnlyScope}>
-      <div className={css.frame}>
+      <div ref={frameRef} className={css.frame}>
         <div className={css.root}>
-          <div className={css.scroll}>
-            <div className={css.column} data-chat-flow="">
+          <div
+            ref={listRef}
+            className={css.scroll}
+            data-session-preview-scroll={live ? "" : undefined}
+          >
+            <div ref={columnRef} className={css.column} data-chat-flow="">
               {topBanner}
               {hasOlder && onLoadOlder ? (
                 <div className={css.older}>
@@ -438,7 +557,8 @@ function ReadOnlyChatViewInner({
                   openExternalLink={openExternalLink}
                   openLinkInSidebar={openLinkInSidebar}
                   hideLocalFileActions={true}
-                  openFile={NOOP_FILE}
+                  resolveLink={resolveLink}
+                  openFile={openFile}
                   t={t}
                 >
                   <ChatNodeList
@@ -454,13 +574,15 @@ function ReadOnlyChatViewInner({
                     useStore={useStore}
                     actions={actions}
                     cwd={cwd}
-                    openFile={NOOP_FILE}
+                    openFile={openFile}
                     openSkill={NOOP_SKILL}
                     inspectCall={undefined}
                     forkAt={undefined}
                     handoffAt={undefined}
-                    loadTurnDiffs={undefined}
+                    bringToMain={bringToMain}
+                    loadTurnDiffs={loadTurnDiffs}
                     messageEditing={undefined}
+                    messageRewind={undefined}
                     loadImage={loadImage}
                     renderMessageImages={renderMessageImages}
                     fileMentions={EMPTY_MENTIONS}
@@ -480,6 +602,15 @@ function ReadOnlyChatViewInner({
             </div>
           </div>
         </div>
+        {navigation && navigation.length >= 2 && (
+          <SideChatTurnNavigator
+            key={turnIds?.[0]}
+            listRef={listRef}
+            columnRef={columnRef}
+            turns={navigation}
+            t={t}
+          />
+        )}
       </div>
     </ScopeBindingProvider>
   );

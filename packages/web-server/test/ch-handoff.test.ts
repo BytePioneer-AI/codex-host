@@ -247,6 +247,7 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
     sessionId: source.id,
     atSeq: oldEnd,
     targetHarnessId: "pi",
+    targetRoleSlug: "reviewer",
     rebindGroupMembers: false,
   });
   assert.equal(cut.sessionId, "handoff-2");
@@ -255,12 +256,123 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
     sourceThreadId: source.id,
     lastTurnId: "native-0",
     targetHarnessId: "pi",
+    targetRoleSlug: "reviewer",
     rebindGroupMembers: false,
   });
 
   const list = await call<{ items: Array<{ sessionId: string }> }>("session/list");
   assert.ok(list.items.some((row) => row.sessionId === "handoff-1"));
-  assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD));
+  assert.deepEqual(
+    host.requests.filter((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD),
+    [{ method: THREAD_HANDOFF_CAPABILITIES_METHOD, params: { sourceThreadId: source.id } }],
+  );
+});
+
+it("auto-enables watch rebinding for regular and group member handoffs while skipping role handoffs and degrading on unsupported Hosts", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2, () => ({ watchRebindV1: true }));
+  const { call } = makeSessions();
+
+  // Regular 1:1 handoff with omitted rebindWatches auto-enables watch rebinding when supported.
+  const direct = await call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>(
+    "session/handoff",
+    {
+      sessionId: source.id,
+      targetHarnessId: "pi",
+      rebindGroupMembers: false,
+    },
+  );
+  assert.deepEqual(direct.reboundWatches, watchResults.reboundWatches);
+  assert.deepEqual(direct.inFlightWatches, watchResults.inFlightWatches);
+  assert.deepEqual(direct.watchRebindFailures, watchResults.watchRebindFailures);
+  assert.deepEqual(host.requests.filter((r) => r.method === THREAD_HANDOFF_METHOD).at(-1)?.params, {
+    sourceThreadId: source.id,
+    lastTurnId: "native-1",
+    targetHarnessId: "pi",
+    rebindGroupMembers: false,
+    rebindWatches: true,
+  });
+
+  // Group member handoff with expectedGroupMember also auto-enables watch rebinding.
+  host.requests.length = 0;
+  const expectedGroupMember = {
+    roomId: "11111111-1111-4111-8111-111111111111",
+    memberId: "22222222-2222-4222-8222-222222222222",
+  };
+  const groupMember = await call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>(
+    "session/handoff",
+    {
+      sessionId: source.id,
+      targetHarnessId: "codex",
+      rebindGroupMembers: true,
+      expectedGroupMember,
+    },
+  );
+  assert.deepEqual(groupMember.reboundWatches, watchResults.reboundWatches);
+  assert.ok(groupMember.reboundGroups?.length);
+  assert.deepEqual(host.requests.filter((r) => r.method === THREAD_HANDOFF_METHOD).at(-1)?.params, {
+    sourceThreadId: source.id,
+    lastTurnId: "native-1",
+    targetHarnessId: "codex",
+    rebindGroupMembers: true,
+    expectedGroupMember,
+    rebindWatches: true,
+  });
+
+  // Role handoff omits watch rebinding and skips capability probing even on a capable Host.
+  host.requests.length = 0;
+  const roleHandoff = await call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>(
+    "session/handoff",
+    {
+      sessionId: source.id,
+      targetHarnessId: "pi",
+      targetRoleSlug: "reviewer",
+      rebindGroupMembers: false,
+    },
+  );
+  assert.equal("reboundWatches" in roleHandoff, false);
+  assert.equal(
+    host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD),
+    false,
+  );
+  assert.deepEqual(host.requests.filter((r) => r.method === THREAD_HANDOFF_METHOD).at(-1)?.params, {
+    sourceThreadId: source.id,
+    lastTurnId: "native-1",
+    targetHarnessId: "pi",
+    targetRoleSlug: "reviewer",
+    rebindGroupMembers: false,
+  });
+
+  // Legacy or restricted Hosts degrade cleanly without failing regular handoffs.
+  for (const capability of [
+    undefined,
+    () => ({ watchRebindV1: false }),
+    () => {
+      throw new RpcError(
+        "host/rejected",
+        `Invalid request: unknown variant \`${THREAD_HANDOFF_CAPABILITIES_METHOD}\``,
+        { hostCode: -32600 },
+      );
+    },
+  ]) {
+    const legacy = fixture(t, 2, capability);
+    const created = await legacy
+      .makeSessions()
+      .call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>("session/handoff", {
+        sessionId: legacy.source.id,
+        targetHarnessId: "pi",
+        rebindGroupMembers: true,
+        expectedGroupMember,
+      });
+    assert.equal(created.sessionId, "handoff-1");
+    assert.equal("reboundWatches" in created, false);
+    assert.deepEqual(legacy.host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
+      sourceThreadId: legacy.source.id,
+      lastTurnId: "native-1",
+      targetHarnessId: "pi",
+      rebindGroupMembers: true,
+      expectedGroupMember,
+    });
+  }
 });
 
 it("negotiates watch rebinding for the source Thread and preserves watch outcomes", async (t) => {
@@ -467,6 +579,13 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   assert.equal(badWatchFlag.ok, false);
   assert.equal(badWatchFlag.error.code, "session/handoff-invalid");
   assert.ok(!populated.host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD));
+  const badRoleRes = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: { sessionId: populated.source.id, targetHarnessId: "pi", targetRoleSlug: " " },
+    },
+  });
+  assert.equal(badRoleRes.ok, false);
+  assert.equal(badRoleRes.error.code, "session/handoff-invalid");
 
   const badExpectedMemberRes = await populatedRpc.dispatch("session/handoff", {
     args: {

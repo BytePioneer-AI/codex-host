@@ -2,13 +2,14 @@
 set -euo pipefail
 
 # CodexHost macOS one-line installer.
-# Downloads the latest verified DMG (via the official gateway/CNB mirrors with
-# GitHub fallback), installs codexhost.app into /Applications (or ~/Applications
-# if /Applications is not writable), and clears com.apple.quarantine without
-# requiring sudo or touching your Keychain.
+# Downloads the latest verified DMG (via the official gateway, R2, and CNB
+# mirrors with GitHub fallback), installs codexhost.app into /Applications (or
+# ~/Applications if /Applications is not writable), and clears
+# com.apple.quarantine without requiring sudo or touching your Keychain.
 
 OFFICIAL_REPO="BytePioneer-AI/codex-host"
 EXT_STATS_BASE_URL="https://ext-stats.chost.dev"
+R2_BASE_URL="https://dl.chost.dev/releases"
 CNB_BASE_URL="https://cnb.cool/${OFFICIAL_REPO}/-/releases"
 
 REPO="${CODEXHOST_RELEASE_REPO:-$OFFICIAL_REPO}"
@@ -302,7 +303,52 @@ fetch_metadata() {
   local url="$1"
   local dest="$2"
   rm -f "$dest"
-  curl -fsSL --connect-timeout 6 --max-time 12 "$url" -o "$dest" 2>/dev/null
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 6 --max-time 12 "$url" -o "$dest" 2>/dev/null
+}
+
+release_mirror_urls() {
+  local kind="$1"
+  local tag="${2:-}"
+  local asset="${3:-}"
+  case "$kind" in
+    latest-manifest)
+      if is_official_repo; then
+        printf '%s\n' \
+          "${EXT_STATS_BASE_URL}/release/latest.json" \
+          "${R2_BASE_URL}/latest/release-manifest.json" \
+          "${CNB_BASE_URL}/latest/download/release-manifest.json"
+      fi
+      printf '%s\n' "https://github.com/${REPO}/releases/latest/download/release-manifest.json"
+      ;;
+    tag-manifest)
+      if is_official_repo; then
+        printf '%s\n' \
+          "${R2_BASE_URL}/${tag}/release-manifest.json" \
+          "${CNB_BASE_URL}/download/${tag}/release-manifest.json"
+      fi
+      printf '%s\n' "https://github.com/${REPO}/releases/download/${tag}/release-manifest.json"
+      ;;
+    checksums)
+      if is_official_repo; then
+        printf '%s\n' \
+          "${R2_BASE_URL}/${tag}/SHA256SUMS.txt" \
+          "${CNB_BASE_URL}/download/${tag}/SHA256SUMS.txt"
+      fi
+      printf '%s\n' "https://github.com/${REPO}/releases/download/${tag}/SHA256SUMS.txt"
+      ;;
+    asset)
+      if is_official_repo; then
+        printf '%s\n' \
+          "${EXT_STATS_BASE_URL}/dl/${tag}/${asset}" \
+          "${R2_BASE_URL}/${tag}/${asset}" \
+          "${CNB_BASE_URL}/download/${tag}/${asset}"
+      fi
+      printf '%s\n' "https://github.com/${REPO}/releases/download/${tag}/${asset}"
+      ;;
+    *)
+      die "unknown mirror url kind: ${kind}"
+      ;;
+  esac
 }
 
 resolve_version() {
@@ -316,13 +362,12 @@ resolve_version() {
   fi
 
   local cache_file="${1:-}"
-  local tmp_meta
+  local tmp_meta url tag version
   tmp_meta="$(mktemp "${TMPDIR:-/tmp}/codexhost-meta.XXXXXX")"
-  local tag=""
-  local version=""
 
-  if is_official_repo; then
-    if fetch_metadata "${EXT_STATS_BASE_URL}/release/latest.json" "$tmp_meta"; then
+  while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    if fetch_metadata "$url" "$tmp_meta"; then
       tag="$(extract_json_string_field "$tmp_meta" "tagName")"
       version="${tag#v}"
       if is_valid_version "$version"; then
@@ -334,22 +379,9 @@ resolve_version() {
         return
       fi
     fi
+  done < <(release_mirror_urls latest-manifest)
 
-    if fetch_metadata "${CNB_BASE_URL}/latest/download/release-manifest.json" "$tmp_meta"; then
-      tag="$(extract_json_string_field "$tmp_meta" "tagName")"
-      version="${tag#v}"
-      if is_valid_version "$version"; then
-        if [[ -n "$cache_file" ]]; then
-          cp "$tmp_meta" "$cache_file"
-        fi
-        rm -f "$tmp_meta"
-        echo "$version"
-        return
-      fi
-    fi
-  fi
-
-  if fetch_metadata "https://api.github.com/repos/${REPO}/releases/latest" "$tmp_meta"; then
+  if ! is_official_repo && fetch_metadata "https://api.github.com/repos/${REPO}/releases/latest" "$tmp_meta"; then
     tag="$(extract_json_string_field "$tmp_meta" "tag_name")"
     version="${tag#v}"
     if is_valid_version "$version"; then
@@ -394,7 +426,7 @@ resolve_expected_sha256() {
   local cached_manifest="${4:-}"
   local manifest_file="${work_dir}/release-manifest.json"
   local sums_file="${work_dir}/SHA256SUMS.txt"
-  local sha=""
+  local sha="" url
 
   if [[ -n "$cached_manifest" && -f "$cached_manifest" ]]; then
     if sha="$(extract_sha256_from_manifest "$cached_manifest" "$dmg_name" "$tag" "1")"; then
@@ -403,38 +435,35 @@ resolve_expected_sha256() {
     fi
   fi
 
-  if is_official_repo; then
-    if [[ -z "$cached_manifest" || ! -f "$cached_manifest" ]]; then
-      if fetch_metadata "${EXT_STATS_BASE_URL}/release/latest.json" "$manifest_file"; then
-        if sha="$(extract_sha256_from_manifest "$manifest_file" "$dmg_name" "$tag" "1")"; then
-          echo "$sha"
-          return 0
-        fi
-      fi
-    fi
-
-    if fetch_metadata "${CNB_BASE_URL}/download/${tag}/release-manifest.json" "$manifest_file"; then
-      if sha="$(extract_sha256_from_manifest "$manifest_file" "$dmg_name" "$tag" "0")"; then
+  if is_official_repo && [[ -z "$cached_manifest" || ! -f "$cached_manifest" ]]; then
+    if fetch_metadata "${EXT_STATS_BASE_URL}/release/latest.json" "$manifest_file"; then
+      if sha="$(extract_sha256_from_manifest "$manifest_file" "$dmg_name" "$tag" "1")"; then
         echo "$sha"
         return 0
       fi
     fi
   fi
 
-  if fetch_metadata "https://github.com/${REPO}/releases/download/${tag}/release-manifest.json" "$manifest_file"; then
-    if sha="$(extract_sha256_from_manifest "$manifest_file" "$dmg_name" "$tag" "0")"; then
-      echo "$sha"
-      return 0
+  while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    if fetch_metadata "$url" "$manifest_file"; then
+      if sha="$(extract_sha256_from_manifest "$manifest_file" "$dmg_name" "$tag" "0")"; then
+        echo "$sha"
+        return 0
+      fi
     fi
-  fi
+  done < <(release_mirror_urls tag-manifest "$tag")
 
-  if fetch_metadata "https://github.com/${REPO}/releases/download/${tag}/SHA256SUMS.txt" "$sums_file"; then
-    sha="$(awk -v file="$dmg_name" '$2 == file || $2 == "*" file { print tolower($1); exit }' "$sums_file")"
-    if is_valid_sha256 "$sha"; then
-      echo "$sha"
-      return 0
+  while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    if fetch_metadata "$url" "$sums_file"; then
+      sha="$(awk -v file="$dmg_name" '$2 == file || $2 == "*" file { print tolower($1); exit }' "$sums_file")"
+      if is_valid_sha256 "$sha"; then
+        echo "$sha"
+        return 0
+      fi
     fi
-  fi
+  done < <(release_mirror_urls checksums "$tag")
 
   return 1
 }
@@ -451,23 +480,20 @@ download_and_verify_dmg() {
   local actual_sha=""
   local last_error=""
 
-  if is_official_repo; then
-    urls=(
-      "${EXT_STATS_BASE_URL}/dl/${tag}/${dmg_name}"
-      "${CNB_BASE_URL}/download/${tag}/${dmg_name}"
-      "https://github.com/${REPO}/releases/download/${tag}/${dmg_name}"
-    )
-  else
-    urls=(
-      "https://github.com/${REPO}/releases/download/${tag}/${dmg_name}"
-    )
+  while IFS= read -r url; do
+    [[ -z "$url" ]] && continue
+    urls+=("$url")
+  done < <(release_mirror_urls asset "$tag" "$dmg_name")
+
+  if is_official_repo && [[ -z "$expected_sha" ]]; then
+    die "could not resolve expected SHA-256 checksum for ${dmg_name}"
   fi
 
   total="${#urls[@]}"
   for url in "${urls[@]}"; do
     index=$((index + 1))
     rm -f "$dmg_path"
-    if ! curl -fL --connect-timeout 10 --progress-bar "$url" -o "$dmg_path"; then
+    if ! curl -fL --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 10 --progress-bar "$url" -o "$dmg_path"; then
       rm -f "$dmg_path"
       last_error="download failed from ${url}"
       if (( index < total )); then
@@ -522,6 +548,19 @@ cleanup() {
   fi
 }
 
+codesign_output_has_developer_id() {
+  printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Authority=[[:space:]]*Developer ID Application:' &&
+    printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Authority=[[:space:]]*Developer ID Certification Authority[[:space:]]*$' &&
+    printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Authority=[[:space:]]*Apple Root CA[[:space:]]*$'
+}
+
+is_developer_id_signed_app() {
+  local app_path="$1"
+  local details
+  details="$(/usr/bin/codesign -dvv "$app_path" 2>&1 || true)"
+  codesign_output_has_developer_id "$details"
+}
+
 main() {
   if [[ "$(uname -s)" != "Darwin" ]]; then
     die "this installer is for macOS only"
@@ -559,7 +598,13 @@ main() {
   /usr/bin/ditto "${MOUNT_DIR}/codexhost.app" "$STAGED_APP"
   /usr/bin/hdiutil detach "$MOUNT_DIR" -quiet || true
 
-  /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
+  local has_developer_id=0
+  if is_developer_id_signed_app "$STAGED_APP"; then
+    has_developer_id=1
+  fi
+  if [[ "$has_developer_id" -eq 0 ]]; then
+    /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
+  fi
   /usr/bin/codesign --verify --deep --strict "$STAGED_APP" >/dev/null
 
   if [[ -d "$target_app" ]]; then
@@ -574,18 +619,16 @@ main() {
   fi
   rm -rf "$BACKUP_APP"
 
-  # If the user previously opted into local code signing, re-sign automatically.
-  local signing_config="${CODEXHOST_DATA_DIR:-${HOME}/.codexhost}/macos-local-signing-v1.json"
-  if [[ -f "$signing_config" && -x "${target_app}/Contents/MacOS/codexhost" ]]; then
-    "${target_app}/Contents/MacOS/codexhost" macos-signing setup --app "$target_app" >/dev/null 2>&1 || true
+  local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  local shell_app="$target_app/Contents/Helpers/CodexHost.app"
+  "$lsregister" -f "$target_app" >/dev/null 2>&1 || true
+  if [[ -d "$shell_app" ]]; then
+    "$lsregister" -f "$shell_app" >/dev/null 2>&1 || true
   fi
-
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$target_app" >/dev/null 2>&1 || true
 
   echo ""
   echo "CodexHost ${tag} installed to ${target_app}"
   echo "You can open CodexHost from Applications or Spotlight without Gatekeeper warnings."
-  echo "Optional: to keep macOS notification/microphone permissions across future updates, enable 'Local signing' in Settings -> Updates (or run '${target_app}/Contents/MacOS/codexhost' macos-signing setup)."
 }
 
 if [[ "${BASH_SOURCE[0]:-}" == "$0" || -z "${BASH_SOURCE[0]:-}" ]]; then

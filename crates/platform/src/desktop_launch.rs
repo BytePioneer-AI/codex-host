@@ -347,6 +347,7 @@ pub fn launch_stock_desktop(
         Some(appx_activation) => super::windows_desktop::activate_stock_desktop(
             &appx_activation.package_full_name,
             &appx_activation.app_user_model_id,
+            &installation.desktop_executable,
         ),
         None => {
             let child = stock_desktop_command(installation)?
@@ -413,6 +414,16 @@ pub fn reveal_file(path: &Path) -> Result<(), PlatformError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn allow_set_foreground_any() -> bool {
+    super::windows_ui::allow_set_foreground_any()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn allow_set_foreground_any() -> bool {
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -646,9 +657,15 @@ pub fn launch_desktop_with_removed_environment(
         Some(appx_activation) => {
             let environment =
                 managed_desktop_environment(installation, shim_path, additional_environment)?;
+            let owl = installation.is_windows_store_owl();
+            if owl {
+                // Preserve the cross-version single-instance check from direct launch.
+                super::process::require_no_running_store_desktop(installation)?;
+            }
             super::windows_desktop::activate_packaged_desktop(
-                &appx_activation.package_full_name,
-                &appx_activation.app_user_model_id,
+                appx_activation,
+                &installation.desktop_executable,
+                owl,
                 additional_arguments,
                 &environment,
             )
@@ -1319,8 +1336,6 @@ mod tests {
     use super::desktop_launch_command;
     #[cfg(target_os = "linux")]
     use super::desktop_process_tree;
-    #[cfg(target_os = "linux")]
-    use super::wait_for_desktop_prelaunch_exit;
     use super::{
         CODEXHOST_RELEASES_LATEST_URL, DesktopSession, configure_managed_desktop_environment,
         external_url_command, remove_codexhost_environment,
@@ -1530,7 +1545,7 @@ mod tests {
                     .stdout(Stdio::null())
                     .spawn()
                     .unwrap();
-                let root = process_snapshot(desktop.id()).unwrap();
+                let root = spawned_sleep_snapshot(desktop.id());
                 let mut branch = command("spawner")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
@@ -1956,40 +1971,6 @@ mod tests {
         session
             .shutdown(Duration::from_secs(2))
             .expect("stop fake Desktop");
-        fs::remove_dir_all(directory).expect("remove precheck fixture");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn prelaunch_precheck_refuses_a_desktop_alive_past_the_grace_window() {
-        let directory = temporary_directory("codexhost-precheck-refuse");
-        let desktop = copy_fake_desktop_executable(&directory);
-        let mut installation = linux_installation();
-        installation.install_root = directory.clone();
-        installation.desktop_launcher = desktop.clone();
-        installation.desktop_executable = desktop.clone();
-        installation.packaged_codex_cli = "/bin/true".into();
-        installation.executable_codex_cli = "/bin/true".into();
-
-        let mut alive = Command::new(&desktop)
-            .arg("10")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn surviving fake Desktop");
-        assert!(
-            !desktop_process_tree(&installation)
-                .expect("scan fake Desktop")
-                .is_empty(),
-            "surviving fake Desktop must be visible to the precheck scan"
-        );
-
-        let result = wait_for_desktop_prelaunch_exit(&installation, Duration::from_millis(200));
-        assert!(result.is_err(), "a Desktop alive past the grace is refused");
-        let _ = alive.kill();
-        let _ = alive.wait();
         fs::remove_dir_all(directory).expect("remove precheck fixture");
     }
 

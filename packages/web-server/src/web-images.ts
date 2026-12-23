@@ -11,13 +11,8 @@ import {
   readSync,
   writeFileSync,
 } from "node:fs";
-import {
-  lstat as lstatAsync,
-  open as openAsync,
-  realpath as realpathAsync,
-} from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { open as openAsync, realpath as realpathAsync } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { imageSize } from "image-size";
 import type { DataDir } from "./store.ts";
 import { RpcError } from "./transport.ts";
@@ -112,6 +107,8 @@ export function inspectImage(bytes: Buffer, mediaType?: string): PreparedImage {
 }
 
 export interface ReadImageFileOptions {
+  /** Only the server may supply this, for an observed local Codex imageView. */
+  readonly nativeViewCwd?: string | undefined;
   /** Optional tighter per-file byte cap applied before allocating a buffer. */
   readonly maxBytes?: number;
   /**
@@ -130,11 +127,12 @@ export function normalizeLocalImagePath(
 }
 
 /**
- * Pure lexical path gate run BEFORE any filesystem syscall (`realpath`, `lstat`, `open`).
- * Rejects relative paths, control chars, `..` traversal, UNC / mixed-separator network paths
- * (`\\`, `//`, `\/`, `/\`), and Win32 / NT device paths (`\\?\`, `\\.\`, `\??\`) as well as ADS.
+ * Lexical gate for user-facing local image reads: rejects empty paths, control chars,
+ * relative paths, UNC / mixed-separator network paths (`\\`, `//`, `\/`, `/\`),
+ * Win32 / NT device paths (`\\?\`, `\\.\`, `\??\`), and ADS, while permitting `..`
+ * segments inside absolute paths so `realpath` resolves them.
  */
-export function isSafeLocalImagePath(
+export function isReadableLocalImagePath(
   filePath: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
@@ -142,15 +140,16 @@ export function isSafeLocalImagePath(
   if (platform === "win32") {
     if (/^[\\/]{2}/u.test(filePath) || /^\\[?]{2}[\\/]/u.test(filePath)) return false;
     if (!/^[A-Za-z]:[\\/]/u.test(filePath)) return false;
-    if (filePath.slice(2).includes(":")) return false;
-    return !filePath.split(/[\\/]/u).includes("..");
+    return !filePath.slice(2).includes(":");
   }
-  if (!posix.isAbsolute(filePath) || /^[\\/]{2}/u.test(filePath)) return false;
-  return !filePath.split("/").includes("..");
+  return posix.isAbsolute(filePath) && !/^[\\/]{2}/u.test(filePath);
 }
 
 /** Bounded, read-only local raster access for authenticated media or authorized Thread attachments. */
-export function readImageFile(path: string): Buffer {
+export function readImageFile(
+  path: string,
+  _nativeViewCwd?: string | (() => string | undefined),
+): Buffer {
   // Harness-written image links carry the POSIX-style drive prefix (`/D:/…`)
   // the workspace file service canonicalizes; Windows resolution would
   // otherwise read it as a `D:` directory under the current drive. A directory
@@ -158,20 +157,9 @@ export function readImageFile(path: string): Buffer {
   path = normalizeLocalImagePath(path);
   let fd: number | undefined;
   try {
-    if (!isSafeLocalImagePath(path)) throw new Error("Invalid local image path");
-    let expected = resolve(path);
-    // Permit system temp/home aliases, including macOS /tmp -> /private/tmp,
-    // not symlinks introduced within an attachment/workspace path.
-    for (const root of [tmpdir(), homedir(), ...(process.platform === "darwin" ? ["/tmp"] : [])]) {
-      const suffix = relative(resolve(root), expected);
-      if (suffix && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix)) {
-        expected = join(realpathSync(root), suffix);
-        break;
-      }
-    }
-    if (realpathSync(path) !== expected || lstatSync(path).isSymbolicLink())
-      throw new Error("Image symlink refused");
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!isReadableLocalImagePath(path)) throw new Error("Invalid local image path");
+    const realPath = realpathSync.native(path);
+    fd = openSync(realPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const before = fstatSync(fd);
     if (!before.isFile()) throw new Error("Invalid image file");
     if (before.size > WEB_IMAGE_LIMITS.maxImageBytes)
@@ -207,20 +195,10 @@ export async function readImageFileAsync(
   path = normalizeLocalImagePath(path);
   let handle: Awaited<ReturnType<typeof openAsync>> | undefined;
   try {
-    if (!isSafeLocalImagePath(path)) throw new Error("Invalid local image path");
-    let expected = resolve(path);
-    for (const root of [tmpdir(), homedir(), ...(process.platform === "darwin" ? ["/tmp"] : [])]) {
-      const suffix = relative(resolve(root), expected);
-      if (suffix && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix)) {
-        expected = join(await realpathAsync(root), suffix);
-        break;
-      }
-    }
-    const [realPath, linkStat] = await Promise.all([realpathAsync(path), lstatAsync(path)]);
-    if (realPath !== expected || linkStat.isSymbolicLink())
-      throw new Error("Image symlink refused");
+    if (!isReadableLocalImagePath(path)) throw new Error("Invalid local image path");
+    const realPath = await realpathAsync(path);
     handle = await openAsync(
-      path,
+      realPath,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     const before = await handle.stat();
@@ -375,7 +353,11 @@ export class WebImages {
     const leaf = id.startsWith("web-image:") ? id.slice("web-image:".length) : "";
     if (!LEAF.test(leaf)) return invalid("INVALID_IMAGE", "Invalid Web image reference.");
     try {
-      const image = inspectImage(readImageFile(join(this.directory, leaf)));
+      const storedPath = join(this.directory, leaf);
+      if (lstatSync(storedPath).isSymbolicLink()) {
+        throw new Error("Stored Web image cannot be a symlink");
+      }
+      const image = inspectImage(readImageFile(storedPath));
       if (image.leaf !== leaf) throw new Error("Image content changed");
       return image;
     } catch (error) {

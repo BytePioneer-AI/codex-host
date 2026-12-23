@@ -150,9 +150,12 @@ async function imageBlock(file: string, steer: boolean): Promise<ClaudeImageBloc
  */
 export async function claudeUserContent(
   text: string,
-  { steer = false }: { steer?: boolean } = {},
+  {
+    steer = false,
+    imagePaths,
+  }: { steer?: boolean; imagePaths?: readonly string[] | undefined } = {},
 ): Promise<ClaudeUserContent> {
-  const paths = [...new Set(desktopImageAttachmentPaths(text))];
+  const paths = imagePaths ?? [...new Set(desktopImageAttachmentPaths(text))];
   if (paths.length === 0) return text;
   const content: Exclude<ClaudeUserContent, string> = [{ type: "text", text }];
   for (const file of paths) {

@@ -20,6 +20,7 @@ import {
   type RebindSubagentSessionInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
+  type ReplaceReadySessionPrefixInput,
   type SectionDefinitionPatch,
   type StoredDelegationRecordV1,
   type StoredSectionPlacementV1,
@@ -35,6 +36,7 @@ import {
 import type { JsonObject, TodoPlan } from "@codexhost/protocol-core";
 import {
   THREAD_STEER_STRICT_TARGET_FIELD,
+  THREAD_STEER_CONFIRM_FIELD,
   hostThreadIdSchema,
   hostTurnIdSchema,
   nativeCheckpointRefSchema,
@@ -77,7 +79,10 @@ export interface ExternalThreadStore extends GroupRoomStore {
   listSubagentThreads?(parentHostThreadId?: HostThreadId): Promise<StoredThreadSummaryV1[]>;
   getThreadByCreateRequest(createRequestId: string): Promise<StoredThreadRecordV1 | null>;
   getDelegation(delegationId: HostThreadId): Promise<StoredDelegationRecordV1 | null>;
-  getDelegationByChild(childHostThreadId: HostThreadId): Promise<StoredDelegationRecordV1 | null>;
+  getDelegationByChild(
+    childHostThreadId: HostThreadId,
+    options?: { includeDetached?: boolean },
+  ): Promise<StoredDelegationRecordV1 | null>;
   findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null>;
   findRecentDelegation(input: FindRecentDelegationInput): Promise<StoredDelegationRecordV1 | null>;
   listDelegations(
@@ -89,6 +94,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
     delegationId: HostThreadId,
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1>;
+  detachDelegation(delegationId: HostThreadId): Promise<boolean>;
   removeDelegation(delegationId: HostThreadId): Promise<void>;
   createProvisional(input: CreateProvisionalThreadInput): Promise<StoredThreadRecordV1>;
   commitReady(input: CommitReadyThreadInput): Promise<StoredThreadRecordV1>;
@@ -99,6 +105,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   replaceReadySessionAfterLastTurn(
     input: ReplaceReadySessionAfterLastTurnInput,
   ): Promise<StoredThreadRecordV1>;
+  replaceReadySessionPrefix?(input: ReplaceReadySessionPrefixInput): Promise<StoredThreadRecordV1>;
   saveUsageMeasurements?(
     hostThreadId: HostThreadId,
     expectedNativeSessionRef: NativeSessionRef,
@@ -148,7 +155,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options?: { ifProjectId?: string },
+    options?: { ifProjectId?: string; ifCwd?: string },
   ): Promise<StoredThreadRecordV1>;
   removeProvisional(hostThreadId: HostThreadId): Promise<void>;
   removeThread(hostThreadId: HostThreadId): Promise<void>;
@@ -332,8 +339,12 @@ export class ExternalThreadRepository {
   }
 
   listGroupRooms: GroupRoomStore["listGroupRooms"] = () => this.store.listGroupRooms();
+  listGroupRoomsStrict: GroupRoomStore["listGroupRoomsStrict"] = () =>
+    this.store.listGroupRoomsStrict();
   listGroupRoomIds: GroupRoomStore["listGroupRoomIds"] = () => this.store.listGroupRoomIds();
   getGroupRoom: GroupRoomStore["getGroupRoom"] = (id) => this.store.getGroupRoom(id);
+  getGroupRoomStrict: GroupRoomStore["getGroupRoomStrict"] = (id) =>
+    this.store.getGroupRoomStrict(id);
   readFormerGroupSeatThreads: GroupRoomStore["readFormerGroupSeatThreads"] = (room, signal) =>
     this.store.readFormerGroupSeatThreads(room, signal);
   saveGroupRoom: GroupRoomStore["saveGroupRoom"] = (room) => this.store.saveGroupRoom(room);
@@ -505,8 +516,11 @@ export class ExternalThreadRepository {
     return this.store.getDelegation(delegationId);
   }
 
-  getDelegationByChild(childHostThreadId: HostThreadId): Promise<StoredDelegationRecordV1 | null> {
-    return this.store.getDelegationByChild(childHostThreadId);
+  getDelegationByChild(
+    childHostThreadId: HostThreadId,
+    options?: { includeDetached?: boolean },
+  ): Promise<StoredDelegationRecordV1 | null> {
+    return this.store.getDelegationByChild(childHostThreadId, options);
   }
 
   findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null> {
@@ -530,6 +544,10 @@ export class ExternalThreadRepository {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1> {
     return this.store.setDelegationStatus(delegationId, status);
+  }
+
+  detachDelegation(delegationId: HostThreadId): Promise<boolean> {
+    return this.store.detachDelegation(delegationId);
   }
 
   removeDelegation(delegationId: HostThreadId): Promise<void> {
@@ -604,7 +622,7 @@ export class ExternalThreadRepository {
   updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options?: { ifProjectId?: string },
+    options?: { ifProjectId?: string; ifCwd?: string },
   ): Promise<StoredThreadRecordV1> {
     return this.store.updateMetadata(hostThreadId, patch, options);
   }
@@ -855,7 +873,91 @@ export class ExternalThreadRepository {
       turnMappings: mappings,
     });
     const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
-    return this.#projectSnapshot(nextRecord, snapshot, current);
+    const projection = await projectExternalSnapshot(
+      this.store,
+      nextRecord,
+      snapshot,
+      current,
+      this.onSubagentChanged,
+    );
+    return {
+      record: await this.#updatePreviewBestEffort(
+        nextRecord,
+        ownTurns(nextRecord, projection.turns),
+        true,
+        nextRecord.failedTurns ?? [],
+      ),
+      ...projection,
+    };
+  }
+
+  async commitTurnPrefixRollback(
+    current: StoredThreadRecordV1,
+    nativeSessionRef: NativeSessionRef,
+    snapshot: HostThreadSnapshot,
+    expectedRetainedCount: number,
+  ): Promise<AlignedExternalSnapshot> {
+    if (
+      current.state !== "ready" ||
+      !current.nativeSessionRef ||
+      nativeSessionRef.harnessId !== current.harnessId ||
+      expectedRetainedCount < 0 ||
+      expectedRetainedCount >= current.turnMappings.length ||
+      snapshot.turns.length !== expectedRetainedCount
+    ) {
+      throw new Error("Prefix rollback is not an exact ready Session replacement");
+    }
+    const mappings = snapshot.turns.map((turn, index): StoredTurnMappingV1 => {
+      const previous = current.turnMappings[index];
+      if (
+        !previous ||
+        turn.nativeTurnRef.harnessId !== current.harnessId ||
+        turn.nativeTurnRef.nativeSessionId !== nativeSessionRef.nativeSessionId ||
+        (turn.checkpoint &&
+          (turn.checkpoint.harnessId !== current.harnessId ||
+            turn.checkpoint.nativeSessionId !== nativeSessionRef.nativeSessionId))
+      ) {
+        throw new Error("Prefix rollback Snapshot identity is invalid");
+      }
+      return {
+        hostTurnId: previous.hostTurnId,
+        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
+        nativeTurnRef: turn.nativeTurnRef,
+        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+      };
+    });
+    const replacePrefix = this.store.replaceReadySessionPrefix
+      ? this.store.replaceReadySessionPrefix.bind(this.store)
+      : expectedRetainedCount === current.turnMappings.length - 1
+        ? this.store.replaceReadySessionAfterLastTurn.bind(this.store)
+        : undefined;
+    if (!replacePrefix) {
+      throw new Error("Mapping store does not support multi-turn prefix Session replacement");
+    }
+    const replaced = await replacePrefix({
+      hostThreadId: current.hostThreadId,
+      expectedRevision: current.revision,
+      expectedNativeSessionRef: current.nativeSessionRef,
+      nativeSessionRef,
+      turnMappings: mappings,
+    });
+    const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
+    const projection = await projectExternalSnapshot(
+      this.store,
+      nextRecord,
+      snapshot,
+      current,
+      this.onSubagentChanged,
+    );
+    return {
+      record: await this.#updatePreviewBestEffort(
+        nextRecord,
+        ownTurns(nextRecord, projection.turns),
+        true,
+        nextRecord.failedTurns ?? [],
+      ),
+      ...projection,
+    };
   }
 
   async sessionTreeId(record: StoredThreadRecordV1): Promise<string> {
@@ -1117,6 +1219,20 @@ export class ExternalThreadRepository {
     }
   }
 
+  async #updatePreviewBestEffort(
+    record: StoredThreadRecordV1,
+    turns: readonly JsonObject[],
+    clearMissing = false,
+    failures: readonly FailedTurn[] = record.failedTurns ?? [],
+  ): Promise<StoredThreadRecordV1> {
+    try {
+      return await this.updatePreview(record, turns, clearMissing, failures);
+    } catch (error) {
+      this.diagnose?.(error);
+      return record;
+    }
+  }
+
   async #projectSnapshot(
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
@@ -1240,6 +1356,7 @@ export function externalThreadValue(input: {
     modelProvider: "codexhost",
     cliVersion: "codexhost",
     [THREAD_STEER_STRICT_TARGET_FIELD]: true,
+    [THREAD_STEER_CONFIRM_FIELD]: true,
     createdAt,
     updatedAt,
     recencyAt: updatedAt,

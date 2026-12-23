@@ -10,6 +10,7 @@ import { accountDisplayText } from "./account-privacy.js";
 import {
   isHarnessAuthLoginPending,
   mountHarnessAuthPanel,
+  resolveCachedQuotaSummary,
   type HarnessAuthPanelHandle,
   type RendererHarnessAuthClient,
 } from "./harness-auth.js";
@@ -368,7 +369,11 @@ export function openAccountSwitcherPopover(options: {
         }
         if (account.plan) metaParts.push(account.plan);
         if (account.provider) metaParts.push(account.provider);
-        if (account.cachedQuotaSummary) metaParts.push(account.cachedQuotaSummary);
+        const resolvedQuotaSummary = resolveCachedQuotaSummary(
+          account.cachedQuotaSummary,
+          messages,
+        );
+        if (resolvedQuotaSummary) metaParts.push(resolvedQuotaSummary.text);
         if (metaParts.length > 0) {
           const desc = doc.createElement("span");
           desc.className = "accounts-popover__desc";

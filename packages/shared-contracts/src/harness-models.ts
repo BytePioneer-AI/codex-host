@@ -307,6 +307,8 @@ export const harnessSessionCapabilitiesSchema = z
       .optional(),
     /** True only when `turn.steer` delivers input into the active Turn through a native primitive. */
     steer: z.boolean().optional(),
+    /** The adapter confirms same-Turn admission before reporting success. Omitted for submit-only transports. */
+    confirmedSteer: z.enum(["text", "textAndImages"]).optional(),
     /** The live Session reports its own automatic title through `session.title.changed`. */
     nativeAutoTitle: z.boolean().optional(),
     /**
@@ -579,6 +581,9 @@ export const THREAD_STEER_DELIVERY_PARAM = "codexhostSteerDelivery";
 export const THREAD_STEER_STRICT_TARGET_PARAM = "codexhostSteerStrictTarget";
 /** External Thread header field advertising Host enforcement of the strict target. */
 export const THREAD_STEER_STRICT_TARGET_FIELD = "codexhostSupportsStrictSteer";
+/** A peer must enforce confirmed admission and distinguish rejection from unknown delivery. */
+export const THREAD_STEER_CONFIRM_PARAM = "codexhostRequireConfirmedSteer";
+export const THREAD_STEER_CONFIRM_FIELD = "codexhostSupportsConfirmedSteer";
 /** Native RPC preparation retains additionalContext across its start/steer choice. */
 export const THREAD_STEERING_CONTEXT_PARAM = "codexhost_external_steering";
 export const threadSteeringContextSchema = z

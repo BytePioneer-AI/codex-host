@@ -3,6 +3,8 @@
 ## 基本信息
 
 - Harness ID：`grok`；原生 ACP stdio + `x.ai/*` 扩展，每个 Host Session 使用独立 `--no-leader` 进程。
+- 原生会话存储双布局兼容：同时支持 Grok `1.0.x`（`~/.grok/sessions/<encodeURIComponent(cwd)>/<sessionId>/{summary.json,updates.jsonl,signals.json}` 与 `active_sessions.json`）及 Grok `2.0.x [unified]`（`~/.grok/agent-host/sessions/<sessionId>/{meta.json,session.sqlite,usage.json,pending_rewind.json}` 与 `agent-host/session-leases/<sessionId>.lock`）。
+- 增量原生验证：Grok unified `2.0.21`（`87734434fd21, public 1.0.112`），2026-12-14，macOS，隔离 `GROK_HOME` 与本地自定义模型端点；覆盖回合结算、冷恢复 resume、同目录/跨目录 fork、rewind、会话导入、用量统计与 subagent 快照。
 - 增量原生验证：Grok unified `2.0.9`（`a43f92cc35ed`），2026-12-04，Windows，临时 GROK_HOME 与项目；模型选择、权限切换与恢复不调用模型。
 - 原生验证：Grok `1.0.67`（`2fe064390d07`），2026-10-23，macOS，本机登录，隔离 GROK_HOME 与项目；权限探针未调用模型。
 - 交付范围：现有预装插件的权限切换与原生提问接入；其他能力按既有实现与测试登记。提问使用隔离 ACP wire 和 Session 测试，不代表已重新做过安装版 CLI / Desktop 真实验收。
@@ -18,8 +20,8 @@
 | A4 | 创建 Session | 必做 | P0 | 支持 | src/grok-adapter.ts、src/acp-transport.ts | test/grok-adapter.test.ts |  |
 | A5 | 执行 Turn | 必做 | P0 | 支持 | src/grok-adapter.ts | test/grok-adapter.test.ts |  |
 | A6 | 取消 | 必做 | P0 | 支持 | src/grok-adapter.ts、src/acp-transport.ts | test/grok-adapter.test.ts |  |
-| A7 | 只读快照 | 必做 | P0 | 支持 | src/grok-history.ts | test/grok-history.test.ts |  |
-| A8 | 持久身份 + resume | 必做 | P0 | 支持 | src/grok-adapter.ts、src/acp-transport.ts | test/grok-adapter.test.ts |  |
+| A7 | 只读快照 | 必做 | P0 | 支持 | src/grok-history.ts、src/native-storage.ts | test/grok-history.test.ts、test/grok-adapter.test.ts | 兼容 1.0.x `updates.jsonl` 与 2.0.x unified `session.sqlite` |
+| A8 | 持久身份 + resume | 必做 | P0 | 支持 | src/grok-adapter.ts、src/acp-transport.ts、src/native-storage.ts | test/grok-adapter.test.ts |  |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | src/grok-adapter.ts | test/grok-adapter.test.ts |  |
 | A10 | 关闭 | 必做 | P0 | 支持 | src/grok-adapter.ts、src/acp-transport.ts | test/grok-adapter.test.ts |  |
 | B1 | 切换 Model | 原生有则必做 | P1 | 支持 | src/grok-adapter.ts、src/grok-models.ts | test/grok-adapter.test.ts |  |
@@ -43,8 +45,8 @@
 | C3 | 版本检查与更新 | 必做 | P1 | 支持 | src/installation.ts | test/installation.test.ts |  |
 | C4 | 首次安装 | 可选 | P2 | 支持 | src/plugin.ts | packages/host-runtime/test/installed-harness-plugins.test.ts |  |
 | C5 | 自定义启动路径 | 条件必做 | P1 | 支持 | src/command.ts、src/plugin.ts | test/grok-command.test.ts | CODEXHOST_GROK_COMMAND |
-| C6 | 会话导入 | 可选 | P2 | 支持 | src/session-import.ts | test/session-import.test.ts |  |
-| C7 | 全局用量统计 | 可选 | P2 | 支持 | src/usage-statistics.ts | test/usage-statistics.test.ts |  |
+| C6 | 会话导入 | 可选 | P2 | 支持 | src/session-import.ts、src/native-storage.ts | test/session-import.test.ts | 扫描 1.0.x 与 2.0.x unified 双存储并合并运行租约 |
+| C7 | 全局用量统计 | 可选 | P2 | 支持 | src/usage-statistics.ts、src/native-storage.ts | test/usage-statistics.test.ts | 读取 1.0.x `updates.jsonl` 与 2.0.x unified `usage.json` |
 | C8 | 账号额度 | 可选 | P2 | 支持 | src/grok-credits.ts、src/grok-adapter.ts | test/grok-credits.test.ts |  |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | tsconfig.json、package-lock.json | 既有 Workspace 注册 |  |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | scripts/release/harness-plugins.json | 既有预装清单 |  |
@@ -79,6 +81,7 @@
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
+| unified 2.0.21 存储兼容 | `npx tsc -b packages/adapters/grok`、`node tools/check-boundaries.mjs`、`npx vitest run --config tests/vitest.config.js packages/adapters/grok/test/` 及隔离 `grok 2.0.21 [unified]` 全链路验证 | 通过；1.0.x / 2.0.x 双布局回合结算、冷恢复、同目录/跨目录 fork、rewind、会话导入、用量统计与 subagent 快照均验证通过 |
 | unified 增量 | 2.0.9 Windows；115 项聚焦测试，含 3 项真实 CLI 验证；打包后经真实 Host Loader 加载 | 通过；Auto / Grok 4.7 模型选择、权限重复切换、同 ID Resume、策略拒绝；modelCalls=0；插件入口创建、模型与权限切换、关闭通过。未做真实 Desktop 或完整委派验收 |
 | 原生边界 | 1.0.67 隔离协议探针 | 带 `_` 前缀的通知实际改变权限管理器；无前缀被拒绝；modelCalls=0 |
 | Adapter 与 Transport | Grok 包测试；关闭与并发改动后增量复验 | 通过：首次全包 251 项；随后含 Host / Renderer 的 118 项及 ACP 增量 10 项均通过 |

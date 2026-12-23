@@ -1,0 +1,490 @@
+/* Top-layer Group Chat avatar popover styled strictly with --dsw-* design tokens.
+ * Directional transform-origin entry & exit motion adapted from affectUI Popover (MIT):
+ * https://affectui.com/components/popover
+ */
+
+.anchorWrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+/* ==================== Trigger Button (Header & Settings Inline) ==================== */
+
+.trigger {
+  --dsh-group-avatar-ring: var(--dsw-alias-bg-layer-1);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  border-radius: var(--dsw-radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.triggerHeader {
+  min-width: 34px;
+  height: 34px;
+  padding: 1px;
+}
+
+.triggerInline {
+  width: 34px;
+  height: 34px;
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+}
+
+.triggerWide {
+  width: auto;
+  padding: 0 6px;
+}
+
+.trigger:hover {
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.trigger:active {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.triggerActive {
+  border-color: var(--dsw-alias-state-business-primary);
+  /* ui-style-allow: active avatar trigger focus halo */
+  box-shadow: 0 0 0 1.5px
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent);
+}
+
+.trigger:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.triggerEditBadge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--dsw-radius-pill);
+  border: 1.5px solid var(--dsw-alias-bg-layer-1);
+  background: var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-secondary);
+  box-shadow: var(--dsw-control-shadow);
+  pointer-events: none;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.trigger:hover .triggerEditBadge,
+.triggerActive .triggerEditBadge {
+  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-inverse, var(--dsw-alias-bg-base));
+}
+
+.triggerEditBadgeHoverOnly {
+  opacity: 0;
+}
+
+.trigger:hover .triggerEditBadgeHoverOnly,
+.trigger:focus-visible .triggerEditBadgeHoverOnly,
+.triggerActive .triggerEditBadgeHoverOnly {
+  opacity: 1;
+}
+
+/* ==================== Top-Layer Floating Popover ==================== */
+
+.popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(276px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px);
+  padding: 10px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-lg);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-prominent);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-scrollbar-bg-l1) transparent;
+  transform-origin: top left;
+  animation: popIn var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.popover::backdrop {
+  display: none;
+}
+
+.popover:focus {
+  outline: none;
+}
+
+.popover[data-align="end"] {
+  transform-origin: top right;
+}
+
+.popover[data-align="center"] {
+  transform-origin: top center;
+}
+
+.popover[data-side="top"] {
+  transform-origin: bottom left;
+  animation-name: popInUp;
+}
+
+.popover[data-side="top"][data-align="end"] {
+  transform-origin: bottom right;
+}
+
+.popover[data-side="top"][data-align="center"] {
+  transform-origin: bottom center;
+}
+
+.popover[data-side="right"] {
+  transform-origin: top left;
+  animation-name: popInRight;
+}
+
+.popover[data-side="right"][data-align="end"] {
+  transform-origin: bottom left;
+}
+
+.popover[data-side="left"] {
+  transform-origin: top right;
+  animation-name: popInLeft;
+}
+
+.popover[data-side="left"][data-align="end"] {
+  transform-origin: bottom right;
+}
+
+.popover[data-leaving] {
+  pointer-events: none;
+  animation: popOut var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: scale(var(--dsw-enter-scale)) translateY(calc(-1 * var(--dsw-enter-offset)));
+  }
+}
+
+@keyframes popInUp {
+  from {
+    opacity: 0;
+    transform: scale(var(--dsw-enter-scale)) translateY(var(--dsw-enter-offset));
+  }
+}
+
+@keyframes popInRight {
+  from {
+    opacity: 0;
+    transform: scale(var(--dsw-enter-scale)) translateX(calc(-1 * var(--dsw-enter-offset)));
+  }
+}
+
+@keyframes popInLeft {
+  from {
+    opacity: 0;
+    transform: scale(var(--dsw-enter-scale)) translateX(var(--dsw-enter-offset));
+  }
+}
+
+@keyframes popOut {
+  to {
+    opacity: 0;
+    transform: scale(var(--dsw-enter-scale)) translateY(calc(-0.5 * var(--dsw-enter-offset)));
+  }
+}
+
+/* ==================== 3-Tab Sliding Bar ==================== */
+
+.tabsWrap {
+  margin-bottom: 10px;
+}
+
+.tabs {
+  width: 100%;
+  border-radius: var(--dsw-radius-md);
+}
+
+.tabs [role="tab"] {
+  height: 26px;
+  padding: 0 6px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 18px;
+}
+
+.panelBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+@keyframes tabReveal {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+/* ==================== Auto-Composite Mode Cards ==================== */
+
+.modeList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 1px;
+  animation: tabReveal var(--dsw-duration-fast) var(--dsw-ease-out) both;
+}
+
+.modeCard {
+  --dsh-group-avatar-ring: var(--dsw-alias-bg-layer-1);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: var(--dsw-radius-md);
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .modeCard {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, var(--dsw-alias-bg-layer-1));
+}
+
+.modeCard:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.modeCard:active {
+  transform: scale(var(--dsw-press-scale));
+}
+
+.modeCard:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+}
+
+.modeCardActive {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 9%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+:global(body[data-ds-dark-theme]) .modeCardActive {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 14%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.modeCardActive:hover {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 12%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.modePreview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 54px;
+  min-height: 36px;
+}
+
+.modeCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.modeTitle {
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 17px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.modeDesc {
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.modeCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+/* ==================== 3x3 Large Curated Preset Grid ==================== */
+
+.presetSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: tabReveal var(--dsw-duration-fast) var(--dsw-ease-out) both;
+}
+
+.presetGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 3px;
+}
+
+.presetBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  /* ui-style-allow: squircle preset tile geometry */
+  border-radius: 24%;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.presetBtn:hover {
+  border-color: var(--dsw-alias-border-l3);
+  transform: scale(1.02);
+}
+
+.presetBtn:active {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.presetBtn:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.presetBtnActive {
+  border-color: var(--dsw-alias-state-business-primary);
+  /* ui-style-allow: selected preset ring */
+  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+}
+
+.presetBtnActive:hover {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.presetImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.presetCheck {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-inverse, var(--dsw-alias-bg-base));
+  border: 1.5px solid var(--dsw-alias-bg-layer-1);
+  pointer-events: none;
+}
+
+.presetCaption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 16px;
+  padding: 0 4px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.errorText {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 1.4;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* ==================== Coarse Pointer & Reduced Motion ==================== */
+
+@media (pointer: coarse), (max-width: 640px) {
+  .triggerHeader,
+  .triggerInline {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .tabs [role="tab"] {
+    min-height: 44px;
+  }
+
+  .modeCard {
+    min-height: 52px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .triggerEditBadge,
+  .modeCard,
+  .presetBtn {
+    transition: none;
+  }
+
+  .popover,
+  .popover[data-leaving],
+  .modeList,
+  .presetSection {
+    animation: none;
+  }
+}

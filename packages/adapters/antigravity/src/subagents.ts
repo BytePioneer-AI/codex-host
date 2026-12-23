@@ -1,47 +1,114 @@
+import type { DatabaseSync } from "node:sqlite";
 import type {
   HostEvent,
   HostItemSnapshot,
   HostSubagentState,
   HostSubagentStatus,
+  HostThreadSnapshot,
 } from "@codexhost/harness-adapter";
 import { nativeConversationSummariesDbPath } from "./fork.js";
-import { nativeSubagentIdSchema, readSubagentTranscript } from "./subagent-transcript.js";
+import { nativeSubagentIdSchema, readTranscriptIfChanged } from "./subagent-transcript.js";
+import { compactToolName, unwrapJsonString } from "./tool-projection.js";
+
+function extractPostMessageText(args: unknown): string | undefined {
+  let record: Record<string, unknown> | null = null;
+  if (typeof args === "string") {
+    try {
+      const parsed = JSON.parse(args) as unknown;
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        record = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return undefined;
+    }
+  } else if (args !== null && typeof args === "object" && !Array.isArray(args)) {
+    record = args as Record<string, unknown>;
+  }
+  const rawText = record?.text ?? record?.Text;
+  if (typeof rawText !== "string") return undefined;
+  const text = unwrapJsonString(rawText).trim();
+  return text.length > 0 ? text : undefined;
+}
+
+function extractSubagentResultSummary(snapshot: HostThreadSnapshot): string | undefined {
+  const items = snapshot.turns.at(-1)?.items;
+  if (!items) return undefined;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]?.item;
+    if (!item) continue;
+    if (item.type === "agentMessage" && item.text.trim().length > 0) {
+      return item.text.slice(0, 2000);
+    }
+    if (item.type === "toolExecution" && compactToolName(item.toolName) === "postmessage") {
+      const text = extractPostMessageText(item.arguments);
+      if (text) return text.slice(0, 2000);
+    }
+  }
+  return undefined;
+}
+
+function summarizeTranscript(snapshot: HostThreadSnapshot, fingerprint: string) {
+  const summary = extractSubagentResultSummary(snapshot);
+  return {
+    fingerprint,
+    hasTurns: snapshot.turns.length > 0,
+    lastTurnFailed: snapshot.turns.at(-1)?.outcome.status === "failed",
+    // Detach sliced strings from potentially multi-megabyte source text.
+    resultSummary: summary && Buffer.from(summary, "utf16le").toString("utf16le"),
+  };
+}
 
 type NativeSubagentState =
   | { ownership: "matched"; status: HostSubagentStatus | null }
   | { ownership: "foreign" | "unavailable" };
 
-/** Native ownership must be confirmed before reading a child's transcript. */
-async function readNativeSubagentState(
+async function withReadOnlySummariesDb<T>(
   home: string,
-  parentId: string,
-  childId: string,
-): Promise<NativeSubagentState> {
+  fallback: T,
+  read: (db: DatabaseSync) => T,
+): Promise<T> {
   const { DatabaseSync } = await import("node:sqlite");
   let db;
   try {
     db = new DatabaseSync(nativeConversationSummariesDbPath(home), { readOnly: true });
-    const row = db
-      .prepare(
-        "SELECT status, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
-      )
-      .get(childId);
-    if (!row) return { ownership: "unavailable" };
-    if (row.parent_conversation_id !== parentId) return { ownership: "foreign" };
-    return {
-      ownership: "matched",
-      status:
-        row.status === "CASCADE_RUN_STATUS_RUNNING"
-          ? "running"
-          : row.status === "CASCADE_RUN_STATUS_IDLE"
-            ? "completed"
-            : null,
-    };
+    return read(db);
   } catch {
-    return { ownership: "unavailable" };
+    return fallback;
   } finally {
     db?.close();
   }
+}
+
+/** Native ownership must be confirmed before reading a child's transcript. */
+async function readNativeSubagentStates(
+  home: string,
+  parentId: string,
+  childIds: Iterable<string>,
+) {
+  const states = new Map<string, NativeSubagentState>();
+  return withReadOnlySummariesDb(home, states, (db) => {
+    const query = db.prepare(
+      "SELECT status, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
+    );
+    for (const id of childIds) {
+      const row = query.get(id);
+      if (!row) continue;
+      if (row.parent_conversation_id !== parentId) {
+        states.set(id, { ownership: "foreign" });
+        continue;
+      }
+      states.set(id, {
+        ownership: "matched",
+        status:
+          row.status === "CASCADE_RUN_STATUS_RUNNING"
+            ? "running"
+            : row.status === "CASCADE_RUN_STATUS_IDLE"
+              ? "completed"
+              : null,
+      });
+    }
+    return states;
+  });
 }
 
 export async function readNativeSubagentStatus(
@@ -49,8 +116,31 @@ export async function readNativeSubagentStatus(
   parentId: string,
   childId: string,
 ): Promise<HostSubagentStatus | null> {
-  const state = await readNativeSubagentState(home, parentId, childId);
-  return state.ownership === "matched" ? state.status : null;
+  const state = (await readNativeSubagentStates(home, parentId, [childId])).get(childId);
+  return state?.ownership === "matched" ? state.status : null;
+}
+
+export async function readRunningNativeSubagentIds(
+  home: string,
+  parentId: string,
+): Promise<string[]> {
+  return withReadOnlySummariesDb(home, [] as string[], (db) => {
+    const rows = db
+      .prepare(
+        "SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ? AND status = 'CASCADE_RUN_STATUS_RUNNING'",
+      )
+      .all(parentId);
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (
+        typeof row.conversation_id === "string" &&
+        nativeSubagentIdSchema.safeParse(row.conversation_id).success
+      ) {
+        ids.push(row.conversation_id);
+      }
+    }
+    return ids;
+  });
 }
 
 export interface AntigravitySubagentOptions {
@@ -66,7 +156,7 @@ export interface AntigravitySubagentOptions {
 export class AntigravitySubagents {
   readonly #states = new Map<string, HostSubagentState>();
   readonly #publishedStatus = new Map<string, HostSubagentStatus>();
-  readonly #transcripts = new Map<string, string>();
+  readonly #transcripts = new Map<string, ReturnType<typeof summarizeTranscript>>();
   readonly #unavailableSince = new Map<string, number>();
   #timer: ReturnType<typeof setInterval> | undefined;
   #refreshing: Promise<void> | undefined;
@@ -119,7 +209,13 @@ export class AntigravitySubagents {
   }
   #publish(id: string, state: HostSubagentState): void {
     this.#states.set(id, state);
-    this.#publishedStatus.set(id, state.status);
+    if (state.status === "running" || state.status === "pending") {
+      this.#publishedStatus.set(id, state.status);
+    } else {
+      this.#transcripts.delete(id);
+      this.#unavailableSince.delete(id);
+      this.#publishedStatus.delete(id);
+    }
     this.options.emit({
       type: "subagent.state.changed",
       nativeSubagentId: id,
@@ -139,13 +235,20 @@ export class AntigravitySubagents {
     return true;
   }
   async #read(): Promise<void> {
+    // Collect synchronous track() calls from the same spawn before opening SQLite.
+    await Promise.resolve();
+    if (this.#stopped) return;
+    const active = new Map<string, HostSubagentState>();
+    for (const [id, state] of this.#states) {
+      if (state.status === "running" || state.status === "pending") active.set(id, state);
+    }
+    if (!active.size) return;
     const parentId = this.options.parentId();
-    for (const [id, previous] of this.#states) {
-      if (this.#stopped) return;
-      if (previous.status !== "running" && previous.status !== "pending") continue;
-      const observed = parentId
-        ? await readNativeSubagentState(this.options.home, parentId, id)
-        : { ownership: "unavailable" as const };
+    const states = parentId
+      ? await readNativeSubagentStates(this.options.home, parentId, active.keys())
+      : undefined;
+    for (const [id, previous] of active) {
+      const observed = states?.get(id) ?? { ownership: "unavailable" as const };
       if (this.#stopped) return;
       if (this.#states.get(id) !== previous) continue;
       if (observed.ownership === "foreign") {
@@ -159,14 +262,20 @@ export class AntigravitySubagents {
         if (observed.ownership !== "matched" || expired) continue;
       }
       if (!parentId) continue;
-      const transcript = await readSubagentTranscript({
-        parentId,
-        childId: id,
-        status: observed.status ?? previous.status,
-        cwd: this.options.cwd,
-        outputLimit: this.options.outputLimit,
-        home: this.options.home,
-      });
+      const cached = this.#transcripts.get(id);
+      const transcript = await readTranscriptIfChanged(
+        {
+          parentId,
+          childId: id,
+          // Determine the eventual outcome even if SQLite still reports RUNNING.
+          status: "completed",
+          cwd: this.options.cwd,
+          outputLimit: this.options.outputLimit,
+          home: this.options.home,
+        },
+        cached,
+        summarizeTranscript,
+      );
       if (this.#stopped) return;
       if (this.#states.get(id) !== previous) continue;
       if (observed.status === "running") this.#unavailableSince.delete(id);
@@ -174,18 +283,10 @@ export class AntigravitySubagents {
       if (transcript.ok && observed.status !== null) this.#unavailableSince.delete(id);
       // A terminal status is settled only after its final transcript is readable.
       let status = transcript.ok ? (observed.status ?? previous.status) : previous.status;
-      if (
-        status === "completed" &&
-        transcript.ok &&
-        transcript.value.turns.at(-1)?.outcome.status === "failed"
-      )
-        status = "failed";
-      const last = transcript.ok
-        ? transcript.value.turns.at(-1)?.items.findLast(({ item }) => item.type === "agentMessage")
-            ?.item
-        : undefined;
-      const resultSummary =
-        last?.type === "agentMessage" ? last.text.slice(0, 2000) : previous.resultSummary;
+      const summary = transcript.ok ? transcript.value : undefined;
+      if (status === "completed" && summary?.lastTurnFailed) status = "failed";
+      const resultSummary = summary?.resultSummary ?? previous.resultSummary;
+      if (summary && summary !== cached) this.#transcripts.set(id, summary);
       const publishedStatus = this.#publishedStatus.get(id);
       if (
         status !== previous.status ||
@@ -193,17 +294,22 @@ export class AntigravitySubagents {
         resultSummary !== previous.resultSummary
       )
         this.#publish(id, { ...previous, status, ...(resultSummary ? { resultSummary } : {}) });
-      if (transcript.ok) {
-        const content = JSON.stringify(transcript.value);
-        if (content !== this.#transcripts.get(id)) {
-          this.#transcripts.set(id, content);
-          this.options.emit({ type: "subagent.transcript.changed", nativeSubagentId: id });
-        }
+      // Settling a nonempty transcript changes its last Turn outcome even without a write.
+      if (
+        !this.#stopped &&
+        summary &&
+        (summary !== cached || (summary.hasTurns && status !== previous.status))
+      ) {
+        this.options.emit({ type: "subagent.transcript.changed", nativeSubagentId: id });
       }
     }
   }
   stop(): void {
     this.#stopped = true;
+    this.#transcripts.clear();
+    this.#states.clear();
+    this.#publishedStatus.clear();
+    this.#unavailableSince.clear();
     clearInterval(this.#timer);
     this.#timer = undefined;
   }

@@ -9,7 +9,12 @@ import ai.bytepioneer.codexhost.android.core.StoredHost
 import java.util.UUID
 
 @Suppress("DEPRECATION") // EncryptedSharedPreferences is intentionally backed by a Keystore MasterKey.
-internal class HostStore(context: Context) {
+internal class HostStore private constructor(context: Context) {
+    private val app = context.applicationContext
+
+    // Serialize all reads and read-modify-write mutations across UI and background IO threads so
+    // an in-flight markOpened() can neither resurrect a deleted host nor overwrite a cleared/rotated token.
+    private val lock = Any()
     private val entries = EncryptedSharedPreferences.create(
         context.applicationContext,
         "paired_computers",
@@ -18,39 +23,70 @@ internal class HostStore(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
     )
 
-    private fun hosts() = entries.all.values.map { StoredHost.deserialize(it as String) }
+    private fun hostsLocked() = entries.all.values.map { StoredHost.deserialize(it as String) }
 
-    fun list(): List<HostProfile> = hosts().map { it.profile }.sortedByDescending { it.lastOpenedAtMillis }
+    private fun getLocked(id: String): StoredHost? =
+        entries.getString(id, null)?.let(StoredHost::deserialize)
 
-    fun get(id: String): StoredHost? = entries.getString(id, null)?.let(StoredHost::deserialize)
+    private fun writeLocked(profile: HostProfile, token: String?) {
+        check(entries.edit().putString(profile.id, StoredHost(profile, token).serialize()).commit())
+    }
 
-    fun profileFor(link: PairingLink): HostProfile =
-        hosts().firstOrNull { it.profile.matches(link) }?.profile?.withUpdatedLink(link)
+    private fun editLocked(id: String, change: (StoredHost) -> HostProfile) {
+        val record = getLocked(id) ?: return
+        writeLocked(change(record), record.token)
+    }
+
+    fun list(): List<HostProfile> = synchronized(lock) {
+        hostsLocked().map { it.profile }.sortedByDescending { it.lastOpenedAtMillis }
+    }
+
+    fun get(id: String): StoredHost? = synchronized(lock) { getLocked(id) }
+
+    fun profileFor(link: PairingLink): HostProfile = synchronized(lock) {
+        hostsLocked().firstOrNull { it.profile.matches(link) }?.profile?.withUpdatedLink(link)
             ?: HostProfile(
                 id = UUID.randomUUID().toString(),
                 name = link.defaultDisplayName,
                 origin = link.origin.address,
                 relayV2 = link.relayV2,
             )
-
-    fun save(profile: HostProfile, token: String?) {
-        check(entries.edit().putString(profile.id, StoredHost(profile, token).serialize()).commit())
     }
 
-    fun rename(id: String, name: String) = edit(id) { it.profile.copy(name = name) }
+    fun save(profile: HostProfile, token: String?) {
+        val changed = synchronized(lock) {
+            val old = getLocked(profile.id)
+            writeLocked(profile, token)
+            old != null && (old.token != token || old.profile.origin != profile.origin ||
+                old.profile.relayV2 != profile.relayV2)
+        }
+        if (changed) DirectNotificationService.stop(app, profile.id)
+    }
 
-    fun markOpened(id: String) = edit(id) { it.profile.copy(lastOpenedAtMillis = System.currentTimeMillis()) }
+    fun rename(id: String, name: String) {
+        synchronized(lock) { editLocked(id) { it.profile.copy(name = name) } }
+    }
 
-    private fun edit(id: String, change: (StoredHost) -> HostProfile) {
-        val record = get(id) ?: return
-        save(change(record), record.token)
+    fun markOpened(id: String) {
+        synchronized(lock) { editLocked(id) { it.profile.copy(lastOpenedAtMillis = System.currentTimeMillis()) } }
     }
 
     fun clearToken(id: String) {
-        get(id)?.let { save(it.profile, null) }
+        synchronized(lock) { getLocked(id)?.let { writeLocked(it.profile, null) } }
     }
 
     fun delete(id: String) {
-        check(entries.edit().remove(id).commit())
+        DirectNotificationService.stop(app, id)
+        synchronized(lock) { check(entries.edit().remove(id).commit()) }
+    }
+
+    companion object {
+        @Volatile
+        private var instance: HostStore? = null
+
+        fun getInstance(context: Context): HostStore =
+            instance ?: synchronized(this) {
+                instance ?: HostStore(context.applicationContext).also { instance = it }
+            }
     }
 }

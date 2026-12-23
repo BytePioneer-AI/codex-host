@@ -113,11 +113,12 @@ export class MiniMaxSubagents {
 
   constructor(readonly emit: (event: HostEvent) => void) {}
 
-  taskResult(turnId: HostTurnId, parent: string, update: Record<string, unknown>): void {
-    if (this.#closed || (this.#group?.item.subagents.length ?? 0) >= MAX_TRACKED_CHILDREN) return;
+  taskResult(turnId: HostTurnId, parent: string, update: Record<string, unknown>): boolean {
+    if (this.#closed || (this.#group?.item.subagents.length ?? 0) >= MAX_TRACKED_CHILDREN)
+      return false;
     let state = taskResultState(update);
     const id = state?.subagentId;
-    if (!state || !id || id === parent || this.#children.has(id)) return;
+    if (!state || !id || id === parent || this.#children.has(id)) return false;
     const observation = this.#observations.get(id);
     this.#observations.delete(id);
     const summary = record(record(update.rawOutput)?.details)?.final_text;
@@ -144,10 +145,13 @@ export class MiniMaxSubagents {
     if (previous) this.#replace(turnId, item);
     else this.emit({ type: "item.started", turnId, item });
     this.#invalidate(child);
+    return true;
   }
 
-  observe(parent: string, params: unknown): void {
-    if (this.#closed) return;
+  /** Updates session-wide delegation state; returns true only for a new observation on a child spawned by `activeTurnId`. */
+  observe(parent: string, params: unknown, activeTurnId?: HostTurnId): boolean {
+    if (this.#closed) return false;
+    let activeProgress = false;
     const data = record(params);
     const snapshot = record(data?.snapshot);
     if (
@@ -156,7 +160,7 @@ export class MiniMaxSubagents {
       snapshot.rootSessionId !== parent ||
       !Array.isArray(snapshot.members)
     )
-      return;
+      return false;
     for (const raw of snapshot.members) {
       const member = record(raw);
       const id = member?.sessionId;
@@ -189,6 +193,7 @@ export class MiniMaxSubagents {
         continue;
       }
       child.observation = observation;
+      if (activeTurnId !== undefined && child.turnId === activeTurnId) activeProgress = true;
       const status = subagentStatus(member.status);
       const resultSummary = status ? child.summary : `MiniMax Code status: ${member.status}`;
       if (
@@ -221,6 +226,7 @@ export class MiniMaxSubagents {
       }
       this.#invalidate(child);
     }
+    return activeProgress;
   }
 
   finish(turnId: HostTurnId): void {

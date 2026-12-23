@@ -1,3 +1,5 @@
+import type { UpdateStatus } from "@codexhost/shared-contracts";
+
 import type { RendererSettingsMessages } from "./localization.js";
 
 /**
@@ -30,8 +32,16 @@ export const UPDATE_FAILURE_CHINESE: Readonly<Record<string, string>> = Object.f
   "Launcher did not exit before the update timeout": "应用未能按时退出，未进行安装。",
   "Launcher exited before the background Updater started":
     "应用在后台更新程序启动前已退出，未进行安装。",
+  "macOS application is running from App Translocation":
+    "当前应用正从系统临时隔离目录运行，无法自动更新。请将 codexhost.app 移至「应用程序」目录后重新打开再试。",
+  "macOS application directory is not writable":
+    "应用所在目录没有写入权限，未进行安装。请确认当前账号可写入「应用程序」目录，或手动下载安装包替换。",
+  "macOS application bundle is not writable":
+    "当前应用文件没有修改权限，未进行安装。请确认应用归当前账号所有，或手动下载安装包替换。",
   "pre-update service shutdown failed": "更新前停止 codexhost 服务失败，未进行安装。",
+  "pre-update service shutdown timed out": "更新前停止 codexhost 服务超时，未进行安装。",
   // While installing.
+  "Background Updater stopped unexpectedly during": "后台更新程序意外中止，请查看更新日志后重试。",
   "npm update failed with": "npm 安装失败，请检查网络和全局 npm 目录的写入权限。",
   "npm update did not replace the platform package at":
     "npm 安装已完成，但重启要用的平台包没有被替换为新版本。",
@@ -44,30 +54,85 @@ export const UPDATE_FAILURE_CHINESE: Readonly<Record<string, string>> = Object.f
   "another installation owns the running Desktop": "正在运行的 Desktop 属于另一份 codexhost 安装。",
 });
 
+type UpdateFailure = Pick<UpdateStatus, "error" | "rollback" | "serviceRecovery">;
+
+// Old Updaters only recorded the outcome in the diagnostic string.
+const EXPLICIT_ROLLBACK = /; (?:previous installation restored|rolled back to [^;]+)(?:;|$)/u;
+const ROLLBACK_FAILED = /; rollback failed(?=[:;]|$)/u;
 const RECOVERY_SUCCEEDED = "; service recovery succeeded";
 const RECOVERY_FAILED = "; service recovery failed";
 
+function rollbackOutcome(status: UpdateFailure): UpdateStatus["rollback"] {
+  if (status.rollback !== undefined || status.serviceRecovery !== undefined) return status.rollback;
+  const error = status.error ?? "";
+  if (ROLLBACK_FAILED.test(error)) return "failed";
+  if (EXPLICIT_ROLLBACK.test(error)) return "restored";
+}
+
+function serviceRecoveryOutcome(status: UpdateFailure): UpdateStatus["serviceRecovery"] {
+  if (status.serviceRecovery !== undefined || status.rollback !== undefined) {
+    return status.serviceRecovery;
+  }
+  if (status.error?.includes(RECOVERY_FAILED)) return "failed";
+  if (status.error?.includes(RECOVERY_SUCCEEDED)) return "succeeded";
+}
+
+export function updateRollbackUsable(status: UpdateFailure): boolean {
+  return rollbackOutcome(status) === "restored" && serviceRecoveryOutcome(status) === "succeeded";
+}
+
+export function rollbackFailed(status: UpdateFailure): boolean {
+  return rollbackOutcome(status) === "failed";
+}
+
+function isLegacyBackupCleanupFailure(status: UpdateStatus): boolean {
+  return (
+    status.installation === "macos-dmg" &&
+    status.rollback === undefined &&
+    status.serviceRecovery === undefined &&
+    status.error === `Directory not empty (os error 66)${RECOVERY_SUCCEEDED}`
+  );
+}
+
+export function describeUpdateWarning(
+  status: UpdateStatus,
+  messages: RendererSettingsMessages,
+): { detail: string | undefined; diagnostic: string | null } {
+  if (isLegacyBackupCleanupFailure(status)) {
+    return { detail: messages.updateBackupCleanupDetail, diagnostic: null };
+  }
+  return {
+    detail:
+      serviceRecoveryOutcome(status) === "succeeded" ? messages.updateRestartRecovered : undefined,
+    diagnostic: status.error,
+  };
+}
+
 /**
  * The headline for a failed update: what went wrong, in the page's language when the failure
- * is known, followed by whether the Updater restarted the previous version.
+ * is known, followed by the reported outcomes of rollback and service recovery.
  */
 export function describeUpdateFailure(
-  error: string | null,
+  status: UpdateFailure,
   messages: RendererSettingsMessages,
 ): string {
-  const text = (error ?? "").replace(/^Error:\s*/u, "");
-  const recovery = text.includes(RECOVERY_SUCCEEDED)
-    ? messages.updateRecoverySucceeded
-    : text.includes(RECOVERY_FAILED)
-      ? messages.updateRecoveryFailed
-      : null;
+  const text = (status.error ?? "").replace(/^Error:\s*/u, "");
+  const rollback = rollbackOutcome(status);
+  const recovery = serviceRecoveryOutcome(status);
   const known =
     messages.locale === "zh-CN"
       ? Object.entries(UPDATE_FAILURE_CHINESE)
           .filter(([english]) => text.startsWith(english))
           .sort(([left], [right]) => right.length - left.length)[0]?.[1]
       : undefined;
-  const reason = known ?? messages.updateFailed;
-  if (!recovery) return reason;
-  return messages.locale === "zh-CN" ? `${reason}${recovery}` : `${reason} ${recovery}`;
+  const summary = [known ?? messages.updateFailed];
+  if (rollback === "restored" && recovery === "succeeded") {
+    summary.push(messages.updateRollbackUsable);
+  } else {
+    if (rollback === "restored") summary.push(messages.updateRollbackSucceeded);
+    if (rollback === "failed") summary.push(messages.updateRollbackFailed);
+    if (recovery === "succeeded") summary.push(messages.updateRecoverySucceeded);
+    if (recovery === "failed") summary.push(messages.updateRecoveryFailed);
+  }
+  return summary.join(messages.locale === "zh-CN" ? "" : " ");
 }

@@ -1,10 +1,6 @@
-import type {
-  WorkspaceId,
-  WorkspaceThreadSection,
-  WorkspaceView,
-} from "@deepseek-ai/dsh-api-workspace-controller/types";
+import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import { PINNED_SECTION_KEY } from "../stores.ts";
-import { owningParentFolder, UNGROUPED_KEY } from "../tree.ts";
+import { UNGROUPED_KEY } from "../tree.ts";
 
 /**
  * Resolve sidebar section ownership for Workspaces.
@@ -27,37 +23,6 @@ export function resolveWorkspaceSectionOwners(
   const sectionOf = new Map(nativeSectionOf);
   for (const id of pinnedWorkspaceIds) sectionOf.set(id, PINNED_SECTION_KEY);
   return { nativeSectionOf, sectionOf };
-}
-
-/**
- * Resolve nearest registered parent Workspace within each host and underlying native section
- * scope. Pinned Workspaces detach as top-level roots so they render in Pinned while their
- * unpinned descendants stay nested under them and move together.
- */
-export function computeWorkspaceParents(
-  workspaces: readonly Pick<WorkspaceView, "workspaceId" | "path" | "remote">[],
-  nestWorkspaces: boolean,
-  nativeSectionOf: ReadonlyMap<string, string>,
-  pinnedWorkspaceIds: ReadonlySet<string>,
-): Map<string, WorkspaceId | undefined> {
-  if (!nestWorkspaces) return new Map<string, WorkspaceId | undefined>();
-  const scopeOf = (workspace: Pick<WorkspaceView, "workspaceId" | "remote">) =>
-    `${workspace.remote?.hostId ?? "local"}\n${nativeSectionOf.get(workspace.workspaceId) ?? ""}`;
-  const pathsByScope = new Map<string, Map<string, WorkspaceId>>();
-  for (const workspace of workspaces) {
-    const scope = scopeOf(workspace);
-    const paths = pathsByScope.get(scope) ?? new Map<string, WorkspaceId>();
-    if (workspace.path) paths.set(workspace.path, workspace.workspaceId);
-    pathsByScope.set(scope, paths);
-  }
-  return new Map<string, WorkspaceId | undefined>(
-    workspaces.map((workspace) => {
-      if (pinnedWorkspaceIds.has(workspace.workspaceId)) return [workspace.workspaceId, undefined];
-      const keysByPath = pathsByScope.get(scopeOf(workspace));
-      const path = owningParentFolder(workspace.path, [...(keysByPath?.keys() ?? [])]);
-      return [workspace.workspaceId, path === undefined ? undefined : keysByPath?.get(path)];
-    }),
-  );
 }
 
 /**
@@ -90,4 +55,25 @@ export function partitionRootWorkspaceGroups<T extends { readonly key: string }>
     (group) => group.key !== UNGROUPED_KEY && !sectionOf.has(group.key),
   );
   return { pinnedGroups, sectionRoots, workspaceRoots };
+}
+
+/** Project with an optional latest conversation activity time. */
+interface ActivityGroup {
+  readonly key: string;
+  readonly lastActivityAt?: number | undefined;
+}
+
+/**
+ * Stable sort by latest activity, newest first. Projects without a known time keep their
+ * relative order after those with one; equal times keep the incoming (manual) order.
+ */
+export function sortGroupsByActivity<T extends ActivityGroup>(groups: readonly T[]): T[] {
+  return [...groups].sort((a, b) => {
+    const left = a.lastActivityAt;
+    const right = b.lastActivityAt;
+    if (left === undefined || right === undefined) {
+      return left === right ? 0 : left === undefined ? 1 : -1;
+    }
+    return right - left;
+  });
 }

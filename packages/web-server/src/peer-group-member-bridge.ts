@@ -2,6 +2,7 @@
  * Local loopback bridge handler executing cross-host group member operations against
  * paired remote Peers via their existing `/api/ch/v1/*` and `/api/peer/v1/*` endpoints.
  */
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
@@ -91,15 +92,14 @@ function extractTurnErrorMessage(error: unknown): string | undefined {
   return undefined;
 }
 
+// Send only fingerprints over the loopback bridge on subsequent polls.
+const steerDigest = (text: string) => createHash("sha256").update(text).digest("hex");
+
 function extractGroupTurnFinalFromItems(
   items: readonly unknown[],
+  groupSteerDigests?: readonly string[],
 ): { text?: string; commentaryFallback?: string; trailingNoReply?: true } | undefined {
-  let userMessages = 0;
-  for (const item of items) {
-    if (isPlainRecord(item) && item.type === "userMessage") userMessages++;
-  }
-  // Steered turns with additional direct 1:1 user input stay private and never auto-post to the group.
-  if (userMessages > 1) return {};
+  if (c.hasPrivateGroupInput(items, groupSteerDigests, false, steerDigest)) return {};
 
   let lastFinal: string | undefined;
   let lastUnphased: string | undefined;
@@ -511,10 +511,11 @@ async function legacyCreateRemoteThread(
       projectless = true;
     } catch (error) {
       if (!peerRejectedProjectlessStart(error)) throw error;
-      const fallbackCwd = client.manifest?.projects[0]?.path ?? client.manifest?.homeDir;
-      if (!fallbackCwd) throw error;
-      throwIfBridgeAborted(signal);
-      startedRaw = await peerHost.request("thread/start", buildStartParams(fallbackCwd, false));
+      throw new BridgeError(
+        "UNSUPPORTED",
+        `Remote peer "${client.record.name}" does not support automatically allocated isolated directories for new members; update the remote peer or select an explicit workspace for this member.`,
+        { notStarted: true },
+      );
     }
   }
 
@@ -1211,7 +1212,14 @@ export async function handlePeerGroupMemberBridgeRequest(
             matchedTurn.itemsView !== "summary" && matchedTurn.itemsView !== "notLoaded";
           const finalResult =
             status === "completed" && hasCompleteItems
-              ? extractGroupTurnFinalFromItems(items)
+              ? extractGroupTurnFinalFromItems(
+                  items,
+                  Array.isArray(input.groupSteerDigests)
+                    ? input.groupSteerDigests.filter(
+                        (value): value is string => typeof value === "string",
+                      )
+                    : undefined,
+                )
               : undefined;
           turnPayload = {
             id: matchedTurn.id,
@@ -1232,6 +1240,19 @@ export async function handlePeerGroupMemberBridgeRequest(
         };
       }
 
+      case "interruptTurn": {
+        const threadId = parseOptionalString(input.threadId);
+        const turnId = parseOptionalString(input.expectedTurnId);
+        if (!threadId || !turnId)
+          throw new BridgeError("INVALID_ARGUMENT", "Missing interrupt target");
+        const { peerHost } = requireReadyPeer(deps, hostId);
+        const snapshot = await peerHost.realtime.snapshot(threadId, { truncateToolOutput: true });
+        if (snapshot.activeTurnId !== turnId) return { ok: true, value: { interrupted: false } };
+        throwIfBridgeAborted(deps.signal);
+        await peerHost.request("turn/interrupt", { threadId, turnId });
+        return { ok: true, value: { interrupted: true } };
+      }
+      case "steerTurn":
       case "startTurn": {
         const threadId = parseOptionalString(input.threadId);
         const context = typeof input.context === "string" ? input.context : undefined;
@@ -1261,6 +1282,65 @@ export async function handlePeerGroupMemberBridgeRequest(
             });
           }
           throw error;
+        }
+        if (operation === "steerTurn") {
+          const expectedTurnId = parseOptionalString(input.expectedTurnId);
+          const { thread } = snapshot;
+          const external =
+            input.harnessId !== "codex" ||
+            (thread.modelProvider === "codexhost" && thread.cliVersion === "codexhost");
+          if (
+            !expectedTurnId ||
+            snapshot.activeTurnId !== expectedTurnId ||
+            snapshot.interactions.length ||
+            thread.canAcceptDirectInput === false ||
+            (external &&
+              (!thread.codexhostSupportsStrictSteer ||
+                thread[c.THREAD_STEER_CONFIRM_FIELD] !== true))
+          ) {
+            return { ok: true, value: { accepted: false } };
+          }
+          throwIfBridgeAborted(deps.signal);
+          const result = await peerHost
+            .request("turn/steer", {
+              threadId,
+              expectedTurnId,
+              clientUserMessageId,
+              input: [{ type: "text", text: translatedContext, text_elements: [] }],
+              ...(external
+                ? {
+                    [c.THREAD_STEER_STRICT_TARGET_PARAM]: true,
+                    [c.THREAD_STEER_CONFIRM_PARAM]: true,
+                    [c.THREAD_STEER_DELIVERY_PARAM]: "activeTurn",
+                  }
+                : {}),
+            })
+            .catch((error: unknown) => {
+              // Older transports collapse a native input-hook error and a refusal into -32074.
+              if (
+                external &&
+                error instanceof RpcError &&
+                "hostCode" in error.details &&
+                error.details.hostCode === -32074
+              ) {
+                throw new BridgeError(
+                  "RUNTIME_UNREACHABLE",
+                  "Peer could not confirm native steering",
+                );
+              }
+              return preserveUnknownTurnOutcome(error);
+            });
+          if (isPlainRecord(result) && result.delivery === "rejected")
+            return { ok: true, value: { accepted: false } };
+          if (!isPlainRecord(result) || result.turnId !== expectedTurnId)
+            throw new BridgeError(
+              "RUNTIME_UNREACHABLE",
+              "Peer did not confirm group steer delivery",
+            );
+          return {
+            ok: true,
+            value: { turnId: expectedTurnId, digest: steerDigest(translatedContext) },
+          };
         }
         // Idempotency guard: if this wake request was already accepted, return its existing turnId.
         const existingTurn = findMatchingTurn(

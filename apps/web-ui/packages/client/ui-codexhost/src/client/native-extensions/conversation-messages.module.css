@@ -1,0 +1,36 @@
+.slot {
+  --cx-page-bg: var(--dsw-alias-bg-layer-1);
+  --cx-page-surface: var(--dsw-alias-bg-layer-2);
+  --cx-page-text: var(--dsw-alias-label-primary);
+  --cx-page-text-muted: var(--dsw-alias-label-secondary);
+  --cx-page-border: var(--dsw-alias-border-l2);
+  --cx-page-accent: var(--dsw-alias-state-business-primary);
+  --cx-page-danger: var(--dsw-alias-state-error-primary);
+  --cx-page-radius: var(--dsw-radius-md);
+
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--cx-page-text);
+}
+
+.slot[data-cx-web-ext-message-slot="prepend"] {
+  margin-bottom: 6px;
+}
+
+.slot[data-cx-web-ext-message-slot="append"] {
+  margin-top: 6px;
+}
+
+.slot[data-cx-web-ext-role="user"] {
+  align-items: flex-end;
+}
+
+.mount {
+  min-width: 0;
+  max-width: 100%;
+  contain: layout style;
+  isolation: isolate;
+}

@@ -9,8 +9,9 @@ import { harnessLocalizationsSchema } from "./harness-presentation.js";
 import { harnessIdSchema } from "./ids.js";
 import { loadedSessionReasonSchema } from "./loaded-sessions.js";
 import {
+  accountCreditBalanceObjectSchema,
   accountCreditsProductUsageSchema,
-  accountCreditsSnapshotSchema,
+  accountCreditsSnapshotObjectSchema,
   accountResetCreditsSchema,
 } from "./thread-usage.js";
 
@@ -69,23 +70,41 @@ const localizationsSchema = z
   .record(harnessLocalizationsSchema.def.keyType, harnessLocalizationsSchema.def.valueType.strip())
   .refine((entries) => Object.keys(entries).length <= 16, "Too many locales");
 const localizations = localizationsSchema.optional();
-const creditsScope = accountCreditsSnapshotSchema.shape.scope
+const creditsScope = accountCreditsSnapshotObjectSchema.shape.scope
   .unwrap()
   .strip()
   .extend({ localizations });
-const accountCredits = accountCreditsSnapshotSchema.strip().extend({
-  scope: creditsScope.optional(),
-  localizations,
-  productUsage: z
-    .array(
-      accountCreditsProductUsageSchema
-        .strip()
-        .extend({ scope: creditsScope.optional(), localizations }),
-    )
-    .min(1)
-    .optional(),
-  resetCredits: accountResetCreditsSchema.strip().optional(),
-});
+const accountCreditBalance = accountCreditBalanceObjectSchema
+  .strip()
+  .refine(
+    (value) =>
+      value.unlimited === true ||
+      value.balance === null ||
+      (typeof value.balance === "number" && value.balance > 0),
+    {
+      message:
+        "Account credit balance must specify unlimited, shared pool (null), or a positive balance",
+    },
+  );
+const accountCredits = accountCreditsSnapshotObjectSchema
+  .strip()
+  .extend({
+    scope: creditsScope.optional(),
+    localizations,
+    productUsage: z
+      .array(
+        accountCreditsProductUsageSchema
+          .strip()
+          .extend({ scope: creditsScope.optional(), localizations }),
+      )
+      .min(1)
+      .optional(),
+    resetCredits: accountResetCreditsSchema.strip().optional(),
+    creditBalance: accountCreditBalance.optional(),
+  })
+  .refine((value) => value.usedPercent !== undefined || value.creditBalance !== undefined, {
+    message: "Account credits snapshot must include either usedPercent or creditBalance",
+  });
 const recycleAccountSnapshot = harnessAccountSnapshotSchema.strip().safeExtend({
   credits: accountCredits.optional(),
   balance: accountBalanceSnapshotSchema.strip().optional(),

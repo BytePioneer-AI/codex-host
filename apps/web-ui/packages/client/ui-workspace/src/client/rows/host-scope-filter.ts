@@ -28,6 +28,8 @@ export interface HostScopeFilterState {
   selectedHost: HostScopeTarget;
   /** Per-host workspace subset configuration (keyed by "local" or remote hostId). */
   perHost: Record<string, PerHostWorkspaceScope>;
+  /** Optional user-defined display order of host keys (excluding "all"). */
+  hostOrder?: string[];
 }
 
 export interface HostSummary {
@@ -91,9 +93,15 @@ export function hasRemotePeerWorkspaces(workspaces: readonly WorkspaceView[]): b
 /**
  * Derive available hosts from the workspace list: `"local"` (whenever local
  * workspaces exist or any remote workspace exists) followed by each unique
- * `remote.hostId` in stable first-appearance order.
+ * `remote.hostId` with online/connecting hosts first and offline hosts sunk to
+ * the bottom in stable appearance order. When `hostOrder` is supplied, matching
+ * hosts strictly follow that user order while unseen hosts append using the
+ * same online-first, offline-last default order and absent keys are ignored.
  */
-export function deriveAvailableHosts(workspaces: readonly WorkspaceView[]): HostSummary[] {
+export function deriveAvailableHosts(
+  workspaces: readonly WorkspaceView[],
+  hostOrder?: readonly string[],
+): HostSummary[] {
   const localWorkspaces: WorkspaceView[] = [];
   const remoteByHostId = new Map<string, HostSummary>();
 
@@ -125,15 +133,41 @@ export function deriveAvailableHosts(workspaces: readonly WorkspaceView[]): Host
 
   if (localWorkspaces.length === 0 && remoteByHostId.size === 0) return [];
 
-  const hosts: HostSummary[] = [
+  const onlineOrConnectingRemotes: HostSummary[] = [];
+  const offlineRemotes: HostSummary[] = [];
+  for (const remoteHost of remoteByHostId.values()) {
+    if (remoteHost.state === "connected" || remoteHost.state === "connecting") {
+      onlineOrConnectingRemotes.push(remoteHost);
+    } else {
+      offlineRemotes.push(remoteHost);
+    }
+  }
+
+  const defaultOrdered: HostSummary[] = [
     {
       key: "local",
       workspaceCount: localWorkspaces.length,
       workspaces: localWorkspaces,
     },
-    ...remoteByHostId.values(),
+    ...onlineOrConnectingRemotes,
+    ...offlineRemotes,
   ];
-  return hosts;
+
+  if (hostOrder === undefined || hostOrder.length === 0) return defaultOrdered;
+
+  const remaining = new Map(defaultOrdered.map((host) => [host.key, host]));
+  const ordered: HostSummary[] = [];
+  for (const key of hostOrder) {
+    const match = remaining.get(key);
+    if (match !== undefined) {
+      ordered.push(match);
+      remaining.delete(key);
+    }
+  }
+  for (const host of remaining.values()) {
+    ordered.push(host);
+  }
+  return ordered;
 }
 
 /**
@@ -220,7 +254,13 @@ export function pruneUnavailableHostScopeFilter(
   }
 
   if (!changed) return state;
-  return { selectedHost, perHost: nextPerHost };
+  return {
+    selectedHost,
+    perHost: nextPerHost,
+    ...(state.hostOrder !== undefined && state.hostOrder.length > 0
+      ? { hostOrder: state.hostOrder }
+      : {}),
+  };
 }
 
 /**
@@ -568,9 +608,68 @@ export function setHostSelectedWorkspaceIds(
   };
 }
 
-/** Reset the filter back to showing all hosts and all workspaces. */
-export function resetHostScopeFilter(): HostScopeFilterState {
-  return { selectedHost: "all", perHost: {} };
+/**
+ * Persist a user-defined host display order while retaining previously ordered
+ * keys that are temporarily absent (e.g. disconnected remote hosts).
+ */
+export function reorderHostScopeHosts(
+  state: HostScopeFilterState,
+  orderedKeys: readonly string[],
+): HostScopeFilterState {
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  const append = (keys: readonly string[] | undefined): void => {
+    if (keys === undefined) return;
+    for (const key of keys) {
+      if (typeof key !== "string" || key.trim() === "" || key === "all" || seen.has(key)) continue;
+      seen.add(key);
+      normalized.push(key);
+    }
+  };
+  append(orderedKeys);
+  append(state.hostOrder);
+
+  const prev = state.hostOrder;
+  if (
+    prev !== undefined &&
+    prev.length === normalized.length &&
+    prev.every((key, index) => key === normalized[index])
+  ) {
+    return state;
+  }
+  if (prev === undefined && normalized.length === 0) return state;
+
+  const { hostOrder: _ignored, ...rest } = state;
+  return normalized.length > 0 ? { ...rest, hostOrder: normalized } : rest;
+}
+
+/**
+ * Clear per-host selected-workspace subset filters across all hosts while
+ * preserving the currently selected host and the user's manual `hostOrder`.
+ */
+export function resetHostWorkspaceFilters(state: HostScopeFilterState): HostScopeFilterState {
+  if (Object.keys(state.perHost).length === 0) return state;
+  const hostOrder =
+    state.hostOrder !== undefined && state.hostOrder.length > 0 ? [...state.hostOrder] : undefined;
+  return {
+    selectedHost: state.selectedHost,
+    perHost: {},
+    ...(hostOrder !== undefined ? { hostOrder } : {}),
+  };
+}
+
+/**
+ * Reset the filter back to showing all hosts and all workspaces while
+ * preserving the user's manual host display order when provided.
+ */
+export function resetHostScopeFilter(prev?: HostScopeFilterState): HostScopeFilterState {
+  const hostOrder =
+    prev?.hostOrder !== undefined && prev.hostOrder.length > 0 ? [...prev.hostOrder] : undefined;
+  return {
+    selectedHost: "all",
+    perHost: {},
+    ...(hostOrder !== undefined ? { hostOrder } : {}),
+  };
 }
 
 /**
@@ -611,7 +710,15 @@ export function ensureWorkspaceVisibleInHostScope(
     }
   }
 
-  return changed ? { selectedHost, perHost } : state;
+  return changed
+    ? {
+        selectedHost,
+        perHost,
+        ...(state.hostOrder !== undefined && state.hostOrder.length > 0
+          ? { hostOrder: state.hostOrder }
+          : {}),
+      }
+    : state;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -642,7 +749,20 @@ export function parseHostScopeFilter(raw: string | null): HostScopeFilterState {
         };
       }
     }
-    return { selectedHost, perHost };
+    const hostOrder = Array.isArray(parsed.hostOrder)
+      ? [
+          ...new Set(
+            parsed.hostOrder.filter(
+              (key): key is string => typeof key === "string" && key.trim() !== "" && key !== "all",
+            ),
+          ),
+        ]
+      : undefined;
+    return {
+      selectedHost,
+      perHost,
+      ...(hostOrder !== undefined && hostOrder.length > 0 ? { hostOrder } : {}),
+    };
   } catch {
     return resetHostScopeFilter();
   }

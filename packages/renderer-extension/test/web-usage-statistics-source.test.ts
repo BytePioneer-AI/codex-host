@@ -57,4 +57,48 @@ describe("web usage statistics transport", () => {
       source.request("codexhost/update/start", {}, "remote-peer:studio"),
     ).rejects.toThrow("not available");
   });
+
+  it("forwards optional AbortSignal to fetch, local, and remote calls", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({
+      ok: true,
+      json: async () => ({ result: { ok: true, value: "ok" } }),
+    }));
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(3) });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(webServerCall("method", {}, controller.signal)).resolves.toBe("ok");
+      expect(fetchMock.mock.calls[0]![1].signal).toBe(controller.signal);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const local = vi.fn(async () => ({ machine: "local" }));
+    const call = vi.fn(async () => ({ machine: "remote" }));
+    const source = createWebUsageStatisticsSource({ local, call });
+    await source.request("codexhost/usage/statistics/get", {}, "local", controller.signal);
+    expect(local).toHaveBeenCalledWith(
+      "codexhost/usage/statistics/get",
+      {},
+      "local",
+      controller.signal,
+    );
+    await source.request(
+      "codexhost/usage/statistics/get",
+      { range: "today" },
+      "remote-peer:studio",
+      controller.signal,
+    );
+    expect(call).toHaveBeenCalledWith(
+      "codexhost/remote-peers/usage",
+      {
+        peerId: "studio",
+        method: "codexhost/usage/statistics/get",
+        params: { range: "today" },
+      },
+      controller.signal,
+    );
+    await source.hosts(controller.signal);
+    expect(call).toHaveBeenCalledWith("codexhost/remote-peers/list", {}, controller.signal);
+  });
 });

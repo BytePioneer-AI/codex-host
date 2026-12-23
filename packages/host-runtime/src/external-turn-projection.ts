@@ -206,7 +206,7 @@ export interface ExternalTurnProjectionHost {
   >;
   readonly steering: Pick<
     ExternalTurnSteering,
-    "hasPending" | "finishPendingAdmission" | "terminal"
+    "hasPending" | "finishPendingAdmission" | "terminal" | "wasInterrupted"
   >;
   onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
   onThreadCompacted?(thread: ExternalThread): void;
@@ -446,6 +446,7 @@ export class ExternalTurnProjection {
       this.#host.signalActiveWorkChanged();
       const delegation = await this.#host.repository.getDelegationByChild(
         thread.record.hostThreadId,
+        { includeDetached: true },
       );
       if (delegation) {
         const status =
@@ -528,14 +529,24 @@ export class ExternalTurnProjection {
           : { type: "idle" },
       );
       const steering = this.#host.steering.terminal(thread.id, event.turnId, event.outcome);
+      const status = event.outcome.status;
       if (!steering) {
-        const status = event.outcome.status;
         if (status === "succeeded") void this.#host.startNextQueuedExternalTurn(thread);
         else {
           const reason = status === "cancelled" ? "interrupted" : "failed";
           if (this.#host.queue.pause(thread.id, reason))
             await this.#host.publishExternalQueue(thread.id);
         }
+      } else if (
+        status === "failed" ||
+        (status === "cancelled" && this.#host.steering.wasInterrupted(thread.id, event.turnId))
+      ) {
+        // The replacement never started, so steering released nothing. Keep the original queue
+        // paused instead of letting a later append auto-start its head. A cancelled Turn that the
+        // steer itself stopped is expected: its replacement runs, and the queue advances after it.
+        const reason = status === "cancelled" ? "interrupted" : "failed";
+        if (this.#host.queue.pause(thread.id, reason))
+          await this.#host.publishExternalQueue(thread.id);
       }
     } else if (
       event.type === "item.completed" &&

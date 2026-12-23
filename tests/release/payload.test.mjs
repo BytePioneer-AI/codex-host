@@ -168,6 +168,21 @@ describe("release Payload", () => {
         validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
       ).rejects.toThrow("non-allowlist");
       await rm(wrongPty);
+      const hostEntry = path.join(root, "app/host-runtime.mjs");
+      const hostChunk = "app/host-chunk-ABCD1234.mjs";
+      await writeFile(hostEntry, 'await import("./host-chunk-ABCD1234.mjs");');
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("Missing Host chunk");
+      await writeFile(path.join(root, hostChunk), "export {};");
+      expect(await validatePayload({ payloadRoot: root, target, root: "/repo/source" })).toContain(
+        hostChunk,
+      );
+      await writeFile(hostEntry, "export {};");
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("Unreferenced Host chunks");
+      await rm(path.join(root, hostChunk));
       const claudeEntry = path.join(root, "app/plugins/claude-code/plugin.mjs");
       const originalClaudeEntry = await readFile(claudeEntry, "utf8");
       const sharedChunk = path.join(root, "app/plugins/_shared/chunk-ABCD1234.mjs");

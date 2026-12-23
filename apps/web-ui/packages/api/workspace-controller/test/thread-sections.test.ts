@@ -4,6 +4,7 @@ import { RemoteMock, openStream } from "@deepseek-ai/dsh-remote-mock";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { RemoteError, type RemoteResult, type TypertCodec } from "@deepseek-ai/dsh-typert-protocol";
 import TYPERT_REMOTE from "../generated/remote.js";
+import { EAGER_CLIENT_REMOTE_CONTRIBUTIONS } from "../../remotes/src/client/descriptors.ts";
 import { apply as applyGateway } from "../../gateway/src/client/index.ts";
 import { installConnection } from "../../../client/connection/src/client/index.ts";
 import { apply as applyTypert } from "../../../typert/registry/src/client/index.ts";
@@ -35,6 +36,35 @@ function strictSchema(codec: TypertCodec) {
 }
 
 describe("workspace-controller thread section contracts", () => {
+  it("registers pin reordering in the browser and ignores a reply older than a pushed pin order", async () => {
+    const method = "reorderPinnedSession";
+    const wire = descriptor(method);
+    const browser = EAGER_CLIENT_REMOTE_CONTRIBUTIONS.flatMap((entry) => entry.descriptors).find(
+      (entry) => entry.id === wire.id,
+    );
+    expect(browser?.parameters.map((param) => param.name)).toEqual(["request"]);
+    const a = "a" as SessionId,
+      b = "b" as SessionId,
+      c = "c" as SessionId;
+    const request = {
+      sessionId: b,
+      targetSessionId: a,
+      position: "before" as const,
+      expectedSessionIds: [a, b],
+    };
+    expect(strictSchema(wire.parameters[0]!.codec).parse(request)).toEqual(request);
+    const reply = Promise.withResolvers<RemoteResult<{ pinnedSessionIds: readonly SessionId[] }>>();
+    const model = new ClientWorkspaceModel({
+      reorderPinnedSession: () => reply.promise,
+    } as unknown as WorkspaceRemote);
+    model.replacePinned([a, b]);
+    const pending = model.reorderPinnedSession(request);
+    model.replacePinned([c, b, a]);
+    reply.resolve({ ok: true, value: { pinnedSessionIds: [b, a] } });
+    await pending;
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([c, b, a]);
+  });
+
   it("preserves explicit project ordering anchors and accepts legacy section moves", () => {
     const schema = strictSchema(descriptor("moveWorkspaceToSection").parameters[0]!.codec);
     const move = { workspaceId: "project-a", sectionId: "release" };
@@ -47,7 +77,7 @@ describe("workspace-controller thread section contracts", () => {
     }
   });
 
-  it("opts in on the real Gateway stream and exposes the Host capability to Workspace consumers", async () => {
+  it("exposes section capability and catalog completeness independently on the real Gateway stream", async () => {
     const endpoint = "workspace/follow";
     const sections = [{ id: "s", name: "Research", appearance: null, threadIds: [] }];
     const carrier = RemoteMock.create().stream(
@@ -60,6 +90,7 @@ describe("workspace-controller thread section contracts", () => {
             archivedSessionIds: [],
             pinnedSessionIds: [],
             threadSectionsV1: true,
+            threadSectionsComplete: true,
             threadSections: sections,
           },
         },
@@ -82,13 +113,34 @@ describe("workspace-controller thread section contracts", () => {
       await vi.waitFor(() => {
         expect(model.getSnapshot()).toMatchObject({
           threadSectionsV1: true,
+          threadSectionsComplete: true,
           threadSections: sections,
         });
+      });
+      carrier.streams.push(endpoint, {
+        type: "threadSections",
+        threadSectionsV1: true,
+        threadSections: [],
+      });
+      await vi.waitFor(() => {
+        expect(model.getSnapshot().threadSections).toEqual([]);
+        expect(model.getSnapshot().threadSectionsV1).toBe(true);
+        expect(model.getSnapshot().threadSectionsComplete).toBeUndefined();
+      });
+      carrier.streams.push(endpoint, {
+        type: "threadSections",
+        threadSectionsV1: true,
+        threadSectionsComplete: true,
+        threadSections: [],
+      });
+      await vi.waitFor(() => {
+        expect(model.getSnapshot().threadSectionsComplete).toBe(true);
       });
       carrier.streams.push(endpoint, { type: "threadSections", threadSections: [] });
       await vi.waitFor(() => {
         expect(model.getSnapshot().threadSections).toEqual([]);
         expect(model.getSnapshot().threadSectionsV1).toBeUndefined();
+        expect(model.getSnapshot().threadSectionsComplete).toBeUndefined();
       });
     } finally {
       await stream.dispose();

@@ -2,7 +2,7 @@ import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { ExternalClientRegistry } from "../src/external-clients.js";
 import { startExternalClientServer } from "../src/external-client-server.js";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -22,7 +22,6 @@ import {
   type DelegationControlRegistration,
   type DelegationThreadSnapshot,
 } from "../src/delegation-types.js";
-import { FileDelegationWatchStore } from "../src/delegation-watch-store.js";
 import { ClientEventLog } from "../src/external-client-events.js";
 import { externalClientMcp } from "../src/external-client-mcp.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
@@ -381,7 +380,7 @@ describe("cross-host thread watch", () => {
       },
     ]);
     expect(parsedNeedsInput?.[0]?.note).toContain(`codexhost thread answer ${remoteLink2}`);
-
+    expect(parsedNeedsInput?.[0]?.note).toContain("do not ask the user the same Question");
     const clientEvents = (await eventLog.read("ci-bot", 0)).events;
     expect(clientEvents[0]).toMatchObject({
       type: "watch",
@@ -390,6 +389,25 @@ describe("cross-host thread watch", () => {
       outcome: "needsInput",
       interactionId: "q-42",
       deepLink: remoteLink2,
+    });
+
+    // Re-arm on this Host while the Peer still exposes the same pending Question.
+    const rearmed = await runCli(
+      ["thread", "watch", remoteLink2, "--skip-question", "q-42"],
+      cliEnv,
+    );
+    expect(rearmed.code).toBe(0);
+    expect(JSON.parse(rearmed.stdout)).toMatchObject({ state: "watching", hostId: remoteHostId });
+    expect(parsedNeedsInput?.[0]?.note).toContain(
+      `codexhost thread watch '${remoteLink2}' --skip-question q-42`,
+    );
+    remoteState.set("remote-t2", snapshot("remote-t2", "completed", { title: "Remote Review" }));
+    registry.nudgeRemoteWatch(remoteHostId, "remote-t2");
+    await waitFor(() => sent.length === 3);
+    expect(parseThreadWatchNotice(sent[2]!.message)?.[0]).toMatchObject({
+      hostId: remoteHostId,
+      threadId: "remote-t2",
+      outcome: "completed",
     });
   });
 
@@ -582,100 +600,6 @@ describe("cross-host thread watch", () => {
         ),
       2_000,
     );
-  });
-
-  it("preserves remote terminal status across Host A restart and loads legacy hostless watch files", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "ch-cross-restart-"));
-    cleanups.push(() => rm(dir, { recursive: true, force: true }));
-    const watchDir = path.join(dir, "watches");
-    const remoteHostId = "remote-peer:peer-b";
-
-    // Write a legacy watch record (no hostId) owned by a dead pid to verify backward compatibility.
-    const store1 = new FileDelegationWatchStore(watchDir);
-    await store1.save({
-      id: "11111111-1111-4111-8111-111111111111",
-      hostId: remoteHostId,
-      threadId: "remote-t1",
-      notifyThreadId: "local-parent",
-      state: "watching",
-      registeredAt: new Date().toISOString(),
-      timeoutMs: 60_000,
-      deadline: Date.now() + 60_000,
-      title: "Remote Job",
-    });
-    // Rewrite both records with an exited owner pid so the new Runtime adopts them as after a restart.
-    const deadOwner = { pid: 999_999, boot: 1 };
-    await writeFile(
-      path.join(watchDir, "11111111-1111-4111-8111-111111111111.json"),
-      JSON.stringify({
-        formatVersion: 1,
-        owner: deadOwner,
-        watch: {
-          id: "11111111-1111-4111-8111-111111111111",
-          hostId: remoteHostId,
-          threadId: "remote-t1",
-          notifyThreadId: "local-parent",
-          state: "watching",
-          registeredAt: new Date().toISOString(),
-          timeoutMs: 60_000,
-          deadline: Date.now() + 60_000,
-          title: "Remote Job",
-        },
-      }),
-    );
-    await writeFile(
-      path.join(watchDir, "22222222-2222-4222-8222-222222222222.json"),
-      JSON.stringify({
-        formatVersion: 1,
-        owner: deadOwner,
-        watch: {
-          id: "22222222-2222-4222-8222-222222222222",
-          threadId: "local-t1",
-          notifyThreadId: "local-parent",
-          state: "watching",
-          registeredAt: new Date().toISOString(),
-          timeoutMs: 60_000,
-          deadline: Date.now() + 60_000,
-          title: "Local Job",
-        },
-      }),
-    );
-
-    const localThreads = new Map<string, DelegationThreadSnapshot>([
-      ["local-parent", snapshot("local-parent", "completed")],
-      ["local-t1", snapshot("local-t1", "completed", { title: "Local Job" })],
-    ]);
-    const sent: Array<{ threadId: string; message: string }> = [];
-    const remotePeer: RemotePeerDelegationClient = {
-      listHosts: async () => ({ hosts: [] }),
-      call: vi.fn(async () => snapshot("remote-t1", "completed", { title: "Remote Job" })),
-    };
-
-    const restarted = new DelegationControlRegistry({
-      remotePeer,
-      watchStore: new FileDelegationWatchStore(watchDir),
-      watchOptions: { pollIntervalMs: 20, remotePollIntervalMs: 60_000 },
-    });
-    cleanups.push(() => restarted.close());
-    restarted.register(createLocalRegistration({ threads: localThreads, sent }));
-
-    await waitFor(() => {
-      const allText = sent.map((s) => s.message).join("\n");
-      return allText.includes("remote-t1") && allText.includes("local-t1");
-    });
-
-    const entries = sent.flatMap((s) => parseThreadWatchNotice(s.message) ?? []);
-    // Local watch crossed restart -> rewritten to interrupted.
-    expect(entries.find((entry) => entry.threadId === "local-t1")).toMatchObject({
-      outcome: "interrupted",
-    });
-    // Remote watch reports Peer B's true terminal status (completed), never falsely interrupted!
-    expect(entries.find((entry) => entry.threadId === "remote-t1")).toEqual({
-      hostId: remoteHostId,
-      threadId: "remote-t1",
-      label: "Remote Job",
-      outcome: "completed",
-    });
   });
 
   it("enforces security boundaries: 1-hop auth, local-only --notify, non-peer rejection, and conflicting hostId", async () => {

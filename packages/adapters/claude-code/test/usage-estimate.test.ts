@@ -58,4 +58,16 @@ describe("Claude request cost estimate", () => {
     expect(estimateClaudeRequestCostUsd(usageWithoutProvider)).toBeUndefined();
     expect(estimateClaudeRequestCostUsd(usageWithoutModel)).toBeUndefined();
   });
+
+  it("prices official Claude 3.7 Sonnet and Claude 3.5 Haiku model IDs", () => {
+    expect(
+      estimateClaudeRequestCostUsd({ ...usage, model: "claude-3-7-sonnet-20250219" }),
+    ).toBeCloseTo(0.3 + 0.075 + 0.15 + 0.15, 12);
+    expect(
+      estimateClaudeRequestCostUsd({ ...usage, model: "claude-3-5-haiku-20241022" }),
+    ).toBeCloseTo(0.08 + 0.02 + 0.04 + 0.04, 12);
+    expect(
+      estimateClaudeRequestCostUsd({ ...usage, model: "claude-haiku-4-5-20251001" }),
+    ).toBeCloseTo(0.1 + 0.025 + 0.05 + 0.05, 12);
+  });
 });

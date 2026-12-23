@@ -7,7 +7,7 @@ import type { LayoutState, PaneNode, TabRecord } from "../contract/types.ts";
 import { findTabPane, floatRect, getNode, getPane } from "../engine/tree.ts";
 import type { SizePreview } from "./PaneTree.tsx";
 import type { PaneCallbacks } from "./render.ts";
-import { FloatHeader, useFloatGestures } from "./FloatLayer.tsx";
+import { FloatHeader, useFloatGestures, type FloatDockBridge } from "./FloatLayer.tsx";
 import { PaneDropHints, TabPanel, TabStrip } from "./TabPanel.tsx";
 import css from "./dockkit.module.css";
 
@@ -24,6 +24,7 @@ interface LayoutProps extends TabRetention {
   readonly callbacks: PaneCallbacks;
   readonly preview: SizePreview | undefined;
   readonly intents: DockIntents;
+  readonly floatDock?: FloatDockBridge | undefined;
 }
 
 interface TabHostProps extends LayoutProps {
@@ -118,7 +119,8 @@ function TabHost({
     };
   }, [visible, floating, floats, pane.id, state.activePaneId, callbacks]);
   const lifted = floating && floats.preview?.paneId === pane.id ? floats.preview.rect : undefined;
-  const rect = floating ? (lifted ?? floatRect(pane)) : undefined;
+  const docking = floating && floats.preview?.paneId === pane.id && floats.preview.docking;
+  const rect = floating ? floats.clamp(lifted ?? floatRect(pane)) : undefined;
   const depth = lifted === undefined ? state.floats.indexOf(pane.id) + 1 : state.floats.length + 1;
   return (
     <div
@@ -142,6 +144,7 @@ function TabHost({
         data-dockkit-pane-active={(!floating && state.activePaneId === pane.id) || undefined}
         data-dockkit-float={floating ? pane.id : undefined}
         data-dockkit-float-active={(floating && state.activePaneId === pane.id) || undefined}
+        data-dockkit-float-docking={docking || undefined}
         data-dockkit-column={!floating ? column : undefined}
         style={
           rect === undefined
@@ -206,7 +209,7 @@ export function TabLayout(props: LayoutProps): ReactNode {
   const panes = root.kind === "pane" ? [root] : root.children.map((id) => getPane(state, id));
   const sizes =
     root.kind === "split" ? (preview?.splitId === root.id ? preview.sizes : root.sizes) : [1];
-  const floats = useFloatGestures(state, props.intents);
+  const floats = useFloatGestures(state, props.intents, props.floatDock);
   const columns = sizes.map((size) => `minmax(0, ${size}fr)`).join(" 0px ");
   return (
     <div

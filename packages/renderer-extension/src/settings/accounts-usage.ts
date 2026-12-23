@@ -1,5 +1,6 @@
 import {
   accountCreditsWindowLabel,
+  formatAccountCreditBalance,
   type AccountCreditsSnapshot,
 } from "@codexhost/shared-contracts";
 
@@ -92,6 +93,50 @@ interface AccountUsageWindow {
   readonly amount?: AccountUsageAmount;
 }
 
+function renderAccountCreditBalanceReadout(
+  document: Document,
+  credits: AccountCreditsSnapshot,
+  messages: RendererSettingsMessages,
+): HTMLElement | null {
+  const formatted = formatAccountCreditBalance(credits.creditBalance, messages.locale);
+  if (!formatted) return null;
+  const root = document.createElement("div");
+  root.className = "settings-account-balance";
+  root.dataset.accountCreditBalance = "true";
+  const amount = document.createElement("strong");
+  amount.textContent = formatted;
+  const caption = document.createElement("span");
+  caption.className = "settings-account-balance__caption";
+  caption.textContent = messages.accountCreditBalance;
+  root.append(amount, caption);
+  return root;
+}
+
+/**
+ * Compact inline credit-balance readout rendered in the row extras alongside reset cards
+ * when a positive/unlimited/shared-pool credit balance coexists with percentage windows.
+ */
+export function renderAccountCreditBalanceBadge(
+  document: Document,
+  credits: AccountCreditsSnapshot,
+  messages: RendererSettingsMessages,
+): HTMLElement | null {
+  const hasPercentageWindow =
+    credits.usedPercent !== undefined || (credits.productUsage?.length ?? 0) > 0;
+  if (!hasPercentageWindow) return null;
+  const formatted = formatAccountCreditBalance(credits.creditBalance, messages.locale);
+  if (!formatted) return null;
+  const badge = document.createElement("span");
+  badge.className = "settings-account-credit-balance";
+  badge.dataset.accountCreditBalance = "true";
+  badge.title = `${messages.accountCreditBalance} ${formatted}`;
+  const label = document.createElement("span");
+  label.textContent = messages.accountCreditBalance;
+  const value = document.createElement("strong");
+  value.textContent = formatted;
+  badge.append(createRendererSettingsIcon("sparkles", 12), label, value);
+  return badge;
+}
 export function accountUsageColumnLabel(
   display: AccountUsageDisplay,
   messages: RendererSettingsMessages,
@@ -108,7 +153,9 @@ function orderedUsageWindows(
   filter: AccountUsageWindowFilter,
 ): AccountUsageWindow[] {
   const windows = [
-    { source: credits, usedPercent: credits.usedPercent },
+    ...(credits.usedPercent !== undefined
+      ? [{ source: credits, usedPercent: credits.usedPercent }]
+      : []),
     ...(credits.productUsage ?? []).map((source) => ({ source, usedPercent: source.usagePercent })),
   ];
   return windows
@@ -256,10 +303,16 @@ export function renderAccountUsage(
     );
   }
   if (packed.length === 0) {
+    const creditReadout = renderAccountCreditBalanceReadout(document, state.credits, messages);
     const cell = document.createElement("td");
     cell.colSpan = 2;
-    cell.className = "settings-account-usage-cell settings-account-usage-cell--message";
-    cell.textContent = messages.accountCreditsEmpty;
+    if (creditReadout) {
+      cell.className = "settings-account-usage-cell";
+      cell.append(creditReadout);
+    } else {
+      cell.className = "settings-account-usage-cell settings-account-usage-cell--message";
+      cell.textContent = messages.accountCreditsEmpty;
+    }
     packed.push([cell]);
   }
   const [cells = [], ...continuationCells] = packed;
@@ -308,6 +361,12 @@ export function renderAccountUsageGrid(
 
   const windows = orderedUsageWindows(state.credits, messages, filter);
   if (windows.length === 0) {
+    const creditReadout = renderAccountCreditBalanceReadout(document, state.credits, messages);
+    if (creditReadout) {
+      container.dataset.state = "balance";
+      container.append(creditReadout);
+      return container;
+    }
     container.dataset.state = "empty";
     const message = document.createElement("span");
     message.className = "settings-account-usage__message";

@@ -9,7 +9,7 @@ import {
   deriveSidebarGroupMembers,
   orderMemberDelegatedThreads,
   type DelegatedThreadBranch,
-} from "../src/client/desktop-surfaces/group-members.ts";
+} from "../src/client/groups/group-members.ts";
 import {
   deriveRoomDelegatedThreads,
   type GroupDelegatedThreadItem,

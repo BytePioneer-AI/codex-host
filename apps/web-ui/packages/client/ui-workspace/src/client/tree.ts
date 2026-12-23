@@ -64,7 +64,9 @@ function mainSessionId(list: SessionListState): SessionId | undefined {
   return Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
 }
 
-/** One Session row, with optional display-tree lineage in sidebar lists. */
+/**
+ * One Session row, with optional display-tree lineage in sidebar lists.
+ */
 export interface SessionNode {
   tree?: ThreadTreeInfo<SessionNode>;
   /** Authoritative unarchived recursive descendant count from server-side full lineage. */
@@ -77,6 +79,11 @@ export interface SessionNode {
   cwd?: string;
   /** Domain blank marker; browser navigation filters these provisional Sessions out. */
   blank: boolean;
+  /** Group-member fallback metadata when a member row is rendered outside the display forest. */
+  groupMemberFallback?: {
+    readonly displayName: string;
+    readonly openable: boolean;
+  };
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus;
   running: boolean;
@@ -112,6 +119,12 @@ export interface GroupNode {
   containsCurrent: boolean;
   /** Activity of every unarchived Thread in the group, at any depth, also while it is folded. */
   activity: ThreadTreeInfo<SessionNode>["activity"];
+  /**
+   * Latest conversation activity (epoch ms) among the group's loaded ordinary Threads (delegated
+   * descendants included) that match the archived filter, independent of fold state and pinning; absent
+   * when no such Thread is loaded.
+   */
+  lastActivityAt?: number;
   /** Visible session rows (empty while the group is folded). */
   sessions: readonly SessionNode[];
 }
@@ -151,9 +164,10 @@ export interface TreeView {
    */
   excludePinned?: boolean;
   /**
-   * Omit non-pinned hidden group member sessions from Workspace groups while
-   * keeping Recents unfiltered so `recentSidebarWindow` can derive group order
-   * and activity from all members.
+   * Omit hidden group member sessions (including pinned ones, which remain in
+   * the top Pinned section) from Workspace groups while keeping Recents
+   * unfiltered so `recentSidebarWindow` can derive group order and activity
+   * from all members.
    */
   hiddenSessionIds?: ReadonlySet<string>;
 }
@@ -500,7 +514,7 @@ function runningChildCount(
   statuses: SessionStatuses,
 ): number {
   const catalog = list.projectionsBySession[parentId]?.values.subagentCatalog;
-  if (!catalog || catalog.length === 0) return 0;
+  if (!Array.isArray(catalog) || catalog.length === 0) return 0;
   const seen = new Set<SessionId>();
   let count = 0;
   for (const child of catalog) {
@@ -845,10 +859,9 @@ export function deriveGroups(
   const workspaceRoots =
     view.hiddenSessionIds && view.hiddenSessionIds.size > 0
       ? new Map(
-          pruneThreadTree(
-            [...roots.values()],
-            (node) => !node.pinned && view.hiddenSessionIds!.has(node.id),
-          ).map((node) => [node.id, node]),
+          pruneThreadTree([...roots.values()], (node) => view.hiddenSessionIds!.has(node.id)).map(
+            (node) => [node.id, node],
+          ),
         )
       : roots;
   const groups: GroupNode[] = [];
@@ -880,6 +893,14 @@ export function deriveGroups(
         (node.tree?.activity.pendingInteraction ?? 0);
       activity.completed += Number(node.completed) + (node.tree?.activity.completed ?? 0);
     }
+    let lastActivityAt: number | undefined;
+    for (const session of g.sessions) {
+      const root = roots.get(session.id);
+      if (root === undefined) continue;
+      // A root's tree time folds in its delegated descendants, which may live in other rows.
+      const time = root.tree?.updatedAt ?? root.updatedAt;
+      if (lastActivityAt === undefined || time > lastActivityAt) lastActivityAt = time;
+    }
     groups.push({
       key: g.key,
       workspaceId: g.workspaceId,
@@ -890,6 +911,7 @@ export function deriveGroups(
       sessionCount: members.length,
       expanded,
       activity,
+      lastActivityAt,
       containsCurrent: members.some(
         (node) =>
           node.id === current ||
@@ -1091,31 +1113,4 @@ export function deriveSearchResults(
     }),
     hasMore: content.hasMore || ordered.length > limit,
   };
-}
-
-/** Normalize separators for comparison without interpreting POSIX backslashes as separators. */
-function folderPath(path: string): string {
-  const windows = /^[A-Za-z]:[/\\]/.test(path) || path.startsWith("\\\\");
-  return (windows ? path.replaceAll("\\", "/") : path).replace(/\/+$/, "");
-}
-
-/**
- * Find the nearest registered ancestor, excluding the Workspace directory itself.
- * Paths use Host spelling; matching is case-sensitive, like Workspace identity.
- * @param path - Workspace directory.
- * @param parents - registered Workspace directory paths.
- * @returns the owning parent path, or undefined when no parent contains the Workspace.
- */
-export function owningParentFolder(path: string, parents: readonly string[]): string | undefined {
-  const child = folderPath(path);
-  let owner: string | undefined;
-  let length = -1;
-  for (const parent of parents) {
-    const root = folderPath(parent);
-    if (root.length > length && child !== root && child.startsWith(`${root}/`)) {
-      owner = parent;
-      length = root.length;
-    }
-  }
-  return owner;
 }

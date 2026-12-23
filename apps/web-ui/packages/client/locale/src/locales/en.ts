@@ -23,6 +23,13 @@ export const en = {
   "load.failed": "Failed to load",
   "slot.viewErrorTitle": "View failed to load",
   "slot.viewErrorDescription": "This conversation could not be displayed. Reload to recover.",
+  "slot.sidebarErrorDescription":
+    "Session list could not be displayed. Retry or reload to recover.",
+  "slot.rootErrorTitle": "Interface failed to load",
+  "slot.rootErrorDescription":
+    "The app interface could not be displayed. Retry or reload to recover.",
+  "slot.switchHost": "Switch computer",
+  "slot.copyError": "Copy error",
   submit: "Submit",
   submitting: "Submitting…",
   next: "Next",

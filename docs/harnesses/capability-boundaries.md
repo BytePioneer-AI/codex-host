@@ -36,9 +36,9 @@ Kimi 通过 ACP `configOptions` 提供当前会话、当前 Model 的 Thinking �
 
 ## Kimi 后台通知回复
 
-Kimi 原生后台任务通知可以在前台 ACP Prompt 返回后，通过 `turn.prompt` 的 `trigger=notify` 启动独立回合。Adapter 观察当前会话的 `wire.jsonl`，将有原生终止证据的通知回复通过公共 `turn.autonomous.completed` 事件提交给 Host，沿用历史中的回合身份、内容与结果。旧通知回复只通过历史恢复，不在打开会话时重复推送；普通用户回合仍由前台 ACP 路径负责。
+Kimi 原生后台任务通知可以在前台 ACP Prompt 返回后，通过 `turn.prompt` 的 `trigger=notify` 启动独立回合。Adapter 观察当前会话的 `wire.jsonl`：打开会话时已有通知回合只通过历史恢复，不重复推送；运行期间新出现的通知回合立即通过公共 `turn.autonomous.started` / `turn.started` 上报运行态，并按原生记录流式投影文本、思考与工具调用。Host 因此显示线程运行中；运行期间群聊中继与显式排队入口等待回合结束后投递，直接 `turn.start` 明确返回忙碌（`sessionBusy`），`turn.cancel` 路由到原生 `session/cancel`。回合结束后以原生终态、`nativeTurnRef` 与文件变更结算 `turn.completed`；普通用户回合仍由前台 ACP 路径负责。前台回合尚未完全结算时，通知回合延后到前台 `turn.completed` 之后启动，避免与 Host 的前台执行位冲突。
 
-通知回合在原生确认结束前不进入展示用的历史快照，避免把仍在处理的空白回合显示为“已结束”；分叉和修订校验仍读取这些未结束回合，拒绝使用尚未稳定的原生历史。取消请求不作为结束证据，迟到的 `prompt.completed` 按原生 `promptId` 关联。该路径只推送已提交的完整回复，不提供后台逐字流或运行状态，也不代表已接入原生 Subagent 的独立转写与状态。关闭或故障时停止观察文件。
+通知回合在原生确认结束前不进入展示用的历史快照，避免把仍在处理的空白回合显示为“已结束”；分叉和修订校验仍读取这些未结束回合，拒绝使用尚未稳定的原生历史。取消请求不作为结束证据，迟到的 `prompt.completed` 按原生 `promptId` 关联；未结束的新提示在真正发出 `session/prompt` 前会先检查并返回 `sessionBusy`，防止撞上原生“another turn is already in progress”。该路径不接入原生 Subagent 的独立转写与状态。关闭或故障时停止观察文件。
 
 ## Cursor 剩余边界
 
@@ -81,6 +81,10 @@ Antigravity 通过官方 `agy acp`（要求 `agy >= 1.5.8`，已用本机 `1.5.9
 - **历史派生（Fork / Rollback）**：`agy acp` 1.5.9 未提供 `session/fork` RPC。Adapter 克隆原生 SQLite，按用户输入或已结算的独立唤醒边界裁剪并同步 `conversation_summaries.db`，再经 `session/resume` 打开派生会话。若迟到的独立唤醒在原生步序上夹在应保留的用户 Turn 中间，Adapter 拒绝会切掉该用户 Turn 续段的切点，不修改源会话。Rollback 只在空闲态可用；运行中 Fork 仅支持当前会话已确认、严格早于活动 Turn 的用户检查点，要求源库为 WAL 且无正在运行的子代理。
 - **压缩与实时命令**：命令目录保留内置 `antigravity.compact`（`/compact`）并通过 ACP `available_commands_update` 合并原生实时命令。在 ACP 模式下，`/compact` 作为原生斜杠命令随 `session/prompt` 发送给 `agy acp` 执行；ACP 流本身不推送旧 PrintMode 专有的“进行中” `checkpoint` 通知，但 Adapter 会从原生 SQLite 已提交的 `step_type = 23`（`DONE` / `ERROR`）记录中投影已结算的 `contextCompaction` Item（包括被动自动压缩与 `/compact`，覆盖实时轮内/轮末、前台 Plan 续接、同轮插话、prompt 在途唤醒运行及历史回放），不以用量回落或文本内容猜测进行中状态。
 
+## Command Code 原生接入
+
+Command Code（`command-code`，`command-code acp`）通过 ACP v1 接入，每个 Session 一个子进程；可用性检查只运行 `--version` 与 `status --json`，完整检查打开临时原生 Session 读取 Model、Effort 与权限模式。Model/Effort 通过 `session/set_config_option` 写入并以回执确认，权限模式通过 `session/set_mode`，`unattended-full-access` 新建后选择并核对 `bypass`。Taste 由原生 `~/.commandcode/taste/taste.md`、项目 `.commandcode/taste/taste.md` 与 `tasteLearning` 设置自动生效，ACP 没有逐 Session Taste 选择器，插件不改写配置也不传 `--skip-onboarding`。Turn 身份取原生 V3 转录中首条可见用户消息的 `meta.messageId`（`u:<id>`），历史直接解析 `~/.commandcode/projects/<project>/<sessionId>.jsonl`；`ask_user_question` 通过 `session/request_permission` 的 `option_<n>` 选项映射为单选 Question。没有 Fork/回滚、会话导入、Subagent 转写、自主 Turn、请求级计量或账号额度；站内登录仅支持 API Key 槽位。详见 [Command Code 接入](command-code/command-code-harness-integration.md)。
+
 ## Copilot 原生接入
 
 Copilot 使用官方 SDK 连接实际安装的 headless CLI，保留目标 Host 的原生认证和配置。本机验证为 SDK 1.0.25 / CLI 1.0.102 / macOS arm64 / gh-cli；目录为空时仍保留原生 auto，不编造 Model 或 Thinking 选项。原生会话、历史派生和公共接收委派已有实测，Desktop 及剩余自主/后台矩阵尚未完成。详见 [Copilot 接入与验证边界](copilot/copilot-harness-integration.md)。
@@ -88,3 +92,7 @@ Copilot 使用官方 SDK 连接实际安装的 headless CLI，保留目标 Host 
 ## Doubao 原生接入
 
 豆包 CLI（`@bytedance/doubao-cli`）通过原生 `doubao acp serve` 接入，每个 Session 一个 ACP 进程；登录检测、模型目录分别使用只读的 `doubao auth status`、`doubao model list --json`，不创建用户 Session。`unattended-full-access` 以 `--permission-mode bypass_permissions` 启动并核对 `session/new` 返回的 `currentModeId`，未确认时再经 `session/set_mode` 确认，仍不生效则拒绝创建。原生没有 Fork、回滚、用量或账号额度出口，这些能力声明为不支持；Turn 身份取原生消息 ID。导入使用 ACP `session/list`（本设备范围），因为 `doubao --list` / `--export` 的云端会话 ID 不能直接 `session/load`。详见 [Doubao 接入](doubao/doubao-harness-integration.md)。
+
+## Kiro CLI 原生接入
+
+Kiro CLI（`kiro-cli`，已验证 `3.13.0`）通过 `kiro-cli acp --agent-engine v3 --auth-method cli` 接入，每个 Session 一个独立 ACP 进程。可用性探测不启动 ACP，直接检查可执行文件、`KIRO_API_KEY` 与只读 `data.sqlite3` `auth_kv`（必要时回退 `whoami --format json`）；完整检查在握手发现未登录信号（`loadSession: false` 或 `authMethods` 含 `kiro-login`）时立即返回 `authenticationRequired`，不回退交互登录菜单。站内社交登录使用 `--social google|github`，登出与切换 API Key 在真实 SQLite 下仅清理 `auth_kv` 以保留本地历史与状态表。支持流式思考（`agent_thought_chunk`）、原生 Fork/跨目录 Fork/回滚、无状态 `readSnapshot`、原生 `update --check` / `update`、以及免 Session `_kiro/account/getUsage` 账号额度。V3 ACP 拒绝 `--trust-all-tools` 且无逐 Session 全放行策略，因此 `unattended-full-access` 保持明确返回 `unsupported`；不支持同轮插话、自主后台 Turn 与请求级 Token 计量。详见 [Kiro CLI 接入](kiro/kiro-harness-integration.md)。

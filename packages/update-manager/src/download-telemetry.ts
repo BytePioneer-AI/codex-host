@@ -14,8 +14,12 @@ import path from "node:path";
 import { DEFAULT_PRODUCT_TELEMETRY_URL } from "@codexhost/shared-contracts";
 
 import { artifactCandidateUrls, type ArtifactSource } from "./artifact.js";
-import { OFFICIAL_CNB_REPO, OFFICIAL_GITHUB_REPO } from "./github-release.js";
-import { isAllowedCnbHost, isAllowedGitHubHost } from "./safe-fetch.js";
+import {
+  OFFICIAL_CNB_REPO,
+  OFFICIAL_GITHUB_REPO,
+  OFFICIAL_R2_MIRROR_ORIGIN,
+} from "./github-release.js";
+import { isAllowedCnbHost, isAllowedGitHubHost, isAllowedR2Host } from "./safe-fetch.js";
 
 const TELEMETRY_STATE_FILE = "telemetry-v1.json";
 const MAX_STATE_FILE_BYTES = 64 * 1024;
@@ -31,6 +35,7 @@ const ASSET_TARGET_PATTERN =
 
 const OFFICIAL_GITHUB_ASSET_PREFIX = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases/download/`;
 const OFFICIAL_CNB_ASSET_PREFIX = `https://cnb.cool/${OFFICIAL_CNB_REPO}/-/releases/download/`;
+const OFFICIAL_R2_ASSET_PREFIX = `${OFFICIAL_R2_MIRROR_ORIGIN}/releases/`;
 
 const CI_ENV_VARS = [
   "CI",
@@ -62,7 +67,7 @@ export const DOWNLOAD_PING_PLATFORMS = [
 ] as const;
 
 export type DownloadPingPlatform = (typeof DOWNLOAD_PING_PLATFORMS)[number];
-export type ReleaseDownloadSource = "github" | "cnb";
+export type ReleaseDownloadSource = "github" | "cnb" | "r2";
 
 const ALLOWED_PLATFORMS: ReadonlySet<string> = new Set(DOWNLOAD_PING_PLATFORMS);
 
@@ -145,6 +150,7 @@ export function inferReleaseDownloadSource(rawUrl: string): ReleaseDownloadSourc
   try {
     const url = new URL(rawUrl);
     if (url.protocol !== "https:") return null;
+    if (isAllowedR2Host(url.hostname)) return "r2";
     if (isAllowedCnbHost(url.hostname)) return "cnb";
     if (isAllowedGitHubHost(url.hostname)) return "github";
     return null;
@@ -161,7 +167,9 @@ function isOfficialReleaseAssetUrl(rawUrl: string): boolean {
     }
     const href = url.toString();
     return (
-      href.startsWith(OFFICIAL_GITHUB_ASSET_PREFIX) || href.startsWith(OFFICIAL_CNB_ASSET_PREFIX)
+      href.startsWith(OFFICIAL_GITHUB_ASSET_PREFIX) ||
+      href.startsWith(OFFICIAL_CNB_ASSET_PREFIX) ||
+      href.startsWith(OFFICIAL_R2_ASSET_PREFIX)
     );
   } catch {
     return false;

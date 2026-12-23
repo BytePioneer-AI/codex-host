@@ -1,14 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
-import {
+import { loadClaudeSdk } from "./claude-sdk.js";
+import type {
   query,
-  type CanUseTool,
-  type HookCallback,
-  type PermissionResult,
-  type PermissionUpdate,
-  type Query,
-  type SDKUserMessage,
-  type SpawnOptions,
+  CanUseTool,
+  HookCallback,
+  PermissionResult,
+  PermissionUpdate,
+  Query,
+  SDKUserMessage,
+  SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 import type { HarnessAccountSnapshot, HarnessThinkingOptionId } from "@codexhost/shared-contracts";
@@ -494,7 +495,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
   readonly #openMode: "create" | "resume";
   #permissionMode: ClaudePermissionMode;
   readonly #allowDangerouslySkipPermissions: boolean;
-  readonly #queryFactory: typeof query;
+  readonly #queryFactory: typeof query | undefined;
   #thinkingOptionId: HarnessThinkingOptionId;
   #active: ActiveTurn | null = null;
   readonly #steerQueuedTimeoutMs: number;
@@ -559,7 +560,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     this.#openMode = options.openMode;
     this.#permissionMode = options.permissionMode;
     this.#allowDangerouslySkipPermissions = options.allowDangerouslySkipPermissions ?? false;
-    this.#queryFactory = options.queryFactory ?? query;
+    this.#queryFactory = options.queryFactory;
     this.#thinkingOptionId = parseClaudeThinkingOptionId(options.thinkingOptionId);
   }
 
@@ -593,7 +594,10 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     const thinking = claudeThinkingConfiguration(this.#thinkingOptionId);
     const entrypoint =
       this.#environment.CODEXHOST_CLAUDE_CODE_ENTRYPOINT === "cli" ? "cli" : SESSION_ENTRYPOINT;
-    const activeQuery = this.#queryFactory({
+    const queryFactory = this.#queryFactory ?? (await loadClaudeSdk()).query;
+    if (this.#closing) throw new Error("Claude SDK transport is closing");
+    if (this.#started) return;
+    const activeQuery = queryFactory({
       prompt: this.#input,
       options: {
         cwd: this.#cwd,
@@ -1695,7 +1699,7 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   readonly #cwd: string;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #input = new PushableInput<SDKUserMessage>();
-  readonly #queryFactory: typeof query;
+  readonly #queryFactory: typeof query | undefined;
   #closePromise: Promise<void> | null = null;
   #query: Query | null = null;
 
@@ -1709,16 +1713,18 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
     this.#command = options.command;
     this.#cwd = options.cwd;
     this.#environment = options.environment ?? process.env;
-    this.#queryFactory = options.queryFactory ?? query;
+    this.#queryFactory = options.queryFactory;
   }
 
-  #createQuery(): Query {
+  async #createQuery(): Promise<Query> {
     if (this.#closePromise) throw new Error("Claude SDK Model inspector is closing");
     const executable = resolveClaudeCodeExecutable({
       ...(this.#command ? { command: this.#command } : {}),
       environment: this.#environment,
     });
-    const activeQuery = this.#queryFactory({
+    const queryFactory = this.#queryFactory ?? (await loadClaudeSdk()).query;
+    if (this.#closePromise) throw new Error("Claude SDK Model inspector is closing");
+    const activeQuery = queryFactory({
       prompt: this.#input,
       options: {
         cwd: this.#cwd,
@@ -1742,9 +1748,9 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   async inspectAccount(): Promise<HarnessAccountSnapshot | null> {
     const timeout = rejectAfter(10_000, "Claude SDK account inspection timed out");
     try {
-      const activeQuery = this.#createQuery();
       return await Promise.race([
         (async () => {
+          const activeQuery = await this.#createQuery();
           await activeQuery.initializationResult();
           const getUsage = activeQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
           if (typeof getUsage !== "function") return null;
@@ -1764,9 +1770,9 @@ export class ClaudeSdkModelInspector implements ClaudeModelInspector {
   async inspect(): Promise<ClaudeModelInspectionSnapshot> {
     const timeout = rejectAfter(this.#inspectTimeoutMs, "Claude SDK Model inspection timed out");
     try {
-      const activeQuery = this.#createQuery();
       return await Promise.race([
         (async () => {
+          const activeQuery = await this.#createQuery();
           const initialized = await activeQuery.initializationResult();
           const candidate = activeQuery as unknown as Record<string, unknown>;
           const canSelectModel =

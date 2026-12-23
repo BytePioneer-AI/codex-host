@@ -328,13 +328,34 @@ internal object WebChromeThemeSyncScript {
             }
           }
 
+          function isTitleOnlyMutation(record) {
+            var target = record && record.target;
+            if (!target) return false;
+            if (target.nodeName === "TITLE") return true;
+            return !!(target.parentNode && target.parentNode.nodeName === "TITLE");
+          }
+
+          function onMutations(records) {
+            if (records && records.length) {
+              var relevant = false;
+              for (var i = 0; i < records.length; i++) {
+                if (!isTitleOnlyMutation(records[i])) {
+                  relevant = true;
+                  break;
+                }
+              }
+              if (!relevant) return;
+            }
+            scheduleSync();
+          }
+
           function attachObservers() {
             var root = document.documentElement;
             if (!root || typeof MutationObserver !== "function") {
               scheduleSync();
               return;
             }
-            var observer = new MutationObserver(scheduleSync);
+            var observer = new MutationObserver(onMutations);
             observer.observe(root, {
               attributes: true,
               attributeFilter: ["style", "class", "data-ds-theme-source", "data-theme"]

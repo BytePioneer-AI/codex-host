@@ -6,7 +6,10 @@ import {
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { en, zh } from "../src/client/groups/locales.ts";
-import { formatGroupPrivateVisibilityLabel } from "../src/client/groups/GroupTimelineRow.tsx";
+import {
+  formatGroupPrivateVisibilityLabel,
+  formatInteractionAnswerPrompt,
+} from "../src/client/groups/GroupTimelineRow.tsx";
 import {
   applyPendingReplyPolicy,
   createLatestLeaderQueue,
@@ -64,6 +67,31 @@ function withPinnedMember(unmentionedMemberId?: string): ReplyTargetRoom {
 }
 
 describe("deriveGroupComposerReplyTarget", () => {
+  it("leaves ordinary Markdown links intact, including picked names and image labels", () => {
+    const link = "[@!Alice](https://example.org/x(y))";
+    const text = link + " ![@Alice](https://example.org/image) @!Alice";
+    const expected = text.slice(0, -7) + formatGroupMemberMentionLink("!Alice", alice.memberId);
+    for (const spans of [
+      [],
+      [{ start: 1, end: 8, token: "@!Alice", label: "!Alice", target: alice.memberId }],
+    ]) {
+      expect(serializeMentionDraft({ text, spans }, room.members)).toBe(expected);
+    }
+  });
+
+  it("keeps the steer marker on typed mentions and autocomplete spans without creating a broadcast", () => {
+    const text = "@!架构师 Bob";
+    for (const spans of [
+      [],
+      [{ start: 0, end: text.length, token: text, label: "!架构师 Bob", target: bob.memberId }],
+    ]) {
+      const content = serializeMentionDraft({ text, spans }, room.members);
+      expect(content).toEqual(formatGroupMemberMentionLink("!架构师 Bob", bob.memberId));
+      expect(deriveGroupComposerReplyTarget({ room, content }).members).toEqual([bob]);
+    }
+    expect(serializeMentionDraft(plainDraft("@!all"), room.members)).toBe("@!all");
+  });
+
   it.each([
     ["none", room, { kind: "none", members: [] }],
     ["all", withPolicy("all"), { kind: "all", members: [alice, bob, allHands] }],
@@ -237,6 +265,96 @@ describe("deriveGroupComposerReplyTarget", () => {
       members: [],
       reason: "removed_mention",
     });
+  });
+
+  it("wakes an active replied-to member when unmentioned, while explicit @ wins and inactive targets fall back", () => {
+    expect(
+      deriveGroupComposerReplyTarget({
+        room,
+        content: "follow-up without @",
+        replyToMemberId: alice.memberId,
+      }),
+    ).toEqual({
+      kind: "members",
+      source: "reply",
+      members: [alice],
+    });
+
+    // Explicit @ overrides replyToMemberId.
+    expect(
+      deriveGroupComposerReplyTarget({
+        room,
+        content: `${formatGroupMemberMentionLink("架构师 Bob", bob.memberId)} take a look`,
+        replyToMemberId: alice.memberId,
+      }),
+    ).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [bob],
+    });
+
+    // Muted or removed replied-to member falls back cleanly to the room default policy.
+    expect(
+      deriveGroupComposerReplyTarget({
+        room: withPinnedMember(bob.memberId),
+        content: "follow-up",
+        replyToMemberId: muted.memberId,
+      }),
+    ).toEqual({
+      kind: "members",
+      source: "default",
+      members: [bob],
+    });
+    expect(
+      deriveGroupComposerReplyTarget({
+        room,
+        content: "follow-up",
+        replyToMemberId: removed.memberId,
+      }),
+    ).toEqual({
+      kind: "none",
+      source: "default",
+      members: [],
+    });
+
+    // replyWake: false suppresses default policy fallback (all, fixed member, last_speaker)
+    // while explicit @mentions still win.
+    for (const targetRoom of [
+      withPolicy("all"),
+      withPinnedMember(bob.memberId),
+      withPolicy("last_speaker", bob.memberId),
+    ]) {
+      expect(
+        deriveGroupComposerReplyTarget({
+          room: targetRoom,
+          content: "quote only",
+          replyWake: false,
+        }),
+      ).toEqual({
+        kind: "none",
+        source: "reply",
+        members: [],
+      });
+    }
+    expect(
+      deriveGroupComposerReplyTarget({
+        room: withPolicy("all"),
+        content: `${formatGroupMemberMentionLink("架构师 Bob", bob.memberId)} check quote`,
+        replyWake: false,
+      }),
+    ).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [bob],
+    });
+  });
+});
+
+describe("formatInteractionAnswerPrompt", () => {
+  it("strips redundant trailing colons while keeping question marks intact", () => {
+    expect(formatInteractionAnswerPrompt("  要走哪个方案？： ")).toBe("要走哪个方案？");
+    expect(formatInteractionAnswerPrompt("Which layout?:")).toBe("Which layout?");
+    expect(formatInteractionAnswerPrompt("部署环境：")).toBe("部署环境");
   });
 });
 
@@ -540,8 +658,15 @@ describe("isValidPrivateReplyTarget", () => {
       content: `${formatGroupMemberMentionLink("Muted Bot", muted.memberId)} hi`,
     });
 
+    const replyTargetActive = deriveGroupComposerReplyTarget({
+      room,
+      content: "replying without @",
+      replyToMemberId: alice.memberId,
+    });
+
     expect(isValidPrivateReplyTarget(explicitOne)).toBe(true);
     expect(isValidPrivateReplyTarget(explicitTwo)).toBe(true);
+    expect(isValidPrivateReplyTarget(replyTargetActive)).toBe(true);
     expect(isValidPrivateReplyTarget(defaultPinned)).toBe(false);
     expect(isValidPrivateReplyTarget(defaultLastSpeaker)).toBe(false);
     expect(isValidPrivateReplyTarget(explicitAll)).toBe(false);

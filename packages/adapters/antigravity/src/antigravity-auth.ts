@@ -403,6 +403,16 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     this.#killGraceMs = deps.killGraceMs ?? PROCESS_CLOSE_TIMEOUT_MS;
   }
 
+  /** Email of the Keyring account a newly spawned `agy` would use; undefined when unknown. */
+  async liveAccountEmail(): Promise<string | undefined> {
+    if (this.#disposed || detectAntigravityEnvOverrides(this.#environment).length) return undefined;
+    try {
+      return extractAntigravityEmail(await this.#storage.readLiveCredential());
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Reads persisted identity & subscription tier for the currently active slot, if known. */
   async readActiveSlotProfile(): Promise<{ email?: string; plan?: string }> {
     if (this.#disposed) return {};
@@ -816,14 +826,14 @@ export class AntigravityAuthController implements HarnessAuthCapability {
         }
       };
 
-      await this.#storage.writeLiveCredential(targetPayload);
       let readBack: AntigravityOAuthTokenPayload | null;
       try {
+        await this.#storage.writeLiveCredential(targetPayload);
         readBack = await this.#storage.readLiveCredential();
       } catch (error) {
         await rollback();
         throw new Error(
-          `Antigravity Keyring readback failed after switch; rolled back previous credentials (${error instanceof Error ? error.message : String(error)})`,
+          `Antigravity credential switch failed; attempted to restore previous credentials (${error instanceof Error ? error.message : String(error)})`,
         );
       }
 

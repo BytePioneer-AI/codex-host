@@ -4,6 +4,7 @@ import type {
 } from "@codexhost/harness-adapter";
 import {
   jsonlHeader,
+  jsonlPrefixStringField,
   jsonlRecords,
   jsonlUsageSources,
   nativeTimeMs,
@@ -33,6 +34,10 @@ function piUserText(content: unknown): string | undefined {
  * with a copy of its parent's entries, request IDs and times included, so the Host's dedup
  * counts them once, even after the parent file is deleted.
  */
+const PI_TYPE_PATH = ["type"] as const;
+const PI_MESSAGE_ROLE_PATH = ["message", "role"] as const;
+const PI_USAGE_BYTES = Buffer.from('"usage"', "utf8");
+
 export async function readPiUsage(file: string, signal: AbortSignal): Promise<HarnessUsageEntry[]> {
   const entries: HarnessUsageEntry[] = [];
   // The session header (`"type":"session"`, with id and cwd) opens the file.
@@ -42,7 +47,31 @@ export async function readPiUsage(file: string, signal: AbortSignal): Promise<Ha
     sessionId: typeof header?.id === "string" ? header.id : undefined,
     cwd: typeof header?.cwd === "string" ? header.cwd : undefined,
   };
-  for await (const line of jsonlRecords(file, '"type"', signal)) {
+  const matchPiPrefix = (prefix: Buffer): boolean | null => {
+    const type = jsonlPrefixStringField(prefix, PI_TYPE_PATH);
+    if (type === "session_info") return true;
+    if (type === null) return null;
+    if (type !== "message") return false;
+    const role = jsonlPrefixStringField(prefix, PI_MESSAGE_ROLE_PATH);
+    if (role === "assistant") return null;
+    if (role === "user") return !name;
+    return role === null ? null : false;
+  };
+  const filter = {
+    matchPrefix: matchPiPrefix,
+    match: (rawLine: Buffer): boolean => {
+      const type = jsonlPrefixStringField(rawLine, PI_TYPE_PATH);
+      if (type === "session_info" || type === null) return true;
+      if (type !== "message") return false;
+      const role = jsonlPrefixStringField(rawLine, PI_MESSAGE_ROLE_PATH);
+      if (role === "assistant") {
+        return rawLine.includes(PI_USAGE_BYTES) || rawLine.includes(0x5c);
+      }
+      if (role === "user") return !name;
+      return role === null;
+    },
+  };
+  for await (const line of jsonlRecords(file, filter, signal)) {
     if (line.type === "session_info") {
       name = usageSessionTitle(line.name) ?? name;
       continue;

@@ -1,16 +1,10 @@
-import { execFile } from "node:child_process";
-import path from "node:path";
-import { promisify } from "node:util";
-
-import {
-  macosLocalSigningStatusSchema,
-  type MacOsLocalSigningStatus,
-  type UpdateBackgroundDownload,
-  type UpdateBackgroundPhase,
-  type UpdateCheckResult,
-  type UpdateStartResult,
-  type UpdateStatus,
-  type UpdateStatusResult,
+import type {
+  UpdateBackgroundDownload,
+  UpdateBackgroundPhase,
+  UpdateCheckResult,
+  UpdateStartResult,
+  UpdateStatus,
+  UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 import {
   acquireUpdateOperationLock,
@@ -22,10 +16,10 @@ import {
   discoverActiveUpdateStatus,
   discoverRecentCompletedUpdateStatus,
   fetchLatestCnbRelease,
-  fetchLatestGitHubRelease,
-  fetchLatestGitHubReleaseWithGitHubCli,
+  fetchLatestGitHubManifestRelease,
   fetchLatestNpmRelease,
   fetchLatestRelease,
+  formatUpdateError,
   isUpdateOperationActive,
   readRuntimeMetadata,
   readStagedUpdate,
@@ -40,17 +34,7 @@ import {
   type NpmReleaseAvailability,
 } from "@codexhost/update-manager";
 
-const execFileAsync = promisify(execFile);
 const ERROR_MAX_LENGTH = 500;
-const UNSUPPORTED_MACOS_SIGNING_STATUS: MacOsLocalSigningStatus = Object.freeze({
-  supported: false,
-  enabled: false,
-  certificatePresent: false,
-  appSignedWithLocalCert: false,
-  appPath: null,
-  certificateName: "CodexHost Local Signer",
-  certificateSha1: null,
-});
 const DEFAULT_BACKGROUND_INITIAL_DELAY_MS = 45_000;
 const DEFAULT_BACKGROUND_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const DEFAULT_BACKGROUND_JITTER_MS = 5 * 60 * 1000;
@@ -70,7 +54,6 @@ export interface HostUpdateCoordinator {
   check(signal?: AbortSignal): Promise<UpdateCheckResult>;
   start(): Promise<UpdateStartResult>;
   status(): Promise<UpdateStatusResult>;
-  macosSigning?(action: "status" | "setup" | "remove"): Promise<MacOsLocalSigningStatus>;
   dispose?(): void;
 }
 
@@ -87,8 +70,10 @@ export interface CreateHostUpdateCoordinatorOptions {
 }
 
 function boundedError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.slice(0, ERROR_MAX_LENGTH) || "Update operation failed";
+  return formatUpdateError(error, {
+    maxLength: ERROR_MAX_LENGTH,
+    fallback: "Update operation failed",
+  });
 }
 
 function publicStatus(status: BackgroundUpdateStatus): UpdateStatus {
@@ -101,6 +86,8 @@ function publicStatus(status: BackgroundUpdateStatus): UpdateStatus {
     ...(status.totalBytes === undefined ? {} : { totalBytes: status.totalBytes }),
     ...(status.npmDownload === undefined ? {} : { npmDownload: status.npmDownload }),
     error: status.error?.slice(0, ERROR_MAX_LENGTH) ?? null,
+    ...(status.rollback === undefined ? {} : { rollback: status.rollback }),
+    ...(status.serviceRecovery === undefined ? {} : { serviceRecovery: status.serviceRecovery }),
     ...(status.serviceStopOutput === undefined
       ? {}
       : { serviceStopOutput: status.serviceStopOutput }),
@@ -144,9 +131,6 @@ export function createHostUpdateCoordinator(
     return contextPromise;
   };
 
-  let lastEtag: string | null = null;
-  let lastEtagRelease: CodexhostLatestRelease | null = null;
-
   const fetchLatest = async (
     currentVersion?: string,
     signal?: AbortSignal,
@@ -156,25 +140,7 @@ export function createHostUpdateCoordinator(
       timeoutMs: 15_000,
       ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
-      fetchGitHub: async (githubSignal) => {
-        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-          ...(options.environment ? { environment: options.environment } : {}),
-          platform,
-          signal: githubSignal,
-        });
-        if (authenticated) return authenticated;
-        const fetched = await fetchLatestGitHubRelease({
-          signal: githubSignal,
-          ...(lastEtag && lastEtagRelease
-            ? { etag: lastEtag, cachedRelease: lastEtagRelease }
-            : {}),
-          onEtag: (etag) => {
-            lastEtag = etag;
-          },
-        });
-        lastEtagRelease = fetched;
-        return fetched;
-      },
+      fetchGitHub: (githubSignal) => fetchLatestGitHubManifestRelease({ signal: githubSignal }),
       fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
   };
@@ -823,50 +789,6 @@ export function createHostUpdateCoordinator(
         return { status: await latestStatus(context) };
       } catch {
         return { status: null };
-      }
-    },
-
-    async macosSigning(action: "status" | "setup" | "remove"): Promise<MacOsLocalSigningStatus> {
-      if (platform !== "darwin") return UNSUPPORTED_MACOS_SIGNING_STATUS;
-      let context: InstalledUpdateContext;
-      try {
-        context = await installedContext();
-      } catch {
-        if (action === "status") return UNSUPPORTED_MACOS_SIGNING_STATUS;
-        throw new Error("macOS local signing requires an installed macOS app bundle");
-      }
-      if (context.installation.kind !== "macos-dmg") {
-        if (action === "status") return UNSUPPORTED_MACOS_SIGNING_STATUS;
-        throw new Error("macOS local signing is only available for the macOS app bundle");
-      }
-      const appPath = context.installation.options.appPath;
-      const launcher =
-        options.environment?.CODEXHOST_LAUNCHER_EXECUTABLE ??
-        path.join(appPath, "Contents", "MacOS", "codexhost");
-      const args = ["macos-signing", action, "--json", "--app", appPath];
-      const timeout = action === "setup" ? 120_000 : 30_000;
-      try {
-        const { stdout } = await execFileAsync(launcher, args, {
-          env: {
-            ...process.env,
-            ...options.environment,
-            ...(context.common.dataDirectory
-              ? { CODEXHOST_DATA_DIR: context.common.dataDirectory }
-              : {}),
-          },
-          timeout,
-          maxBuffer: 256 * 1024,
-        });
-        return macosLocalSigningStatusSchema.parse(JSON.parse(stdout.trim()));
-      } catch (error) {
-        const stderr =
-          typeof error === "object" &&
-          error !== null &&
-          "stderr" in error &&
-          typeof (error as { stderr?: unknown }).stderr === "string"
-            ? (error as { stderr: string }).stderr.trim()
-            : "";
-        throw new Error(stderr || boundedError(error));
       }
     },
 

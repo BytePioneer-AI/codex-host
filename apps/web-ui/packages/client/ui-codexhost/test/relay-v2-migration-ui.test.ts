@@ -181,4 +181,27 @@ describe("Relay v1 -> v2 migration URLs and secret stripping", () => {
     });
     expect(target).toEqual({ v2Link: compactOfficial, hostId: HOST_ID });
   });
+
+  it.each(["192.168.1.20", "my-box.tailnet.ts.net", "relay.example.com", "r.chost.dev"])(
+    "hides jump banner outside *.r.chost.dev (%s)",
+    (hostname) => {
+      const v2Access = makeConnectedV2Access();
+      expect(
+        resolveRelayV2JumpTarget({
+          hostname,
+          isRelayV2Shell: false,
+          isNativeShell: false,
+          authAuthenticated: true,
+          authLocal: false,
+          relay: v2Access.relay,
+          secret: v2Access.secret,
+          pushedV2Ready: {
+            entryUrl: "https://app.chost.dev",
+            relayUrl: "https://ws.chost.dev",
+            hostId: HOST_ID,
+          },
+        }),
+      ).toBeNull();
+    },
+  );
 });

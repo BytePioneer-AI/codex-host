@@ -21,6 +21,7 @@ export interface HandoffChThreadInput {
   targetHarnessId: string;
   targetModel?: string;
   targetThinkingOptionId?: string;
+  targetRoleSlug?: string;
   rebindGroupMembers?: boolean;
   rebindWatches?: boolean;
   expectedGroupMember?: ThreadHandoffExpectedGroupMember;
@@ -44,12 +45,33 @@ export async function readHandoffHistory(
   );
 }
 
+function isWatchCapabilitiesUnsupported(error: unknown): boolean {
+  if (isMethodUnavailableError(error)) return true;
+  const code =
+    error instanceof RpcError
+      ? (error.details as { hostCode?: unknown }).hostCode
+      : typeof error === "object" && error !== null && "code" in error
+        ? error.code
+        : undefined;
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && error !== null && "message" in error
+        ? error.message
+        : undefined;
+  return (
+    code === -32600 &&
+    typeof message === "string" &&
+    message.includes(`unknown variant \`${THREAD_HANDOFF_CAPABILITIES_METHOD}\``)
+  );
+}
+
 async function supportsWatchRebind(host: ChHostClient, sourceThreadId: string): Promise<boolean> {
   try {
     const raw = await host.request(THREAD_HANDOFF_CAPABILITIES_METHOD, { sourceThreadId });
     return threadHandoffCapabilitiesResultSchema.parse(raw).watchRebindV1;
   } catch (error) {
-    if (isMethodUnavailableError(error)) return false;
+    if (isWatchCapabilitiesUnsupported(error)) return false;
     throw error;
   }
 }
@@ -77,6 +99,7 @@ export async function handoffChThread(
     ...(input.targetThinkingOptionId !== undefined
       ? { targetThinkingOptionId: input.targetThinkingOptionId }
       : {}),
+    ...(input.targetRoleSlug !== undefined ? { targetRoleSlug: input.targetRoleSlug } : {}),
     ...(input.rebindGroupMembers !== undefined
       ? { rebindGroupMembers: input.rebindGroupMembers }
       : {}),
@@ -87,17 +110,20 @@ export async function handoffChThread(
   if (!params.success) {
     throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
   }
-  if (
-    params.data.rebindWatches !== undefined &&
-    !(await supportsWatchRebind(host, params.data.sourceThreadId))
-  ) {
-    if (params.data.rebindWatches) {
-      return handoffUnavailable(
-        threadId,
-        "This Host does not support watch rebinding. Update the Host or disable watch rebinding to hand off.",
-      );
+  if (params.data.rebindWatches !== undefined) {
+    if (!(await supportsWatchRebind(host, params.data.sourceThreadId))) {
+      if (params.data.rebindWatches) {
+        return handoffUnavailable(
+          threadId,
+          "This Host does not support watch rebinding. Update the Host or disable watch rebinding to hand off.",
+        );
+      }
+      delete params.data.rebindWatches;
     }
-    delete params.data.rebindWatches;
+  } else if (params.data.targetRoleSlug === undefined) {
+    if (await supportsWatchRebind(host, params.data.sourceThreadId)) {
+      params.data.rebindWatches = true;
+    }
   }
   const raw = await host.request(THREAD_HANDOFF_METHOD, params.data);
   const result = threadHandoffResultSchema.parse(raw);

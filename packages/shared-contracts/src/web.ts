@@ -41,6 +41,15 @@ export const webThreadMarkdownResultSchema = z.object({
 });
 export type WebThreadMarkdownResult = z.infer<typeof webThreadMarkdownResultSchema>;
 
+export const webThreadTreeDetachRequestSchema = z.object({
+  sessionId: z.string().trim().min(1),
+});
+export const webThreadTreeDetachResultSchema = z.object({
+  detached: z.boolean(),
+  previousParentThreadId: z.string().min(1).nullable(),
+});
+export type WebThreadTreeDetachResult = z.infer<typeof webThreadTreeDetachResultSchema>;
+
 export const webOpenParamsSchema = z.strictObject({
   /** Start or reuse background Web without opening an external browser window. */
   backgroundOnly: z.boolean().optional(),

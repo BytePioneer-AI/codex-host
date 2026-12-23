@@ -12,6 +12,7 @@ import {
   managedWorktreesRoot,
   normalizePathKey,
   probeDirectoryWrite,
+  resolveRealPathBestEffort,
   type DelegationWorktreeTarget,
   type VolumeStatInfo,
   type WorktreeGuardOptions,
@@ -196,6 +197,53 @@ export async function canAutoInitGitDirectory(
 /** Fast read-only check whether an absolute directory resides inside a Git working tree. */
 export async function isGitWorkingTree(cwd: string): Promise<boolean> {
   return (await inspectGitWorkingTree(cwd)).isGitRepo;
+}
+
+/**
+ * True when `cwd` is a linked Git worktree that shares a repository with `baseCwd`.
+ * Group resets and handoffs use this to keep worktree seats on their own checkout even for
+ * members persisted before the explicit workspace marker existed.
+ */
+export async function isLinkedGitWorktreeOf(
+  cwd: string,
+  baseCwd: string,
+  environment?: NodeJS.ProcessEnv | undefined,
+): Promise<boolean> {
+  if (!path.isAbsolute(cwd) || !path.isAbsolute(baseCwd)) return false;
+  const [cwdReal, baseReal] = await Promise.all([
+    resolveRealPathBestEffort(cwd),
+    resolveRealPathBestEffort(baseCwd),
+  ]);
+  if (normalizePathKey(cwdReal) === normalizePathKey(baseReal)) return false;
+  try {
+    const [gitDirRaw, commonDirRaw] = (
+      await runGit(cwdReal, ["rev-parse", "--git-dir", "--git-common-dir"], {
+        timeoutMs: 3_000,
+        maxBuffer: 65_536,
+        env: environment,
+      })
+    ).split(/\r?\n/u);
+    if (!gitDirRaw || !commonDirRaw) return false;
+    const [baseCommonDirRaw] = (
+      await runGit(baseReal, ["rev-parse", "--git-common-dir"], {
+        timeoutMs: 3_000,
+        maxBuffer: 65_536,
+        env: environment,
+      })
+    ).split(/\r?\n/u);
+    if (!baseCommonDirRaw) return false;
+    const cwdGitDir = path.resolve(cwdReal, gitDirRaw);
+    const cwdCommonDir = path.resolve(cwdReal, commonDirRaw);
+    if (normalizePathKey(cwdGitDir) === normalizePathKey(cwdCommonDir)) return false;
+    const baseCommonDir = path.resolve(baseReal, baseCommonDirRaw);
+    const [resolvedCwdCommon, resolvedBaseCommon] = await Promise.all([
+      resolveRealPathBestEffort(cwdCommonDir),
+      resolveRealPathBestEffort(baseCommonDir),
+    ]);
+    return normalizePathKey(resolvedCwdCommon) === normalizePathKey(resolvedBaseCommon);
+  } catch {
+    return false;
+  }
 }
 
 async function exists(file: string): Promise<boolean> {

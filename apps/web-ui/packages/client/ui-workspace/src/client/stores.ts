@@ -1,33 +1,30 @@
 /**
- * The workspace browser's viewing store: the session-list grouping mode,
- * persisted across reloads. Module level exports the factory only (a
- * module-level handle would pin the store identity across plugin reloads);
- * register() receives the factory and the browser derives its PropsStore
- * share from the return type.
+ * The workspace browser's viewing store, persisted across reloads. Module level
+ * exports the factory only (a module-level handle would pin the store identity
+ * across plugin reloads); register() receives the factory and the browser
+ * derives its PropsStore share from the return type.
  */
 import { defineStore, type EngineStoreHandle } from "@deepseek-ai/dsh-client-store";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { reconcileManualOrder, type ArchivedFilter, type SessionRowState } from "./tree.ts";
 
-/** Browser-local order account for the hierarchy-free flat Session list. */
-export const FLAT_SESSION_ORDER_KEY = "__flat_session_order__";
-
 /** Sidebar sections above the tree: they fold independently of the tree's own groups. */
 export const PINNED_SECTION_KEY = "pinned";
 export const GROUPS_SECTION_KEY = "groups";
 export const WORKSPACES_SECTION_KEY = "workspaces";
 
-/** Session-list grouping mode: sibling Workspace sections, a Workspace tree, or one flat list. */
-export type SessionGroupBy = "workspace" | "workspace-tree" | "flat";
 /** Session order: saved manual positions or current recency. */
 export type SessionOrderBy = "manual" | "updated";
+/** Project order: manual section order, or latest Thread activity first. */
+export type ProjectOrderBy = "default" | "activity";
 
 /** Workspace browser viewing state persisted across surface remounts and reloads. */
 type WorkspaceViewState = {
-  groupBy: SessionGroupBy;
   orderBy: SessionOrderBy;
-  /** Explicit group expansion keyed by Workspace identity, including descendants in tree mode. */
+  /** Project order inside every sidebar section; absent in views persisted before this option. */
+  projectOrderBy?: ProjectOrderBy;
+  /** Explicit group expansion keyed by Workspace identity. */
   groupExpansion: Record<string, boolean>;
   /** Thread IDs in this browser only; absent entries are collapsed. */
   threadExpansion?: Record<string, boolean>;
@@ -36,10 +33,12 @@ type WorkspaceViewState = {
    * section, which also covers views persisted before sections could fold.
    */
   sectionExpansion?: Record<string, boolean>;
-  /** Saved manual root order per Workspace group plus the browser-local flat-list account. */
+  /** Saved manual root order per Workspace group. */
   sessionOrderByAccount: Record<string, string[]>;
   /** Archived-row visibility for the current page; page startup resets it to 'default'. */
   archivedFilter?: ArchivedFilter;
+  /** Browser-local top-level sidebar block order; unknown/deleted keys are pruned on read. */
+  sectionOrder?: string[];
 };
 
 /**
@@ -66,14 +65,15 @@ type SessionOrderSource = {
  * return type); drift fails assignability at the defineStore call.
  */
 type WorkspaceViewActions = {
-  setGroupBy: (draft: WorkspaceViewState, mode: SessionGroupBy) => void;
   setOrderBy: (
     draft: WorkspaceViewState,
     mode: SessionOrderBy,
     initialOrders: Readonly<Record<string, readonly string[]>>,
     source: SessionOrderSource,
   ) => void;
+  setProjectOrderBy: (draft: WorkspaceViewState, mode: ProjectOrderBy) => void;
   setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void;
+  setSectionOrder: (draft: WorkspaceViewState, order: readonly string[]) => void;
   setThreadsExpanded: (
     draft: WorkspaceViewState,
     ids: readonly string[],
@@ -111,7 +111,6 @@ function copySessionOrders(
   const known = new Map(Object.entries(source.summaries));
   const accounts = new Map<string, string>();
   for (const [key, members] of Object.entries(source.members)) {
-    if (key === FLAT_SESSION_ORDER_KEY) continue;
     for (const id of members) accounts.set(id, key);
   }
   return Object.fromEntries(
@@ -123,10 +122,7 @@ function copySessionOrders(
       for (const id of saved[key] ?? []) {
         const index = retained.indexOf(id);
         if (index !== -1) insertion = index + 1;
-        else if (
-          !known.has(id) &&
-          (key === FLAT_SESSION_ORDER_KEY || !accounts.has(id) || accounts.get(id) === key)
-        ) {
+        else if (!known.has(id) && (!accounts.has(id) || accounts.get(id) === key)) {
           retained.splice(insertion++, 0, id);
         }
       }
@@ -145,19 +141,17 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
 > {
   return defineStore({
     init: (): WorkspaceViewState => ({
-      groupBy: "workspace",
       orderBy: "updated",
+      projectOrderBy: "default",
       groupExpansion: {},
       threadExpansion: {},
       sectionExpansion: {},
+      sectionOrder: [],
       sessionOrderByAccount: {},
       archivedFilter: "default",
     }),
     persist: "dsh.workspace.view.v5",
     actions: {
-      setGroupBy: (d, mode: SessionGroupBy) => {
-        d.groupBy = mode;
-      },
       setOrderBy: (d, mode: SessionOrderBy, initialOrders, source) => {
         if (mode === d.orderBy) return;
         d.sessionOrderByAccount =
@@ -166,7 +160,11 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
             : {};
         d.orderBy = mode;
       },
+      setProjectOrderBy: (d, mode: ProjectOrderBy) => {
+        d.projectOrderBy = mode;
+      },
       setGroupExpanded: (d, key: string, expanded: boolean) => {
+        d.groupExpansion ??= {};
         d.groupExpansion[key] = expanded;
       },
       setThreadsExpanded: (d, ids, expanded) => {
@@ -176,23 +174,46 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       setSectionExpanded: (d, key: string, expanded: boolean) => {
         d.sectionExpansion = { ...d.sectionExpansion, [key]: expanded };
       },
+      setSectionOrder: (d, order: readonly string[]) => {
+        d.sectionOrder = [...order];
+      },
       retainAccountKeys: (d, workspaceKeys: readonly string[]) => {
         const retained = new Set(workspaceKeys);
-        d.groupExpansion = Object.fromEntries(
-          Object.entries(d.groupExpansion).filter(([key]) => retained.has(key)),
-        );
-        d.sessionOrderByAccount = Object.fromEntries(
-          Object.entries(d.sessionOrderByAccount).filter(([key]) => retained.has(key)),
-        );
-        delete (d as WorkspaceViewState & { sessionUpdatedAtByAccount?: unknown })
-          .sessionUpdatedAtByAccount;
+        if (d.groupExpansion) {
+          for (const key of Object.keys(d.groupExpansion)) {
+            if (!retained.has(key)) delete d.groupExpansion[key];
+          }
+        }
+        if (d.sessionOrderByAccount) {
+          for (const key of Object.keys(d.sessionOrderByAccount)) {
+            if (!retained.has(key)) delete d.sessionOrderByAccount[key];
+          }
+        }
+        const legacy = d as WorkspaceViewState & {
+          sessionUpdatedAtByAccount?: unknown;
+          groupBy?: unknown;
+        };
+        if ("sessionUpdatedAtByAccount" in legacy) {
+          delete legacy.sessionUpdatedAtByAccount;
+        }
+        if ("groupBy" in legacy) {
+          delete legacy.groupBy;
+        }
       },
       syncSessionOrders: (d, orders, source) => {
         if (d.orderBy !== "manual") return;
-        Object.assign(
-          d.sessionOrderByAccount,
-          copySessionOrders(orders, d.sessionOrderByAccount, source),
-        );
+        const next = copySessionOrders(orders, d.sessionOrderByAccount, source);
+        for (const [key, ids] of Object.entries(next)) {
+          const prev = d.sessionOrderByAccount[key];
+          if (
+            prev !== undefined &&
+            prev.length === ids.length &&
+            prev.every((id, index) => id === ids[index])
+          ) {
+            continue;
+          }
+          d.sessionOrderByAccount[key] = ids;
+        }
       },
       setSessionOrder: (d, accountKey, order, initialOrders, source) => {
         const orders = copySessionOrders(

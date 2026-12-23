@@ -182,6 +182,10 @@ export interface TurnSteerCommand {
   type: "turn.steer";
   turnId: HostTurnId;
   input: HostTextInput[];
+  /** Group delivery needs a native receipt. Reject the Promise if a submitted input cannot be confirmed. */
+  requireConfirmation?: true | undefined;
+  /** Only for confirmedSteer=textAndImages. Refuse before submission if any image cannot be included. */
+  imagePaths?: readonly string[] | undefined;
 }
 
 export interface TurnCancelCommand {
@@ -703,13 +707,22 @@ export interface HarnessSession {
   readonly commands?: HarnessCommandCapability;
   /** True after a failed first startup has released its native resources. Reset on retry. */
   readonly failedStartupReleased?: boolean;
+  /**
+   * Whether the underlying Adapter supports independent history reads for this Session.
+   * Proxies report this when their Adapter-level readSnapshot method can return unsupported.
+   * Direct Adapters can omit it and rely on the presence of their readSnapshot method.
+   */
+  readonly supportsIndependentSnapshotRead?: boolean;
 
   /**
    * Fresh capabilities for transports whose synchronous property is only an open-time snapshot.
    * Direct Adapters may omit this and expose live capabilities through the property instead.
+   * Only offer opt-in steer receipts if the caller will set requireConfirmation on the command.
    * A read is advisory: turn.steer must recheck admission before handing input to the Harness.
    */
-  readCapabilities?(): Promise<HarnessSessionCapabilities>;
+  readCapabilities?(
+    options?: Pick<TurnSteerCommand, "requireConfirmation">,
+  ): Promise<HarnessSessionCapabilities>;
   /**
    * Catalog that contains this Session's effective Model. Thread inspection uses it
    * when that Model is more specific than the Adapter's separate inspection catalog.
@@ -727,6 +740,12 @@ export interface HarnessSession {
   readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>>;
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>;
   execute(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>>;
+  /** Queued transports check room admission after waiting, immediately before the request
+   * leaves the Host. The callback stays local and may throw to veto the write. */
+  executeQueuedSteer?(
+    command: TurnSteerCommand,
+    beforeSend: () => void,
+  ): Promise<HarnessResult<TurnSteerAccepted>>;
   execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>;
   execute(command: InteractionRespondCommand): Promise<HarnessResult<InteractionRespondAccepted>>;
   execute(command: ModelSelectCommand): Promise<HarnessResult<ModelSelectCompleted>>;
@@ -740,6 +759,15 @@ export interface HarnessSession {
 export interface HarnessSubagentCapability {
   /** Opts into availableOnly reads. Older plugins must never be called with this restriction. */
   readonly supportsAvailableOnly?: true;
+  /**
+   * Lightweight local read-only lookup of a native Subagent's current status.
+   * Must never start or resume a Session, transport, or broker, or mutate native state.
+   */
+  readStatus?(input: {
+    parent: NativeSessionRef;
+    nativeSubagentId: string;
+    cwd: string;
+  }): Promise<HostSubagentStatus | null>;
   readSnapshot(input: {
     parent: NativeSessionRef;
     nativeSubagentId: string;
@@ -871,6 +899,12 @@ export interface HarnessAdapter {
     ref: HarnessModelRef,
     catalog: HarnessModelCatalog,
   ): HarnessModelRef | undefined | Promise<HarnessModelRef | undefined>;
+  /** Maps a historical Thinking ID independently of any legacy Model encoding. */
+  normalizeStoredThinkingOptionId?(
+    id: HarnessThinkingOptionId,
+    catalog: HarnessModelCatalog,
+    model?: HarnessModelRef,
+  ): HarnessThinkingOptionId | undefined | Promise<HarnessThinkingOptionId | undefined>;
   /** Recovers a Thinking option encoded in a stored Model Ref when restoring a migrated Thread. */
   recoverStoredThinkingOption?(
     stored: HarnessModelRef,

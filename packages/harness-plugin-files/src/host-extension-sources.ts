@@ -139,9 +139,24 @@ interface CatalogScopeState {
   catalogGeneration: number;
   cacheWrittenGeneration: number;
   diskCatalogWriteQueue: Promise<void>;
+  released?: boolean;
 }
 
 const catalogScopes = new Map<string, CatalogScopeState>();
+
+/** After the last user of this directory closes, drain writes before removing it. */
+export async function releaseHostExtensionCatalog(dataDir: string): Promise<void> {
+  const prefix = `${path.resolve(dataDir)}\0`;
+  const writes: Promise<void>[] = [];
+  for (const [key, scope] of catalogScopes) {
+    if (!key.startsWith(prefix)) continue;
+    // A late primary response or stats backfill can outlive the foreground fetch.
+    scope.released = true;
+    catalogScopes.delete(key);
+    writes.push(scope.diskCatalogWriteQueue);
+  }
+  await Promise.all(writes);
+}
 
 function resolveCatalogScope(
   dataDir: string | undefined,
@@ -408,7 +423,7 @@ function enqueueDiskCatalogWrite(
   result: HostExtensionsCatalogResult,
   allowedCatalogUrls: readonly string[],
 ): void {
-  if (!dataDir) return;
+  if (!dataDir || scope.released) return;
   const run = scope.diskCatalogWriteQueue.then(() =>
     writeDiskCatalogCache(dataDir, result, allowedCatalogUrls),
   );
@@ -848,14 +863,48 @@ export async function fetchHostExtensionCatalog({
   }
 }
 
+const LEGACY_GITHUB_API_ZIPBALL = /^\/repos\/([\w-]+)\/([\w.-]+)\/zipball\/([^/]+)\/?$/u;
+
+function encodeGitHubRefPath(ref: string): string {
+  return ref
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+/**
+ * Rewrites legacy `api.github.com/repos/<owner>/<repo>/zipball/<ref>` URLs to the byte-identical
+ * `codeload.github.com/<owner>/<repo>/legacy.zip/<ref>` static endpoint so pinned/catalog installs
+ * preserve their existing SHA-256 digests without consuming anonymous GitHub REST API quota.
+ */
+export function rewriteLegacyGitHubZipballUrl(rawUrl: string): string {
+  const parsed = new URL(rawUrl);
+  if (parsed.origin !== "https://api.github.com" || parsed.search || parsed.hash) {
+    return rawUrl;
+  }
+  const match = LEGACY_GITHUB_API_ZIPBALL.exec(parsed.pathname);
+  if (!match) return rawUrl;
+  const [, owner, repo, ref] = match;
+  if (!owner || !repo || !ref || repo === "." || repo === ".." || ref === "." || ref === "..") {
+    return rawUrl;
+  }
+  return `https://codeload.github.com/${owner}/${repo}/legacy.zip/${ref}`;
+}
+
 async function resolveGitHubSource(
   source: Extract<HostExtensionInstallSource, { type: "github" }>,
   signal?: AbortSignal,
 ) {
   const { repository, ref, tag, asset } = source;
+  const archiveUrl = (targetRef?: string) =>
+    `https://github.com/${repository}/archive/${targetRef ? encodeGitHubRefPath(targetRef) : "HEAD"}.zip`;
+  if (ref) return archiveUrl(ref);
+  if (asset) {
+    return tag
+      ? `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`
+      : `https://github.com/${repository}/releases/latest/download/${encodeURIComponent(asset)}`;
+  }
   const api = `https://api.github.com/repos/${repository}`;
-  const zipball = (name?: string) => `${api}/zipball${name ? `/${encodeURIComponent(name)}` : ""}`;
-  if (ref) return zipball(ref);
   const releaseUrl = tag
     ? `${api}/releases/tags/${encodeURIComponent(tag)}`
     : `${api}/releases/latest`;
@@ -877,7 +926,7 @@ async function resolveGitHubSource(
       ),
     );
   } catch (error) {
-    if (error instanceof ExtensionHttpError && error.status === 404 && !asset) return zipball(tag);
+    if (error instanceof ExtensionHttpError && error.status === 404) return archiveUrl(tag);
     throw error;
   }
   if (
@@ -891,7 +940,6 @@ async function resolveGitHubSource(
         !row ||
         typeof row.name !== "string" ||
         !/\.zip$/iu.test(row.name) ||
-        (asset && row.name !== asset) ||
         typeof row.browser_download_url !== "string"
       )
         continue;
@@ -905,8 +953,7 @@ async function resolveGitHubSource(
         return url.href;
     }
   }
-  if (asset) throw new Error("Requested GitHub Release ZIP asset was not found");
-  return zipball(tag);
+  return archiveUrl(tag);
 }
 
 function assertAbsoluteLocalPath(file: string) {
@@ -984,9 +1031,11 @@ export async function prepareHostExtension({
     if (!expected?.sha256)
       throw new Error("Pinned extension URL requires an expected SHA-256 digest");
     const parsedUrl = desktopExtensionZipUrlSchema.parse(input.url);
-    if (!httpsDownload(new URL(parsedUrl))) throw new Error("Pinned extension URL must use HTTPS");
+    const downloadUrl = rewriteLegacyGitHubZipballUrl(parsedUrl);
+    if (!httpsDownload(new URL(downloadUrl)))
+      throw new Error("Pinned extension URL must use HTTPS");
     source = hostExtensionProvenanceSchema.parse(input.provenance);
-    zip = await downloadExtensionBytes(parsedUrl, HOST_EXTENSION_ZIP_MAX_BYTES, undefined, {
+    zip = await downloadExtensionBytes(downloadUrl, HOST_EXTENSION_ZIP_MAX_BYTES, undefined, {
       signal,
       allowUrl: httpsDownload,
       timeoutMs: ZIP_TIMEOUT_MS,
@@ -1143,7 +1192,7 @@ export async function prepareHostExtension({
         catalogUrl = catalog.catalogUrl;
         expected = entry;
         zip = await downloadExtensionBytes(
-          entry.downloadUrl,
+          rewriteLegacyGitHubZipballUrl(entry.downloadUrl),
           HOST_EXTENSION_ZIP_MAX_BYTES,
           undefined,
           {

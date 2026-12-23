@@ -6,6 +6,7 @@ import { usageStatisticsSessionSchema } from "@codexhost/shared-contracts";
 
 import {
   jsonlHeader,
+  jsonlPrefixStringField,
   jsonlRecords,
   jsonlUsageSources,
   nativeTimeMs,
@@ -80,6 +81,55 @@ it("streams CRLF and multi-chunk UTF-8 JSONL lines without corrupting split code
   expect(records).toEqual([
     { k: "hit", text },
     { k: "hit", tail: true },
+  ]);
+});
+
+it("extracts prefix string fields safely across whitespace, nesting, escapes, and oversized prefixes", async () => {
+  expect(jsonlPrefixStringField(Buffer.from(' { "type" : "assistant" , "n": 1 } '), ["type"])).toBe(
+    "assistant",
+  );
+  expect(
+    jsonlPrefixStringField(
+      Buffer.from(
+        '{"timestamp":1,"params":{"_meta":{"a":1},"update":{"sessionUpdate":"turn_completed"}}}',
+      ),
+      ["params", "update", "sessionUpdate"],
+    ),
+  ).toBe("turn_completed");
+  expect(jsonlPrefixStringField(Buffer.from('{"type":123}'), ["type"])).toBeUndefined();
+  expect(jsonlPrefixStringField(Buffer.from('{"other":"x"}'), ["type"])).toBeUndefined();
+  // Escaped keys/values and keys past maxScanBytes conservatively return null so callers parse them.
+  expect(jsonlPrefixStringField(Buffer.from('{"\\u0074ype":"assistant"}'), ["type"])).toBeNull();
+  expect(jsonlPrefixStringField(Buffer.from('{"type":"\\u0061ssistant"}'), ["type"])).toBeNull();
+  expect(
+    jsonlPrefixStringField(
+      Buffer.from(`{"pad":"${"x".repeat(5000)}","type":"assistant"}`),
+      ["type"],
+      4096,
+    ),
+  ).toBeNull();
+
+  // Multi-chunk lines rejected by matchPrefix are skipped cleanly while kept lines decode intact.
+  const file = path.join(root, "prefix-filter.jsonl");
+  const bigSkipped = JSON.stringify({ type: "skip", blob: "a".repeat(300_000) });
+  const bigKept = JSON.stringify({ type: "keep", blob: "b".repeat(300_000) });
+  const escaped = '{"\\u0074ype":"keep","n":2}';
+  await writeFile(file, `${bigSkipped}\n${bigKept}\n${escaped}\n`);
+  const matched: Record<string, unknown>[] = [];
+  const check = (buf: Buffer) => {
+    const type = jsonlPrefixStringField(buf, ["type"]);
+    return type === null ? null : type === "keep";
+  };
+  for await (const record of jsonlRecords(
+    file,
+    { matchPrefix: check, match: (buf) => check(buf) !== false },
+    signal,
+  )) {
+    matched.push(record);
+  }
+  expect(matched).toEqual([
+    { type: "keep", blob: "b".repeat(300_000) },
+    { type: "keep", n: 2 },
   ]);
 });
 

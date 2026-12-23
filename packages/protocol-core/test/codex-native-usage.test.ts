@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   observeCodexRateLimitResetCredits,
+  observeCodexRateLimitSnapshot,
   observeCodexRateLimits,
+  parseCodexResetCreditExpiries,
+  projectCodexRateLimitSnapshotToCredits,
   projectCodexRateLimitsToCredits,
 } from "../src/codex-native-usage.js";
 
@@ -193,5 +196,142 @@ describe("Codex native Usage observations", () => {
       periodType: "seven_day",
       resetsAt: new Date(2_400 * 1000).toISOString(),
     });
+  });
+
+  it("parses Free 30-day monthly window and Credits balance from app-server camelCase and wham/usage snake_case", () => {
+    const nowMs = Date.UTC(2026, 11, 15, 10, 0, 0);
+    const whamFree = observeCodexRateLimitSnapshot(
+      {
+        plan_type: "free",
+        rate_limit: {
+          primary_window: {
+            used_percent: 0,
+            limit_window_seconds: 2_592_000,
+            reset_after_seconds: 707_582,
+          },
+          secondary_window: null,
+        },
+        credits: {
+          has_credits: true,
+          unlimited: false,
+          balance: "62103.0990500000",
+        },
+      },
+      { nowMs },
+    );
+    expect(whamFree).toEqual({
+      planType: "free",
+      primary: {
+        usedPercent: 0,
+        periodType: "monthly",
+        windowDurationMins: 43_200,
+        resetsAtUnix: Math.floor(nowMs / 1_000) + 707_582,
+      },
+      secondary: null,
+      creditBalance: { balance: 62103.09905 },
+    });
+    expect(projectCodexRateLimitSnapshotToCredits(whamFree)).toEqual({
+      usedPercent: 0,
+      periodType: "monthly",
+      resetsAt: new Date((Math.floor(nowMs / 1_000) + 707_582) * 1_000).toISOString(),
+      creditBalance: { balance: 62103.09905 },
+    });
+
+    // app-server camelCase Free account with 43,200 mins monthly window and zero balance ignored.
+    const appServerFree = observeCodexRateLimitSnapshot({
+      result: {
+        rateLimits: {
+          planType: "free",
+          primary: { usedPercent: 18, windowDurationMins: 43_200, resetsAt: 1_900_000_000 },
+          secondary: null,
+          credits: { hasCredits: true, unlimited: false, balance: "0" },
+        },
+      },
+    });
+    expect(appServerFree?.primary?.periodType).toBe("monthly");
+    expect(appServerFree?.creditBalance).toBeNull();
+    // HostUsage remains strictly 5h/7d only so legacy session stats are unaffected.
+    expect(
+      observeCodexRateLimits({
+        result: {
+          rateLimits: {
+            primary: { usedPercent: 18, windowDurationMins: 43_200, resetsAt: 1_900_000_000 },
+          },
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it("handles credits-only, unlimited, shared pool (balance: null), daily, and spend_control.individual_limit fallback", () => {
+    const unlimited = observeCodexRateLimitSnapshot({
+      result: {
+        rateLimits: {
+          primary: null,
+          secondary: null,
+          credits: { hasCredits: false, unlimited: true, balance: null },
+        },
+      },
+    });
+    expect(projectCodexRateLimitSnapshotToCredits(unlimited)).toEqual({
+      periodType: "unknown",
+      creditBalance: { unlimited: true },
+    });
+
+    const sharedPool = observeCodexRateLimitSnapshot({
+      rate_limit: null,
+      credits: { has_credits: true, unlimited: false, balance: null },
+    });
+    expect(projectCodexRateLimitSnapshotToCredits(sharedPool)).toEqual({
+      periodType: "unknown",
+      creditBalance: { balance: null },
+    });
+
+    const daily = observeCodexRateLimitSnapshot({
+      rate_limit: {
+        primary_window: { used_percent: 35, limit_window_seconds: 86_400, reset_at: 2_000 },
+      },
+      credits: { has_credits: false, unlimited: false, balance: null },
+    });
+    expect(daily?.primary?.periodType).toBe("daily");
+
+    const spendControl = observeCodexRateLimitSnapshot({
+      plan_type: "ent26",
+      rate_limit: { primary_window: null, secondary_window: null },
+      spend_control: {
+        individual_limit: {
+          used: 45,
+          limit: 100,
+          unit: "usd",
+          resets_at: 3_600,
+        },
+      },
+      credits: { has_credits: true, unlimited: false, balance: "0.00" },
+    });
+    expect(projectCodexRateLimitSnapshotToCredits(spendControl)).toEqual({
+      usedPercent: 45,
+      periodType: "unknown",
+      label: "Spending limit",
+      localizations: { "zh-CN": { label: "消费限额" } },
+      used: 45,
+      limit: 100,
+      unit: "USD",
+      resetsAt: new Date(3_600 * 1_000).toISOString(),
+    });
+  });
+
+  it("parses snake_case rate_limit_reset_credits and second-stage expiry arrays", () => {
+    expect(
+      observeCodexRateLimitResetCredits({
+        rate_limit_reset_credits: { available_count: 2 },
+      }),
+    ).toEqual({ availableCount: 2 });
+
+    expect(
+      parseCodexResetCreditExpiries([
+        { id: "c2", status: "available", expires_at: "2026-12-20T00:00:00.000Z" },
+        { id: "c1", status: "available", expires_at: 1_797_000_000 },
+        { id: "c3", status: "redeemed", expires_at: 1_796_000_000 },
+      ]),
+    ).toEqual([1_797_000_000, Math.floor(Date.parse("2026-12-20T00:00:00.000Z") / 1_000)]);
   });
 });

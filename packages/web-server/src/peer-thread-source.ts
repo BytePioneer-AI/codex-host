@@ -21,6 +21,8 @@ import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
+import type { ClientThreadPinReorder } from "@codexhost/shared-contracts";
+import { reorderPins } from "./ch-pinned-threads.ts";
 import type { PeerChHostClient } from "./peer-ch-host-client.ts";
 import { remoteThreadRowSchema } from "./remote-session-history.ts";
 import type { ProjectionListener } from "./session-log.ts";
@@ -633,11 +635,19 @@ export class PeerThreadSource {
   }
 
   pinSession(threadId: string, pinned: boolean): Promise<string[]> {
+    return this.writePins(() => this.host.pins({ threadId, pinned }));
+  }
+
+  reorderPinnedSession(move: ClientThreadPinReorder): Promise<string[]> {
+    return this.writePins(() => reorderPins(this.host, move));
+  }
+
+  private writePins(write: () => Promise<string[]>): Promise<string[]> {
     const next = this.pinWrites.then(async () => {
       if (this.closed) {
         throw new RpcError("remote/offline", "Remote peer host client is closed");
       }
-      const ids = await this.host.pins({ threadId, pinned });
+      const ids = await write();
       if (!this.closed) {
         this.pinsUnavailable = false;
         this.pinnedIds = [...ids];

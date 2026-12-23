@@ -1,8 +1,11 @@
-export type RedirectHostPolicy = "github" | "cnb";
+export type RedirectHostPolicy = "github" | "github-static" | "cnb" | "r2";
+
+export const OFFICIAL_R2_HOST = "dl.chost.dev";
 
 export interface SafeRedirectFetchOptions {
   fetch?: typeof fetch;
   policy?: RedirectHostPolicy;
+  method?: "GET" | "HEAD";
   headers?: Record<string, string>;
   signal?: AbortSignal;
   maxRedirects?: number;
@@ -24,14 +27,22 @@ const CROSS_ORIGIN_STRIPPED_HEADERS = new Set([
   "x-github-api-version",
 ]);
 
+const ALLOWED_GITHUB_STATIC_HOSTS = new Set([
+  "github.com",
+  "codeload.github.com",
+  "raw.githubusercontent.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "github-releases.githubusercontent.com",
+]);
+
+export function isAllowedGitHubStaticHost(hostname: string): boolean {
+  return ALLOWED_GITHUB_STATIC_HOSTS.has(hostname.toLowerCase());
+}
+
 export function isAllowedGitHubHost(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
-  return (
-    normalized === "github.com" ||
-    normalized === "api.github.com" ||
-    (normalized.endsWith(".githubusercontent.com") &&
-      normalized.length > ".githubusercontent.com".length)
-  );
+  return normalized === "api.github.com" || isAllowedGitHubStaticHost(normalized);
 }
 
 export function isAllowedCnbHost(hostname: string): boolean {
@@ -39,10 +50,15 @@ export function isAllowedCnbHost(hostname: string): boolean {
   return normalized === "cnb.cool" || normalized === "asset.cnb.cool";
 }
 
+export function isAllowedR2Host(hostname: string): boolean {
+  return hostname.toLowerCase() === OFFICIAL_R2_HOST;
+}
+
 export function inferRedirectPolicy(rawUrl: string | URL): RedirectHostPolicy {
   const url = typeof rawUrl === "string" ? new URL(rawUrl) : rawUrl;
   if (isAllowedGitHubHost(url.hostname)) return "github";
   if (isAllowedCnbHost(url.hostname)) return "cnb";
+  if (isAllowedR2Host(url.hostname)) return "r2";
   throw new Error(`disallowed update host: ${url.hostname}`);
 }
 
@@ -52,7 +68,13 @@ export function validateAllowedHttpsUrl(rawUrl: string | URL, policy: RedirectHo
     throw new Error(`update URL must use standard HTTPS without credentials: ${url.protocol}`);
   }
   const allowed =
-    policy === "github" ? isAllowedGitHubHost(url.hostname) : isAllowedCnbHost(url.hostname);
+    policy === "github"
+      ? isAllowedGitHubHost(url.hostname)
+      : policy === "github-static"
+        ? isAllowedGitHubStaticHost(url.hostname)
+        : policy === "cnb"
+          ? isAllowedCnbHost(url.hostname)
+          : isAllowedR2Host(url.hostname);
   if (!allowed) {
     throw new Error(`update URL host '${url.hostname}' is not allowed for ${policy}`);
   }
@@ -87,7 +109,7 @@ export async function fetchWithAllowedRedirects(
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
     options.signal?.throwIfAborted();
     const response = await fetchImpl(currentUrl.toString(), {
-      method: "GET",
+      method: options.method ?? "GET",
       headers: currentHeaders,
       redirect: "manual",
       ...(options.signal ? { signal: options.signal } : {}),

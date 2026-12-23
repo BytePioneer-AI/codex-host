@@ -2,6 +2,7 @@
 export const en = {
   panel: "Roles",
   title: "Roles",
+  close: "Close",
   subtitle: "Reusable teammates that start a chat with the right Harness, model, and instructions.",
   count: "{count}",
   new: "New Role",
@@ -205,6 +206,7 @@ export type RolesLocaleKey = keyof typeof en;
 export const zh: Record<RolesLocaleKey, string> = {
   panel: "角色",
   title: "角色",
+  close: "关闭",
   subtitle: "可复用的同事：带着合适的 Harness、模型与指令，一键开始对话。",
   count: "{count}",
   new: "新建角色",

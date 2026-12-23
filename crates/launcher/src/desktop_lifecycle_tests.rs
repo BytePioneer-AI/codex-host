@@ -253,11 +253,13 @@ fn matches_replaced_linux_executable_only_when_unlinked() {
     let temp = Temp::new();
     let expected = temp.0.join("codexhost");
     fs::write(&expected, b"new").unwrap();
+    let expected_canonical = expected.canonicalize().unwrap();
     let deleted = PathBuf::from(format!("{} (deleted)", expected.display()));
     assert_eq!(
         stripped_deleted_executable(&deleted).as_deref(),
         Some(expected.as_path())
     );
+    assert!(is_current_installation_for(&deleted, &expected_canonical, true).unwrap());
     #[cfg(target_os = "linux")]
     assert!(same_executable(&expected, &deleted));
     let other = temp.0.join("other-codexhost (deleted)");
@@ -265,10 +267,17 @@ fn matches_replaced_linux_executable_only_when_unlinked() {
         stripped_deleted_executable(&other).as_deref(),
         Some(expected.as_path())
     );
+    // A dangling symlink named "... (deleted)" must not masquerade as an unlinked binary.
+    std::os::unix::fs::symlink(temp.0.join("missing"), &deleted).unwrap();
+    assert_eq!(stripped_deleted_executable(&deleted), None);
+    assert!(!same_executable(&expected, &deleted));
+    assert!(is_current_installation_for(&deleted, &expected_canonical, true).is_err());
+    fs::remove_file(&deleted).unwrap();
     // A literal file on disk named "... (deleted)" must not masquerade as an unlinked binary.
     fs::write(&deleted, b"spoof").unwrap();
     assert_eq!(stripped_deleted_executable(&deleted), None);
     assert!(!same_executable(&expected, &deleted));
+    assert!(!is_current_installation_for(&deleted, &expected_canonical, true).unwrap());
 }
 
 struct ChildGuard(std::process::Child);

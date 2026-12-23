@@ -13,7 +13,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
-  getSharedAgentGroupPreferenceStore,
+  getAgentGroupPreferenceStore,
   type AgentGroupEntry,
   type AgentGroupPreferenceStore,
   type AgentGroupSection,
@@ -50,7 +50,11 @@ import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext }
 import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
-import { createHarnessLaunchControls } from "./harness-launch-controls.js";
+import {
+  createHarnessLaunchControls,
+  type HarnessLaunchControls,
+  type LaunchPathDraft,
+} from "./harness-launch-controls.js";
 import { mountHarnessAuthPanel, type HarnessAuthPanelHandle } from "./harness-auth.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
@@ -398,13 +402,13 @@ function renderConnectionInspector(
   hostId: string,
   messages: RendererSettingsMessages,
   diagnostics: RendererConnectionDiagnostics | null,
-  existingLaunchControls: HTMLElement | null,
+  existingLaunchControls: HarnessLaunchControls | null,
   authPanelElement: HTMLElement | null,
   refresh: () => void,
   codexVersionPanel?: CodexEngineVersionPanel,
   refreshCodex?: () => void,
   enablementElement?: HTMLElement,
-): HTMLElement | null {
+): HarnessLaunchControls | null {
   const header = createInspectorHeader(document, item, messages);
   inspector.replaceChildren(header);
   const body = document.createElement("div");
@@ -591,7 +595,7 @@ function renderConnectionInspector(
     }
   }
 
-  let launchControls: HTMLElement | null = null;
+  let launchControls: HarnessLaunchControls | null = null;
   const agent = item.agentSnapshot?.agent;
   const getLaunchSettings = diagnostics?.getLaunchSettings?.bind(diagnostics);
   const setLaunchSettings = diagnostics?.setLaunchSettings?.bind(diagnostics);
@@ -605,10 +609,10 @@ function renderConnectionInspector(
     launchControls =
       existingLaunchControls ??
       createHarnessLaunchControls(document, messages, agent, {
-        get: () => getLaunchSettings(hostId, agent),
+        get: (id = agent) => getLaunchSettings(hostId, id),
         set: (path) => setLaunchSettings(hostId, agent, path),
       });
-    body.append(launchControls);
+    body.append(launchControls.element);
   }
   inspector.append(body);
   return launchControls;
@@ -785,7 +789,7 @@ function createGroupResetButton(
 export function createConnectionsSettingsPage(
   messages: RendererSettingsMessages,
   getDiagnostics: () => RendererConnectionDiagnostics | null,
-  groupPreference: AgentGroupPreferenceStore = getSharedAgentGroupPreferenceStore(),
+  groupPreferenceFor: (hostId: string) => AgentGroupPreferenceStore = getAgentGroupPreferenceStore,
   getRemoteConnections: () => RemoteConnectionsControl | null = () => null,
 ): RendererSettingsPageDefinition {
   return Object.freeze({
@@ -823,8 +827,11 @@ export function createConnectionsSettingsPage(
       let selectedItemKey: string | null = null;
       // Background availability updates must not discard a path draft, an in-flight save,
       // or an active OAuth / device-code sign-in panel.
-      let launchControls: { hostId: string; itemKey: string; element: HTMLElement | null } | null =
-        null;
+      let launchControls: {
+        hostId: string;
+        itemKey: string;
+        controls: HarnessLaunchControls | null;
+      } | null = null;
       let authPanel: {
         hostId: string;
         itemKey: string;
@@ -977,12 +984,14 @@ export function createConnectionsSettingsPage(
       moreZone.className = "settings-connection-group-more";
       moreZone.id = morePanelId;
       moreZone.setAttribute("role", "presentation");
-      // The shared order is written to the local connection even when viewing a remote Host.
+      // Each Host tab reads and writes the order of its own Host, not the Composer's Host.
+      const groupPreference = (): AgentGroupPreferenceStore =>
+        groupPreferenceFor(selectedHostId ?? "local");
+      let groupHostId: string | null = null;
+      let unsubscribeGroup = (): void => {};
       let groupDisabled = false;
-      const resetButton = createGroupResetButton(
-        document,
-        messages,
-        groupPreference.resetToDefault,
+      const resetButton = createGroupResetButton(document, messages, () =>
+        groupPreference().resetToDefault(),
       );
 
       let draggingAgent: RendererAgent | null = null;
@@ -1032,7 +1041,7 @@ export function createConnectionsSettingsPage(
           const movedRow = currentHostRows.get(movedAgent)?.element;
           if (movedRow) movedRow.dataset.connectionDragging = "false";
           clearDropIndicators();
-          groupPreference.moveAgent(movedAgent, "more", null, currentCatalog);
+          groupPreference().moveAgent(movedAgent, "more", null, currentCatalog);
         });
       };
 
@@ -1114,12 +1123,17 @@ export function createConnectionsSettingsPage(
           return;
         }
         const key = JSON.stringify([hostId, item.key]);
+        const previousStderr =
+          inspectorSwitchKey === key
+            ? inspector.querySelector<HTMLElement>(".settings-connection-stderr")
+            : null;
+        const savedStderrScrollTop = previousStderr ? previousStderr.scrollTop : null;
         const root = inspector.getRootNode?.() as Document | ShadowRoot | undefined;
         const restoreSwitchFocus =
           inspectorSwitchKey === key && root?.activeElement === inspectorSwitch?.input;
         const existing =
           launchControls?.hostId === hostId && launchControls.itemKey === item.key
-            ? launchControls.element
+            ? launchControls.controls
             : null;
         let authPanelElement: HTMLElement | null = null;
         if (shouldMountHarnessAuthPanel(item, currentDiagnostics) && item.agentSnapshot) {
@@ -1173,7 +1187,7 @@ export function createConnectionsSettingsPage(
           : null;
         inspectorSwitchKey = key;
         if (inspectorSwitch && item.enablement) inspectorSwitch.update(item.name, item.enablement);
-        const element = renderConnectionInspector(
+        const controls = renderConnectionInspector(
           document,
           inspector,
           item,
@@ -1197,7 +1211,11 @@ export function createConnectionsSettingsPage(
           },
           inspectorSwitch?.element,
         );
-        launchControls = { hostId, itemKey: item.key, element };
+        launchControls = { hostId, itemKey: item.key, controls };
+        if (savedStderrScrollTop !== null && savedStderrScrollTop > 0) {
+          const nextStderr = inspector.querySelector<HTMLElement>(".settings-connection-stderr");
+          if (nextStderr) nextStderr.scrollTop = savedStderrScrollTop;
+        }
         if (restoreSwitchFocus) inspectorSwitch?.input.focus();
         if (versionElement) inspector.append(versionElement);
         renderedInspector = { signature, versionElement };
@@ -1220,17 +1238,22 @@ export function createConnectionsSettingsPage(
           snapshot.hosts[0];
         if (!selectedHost) return;
         selectedHostId = selectedHost.hostId;
-        const syncStatus = groupPreference.syncStatus();
-        const localUnsupported = snapshot.hosts.some(
-          ({ hostId, directoryUnsupported }) => hostId === "local" && directoryUnsupported,
-        );
-        groupDisabled = localUnsupported || syncStatus === "loading" || syncStatus === "saving";
+        // Follow the selected Host's order, also when another picker or Settings page changes it.
+        if (groupHostId !== selectedHostId) {
+          groupHostId = selectedHostId;
+          unsubscribeGroup();
+          unsubscribeGroup = groupPreference().subscribe(scheduleRender);
+          draggingAgent = null;
+        }
+        const syncStatus = groupPreference().syncStatus();
+        const groupUnsupported = selectedHost.directoryUnsupported === true;
+        groupDisabled = groupUnsupported || syncStatus === "loading" || syncStatus === "saving";
         if (groupDisabled && draggingAgent) {
           draggingAgent = null;
           clearDropIndicators();
         }
-        syncMessage.hidden = !localUnsupported && syncStatus === "ready";
-        syncMessage.textContent = localUnsupported
+        syncMessage.hidden = !groupUnsupported && syncStatus === "ready";
+        syncMessage.textContent = groupUnsupported
           ? selectedHost.hostId === "local"
             ? messages.connectionLocalHarnessUnsupported
             : messages.connectionGroupUnavailable
@@ -1400,7 +1423,7 @@ export function createConnectionsSettingsPage(
           if (isNotInstalled) notInstalledAgents.add(agent);
         }
 
-        const preferenceOrder = groupPreference
+        const preferenceOrder = groupPreference()
           .list(notInstalledAgents, currentCatalog)
           .filter((entry) => agentByKey.has(entry.agent));
         currentMainEntries = preferenceOrder.filter((entry) => entry.section === "main");
@@ -1485,13 +1508,27 @@ export function createConnectionsSettingsPage(
         }
         currentHostRows = hostRows;
 
-        const selectItem = (item: ConnectionListItem, userInitiated = false): void => {
+        const selectItem = (
+          item: ConnectionListItem,
+          userInitiated = false,
+          draft?: LaunchPathDraft,
+        ): void => {
           if (userInitiated) deferredFocusAgent = null;
+          if (draft && moreKeys.has(item.key) && !moreOpen) {
+            moreOpen = true;
+            scheduleRender();
+          }
           selectedItemKey = item.key;
           for (const [key, view] of currentHostRows) {
             view.setSelected(key === item.key);
           }
           syncSelectedInspector(selectedHost.hostId, item);
+          launchControls?.controls?.updateGuide(
+            item,
+            items,
+            (target, path) => selectItem(target, true, path),
+            draft,
+          );
         };
 
         const ensureRowView = (key: string, groupable: boolean): ConnectionRowView => {
@@ -1553,7 +1590,7 @@ export function createConnectionsSettingsPage(
               : messages.connectionGroupMoveToMain,
           dragHandleTitle: messages.connectionGroupDragHandle,
           toggleSection() {
-            groupPreference.moveAgent(
+            groupPreference().moveAgent(
               agent,
               section === "main" ? "more" : "main",
               null,
@@ -1599,7 +1636,7 @@ export function createConnectionsSettingsPage(
             const movedRow = currentHostRows.get(movedAgent)?.element;
             if (movedRow) movedRow.dataset.connectionDragging = "false";
             clearDropIndicators();
-            groupPreference.moveAgent(movedAgent, section, beforeAgent, currentCatalog);
+            groupPreference().moveAgent(movedAgent, section, beforeAgent, currentCatalog);
           },
           onDragEnd() {
             draggingAgent = null;
@@ -1716,9 +1753,6 @@ export function createConnectionsSettingsPage(
           },
         );
       pendingFocusListeners.add(scheduleRender);
-      // Keep the Main / More grouping in sync with any other open picker or
-      // settings instance (e.g. the Agent picker's "Manage" shortcut).
-      const unsubscribeGroup = groupPreference.subscribe(scheduleRender);
       if (!diagnostics) {
         refresh.disabled = true;
         return () => {

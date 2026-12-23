@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,14 +35,25 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func bindCommonFlags(fs *flag.FlagSet, cfg *relay.Config) {
-	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "address to listen on (e.g. :8080 or 127.0.0.1:8080)")
-	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "directory for persisted access key and self-signed TLS files")
+	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "address to listen on (e.g. :8080 or 127.0.0.1:8080; defaults to :443 when --tls-domain is set)")
+	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "directory for persisted access key and TLS files")
 	fs.StringVar(&cfg.AccessKey, "access-key", "", "explicit access key (overrides persisted key)")
 	fs.BoolVar(&cfg.Open, "open", false, "disable access key requirement on /v2/host")
 	fs.StringVar(&cfg.PublicURL, "public-url", "", "public relay URL for pairing links (e.g. https://relay.example.com)")
 	fs.StringVar(&cfg.TLSCert, "tls-cert", "", "path to TLS certificate PEM file")
 	fs.StringVar(&cfg.TLSKey, "tls-key", "", "path to TLS private key PEM file")
 	fs.BoolVar(&cfg.TLSSelfSigned, "tls-self-signed", false, "generate and persist a self-signed ECDSA P-256 certificate")
+	fs.StringVar(&cfg.TLSDomain, "tls-domain", "", "domain name for automatic HTTPS via ACME (Let's Encrypt)")
+}
+
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
 }
 
 func runLink(args []string, stdout, stderr io.Writer) error {
@@ -50,6 +62,12 @@ func runLink(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	bindCommonFlags(fs, &cfg)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !flagWasSet(fs, "listen") && strings.TrimSpace(cfg.TLSDomain) != "" {
+		cfg.Listen = ":443"
+	}
+	if err := relay.ValidateTLSConfig(cfg); err != nil {
 		return err
 	}
 
@@ -81,10 +99,16 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("codexhost-relay-v2", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	bindCommonFlags(fs, &cfg)
+	fs.StringVar(&cfg.ACMEHTTPListen, "acme-http-listen", cfg.ACMEHTTPListen, "HTTP-01 challenge and HTTPS redirect listen address when --tls-domain is set")
+	fs.StringVar(&cfg.ACMEEmail, "acme-email", "", "optional contact email for ACME certificate registration")
 	fs.StringVar(&cfg.CDNBaseURL, "cdn-base-url", "", "optional versioned web-ui CDN base URL advertised in /v2/info")
+	fs.StringVar(&cfg.NodesFile, "nodes-file", "", "optional JSON node catalog file served at GET /v2/nodes.json")
 	fs.StringVar(&cfg.WebDir, "web-dir", "", "optional directory containing static web-shell assets")
 	fs.IntVar(&cfg.MaxConns, "max-conns", cfg.MaxConns, "maximum concurrent WebSocket connections")
 	fs.IntVar(&cfg.MaxClientsPerHost, "max-clients-per-host", cfg.MaxClientsPerHost, "maximum concurrent paired/pending clients per host")
+	fs.IntVar(&cfg.SoftMaxConns, "soft-max-conns", cfg.SoftMaxConns, "soft concurrent connection cap for load-aware multi-node routing (0 = disabled)")
+	var softBandwidthStr string
+	fs.StringVar(&softBandwidthStr, "soft-bandwidth", "0", "soft throughput watermark for load-aware multi-node routing (e.g. 3Mbps, 500KB/s, 0 = disabled)")
 	var monthlyQuotaStr, dailyQuotaStr, rateStr string
 	fs.StringVar(&monthlyQuotaStr, "monthly-quota", "0", "node-wide UTC monthly relay traffic cap (e.g. 850GB, 0 = unlimited)")
 	fs.IntVar(&cfg.BillingDay, "billing-day", cfg.BillingDay, "UTC billing-cycle start day of month (1..28, default 1)")
@@ -104,8 +128,14 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		_, err := fmt.Fprintln(stdout, relay.Version)
 		return err
 	}
+	if !flagWasSet(fs, "listen") && strings.TrimSpace(cfg.TLSDomain) != "" {
+		cfg.Listen = ":443"
+	}
 
 	var err error
+	if err := relay.ValidateTLSConfig(cfg); err != nil {
+		return err
+	}
 	if cfg.MonthlyQuotaBytes, err = relay.ParseByteSize(monthlyQuotaStr); err != nil {
 		return fmt.Errorf("invalid --monthly-quota: %w", err)
 	}
@@ -114,6 +144,12 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	if cfg.RateBytesPerSec, err = relay.ParseByteSize(rateStr); err != nil {
 		return fmt.Errorf("invalid --rate: %w", err)
+	}
+	if cfg.SoftMaxConns < 0 {
+		return fmt.Errorf("invalid --soft-max-conns: must be non-negative")
+	}
+	if cfg.SoftBandwidthBps, err = relay.ParseBandwidthRate(softBandwidthStr); err != nil {
+		return fmt.Errorf("invalid --soft-bandwidth: %w", err)
 	}
 	if err := relay.ValidateBillingDay(cfg.BillingDay); err != nil {
 		return fmt.Errorf("invalid --billing-day: %w", err)
@@ -127,10 +163,12 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	tlsCfg, pin, err := relay.ResolveTLS(cfg)
+	tlsRuntime, err := relay.ResolveTLSRuntime(cfg)
 	if err != nil {
 		return err
 	}
+	tlsCfg := tlsRuntime.Config
+	pin := tlsRuntime.Pin
 
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -150,12 +188,35 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		ErrorLog:          discardErrLog,
 	}
 
+	var acmeServer *http.Server
+	var acmeLn net.Listener
+	if tlsRuntime.ACMEManager != nil {
+		acmeAddr := strings.TrimSpace(cfg.ACMEHTTPListen)
+		if acmeAddr == "" {
+			acmeAddr = relay.DefaultACMEHTTPListen
+		}
+		acmeLn, err = net.Listen("tcp", acmeAddr)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("listen ACME HTTP %s: %w", acmeAddr, err)
+		}
+		acmeServer = &http.Server{
+			Handler:           relay.NewACMEHTTPHandler(tlsRuntime.ACMEManager, tlsRuntime.ACMEDomain, cfg.Listen),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			ErrorLog:          discardErrLog,
+		}
+	}
+
 	var adminServer *http.Server
 	var adminLn net.Listener
 	if cfg.AdminListen != "" {
 		adminLn, err = net.Listen("tcp", cfg.AdminListen)
 		if err != nil {
 			_ = ln.Close()
+			if acmeLn != nil {
+				_ = acmeLn.Close()
+			}
 			return fmt.Errorf("listen admin %s: %w", cfg.AdminListen, err)
 		}
 		adminServer = &http.Server{
@@ -178,6 +239,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if pin != "" {
 		fmt.Fprintf(stderr, "self-signed TLS SPKI pin: %s\n", pin)
 	}
+	if acmeLn != nil {
+		fmt.Fprintf(stderr, "ACME automatic HTTPS enabled for %s (HTTP-01 on %s)\n", tlsRuntime.ACMEDomain, acmeLn.Addr().String())
+	}
 	if adminLn != nil {
 		fmt.Fprintf(stderr, "admin API listening on http://%s (hostStats=%v)\n", adminLn.Addr().String(), cfg.AdminHostStats)
 	}
@@ -185,12 +249,19 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	serveErrCh := make(chan error, 2)
+	serveErrCh := make(chan error, 3)
 	go func() {
 		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErrCh <- err
 		}
 	}()
+	if acmeServer != nil {
+		go func() {
+			if err := acmeServer.Serve(acmeLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serveErrCh <- err
+			}
+		}()
+	}
 	if adminServer != nil {
 		go func() {
 			if err := adminServer.Serve(adminLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -204,6 +275,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancelShutdown()
 		_ = httpServer.Shutdown(shutdownCtx)
+		if acmeServer != nil {
+			_ = acmeServer.Shutdown(shutdownCtx)
+		}
 		if adminServer != nil {
 			_ = adminServer.Shutdown(shutdownCtx)
 		}
@@ -220,6 +294,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancelShutdown()
 		_ = httpServer.Shutdown(shutdownCtx)
+		if acmeServer != nil {
+			_ = acmeServer.Shutdown(shutdownCtx)
+		}
 		if adminServer != nil {
 			_ = adminServer.Shutdown(shutdownCtx)
 		}

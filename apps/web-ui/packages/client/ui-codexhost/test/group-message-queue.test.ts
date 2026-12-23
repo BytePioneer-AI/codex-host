@@ -191,6 +191,14 @@ describe("evaluateGroupMessageWaitState (unified dynamic-decrement model)", () =
       recentlyAwakenedMemberIds: new Set(["a"]),
     });
     expect(allBusy.shouldQueue).toBe(true);
+    expect(
+      evaluateGroupMessageWaitState({
+        room,
+        content: formatGroupMemberMentionLink("!架构师", "b"),
+        sessionList: emptySessionList,
+        sessionStatuses: statuses,
+      }).shouldQueue,
+    ).toBe(false);
     expect(allBusy.readyMembers).toHaveLength(0);
     expect(allBusy.waitingMembers).toHaveLength(4);
     expect(formatWaitingMembersSummary(allBusy.waitingMembers, zhT)).toBe(
@@ -206,6 +214,30 @@ describe("evaluateGroupMessageWaitState (unified dynamic-decrement model)", () =
     });
     expect(aIdle.shouldQueue).toBe(false);
     expect(aIdle.readyMembers.map((m) => m.memberId)).toEqual(["a"]);
+  });
+
+  it("evaluates queue wait state using replyToMemberId when unmentionedPolicy is none", () => {
+    const room = makeRoom([memberA, memberB], { unmentionedPolicy: "none" });
+    const busyB = evaluateGroupMessageWaitState({
+      room,
+      content: "补充一下刚才的问题",
+      replyToMemberId: "b",
+      sessionList: emptySessionList,
+      sessionStatuses: makeStatuses({ "thread-b": { running: true } }),
+    });
+    expect(busyB.shouldQueue).toBe(true);
+    expect(busyB.target.source).toBe("reply");
+    expect(busyB.waitingMembers.map((w) => w.member.memberId)).toEqual(["b"]);
+
+    const idleB = evaluateGroupMessageWaitState({
+      room,
+      content: "补充一下刚才的问题",
+      replyToMemberId: "b",
+      sessionList: emptySessionList,
+      sessionStatuses: makeStatuses({ "thread-a": { running: true } }),
+    });
+    expect(idleB.shouldQueue).toBe(false);
+    expect(idleB.readyMembers.map((m) => m.memberId)).toEqual(["b"]);
   });
 });
 
@@ -668,7 +700,7 @@ describe("private whisper queue and postMessage passthrough", () => {
         content: privateReply.content,
         private: true,
       });
-      expect(posted.visibleToMemberIds).toEqual(["a"]);
+      expect(posted.message.visibleToMemberIds).toEqual(["a"]);
       expect(
         store.store.getSnapshot().messagesByRoom[room.roomId]?.[0]?.visibleToMemberIds,
       ).toEqual(["a"]);
@@ -691,6 +723,24 @@ describe("private whisper queue and postMessage passthrough", () => {
         content: `${formatGroupMemberMentionLink("前端工程师", "a")} 初始公开`,
         bodyContent: `${formatGroupMemberMentionLink("前端工程师", "a")} 初始公开`,
       });
+      const replyWhisper = queue.enqueue(room.roomId, {
+        draft: { text: "私聊回复", spans: [] },
+        content: "私聊回复",
+        bodyContent: "私聊回复",
+        replyToSeq: 7,
+        replyToMemberId: "b",
+        private: true,
+      });
+      const quoteOnlyItem = queue.enqueue(room.roomId, {
+        draft: { text: "仅引用背景", spans: [] },
+        content: "仅引用背景",
+        bodyContent: "仅引用背景",
+        replyToSeq: 7,
+        replyWake: false,
+      });
+      expect(replyWhisper.replyToMemberId).toBe("b");
+      expect(quoteOnlyItem.replyWake).toBe(false);
+      expect(quoteOnlyItem.replyToMemberId).toBeUndefined();
 
       const roomWithDefault = makeRoom([memberA, memberB], { unmentionedMemberId: "a" });
       const evalEdit = (item: typeof whisper, nextText: string) => {
@@ -698,6 +748,7 @@ describe("private whisper queue and postMessage passthrough", () => {
         return evaluateGroupMessageWaitState({
           room: roomWithDefault,
           content: rebuilt.content,
+          replyToMemberId: item.replyToMemberId,
           sessionList: emptySessionList,
           sessionStatuses: makeStatuses({}),
         }).target;
@@ -708,6 +759,13 @@ describe("private whisper queue and postMessage passthrough", () => {
           item: whisper,
           editText: "@前端工程师 更新私聊",
           target: evalEdit(whisper, "@前端工程师 更新私聊"),
+        }),
+      ).toBe(true);
+      expect(
+        canSaveQueuedItemEdit({
+          item: replyWhisper,
+          editText: "仅靠引用回复保持私聊有效",
+          target: evalEdit(replyWhisper, "仅靠引用回复保持私聊有效"),
         }),
       ).toBe(true);
       expect(

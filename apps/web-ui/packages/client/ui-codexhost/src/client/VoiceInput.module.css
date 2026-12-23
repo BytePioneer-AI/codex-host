@@ -29,7 +29,7 @@
   border-radius: var(--dsw-radius-sm);
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -86,7 +86,7 @@
   border-radius: 50%;
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -300,8 +300,19 @@
 
 .primary {
   border: none;
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+  font-weight: 500;
+}
+
+.primary:active {
+  background: var(--dsw-alias-button-tinted-hover);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .primary:hover {
+    background: var(--dsw-alias-button-tinted-hover);
+  }
 }
 
 .secondary {

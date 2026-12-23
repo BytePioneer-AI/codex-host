@@ -29,6 +29,7 @@ static const uint64_t maxImagePixels = 64000000;
 @property(nonatomic, strong) NSMutableArray<NSPasteboard *> *boards;
 @property(nonatomic, strong) CHDropSnapshot *pendingDrop;
 @property(nonatomic) NSUInteger dropGeneration;
+@property(nonatomic, copy) NSString *homeOrigin;
 @end
 
 @implementation CHDropState
@@ -337,10 +338,30 @@ static NSURL *stagePasteboardImage(CHDropFile *file, NSURL *batch, CHDropFailure
     return nil;
 }
 
-static BOOL isLoopbackPage(NSURL *url) {
+static NSString *canonicalOriginString(NSURL *url) {
+    if (!url) return nil;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"]) return nil;
+    if (url.user.length > 0 || url.password.length > 0) return nil;
     NSString *host = url.host.lowercaseString;
-    return [host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"] ||
-           [host isEqualToString:@"::1"];
+    if (!host.length) return nil;
+    if ([host containsString:@":"] && ![host hasPrefix:@"["]) {
+        host = [NSString stringWithFormat:@"[%@]", host];
+    }
+    NSNumber *port = url.port;
+    BOOL omitPort = !port ||
+        ([scheme isEqualToString:@"http"] && port.integerValue == 80) ||
+        ([scheme isEqualToString:@"https"] && port.integerValue == 443);
+    if (omitPort) {
+        return [NSString stringWithFormat:@"%@://%@", scheme, host];
+    }
+    return [NSString stringWithFormat:@"%@://%@:%@", scheme, host, port];
+}
+
+static BOOL isHomeOriginPage(NSURL *url, NSString *homeOrigin) {
+    if (!homeOrigin.length) return NO;
+    NSString *origin = canonicalOriginString(url);
+    return origin != nil && [origin isEqualToString:homeOrigin];
 }
 
 // Hand the page this drop's file entries before WebKit dispatches its drop
@@ -450,7 +471,8 @@ static void logFailure(CHDropFailure failure) {
 }
 
 static BOOL forwardDrop(WKWebView *view, id<NSDraggingInfo> sender, NSArray<NSURL *> *originalURLs) {
-    if (isLoopbackPage(view.URL)) reportDroppedPaths(view, originalURLs);
+    CHDropState *state = objc_getAssociatedObject(view, &stateKey);
+    if (isHomeOriginPage(view.URL, state.homeOrigin)) reportDroppedPaths(view, originalURLs);
     return originalDrop(view, @selector(performDragOperation:), sender);
 }
 
@@ -643,4 +665,23 @@ void codexhost_install_file_drop(void *wkview, const char *stage_dir) {
     state.stage = [NSURL fileURLWithFileSystemRepresentation:stage_dir isDirectory:YES relativeToURL:nil];
     state.boards = [NSMutableArray array];
     objc_setAssociatedObject(view, &stateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void codexhost_sync_home_origin(void *wkview, const char *home_origin, const char *sync_script) {
+    WKWebView *view = (__bridge WKWebView *)wkview;
+    if (!view || !NSThread.isMainThread) return;
+    CHDropState *state = objc_getAssociatedObject(view, &stateKey);
+    if (state) {
+        state.homeOrigin = home_origin ? [NSString stringWithUTF8String:home_origin] : nil;
+    }
+    if (sync_script && sync_script[0] != '\0') {
+        NSString *source = [NSString stringWithUTF8String:sync_script];
+        if (source.length > 0) {
+            WKUserScript *userScript = [[WKUserScript alloc]
+                initWithSource:source
+                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+              forMainFrameOnly:YES];
+            [view.configuration.userContentController addUserScript:userScript];
+        }
+    }
 }

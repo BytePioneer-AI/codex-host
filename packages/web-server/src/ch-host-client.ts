@@ -17,12 +17,15 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
+  THREAD_TREE_DETACH_METHOD,
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
   CODEX_INSTALLATION_STATUS_METHOD,
   CODEX_STATUS_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
@@ -43,6 +46,9 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   PROJECTLESS_WORKSPACE_GET_METHOD,
   PROJECTLESS_WORKSPACE_SET_METHOD,
@@ -117,6 +123,7 @@ const exec = promisify(execFile);
 const METHODS = new Set([
   THREAD_ARCHIVE_CONFIRM_METHOD,
   "codexhost/thread/tree/read",
+  THREAD_TREE_DETACH_METHOD,
   "codexhost/thread/pins/list",
   "codexhost/thread/sections/list",
   "codexhost/thread/sections/move",
@@ -124,9 +131,11 @@ const METHODS = new Set([
   CLIENT_THREAD_SECTION_MUTATIONS.update.method,
   CLIENT_THREAD_SECTION_MUTATIONS.delete.method,
   "codexhost/thread/pins/set",
+  "codexhost/thread/pins/reorder",
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   PROJECTLESS_WORKSPACE_GET_METHOD,
@@ -135,6 +144,7 @@ const METHODS = new Set([
   "thread/read",
   "thread/turns/list",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/start",
   "thread/resume",
   "thread/fork",
@@ -189,6 +199,7 @@ const METHODS = new Set([
   GROUPS_UPDATE_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -205,6 +216,9 @@ const METHODS = new Set([
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_INSPECT_USAGE_METHOD,
   GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
 ]);
 
 async function requestPins(
@@ -414,8 +428,8 @@ export async function createChHostClient(
       );
     }
   }
-  const request: ChHostClient["request"] = (method, params) =>
-    hostOperation(channel.request(method, params));
+  const request: ChHostClient["request"] = (method, params, timeoutMs) =>
+    hostOperation(channel.request(method, params, timeoutMs));
   const realtimeRequest = <T = unknown>(
     method: string,
     params: Record<string, unknown>,

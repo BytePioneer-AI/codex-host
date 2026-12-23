@@ -37,6 +37,11 @@ interface HostFile {
   readonly path: string;
 }
 
+/** Whether a Session ID belongs to a remote host whose backend does not support file watches. */
+function isRemoteSessionId(sessionId: SessionId): boolean {
+  return sessionId.startsWith("web-remote:") || sessionId.startsWith("remote-control:");
+}
+
 /**
  * Build the `file` provider over one Remote face and one change feed.
  * @param remote - the Remote face carrying `workspaceFiles.stat`.
@@ -56,13 +61,19 @@ export function createFileResourceProvider(
         return;
       }
       const { sessionId, path } = resolved.value;
-      // Queue changes delivered to this Client while stat is pending.
-      const notices = changes.follow(sessionId, path, signal);
       const stat = (): Promise<RemoteResult<WorkspaceFileStat>> =>
         remote.workspaceFiles.stat(sessionId, path, signal);
       // Read through a call: a plain `signal.aborted` is narrowed to `false` by
       // the first check and would read as always-false after the later awaits.
       const aborted = (): boolean => signal.aborted;
+      if (isRemoteSessionId(sessionId)) {
+        if (aborted()) return;
+        const result = await stat();
+        if (!aborted()) yield result;
+        return;
+      }
+      // Queue changes delivered to this Client while stat is pending.
+      const notices = changes.follow(sessionId, path, signal);
       // Undefined while the last stat failed: the follow is on the address, not
       // on the file, so a write can still bring the file live.
       let current: WorkspaceFileStat | undefined;

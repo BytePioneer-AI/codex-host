@@ -1159,6 +1159,20 @@ it("re-reads after model selection before comparing the requested thinking optio
   );
 });
 
+it("forwards an unrecognized Thinking alias to the Peer after switching Model", async (t) => {
+  const fixture = externalControlsFixture({ modelThinkingAfterConfigure: "high" });
+  t.after(() => fixture.remote.close());
+  await fixture.remote.read(fixture.id);
+  const result = await fixture.call("session/selectModel", {
+    provider: "claude-code",
+    model: "claude-model-v2",
+    reasoningEffort: "legacy-medium",
+  });
+  assert.ok(result.ok, JSON.stringify(result));
+  const last = fixture.calls.findLast((operation) => operation.kind === "configure");
+  assert.equal(last?.kind === "configure" && last.thinkingOptionId, "legacy-medium");
+});
+
 it("does not redundantly configure thinking already selected by the model switch", async (t) => {
   const fixture = externalControlsFixture({ modelThinkingAfterConfigure: "high" });
   t.after(() => fixture.remote.close());
@@ -6300,6 +6314,8 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
   let peerPresent = true;
   let peerPinsUnsupported = false;
   let peerPinned = ["t-1"];
+  let delayPinRead: (() => Promise<void>) | undefined;
+  const moves: unknown[] = [];
   const peerArchived = new Set<string>();
   const listeners = new Set<(update: HostClientUpdate) => void>();
 
@@ -6364,9 +6380,24 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
       }
       if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
       if (method === "codexhost/thread/pins/list") {
+        await delayPinRead?.();
         if (peerPinsUnsupported) {
           throw new RpcError("remote/request-failed", "Method not found", { hostCode: -32601 });
         }
+        return { threadIds: [...peerPinned] } as T;
+      }
+      if (method === "codexhost/thread/pins/reorder") {
+        moves.push(params);
+        assert.deepEqual(params, {
+          threadId: "t-2",
+          targetThreadId: "t-1",
+          position: "before",
+          expectedThreadIds: ["t-1", "t-2"],
+        });
+        if (peerPinned[0] !== "t-1") {
+          throw new RpcError("remote/request-failed", "Pinned Threads changed.");
+        }
+        peerPinned = ["t-2", "t-1"];
         return { threadIds: [...peerPinned] } as T;
       }
       if (method === "codexhost/thread/pins/set") {
@@ -6403,6 +6434,8 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
   const rpc = new RpcRegistry();
   const streams = new StreamRegistry();
   workspaces.register(rpc, streams);
+  // The gateway checks registration before routing. The local owner must never receive Peer moves.
+  rpc.register("workspace/reorderPinnedSession", () => assert.fail("Unexpected local pin move"));
 
   const peerProvider: RemotePeerProvider = {
     source: () => undefined,
@@ -6502,6 +6535,58 @@ it("forwards and syncs remote Peer pins bidirectionally, isolates Desktop remote
     value: { pinnedSessionIds: ["local-1", peerSid1, peerSid2] },
   });
   assert.deepEqual(peerPinned, ["t-1", "t-2"]);
+
+  const movePin = (targetSessionId: string) =>
+    rpc.dispatch("workspace/reorderPinnedSession", {
+      args: {
+        request: {
+          sessionId: peerSid2,
+          targetSessionId,
+          position: "before",
+          expectedSessionIds: [peerSid1, peerSid2],
+        },
+      },
+    });
+  for (const other of ["local-1", desktopSid, remoteSessionId("remote-peer:other", "t-1")]) {
+    const rejected = await movePin(other);
+    assert.ok(!rejected.ok);
+    assert.equal(rejected.error.code, "workspace/invalid-pin-move");
+  }
+  // A Peer changed order while the Hub was dragging. Its in-flight catalog read
+  // overlaps the rejected move, so only a fresh read can repair the projection.
+  peerPinned = ["t-2", "t-1"];
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  delayPinRead = () => {
+    started.resolve();
+    return release.promise;
+  };
+  const overlapping = remote.refresh(peerHostId);
+  await started.promise;
+  const stale = await movePin(peerSid1);
+  delayPinRead = undefined;
+  release.resolve();
+  await overlapping;
+  assert.ok(!stale.ok);
+  assert.equal(stale.error.message, "Pinned Threads changed.");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(workspaces.pinnedSessionIds(), ["local-1", peerSid2, peerSid1]);
+  assert.deepEqual(moves, [
+    {
+      threadId: "t-2",
+      targetThreadId: "t-1",
+      position: "before",
+      expectedThreadIds: ["t-1", "t-2"],
+    },
+  ]);
+
+  peerPinned = ["t-1", "t-2"];
+  await remote.refresh(peerHostId);
+  assert.deepEqual(await movePin(peerSid1), {
+    ok: true,
+    value: { pinnedSessionIds: ["local-1", peerSid2, peerSid1] },
+  });
+  assert.deepEqual(peerPinned, ["t-2", "t-1"]);
 
   // 3. Unpinning a Peer thread forwards and updates Hub projection.
   const unpinReply = await rpc.dispatch("workspace/unpinSession", {

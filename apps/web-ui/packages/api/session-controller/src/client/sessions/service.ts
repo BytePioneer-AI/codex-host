@@ -4,7 +4,7 @@ import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import { SessionSeq, type SessionId } from "@deepseek-ai/dsh-session/types";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
-import { SESSION_SEARCH_RESULT_LIMIT } from "../../types.ts";
+import { SESSION_SEARCH_RESULT_LIMIT, type SessionCreateRequest } from "../../types.ts";
 import type { SessionProjectionMap } from "@deepseek-ai/dsh-session-projection/types";
 import {
   createSnapshotStore,
@@ -37,6 +37,12 @@ import type {
 } from "./manager.ts";
 import type { Session } from "./session.ts";
 import { SessionTailCache } from "./tail-cache.ts";
+
+declare module "@deepseek-ai/dsh-session-projection/types" {
+  interface SessionProjectionMap {
+    nativeInteractionError: string | null;
+  }
+}
 
 /** Session list row projected from the host list RPC plus live stream increments. */
 export interface SessionSummary {
@@ -418,7 +424,21 @@ export class ClientSessions implements ISessions {
     const id = this.manager.resolveTarget(target);
     const reference = this.retainScope(id, source);
     try {
-      reference.attachOpening(this.manager.get(id).open(), signal);
+      const session = this.manager.get(id);
+      if (
+        (source === "mainView" || source === "splitPane") &&
+        session.getSnapshot().openState === "open"
+      ) {
+        const error = this.manager.projectionValues(id)?.nativeInteractionError;
+        // Cached views keep their history stream, so returning to one won't take a new snapshot.
+        if (
+          typeof error === "string" &&
+          /^thread \S+ already has (?:an active writer|a live local writer)\./iu.test(error)
+        ) {
+          void this.manager.refreshProjections(id, true).catch(() => undefined);
+        }
+      }
+      reference.attachOpening(session.open(), signal);
       return reference;
     } catch (error) {
       reference.release();
@@ -636,15 +656,7 @@ export class ClientSessions implements ISessions {
    * @returns the new session id.
    * @throws {SessionCreateError} with the requested id.
    */
-  async create(
-    opts: {
-      workspaceId?: WorkspaceId;
-      cwd?: string;
-      sessionId?: SessionId;
-      matchProjectDefault?: boolean;
-      roleSlug?: string;
-    } = {},
-  ): Promise<SessionId> {
+  async create(opts: Omit<SessionCreateRequest, "agentPreset"> = {}): Promise<SessionId> {
     const result = await this.manager.create(opts);
     if (!result.ok) throw new SessionCreateError(result.error, opts.sessionId);
     this.projectList();
@@ -1002,7 +1014,7 @@ export class ClientSessions implements ISessions {
     for (const parentId in projectionsBySession) {
       const projection = projectionsBySession[parentId as SessionId];
       const subagentCatalog = projection?.values.subagentCatalog;
-      if (subagentCatalog === undefined || subagentCatalog.length === 0) continue;
+      if (!Array.isArray(subagentCatalog) || subagentCatalog.length === 0) continue;
       for (const child of subagentCatalog) {
         const childId = child.id;
         const summary = byId[childId];

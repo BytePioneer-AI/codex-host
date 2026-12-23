@@ -44,7 +44,7 @@ import type { RelatedThreadsStore } from "../related-threads/related-threads-sto
 import { WATCH_SETS_LOCALE_NS, type WatchSetsLocaleKey } from "./watch-sets-locales.ts";
 import {
   isEligibleWatchSetThread,
-  isTerminalWatchSet,
+  canDismissWatchSet,
   type WatchSetsStore,
 } from "./watch-sets-store.ts";
 import css from "./WatchSetProgressDock.module.css";
@@ -157,7 +157,6 @@ function hasWarningMember(watchSet: WatchSetProgress): boolean {
 }
 
 function waveDotState(watchSet: WatchSetProgress): StateDotState {
-  if (!isTerminalWatchSet(watchSet)) return "ongoing";
   if (watchSet.deliveryState === "undeliverable" || hasErrorMember(watchSet)) return "error";
   if (
     watchSet.deliveryState === "deliveryUnknown" ||
@@ -167,23 +166,7 @@ function waveDotState(watchSet: WatchSetProgress): StateDotState {
   ) {
     return "warning";
   }
-  return "done";
-}
-
-function waveProgressTone(
-  watchSet: WatchSetProgress,
-): "active" | "success" | "warning" | "error" | "neutral" {
-  if (!isTerminalWatchSet(watchSet)) return "active";
-  if (watchSet.deliveryState === "revoked") return "neutral";
-  if (watchSet.deliveryState === "undeliverable" || hasErrorMember(watchSet)) return "error";
-  if (
-    watchSet.deliveryState === "deliveryUnknown" ||
-    watchSet.reason === "watchTimedOut" ||
-    hasWarningMember(watchSet)
-  ) {
-    return "warning";
-  }
-  return "success";
+  return canDismissWatchSet(watchSet) ? "done" : "ongoing";
 }
 
 function waveDeliveryBadge(
@@ -342,6 +325,7 @@ export function openWatchSetMember(
 
 interface WatchSetWaveRowProps {
   readonly sessionId: string;
+  readonly grouped: boolean;
   readonly watchSet: WatchSetProgress;
   readonly sessionsById: Readonly<Record<string, SessionSummary | undefined>>;
   readonly relatedStore: RelatedThreadsStore;
@@ -353,6 +337,7 @@ interface WatchSetWaveRowProps {
 function WatchSetWaveRow({
   sessionId,
   watchSet,
+  grouped,
   sessionsById,
   relatedStore,
   onDismiss,
@@ -362,7 +347,7 @@ function WatchSetWaveRow({
   const [expanded, setExpanded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const listId = useId();
-  const terminal = isTerminalWatchSet(watchSet);
+
   const shouldTick =
     expanded &&
     watchSet.deliveryState === "watching" &&
@@ -381,10 +366,20 @@ function WatchSetWaveRow({
   const total = watchSet.members.length;
   const completed = Math.max(0, Math.min(watchSet.completedCount, total));
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
-  const summaryText = formatWatchSetSummary(watchSet, t);
+  const summary = formatWatchSetSummary(watchSet, t);
+  const summaryText = grouped
+    ? summary + " · " + watchSet.members.map((member) => member.label).join(" · ")
+    : summary;
   const badge = waveDeliveryBadge(watchSet, t);
   const dotState = waveDotState(watchSet);
-  const progressTone = waveProgressTone(watchSet);
+  const progressTone =
+    watchSet.deliveryState === "revoked"
+      ? "neutral"
+      : dotState === "done"
+        ? "success"
+        : dotState === "ongoing"
+          ? "active"
+          : dotState;
 
   return (
     <div
@@ -402,7 +397,11 @@ function WatchSetWaveRow({
           onClick={() => setExpanded((prev) => !prev)}
         >
           <span className={css.leadDot}>
-            <StateDot state={dotState} size={dotState === "ongoing" ? 14 : 9} />
+            <StateDot
+              state={dotState}
+              appearance={dotState === "done" ? "step" : "dot"}
+              size={dotState === "done" ? 14 : undefined}
+            />
           </span>
           <span className={css.summary} title={summaryText}>
             {summaryText}
@@ -437,7 +436,7 @@ function WatchSetWaveRow({
             )}
           </span>
         </button>
-        {terminal ? (
+        {canDismissWatchSet(watchSet) ? (
           <button
             type="button"
             className={css.dismissButton}
@@ -622,28 +621,101 @@ function WatchSetProgressList({
     [navigateRelated, openRelatedAside, openSession, relatedStore, sessionId],
   );
 
+  const [expanded, setExpanded] = useState(false);
+  const grouped = watchSets.length > 1;
+  const states = watchSets.map(waveDotState);
+  const done = states.filter((state) => state === "done").length;
+  const attention = states.includes("error") || states.includes("warning");
+  const allDone = done === watchSets.length;
+  const groupState = states.includes("error")
+    ? "error"
+    : attention
+      ? "warning"
+      : allDone
+        ? "done"
+        : "ongoing";
+  const delivering = watchSets.some((ws) => ws.deliveryState === "inFlight");
+  const queued = watchSets.some((ws) => ws.deliveryState === "pendingDelivery");
+
   return (
     <section
       className={css.root}
       data-testid="watch-set-progress-dock"
       aria-label={t("region.label")}
     >
-      <div className={css.waves}>
-        {watchSets.map((watchSet) => (
-          <WatchSetWaveRow
-            key={watchSet.watchSetId}
-            sessionId={sessionId}
-            watchSet={watchSet}
-            sessionsById={
-              sessionsState.byId as Readonly<Record<string, SessionSummary | undefined>>
-            }
-            relatedStore={relatedStore}
-            onDismiss={handleDismiss}
-            onOpenMember={handleOpenMember}
-            t={t}
-          />
-        ))}
-      </div>
+      {grouped && (
+        <div className={css.headerRow}>
+          <button
+            type="button"
+            className={css.headerToggle}
+            aria-expanded={expanded}
+            title={expanded ? t("action.collapseGroups") : t("action.expandGroups")}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <span className={css.leadDot}>
+              <StateDot
+                state={groupState}
+                appearance={allDone ? "step" : "dot"}
+                size={allDone ? 14 : undefined}
+              />
+            </span>
+            <span className={css.summary}>
+              {t("summary.groups", { done: String(done), total: String(watchSets.length) })}
+            </span>
+            {attention ? (
+              <Tag tone={groupState === "error" ? "danger" : "warning"}>
+                {t("summary.attention")}
+              </Tag>
+            ) : allDone && (delivering || queued) ? (
+              <Tag tone="info">
+                {t(delivering ? "delivery.inFlight" : "delivery.pendingDelivery")}
+              </Tag>
+            ) : null}
+            <span className={css.chevron} aria-hidden="true">
+              {expanded ? (
+                <IconChevronDownOutlineRegular size={14} />
+              ) : (
+                <IconChevronUpOutlineRegular size={14} />
+              )}
+            </span>
+          </button>
+          {allDone && (
+            <button
+              type="button"
+              className={css.dismissButton}
+              aria-label={t("action.dismissAll")}
+              title={t("action.dismissAll")}
+              onClick={() =>
+                store.dismiss(
+                  sessionId,
+                  watchSets.map((ws) => ws.watchSetId),
+                )
+              }
+            >
+              <IconCloseOutlineRegular size={12} />
+            </button>
+          )}
+        </div>
+      )}
+      {(!grouped || expanded) && (
+        <div className={css.waves}>
+          {watchSets.map((watchSet) => (
+            <WatchSetWaveRow
+              key={watchSet.watchSetId}
+              grouped={grouped}
+              sessionId={sessionId}
+              watchSet={watchSet}
+              sessionsById={
+                sessionsState.byId as Readonly<Record<string, SessionSummary | undefined>>
+              }
+              relatedStore={relatedStore}
+              onDismiss={handleDismiss}
+              onOpenMember={handleOpenMember}
+              t={t}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 }

@@ -173,6 +173,64 @@ it("broadcasts catalog deltas, not every unchanged Thread on every polling tick"
   assert.equal(emitted.length, 0, "failed refresh does not advance the published catalog");
   host.projects = projects;
   assert.ok((await list()).ok);
-  assert.equal(emitted.length, 1);
+  assert.deepEqual(
+    emitted.map((entry) => entry.event),
+    ["api-session/added", "api-session/status"],
+  );
   assert.equal((emitted[0]?.args[0] as { running: boolean }).running, true);
+  assert.deepEqual(emitted[1]?.args, [changed.id, true]);
+});
+
+it("emits api-session/status when catalog refresh observes an opened Session flip to idle before readView", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-catalog-before-readview-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChHost();
+  const row = host.add("opened-active", "/project");
+  row.status = { type: "active" };
+  const events = new EventHub(root);
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  events.emit = (event, ...args) => {
+    emitted.push({ event, args });
+  };
+  const sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  sessions.register(rpc, streams);
+
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  assert.ok(
+    (
+      await rpc.dispatch("session/projections", {
+        args: { request: { sessionId: row.id } },
+      })
+    ).ok,
+  );
+  emitted.length = 0;
+
+  // Thread flips to idle and catalog refresh runs before readView is triggered again.
+  row.status = { type: "idle" };
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  assert.deepEqual(
+    emitted.filter((entry) => entry.event === "api-session/status").map((entry) => entry.args),
+    [[row.id, false]],
+  );
+  assert.equal(
+    emitted.some((entry) => entry.event === "api-session/added"),
+    true,
+  );
+
+  // Subsequent readView observes the already-converged idle state without duplicate status emits.
+  emitted.length = 0;
+  assert.ok(
+    (
+      await rpc.dispatch("session/projections", {
+        args: { request: { sessionId: row.id } },
+      })
+    ).ok,
+  );
+  assert.equal(
+    emitted.some((entry) => entry.event === "api-session/status"),
+    false,
+  );
 });

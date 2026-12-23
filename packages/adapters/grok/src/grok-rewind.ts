@@ -10,6 +10,7 @@ import {
 import type { GrokNativeSessionLocation, GrokTransportEvent } from "./acp-transport.js";
 import { isGrokMethodNotFound } from "./grok-fork.js";
 import { mapGrokReplay, resolveGrokLastTurnPromptIndex } from "./grok-history.js";
+import { grokSameWorkspace } from "./native-storage.js";
 
 export const GROK_REWIND_EXECUTE_METHOD = "_x.ai/rewind/execute";
 export const GROK_REWIND_POINTS_METHOD = "_x.ai/rewind/points";
@@ -136,7 +137,7 @@ export async function rewindGrokLastTurn(
   }
   const sourceCwd = path.resolve(located.cwd);
   const targetCwd = path.resolve(input.cwd);
-  if (sourceCwd !== targetCwd) {
+  if (!grokSameWorkspace(sourceCwd, targetCwd)) {
     return {
       ok: false,
       error: error("invalidRequest", "Grok last-Turn Rewind must stay in the source cwd"),

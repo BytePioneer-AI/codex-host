@@ -6,7 +6,7 @@
  * sections. A section may carry one `action` at the row's end — its own button,
  * not part of the fold gesture.
  */
-import type { DragEventHandler, ReactNode } from "react";
+import type { DragEventHandler, ReactNode, Ref } from "react";
 import { IconChevronDownOutlineRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import clsx from "clsx";
 import css from "./SectionHeading.module.css";
@@ -19,6 +19,12 @@ export interface SectionAction {
   icon: ReactNode;
   /** Run the action without folding the section. */
   onActivate: () => void;
+  /** Optional shortcut keys displayed in the tooltip. */
+  shortcutKeys?: readonly string[] | undefined;
+  /** Optional ARIA keyshortcuts hint on the action button. */
+  ariaKeyShortcuts?: string | undefined;
+  /** Optional ref attached to the action button (e.g. popover anchor). */
+  buttonRef?: Ref<HTMLButtonElement> | undefined;
 }
 
 /** Props of {@link SectionHeading}. */
@@ -46,6 +52,8 @@ export interface SectionHeadingProps {
   onDragOver?: DragEventHandler<HTMLDivElement>;
   /** Optional drop handler when this heading accepts section drops. */
   onDrop?: DragEventHandler<HTMLDivElement>;
+  /** Marks the heading as the drag source for the block's saved order. */
+  orderHandle?: boolean;
 }
 
 /**
@@ -65,6 +73,7 @@ export function SectionHeading({
   dropTarget = false,
   onDragOver,
   onDrop,
+  orderHandle = false,
 }: SectionHeadingProps) {
   const activeProjectDrop = onDragOver || onDrop ? undefined : projectDrop;
   const foldable = expanded !== undefined && onToggle !== undefined && rowKey !== undefined;
@@ -89,11 +98,13 @@ export function SectionHeading({
         </span>
       )}
       {action !== undefined && (
-        <Tooltip label={action.label} portal>
+        <Tooltip label={action.label} shortcutKeys={action.shortcutKeys} portal>
           <button
+            ref={action.buttonRef}
             type="button"
             className={clsx(css.action, trailing !== undefined && css.actionAfterTrailing)}
             aria-label={action.label}
+            aria-keyshortcuts={action.ariaKeyShortcuts}
             onClick={(event) => {
               event.stopPropagation();
               action.onActivate();
@@ -110,6 +121,7 @@ export function SectionHeading({
       <div
         className={clsx(css.heading, dropTarget && css.dropTarget)}
         data-section-drop-target={dropTarget || undefined}
+        data-sidebar-order-handle={orderHandle || undefined}
         onDragOver={onDragOver}
         onDrop={onDrop}
       >
@@ -124,6 +136,7 @@ export function SectionHeading({
       tabIndex={-1}
       data-row-key={rowKey}
       data-section-drop-target={dropTarget || undefined}
+      data-sidebar-order-handle={orderHandle || undefined}
       aria-label={label}
       data-project-drop-active={activeProjectDrop?.active || undefined}
       onDragOver={

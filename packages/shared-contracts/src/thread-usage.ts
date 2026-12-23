@@ -276,7 +276,27 @@ export const accountResetCreditsSchema = z
   })
   .strict();
 
-export const accountCreditsSnapshotSchema = z
+/** Coexisting point/credit balance (e.g. Codex Credits) that can appear alongside percentage windows. */
+export const accountCreditBalanceObjectSchema = z
+  .object({
+    /** Positive numeric balance; `null` indicates a shared workspace credit pool without a fixed number. */
+    balance: z.number().finite().positive().nullable().optional(),
+    unlimited: z.boolean().optional(),
+  })
+  .strict();
+
+export const accountCreditBalanceSchema = accountCreditBalanceObjectSchema.refine(
+  (value) =>
+    value.unlimited === true ||
+    value.balance === null ||
+    (typeof value.balance === "number" && value.balance > 0),
+  {
+    message:
+      "Account credit balance must specify unlimited, shared pool (null), or a positive balance",
+  },
+);
+
+export const accountCreditsSnapshotObjectSchema = z
   .object({
     used: z.number().finite().nonnegative().optional(),
     // Zero is a real empty cap, not an absent field.
@@ -286,15 +306,24 @@ export const accountCreditsSnapshotSchema = z
     label: z.string().min(1).optional(),
     scope: accountCreditsScopeSchema.optional(),
     localizations: harnessLocalizationsSchema.optional(),
-    usedPercent: usagePercentSchema,
+    usedPercent: usagePercentSchema.optional(),
     resetsAt: z.string().min(1).optional(),
     periodType: accountCreditsPeriodSchema,
     productUsage: z.array(accountCreditsProductUsageSchema).min(1).optional(),
     resetCredits: accountResetCreditsSchema.optional(),
+    creditBalance: accountCreditBalanceSchema.optional(),
   })
   .strict();
 
+export const accountCreditsSnapshotSchema = accountCreditsSnapshotObjectSchema.refine(
+  (value) => value.usedPercent !== undefined || value.creditBalance !== undefined,
+  {
+    message: "Account credits snapshot must include either usedPercent or creditBalance",
+  },
+);
+
 export type AccountResetCredits = z.infer<typeof accountResetCreditsSchema>;
+export type AccountCreditBalance = z.infer<typeof accountCreditBalanceSchema>;
 export type AccountCreditsSnapshot = z.infer<typeof accountCreditsSnapshotSchema>;
 
 /** Remaining prepaid funds, distinct from a percentage-based quota or allowance. */

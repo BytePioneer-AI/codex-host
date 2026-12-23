@@ -169,6 +169,7 @@ internal object ApkUpdater {
                         url = apkUrl,
                         expectedSha256 = update.apkSha256,
                         destination = target,
+                        alternateUrls = update.alternateApkUrls,
                         onProgress = { downloaded, total ->
                             val now = System.currentTimeMillis()
                             if (now - lastUiUpdateMs < 120 && downloaded < total) return@downloadApk

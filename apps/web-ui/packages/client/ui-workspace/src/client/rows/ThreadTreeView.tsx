@@ -125,7 +125,7 @@ export function ThreadTreeViewProvider({
       archivedFilter === "only" ? EMPTY_HIDDEN_MEMBER_IDS : collectHiddenGroupMemberIds(groupRooms),
     [archivedFilter, groupRooms],
   );
-  const forest = useMemo(
+  const rawForest = useMemo(
     () =>
       deriveThreadForest(
         list,
@@ -142,9 +142,32 @@ export function ThreadTreeViewProvider({
               }),
         },
         new Map(),
-        hiddenGroupMemberIds,
       ),
+    [list, pinnedSessionIds, archivedSessionIds, archivedFilter, threadSections],
+  );
+  const forest = useMemo(
+    () =>
+      hiddenGroupMemberIds.size === 0
+        ? rawForest
+        : deriveThreadForest(
+            list,
+            {
+              pinnedSessionIds,
+              archivedSessionIds,
+              archivedFilter,
+              ...(archivedFilter === "only" || !threadSections?.length
+                ? {}
+                : {
+                    sectionedSessionIds: new Set(
+                      threadSections.flatMap((section) => section.threadIds),
+                    ),
+                  }),
+            },
+            new Map(),
+            hiddenGroupMemberIds,
+          ),
     [
+      rawForest,
       list,
       pinnedSessionIds,
       archivedSessionIds,
@@ -158,16 +181,22 @@ export function ThreadTreeViewProvider({
       SessionId,
       { root: SessionNode; node: SessionNode; ancestors: string[] }
     >();
-    for (const root of forest) {
-      const stack: { node: SessionNode; ancestors: string[] }[] = [{ node: root, ancestors: [] }];
-      for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
-        result.set(entry.node.id, { root, node: entry.node, ancestors: entry.ancestors });
-        for (const child of entry.node.tree?.children ?? [])
-          stack.push({ node: child, ancestors: [...entry.ancestors, entry.node.id] });
+    const addForest = (roots: readonly SessionNode[]) => {
+      for (const root of roots) {
+        const stack: { node: SessionNode; ancestors: string[] }[] = [{ node: root, ancestors: [] }];
+        for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
+          if (!result.has(entry.node.id)) {
+            result.set(entry.node.id, { root, node: entry.node, ancestors: entry.ancestors });
+          }
+          for (const child of entry.node.tree?.children ?? [])
+            stack.push({ node: child, ancestors: [...entry.ancestors, entry.node.id] });
+        }
       }
-    }
+    };
+    addForest(forest);
+    if (rawForest !== forest) addForest(rawForest);
     return result;
-  }, [forest]);
+  }, [forest, rawForest]);
   // A row selection remains local to this browser until navigation leaves it.
   // Both reveal effects consult it, including when the current row is clicked again.
   const sidebarSelection = useRef<SessionId | undefined>(undefined);

@@ -166,7 +166,10 @@ export function nextRestoredUsageSnapshotAfterLiveUsage(
   const keepContext = !hasContextUsage(liveUsage)
     ? extractContextUsageValues(current.values)
     : null;
-  const keepTokens = !hasTokenUsage(liveUsage) ? extractTokenUsageValues(current.values) : null;
+  const keepTokens =
+    !hasTokenUsage(liveUsage) && liveUsage.tokenUsageUnknown !== true
+      ? extractTokenUsageValues(current.values)
+      : null;
   const retained: PersistedThreadUsageValues = {
     ...(keepTokens ?? {}),
     ...(keepContext ?? {}),
@@ -199,9 +202,11 @@ export function isIncompleteUsageReplayForConfirmedSnapshot(thread: {
   readonly usageHistoryComplete: boolean | null;
   readonly hasLiveUsageObservation: boolean;
   readonly usageSnapshotCleared: boolean;
+  readonly latestUsage?: HostUsage | null;
 }): boolean {
   if (
     thread.usageSnapshotCleared ||
+    thread.latestUsage?.tokenUsageUnknown === true ||
     thread.hasLiveUsageObservation ||
     thread.usageHistoryComplete !== false
   ) {
@@ -234,7 +239,9 @@ export function deriveExternalThreadUsage(
     return mergePersistedUsageSnapshot(restored, derived);
   }
   const fallback: PersistedThreadUsageValues = {
-    ...(!hasTokenUsage(derived) ? (extractTokenUsageValues(restored) ?? {}) : {}),
+    ...(!hasTokenUsage(derived) && thread.latestUsage?.tokenUsageUnknown !== true
+      ? (extractTokenUsageValues(restored) ?? {})
+      : {}),
     ...(!hasContextUsage(derived) ? (extractContextUsageValues(restored) ?? {}) : {}),
   };
   if (Object.keys(fallback).length === 0) return derived;

@@ -6,6 +6,7 @@ import {
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
   GROUP_MEMORY_HARD_MAX_BYTES,
   ROLES_SAVE_METHOD,
@@ -19,7 +20,7 @@ import { boundDelegationToken } from "../src/bearer-token.js";
 import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
-import { GROUP_CLI_POST, routeGroupCliRequest } from "../src/group-cli.js";
+import { GROUP_CLI_MEMBER_RESET, GROUP_CLI_POST, routeGroupCliRequest } from "../src/group-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
 import {
@@ -27,7 +28,13 @@ import {
   startExternalClientServer,
 } from "../src/external-client-server.js";
 import { ExternalClientRegistry } from "../src/external-clients.js";
-import { createFixture, startExternalThread, stopFixture } from "./app-server-host-fixture.js";
+import {
+  createFixture,
+  messageParams,
+  startExternalThread,
+  startPiTurn,
+  stopFixture,
+} from "./app-server-host-fixture.js";
 
 async function cli(environment: NodeJS.ProcessEnv, arguments_: string[], text?: string) {
   const output = new PassThrough();
@@ -659,7 +666,7 @@ it("supports group list, member rebind, session reset, and system notices with r
       ],
       [
         ["group", "member", "reset", room1.roomId, "--member", "not a handle"],
-        "--member requires @handle or member UUID",
+        "--member requires @handle, @display name or member UUID",
       ],
       [["group", "reset", room1.roomId, "extra"], "Provide one Group Room UUID"],
       [["group", "reset", "not-a-uuid"], "Provide one Group Room UUID"],
@@ -912,6 +919,250 @@ it("supports group list, member rebind, session reset, and system notices with r
   }
 });
 
+it("lets the active local leader reset an idle teammate session and rejects every other caller", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const token = "test-control-token";
+  const localToken = `chc_${"a".repeat(43)}`;
+  const clients = new ExternalClientRegistry(
+    path.join(fixture.mappingStoreDirectory, "clients.json"),
+    localToken,
+  );
+  const readClient = await clients.add("observer", "read");
+  const dispatchClient = await clients.add("operator", "dispatch");
+  const internal = await startDelegationControlServer({ api: registry, token });
+  const local = await startExternalClientServer({
+    port: 0,
+    route: externalClientRouter({ api: registry }),
+    descriptorPath: externalClientDescriptorPath(environment),
+    clients,
+    cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+  });
+  try {
+    expect(local).toBeDefined();
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      title: "Leader Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead" },
+        { kind: "harness", harnessId: "pi", handle: "peer" },
+      ],
+      leaderMemberIndex: 0,
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const room = groupsCreateResultSchema.parse(created.result).room;
+    const [lead, peer] = room.members;
+
+    // A second room whose leader is @peer, so @lead leads only the first room.
+    const otherCreated = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      title: "Other Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "existing", threadId: peer!.threadId, handle: "peer" },
+        { kind: "harness", harnessId: "pi", handle: "stranger" },
+      ],
+      leaderMemberIndex: 0,
+    });
+    if ("error" in otherCreated) throw new Error(otherCreated.error.message);
+    const otherRoom = groupsCreateResultSchema.parse(otherCreated.result).room;
+
+    const readEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: readClient.token };
+    const dispatchEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token };
+    const agentEnv = (threadId: string) => ({
+      ...environment,
+      CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+      CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, threadId),
+    });
+    const leadEnv = agentEnv(lead!.threadId);
+    const peerEnv = agentEnv(peer!.threadId);
+    const roomNow = async (roomId: string) => {
+      const got = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in got) throw new Error(got.error.message);
+      return groupsGetResultSchema.parse(got.result).room!;
+    };
+
+    const reset = (env: NodeJS.ProcessEnv, roomId: string, handle: string) =>
+      cli(env, ["group", "member", "reset", roomId, "--member", handle]);
+
+    // The leader's own seat is never a reset target.
+    const selfReset = await reset(leadEnv, room.roomId, "@lead");
+    expect(selfReset.code).not.toBe(0);
+    expect(selfReset.error).toContain("cannot reset its own session");
+
+    // A non-leader member of the same room has no reset authority.
+    const peerReset = await reset(peerEnv, room.roomId, "@lead");
+    expect(peerReset.code).not.toBe(0);
+    expect(peerReset.error).toContain("Only the active group leader");
+
+    // The leader cannot act on another room's seats.
+    const crossRoom = await reset(leadEnv, otherRoom.roomId, "@stranger");
+    expect(crossRoom.code).not.toBe(0);
+    expect(crossRoom.error).toContain("not a member of this room");
+
+    // A read-scope external client is rejected before the leader rules are reached.
+    const readReset = await reset(readEnv, room.roomId, "@peer");
+    expect(readReset.code).not.toBe(0);
+    expect(readReset.error).toContain("FORBIDDEN");
+
+    // Muting the leader revokes the authority without clearing the leader seat.
+    const muted = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+      roomId: room.roomId,
+      memberId: lead!.memberId,
+      status: "muted",
+    });
+    if ("error" in muted) throw new Error(muted.error.message);
+    const mutedReset = await reset(leadEnv, room.roomId, "@peer");
+    expect(mutedReset.code).not.toBe(0);
+    expect(mutedReset.error).toContain("Muted group leaders");
+    const unmuted = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+      roomId: room.roomId,
+      memberId: lead!.memberId,
+      status: "active",
+    });
+    if ("error" in unmuted) throw new Error(unmuted.error.message);
+
+    // Clearing leader mode turns the same call back into a non-leader rejection.
+    const cleared = await fixture.host.handleClientRequest(GROUPS_UPDATE_METHOD, {
+      roomId: room.roomId,
+      leaderMemberId: null,
+    });
+    if ("error" in cleared) throw new Error(cleared.error.message);
+    const noLeaderReset = await reset(leadEnv, room.roomId, "@peer");
+    expect(noLeaderReset.code).not.toBe(0);
+    expect(noLeaderReset.error).toContain("Only the active group leader");
+    const restored = await fixture.host.handleClientRequest(GROUPS_UPDATE_METHOD, {
+      roomId: room.roomId,
+      leaderMemberId: lead!.memberId,
+    });
+    if ("error" in restored) throw new Error(restored.error.message);
+
+    // Room-wide reset stays dispatch-only, and rebind stays closed to managed members.
+    const agentResetAll = await cli(leadEnv, ["group", "reset", room.roomId]);
+    expect(agentResetAll.code).not.toBe(0);
+    expect(agentResetAll.error).toContain("FORBIDDEN");
+    const agentRebind = await cli(leadEnv, [
+      "group",
+      "member",
+      "rebind",
+      room.roomId,
+      "--member",
+      "@peer",
+      "--thread",
+      `codex://threads/${lead!.threadId}`,
+    ]);
+    expect(agentRebind.code).not.toBe(0);
+    expect(agentRebind.error).toContain("FORBIDDEN");
+
+    // Roster display names that differ from the handle (spaces, case, non-ASCII) resolve too, and
+    // a handle-shaped display name falls back to the display name when no seat owns that handle.
+    const renamePeer = async (displayName: string) => {
+      const renamed = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId: room.roomId,
+        memberId: peer!.memberId,
+        displayName,
+      });
+      if ("error" in renamed) throw new Error(renamed.error.message);
+    };
+    await renamePeer("现场 Field Engineer");
+    const resetByName = await cli(leadEnv, [
+      "group",
+      "member",
+      "reset",
+      room.roomId,
+      "--member",
+      "@现场 field engineer",
+    ]);
+    expect(resetByName.code, resetByName.error).toBe(0);
+    await renamePeer("engineer");
+    const resetByHandleShapedName = await cli(leadEnv, [
+      "group",
+      "member",
+      "reset",
+      room.roomId,
+      "--member",
+      "@engineer",
+    ]);
+    expect(resetByHandleShapedName.code, resetByHandleShapedName.error).toBe(0);
+
+    // Display-name fallback is reset-only: rebind must not resolve @engineer to the seat whose
+    // handle is "peer" and displayName is "engineer".
+    const beforeRebind = await roomNow(room.roomId);
+    const stranger = otherRoom.members.find((member) => member.handle === "stranger")!;
+    const rebindByDisplayName = await cli(dispatchEnv, [
+      "group",
+      "member",
+      "rebind",
+      room.roomId,
+      "--member",
+      "@engineer",
+      "--thread",
+      `codex://threads/${stranger.threadId}`,
+    ]);
+    expect(rebindByDisplayName.code).not.toBe(0);
+    expect(rebindByDisplayName.error).toContain("Unknown group handle @engineer");
+    const afterRebind = await roomNow(room.roomId);
+    expect(afterRebind.members.find((member) => member.memberId === peer!.memberId)?.threadId).toBe(
+      beforeRebind.members.find((member) => member.memberId === peer!.memberId)?.threadId,
+    );
+
+    // Finally the success path: the leader resets an idle non-leader seat into a fresh Thread,
+    // keeping the seat identity and bumping the roster version.
+    const before = await roomNow(room.roomId);
+    const beforeSeat = before.members[1]!;
+    const resetByLeader = await cli(leadEnv, [
+      "group",
+      "member",
+      "reset",
+      room.roomId,
+      "--member",
+      "@peer",
+      "--format",
+      "compact",
+    ]);
+    expect(resetByLeader.code, resetByLeader.error).toBe(0);
+    const result = JSON.parse(resetByLeader.output);
+    expect(result.previousThreadId).toBe(beforeSeat.threadId);
+    expect(result.member).toMatchObject({
+      memberId: beforeSeat.memberId,
+      handle: "peer",
+      displayName: "engineer",
+      lastRosterVersion: 0,
+    });
+    expect(result.member.threadId).not.toBe(beforeSeat.threadId);
+    const after = await roomNow(room.roomId);
+    const afterSeat = after.members[1]!;
+    expect(afterSeat.threadId).toBe(result.member.threadId);
+    expect(afterSeat.formerThreadIds).toContain(beforeSeat.threadId);
+    expect(after.rosterVersion).toBe(before.rosterVersion + 1);
+    expect(after.leaderMemberId).toBe(lead!.memberId);
+    // The leader's own seat is untouched by a teammate reset.
+    expect(after.members[0]?.threadId).toBe(lead!.threadId);
+
+    // A busy target seat is refused instead of being torn down mid-Turn. Left running so the
+    // fixture teardown cancels it.
+    await startPiTurn(fixture, afterSeat.threadId);
+    await fixture.collector.waitFor(
+      (message) =>
+        message.method === "turn/started" && messageParams(message).threadId === afterSeat.threadId,
+    );
+    const busyReset = await reset(leadEnv, room.roomId, "@peer");
+    expect(busyReset.code).not.toBe(0);
+    expect(busyReset.error).toContain("THREAD_BUSY");
+    expect((await roomNow(room.roomId)).members[1]?.threadId).toBe(afterSeat.threadId);
+  } finally {
+    await local?.close();
+    await internal.close();
+    await stopFixture(fixture);
+  }
+});
+
 it("rejects unbound shared runtime token posting when multiple native Codex Threads are active", () => {
   const api = {
     listForThread: vi.fn(),
@@ -920,7 +1171,7 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
     updateMemoryFromCli: vi.fn(),
     postFromCli: vi.fn(),
     rebindMemberFromCli: vi.fn(),
-    resetMember: vi.fn(),
+    resetMemberFromCli: vi.fn(),
     resetMembers: vi.fn(),
     activeNativeThreadIds: () => ["native-1", "native-2"],
   };
@@ -937,6 +1188,22 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
     ),
   ).toThrow(/Multiple native Codex Threads are active/u);
   expect(api.postFromCli).not.toHaveBeenCalled();
+
+  // Member reset resolves the caller Thread the same way, so an ambiguous identity is rejected
+  // before the leader authorization runs.
+  expect(() =>
+    routeGroupCliRequest(
+      api,
+      GROUP_CLI_MEMBER_RESET,
+      {
+        roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+        memberHandle: "alice",
+        callerThreadId: "native-1",
+      },
+      { kind: "agent" },
+    ),
+  ).toThrow(/Multiple native Codex Threads are active; group member reset/u);
+  expect(api.resetMemberFromCli).not.toHaveBeenCalled();
 });
 
 it("filters private whispers in agent group read while keeping full visibility for users and own whispers for target members", async () => {

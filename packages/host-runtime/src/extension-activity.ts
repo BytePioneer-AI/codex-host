@@ -1,13 +1,18 @@
-import type {
-  ClientThreadSnapshot,
-  ExtensionActivitySnapshot,
-  ExtensionThreadUnreadSnapshot,
+import {
+  TURN_NOTIFICATION_METHOD,
+  resolveThreadDisplayName,
+  subagentIdentity,
+  type ClientThreadSnapshot,
+  type ExtensionActivitySnapshot,
+  type ExtensionNotificationEvent,
+  type ExtensionThreadUnreadSnapshot,
 } from "@codexhost/shared-contracts";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import { runInReadOnlyActivitySnapshot } from "./native-client-channel.js";
 
 type Notification = ExtensionActivitySnapshot["notifications"][number];
 type Session = ExtensionActivitySnapshot["sessions"][number];
+type NotificationKind = Notification["kind"];
 
 export interface ExtensionActivityMetadata {
   readonly title: string;
@@ -41,11 +46,33 @@ type Version = {
   subscriptionGeneration: number;
 };
 
+type CompletionInput = {
+  readonly suppress: boolean;
+  readonly turn?: { readonly id: string; readonly status: string } | undefined;
+  readonly roomId?: string | undefined;
+};
+
 type PendingRequest = {
   version: Version;
   completed: boolean;
   startedNewTurn: boolean;
+  suppressCompletion: boolean;
+  completedTurn: { readonly id: string; readonly status: string } | undefined;
+  roomId: string | undefined;
   attempts: number;
+  /** A seed read only establishes the activity snapshot and deduplication baseline. */
+  seeded: boolean;
+  /** Interaction keys present in a seed read's snapshot. Handed over to every replacement
+   * read of the same Thread lifetime; `live` says which of them a live event created. */
+  baseline: ReadonlySet<string> | undefined;
+  /** Kinds of interactions created by live events observed while a seed read was in flight;
+   * the seed snapshot may already contain them. */
+  live: readonly NotificationKind[];
+};
+
+type NotificationWatch = {
+  readonly receive: (event: ExtensionNotificationEvent) => void;
+  disposed: boolean;
 };
 
 type UnreadWatch = {
@@ -77,10 +104,13 @@ export class ExtensionActivity {
   readonly #pending = new Map<string, PendingRequest>();
   readonly #metadataPending = new Map<string, Version>();
   readonly #inFlight = new Set<string>();
+  /** Threads whose in-flight read is a seed read. */
+  readonly #seeding = new Set<string>();
   readonly #metadataInFlight = new Set<string>();
   readonly #retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #seedPending = new Set<string>();
   readonly #unreadWatches = new Set<UnreadWatch>();
+  readonly #notificationWatches = new Set<NotificationWatch>();
   #seeded: Promise<void> = Promise.resolve();
   #resolveSeeded: (() => void) | undefined;
   #seedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -112,6 +142,17 @@ export class ExtensionActivity {
     const subscriptionGeneration = ++this.#subscriptionGeneration;
     this.#unsubscribe = this.#events.subscribe((event) => {
       if (this.#closed || subscriptionGeneration !== this.#subscriptionGeneration) return;
+      if (event.type === "group-turn-notification") {
+        const threadId = event.threadId;
+        if (!threadId || threadId.length > 1024) return;
+        this.#enqueue(threadId, true, false, {
+          suppress: event.silent,
+          turn: { id: event.turnId, status: event.failed === true ? "failed" : "completed" },
+          ...(event.roomId !== undefined ? { roomId: event.roomId } : {}),
+        });
+        this.#drain();
+        return;
+      }
       if (event.type !== "changed") return;
       const id = event.threadId;
       if (!id || id.length > 1024) return;
@@ -136,15 +177,37 @@ export class ExtensionActivity {
         this.#refreshUnreadThread(id);
         return;
       }
-      if (!ACTIVITY_METHODS.test(event.method)) return;
-      this.#enqueue(id, event.method === "turn/completed", event.method === "turn/started");
+      const isTurnCompleted = event.method === "turn/completed";
+      const isTurnStarted = event.method === "turn/started";
+      const isNotificationTurn = event.method === TURN_NOTIFICATION_METHOD;
+      if (isNotificationTurn && !event.completedTurn) return;
+      if (!isNotificationTurn && !ACTIVITY_METHODS.test(event.method)) return;
+      const completion: CompletionInput | undefined =
+        isTurnCompleted || isNotificationTurn
+          ? {
+              suppress:
+                event.groupNotificationPending === true ||
+                event.groupNotificationSuppressed === true ||
+                event.delegationNotificationSuppressed === true,
+              ...(event.completedTurn ? { turn: event.completedTurn } : {}),
+            }
+          : undefined;
+      this.#enqueue(
+        id,
+        isTurnCompleted || isNotificationTurn,
+        isTurnStarted,
+        completion,
+        false,
+        // The snapshot of a seed read still in flight may already contain this interaction.
+        this.#seeding.has(id) ? liveInteractionKind(event.method) : undefined,
+      );
       this.#drain();
     });
     try {
       for (const id of this.#seedActiveThreadIds?.() ?? []) {
         if (!id || id.length > 1024 || this.#seedPending.has(id)) continue;
         // A live event observed while collecting seeds already owns this Thread's request.
-        if (!this.#versions.has(id) && !this.#enqueue(id, false, false)) continue;
+        if (!this.#versions.has(id) && !this.#enqueue(id, false, false, undefined, true)) continue;
         this.#seedPending.add(id);
         if (this.#seedPending.size >= LIMIT) break;
       }
@@ -180,7 +243,14 @@ export class ExtensionActivity {
     this.#resolveSeeded = undefined;
   }
 
-  #enqueue(id: string, isTurnCompleted: boolean, isTurnStarted: boolean): boolean {
+  #enqueue(
+    id: string,
+    isTurnCompleted: boolean,
+    isTurnStarted: boolean,
+    completion?: CompletionInput,
+    seeded = false,
+    live?: NotificationKind,
+  ): boolean {
     if (!this.#versions.has(id) && this.#versions.size >= LIMIT) {
       const oldest = [...this.#versions.keys()].find((key) => {
         const entry = this.#entries.get(key);
@@ -207,13 +277,47 @@ export class ExtensionActivity {
       : isTurnCompleted || existingPending?.completed === true;
     const startedNewTurn =
       isTurnStarted || (existingPending?.startedNewTurn === true && !isTurnCompleted);
+    const suppressCompletion = isTurnStarted
+      ? false
+      : isTurnCompleted
+        ? completion?.suppress === true
+        : existingPending?.suppressCompletion === true;
+    const completedTurn = isTurnStarted
+      ? undefined
+      : isTurnCompleted
+        ? completion?.turn
+        : existingPending?.completedTurn;
+    const roomId = isTurnStarted
+      ? undefined
+      : isTurnCompleted
+        ? completion?.roomId
+        : existingPending?.roomId;
     this.#pending.set(id, {
       version,
       completed,
       startedNewTurn,
+      suppressCompletion,
+      completedTurn,
+      roomId,
       attempts: 0,
+      seeded,
+      baseline: existingPending?.baseline,
+      live: [...(existingPending?.live ?? []), ...(live ? [live] : [])],
     });
     return true;
+  }
+
+  /** A superseded read leaves its seed baseline and live evidence to the request that replaced
+   * it, so older interactions are not replayed across further replacements. */
+  #handOver(
+    request: PendingRequest,
+    pending: PendingRequest | undefined,
+    keys?: readonly string[],
+  ): void {
+    if (!pending || pending.version.lifetime !== request.version.lifetime) return;
+    if (keys) pending.baseline = new Set([...(pending.baseline ?? []), ...keys]);
+    else pending.baseline ??= request.baseline;
+    pending.live = [...request.live, ...pending.live];
   }
 
   stop(): void {
@@ -225,6 +329,7 @@ export class ExtensionActivity {
     for (const timer of this.#retryTimers.values()) clearTimeout(timer);
     this.#retryTimers.clear();
     this.#pending.clear();
+    this.#seeding.clear();
     this.#metadataPending.clear();
     this.#versions.clear();
     for (const watch of this.#unreadWatches) {
@@ -232,6 +337,8 @@ export class ExtensionActivity {
       watch.generation++;
     }
     this.#unreadWatches.clear();
+    for (const watch of this.#notificationWatches) watch.disposed = true;
+    this.#notificationWatches.clear();
     if (this.#entries.size > 0) {
       this.#entries.clear();
       this.#revision++;
@@ -262,6 +369,31 @@ export class ExtensionActivity {
       sessions,
       notifications: entries.flatMap((entry) => entry.notifications).slice(-LIMIT),
     };
+  }
+
+  /** Subscribe to notifications created by the existing activity pipeline. Events are
+   * delivered once per deduplication key; existing notifications are not replayed. */
+  watchNotifications(receive: (event: ExtensionNotificationEvent) => void): () => void {
+    if (typeof receive !== "function") throw new TypeError("Invalid notification listener");
+    const watch: NotificationWatch = { receive, disposed: false };
+    this.#notificationWatches.add(watch);
+    return () => {
+      watch.disposed = true;
+      this.#notificationWatches.delete(watch);
+    };
+  }
+
+  #publishNotification(event: ExtensionNotificationEvent): void {
+    for (const watch of [...this.#notificationWatches]) {
+      if (watch.disposed) continue;
+      try {
+        watch.receive(Object.freeze({ ...event }));
+      } catch (error) {
+        watch.disposed = true;
+        this.#notificationWatches.delete(watch);
+        this.#diagnose(error);
+      }
+    }
   }
 
   /** Subscribe to authoritative native read state. The initial all-null callback is
@@ -364,6 +496,7 @@ export class ExtensionActivity {
       const [id, request] = next;
       this.#pending.delete(id);
       this.#inFlight.add(id);
+      if (request.seeded) this.#seeding.add(id);
       this.#reading++;
       void runInReadOnlyActivitySnapshot(() => this.#snapshot(id))
         .then(async (snapshot) => ({
@@ -392,13 +525,29 @@ export class ExtensionActivity {
             }
             if (this.#versions.get(id) !== request.version) {
               const pending = this.#pending.get(id);
+              // Only a request without completion information inherits this read's; a newer
+              // completion or group decision already carried by it stays authoritative.
               if (
                 pending &&
                 request.completed &&
+                !pending.completed &&
                 !pending.startedNewTurn &&
                 pending.version.lifetime === request.version.lifetime
-              )
+              ) {
                 pending.completed = true;
+                pending.suppressCompletion = request.suppressCompletion;
+                pending.completedTurn = request.completedTurn;
+                pending.roomId = request.roomId;
+              }
+              this.#handOver(
+                request,
+                pending,
+                request.seeded
+                  ? snapshot.interactions
+                      .slice(0, 32)
+                      .map((item) => JSON.stringify([id, item.requestId]))
+                  : undefined,
+              );
               return;
             }
             const before = this.#entries.get(id);
@@ -410,34 +559,61 @@ export class ExtensionActivity {
               !snapshot.activeTurnId &&
               before?.deferredCompletion === true;
             const completionPending = request.completed || hadDeferredCompletion;
-            const deferredCompletion = completionPending && running;
+            // A suppressed completion is the host's final decision; a later status refresh
+            // must not revive it.
+            const deferredCompletion = completionPending && !request.suppressCompletion && running;
             const notifications: Notification[] = [];
-            const candidates: Array<{ key: string; kind: Notification["kind"] }> =
-              snapshot.interactions.slice(0, 32).map((interaction) => ({
-                key: JSON.stringify([id, interaction.requestId]),
-                kind: interaction.kind,
-              }));
+            const created: Notification[] = [];
+            const metadata = new Map<
+              string,
+              {
+                roomId?: string;
+                turnId?: string;
+                requestId?: string | number;
+              }
+            >();
+            const candidates: Array<{ key: string; kind: NotificationKind }> = [];
+            for (const interaction of snapshot.interactions.slice(0, 32)) {
+              const key = JSON.stringify([id, interaction.requestId]);
+              candidates.push({ key, kind: interaction.kind });
+              metadata.set(key, { requestId: interaction.requestId });
+            }
             const turn = snapshot.turnsPage.data.find((item) => item.status !== "inProgress");
+            const completedTurnId = request.completedTurn?.id ?? turn?.id;
+            const completedTurnStatus = request.completedTurn?.status ?? turn?.status;
             if (
               completionPending &&
+              !request.suppressCompletion &&
               !running &&
-              turn &&
-              (turn.status === "completed" || turn.status === "failed")
-            )
-              candidates.push({ key: JSON.stringify([id, turn.id]), kind: turn.status });
-            else if (!running)
+              completedTurnId &&
+              (completedTurnStatus === "completed" || completedTurnStatus === "failed")
+            ) {
+              const key = JSON.stringify([id, completedTurnId]);
+              candidates.push({ key, kind: completedTurnStatus });
+              metadata.set(key, {
+                turnId: completedTurnId,
+                ...(request.roomId !== undefined ? { roomId: request.roomId } : {}),
+              });
+            } else if (!running)
               candidates.push(
                 ...(before?.notifications.filter(
                   (value) => value.kind === "completed" || value.kind === "failed",
                 ) ?? []),
               );
+            const history = seedHistory(id, request, snapshot.interactions);
             for (const candidate of candidates) {
               if (candidate.key.length > 4096) continue;
               const existing = before?.notifications.find((value) => value.key === candidate.key);
-              notifications.push(
-                existing ?? { ...candidate, threadId: id, revision: ++this.#revision },
-              );
+              if (existing) {
+                notifications.push(existing);
+                continue;
+              }
+              const notification = { ...candidate, threadId: id, revision: ++this.#revision };
+              notifications.push(notification);
+              if (request.seeded || history.has(candidate.key)) continue;
+              created.push(notification);
             }
+            const identity = native ? subagentIdentity(snapshot.thread) : undefined;
             const entry: Entry = {
               native,
               running,
@@ -446,10 +622,7 @@ export class ExtensionActivity {
               notifications,
               session: {
                 threadId: id,
-                title:
-                  typeof snapshot.thread.name === "string" && snapshot.thread.name.trim()
-                    ? snapshot.thread.name.trim().slice(0, 240)
-                    : "",
+                title: resolveThreadDisplayName(snapshot.thread, identity ?? {}).slice(0, 240),
                 project: projectName(snapshot.thread.cwd),
                 ...(harness
                   ? { harness: { id: harness.id.slice(0, 128), name: harness.name.slice(0, 128) } }
@@ -460,11 +633,34 @@ export class ExtensionActivity {
                   Number.isFinite(snapshot.thread.updatedAt)
                     ? Math.max(0, snapshot.thread.updatedAt)
                     : 0,
+                ...(identity?.parentThreadId !== undefined && identity.parentThreadId.length <= 1024
+                  ? { parentThreadId: identity.parentThreadId }
+                  : {}),
+                ...(identity?.nickname !== undefined && identity.nickname.length <= 240
+                  ? { agentNickname: identity.nickname }
+                  : {}),
+                ...(identity?.role !== undefined && identity.role.length <= 240
+                  ? { agentRole: identity.role }
+                  : {}),
               },
             };
             if (observableFingerprint(before) !== observableFingerprint(entry)) this.#revision++;
             this.#entries.delete(id);
             this.#entries.set(id, entry);
+            for (const notification of created) {
+              const details = metadata.get(notification.key);
+              this.#publishNotification({
+                epoch: this.#events.epoch,
+                threadId: id,
+                kind: notification.kind,
+                key: notification.key,
+                revision: notification.revision,
+                timestamp: Date.now(),
+                ...(details?.roomId !== undefined ? { roomId: details.roomId } : {}),
+                ...(details?.turnId !== undefined ? { turnId: details.turnId } : {}),
+                ...(details?.requestId !== undefined ? { requestId: details.requestId } : {}),
+              });
+            }
           },
           (error) => {
             this.#diagnose(error);
@@ -478,10 +674,16 @@ export class ExtensionActivity {
               if (
                 pending &&
                 request.completed &&
+                !pending.completed &&
                 !pending.startedNewTurn &&
                 pending.version.lifetime === request.version.lifetime
-              )
+              ) {
                 pending.completed = true;
+                pending.suppressCompletion = request.suppressCompletion;
+                pending.completedTurn = request.completedTurn;
+                pending.roomId = request.roomId;
+              }
+              this.#handOver(request, pending);
               return;
             }
             const delayMs = this.#retryDelaysMs[request.attempts];
@@ -512,6 +714,7 @@ export class ExtensionActivity {
         )
         .finally(() => {
           this.#inFlight.delete(id);
+          this.#seeding.delete(id);
           this.#reading--;
           const superseded = this.#versions.get(id) !== request.version && this.#pending.has(id);
           if (
@@ -593,6 +796,41 @@ function observableFingerprint(entry: Entry | undefined): string {
     notifications: entry.notifications,
     session: entry.session,
   });
+}
+
+/** Kind of the interaction a live event creates; resolutions and other events create none. */
+function liveInteractionKind(method: string): NotificationKind | undefined {
+  if (method.endsWith("/requestApproval")) return "approval";
+  if (method.endsWith("/requestUserInput") || method.endsWith("/elicitation/request"))
+    return "question";
+  return undefined;
+}
+
+/** Seed-baseline keys that count as history. A live event can create an interaction while the
+ * seed read is in flight, and the seed snapshot may already contain it, so set difference
+ * alone cannot tell it from older ones. Live events not yet accounted for by an interaction
+ * missing from the seed snapshot are attributed to the most recently created pending
+ * interactions of the same kind (the Host lists pending interactions in creation order). */
+function seedHistory(
+  id: string,
+  request: PendingRequest,
+  interactions: ClientThreadSnapshot["interactions"],
+): ReadonlySet<string> {
+  const { baseline, live } = request;
+  if (!baseline || live.length === 0) return baseline ?? new Set();
+  const pending = interactions.slice(0, 32);
+  const key = (item: (typeof pending)[number]) => JSON.stringify([id, item.requestId]);
+  const unaccounted = new Map<NotificationKind, number>();
+  for (const kind of live) unaccounted.set(kind, (unaccounted.get(kind) ?? 0) + 1);
+  for (const item of pending)
+    if (!baseline.has(key(item))) unaccounted.set(item.kind, (unaccounted.get(item.kind) ?? 0) - 1);
+  const history = new Set(baseline);
+  for (const [kind, count] of unaccounted) {
+    if (count <= 0) continue;
+    const seen = pending.filter((item) => item.kind === kind && baseline.has(key(item)));
+    for (const item of seen.slice(-count)) history.delete(key(item));
+  }
+  return history;
 }
 
 function projectName(cwd: string): string {

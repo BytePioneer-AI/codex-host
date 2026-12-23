@@ -29,11 +29,7 @@ function ArchiveChoice({
           <Button variant="outline" onClick={() => choose(request, false)}>
             {t("archive.children.parentOnly")}
           </Button>
-          <Button
-            variant="outline"
-            className={css.deleteAction}
-            onClick={() => choose(request, true)}
-          >
+          <Button variant="primary" onClick={() => choose(request, true)}>
             {t("archive.children.include", { n: request.children.length })}
           </Button>
         </>

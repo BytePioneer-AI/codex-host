@@ -2,22 +2,24 @@
 
 ## Native Evidence
 
-Validated with `agy 1.5.9` (`agy acp`):
+Validated with `agy 1.5.9` and `agy 1.5.30` (`agy acp`):
 
 - `invoke_subagent` and `send_message` arrive over ACP as `tool_call` / `tool_call_update` events carrying child conversation UUIDs in tool input or output (`subagent_id`, `agent_id`, `session_id`, `cascade_id`, or UUID text).
-- Completing the `invoke_subagent` tool call finishes the spawn call, while background children may continue running independently.
+- `swarm` (`action: "add"`) arrives over ACP as a generic tool call (`name: "swarm"`, `title: "Run swarm"`) omitting `rawOutput`, while its committed `GENERIC_TOOL` step in `conversations/<parent-id>.db` records `conversation_id` + `name` (single worker) or `conversation_ids` + `names` (`n` / `tasks` batch workers) plus canonical `model`.
+- Completing `invoke_subagent` or `swarm(action="add")` finishes the spawn call, while background children/workers continue running independently.
 - `~/.gemini/antigravity-cli/conversation_summaries.db` records each child conversation's `status` (`CASCADE_RUN_STATUS_RUNNING` / `CASCADE_RUN_STATUS_IDLE`) and `parent_conversation_id`.
-- `~/.gemini/antigravity-cli/brain/<child-id>/.system_generated/logs/transcript.jsonl` records indexed user inputs, model responses, tool calls, and tool results for the child conversation.
+- `~/.gemini/antigravity-cli/brain/<child-id>/.system_generated/logs/transcript.jsonl` records indexed user inputs, model responses, tool calls, and tool results for the child conversation (swarm workers report results through `post_message` tool calls rather than final `agentMessage` replies).
 
 ## Projection
 
 The Antigravity Adapter emits the standard `subagentDelegation`, `subagent.state.changed`, and `subagent.transcript.changed` contracts. The Host creates a read-only child Thread and projects `collabAgentToolCall` without Antigravity-specific Renderer or Host RPC extensions.
 
-When `AntigravityToolTracker` observes `invoke_subagent` or `send_message` with a valid child UUID, `AntigravitySubagents` tracks the child against the parent's `nativeSessionId` and polls native storage read-only:
+When `AntigravityToolTracker` observes `invoke_subagent`, `send_message`, or `swarm` (`action: "add"`) with one or more valid child UUIDs (falling back to committed SQLite `GENERIC_TOOL` output when ACP omits `rawOutput`), `AntigravitySubagents` tracks each child against the parent's `nativeSessionId` and polls native storage read-only. Non-`add` `swarm` actions (`models`, `status`, `model`, `kill`, `title`) remain ordinary `toolExecution` items.
 
 - Child run status is read from `conversation_summaries.db` after verifying `parent_conversation_id === parentId`. Rows owned by another conversation transition immediately to `interrupted` without reading `transcript.jsonl` or publishing `resultSummary`. Missing rows, transient SQLite read failures, or `CASCADE_RUN_STATUS_IDLE` with an unreadable transcript preserve `running` briefly and settle to `interrupted` after a 30-second observation timeout so polling stops cleanly, while confirmed `CASCADE_RUN_STATUS_RUNNING` stays active even if the transcript is missing or exceeds 8 MiB.
-- Child progress and `subagents.readSnapshot` read only `~/.gemini/antigravity-cli/brain/<child-id>/.system_generated/logs/transcript.jsonl` (never arbitrary `log_uri` paths), rejecting symlinked directories and logs exceeding 8 MiB, and retrying incomplete trailing JSONL lines on subsequent reads.
+- Child progress and `subagents.readSnapshot` read only `~/.gemini/antigravity-cli/brain/<child-id>/.system_generated/logs/transcript.jsonl` (never arbitrary `log_uri` paths), rejecting symlinked directories and logs exceeding 8 MiB, and retrying incomplete trailing JSONL lines on subsequent reads. When a swarm worker produces no final `agentMessage`, `resultSummary` falls back to the latest `post_message` tool call's unwrapped `text`.
 - Only explicit user input, visible model responses, and tool calls/results are projected; internal thinking and injected system metadata are omitted from child conversation messages. Item and Turn IDs incorporate the native child identity so they remain stable across refreshes and Host restarts.
+- Swarm workers are projected onto the shared read-only child Thread model rather than a dedicated Antigravity-only Swarm Board UI.
 
 ## Boundaries
 

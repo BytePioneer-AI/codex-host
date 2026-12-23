@@ -3,8 +3,10 @@
  * must gate a sensitive action behind an explicit checkbox.
  */
 import { Button } from "./Button.tsx";
+import { Checkbox } from "./Checkbox.tsx";
 import { IconWarningOutlineRegular } from "./icons/index.tsx";
 import { Modal } from "./Modal.tsx";
+import { Tag } from "./Tag.tsx";
 import css from "./RiskConfirmation.module.css";
 
 export interface RiskConfirmationProps {
@@ -17,6 +19,10 @@ export interface RiskConfirmationProps {
   confirmLabel: string;
   acknowledged: boolean;
   disabled?: boolean;
+  /** Confirm button tone; defaults to "danger" for risk-gated actions. */
+  tone?: "danger" | "primary";
+  /** Optional concise risk badge rendered as a state-colored Tag above the copy. */
+  riskLabel?: string;
   onAcknowledgedChange: (acknowledged: boolean) => void;
   onCancel: () => void;
   onConfirm: () => void;
@@ -36,6 +42,8 @@ export function RiskConfirmation({
   confirmLabel,
   acknowledged,
   disabled = false,
+  tone = "danger",
+  riskLabel,
   onAcknowledgedChange,
   onCancel,
   onConfirm,
@@ -55,7 +63,11 @@ export function RiskConfirmation({
           </Button>
           <Button
             variant="primary"
-            className={css.confirmAction}
+            className={
+              tone === "danger"
+                ? `${css.confirmAction ?? ""} ${css.confirmDanger ?? ""}`.trim()
+                : css.confirmAction
+            }
             disabled={disabled || !acknowledged}
             onClick={onConfirm}
           >
@@ -64,22 +76,23 @@ export function RiskConfirmation({
         </>
       }
     >
+      {riskLabel !== undefined && riskLabel !== "" && (
+        <div className={css.riskTagRow}>
+          <Tag tone={tone === "danger" ? "danger" : "warning"}>{riskLabel}</Tag>
+        </div>
+      )}
       <div className={css.warning}>
-        <IconWarningOutlineRegular size={18} className={css.warningIcon} />
+        <IconWarningOutlineRegular size={16} className={css.warningIcon} />
         <p>{description}</p>
       </div>
-      <label className={css.acknowledgement}>
-        <input
-          type="checkbox"
-          checked={acknowledged}
-          disabled={disabled}
-          data-modal-autofocus
-          onChange={(event) => {
-            onAcknowledgedChange(event.currentTarget.checked);
-          }}
-        />
-        <span>{acknowledgeLabel}</span>
-      </label>
+      <Checkbox
+        checked={acknowledged}
+        disabled={disabled}
+        label={acknowledgeLabel}
+        className={css.acknowledgement}
+        inputProps={{ "data-modal-autofocus": true }}
+        onChange={onAcknowledgedChange}
+      />
     </Modal>
   );
 }

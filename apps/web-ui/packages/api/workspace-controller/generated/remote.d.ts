@@ -4,7 +4,7 @@ import type {
   RemoteStreamHandle,
   TypertRemoteContribution,
 } from '@deepseek-ai/dsh-typert-protocol'
-import type { WorkspaceArchiveSessionRequest, WorkspaceArchiveValue, WorkspaceCreateRequest, WorkspaceCreateThreadSectionRequest, WorkspaceCreateThreadSectionValue, WorkspaceCreateValue, WorkspaceDeleteRequest, WorkspaceDeleteSessionRequest, WorkspaceDeleteSessionValue, WorkspaceDeleteThreadSectionRequest, WorkspaceDeleteThreadSectionValue, WorkspaceDeleteValue, WorkspaceFollowFrame, WorkspaceInsertBeforeRequest, WorkspaceInsertSessionBeforeRequest, WorkspaceMoveSessionToSectionRequest, WorkspaceMoveSessionToSectionValue, WorkspaceMoveToSectionValue, WorkspaceMoveWorkspaceToSectionRequest, WorkspaceOrderValue, WorkspacePinnedWorkspacesValue, WorkspacePinSessionRequest, WorkspacePinValue, WorkspaceRenameRequest, WorkspaceSetDraftSectionRequest, WorkspaceSetDraftSectionValue, WorkspaceSetPinnedRequest, WorkspaceUnarchiveSessionRequest, WorkspaceUnpinSessionRequest, WorkspaceUpdateThreadSectionRequest, WorkspaceUpdateThreadSectionValue, WorkspaceValue } from '@deepseek-ai/dsh-api-workspace-controller/types'
+import type { WorkspaceArchiveSessionRequest, WorkspaceArchiveValue, WorkspaceCreateRequest, WorkspaceCreateThreadSectionRequest, WorkspaceCreateThreadSectionValue, WorkspaceCreateValue, WorkspaceDeleteRequest, WorkspaceDeleteSessionRequest, WorkspaceDeleteSessionValue, WorkspaceDeleteThreadSectionRequest, WorkspaceDeleteThreadSectionValue, WorkspaceDeleteValue, WorkspaceFollowFrame, WorkspaceInsertBeforeRequest, WorkspaceInsertSessionBeforeRequest, WorkspaceMoveSessionToSectionRequest, WorkspaceMoveSessionToSectionValue, WorkspaceMoveToSectionValue, WorkspaceMoveWorkspaceToSectionRequest, WorkspaceOrderValue, WorkspacePinnedWorkspacesValue, WorkspacePinSessionRequest, WorkspaceReorderPinnedSessionRequest, WorkspacePinValue, WorkspaceRenameRequest, WorkspaceSetDraftSectionRequest, WorkspaceSetDraftSectionValue, WorkspaceSetPinnedRequest, WorkspaceUnarchiveSessionRequest, WorkspaceUnpinSessionRequest, WorkspaceUpdateThreadSectionRequest, WorkspaceUpdateThreadSectionValue, WorkspaceValue } from '@deepseek-ai/dsh-api-workspace-controller/types'
 import type { DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -27,6 +27,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     moveSessionToSection: (request: WorkspaceMoveSessionToSectionRequest) => Promise<RemoteResult<WorkspaceMoveSessionToSectionValue>>
     moveWorkspaceToSection: (request: WorkspaceMoveWorkspaceToSectionRequest) => Promise<RemoteResult<WorkspaceMoveToSectionValue>>
     pinSession: (request: WorkspacePinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
+    reorderPinnedSession: (request: WorkspaceReorderPinnedSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
     rename: (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>>
     setDraftSection: (request: WorkspaceSetDraftSectionRequest) => Promise<RemoteResult<WorkspaceSetDraftSectionValue>>
     setWorkspacePinned: (request: WorkspaceSetPinnedRequest) => Promise<RemoteResult<WorkspacePinnedWorkspacesValue>>
@@ -51,6 +52,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'workspace/moveSessionToSection': (request: WorkspaceMoveSessionToSectionRequest) => Promise<RemoteResult<WorkspaceMoveSessionToSectionValue>>
     'workspace/moveWorkspaceToSection': (request: WorkspaceMoveWorkspaceToSectionRequest) => Promise<RemoteResult<WorkspaceMoveToSectionValue>>
     'workspace/pinSession': (request: WorkspacePinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
+    'workspace/reorderPinnedSession': (request: WorkspaceReorderPinnedSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
     'workspace/rename': (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>>
     'workspace/setDraftSection': (request: WorkspaceSetDraftSectionRequest) => Promise<RemoteResult<WorkspaceSetDraftSectionValue>>
     'workspace/setWorkspacePinned': (request: WorkspaceSetPinnedRequest) => Promise<RemoteResult<WorkspacePinnedWorkspacesValue>>

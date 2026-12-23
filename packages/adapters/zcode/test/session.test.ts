@@ -97,6 +97,109 @@ const allow = {
 } as const;
 
 describe("ZCode Session lifecycle", () => {
+  it.each(["resolve", "reject"])("ignores %s from a superseded history read", async (result) => {
+    const state = fixture();
+    const events: HostEvent[] = [];
+    const deferred = Promise.withResolvers<unknown>();
+    const readSnapshot = snapshotSchema.parse({
+      ...snapshot,
+      messages: [
+        {
+          info: { messageId: "user", sessionId: SESSION_ID, role: "user", time: { created: 1 } },
+          parts: [],
+        },
+        {
+          info: {
+            messageId: "reply",
+            sessionId: SESSION_ID,
+            role: "assistant",
+            time: { created: 2, completed: 3 },
+            finish: "stop",
+          },
+          parts: [
+            {
+              partId: "agent",
+              messageId: "reply",
+              sessionId: SESSION_ID,
+              type: "tool",
+              tool: "Agent",
+              state: { status: "completed", input: {}, output: "done" },
+            },
+          ],
+        },
+      ],
+    });
+    let firstHistory = true;
+    state.transport.request.mockImplementation(async (method?: string) => {
+      if (method === "listSessionSubagents") {
+        if (firstHistory) {
+          firstHistory = false;
+          return deferred.promise as never;
+        }
+        return { running: [], ended: { items: [] } } as never;
+      }
+      return readSnapshot;
+    });
+    const consume = (async () => {
+      for await (const output of state.session.outputs) {
+        if (output.kind === "event") events.push(output.event);
+      }
+    })();
+    await state.session.subscribe();
+    let seq = 0;
+    const emit = (type: string, turnId: string, payload: Record<string, unknown>) =>
+      state.emit({
+        type: "session.event",
+        event: {
+          eventId: `event-${++seq}`,
+          sessionId: SESSION_ID,
+          turnId,
+          seq,
+          timestamp: seq,
+          type,
+          payload,
+        },
+      });
+    try {
+      emit("turn.started", "a", { messageId: "user" });
+      emit("turn.completed", "a", { resultType: "success" });
+      await vi.waitFor(() =>
+        expect(state.transport.request).toHaveBeenCalledWith(
+          "listSessionSubagents",
+          expect.anything(),
+        ),
+      );
+      emit("turn.started", "b", { messageId: "next" });
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === "turn.autonomous.started")).toHaveLength(2),
+      );
+      const boundary = events.length;
+      if (result === "resolve") {
+        deferred.resolve({ running: [], ended: { items: [] } });
+      } else {
+        deferred.reject(new Error("history unavailable"));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(
+        events
+          .slice(boundary)
+          .filter(
+            (event) =>
+              event.type === "session.faulted" ||
+              event.type === "item.started" ||
+              event.type === "session.state.changed",
+          ),
+      ).toEqual([]);
+      emit("turn.completed", "b", { resultType: "success" });
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === "turn.completed")).toHaveLength(2),
+      );
+    } finally {
+      state.closing.resolve(undefined);
+      await state.session.close();
+      await consume;
+    }
+  });
   it("projects an autonomous notification Turn through the Host lifecycle", async () => {
     const state = fixture();
     const events: HostEvent[] = [];
@@ -120,20 +223,26 @@ describe("ZCode Session lifecycle", () => {
         },
       });
     try {
-      emit("turn.started", { messageId: "notification", input: "Subagent completed" });
-      emit("model.streaming", { kind: "reasoning_start" });
-      emit("model.streaming", { kind: "reasoning_delta", delta: "Reviewing the result" });
-      emit("turn.completed", { resultType: "success" });
+      emit("turn.started", {
+        messageId: "notification",
+        input: "Subagent completed",
+        inputVisibility: "model-only",
+      });
       state.emit({
         type: "state.updated",
         notification: { sessionId: SESSION_ID, reason: "prompt_completed" },
       });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(events.some(({ type }) => type === "session.faulted")).toBe(false);
+      emit("model.streaming", { kind: "reasoning_start" });
+      emit("model.streaming", { kind: "reasoning_delta", delta: "Reviewing the result" });
+      emit("turn.completed", { resultType: "success" });
       await vi.waitFor(() =>
         expect(events.some(({ type }) => type === "turn.completed")).toBe(true),
       );
       const start = events.find((event) => event.type === "turn.autonomous.started");
       if (start?.type !== "turn.autonomous.started") throw new Error("Missing autonomous Turn");
-      expect(start.input).toEqual([{ type: "text", text: "Subagent completed" }]);
+      expect(start.input).toEqual([]);
       const projector = new CodexTurnProjector({
         threadId: "thread",
         turnId: start.turnId,

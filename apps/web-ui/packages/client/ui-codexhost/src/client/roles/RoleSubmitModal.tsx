@@ -5,6 +5,7 @@ import type { AgentRole } from "@codexhost/shared-contracts";
 import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import {
   Button,
+  Checkbox,
   Modal,
   ROLE_ACCENT_SWATCHES,
   RoleAvatar,
@@ -350,19 +351,22 @@ export function RoleSubmitModal({
               </div>
             </div>
 
-            <label className={css.checkboxRow}>
-              <input
-                type="checkbox"
-                checked={includeRecommendedHarness}
-                onChange={(event) => setIncludeRecommendedHarness(event.target.checked)}
-              />
-              <RoleHarnessIcon harnessId={selectedRole.harnessId} size={13} />
-              <span>
-                {t("submitModal.includeHarness", {
-                  harness: harnessLabelOf(selectedRole.harnessId),
-                })}
-              </span>
-            </label>
+            <Checkbox
+              size="sm"
+              checked={includeRecommendedHarness}
+              className={css.checkboxRow}
+              onChange={setIncludeRecommendedHarness}
+              label={
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <RoleHarnessIcon harnessId={selectedRole.harnessId} size={13} />
+                  <span>
+                    {t("submitModal.includeHarness", {
+                      harness: harnessLabelOf(selectedRole.harnessId),
+                    })}
+                  </span>
+                </span>
+              }
+            />
           </div>
         )}
 

@@ -34,22 +34,38 @@ export function isNativeThreadReadState(value: unknown): value is NativeThreadRe
   );
 }
 
+const SIDEBAR_UNREAD_SET_READER =
+  /^function(?:\s+[\w$]+)?\(\s*([\w$]+)\s*,\s*([\w$]+)\s*\)\s*\{\s*return\s+\1\(([\w$]+(?:\.[\w$]+)?)\)\.byKey\.has\(\2\)\s*\?\s*\1\(([\w$]+(?:\.[\w$]+)?)\)\.has\(\2\)\s*:\s*\1\(([\w$]+(?:\.[\w$]+)?),\s*\2\);?\s*\}$/u;
+
 /** Desktop 26.1120's sidebar reader combines saved catalog markers with its live Thread
- * selector (including side conversations and internal-Agent exclusion). Export aliases and
- * bundle filenames change; only the reviewed reader contract is accepted.
+ * selector (including side conversations and internal-Agent exclusion); Desktop 26.1212
+ * precomputes the catalog unread set in a derived atom and dispatches through `.byKey.has`.
+ * Export aliases and bundle filenames change; only the reviewed reader contracts are accepted.
  */
 export function isNativeSidebarUnread(value: unknown): value is NativeSidebarUnread {
-  if (typeof value !== "function" || value.length !== 2) return false;
-  const source = Function.prototype.toString.call(value);
-  return (
-    /^function\b/u.test(source) &&
-    source.includes(".byKey.get(") &&
-    source.includes(".summary.conversationId") &&
-    source.includes(".summary.hostId") &&
-    source.includes(".summary.hasUnreadTurn") &&
-    /\?\.[\w$]+\([^)]*\.summary.hostId\)\?\.has\([^)]*\.summary.conversationId\)/u.test(source) &&
-    /\?\?\s*[\w$]+\.summary\.hasUnreadTurn\s*:\s*[\w$]+\([\w$]+,\s*[\w$]+\);?\s*\}$/u.test(source)
-  );
+  try {
+    if (typeof value !== "function" || value.length !== 2) return false;
+    const source = Function.prototype.toString.call(value);
+    const derivedSetMatch = SIDEBAR_UNREAD_SET_READER.exec(source);
+    if (derivedSetMatch) {
+      const [, , , catalogAtom, unreadSetAtom, liveAtom] = derivedSetMatch;
+      return (
+        catalogAtom !== unreadSetAtom && catalogAtom !== liveAtom && unreadSetAtom !== liveAtom
+      );
+    }
+    return (
+      /^function\b/u.test(source) &&
+      source.includes(".byKey.get(") &&
+      source.includes(".summary.conversationId") &&
+      source.includes(".summary.hostId") &&
+      source.includes(".summary.hasUnreadTurn") &&
+      /\?\.[\w$]+\([^)]*\.summary.hostId\)\?\.has\([^)]*\.summary.conversationId\)/u.test(source) &&
+      /\?\?\s*[\w$]+\.summary\.hasUnreadTurn\s*:\s*[\w$]+\([\w$]+,\s*[\w$]+\);?\s*\}$/u.test(source)
+    );
+  } catch {
+    // Native toString polyfills and callable RPC proxies can reject inspection.
+    return false;
+  }
 }
 
 /** No markers are written, and no state is sent to the shared Host. Each extension's native

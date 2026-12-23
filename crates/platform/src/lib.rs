@@ -26,8 +26,7 @@ mod windows_command_line;
 mod windows_file_applications;
 pub use desktop_screenshot::{
     DesktopDisplay, DesktopScreenshotCommand, DesktopScreenshotError, LimitedDesktopImage,
-    MAX_DESKTOP_SCREENSHOT_BYTES, capture_desktop, capture_primary_desktop,
-    check_desktop_screenshot_dimensions, list_desktop_displays, normalize_display_name,
+    MAX_DESKTOP_SCREENSHOT_BYTES, check_desktop_screenshot_dimensions, normalize_display_name,
     parse_desktop_display_id, parse_desktop_screenshot_args, select_desktop_index,
     select_primary_desktop_index, serialize_desktop_displays, sort_desktop_displays,
 };
@@ -43,13 +42,24 @@ mod linux_process_observation;
 mod linux_process_stat;
 #[cfg(target_os = "macos")]
 mod macos_aqua_process;
-mod macos_local_signing;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_disclaim;
+#[cfg(target_os = "macos")]
+mod macos_launchd_process;
 mod macos_native_harness_broker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod unix_process_observation;
 #[cfg(target_os = "macos")]
 pub use macos_aqua_process::{
     AQUA_SPAWN_ARGUMENT, run_aqua_spawn_helper, spawn_in_desktop_session,
+};
+#[cfg(target_os = "macos")]
+pub use macos_disclaim::{exec_disclaimed_absolute, responsible_pid};
+#[cfg(target_os = "macos")]
+pub use macos_launchd_process::{
+    DETACHED_GUI_SPAWN_ARGUMENT, DetachedLaunchdProcess, DetachedLaunchdSpawn, format_launchd_exit,
+    run_detached_gui_spawn_helper, spawn_detached_in_gui_session,
 };
 #[cfg(target_os = "macos")]
 mod macos_process_events;
@@ -98,8 +108,9 @@ mod windows_ui;
 
 pub use background::{configure_detached_service_command, detach_from_terminal};
 pub use desktop_launch::{
-    DesktopProcess, launch_desktop, launch_desktop_with_removed_environment, launch_stock_desktop,
-    open_external_url, open_latest_codexhost_release, reveal_file,
+    DesktopProcess, allow_set_foreground_any, launch_desktop,
+    launch_desktop_with_removed_environment, launch_stock_desktop, open_external_url,
+    open_latest_codexhost_release, reveal_file,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use desktop_launch::{
@@ -115,15 +126,7 @@ pub use installation::discover_desktop_managed_codex_cli;
 #[cfg(target_os = "windows")]
 pub use installation::discover_registered_codex_desktop;
 #[cfg(target_os = "linux")]
-pub use linux_installation::discover_codex_desktop;
-pub use macos_local_signing::{
-    DEFAULT_LOCAL_SIGNING_CERT_NAME, MACOS_LOCAL_SIGNING_FILE, MacOsLocalSigningConfig,
-    MacOsLocalSigningStatus, inspect_macos_local_signing, read_macos_local_signing_config,
-    remove_macos_local_signing, remove_macos_local_signing_config, setup_macos_local_signing,
-    write_macos_local_signing_config,
-};
-#[cfg(target_os = "macos")]
-pub use macos_local_signing::{resign_staged_macos_app_if_enabled, sign_macos_app_bundle};
+pub use linux_installation::{discover_codex_desktop, discover_desktop_managed_codex_cli};
 pub use macos_native_harness_broker::{
     NATIVE_HARNESS_BROKER_LABEL, NativeHarnessBrokerCommand, NativeHarnessBrokerInstallStep,
     NativeHarnessBrokerLaunchAgentPlan, NativeHarnessBrokerLaunchctlPlan,
@@ -253,10 +256,9 @@ pub struct DesktopInstallation {
 }
 
 impl DesktopInstallation {
-    /// Returns whether this Windows Store installation ships the Chromium `owl`
-    /// runtime shell and should bypass AppX `IPackageDebugSettings` activation.
+    /// Both Owl layouts need a shorter AppX debugging lifetime than Electron.
     #[must_use]
-    pub fn prefers_windows_direct(&self) -> bool {
+    pub fn is_windows_store_owl(&self) -> bool {
         matches!(
             self.identity,
             DesktopIdentity::WindowsPackage {
@@ -279,6 +281,8 @@ pub enum PlatformError {
     Unsupported(&'static str),
     NotFound(String),
     UnmanagedDesktopConflict,
+    /// Windows rejected packaged activation before returning a Desktop PID.
+    AppxActivation(String),
     Invalid(String),
     ProcessInspection {
         process_id: u32,
@@ -296,7 +300,7 @@ impl Display for PlatformError {
             Self::UnmanagedDesktopConflict => formatter.write_str(
                 "Codex Desktop is already running outside codexhost; completely quit it before starting codexhost",
             ),
-            Self::Invalid(message) => write!(formatter, "{message}"),
+            Self::AppxActivation(message) | Self::Invalid(message) => write!(formatter, "{message}"),
             Self::ProcessInspection {
                 process_id,
                 operation,
@@ -356,6 +360,92 @@ pub fn canonical_existing_file(path: &Path) -> Result<PathBuf, PlatformError> {
         )));
     }
     path.canonicalize().map_err(PlatformError::Io)
+}
+
+/// Strips the Linux `/proc/<pid>/exe` `" (deleted)"` suffix when no literal
+/// filesystem entry exists at `observed`, preventing a file or symlink named
+/// `... (deleted)` from masquerading as an unlinked binary.
+#[cfg(unix)]
+pub fn strip_deleted_linux_executable(observed: &Path) -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let original = observed
+        .as_os_str()
+        .as_bytes()
+        .strip_suffix(b" (deleted)")?;
+    matches!(
+        std::fs::symlink_metadata(observed),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    )
+    .then(|| PathBuf::from(OsStr::from_bytes(original)))
+}
+
+fn canonical_executable_paths_equal(left: &Path, right: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let normalize = |path: &Path| path.to_string_lossy().replace('/', "\\").to_lowercase();
+        normalize(left) == normalize(right)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        left == right
+    }
+}
+
+/// Canonicalizes an executable path observed from the OS (for example
+/// `std::env::current_exe()` or `/proc/<pid>/exe`). On Linux, when an in-place
+/// package upgrade unlinks a running binary, `/proc/<pid>/exe` reports
+/// `<path> (deleted)`; when no literal entry exists at that path, resolves the
+/// original path instead.
+pub fn canonicalize_observed_executable(path: &Path) -> io::Result<PathBuf> {
+    canonicalize_observed_executable_with(path, cfg!(target_os = "linux"))
+}
+
+#[doc(hidden)]
+pub fn canonicalize_observed_executable_with(
+    path: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> io::Result<PathBuf> {
+    let error = match path.canonicalize() {
+        Ok(canonical) => return Ok(canonical),
+        Err(error) => error,
+    };
+    #[cfg(unix)]
+    if allow_linux_deleted_suffix
+        && error.kind() == io::ErrorKind::NotFound
+        && let Some(original) = strip_deleted_linux_executable(path)
+    {
+        return original.canonicalize();
+    }
+    #[cfg(not(unix))]
+    let _ = allow_linux_deleted_suffix;
+    Err(error)
+}
+
+/// Checks whether an OS-observed executable path (`observed`) refers to the
+/// same binary as `expected` (which must exist on disk).
+pub fn same_observed_executable(expected: &Path, observed: &Path) -> io::Result<bool> {
+    same_observed_executable_with(expected, observed, cfg!(target_os = "linux"))
+}
+
+#[doc(hidden)]
+pub fn same_observed_executable_with(
+    expected: &Path,
+    observed: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> io::Result<bool> {
+    let canonical_expected = expected.canonicalize()?;
+    let canonical_observed =
+        match canonicalize_observed_executable_with(observed, allow_linux_deleted_suffix) {
+            Ok(canonical) => canonical,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+    Ok(canonical_executable_paths_equal(
+        &canonical_expected,
+        &canonical_observed,
+    ))
 }
 
 #[cfg(target_os = "windows")]
@@ -472,6 +562,54 @@ mod tests {
             validate_proxy_target(&shim, &target),
             Err(PlatformError::NotFound(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn matches_unlinked_linux_executable_and_rejects_spoofs() {
+        use std::os::unix::fs::symlink;
+        use std::path::PathBuf;
+
+        use super::{
+            canonicalize_observed_executable_with, same_observed_executable_with,
+            strip_deleted_linux_executable,
+        };
+
+        let directory = temporary_directory("codexhost-deleted-exe");
+        let expected = directory.join("codexhost");
+        fs::write(&expected, b"new").expect("create expected binary");
+        let expected_canonical = expected.canonicalize().expect("canonical expected binary");
+        let alias = directory.join("codexhost-link");
+        symlink(&expected, &alias).expect("create symlink alias");
+
+        let deleted = PathBuf::from(format!("{} (deleted)", expected.display()));
+        assert_eq!(
+            strip_deleted_linux_executable(&deleted).as_deref(),
+            Some(expected.as_path())
+        );
+        assert_eq!(
+            canonicalize_observed_executable_with(&deleted, true).expect("resolve deleted binary"),
+            expected_canonical
+        );
+        assert!(same_observed_executable_with(&expected, &deleted, true).unwrap());
+        assert!(same_observed_executable_with(&alias, &deleted, true).unwrap());
+        assert!(!same_observed_executable_with(&expected, &deleted, false).unwrap());
+
+        let other_deleted = directory.join("other-codexhost (deleted)");
+        assert!(!same_observed_executable_with(&expected, &other_deleted, true).unwrap());
+
+        // A dangling symlink named "... (deleted)" must not masquerade as an unlinked binary.
+        symlink(directory.join("missing"), &deleted).expect("create dangling spoof symlink");
+        assert_eq!(strip_deleted_linux_executable(&deleted), None);
+        assert!(!same_observed_executable_with(&expected, &deleted, true).unwrap());
+        fs::remove_file(&deleted).expect("remove dangling spoof symlink");
+
+        // A literal file named "... (deleted)" must not masquerade as an unlinked binary.
+        fs::write(&deleted, b"spoof").expect("create spoof file");
+        assert_eq!(strip_deleted_linux_executable(&deleted), None);
+        assert!(!same_observed_executable_with(&expected, &deleted, true).unwrap());
+
+        fs::remove_dir_all(&directory).expect("remove deleted executable test dir");
     }
 
     #[cfg(target_os = "windows")]

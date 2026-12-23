@@ -100,7 +100,7 @@ beforeEach(() => {
   history = [];
   currentModel = undefined;
   client = fixtureClient();
-  vi.mocked(createCopilotClient).mockReturnValue(client as unknown as CopilotClient);
+  vi.mocked(createCopilotClient).mockResolvedValue(client as unknown as CopilotClient);
 });
 
 function open() {

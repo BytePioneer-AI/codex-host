@@ -8,17 +8,12 @@ import type {} from "@deepseek-ai/dsh-api-workspace-files/remote";
 import { failureLine } from "../failure-line.ts";
 import { documentTabInfoFactory } from "../document/contract.ts";
 import { en, zh, type OfficePreviewKey } from "./locales.ts";
-import {
-  OfficePreviewCache,
-  officeScopeForSession,
-  type ReadOfficeBytes,
-  type ReadOfficeDocument,
-} from "./cache.ts";
+import { OfficePreviewCache, officeScopeForSession, type ReadOfficeBytes } from "./cache.ts";
 import { pdfBodyRegistration } from "../pdf/index.ts";
 import { LazyPdfBody } from "../pdf/LazyPdfBody.tsx";
 import { OfficeBody, type OfficeBodyInjected } from "./OfficeBody.tsx";
 import { OfficeFontAction } from "./OfficeFontAction.tsx";
-import { officeFace } from "./face.ts";
+import { createOfficeReader, officeFace } from "./face.ts";
 import { createOfficeStore } from "./store.ts";
 import type { Config } from "../../config.ts";
 
@@ -38,11 +33,7 @@ export function apply(ctx: Context, config: Config["office"]): void {
   const extensions = ["doc", "docx", "ppt", "pptx"];
   ctx.effect(() => ctx.locale.register("sidebarOffice", { zh, en }));
   const t = ctx.locale.bind("sidebarOffice");
-  const unavailable: ReadOfficeDocument = (_file, signal) => {
-    signal.throwIfAborted();
-    return Promise.reject(new Error(t("unavailable")));
-  };
-  let read = unavailable;
+  const reader = createOfficeReader(() => new Error(t("unavailable")));
   ctx.effect(() =>
     ctx.documentPreviews.register({
       id,
@@ -70,12 +61,10 @@ export function apply(ctx: Context, config: Config["office"]): void {
   );
   const retainTab = retainDocumentTabs(ctx);
   const documentT = ctx.locale.bind("sidebarDocumentPreview");
-  const face = officeFace(
-    (file, signal) => read(file, signal),
-    (failure) =>
-      "code" in failure
-        ? failureLine(documentT, failure)
-        : documentT("error.unavailable", { message: failure.message }),
+  const face = officeFace(reader.read, (failure) =>
+    "code" in failure
+      ? failureLine(documentT, failure)
+      : documentT("error.unavailable", { message: failure.message }),
   );
   ctx.effect(() =>
     ctx.slots.inject("sidebar.right.tab.document", () =>
@@ -177,7 +166,7 @@ export function apply(ctx: Context, config: Config["office"]): void {
       );
     let cache = createCache();
     const retired = new Set<Promise<void>>();
-    read = async (file, signal) => {
+    const unbind = reader.bind(async (file, signal) => {
       const result = await cache.read(file, signal);
       if (
         !result.ok &&
@@ -187,7 +176,7 @@ export function apply(ctx: Context, config: Config["office"]): void {
         throw new Error(t("unavailable"), { cause: result.error });
       }
       return result;
-    };
+    });
     scope.on("connection/reset", () => {
       const previous = cache;
       cache = createCache();
@@ -197,7 +186,7 @@ export function apply(ctx: Context, config: Config["office"]): void {
       retired.add(closing);
     });
     scope.effect(() => async () => {
-      read = unavailable;
+      unbind();
       await Promise.all([...retired, cache.dispose()]);
     });
   });

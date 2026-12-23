@@ -61,12 +61,6 @@ function focusTargetBeforeMenu(): HTMLElement | null {
   return active;
 }
 
-function resolveUsableFocusTarget(element: HTMLElement | null): HTMLElement | undefined {
-  return element !== null && element.isConnected && !element.matches(":disabled")
-    ? element
-    : undefined;
-}
-
 /** Shared reactive store backing sidebar filtering, Settings rows, and desktop context menu. */
 export interface NavigationVisibilityStore {
   readonly store: ObservableSnapshot<ReadonlySet<string>>;
@@ -114,14 +108,6 @@ export function createNavigationVisibilityStore(): NavigationVisibilityStore {
   };
 }
 
-const HOVER_PEEK_MENU_ITEM_ID = "__codexhost_sidebar_hover_peek__";
-
-export interface HoverPeekMenuToggle {
-  readonly enabled: boolean;
-  readonly label: string;
-  readonly onToggle: () => void;
-}
-
 /**
  * Desktop right-click menu anchored at the pointer coordinate: lists every
  * registered global navigation entry with checkmarks and stays open while
@@ -134,7 +120,6 @@ export function NavigationVisibilityContextMenu({
   onToggle,
   onClose,
   heading,
-  hoverPeek,
 }: {
   point: DOMRect | null;
   entries: readonly SidebarNavigationEntry[];
@@ -142,9 +127,8 @@ export function NavigationVisibilityContextMenu({
   onToggle: (id: string) => void;
   onClose: () => void;
   heading: string;
-  hoverPeek?: HoverPeekMenuToggle;
 }) {
-  const open = point !== null && (entries.length > 0 || hoverPeek !== undefined);
+  const open = point !== null && entries.length > 0;
   const getAnchorRect = useCallback(() => point, [point]);
   /**
    * Captured once per open. `null` means "not captured yet"; an object with
@@ -189,34 +173,13 @@ export function NavigationVisibilityContextMenu({
       ?.getAttribute("data-sidebar-entry");
     const hiddenEntry =
       capturedEntryId !== undefined && capturedEntryId !== null && hidden.has(capturedEntryId);
-    const usable = hiddenEntry ? undefined : resolveUsableFocusTarget(captured);
-    setFocusReturnTarget(usable ?? sidebarNewSessionButton());
+    const usable =
+      captured !== null && !hiddenEntry && captured.isConnected && !captured.matches(":disabled");
+    setFocusReturnTarget(usable ? captured : sidebarNewSessionButton());
   }, [open, entries, hidden]);
 
   if (!open) return null;
 
-  const items = [
-    ...(entries.length > 0
-      ? [
-          { type: "label" as const, id: "heading", text: heading },
-          ...entries.map(({ id, label }) => ({ id, label })),
-        ]
-      : []),
-    ...(hoverPeek !== undefined
-      ? [
-          ...(entries.length > 0
-            ? [{ type: "separator" as const, id: "hover-peek-separator" }]
-            : []),
-          { id: HOVER_PEEK_MENU_ITEM_ID, label: hoverPeek.label },
-        ]
-      : []),
-  ];
-
-  const selectedIds = [
-    ...entries.filter(({ id }) => !hidden.has(id)).map(({ id }) => id),
-    ...(hoverPeek?.enabled === true ? [HOVER_PEEK_MENU_ITEM_ID] : []),
-  ];
-
   return (
     <Menu
       open={open}
@@ -226,71 +189,13 @@ export function NavigationVisibilityContextMenu({
       autoFocus
       getAnchorRect={getAnchorRect}
       focusReturnTarget={focusReturnTarget}
-      items={items}
-      selectedIds={selectedIds}
+      items={[
+        { type: "label", id: "heading", text: heading },
+        ...entries.map(({ id, label }) => ({ id, label })),
+      ]}
+      selectedIds={entries.filter(({ id }) => !hidden.has(id)).map(({ id }) => id)}
       selection="check"
-      onSelect={(id) => {
-        if (id === HOVER_PEEK_MENU_ITEM_ID) {
-          hoverPeek?.onToggle();
-          return;
-        }
-        onToggle(id);
-      }}
-      onClose={onClose}
-    />
-  );
-}
-
-/**
- * Compact desktop context menu for the sidebar collapse/expand button, offering
- * the persisted Hover Peek checkmark toggle.
- */
-export function SidebarPeekContextMenu({
-  point,
-  enabled,
-  label,
-  onToggle,
-  onClose,
-}: {
-  point: DOMRect | null;
-  enabled: boolean;
-  label: string;
-  onToggle: () => void;
-  onClose: () => void;
-}) {
-  const open = point !== null;
-  const getAnchorRect = useCallback(() => point, [point]);
-  const focusBeforeOpenRef = useRef<{ element: HTMLElement | null } | null>(null);
-  const [focusReturnTarget, setFocusReturnTarget] = useState<HTMLElement | undefined>(undefined);
-
-  useLayoutEffect(() => {
-    if (!open) {
-      focusBeforeOpenRef.current = null;
-      setFocusReturnTarget(undefined);
-      return;
-    }
-    if (focusBeforeOpenRef.current === null) {
-      focusBeforeOpenRef.current = { element: focusTargetBeforeMenu() };
-    }
-    setFocusReturnTarget(resolveUsableFocusTarget(focusBeforeOpenRef.current.element));
-  }, [open]);
-
-  return (
-    <Menu
-      open={open}
-      portal
-      anchor={null}
-      align="start"
-      autoFocus
-      getAnchorRect={getAnchorRect}
-      focusReturnTarget={focusReturnTarget}
-      items={[{ id: HOVER_PEEK_MENU_ITEM_ID, label }]}
-      selectedIds={enabled ? [HOVER_PEEK_MENU_ITEM_ID] : []}
-      selection="check"
-      onSelect={() => {
-        onToggle();
-        onClose();
-      }}
+      onSelect={onToggle}
       onClose={onClose}
     />
   );

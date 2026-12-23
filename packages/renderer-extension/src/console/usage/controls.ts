@@ -33,7 +33,171 @@ export interface SegmentOption<T extends string> {
   title?: string;
 }
 
-/** A row of toggle buttons where exactly one is pressed. */
+interface IndicatorRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface SlidingOptions {
+  key: string;
+  activeSelector: string;
+  thumbClass: string;
+  mode: "pill" | "underline";
+  signal?: AbortSignal;
+}
+
+/**
+ * Remembers the last active indicator geometry per control key so full panel re-renders can
+ * still slide smoothly from the previous tab/segment position to the new one.
+ */
+const slidingRectCache = new Map<string, IndicatorRect>();
+
+function sameRect(a: IndicatorRect | undefined, b: IndicatorRect): boolean {
+  if (!a) return false;
+  return (
+    Math.abs(a.left - b.left) < 0.5 &&
+    Math.abs(a.top - b.top) < 0.5 &&
+    Math.abs(a.width - b.width) < 0.5 &&
+    Math.abs(a.height - b.height) < 0.5
+  );
+}
+
+function measureIndicatorRect(
+  container: HTMLElement,
+  active: HTMLElement,
+  mode: "pill" | "underline",
+): IndicatorRect | null {
+  const width = active.offsetWidth;
+  const height = active.offsetHeight;
+  if (width <= 0 || height <= 0) return null;
+  let left = active.offsetLeft;
+  let top = active.offsetTop;
+  // Fall back to bounding rects when offsetParent is not the container itself.
+  if (active.offsetParent !== container) {
+    const containerRect = container.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    if (activeRect.width <= 0 || activeRect.height <= 0) return null;
+    left = activeRect.left - containerRect.left + container.scrollLeft;
+    top = activeRect.top - containerRect.top + container.scrollTop;
+  }
+  return mode === "underline"
+    ? { left, top: top + height - 2, width, height: 2 }
+    : { left, top, width, height };
+}
+
+function applyIndicatorRect(thumb: HTMLElement, rect: IndicatorRect): void {
+  thumb.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
+  thumb.style.width = `${rect.width}px`;
+  thumb.style.height = `${rect.height}px`;
+}
+
+function prefersReducedMotion(document: Document): boolean {
+  try {
+    return document.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Attaches an animated sliding highlight thumb (pill or underline) to a segmented group or tablist.
+ * Supports both in-place updates (zero DOM teardown) and FLIP transitions across full re-renders,
+ * including wrapped multi-row containers.
+ */
+export function attachSlidingIndicator(
+  document: Document,
+  container: HTMLElement,
+  options: SlidingOptions,
+): { update: (animate: boolean) => void } {
+  if (options.signal?.aborted) {
+    return { update: () => undefined };
+  }
+  const thumb = h(document, "span", {
+    className: options.thumbClass,
+    "aria-hidden": "true",
+  });
+  container.prepend(thumb);
+
+  let rafId = 0;
+
+  const position = (animate: boolean): void => {
+    if (!container.isConnected) return;
+    const active = container.querySelector<HTMLElement>(options.activeSelector);
+    if (!active) {
+      thumb.style.opacity = "0";
+      return;
+    }
+    const next = measureIndicatorRect(container, active, options.mode);
+    if (!next) return;
+
+    const prev = slidingRectCache.get(options.key);
+    slidingRectCache.set(options.key, next);
+    container.classList.add("has-sliding-thumb");
+
+    const shouldAnimate =
+      animate && prev !== undefined && !sameRect(prev, next) && !prefersReducedMotion(document);
+
+    if (shouldAnimate) {
+      thumb.classList.remove("is-animated");
+      applyIndicatorRect(thumb, prev);
+      thumb.style.opacity = "1";
+      // Commit start frame so the browser animates from prev to next.
+      void thumb.offsetWidth;
+      thumb.classList.add("is-animated");
+      applyIndicatorRect(thumb, next);
+      return;
+    }
+
+    thumb.classList.remove("is-animated");
+    applyIndicatorRect(thumb, next);
+    thumb.style.opacity = "1";
+  };
+
+  const scheduleInitial = (): void => {
+    const view = document.defaultView;
+    if (view?.requestAnimationFrame) {
+      rafId = view.requestAnimationFrame(() => {
+        rafId = 0;
+        position(true);
+      });
+    } else {
+      position(false);
+    }
+  };
+  scheduleInitial();
+
+  let resizeObserver: ResizeObserver | null = null;
+  const ResizeObserverCtor = document.defaultView?.ResizeObserver;
+  if (ResizeObserverCtor) {
+    resizeObserver = new ResizeObserverCtor(() => {
+      position(false);
+    });
+    resizeObserver.observe(container);
+  }
+
+  options.signal?.addEventListener(
+    "abort",
+    () => {
+      if (rafId) document.defaultView?.cancelAnimationFrame?.(rafId);
+      resizeObserver?.disconnect();
+    },
+    { once: true },
+  );
+
+  return { update: position };
+}
+
+interface LiveSegmentedHost<T extends string> extends HTMLElement {
+  __segmentedUpdate?: (
+    options: readonly SegmentOption<T>[],
+    value: T,
+    onChange: (value: T) => void,
+  ) => boolean;
+}
+
+/** A row (or wrapped group) of toggle buttons where exactly one is pressed, with a sliding pill. */
 export function segmented<T extends string>(
   document: Document,
   label: string,
@@ -41,29 +205,103 @@ export function segmented<T extends string>(
   value: T,
   onChange: (value: T) => void,
   key: string,
+  signal?: AbortSignal,
 ): HTMLElement {
-  return h(
-    document,
-    "div",
-    { className: "console-usage-segmented", role: "group", "aria-label": label },
-    ...options.map((option) => {
-      const item = h(
-        document,
-        "button",
-        {
-          type: "button",
-          className: "console-usage-segment",
-          "aria-pressed": option.value === value ? "true" : "false",
-          title: option.title,
-        },
-        option.label,
-      );
-      item.addEventListener("click", () => {
-        if (option.value !== value) onChange(option.value);
-      });
-      return focusKey(item, `${key}:${option.value}`);
-    }),
-  );
+  let currentValue = value;
+  let currentOptions = options;
+  let currentOnChange = onChange;
+
+  const container = h(document, "div", {
+    className: "console-usage-segmented",
+    role: "group",
+    "aria-label": label,
+  }) as LiveSegmentedHost<T>;
+  container.dataset.segmentedKey = key;
+
+  const buttons: HTMLButtonElement[] = options.map((option) => {
+    const item = h(
+      document,
+      "button",
+      {
+        type: "button",
+        className: "console-usage-segment",
+        "aria-pressed": option.value === value ? "true" : "false",
+        title: option.title,
+      },
+      option.label,
+    );
+    item.dataset.segmentValue = option.value;
+    item.addEventListener("click", () => {
+      if (option.value === currentValue) return;
+      // Refresh cached origin right before state updates so layout changes since mount stay accurate.
+      const prevActive = container.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if (prevActive) {
+        const rect = measureIndicatorRect(container, prevActive, "pill");
+        if (rect) slidingRectCache.set(key, rect);
+      }
+      currentOnChange(option.value);
+    });
+    return focusKey(item, `${key}:${option.value}`);
+  });
+  container.append(...buttons);
+
+  const slider = attachSlidingIndicator(document, container, {
+    key,
+    activeSelector: '.console-usage-segment[aria-pressed="true"]',
+    thumbClass: "console-usage-segmented__thumb",
+    mode: "pill",
+    ...(signal ? { signal } : {}),
+  });
+
+  container.__segmentedUpdate = (nextOptions, nextValue, nextOnChange) => {
+    if (nextOptions.length !== currentOptions.length) return false;
+    for (let index = 0; index < nextOptions.length; index++) {
+      const a = nextOptions[index]!;
+      const b = currentOptions[index]!;
+      if (a.value !== b.value || a.label !== b.label || a.title !== b.title) return false;
+    }
+    currentOptions = nextOptions;
+    currentOnChange = nextOnChange;
+    if (nextValue === currentValue) return true;
+    currentValue = nextValue;
+    for (let index = 0; index < buttons.length; index++) {
+      const button = buttons[index]!;
+      const opt = nextOptions[index]!;
+      button.setAttribute("aria-pressed", opt.value === nextValue ? "true" : "false");
+    }
+    slider.update(true);
+    return true;
+  };
+
+  return container;
+}
+
+/**
+ * Updates an existing segmented control in place when its option list is unchanged so ongoing
+ * sliding transitions are never interrupted by polling or async response re-renders.
+ */
+export function renderSegmentedInSlot<T extends string>(
+  slot: HTMLElement,
+  document: Document,
+  label: string,
+  options: readonly SegmentOption<T>[],
+  value: T,
+  onChange: (value: T) => void,
+  key: string,
+  signal?: AbortSignal | (() => AbortSignal),
+): void {
+  const existing = slot.firstElementChild as LiveSegmentedHost<T> | null;
+  if (
+    existing &&
+    existing.dataset.segmentedKey === key &&
+    existing.__segmentedUpdate?.(options, value, onChange)
+  ) {
+    return;
+  }
+  const nextSignal = typeof signal === "function" ? signal() : signal;
+  rebuildKeepingFocus(slot, [
+    segmented(document, label, options, value, onChange, key, nextSignal),
+  ]);
 }
 
 export interface ComboOption {
@@ -108,6 +346,27 @@ function popupHorizontalBounds(
   return { left, right };
 }
 
+const COMBO_WINDOW_SIZE = 100;
+const COMBO_BATCH_STEP = 60;
+const COMBO_PREFETCH_MARGIN = 12;
+
+interface IndexedComboOption {
+  option: ComboOption;
+  labelLower: string;
+  detailLower: string;
+}
+
+function sameComboOptions(left: readonly ComboOption[], right: readonly ComboOption[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.key !== b.key || a.label !== b.label || a.detail !== b.detail) return false;
+  }
+  return true;
+}
+
 /**
  * A button that opens a filterable list. The instance is kept across renders: `update` swaps
  * its options and value without closing an open list or losing what was typed.
@@ -131,9 +390,14 @@ export class ComboBox {
     if (!this.#popup.hidden) this.#positionPopup();
   };
   #options: ComboOption[] = [];
+  #searchIndex: IndexedComboOption[] = [];
   #value = "";
   #active = 0;
   #visible: ComboOption[] = [];
+  #windowStart = 0;
+  #windowEnd = 0;
+  #rendered = new Map<number, HTMLLIElement>();
+  #scrollRaf: number | null = null;
   static #ids = 0;
 
   constructor(
@@ -157,7 +421,14 @@ export class ComboBox {
     this.#searchable = options.searchable ?? true;
     this.#display = options.display;
     this.#signal = options.signal;
-    this.#signal.addEventListener("abort", () => this.#detachResize(), { once: true });
+    this.#signal.addEventListener(
+      "abort",
+      () => {
+        this.#cancelScrollRaf();
+        this.#detachResize();
+      },
+      { once: true },
+    );
     const id = `console-usage-combo-${++ComboBox.#ids}`;
     this.#button = h(document, "button", {
       type: "button",
@@ -213,6 +484,33 @@ export class ComboBox {
         this.open();
       }
     });
+    this.#list.addEventListener("pointerdown", (event) => {
+      if (this.#optionItemFromEvent(event)) event.preventDefault();
+    });
+    this.#list.addEventListener("click", (event) => {
+      const item = this.#optionItemFromEvent(event);
+      if (!item) return;
+      const index = Number(item.dataset.index);
+      if (Number.isInteger(index) && index >= 0 && index < this.#visible.length) {
+        this.#choose(this.#visible[index]);
+      }
+    });
+    this.#list.addEventListener(
+      "scroll",
+      () => {
+        if (this.#popup.hidden || this.#scrollRaf !== null) return;
+        const view = this.#document.defaultView;
+        if (!view || typeof view.requestAnimationFrame !== "function") {
+          this.#onListScroll();
+          return;
+        }
+        this.#scrollRaf = view.requestAnimationFrame(() => {
+          this.#scrollRaf = null;
+          if (!this.#popup.hidden) this.#onListScroll();
+        });
+      },
+      { passive: true },
+    );
     document.addEventListener(
       "pointerdown",
       (event) => {
@@ -224,14 +522,23 @@ export class ComboBox {
   }
 
   update(options: ComboOption[], value: string, filtered = value !== ""): void {
-    this.#options = options;
+    const optionsChanged = !sameComboOptions(this.#options, options);
+    const valueChanged = this.#value !== value;
+    if (optionsChanged) {
+      this.#options = options;
+      this.#searchIndex = options.map((option) => ({
+        option,
+        labelLower: option.label.toLocaleLowerCase(),
+        detailLower: option.detail ? option.detail.toLocaleLowerCase() : "",
+      }));
+    }
     this.#value = value;
-    const current = options.find((option) => option.key === value);
-    const shown = current ?? options[0];
+    const current = this.#options.find((option) => option.key === value);
+    const shown = current ?? this.#options[0];
     this.#button.textContent = shown ? (this.#display?.(shown) ?? shown.label) : "";
     this.#button.title = current?.detail ?? "";
     this.#button.classList.toggle("is-filtered", filtered);
-    if (!this.#popup.hidden) this.#renderList();
+    if (!this.#popup.hidden && (optionsChanged || valueChanged)) this.#renderList();
   }
 
   open(): void {
@@ -254,11 +561,19 @@ export class ComboBox {
 
   close(restoreFocus = true): void {
     if (this.#popup.hidden) return;
+    this.#cancelScrollRaf();
     this.#detachResize();
     this.#clearPopupPosition();
     this.#popup.hidden = true;
     this.#button.setAttribute("aria-expanded", "false");
     if (restoreFocus) this.#button.focus({ preventScroll: true });
+  }
+
+  #cancelScrollRaf(): void {
+    if (this.#scrollRaf !== null) {
+      this.#document.defaultView?.cancelAnimationFrame(this.#scrollRaf);
+      this.#scrollRaf = null;
+    }
   }
 
   #detachResize(): void {
@@ -269,6 +584,13 @@ export class ComboBox {
     this.#popup.style.left = "";
     this.#popup.style.right = "";
     this.#popup.style.maxWidth = "";
+  }
+
+  #optionItemFromEvent(event: Event): HTMLLIElement | null {
+    const target = event.target;
+    if (!(target instanceof Element)) return null;
+    const item = target.closest<HTMLLIElement>("li[data-index]");
+    return item && this.#list.contains(item) ? item : null;
   }
 
   #positionPopup(): void {
@@ -326,60 +648,157 @@ export class ComboBox {
   }
 
   #key(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       this.close();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      if (this.#visible.length === 0) return;
       const step = event.key === "ArrowDown" ? 1 : -1;
-      this.#active = Math.min(Math.max(this.#active + step, 0), this.#visible.length - 1);
-      this.#renderList();
+      const next = Math.min(Math.max(this.#active + step, 0), this.#visible.length - 1);
+      this.#moveActive(next);
     } else if (event.key === "Enter") {
       event.preventDefault();
       this.#choose(this.#visible[this.#active]);
     }
   }
 
-  #renderList(): void {
-    const query = this.#search.value.trim().toLocaleLowerCase();
-    this.#visible = this.#options.filter(
-      (option) =>
-        !query ||
-        option.label.toLocaleLowerCase().includes(query) ||
-        option.detail?.toLocaleLowerCase().includes(query),
+  #createOptionElement(option: ComboOption, index: number, total: number): HTMLLIElement {
+    return h(
+      this.#document,
+      "li",
+      {
+        id: `${this.#list.id}-${index}`,
+        role: "option",
+        "data-index": String(index),
+        "aria-posinset": String(index + 1),
+        "aria-setsize": String(total),
+        className: index === this.#active ? "is-active" : undefined,
+        "aria-selected": option.key === this.#value ? "true" : "false",
+      },
+      h(this.#document, "span", {}, option.label),
+      option.detail
+        ? h(this.#document, "small", { className: "console-muted" }, option.detail)
+        : null,
     );
-    this.#active = Math.min(this.#active, Math.max(0, this.#visible.length - 1));
-    if (this.#visible.length === 0) {
+  }
+
+  #appendMore(): void {
+    const total = this.#visible.length;
+    if (this.#windowEnd >= total) return;
+    const nextEnd = Math.min(total, this.#windowEnd + COMBO_BATCH_STEP);
+    const fragment = this.#document.createDocumentFragment();
+    for (let index = this.#windowEnd; index < nextEnd; index++) {
+      const item = this.#createOptionElement(this.#visible[index]!, index, total);
+      this.#rendered.set(index, item);
+      fragment.append(item);
+    }
+    this.#windowEnd = nextEnd;
+    this.#list.append(fragment);
+  }
+
+  #prependMore(): void {
+    if (this.#windowStart <= 0) return;
+    const total = this.#visible.length;
+    const nextStart = Math.max(0, this.#windowStart - COMBO_BATCH_STEP);
+    const prevScrollHeight = this.#list.scrollHeight;
+    const prevScrollTop = this.#list.scrollTop;
+    const fragment = this.#document.createDocumentFragment();
+    for (let index = nextStart; index < this.#windowStart; index++) {
+      const item = this.#createOptionElement(this.#visible[index]!, index, total);
+      this.#rendered.set(index, item);
+      fragment.append(item);
+    }
+    this.#windowStart = nextStart;
+    this.#list.prepend(fragment);
+    const delta = this.#list.scrollHeight - prevScrollHeight;
+    if (delta > 0) this.#list.scrollTop = prevScrollTop + delta;
+  }
+
+  #onListScroll(): void {
+    if (this.#visible.length === 0) return;
+    const { scrollTop, clientHeight, scrollHeight } = this.#list;
+    if (this.#windowEnd < this.#visible.length && scrollTop + clientHeight >= scrollHeight - 120) {
+      this.#appendMore();
+    }
+    if (this.#windowStart > 0 && scrollTop <= 120) {
+      this.#prependMore();
+    }
+  }
+
+  #moveActive(next: number): void {
+    if (next === this.#active) {
+      const current = this.#rendered.get(next);
+      if (current) current.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const prev = this.#active;
+    this.#active = next;
+    if (next < this.#windowStart || next >= this.#windowEnd) {
+      this.#renderWindow();
+      return;
+    }
+    this.#rendered.get(prev)?.classList.remove("is-active");
+    if (next >= this.#windowEnd - COMBO_PREFETCH_MARGIN && this.#windowEnd < this.#visible.length) {
+      this.#appendMore();
+    } else if (next <= this.#windowStart + COMBO_PREFETCH_MARGIN && this.#windowStart > 0) {
+      this.#prependMore();
+    }
+    const activeItem = this.#rendered.get(next);
+    activeItem?.classList.add("is-active");
+    this.#keys.setAttribute("aria-activedescendant", `${this.#list.id}-${next}`);
+    activeItem?.scrollIntoView({ block: "nearest" });
+  }
+
+  #renderWindow(): void {
+    const total = this.#visible.length;
+    this.#rendered.clear();
+    if (total === 0) {
+      this.#windowStart = 0;
+      this.#windowEnd = 0;
       this.#list.replaceChildren(
         h(this.#document, "li", { className: "console-usage-combo__empty" }, this.#emptyLabel),
       );
       this.#keys.removeAttribute("aria-activedescendant");
       return;
     }
-    const id = this.#list.id;
-    this.#list.replaceChildren(
-      ...this.#visible.map((option, index) => {
-        const item = h(
-          this.#document,
-          "li",
-          {
-            id: `${id}-${index}`,
-            role: "option",
-            className: index === this.#active ? "is-active" : undefined,
-            "aria-selected": option.key === this.#value ? "true" : "false",
-          },
-          h(this.#document, "span", {}, option.label),
-          option.detail
-            ? h(this.#document, "small", { className: "console-muted" }, option.detail)
-            : null,
-        );
-        item.addEventListener("pointerdown", (event) => event.preventDefault());
-        item.addEventListener("click", () => this.#choose(option));
-        return item;
-      }),
-    );
-    this.#keys.setAttribute("aria-activedescendant", `${id}-${this.#active}`);
-    this.#list.children[this.#active]?.scrollIntoView({ block: "nearest" });
+    let start = 0;
+    if (total > COMBO_WINDOW_SIZE && this.#active >= COMBO_WINDOW_SIZE - COMBO_PREFETCH_MARGIN) {
+      start = Math.max(
+        0,
+        Math.min(this.#active - Math.floor(COMBO_WINDOW_SIZE / 2), total - COMBO_WINDOW_SIZE),
+      );
+    }
+    const end = Math.min(total, start + COMBO_WINDOW_SIZE);
+    this.#windowStart = start;
+    this.#windowEnd = end;
+    const fragment = this.#document.createDocumentFragment();
+    for (let index = start; index < end; index++) {
+      const item = this.#createOptionElement(this.#visible[index]!, index, total);
+      this.#rendered.set(index, item);
+      fragment.append(item);
+    }
+    this.#list.replaceChildren(fragment);
+    this.#keys.setAttribute("aria-activedescendant", `${this.#list.id}-${this.#active}`);
+    this.#rendered.get(this.#active)?.scrollIntoView({ block: "nearest" });
+  }
+
+  #renderList(): void {
+    const query = this.#search.value.trim().toLocaleLowerCase();
+    if (!query) {
+      this.#visible = this.#options;
+    } else {
+      const matched: ComboOption[] = [];
+      for (const entry of this.#searchIndex) {
+        if (entry.labelLower.includes(query) || entry.detailLower.includes(query)) {
+          matched.push(entry.option);
+        }
+      }
+      this.#visible = matched;
+    }
+    this.#active = Math.min(this.#active, Math.max(0, this.#visible.length - 1));
+    this.#renderWindow();
   }
 }
 
@@ -397,11 +816,14 @@ export interface TableState {
   sort: string;
   descending: boolean;
   expanded: boolean;
+  /** Incremental visible row limit used by batched tables (such as large project lists). */
+  visibleLimit?: number;
 }
 
 /**
  * A table with sortable headers that shows its first `limit` rows and folds the rest behind a
- * "N more" button. Its state lives with the caller, so a re-render keeps it.
+ * "N more" button (or incremental batch loader when `batchSize` is set). Its state lives with the
+ * caller, so a re-render keeps it.
  */
 export function dataTable<Row>(
   document: Document,
@@ -411,11 +833,15 @@ export function dataTable<Row>(
     rows: Row[];
     state: TableState;
     limit: number;
+    batchSize?: number;
     sortLabel: (name: string) => string;
     moreLabel: (count: number) => string;
+    moreBatchLabel?: (count: number, remaining: number) => string;
     lessLabel: string;
     onState: (state: TableState) => void;
     rowClass?: (row: Row) => string | undefined;
+    /** Optional unframed summary footer row keyed by column key (coss-ui Framed Table tfoot). */
+    footerRow?: Readonly<Record<string, Node | string>>;
   },
 ): HTMLElement {
   const { columns, state } = options;
@@ -431,7 +857,13 @@ export function dataTable<Row>(
         return state.descending ? -order : order;
       })
     : options.rows;
-  const shown = state.expanded ? rows : rows.slice(0, options.limit);
+  const batched = options.batchSize !== undefined && options.batchSize > 0;
+  const currentLimit = batched
+    ? Math.max(options.limit, state.visibleLimit ?? (state.expanded ? rows.length : options.limit))
+    : state.expanded
+      ? rows.length
+      : options.limit;
+  const shown = rows.slice(0, currentLimit);
   const hidden = rows.length - shown.length;
   const header = h(
     document,
@@ -507,47 +939,159 @@ export function dataTable<Row>(
         ),
       ),
     ),
+    options.footerRow && shown.length > 0
+      ? h(
+          document,
+          "tfoot",
+          {},
+          h(
+            document,
+            "tr",
+            {},
+            ...columns.map((column, index) =>
+              h(
+                document,
+                index === 0 ? "th" : "td",
+                { scope: index === 0 ? "row" : undefined, className: column.className },
+                options.footerRow?.[column.key] ?? "",
+              ),
+            ),
+          ),
+        )
+      : null,
   );
-  const toggle =
-    hidden > 0 || state.expanded
-      ? focusKey(
+  let footer: HTMLElement | null = null;
+  if (rows.length > options.limit) {
+    if (batched) {
+      const actions: HTMLElement[] = [];
+      if (hidden > 0) {
+        const nextCount = Math.min(options.batchSize!, hidden);
+        const more = focusKey(
           h(
             document,
             "button",
             { type: "button", className: "console-usage-more" },
-            state.expanded ? options.lessLabel : options.moreLabel(hidden),
+            options.moreBatchLabel
+              ? options.moreBatchLabel(nextCount, hidden)
+              : options.moreLabel(hidden),
           ),
           `${options.key}:more`,
-        )
-      : null;
-  toggle?.addEventListener("click", () => options.onState({ ...state, expanded: !state.expanded }));
+        );
+        more.addEventListener("click", () =>
+          options.onState({
+            ...state,
+            expanded: true,
+            visibleLimit: Math.min(rows.length, currentLimit + nextCount),
+          }),
+        );
+        actions.push(more);
+      }
+      if (shown.length > options.limit) {
+        const less = focusKey(
+          h(
+            document,
+            "button",
+            { type: "button", className: "console-usage-more" },
+            options.lessLabel,
+          ),
+          `${options.key}:less`,
+        );
+        less.addEventListener("click", () =>
+          options.onState({ ...state, expanded: false, visibleLimit: options.limit }),
+        );
+        actions.push(less);
+      }
+      footer =
+        actions.length === 1
+          ? actions[0]!
+          : h(document, "div", { className: "console-usage-table-actions" }, ...actions);
+    } else if (hidden > 0 || state.expanded) {
+      const toggle = focusKey(
+        h(
+          document,
+          "button",
+          { type: "button", className: "console-usage-more" },
+          state.expanded ? options.lessLabel : options.moreLabel(hidden),
+        ),
+        `${options.key}:more`,
+      );
+      toggle.addEventListener("click", () =>
+        options.onState({ ...state, expanded: !state.expanded }),
+      );
+      footer = toggle;
+    }
+  }
   return h(
     document,
     "div",
     { className: "console-usage-table-wrap" },
     h(document, "div", { className: "console-usage-table-scroll" }, table),
-    rows.length > options.limit ? toggle : null,
+    footer,
   );
 }
 
 /** A tooltip card positioned beside a point inside `wrapper`, flipping to stay inside it. */
-export function tooltipCard(document: Document, wrapper: HTMLElement) {
+export function tooltipCard(document: Document, wrapper: HTMLElement, signal?: AbortSignal) {
   const card = h(document, "div", { className: "console-usage-tooltip", hidden: true });
   wrapper.append(card);
+  let wrapWidth = 0;
+  let wrapHeight = 0;
+  let wrapValid = false;
+  let cardWidth = 0;
+  let cardHeight = 0;
+  let cardValid = false;
+
+  const invalidateWrap = (): void => {
+    wrapValid = false;
+  };
+  const view = document.defaultView;
+  let observer: ResizeObserver | null = null;
+  if (typeof ResizeObserver === "function") {
+    observer = new ResizeObserver(invalidateWrap);
+    observer.observe(wrapper);
+  }
+  view?.addEventListener("resize", invalidateWrap);
+  const dispose = (): void => {
+    observer?.disconnect();
+    observer = null;
+    view?.removeEventListener("resize", invalidateWrap);
+  };
+  signal?.addEventListener("abort", dispose, { once: true });
+
+  const position = (x: number, y: number): void => {
+    if (!wrapValid) {
+      const box = wrapper.getBoundingClientRect();
+      wrapWidth = box.width;
+      wrapHeight = box.height;
+      wrapValid = wrapWidth > 0 || wrapHeight > 0;
+    }
+    if (!cardValid) {
+      cardWidth = card.offsetWidth;
+      cardHeight = card.offsetHeight;
+      cardValid = cardWidth > 0 || cardHeight > 0;
+    }
+    const gap = 14;
+    const left = wrapWidth - x - gap >= cardWidth ? x + gap : Math.max(0, x - gap - cardWidth);
+    const top = Math.max(0, Math.min(y, wrapHeight - cardHeight));
+    card.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+  };
+
   return {
     show(children: Node[], x: number, y = 0): void {
       card.replaceChildren(...children);
       card.hidden = false;
-      const box = wrapper.getBoundingClientRect();
-      const gap = 14;
-      const left =
-        box.width - x - gap >= card.offsetWidth ? x + gap : Math.max(0, x - gap - card.offsetWidth);
-      card.style.left = `${left}px`;
-      card.style.top = `${Math.max(0, Math.min(y, box.height - card.offsetHeight))}px`;
+      cardValid = false;
+      position(x, y);
+    },
+    move(x: number, y = 0): void {
+      if (card.hidden) return;
+      position(x, y);
     },
     hide(): void {
       card.hidden = true;
     },
+    invalidate: invalidateWrap,
+    dispose,
   };
 }
 
@@ -575,14 +1119,4 @@ export function tooltipLine(
     name,
     h(document, "span", {}, value),
   );
-}
-
-/** Saves `text` as a file the viewer downloads. */
-export function download(document: Document, name: string, text: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = h(document, "a", { href: url, download: name });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }

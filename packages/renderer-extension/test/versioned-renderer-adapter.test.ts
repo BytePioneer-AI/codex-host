@@ -582,8 +582,11 @@ describe("current Codex Renderer Agent adapter", () => {
             "codexhost/harness/display-settings/get",
             {},
           );
+          // Harness order follows the Composer's Host, so each remote route reads its own.
           expect(remoteTarget.sendRequest.mock.calls).toEqual([
+            ["codexhost/harness/display-settings/get", {}],
             ["codexhost/harness/preferences/get", { scope: "external" }],
+            ["codexhost/harness/display-settings/get", {}],
             ["codexhost/harness/preferences/get", { scope: "external" }],
           ]);
           fakeWindow.__codexhostDraftPrewarmPolicyV1 = {
@@ -606,10 +609,10 @@ describe("current Codex Renderer Agent adapter", () => {
           fakeWindow.__codexhostDraftPrewarmPolicyV1 = { ...policy };
           expect(adapter.modelControl?.clientForHost?.("local")).not.toBe(reconnected);
         } else {
-          expect(requestTarget.sendRequest).toHaveBeenCalledExactlyOnceWith(
-            "codexhost/harness/preferences/get",
-            { scope: "external" },
-          );
+          expect(requestTarget.sendRequest.mock.calls).toEqual([
+            ["codexhost/harness/display-settings/get", {}],
+            ["codexhost/harness/preferences/get", { scope: "external" }],
+          ]);
         }
         if (hostId !== "local") {
           await expect(adapter.modelControl?.openWeb?.()).rejects.toThrow(

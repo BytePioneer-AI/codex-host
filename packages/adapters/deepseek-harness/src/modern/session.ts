@@ -1,4 +1,9 @@
 import { deepSeekUsageHistory, deepSeekUsageRecord } from "./usage-metering.js";
+import {
+  MODERN_TOKEN_USAGE_KEY,
+  modernSettlementCacheHitRate,
+  parseModernTokenUsage,
+} from "./usage.js";
 import { randomUUID as nodeRandomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
@@ -410,6 +415,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   #reading = false;
   #state: HarnessSessionState;
   #usage: HostUsage | null;
+  #tokenUsage: HostUsage | null = null;
+  #latestCacheHitRatePercent: number | undefined;
   #historyBytes: number;
   #closed = false;
   #closing = false;
@@ -482,6 +489,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     for (const event of this.#events) {
       this.#validator.accept(event);
       this.#workingDirectory = modernWorkingDirectory(this.#workingDirectory, event);
+      this.#latestCacheHitRatePercent =
+        modernSettlementCacheHitRate(event, this.#profile) ?? this.#latestCacheHitRatePercent;
     }
 
     const projection = projectModernHistory({
@@ -502,10 +511,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     });
     this.#nativeRef = projection.nativeRef;
     this.initialState = configuration.state;
-    this.initialUsage = withModernContextPressure(
-      projection.usage,
-      this.#control.snapshot(this.#sessionId)?.[MODERN_CONTEXT_PRESSURE_KEY],
-    );
+    this.initialUsage = this.#readUsage();
     this.#state = this.initialState;
     this.#usage = this.initialUsage;
     this.#fallbackModel = configuration.state.effectiveModel as HarnessModelRef;
@@ -563,16 +569,15 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
           this.#onConfigurationProjection(),
         ),
       );
-      removeControlSubscriptions.push(
-        this.#control.subscribe(this.#sessionId, MODERN_CONTEXT_PRESSURE_KEY, () => {
-          if (!this.#closed && !this.#closing) {
-            this.#publishUsage(
-              this.#usage,
-              this.#active?.turnId ?? this.#activeCommand?.command.turnId,
-            );
-          }
-        }),
-      );
+      for (const key of [MODERN_TOKEN_USAGE_KEY, MODERN_CONTEXT_PRESSURE_KEY]) {
+        removeControlSubscriptions.push(
+          this.#control.subscribe(this.#sessionId, key, () => {
+            if (!this.#closed && !this.#closing) {
+              this.#publishUsageChanges();
+            }
+          }),
+        );
+      }
       this.#detachEvents = options.eventGateway.attach(this.#sessionId, this);
     } catch (error) {
       for (const unsubscribe of removeControlSubscriptions.reverse()) unsubscribe();
@@ -1846,6 +1851,8 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     this.#observeAssistantSettlement(event);
     this.#events.push(event);
     this.#workingDirectory = modernWorkingDirectory(this.#workingDirectory, event);
+    this.#latestCacheHitRatePercent =
+      modernSettlementCacheHitRate(event, this.#profile) ?? this.#latestCacheHitRatePercent;
     this.#meterUsage(event);
     this.#historyBytes += bytes;
     this.#receive(event);
@@ -2485,7 +2492,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
       case "assistant/message":
         this.#projectAssistantSettlement(active, event, initialReplay);
         if (event.surfaceOp === "append") this.#completeAssistant(active, data);
-        if (event.surfaceOp === "append" && data.usage !== undefined && !initialReplay) {
+        if (event.surfaceOp === "append" && !initialReplay) {
           this.#publishUsageChanges(active.turnId);
         }
         return;
@@ -2880,14 +2887,7 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
   }
 
   #publishUsageChanges(observedForTurnId?: HostTurnId): void {
-    this.#publishUsage(this.#project().usage, observedForTurnId);
-  }
-
-  #publishUsage(nativeUsage: HostUsage | null, observedForTurnId?: HostTurnId): void {
-    const usage = withModernContextPressure(
-      nativeUsage,
-      this.#control.snapshot(this.#sessionId)?.[MODERN_CONTEXT_PRESSURE_KEY],
-    );
+    const usage = this.#readUsage();
     if (JSON.stringify(usage) !== JSON.stringify(this.#usage)) {
       this.#usage = usage;
       this.#emit({
@@ -2896,6 +2896,19 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
         ...(observedForTurnId ? { observedForTurnId } : {}),
       });
     }
+  }
+
+  #readUsage(): HostUsage | null {
+    const rows = this.#control.snapshot(this.#sessionId);
+    const tokenRow = rows?.[MODERN_TOKEN_USAGE_KEY];
+    // Absence clears native totals; malformed telemetry preserves the last valid observation.
+    this.#tokenUsage = tokenRow ? (parseModernTokenUsage(tokenRow) ?? this.#tokenUsage) : null;
+    const tokens: HostUsage = this.#tokenUsage ?? { tokenUsageUnknown: true };
+    const usage =
+      this.#latestCacheHitRatePercent === undefined
+        ? tokens
+        : { ...tokens, cacheHitRatePercent: this.#latestCacheHitRatePercent };
+    return withModernContextPressure(usage, rows?.[MODERN_CONTEXT_PRESSURE_KEY]);
   }
 
   /** `media` also resolves local media paths, which only displayed history needs. */

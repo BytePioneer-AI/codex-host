@@ -103,6 +103,38 @@
   font-size: 12px;
   line-height: 18px;
   cursor: default;
+  transform-origin: bottom center;
+}
+
+.panel[data-positioned="true"] {
+  animation: usagePanelEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.panel[data-leaving="true"] {
+  pointer-events: none;
+  animation: usagePanelExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+@keyframes usagePanelEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--dsw-enter-offset), 0) scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes usagePanelExit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, var(--dsw-enter-offset), 0) scale(0.98);
+  }
 }
 
 .panel header {
@@ -344,6 +376,31 @@
   background: var(--quota-color);
 }
 
+.creditBalanceFooter {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.creditBalanceFooter[data-has-windows] {
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.creditBalanceLabel {
+  color: color-mix(in srgb, currentColor 72%, transparent);
+}
+
+.creditBalanceValue {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .resetCreditsFooter {
   display: flex;
   flex-direction: column;
@@ -548,5 +605,16 @@
 @media (max-width: 640px) {
   .anchor {
     max-width: min(280px, 56vw);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel[data-positioned="true"],
+  .panel[data-leaving="true"] {
+    animation: none;
+  }
+
+  .resetCreditsUseButton {
+    transition: none;
   }
 }

@@ -44,19 +44,19 @@ async function readDesktopWorkspaceState(environment: NodeJS.ProcessEnv) {
     migration && typeof migration === "object"
       ? (migration as Record<string, Record<string, unknown>>)[scope]
       : undefined;
-  return { state, assigned, scope, aliases };
+  return { state, assigned, scope, aliases, local };
 }
 
 function workspaceSnapshot(
-  { state, assigned, scope, aliases }: Awaited<ReturnType<typeof readDesktopWorkspaceState>>,
+  { state, assigned, scope, aliases, local }: Awaited<ReturnType<typeof readDesktopWorkspaceState>>,
   nativeProjects?: ClientWorkspaceSnapshot["projects"],
 ): ClientWorkspaceSnapshot {
-  const ids = new Set(nativeProjects?.map((project) => project.id));
+  const nativeById = new Map(nativeProjects?.map((project) => [project.id, project]));
   const projectId = (id: unknown): string | undefined => {
-    if (typeof id !== "string") return undefined;
-    if (!nativeProjects || ids.has(id)) return id;
+    if (typeof id !== "string" || id === "") return undefined;
+    if (!nativeProjects || nativeById.has(id)) return id;
     const mapped = aliases?.[id];
-    return typeof mapped === "string" && ids.has(mapped) ? mapped : undefined;
+    return typeof mapped === "string" && nativeById.has(mapped) ? mapped : undefined;
   };
   const sectionProjects = Object.fromEntries(
     Object.entries(desktopSectionProjects(state)).map(([sectionId, projects]) => [
@@ -64,20 +64,30 @@ function workspaceSnapshot(
       projects.flatMap((id) => projectId(id) ?? []),
     ]),
   );
-  const rawPinnedProjects = state["pinned-project-ids"];
-  const pinnedProjects = Array.isArray(rawPinnedProjects)
-    ? [
-        ...new Set(
-          rawPinnedProjects.flatMap((id) => {
-            if (typeof id !== "string" || id === "") return [];
-            const resolved = projectId(id);
-            return resolved ? [resolved] : [];
-          }),
-        ),
-      ]
-    : undefined;
+  const pinnedProjects = desktopPinnedProjects(state, projectId);
+  // Use Desktop labels only for the same project and root when project/list still shows
+  // the folder name. A distinct native name may be a newer rename.
+  const labels = new Map<string, string | undefined>();
+  if (nativeProjects) {
+    for (const row of Object.values(local)) {
+      const parsed = clientWorkspaceSnapshotSchema.shape.projects.element.safeParse(row);
+      if (!parsed.success) continue;
+      const { id, name, rootPaths } = parsed.data;
+      const resolved = projectId(id);
+      const native = resolved && nativeById.get(resolved);
+      const root = rootPaths[0];
+      if (!native || !root || native.rootPaths[0] !== root || !name.trim()) continue;
+      if (native.name !== path.basename(root)) continue;
+      // Multiple legacy IDs can map to one native project. Don't guess between aliases.
+      labels.set(native.id, labels.has(native.id) ? undefined : name);
+    }
+  }
   return clientWorkspaceSnapshotSchema.parse({
-    projects: nativeProjects ?? desktopProjectDefinitions(state, scope),
+    projects:
+      nativeProjects?.map((project) => {
+        const name = labels.get(project.id);
+        return name ? { ...project, name } : project;
+      }) ?? desktopProjectDefinitions(state, scope),
     ...(nativeProjects ? { nativeProjects: true } : {}),
     assignments: Object.fromEntries(
       Object.entries(assigned).flatMap(([id, value]) => {
@@ -96,6 +106,37 @@ function workspaceSnapshot(
 
 const PROJECT_ITEM_PREFIX = "codex:project:";
 
+function desktopOwnerAtom(state: Record<string, unknown>, key: string): unknown {
+  const owner = state["electron-renderer-content-owner"];
+  const atoms = typeof owner === "string" ? state[`electron-owner-atoms:${owner}`] : undefined;
+  return atoms && typeof atoms === "object" && !Array.isArray(atoms)
+    ? (atoms as Record<string, unknown>)[key]
+    : undefined;
+}
+
+/** The sidebar orders pins, but only pinned-project-ids grants membership. */
+function desktopPinnedProjects(
+  state: Record<string, unknown>,
+  projectId: (id: unknown) => string | undefined,
+): string[] | undefined {
+  const pins = state["pinned-project-ids"];
+  if (!Array.isArray(pins)) return undefined;
+  const remaining = new Set<string>();
+  for (const raw of pins) {
+    const id = projectId(raw);
+    if (id) remaining.add(id);
+  }
+  const order = desktopOwnerAtom(state, "unified-sidebar-pinned-order-v1");
+  if (!Array.isArray(order)) return [...remaining];
+  const ordered: string[] = [];
+  for (const key of order) {
+    if (typeof key !== "string" || !key.startsWith(PROJECT_ITEM_PREFIX)) continue;
+    const id = projectId(key.slice(PROJECT_ITEM_PREFIX.length));
+    if (id && remaining.delete(id)) ordered.push(id);
+  }
+  return [...ordered, ...remaining];
+}
+
 /**
  * Projects in each Desktop custom section, keyed by the section's official ID.
  *
@@ -109,9 +150,7 @@ const PROJECT_ITEM_PREFIX = "codex:project:";
 function desktopSectionProjects(state: Record<string, unknown>): Record<string, string[]> {
   const record = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
-  const owner = state["electron-renderer-content-owner"];
-  const atoms = typeof owner === "string" ? state[`electron-owner-atoms:${owner}`] : undefined;
-  const accounts = record(atoms) ? atoms["sidebar-custom-sections-v3"] : undefined;
+  const accounts = desktopOwnerAtom(state, "sidebar-custom-sections-v3");
   const sections: Record<string, string[]> = Object.create(null);
   if (!record(accounts)) return sections;
   for (const account of Object.values(accounts)) {

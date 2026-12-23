@@ -7,6 +7,10 @@ import { RemoteError, type RemoteResult } from "@deepseek-ai/dsh-typert-protocol
 import { canUploadGroupAttachments, setGroupAttachmentsEnabled } from "../src/client/groups/api.ts";
 import { resolveGroupFileImageUrl } from "../src/client/groups/GroupTimeline.tsx";
 import {
+  estimateGroupMessageSize,
+  groupRowSizeCache,
+} from "../src/client/groups/use-group-timeline-scroll.ts";
+import {
   GroupFileOpenTimeoutError,
   GroupSidebarUnavailableError,
   openGroupMemorySidebar,
@@ -15,7 +19,11 @@ import {
   resolveGroupWorkspaceSessionId,
   waitForSidebarMounted,
 } from "../src/client/groups/open-file.ts";
-import { parseThreadIdFromMemoryLink } from "../src/client/groups/GroupSharedMemoryView.tsx";
+import {
+  parseThreadIdFromMemoryLink,
+  resolveMemoryThreadLink,
+} from "../src/client/groups/GroupSharedMemoryView.tsx";
+import { resolveThreadLinkSessionId } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { GROUP_MEMORY_TAB_KIND } from "../src/client/groups/register-group-memory-sidebar.tsx";
 import { GroupStore } from "../src/client/groups/store.ts";
 
@@ -306,11 +314,12 @@ describe("openGroupWorkspaceFile", () => {
     );
   });
 
-  it("opens directories in the Files sidebar tab after switching to the member session", async () => {
+  it("opens trailing-slash directories in the Files sidebar tab after switching to the member session", async () => {
     const room = makeRoom();
     const mounted = createSnapshotStore<SessionId | undefined>(undefined);
     const openTabIn = vi.fn();
     const openResourceIn = vi.fn();
+    const stat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
     const jumpToMemberThread = vi.fn((_roomId: string, threadId: string) => {
       mounted.set(threadId as SessionId);
     });
@@ -321,20 +330,58 @@ describe("openGroupWorkspaceFile", () => {
         getSessionCwd: () => "/workspace/member-a",
         jumpToMemberThread,
         openNativeThread: vi.fn(),
-        workspaceFiles: {
-          stat: async (_sid, target) => directoryStat(target),
-        },
+        workspaceFiles: { stat },
         openWorkspacePath: vi.fn(),
         getSidebarRight: () => ({ mounted, openTabIn, openResourceIn }),
       },
-      "docs/guides",
+      "docs/guides/",
       { threadId: "thread-member-1" },
     );
 
+    expect(stat).not.toHaveBeenCalled();
     expect(openTabIn).toHaveBeenCalledWith(sessionId, "files", {
-      params: { directory: "docs/guides" },
+      params: { directory: "docs/guides/" },
     });
     expect(openResourceIn).not.toHaveBeenCalled();
+  });
+
+  it("opens remote image links immediately without waiting for workspaceFiles.stat", async () => {
+    const room = makeRoom({
+      remote: {
+        peerId: "peer-1",
+        peerName: "Remote",
+        roomId: "remote-room-1",
+        filePreview: true,
+      },
+    });
+    const mounted = createSnapshotStore<SessionId | undefined>(sessionId);
+    const ready = createSnapshotStore<SessionId | undefined>(sessionId);
+    const openTabIn = vi.fn();
+    const openResourceIn = vi.fn();
+    const stat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
+
+    await openGroupWorkspaceFile(
+      {
+        getActiveRoom: () => room,
+        getSessionCwd: () => "/remote/repo",
+        selectGroupSidebarSession: vi.fn(),
+        jumpToMemberThread: vi.fn(),
+        openNativeThread: vi.fn(),
+        workspaceFiles: { stat },
+        openWorkspacePath: vi.fn(),
+        getSidebarRight: () => ({ mounted, ready, openTabIn, openResourceIn }),
+        isNavigationCancelled: () => false,
+      },
+      "before.png",
+      { threadId: sessionId },
+    );
+
+    expect(stat).not.toHaveBeenCalled();
+    expect(openResourceIn).toHaveBeenCalledWith(
+      sessionId,
+      `dsh-resource://file/session/${sessionId}/before.png`,
+      undefined,
+    );
   });
 
   it("resolves workspace path and calls openWorkspacePath for external and reveal actions without leaving the room", async () => {
@@ -668,7 +715,8 @@ describe("openGroupWorkspaceFile", () => {
       undefined,
     );
 
-    // Directory link opens Files tab in-place inside Group Chat.
+    // Trailing-slash directory link opens Files tab in-place inside Group Chat without calling stat.
+    const neverStat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
     await openGroupWorkspaceFile(
       {
         getActiveRoom: () => room,
@@ -676,18 +724,17 @@ describe("openGroupWorkspaceFile", () => {
         selectGroupSidebarSession,
         jumpToMemberThread,
         openNativeThread,
-        workspaceFiles: {
-          stat: async (_sid, target) => directoryStat(target),
-        },
+        workspaceFiles: { stat: neverStat },
         openWorkspacePath: vi.fn(),
         getSidebarRight: () => ({ mounted, ready, openTabIn, openResourceIn }),
         isNavigationCancelled: () => false,
       },
-      "src/components",
+      "src/components/",
       { threadId: "thread-worktree" },
     );
+    expect(neverStat).not.toHaveBeenCalled();
     expect(openTabIn).toHaveBeenCalledWith("thread-worktree", "files", {
-      params: { directory: "src/components" },
+      params: { directory: "src/components/" },
     });
 
     // Switching to another group room mid-flight cancels silently.
@@ -1241,5 +1288,60 @@ describe("openGroupWorkspaceFile", () => {
     expect(parseThreadIdFromMemoryLink("thread://session-42#top")).toBe("session-42");
     expect(parseThreadIdFromMemoryLink("https://example.com/docs")).toBeUndefined();
     expect(parseThreadIdFromMemoryLink("codex://threads/nested/path")).toBeUndefined();
+
+    const peerC = "remote-peer:peer-c";
+    const peerD = "remote-peer:peer-d";
+    const expectedPeerCChild = resolveThreadLinkSessionId("codex://threads/child-1", peerC);
+    const expectedPeerDChild = resolveThreadLinkSessionId("codex://threads/child-d", peerD);
+    expect(expectedPeerCChild).toMatch(/^web-remote:/u);
+    expect(expectedPeerDChild).toMatch(/^web-remote:/u);
+
+    expect(resolveMemoryThreadLink("codex://threads/child-1", peerC)).toBe(expectedPeerCChild);
+    expect(resolveMemoryThreadLink("thread://child-1", peerC)).toBe(expectedPeerCChild);
+    expect(
+      resolveMemoryThreadLink(`thread://child-d?hostId=${encodeURIComponent(peerD)}`, peerC),
+    ).toBe(expectedPeerDChild);
+    expect(resolveMemoryThreadLink("thread://local-1?hostId=local", peerC)).toBe("local-1");
+    expect(resolveMemoryThreadLink("thread://bad?hostId=evil", peerC)).toBeUndefined();
+    expect(resolveMemoryThreadLink("codex://threads/thr_abc123?foo=1", "local")).toBe("thr_abc123");
+    expect(resolveMemoryThreadLink("thread://session-42#top", "local")).toBe("session-42");
+    expect(
+      resolveMemoryThreadLink(`thread://child-d?hostId=${encodeURIComponent(peerD)}`, "local"),
+    ).toBe(expectedPeerDChild);
+  });
+
+  it("estimates content-aware group message heights and retains measured heights across room switches", () => {
+    const shortMsg = {
+      roomId: "room-1",
+      seq: 1,
+      messageId: "m-1",
+      senderType: "user" as const,
+      content: "Hi",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    };
+    const longMsg = {
+      ...shortMsg,
+      seq: 2,
+      messageId: "m-2",
+      senderType: "agent" as const,
+      replyToSeq: 1,
+      content: Array.from({ length: 18 }, (_, i) => `Line ${String(i + 1)} of analysis`).join("\n"),
+    };
+    expect(estimateGroupMessageSize(longMsg)).toBeGreaterThan(estimateGroupMessageSize(shortMsg));
+
+    groupRowSizeCache.clear();
+    groupRowSizeCache.capture(
+      "room-1",
+      748,
+      new Map([
+        ["room-1:m-1", 84],
+        ["room-1:m-2", 412.5],
+      ]),
+    );
+    expect(groupRowSizeCache.getSize("room-1", "m-2", 748)).toBe(412.5);
+    expect(groupRowSizeCache.getSize("room-1", "m-2", 390)).toBeUndefined();
+    groupRowSizeCache.clear();
   });
 });

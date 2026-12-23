@@ -91,11 +91,9 @@
   width: min(340px, calc(100vw - 24px));
   max-height: 380px;
   overflow: hidden;
-  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
   border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 55%, transparent);
-  border-radius: 8px;
-  box-shadow: var(--dsw-shadow-lv3, 0 10px 28px rgba(0, 0, 0, 0.14));
-  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+  border-radius: var(--dsw-radius-md);
+  box-shadow: var(--dsw-elevation-prominent);
 }
 
 .searchRow {
@@ -418,5 +416,22 @@
   .iconButton {
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .branchButton,
+  .searchInput,
+  .createInput,
+  .createActionRow,
+  .branchItem,
+  .syncButton,
+  .iconButton {
+    transition: none;
+  }
+
+  .spin,
+  .pulse {
+    animation: none;
   }
 }

@@ -13,6 +13,8 @@ import {
 import {
   type WebImages,
   inspectImage,
+  isReadableLocalImagePath,
+  normalizeLocalImagePath,
   readImageFile,
   readImageFileAsync,
   WEB_IMAGE_LIMITS,
@@ -48,20 +50,6 @@ interface CachedPathInspection {
 const MAX_INSPECTED_PATHS = 256;
 const PREWARM_CONCURRENCY = 4;
 
-function normalizeLocalPath(path: string): string {
-  return process.platform === "win32" ? path.replace(/^\/(?=[A-Za-z]:[/\\])/u, "") : path;
-}
-
-function isSafePrewarmPath(path: string): boolean {
-  return (
-    isAbsolute(path) &&
-    !path.startsWith("\\\\") &&
-    !path.startsWith("//") &&
-    !/[\u0000-\u001f\u007f]/u.test(path) &&
-    !path.split(/[\\/]/u).includes("..")
-  );
-}
-
 function statMatchesInspection(
   info: { isFile(): boolean; ino: number; mtimeMs: number; ctimeMs: number; size: number },
   cached: CachedPathInspection,
@@ -84,6 +72,7 @@ export class ChAttachments {
   constructor(
     private readonly images: WebImages,
     private readonly files?: WebFiles,
+    private readonly nativeViewCwd?: (threadId: string) => string | undefined,
   ) {}
 
   private rememberInspectedPath(path: string, entry: CachedPathInspection): void {
@@ -109,12 +98,15 @@ export class ChAttachments {
     this.inspectedPaths.delete(path);
   }
 
-  private async bytesAsync(source: NativeImageSource): Promise<ReturnType<typeof inspectImage>> {
+  private async bytesAsync(
+    source: NativeImageSource,
+    nativeViewCwd?: string,
+  ): Promise<ReturnType<typeof inspectImage>> {
     const path = imagePath(source);
     if (path !== undefined) {
       const owned = this.images.idForPath(path);
       if (owned) return this.images.readBytes(owned);
-      return inspectImage(await readImageFileAsync(path));
+      return inspectImage(await readImageFileAsync(path, { nativeViewCwd }));
     }
     return this.bytes(source);
   }
@@ -125,8 +117,7 @@ export class ChAttachments {
    */
   async prewarm(threadId: string, turns: readonly ChTurn[]): Promise<void> {
     const tasks: Array<
-      | { kind: "user"; path: string }
-      | { kind: "imageView"; path: string; observationId: string; attachmentId: string }
+      { kind: "user"; path: string } | { kind: "imageView"; path: string; attachmentId: string }
     > = [];
     const seenUserPaths = new Set<string>();
     const seenViewIds = new Set<string>();
@@ -147,7 +138,7 @@ export class ChAttachments {
           const attachmentId = this.id(threadId, { path }, observationId);
           if (this.viewedImages.has(attachmentId) || seenViewIds.has(attachmentId)) continue;
           seenViewIds.add(attachmentId);
-          tasks.push({ kind: "imageView", path, observationId, attachmentId });
+          tasks.push({ kind: "imageView", path, attachmentId });
         }
       }
     }
@@ -157,19 +148,40 @@ export class ChAttachments {
       while (index < tasks.length) {
         const task = tasks[index++];
         if (!task) break;
-        const normalizedPath = normalizeLocalPath(task.path);
-        if (!isSafePrewarmPath(normalizedPath)) {
-          this.invalidatePathCache(task.path);
+        const normalizedPath = normalizeLocalImagePath(task.path);
+        if (!isReadableLocalImagePath(normalizedPath)) {
+          if (task.kind === "user") this.invalidatePathCache(task.path);
           continue;
         }
         try {
+          if (task.kind === "imageView") {
+            // A viewed image is scoped to one observation. Never warm user paths with it.
+            const owned = this.images.idForPath(task.path);
+            const bytes = await readImageFileAsync(task.path, {
+              nativeViewCwd: owned ? undefined : this.nativeViewCwd?.(threadId),
+            });
+            const inspected = inspectImage(bytes);
+            if (owned && inspected.ref.attachmentId !== owned) continue;
+            if (!this.viewedImages.has(task.attachmentId)) {
+              this.rememberImageView(
+                {
+                  ...inspected.ref,
+                  attachmentId: task.attachmentId,
+                  name: basename(task.path.replaceAll("\\", "/")),
+                  fingerprint: inspected.leaf,
+                },
+                inspected.bytes,
+              );
+            }
+            continue;
+          }
           const info = await statAsync(normalizedPath);
           if (!info.isFile()) {
             this.invalidatePathCache(task.path);
             continue;
           }
           const cached = this.inspectedPaths.get(task.path);
-          if (task.kind === "user" && cached && statMatchesInspection(info, cached)) {
+          if (cached && statMatchesInspection(info, cached)) {
             this.rememberInspectedPath(task.path, cached);
             this.rememberFreshPrewarmedPath(task.path, cached);
             continue;
@@ -187,20 +199,8 @@ export class ChAttachments {
           };
           this.rememberInspectedPath(task.path, entry);
           this.rememberFreshPrewarmedPath(task.path, entry);
-          if (task.kind === "imageView" && !this.viewedImages.has(task.attachmentId)) {
-            const label = basename(task.path.replaceAll("\\", "/"));
-            this.rememberImageView(
-              {
-                ...inspected.ref,
-                attachmentId: task.attachmentId,
-                name: label,
-                fingerprint: inspected.leaf,
-              },
-              inspected.bytes,
-            );
-          }
         } catch {
-          this.invalidatePathCache(task.path);
+          if (task.kind === "user") this.invalidatePathCache(task.path);
         }
       }
     };
@@ -224,12 +224,15 @@ export class ChAttachments {
     return `ch-image:${hash(JSON.stringify([threadId, key]))}`;
   }
 
-  private bytes(source: NativeImageSource): ReturnType<typeof inspectImage> {
+  private bytes(
+    source: NativeImageSource,
+    nativeViewCwd?: string,
+  ): ReturnType<typeof inspectImage> {
     const path = imagePath(source);
     if (path !== undefined) {
       const owned = this.images.idForPath(path);
       if (owned) return this.images.readBytes(owned);
-      return inspectImage(readImageFile(path));
+      return inspectImage(readImageFile(path, nativeViewCwd));
     }
     if (!("url" in source)) return unavailable();
     // Never fetch HTTP/HTTPS, app: or blob: URLs from the server (including SSRF targets).
@@ -264,7 +267,7 @@ export class ChAttachments {
       if (prewarmed) {
         let fresh = false;
         try {
-          const info = statSync(normalizeLocalPath(path));
+          const info = statSync(normalizeLocalImagePath(path));
           fresh = statMatchesInspection(info, prewarmed);
         } catch {
           fresh = false;
@@ -290,7 +293,10 @@ export class ChAttachments {
       height: 64,
     };
     try {
-      const image = this.bytes(source);
+      const image = this.bytes(
+        source,
+        observationId === undefined ? undefined : this.nativeViewCwd?.(threadId),
+      );
       const ref = { ...image.ref, attachmentId, name: label, fingerprint: image.leaf };
       if (observationId !== undefined) this.rememberImageView(ref, image.bytes);
       return ref;
@@ -363,7 +369,12 @@ export class ChAttachments {
       const captured = this.viewedImages.get(attachmentId);
       if (captured?.ref.fingerprint === expected.fingerprint)
         return { attachment: expected, data: captured.bytes.toString("base64") };
-      return this.readSource(imageView, expected, attachmentId);
+      return this.readSource(
+        imageView,
+        expected,
+        attachmentId,
+        this.nativeViewCwd?.(view.thread.id),
+      );
     }
     const history = this.tryReadInputs(
       view.thread.id,
@@ -408,7 +419,12 @@ export class ChAttachments {
       const captured = this.viewedImages.get(attachmentId);
       if (captured?.ref.fingerprint === expected.fingerprint)
         return { attachment: expected, data: captured.bytes.toString("base64") };
-      return this.readSourceAsync(imageView, expected, attachmentId);
+      return this.readSourceAsync(
+        imageView,
+        expected,
+        attachmentId,
+        this.nativeViewCwd?.(view.thread.id),
+      );
     }
     const history = await this.tryReadInputsAsync(
       view.thread.id,
@@ -442,9 +458,10 @@ export class ChAttachments {
     source: NativeImageSource,
     expected: ImageRef,
     attachmentId: string,
+    nativeViewCwd?: string,
   ): Promise<{ attachment: ImageRef; data: string }> {
     try {
-      const image = await this.bytesAsync(source);
+      const image = await this.bytesAsync(source, nativeViewCwd);
       if (expected.fingerprint && expected.fingerprint !== image.leaf) {
         const path = imagePath(source);
         if (path !== undefined) this.invalidatePathCache(path);
@@ -521,9 +538,10 @@ export class ChAttachments {
     source: NativeImageSource,
     expected: ImageRef,
     attachmentId: string,
+    nativeViewCwd?: string,
   ): { attachment: ImageRef; data: string } {
     try {
-      const image = this.bytes(source);
+      const image = this.bytes(source, nativeViewCwd);
       if (expected.fingerprint && expected.fingerprint !== image.leaf) {
         const path = imagePath(source);
         if (path !== undefined) this.invalidatePathCache(path);

@@ -7,11 +7,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CODEXHOST_CNB_LATEST_MANIFEST_URL,
-  CODEXHOST_LATEST_RELEASE_URL,
+  CODEXHOST_GITHUB_LATEST_MANIFEST_URL,
   downloadArtifact,
+  fetchLatestGitHubManifestRelease,
   fetchLatestRelease,
   fetchWithAllowedRedirects,
+  isAllowedGitHubStaticHost,
   parseCnbReleaseManifest,
+  parseReleaseManifest,
   reportReleaseDownload,
   selectInstallerReleaseArtifact,
   stageArtifact,
@@ -176,6 +179,7 @@ describe("safe redirect fetch whitelist", () => {
   it.each([
     ["HTTP downgrade", "http://release-assets.githubusercontent.com/file.dmg"],
     ["evil suffix host", "https://evilgithubusercontent.com/file.dmg"],
+    ["arbitrary githubusercontent subdomain", "https://evil.githubusercontent.com/file.dmg"],
     ["evil github subdomain", "https://evil.github.com/file.dmg"],
     ["cross-provider redirect GitHub -> CNB", "https://asset.cnb.cool/file.dmg"],
   ])("rejects %s during GitHub redirect following", async (_label, targetLocation) => {
@@ -208,6 +212,28 @@ describe("safe redirect fetch whitelist", () => {
     ).rejects.toThrow("exceeded 5 redirects");
     expect(fetchImpl).toHaveBeenCalledTimes(6);
   });
+
+  it("restricts isAllowedGitHubStaticHost to known GitHub release/static CDN hosts and excludes api.github.com", () => {
+    for (const allowed of [
+      "github.com",
+      "codeload.github.com",
+      "raw.githubusercontent.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "github-releases.githubusercontent.com",
+    ]) {
+      expect(isAllowedGitHubStaticHost(allowed)).toBe(true);
+    }
+    for (const disallowed of [
+      "api.github.com",
+      "evil.github.com",
+      "evil.githubusercontent.com",
+      "gist.githubusercontent.com",
+      "cnb.cool",
+    ]) {
+      expect(isAllowedGitHubStaticHost(disallowed)).toBe(false);
+    }
+  });
 });
 
 describe("CNB manifest parsing and dual-source version discovery", () => {
@@ -226,6 +252,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     expect(selected.source).toEqual({
       url: "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       alternateUrls: [
+        "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
         "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       ],
       sha256: manifest.assets[0]!.sha256,
@@ -261,9 +288,11 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
           status: 200,
         });
       }
-      if (url === CODEXHOST_LATEST_RELEASE_URL) {
+      if (url === CODEXHOST_GITHUB_LATEST_MANIFEST_URL) {
         await new Promise((resolve) => setTimeout(resolve, 35));
-        return new Response(JSON.stringify(githubReleasePayload("1.3.0")), { status: 200 });
+        return new Response(JSON.stringify(cnbManifest({ tagName: "v1.3.0", version: "1.3.0" })), {
+          status: 200,
+        });
       }
       throw new Error(`unexpected URL: ${url}`);
     }) as unknown as typeof fetch;
@@ -275,7 +304,14 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     });
     expect(release.version).toBe("1.3.0");
     expect(release.discoverySource).toBe("github");
+    expect(fetchImpl.mock.calls.some(([input]) => String(input).includes("api.github.com"))).toBe(
+      false,
+    );
+    expect(release.assets[0]?.downloadUrl).toBe(
+      "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
+    );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });
@@ -283,8 +319,10 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
   it("symmetrically waits for CNB when GitHub responds first with an older version", async () => {
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
-      if (url === CODEXHOST_LATEST_RELEASE_URL) {
-        return new Response(JSON.stringify(githubReleasePayload("1.2.0")), { status: 200 });
+      if (url === CODEXHOST_GITHUB_LATEST_MANIFEST_URL) {
+        return new Response(JSON.stringify(cnbManifest({ tagName: "v1.2.0", version: "1.2.0" })), {
+          status: 200,
+        });
       }
       if (url === CODEXHOST_CNB_LATEST_MANIFEST_URL) {
         await new Promise((resolve) => setTimeout(resolve, 35));
@@ -306,6 +344,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });
@@ -317,7 +356,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       if (url === CODEXHOST_CNB_LATEST_MANIFEST_URL) {
         return new Response(JSON.stringify(cnbManifest()), { status: 200 });
       }
-      if (url === CODEXHOST_LATEST_RELEASE_URL) {
+      if (url === CODEXHOST_GITHUB_LATEST_MANIFEST_URL) {
         return new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => {
             githubAborted = true;
@@ -340,8 +379,46 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
+  });
+
+  it("preserves both GitHub and CNB underlying causes (redacted) when all discovery sources fail", async () => {
+    const githubError = new TypeError("fetch failed", {
+      cause: Object.assign(
+        new Error("unable to verify the first certificate via http://user:pass@proxy.corp:8080"),
+        { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" },
+      ),
+    });
+    const cnbError = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7890"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+
+    await expect(
+      fetchLatestRelease({
+        r2Mirror: false,
+        fetchGitHub: async () => {
+          throw githubError;
+        },
+        fetchCnb: async () => {
+          throw cnbError;
+        },
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      expect(message).toContain("GitHub:");
+      expect(message).toContain("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+      expect(message).toContain("CNB:");
+      expect(message).toContain("ECONNREFUSED");
+      expect(message).toContain("http://proxy.corp:8080");
+      expect(message).not.toContain("user:pass");
+      expect(message.length).toBeLessThanOrEqual(500);
+      return true;
+    });
   });
 
   it("preserves an already-received CNB candidate when overall timeoutMs fires, while still honoring user cancellation", async () => {
@@ -387,9 +464,11 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
           status: 200,
         });
       }
-      if (url === CODEXHOST_LATEST_RELEASE_URL) {
+      if (url === CODEXHOST_GITHUB_LATEST_MANIFEST_URL) {
         await new Promise((resolve) => setTimeout(resolve, 40));
-        return new Response(JSON.stringify(githubReleasePayload("1.3.0")), { status: 200 });
+        return new Response(JSON.stringify(cnbManifest({ tagName: "v1.3.0", version: "1.3.0" })), {
+          status: 200,
+        });
       }
       throw new Error(`unexpected URL: ${url}`);
     }) as unknown as typeof fetch;
@@ -402,6 +481,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     expect(release.version).toBe("1.3.0");
     expect(release.assets[0]?.downloadUrl).toContain("https://github.com/");
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });
@@ -519,6 +599,107 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       githubRepo: "someone/fork",
     });
     expect(selected.source.alternateUrls).toBeUndefined();
+  });
+
+  it("does not attach official CNB alternateDownloadUrls when parsing manifest for a custom GitHub repository", () => {
+    const parsed = parseReleaseManifest(cnbManifest(), {
+      primarySource: "github",
+      githubRepo: "someone/fork",
+    });
+    expect(parsed.releaseNotesUrl).toBe("https://github.com/someone/fork/releases/tag/v1.3.0");
+    expect(parsed.assets[0]?.downloadUrl).toBe(
+      "https://github.com/someone/fork/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
+    );
+    expect(parsed.assets[0]?.alternateDownloadUrls).toBeUndefined();
+  });
+
+  it("follows GitHub static redirects, recovers from transient 404 via HEAD latest, and blocks api.github.com redirects", async () => {
+    const manifest = cnbManifest({ tagName: "v1.4.0", version: "1.4.0" });
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === CODEXHOST_GITHUB_LATEST_MANIFEST_URL) {
+        return new Response(null, { status: 404 });
+      }
+      if (
+        url === "https://github.com/BytePioneer-AI/codex-host/releases/latest" &&
+        init?.method === "HEAD"
+      ) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.4.0" },
+        });
+      }
+      if (
+        url ===
+        "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.4.0/release-manifest.json"
+      ) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location: "https://release-assets.githubusercontent.com/blobs/release-manifest.json",
+          },
+        });
+      }
+      if (url === "https://release-assets.githubusercontent.com/blobs/release-manifest.json") {
+        return new Response(JSON.stringify(manifest), { status: 200 });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const release = await fetchLatestGitHubManifestRelease({ fetch: fetchImpl });
+    expect(release.version).toBe("1.4.0");
+    expect(release.assets[0]?.downloadUrl).toBe(
+      "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.4.0/codexhost-1.3.0-macos-arm64.dmg",
+    );
+
+    const apiBounceFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: "https://api.github.com/repos/BytePioneer-AI/codex-host/releases/latest",
+          },
+        }),
+    ) as unknown as typeof fetch;
+    await expect(fetchLatestGitHubManifestRelease({ fetch: apiBounceFetch })).rejects.toThrow(
+      "not allowed for github-static",
+    );
+
+    const oversizedFetch = vi.fn(
+      async () => new Response("x".repeat(600 * 1024), { status: 200 }),
+    ) as unknown as typeof fetch;
+    await expect(fetchLatestGitHubManifestRelease({ fetch: oversizedFetch })).rejects.toThrow(
+      "exceeded maximum size",
+    );
+  });
+
+  it("refuses cross-mirror alternate download URLs when GitHub and CNB disagree on same-version SHA-256", async () => {
+    const ghManifest = cnbManifest({
+      tagName: "v1.3.0",
+      version: "1.3.0",
+      assets: [{ name: "codexhost-1.3.0-macos-arm64.dmg", size: 100, sha256: "a".repeat(64) }],
+    });
+    const cnbConflict = cnbManifest({
+      tagName: "v1.3.0",
+      version: "1.3.0",
+      assets: [{ name: "codexhost-1.3.0-macos-arm64.dmg", size: 100, sha256: "b".repeat(64) }],
+    });
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === CODEXHOST_GITHUB_LATEST_MANIFEST_URL) {
+        return new Response(JSON.stringify(ghManifest), { status: 200 });
+      }
+      if (url === CODEXHOST_CNB_LATEST_MANIFEST_URL) {
+        return new Response(JSON.stringify(cnbConflict), { status: 200 });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const release = await fetchLatestRelease({ fetch: fetchImpl, freshnessWaitMs: 200 });
+    expect(release.version).toBe("1.3.0");
+    expect(release.discoverySource).toBe("github");
+    expect(release.assets[0]?.digest).toBe(`sha256:${"a".repeat(64)}`);
+    expect(release.assets[0]?.alternateDownloadUrls).toBeUndefined();
   });
 });
 

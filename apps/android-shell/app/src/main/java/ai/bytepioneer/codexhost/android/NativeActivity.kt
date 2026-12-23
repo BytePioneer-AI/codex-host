@@ -12,12 +12,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import ai.bytepioneer.codexhost.android.core.ImeInsetsAnimatorState
 import ai.bytepioneer.codexhost.android.core.SystemBarAppearancePolicy
 
 internal abstract class NativeActivity : AppCompatActivity() {
-    protected val store by lazy { HostStore(this) }
+    protected val store by lazy { HostStore.getInstance(applicationContext) }
     protected val uiExecutor by lazy { ContextCompat.getMainExecutor(this) }
 
     protected fun isSystemNightMode(): Boolean =
@@ -63,23 +65,88 @@ internal abstract class NativeActivity : AppCompatActivity() {
         val initialRootRight = root.paddingRight
         val initialTop = topView.paddingTop
         val initialBottom = bottomView.paddingBottom
+        val baseTypes = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        val allTypes = baseTypes or if (includeIme) WindowInsetsCompat.Type.ime() else 0
+        val imeState = if (includeIme) ImeInsetsAnimatorState() else null
+
+        fun applyBottomInset(bottomInset: Int) {
+            val targetBottom = initialBottom + bottomInset
+            if (bottomView.paddingBottom != targetBottom) {
+                bottomView.updatePadding(bottom = targetBottom)
+            }
+        }
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val types = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
-                if (includeIme) WindowInsetsCompat.Type.ime() else 0
-            val safe = insets.getInsets(types)
-            root.updatePadding(
-                left = initialRootLeft + safe.left,
-                right = initialRootRight + safe.right,
-            )
-            topView.updatePadding(top = initialTop + safe.top)
-            bottomView.updatePadding(bottom = initialBottom + safe.bottom)
+            val safe = insets.getInsets(allTypes)
+            val targetLeft = initialRootLeft + safe.left
+            val targetRight = initialRootRight + safe.right
+            if (root.paddingLeft != targetLeft || root.paddingRight != targetRight) {
+                root.updatePadding(left = targetLeft, right = targetRight)
+            }
+            val targetTop = initialTop + safe.top
+            if (topView.paddingTop != targetTop) {
+                topView.updatePadding(top = targetTop)
+            }
+            val bottomToApply = if (imeState != null) {
+                imeState.onApplyWindowInsets(safe.bottom)
+            } else {
+                safe.bottom
+            }
+            if (bottomToApply != null) {
+                applyBottomInset(bottomToApply)
+            }
             // The native container has applied these insets; do not let WebView apply them again.
             WindowInsetsCompat.CONSUMED
         }
+
+        if (imeState != null) {
+            ViewCompat.setWindowInsetsAnimationCallback(
+                root,
+                object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_STOP) {
+                    override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                        imeState.onAnimationPrepare(
+                            isImeAnimation = (animation.typeMask and WindowInsetsCompat.Type.ime()) != 0,
+                        )
+                    }
+
+                    override fun onProgress(
+                        insets: WindowInsetsCompat,
+                        runningAnimations: List<WindowInsetsAnimationCompat>,
+                    ): WindowInsetsCompat {
+                        val hasImeAnimation = runningAnimations.any {
+                            (it.typeMask and WindowInsetsCompat.Type.ime()) != 0
+                        }
+                        val safe = insets.getInsets(allTypes)
+                        imeState.onAnimationProgress(safe.bottom, hasImeAnimation)?.let(::applyBottomInset)
+                        return insets
+                    }
+
+                    override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                        val isImeAnimation = (animation.typeMask and WindowInsetsCompat.Type.ime()) != 0
+                        val settled = imeState.onAnimationEnd(isImeAnimation)
+                        if (settled != null) {
+                            applyBottomInset(settled)
+                        } else if (isImeAnimation && !imeState.isAnimating) {
+                            ViewCompat.getRootWindowInsets(root)?.getInsets(allTypes)?.bottom?.let(::applyBottomInset)
+                        }
+                    }
+                },
+            )
+        }
     }
 
-    protected fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+    internal fun hideImeIfVisible(targetView: View = window.decorView) {
+        val imeVisible = ViewCompat.getRootWindowInsets(targetView)?.isVisible(WindowInsetsCompat.Type.ime())
+        if (imeVisible != false) {
+            WindowCompat.getInsetsController(window, targetView).hide(WindowInsetsCompat.Type.ime())
+        }
+    }
+
+    private val notificationSettings = NotificationSettingsDialog(this)
+
+    internal fun showNotificationSettings() = notificationSettings.show()
+
+    internal fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     internal fun tell(text: Int) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 

@@ -1,10 +1,114 @@
 import { createHash, timingSafeEqual, X509Certificate } from "node:crypto";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { isIP } from "node:net";
-import { connect as tlsConnect } from "node:tls";
+import { globalAgent as httpGlobalAgent, request as httpRequest } from "node:http";
+import { globalAgent as httpsGlobalAgent, request as httpsRequest } from "node:https";
+import { connect as netConnect, isIP } from "node:net";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import type { ClientOptions } from "ws";
 import { webRelayPinSchema, webRelayUrlSchema } from "@codexhost/shared-contracts";
+
+export type RelayV2TransportMode = "direct" | "proxy";
+
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+}
+
+function matchesNoProxy(parsed: URL, noProxyRaw: string): boolean {
+  if (!noProxyRaw.trim()) return false;
+  const host = stripIpv6Brackets(parsed.hostname.toLowerCase());
+  const isSecure = parsed.protocol === "https:" || parsed.protocol === "wss:";
+  const port = parsed.port || (isSecure ? "443" : "80");
+  const hostIsIp = isIP(host) !== 0;
+
+  for (const rawEntry of noProxyRaw.split(",")) {
+    const entry = rawEntry.trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === "*") return true;
+
+    let patternHost = entry;
+    let patternPort: string | undefined;
+    if (entry.startsWith("[")) {
+      const match = /^\[([^\]]+)\](?::(\d+))?$/u.exec(entry);
+      if (!match) continue;
+      patternHost = match[1]!;
+      patternPort = match[2];
+    } else {
+      const colonIdx = entry.lastIndexOf(":");
+      if (colonIdx > 0 && entry.indexOf(":") === colonIdx) {
+        const candidatePort = entry.slice(colonIdx + 1);
+        if (/^\d+$/u.test(candidatePort)) {
+          patternHost = entry.slice(0, colonIdx);
+          patternPort = candidatePort;
+        }
+      }
+    }
+
+    if (patternPort !== undefined && patternPort !== port) continue;
+    const barePattern = patternHost.replace(/^\.+/u, "");
+    if (!barePattern) continue;
+    if (host === barePattern) return true;
+    if (!hostIsIp && isIP(barePattern) === 0 && host.endsWith(`.${barePattern}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `true` only when Node's built-in env proxy mode (`NODE_USE_ENV_PROXY=1`) is enabled,
+ * a non-empty proxy URL is configured for the target scheme, and the target host is not excluded
+ * by `no_proxy`/`NO_PROXY`. Never mutates `process.env`.
+ */
+export function isEnvProxyActiveForUrl(
+  rawUrl: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  if (env.NODE_USE_ENV_PROXY !== "1") return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+
+  let proxyUrl: string | undefined;
+  if (parsed.protocol === "https:" || parsed.protocol === "wss:") {
+    proxyUrl = env.https_proxy || env.HTTPS_PROXY;
+  } else if (parsed.protocol === "http:" || parsed.protocol === "ws:") {
+    proxyUrl = env.http_proxy || env.HTTP_PROXY;
+  } else {
+    return false;
+  }
+  if (!proxyUrl || proxyUrl.trim().length === 0) return false;
+
+  const noProxy = env.no_proxy || env.NO_PROXY || "";
+  if (matchesNoProxy(parsed, noProxy)) return false;
+  return true;
+}
+
+/**
+ * Direct socket options that bypass Node's env proxy agent without mutating `process.env`,
+ * preserving full default TLS certificate verification (`rejectUnauthorized: true`).
+ */
+export function createDirectConnectionOptions(parsed: URL): {
+  agent: false;
+  createConnection: () => ReturnType<typeof tlsConnect> | ReturnType<typeof netConnect>;
+} {
+  const bareHost = stripIpv6Brackets(parsed.hostname);
+  const isSecure = parsed.protocol === "https:" || parsed.protocol === "wss:";
+  const port = Number(parsed.port || (isSecure ? "443" : "80"));
+  return {
+    agent: false,
+    createConnection: isSecure
+      ? () =>
+          tlsConnect({
+            host: bareHost,
+            port,
+            servername: isIP(bareHost) === 0 ? bareHost : undefined,
+            ALPNProtocols: ["http/1.1"],
+          })
+      : () => netConnect({ host: bareHost, port }),
+  };
+}
 
 export const OFFICIAL_RELAY_V2_URL = "https://ws.chost.dev";
 export const OFFICIAL_RELAY_V2_WEB_ENTRY_URL = "https://app.chost.dev";
@@ -268,6 +372,15 @@ export function parseRelayV2SetupLink(raw: string): ParsedRelayV2SetupLink {
   };
 }
 
+export function toNavigableRelayWebEntryUrl(raw: string): string {
+  const validated = webRelayUrlSchema.parse(raw);
+  const httpRaw = validated.replace(/^wss:/iu, "https:").replace(/^ws:/iu, "http:");
+  const url = new URL(httpRaw);
+  url.hash = "";
+  const pathname = url.pathname.replace(/\/+$/u, "");
+  return `${url.origin}${pathname}${url.search}`;
+}
+
 export function formatRelayV2AccessUrl(options: {
   webEntryUrl: string;
   relayUrl: string;
@@ -277,8 +390,9 @@ export function formatRelayV2AccessUrl(options: {
   name?: string | undefined;
   compact?: boolean | undefined;
 }): string {
-  const entry = new URL(normalizeRelayV2BaseUrl(options.webEntryUrl));
+  const entry = new URL(toNavigableRelayWebEntryUrl(options.webEntryUrl));
   const basePath = entry.pathname.replace(/\/+$/u, "");
+  const search = entry.search;
   const normalizedRelay = normalizeRelayV2BaseUrl(options.relayUrl);
   const useCompact =
     options.key !== undefined && (options.compact ?? isOfficialRelayBaseUrl(normalizedRelay));
@@ -292,7 +406,7 @@ export function formatRelayV2AccessUrl(options: {
       name: options.name,
     });
     if (compactFragment !== undefined) {
-      return `${entry.origin}${basePath}/#${compactFragment}`;
+      return `${entry.origin}${basePath}/${search}#${compactFragment}`;
     }
   }
   const params = new URLSearchParams();
@@ -302,7 +416,7 @@ export function formatRelayV2AccessUrl(options: {
   if (options.key) params.set("key", options.key);
   if (options.pin) params.set("pin", options.pin);
   if (options.name?.trim()) params.set("name", options.name.trim());
-  return `${entry.origin}${basePath}/#${params.toString()}`;
+  return `${entry.origin}${basePath}/${search}#${params.toString()}`;
 }
 
 export interface ParsedRelayV2PeerLink {
@@ -361,6 +475,15 @@ export function parseRelayV2PeerLink(raw: string): ParsedRelayV2PeerLink | undef
   };
 }
 
+export const RELAY_V2_PIN_MISMATCH_CODE = "RELAY_V2_PIN_MISMATCH";
+export const RELAY_V2_NO_CERT_CODE = "RELAY_V2_NO_CERT";
+
+function createRelayV2CodedError(code: string, message: string): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException;
+  error.code = code;
+  return error;
+}
+
 export function computeSpkiPin(cert: X509Certificate | Buffer): string {
   const x509 = cert instanceof X509Certificate ? cert : new X509Certificate(cert);
   const spkiDer = x509.publicKey.export({ type: "spki", format: "der" });
@@ -374,12 +497,68 @@ function verifyPeerSpkiPin(actualPin: string, expectedPin: string): boolean {
 }
 
 /**
+ * Attaches a one-shot `secureConnect` SPKI SHA-256 verifier to a `TLSSocket`.
+ * Destroys the socket immediately before application bytes are exchanged on mismatch or missing cert.
+ */
+export function attachSpkiPinVerifier(socket: TLSSocket, expectedPin: string): void {
+  const validatedPin = webRelayPinSchema.parse(expectedPin);
+  socket.once("secureConnect", () => {
+    try {
+      const peerCert = socket.getPeerCertificate(true);
+      if (!peerCert?.raw || peerCert.raw.length === 0) {
+        socket.destroy(
+          createRelayV2CodedError(
+            RELAY_V2_NO_CERT_CODE,
+            "Relay v2 peer presented no TLS certificate",
+          ),
+        );
+        return;
+      }
+      const actualPin = computeSpkiPin(peerCert.raw);
+      if (!verifyPeerSpkiPin(actualPin, validatedPin)) {
+        socket.destroy(
+          createRelayV2CodedError(
+            RELAY_V2_PIN_MISMATCH_CODE,
+            "Relay v2 TLS certificate SPKI pin mismatch",
+          ),
+        );
+      }
+    } catch (error) {
+      socket.destroy(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+/**
+ * Opens a direct TLS socket that disables CA validation and SNI for bare IP literals
+ * (`servername: ""`), enforcing leaf-certificate SPKI SHA-256 pinning on `secureConnect`.
+ */
+export function createPinnedTlsConnection(parsed: URL, pin: string): TLSSocket {
+  const expectedPin = webRelayPinSchema.parse(pin);
+  const bareHost = stripIpv6Brackets(parsed.hostname);
+  const port = Number(parsed.port || "443");
+  const socket = tlsConnect({
+    host: bareHost,
+    port,
+    servername: isIP(bareHost) === 0 ? bareHost : "",
+    rejectUnauthorized: false,
+    ALPNProtocols: ["http/1.1"],
+  });
+  attachSpkiPinVerifier(socket, expectedPin);
+  return socket;
+}
+
+/**
  * Build `ws` client options for Relay v2 WebSocket connections, enforcing SPKI SHA-256 certificate
  * pinning before any HTTP upgrade bytes are transmitted when `pin` is specified for `wss://`.
  */
 export function createRelayV2WsOptions(
   wsUrl: string,
-  options: { pin?: string | undefined; maxPayload?: number | undefined } = {},
+  options: {
+    pin?: string | undefined;
+    maxPayload?: number | undefined;
+    transport?: RelayV2TransportMode | undefined;
+  } = {},
 ): ClientOptions {
   const parsed = new URL(wsUrl);
   const baseOptions: ClientOptions = {
@@ -387,44 +566,27 @@ export function createRelayV2WsOptions(
     ...(options.maxPayload !== undefined ? { maxPayload: options.maxPayload } : {}),
   };
   if (!options.pin || parsed.protocol !== "wss:") {
+    if (options.transport === "direct") {
+      return {
+        ...baseOptions,
+        createConnection: createDirectConnectionOptions(parsed).createConnection,
+      };
+    }
+    if (options.transport === "proxy") {
+      return {
+        ...baseOptions,
+        agent: parsed.protocol === "wss:" ? httpsGlobalAgent : httpGlobalAgent,
+      };
+    }
     return baseOptions;
   }
 
   const expectedPin = webRelayPinSchema.parse(options.pin);
-  const bareHost =
-    parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
-      ? parsed.hostname.slice(1, -1)
-      : parsed.hostname;
-  const port = Number(parsed.port || "443");
 
   return {
     ...baseOptions,
     rejectUnauthorized: false,
-    createConnection: () => {
-      const socket = tlsConnect({
-        host: bareHost,
-        port,
-        servername: isIP(bareHost) === 0 ? bareHost : undefined,
-        rejectUnauthorized: false,
-        ALPNProtocols: ["http/1.1"],
-      });
-      socket.once("secureConnect", () => {
-        try {
-          const peerCert = socket.getPeerCertificate(true);
-          if (!peerCert?.raw || peerCert.raw.length === 0) {
-            socket.destroy(new Error("Relay v2 peer presented no TLS certificate"));
-            return;
-          }
-          const actualPin = computeSpkiPin(peerCert.raw);
-          if (!verifyPeerSpkiPin(actualPin, expectedPin)) {
-            socket.destroy(new Error("Relay v2 TLS certificate SPKI pin mismatch"));
-          }
-        } catch (error) {
-          socket.destroy(error instanceof Error ? error : new Error(String(error)));
-        }
-      });
-      return socket;
-    },
+    createConnection: () => createPinnedTlsConnection(parsed, expectedPin),
   };
 }
 
@@ -453,7 +615,11 @@ export function buildRelayV2InfoUrl(baseUrl: string): string {
  */
 export function fetchRelayV2Info(
   relayUrl: string,
-  options: { pin?: string | undefined; timeoutMs?: number | undefined } = {},
+  options: {
+    pin?: string | undefined;
+    timeoutMs?: number | undefined;
+    transport?: RelayV2TransportMode | undefined;
+  } = {},
 ): Promise<RelayV2ServerInfo | undefined> {
   let parsed: URL;
   try {
@@ -482,49 +648,28 @@ export function fetchRelayV2Info(
       }
     }
 
+    const directOptions =
+      !expectedPin && options.transport === "direct"
+        ? createDirectConnectionOptions(parsed)
+        : undefined;
+
     const req =
       parsed.protocol === "https:"
         ? httpsRequest(parsed, {
             method: "GET",
             headers: { accept: "application/json" },
+            ...(directOptions ?? {}),
             ...(expectedPin
               ? {
                   rejectUnauthorized: false,
-                  createConnection: () => {
-                    const bareHost =
-                      parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
-                        ? parsed.hostname.slice(1, -1)
-                        : parsed.hostname;
-                    const port = Number(parsed.port || "443");
-                    const socket = tlsConnect({
-                      host: bareHost,
-                      port,
-                      servername: isIP(bareHost) === 0 ? bareHost : undefined,
-                      rejectUnauthorized: false,
-                      ALPNProtocols: ["http/1.1"],
-                    });
-                    socket.once("secureConnect", () => {
-                      try {
-                        const peerCert = socket.getPeerCertificate(true);
-                        if (!peerCert?.raw || peerCert.raw.length === 0) {
-                          socket.destroy(new Error("Relay v2 peer presented no TLS certificate"));
-                          return;
-                        }
-                        if (!verifyPeerSpkiPin(computeSpkiPin(peerCert.raw), expectedPin)) {
-                          socket.destroy(new Error("Relay v2 TLS certificate SPKI pin mismatch"));
-                        }
-                      } catch (error) {
-                        socket.destroy(error instanceof Error ? error : new Error(String(error)));
-                      }
-                    });
-                    return socket;
-                  },
+                  createConnection: () => createPinnedTlsConnection(parsed, expectedPin),
                 }
               : {}),
           })
         : httpRequest(parsed, {
             method: "GET",
             headers: { accept: "application/json" },
+            ...(directOptions ?? {}),
           });
 
     const timer = setTimeout(() => {

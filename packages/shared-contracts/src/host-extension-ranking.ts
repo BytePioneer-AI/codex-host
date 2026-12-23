@@ -56,6 +56,12 @@ function daysSince(raw: string | undefined, nowMs: number): number | null {
   return Math.max(0, (nowMs - timestamp) / DAY_MS);
 }
 
+export function isHostExtensionArchived(
+  entry: Pick<HostExtensionCatalogEntry, "archived">,
+): boolean {
+  return entry.archived === true;
+}
+
 /**
  * Determine whether a catalog entry is natively usable on the given host surface.
  * Appearance themes that inject only into one host (`apis.web` without `apis.desktop`,
@@ -452,17 +458,18 @@ export function selectFeaturedHostExtensions(
   entries: readonly HostExtensionCatalogEntry[],
   options: SelectFeaturedHostExtensionsOptions = {},
 ): HostExtensionCatalogEntry[] {
-  if (entries.length === 0) return [];
+  const activeEntries = entries.filter((entry) => !isHostExtensionArchived(entry));
+  if (activeEntries.length === 0) return [];
   const fallbackLimit = Math.max(0, Math.floor(options.limit ?? HOST_EXTENSION_FEATURED_LIMIT));
   const nowMs = options.nowMs ?? Date.now();
   const host = options.host;
 
   const scores = new Map<string, number>();
-  for (const entry of entries) {
+  for (const entry of activeEntries) {
     scores.set(entry.id, scoreHostExtensionForRecommended(entry, nowMs));
   }
 
-  const explicitFeatured = entries.filter((entry) => entry.featured === true);
+  const explicitFeatured = activeEntries.filter((entry) => entry.featured === true);
   if (explicitFeatured.length > 0) {
     return explicitFeatured.sort((left, right) => {
       const leftOrder = left.featuredOrder ?? Number.POSITIVE_INFINITY;
@@ -474,7 +481,7 @@ export function selectFeaturedHostExtensions(
 
   if (fallbackLimit === 0) return [];
 
-  return [...entries]
+  return [...activeEntries]
     .sort((left, right) => {
       if (host) {
         const compatDelta =
@@ -578,30 +585,49 @@ export function rankHostExtensionCatalogEntries(
   };
 
   if (!host) {
-    const sorted = [...entries].sort(compareCore);
-    if (options.applyDiversity && !normalizedQuery && sortMode === "recommended") {
-      return applyTopWindowDiversity(sorted, nowMs);
+    const active: HostExtensionCatalogEntry[] = [];
+    const archived: HostExtensionCatalogEntry[] = [];
+    for (const entry of entries) {
+      (isHostExtensionArchived(entry) ? archived : active).push(entry);
     }
-    return sorted;
+    active.sort(compareCore);
+    archived.sort(compareCore);
+    const orderedActive =
+      options.applyDiversity && !normalizedQuery && sortMode === "recommended"
+        ? applyTopWindowDiversity(active, nowMs)
+        : active;
+    return [...orderedActive, ...archived];
   }
 
-  const compatible: HostExtensionCatalogEntry[] = [];
-  const incompatible: HostExtensionCatalogEntry[] = [];
+  const compatibleActive: HostExtensionCatalogEntry[] = [];
+  const incompatibleActive: HostExtensionCatalogEntry[] = [];
+  const compatibleArchived: HostExtensionCatalogEntry[] = [];
+  const incompatibleArchived: HostExtensionCatalogEntry[] = [];
   for (const entry of entries) {
-    if (isHostExtensionCompatibleWithHost(entry, host)) {
-      compatible.push(entry);
+    const isCompat = isHostExtensionCompatibleWithHost(entry, host);
+    if (isHostExtensionArchived(entry)) {
+      (isCompat ? compatibleArchived : incompatibleArchived).push(entry);
+    } else if (isCompat) {
+      compatibleActive.push(entry);
     } else {
-      incompatible.push(entry);
+      incompatibleActive.push(entry);
     }
   }
 
-  compatible.sort(compareCore);
-  incompatible.sort(compareCore);
+  compatibleActive.sort(compareCore);
+  incompatibleActive.sort(compareCore);
+  compatibleArchived.sort(compareCore);
+  incompatibleArchived.sort(compareCore);
 
   const orderedCompatible =
     options.applyDiversity && !normalizedQuery && sortMode === "recommended"
-      ? applyTopWindowDiversity(compatible, nowMs)
-      : compatible;
+      ? applyTopWindowDiversity(compatibleActive, nowMs)
+      : compatibleActive;
 
-  return [...orderedCompatible, ...incompatible];
+  return [
+    ...orderedCompatible,
+    ...incompatibleActive,
+    ...compatibleArchived,
+    ...incompatibleArchived,
+  ];
 }

@@ -207,8 +207,26 @@ export class GroupRooms {
     );
   }
 
+  async listStrict(): Promise<GroupRoom[]> {
+    const ids = await this.listIds();
+    const rooms: GroupRoom[] = [];
+    for (const id of ids) {
+      const room = await this.getStrict(id);
+      if (room !== null) rooms.push(room);
+    }
+    return rooms.sort(
+      (a, b) =>
+        Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.roomId.localeCompare(b.roomId),
+    );
+  }
+
   async get(roomId: string): Promise<GroupRoom | null> {
     const room = await this.getCachedRoom(roomId);
+    return room === null ? null : structuredClone(room);
+  }
+
+  async getStrict(roomId: string): Promise<GroupRoom | null> {
+    const room = await this.getCachedRoom(roomId, true);
     return room === null ? null : structuredClone(room);
   }
 
@@ -426,7 +444,7 @@ export class GroupRooms {
     return candidates;
   }
 
-  private async getCachedRoom(roomId: string): Promise<GroupRoom | null> {
+  private async getCachedRoom(roomId: string, strict = false): Promise<GroupRoom | null> {
     const file = this.roomFile(roomId);
     const sig = await statSignature(file);
     if (sig === null) {
@@ -456,6 +474,10 @@ export class GroupRooms {
     } catch (error) {
       this.#roomCache.delete(roomId);
       this.diagnose?.(`${file}: ${String(error)}`);
+      if (strict) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`${file}: ${detail}`, { cause: error });
+      }
       return null;
     }
   }

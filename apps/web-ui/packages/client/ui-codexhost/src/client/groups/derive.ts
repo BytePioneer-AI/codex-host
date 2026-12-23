@@ -20,7 +20,9 @@ import {
   collectHiddenGroupThreadIds,
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
+  deriveRoomFormerSeatThreadActivity,
   findRoomForThreadOrDescendant,
+  remoteSessionHostIdOf,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
@@ -35,6 +37,7 @@ export {
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
   findRoomForThreadOrDescendant,
+  remoteSessionHostIdOf,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
@@ -60,9 +63,9 @@ export interface GroupNeedsYouItem {
 
 export interface GroupRoomActivitySummary {
   readonly activeCount: number;
-  /** Combined running count across members and delegated subsessions. */
+  /** Combined running count across members, earlier seat threads, and delegated subsessions. */
   readonly runningCount: number;
-  /** Combined needs-you count across members and delegated subsessions. */
+  /** Combined needs-you count across members, earlier seat threads, and delegated subsessions. */
   readonly needsYouCount: number;
   /** Direct non-removed members currently running. */
   readonly memberRunningCount: number;
@@ -152,10 +155,11 @@ export function deriveRoomActivity(
     }
   }
   const delegated = deriveRoomDelegatedThreads(room, sessionList, sessionStatuses);
+  const formerSeats = deriveRoomFormerSeatThreadActivity(room, sessionList, sessionStatuses);
   return {
     activeCount,
-    runningCount: memberRunningCount + delegated.runningCount,
-    needsYouCount: memberNeedsYouCount + delegated.needsYouCount,
+    runningCount: memberRunningCount + delegated.runningCount + formerSeats.runningCount,
+    needsYouCount: memberNeedsYouCount + delegated.needsYouCount + formerSeats.needsYouCount,
     memberRunningCount,
     memberNeedsYouCount,
     subsessionRunningCount: delegated.runningCount,
@@ -200,6 +204,11 @@ export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): bo
 /** Whether per-room shared memory max size configuration is supported for this room. */
 export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
+}
+
+/** Whether per-room avatar customization (`mosaic`, `stack`, or built-in preset) is supported for this room. */
+export function canConfigureGroupRoomAvatar(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.roomAvatar === true;
 }
 
 /** Lightweight remote peer summary accepted by cross-host member derivations. */
@@ -378,36 +387,6 @@ export function isRemoteGroupPeerOffline(
   return false;
 }
 
-/** Decode the owning `hostId` from a projected `web-remote:` session ID (excluding remote drafts). */
-export function remoteSessionHostIdOf(sessionId: string): string | undefined {
-  if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
-    return undefined;
-  }
-  const encoded = sessionId.slice("web-remote:".length);
-  try {
-    const base64 = encoded.replace(/-/gu, "+").replace(/_/gu, "/");
-    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-    const binary = atob(padded);
-    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      typeof parsed[0] === "string" &&
-      parsed[0].length > 0 &&
-      parsed[0] !== "local" &&
-      parsed[0] !== "durable" &&
-      typeof parsed[1] === "string" &&
-      parsed[1].length > 0
-    ) {
-      return parsed[0];
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 interface FormerGroupSeat {
   readonly roomId: string;
   readonly memberId: string;
@@ -452,15 +431,30 @@ export function deriveSessionGroupPrefixes(
   return prefixes;
 }
 
+/** Read-cursor inputs deciding whether a room shows unread group messages. */
+export interface GroupSidebarReadCursor {
+  readonly lastReadSeqByRoom: Readonly<Record<string, number>>;
+  /** Room selected in the active Group Chat panel, or `null` when none is selected. */
+  readonly selectedRoomId: string | null;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(
   rooms: readonly GroupRoom[],
   sessionList?: SessionListState,
+  readCursor?: GroupSidebarReadCursor,
 ): SidebarGroupRoomItem[] {
   const hiddenByRoom =
     sessionList !== undefined ? collectHiddenGroupThreadIdsByRoom(rooms, sessionList) : undefined;
   return rooms.map((room) => {
     const activeMembers = room.members.filter((member) => member.status !== "removed");
+    const lastReadSeq = readCursor?.lastReadSeqByRoom[room.roomId];
+    // Same rule as the sidebar row: unselected rooms with a recorded cursor behind the latest message.
+    const hasUnreadMessages =
+      readCursor !== undefined &&
+      readCursor.selectedRoomId !== room.roomId &&
+      lastReadSeq !== undefined &&
+      room.lastSeq > lastReadSeq;
     const directHidden = activeMembers
       .filter((member) => !isGroupMemberVisibleInSidebar(member))
       .map((member) => member.threadId as SessionId);
@@ -473,7 +467,49 @@ export function deriveSidebarGroupRooms(
       updatedAt: roomTimestampMs(room.updatedAt),
       memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
       hiddenMemberThreadIds,
+      members: activeMembers.map((member) => {
+        const formerThreadIds = [...new Set(member.formerThreadIds ?? [])]
+          .filter((threadId) => threadId !== member.threadId)
+          .map((threadId) => threadId as SessionId);
+        const remoteHostId = memberRemoteHostIdOf(member, room);
+        if (remoteHostId === undefined) {
+          return {
+            memberId: member.memberId,
+            threadId: member.threadId as SessionId,
+            ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
+            displayName: member.displayName,
+            openable: true,
+          };
+        }
+        const resolvedHost = resolveMemberHost(member, room);
+        const isTransitiveRemote =
+          room.remote !== undefined &&
+          member.hostId !== undefined &&
+          member.hostId !== room.remote.hostId;
+        const memberHostId = isTransitiveRemote ? member.hostId! : remoteHostId;
+        const memberHostDisplayName = isTransitiveRemote
+          ? (member.remote?.displayName ?? remotePeerIdFromHostId(memberHostId) ?? memberHostId)
+          : resolvedHost.displayName;
+        const memberHostColor = isTransitiveRemote ? member.remote?.color : resolvedHost.color;
+        const memberHostState = isTransitiveRemote ? member.remote?.state : resolvedHost.state;
+        const memberOnline = isTransitiveRemote ? false : resolvedHost.online;
+        return {
+          memberId: member.memberId,
+          threadId: member.threadId as SessionId,
+          ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
+          displayName: member.displayName,
+          openable: !isTransitiveRemote && resolvedHost.online,
+          remote: {
+            hostId: memberHostId,
+            displayName: memberHostDisplayName,
+            ...(memberHostState !== undefined ? { state: memberHostState } : {}),
+            ...(memberHostColor !== undefined ? { color: memberHostColor } : {}),
+            online: memberOnline,
+          },
+        };
+      }),
       ...(room.remote !== undefined ? { remote: room.remote } : {}),
+      ...(readCursor === undefined ? {} : { hasUnreadMessages }),
     };
   });
 }

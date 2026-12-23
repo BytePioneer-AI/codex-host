@@ -153,7 +153,7 @@ export class PushNotifier {
     if (subscriptions.length === 0) return 0;
     const payload = JSON.stringify(message);
     let sent = 0;
-    const gone: string[] = [];
+    const gone = new Set<StoredSubscription>();
     await Promise.all(
       subscriptions.map(async (subscription) => {
         try {
@@ -169,7 +169,7 @@ export class PushNotifier {
           sent += 1;
         } catch (error) {
           const status = (error as { statusCode?: number }).statusCode;
-          if (status === 404 || status === 410) gone.push(subscription.endpoint);
+          if (status === 404 || status === 410) gone.add(subscription);
           else
             console.error(
               "[push] delivery failed",
@@ -179,9 +179,13 @@ export class PushNotifier {
         }
       }),
     );
-    if (gone.length > 0) {
-      this.subscriptions = this.subscriptions.filter((entry) => !gone.includes(entry.endpoint));
-      this.save();
+    if (gone.size > 0) {
+      // Re-registering an endpoint creates a new record while delivery may still be pending.
+      const kept = this.subscriptions.filter((entry) => !gone.has(entry));
+      if (kept.length !== this.subscriptions.length) {
+        this.subscriptions = kept;
+        this.save();
+      }
     }
     return sent;
   }

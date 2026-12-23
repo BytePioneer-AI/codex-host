@@ -3612,6 +3612,7 @@ it("keeps peer in connecting/offline state until event stream hello arrives", as
   const store = new PeerHostStore(new DataDir(root));
   const manager = new PeerHostManager(store, async () => [], new EventHub(root), {
     allowLoopback: true,
+    reconnectGraceMs: 40,
   });
   t.after(() => {
     manager.close();

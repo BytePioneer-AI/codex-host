@@ -325,7 +325,7 @@ fn run_service_update_relaunch_scenario(fail_install: bool, restart_desktop_shel
     fs::create_dir_all(status_path.parent().unwrap()).unwrap();
     let launcher = package_root.join("bin/codexhost");
     if restart_desktop_shell {
-        fs::copy("/bin/sleep", package_root.join("bin/codexhost-shell")).unwrap();
+        std::os::unix::fs::symlink("/bin/sleep", package_root.join("bin/codexhost-shell")).unwrap();
     }
     let shell_ready = data.join("desktop-shell-ready.json");
     let version = if fail_install { "1.2.2" } else { "1.2.3" };

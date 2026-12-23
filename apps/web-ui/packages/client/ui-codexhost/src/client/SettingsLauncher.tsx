@@ -1,31 +1,25 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-} from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import {
+  IconCheckOutlineMedium,
   IconSettingsOutlineMedium,
   Tooltip,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { checkHostUpdate, opsStripApi } from "./api.ts";
+import { checkHostUpdate } from "./api.ts";
+import { CLI_INSTALLATION_CACHE_TTL_MS } from "./cli-installation-cache.ts";
 import {
-  CLI_INSTALLATION_CACHE_TTL_MS,
-  sharedCliInstallationCache,
-  summarizeCachedCliUpdates,
-} from "./cli-installation-cache.ts";
+  fetchCliUpdates,
+  resolveCliUpdatesPillState,
+  sharedCliUpdateRunner,
+  type CliUpdatesPillState,
+} from "./cli-update-runner.ts";
+import { CliUpdatesPopover } from "./CliUpdatesPopover.tsx";
 import { preloadHostSettings } from "./host-settings-loader.ts";
-import { opsPreferencesStore, setCliUpdatesMuted } from "./ops-preferences-store.ts";
-import type { OpsCliUpdate } from "./cli-update-summary.ts";
-import { RoleHarnessIcon } from "./roles/RoleHarnessIcon.tsx";
+import { dismissCliUpdateVersions, opsPreferencesStore } from "./ops-preferences-store.ts";
 import { setSettingsOpen } from "./settings-open-store.ts";
 import { setHostUpdateAvailable } from "./update-badge-store.ts";
 import css from "./SettingsLauncher.module.css";
@@ -36,11 +30,11 @@ export interface SettingsLauncherFace {
 }
 
 const UPDATE_REFRESH_INTERVAL_MS = 15 * 60_000;
+const UPDATE_RECONNECT_COOLDOWN_MS = 60_000;
 const CLI_INITIAL_FETCH_DELAY_MS = 4_000;
 const CLI_REFRESH_INTERVAL_MS = CLI_INSTALLATION_CACHE_TTL_MS;
-const CLI_CHECK_CONCURRENCY = 1;
-const CLI_RPC_TIMEOUT_MS = 12_000;
-const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
+const CLI_DONE_DWELL_MS = 2_000;
+const CLI_DONE_FADE_MS = 280;
 
 async function runWithTimeout<T>(
   signal: AbortSignal,
@@ -66,105 +60,27 @@ async function runWithTimeout<T>(
   }
 }
 
-async function mapSettledBounded<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  signal: AbortSignal,
-  worker: (item: T) => Promise<R>,
-): Promise<PromiseSettledResult<R>[]> {
-  const results = new Array<PromiseSettledResult<R>>(items.length);
-  let cursor = 0;
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  const runWorker = async (): Promise<void> => {
-    while (!signal.aborted) {
-      const index = cursor++;
-      if (index >= items.length) return;
-      try {
-        results[index] = { status: "fulfilled", value: await worker(items[index]!) };
-      } catch (reason: unknown) {
-        results[index] = { status: "rejected", reason };
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: limit }, () => runWorker()));
-  return results.filter((entry): entry is PromiseSettledResult<R> => entry !== undefined);
-}
-
-async function fetchCliUpdates(
-  signal: AbortSignal,
-  options?: { readonly force?: boolean },
-): Promise<OpsCliUpdate[]> {
-  const force = options?.force === true;
-  const { plugins } = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
-    opsStripApi.listHarnessPlugins(timeoutSignal),
-  );
-  const sessionPlugins = plugins.filter((plugin) => plugin.kind !== "usage");
-  if (signal.aborted) return summarizeCachedCliUpdates(sharedCliInstallationCache);
-
-  let succeededCount = 0;
-  if (sessionPlugins.length > 0) {
-    const checked = await mapSettledBounded(
-      sessionPlugins,
-      CLI_CHECK_CONCURRENCY,
-      signal,
-      async (plugin): Promise<void> => {
-        if (!force) {
-          const cached = sharedCliInstallationCache.getHarness(plugin.id);
-          if (cached) {
-            if (!cached.pluginName) {
-              sharedCliInstallationCache.setHarness(plugin.id, cached.state, {
-                checkedAt: cached.checkedAt,
-                pluginName: plugin.name,
-                silent: true,
-              });
-            }
-            return;
-          }
-        }
-        const state = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
-          opsStripApi.checkHarnessInstallation(plugin.id, timeoutSignal),
-        );
-        if (signal.aborted) return;
-        sharedCliInstallationCache.setHarness(plugin.id, state, {
-          pluginName: plugin.name,
-          silent: true,
-        });
-      },
-    );
-    succeededCount += checked.filter((entry) => entry.status === "fulfilled").length;
+function cliTooltipLabel(
+  pill: Exclude<CliUpdatesPillState, { readonly mode: "hidden" }>,
+  t: PropsLocale<"codexhostImport">["t"],
+): string {
+  switch (pill.mode) {
+    case "updating":
+      return t("opsStrip.cliTooltipUpdating", {
+        done: String(pill.done),
+        total: String(pill.total),
+      });
+    case "failed":
+      return pill.count === 1
+        ? t("opsStrip.cliTooltipFailedOne")
+        : t("opsStrip.cliTooltipFailed", { count: String(pill.count) });
+    case "done":
+      return t("opsStrip.cliTooltipDone");
+    case "idle":
+      return pill.count === 1
+        ? t("opsStrip.cliTooltipOne")
+        : t("opsStrip.cliTooltip", { count: String(pill.count) });
   }
-
-  if (!signal.aborted) {
-    const cachedCodex = !force ? sharedCliInstallationCache.getCodex() : undefined;
-    if (cachedCodex) {
-      succeededCount += 1;
-    } else {
-      try {
-        const codexState = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
-          opsStripApi.checkCodexInstallation(timeoutSignal),
-        );
-        if (!signal.aborted) {
-          sharedCliInstallationCache.setCodex(codexState, { silent: true });
-          succeededCount += 1;
-        }
-      } catch {
-        // Older Hosts or unsupported environments may lack codexhost/codex/installation.
-      }
-    }
-  }
-
-  if (signal.aborted) return summarizeCachedCliUpdates(sharedCliInstallationCache);
-  if (sessionPlugins.length > 0 && succeededCount === 0) {
-    throw new Error("All harness installation checks failed");
-  }
-  const activeIds = new Set(sessionPlugins.map((plugin) => plugin.id));
-  for (const cachedId of sharedCliInstallationCache.listHarnesses().keys()) {
-    if (!activeIds.has(cachedId)) {
-      sharedCliInstallationCache.invalidateHarness(cachedId);
-    }
-  }
-  sharedCliInstallationCache.notify();
-  return summarizeCachedCliUpdates(sharedCliInstallationCache);
 }
 
 export function SettingsLauncher({
@@ -182,25 +98,32 @@ export function SettingsLauncher({
     opsPreferencesStore.subscribe,
     opsPreferencesStore.getSnapshot,
   );
+  const runnerSnap = useSyncExternalStore(
+    sharedCliUpdateRunner.subscribe,
+    sharedCliUpdateRunner.getSnapshot,
+  );
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [readyVersion, setReadyVersion] = useState<string | null>(null);
-  const [cliUpdates, setCliUpdates] = useState<readonly OpsCliUpdate[]>(() =>
-    summarizeCachedCliUpdates(sharedCliInstallationCache),
-  );
   const [cliPopoverOpen, setCliPopoverOpen] = useState(false);
+  const [cliRefreshing, setCliRefreshing] = useState(false);
+  const [pillFading, setPillFading] = useState(false);
 
-  const cliAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const cliAnchorRef = useRef<HTMLSpanElement | null>(null);
   const cliPopoverRef = useRef<HTMLDivElement | null>(null);
   const cliControllerRef = useRef<AbortController | null>(null);
   const cliLastFetchedAtRef = useRef(0);
   const prevSettingsOpenRef = useRef(settingsOpen);
+  const updateLastCheckedAtRef = useRef(0);
+  const prevUpdateSettingsOpenRef = useRef(settingsOpen);
 
   useEffect(() => {
-    const syncFromCache = (): void => {
-      setCliUpdates(summarizeCachedCliUpdates(sharedCliInstallationCache));
+    sharedCliUpdateRunner.setPopoverOpen(cliPopoverOpen);
+  }, [cliPopoverOpen]);
+
+  useEffect(() => {
+    return () => {
+      sharedCliUpdateRunner.setPopoverOpen(false);
     };
-    syncFromCache();
-    return sharedCliInstallationCache.subscribe(syncFromCache);
   }, []);
 
   useEffect(() => {
@@ -212,6 +135,8 @@ export function SettingsLauncher({
   }, [settingsOpen]);
 
   useEffect(() => {
+    const wasSettingsOpen = prevUpdateSettingsOpenRef.current;
+    prevUpdateSettingsOpenRef.current = settingsOpen;
     if (!connected || settingsOpen) return;
     let activeController: AbortController | null = null;
     const refresh = (): void => {
@@ -244,9 +169,20 @@ export function SettingsLauncher({
             setReadyVersion(staged);
           }
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            updateLastCheckedAtRef.current = Date.now();
+          }
+        });
     };
-    refresh();
+    if (
+      wasSettingsOpen ||
+      updateLastCheckedAtRef.current === 0 ||
+      Date.now() - updateLastCheckedAtRef.current >= UPDATE_RECONNECT_COOLDOWN_MS
+    ) {
+      refresh();
+    }
     const timer = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
       refresh();
@@ -257,20 +193,23 @@ export function SettingsLauncher({
     };
   }, [connected, settingsOpen]);
 
-  const refreshCliUpdates = useCallback((force = false) => {
+  const refreshCliUpdates = useCallback((force = false, showSpinner = false) => {
     if (opsPreferencesStore.getSnapshot().cliUpdatesMuted) return;
     cliControllerRef.current?.abort();
     const controller = new AbortController();
     cliControllerRef.current = controller;
+    if (showSpinner) setCliRefreshing(true);
     void fetchCliUpdates(controller.signal, { force })
-      .then((next) => {
+      .then(() => {
         if (controller.signal.aborted) return;
         cliLastFetchedAtRef.current = Date.now();
-        setCliUpdates(next);
       })
       .catch(() => undefined)
       .finally(() => {
-        if (cliControllerRef.current === controller) cliControllerRef.current = null;
+        if (cliControllerRef.current === controller) {
+          cliControllerRef.current = null;
+          setCliRefreshing(false);
+        }
       });
   }, []);
 
@@ -278,6 +217,7 @@ export function SettingsLauncher({
     if (!connected || prefs.cliUpdatesMuted) {
       cliControllerRef.current?.abort();
       cliControllerRef.current = null;
+      setCliRefreshing(false);
       if (prefs.cliUpdatesMuted) setCliPopoverOpen(false);
       return;
     }
@@ -336,6 +276,34 @@ export function SettingsLauncher({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [cliPopoverOpen]);
 
+  const pillState = resolveCliUpdatesPillState({
+    wide,
+    muted: prefs.cliUpdatesMuted,
+    popoverOpen: cliPopoverOpen,
+    dismissedVersions: prefs.dismissedCliUpdateVersions,
+    snapshot: runnerSnap,
+  });
+
+  // Briefly dwell on the completed check state when updates finish in the background, then fade out.
+  useEffect(() => {
+    if (pillState.mode !== "done" || cliPopoverOpen) {
+      setPillFading(false);
+      return;
+    }
+    let fadeTimer = 0;
+    const dwellTimer = window.setTimeout(() => {
+      setPillFading(true);
+      fadeTimer = window.setTimeout(() => {
+        setPillFading(false);
+        sharedCliUpdateRunner.clearBackgroundCompletion();
+      }, CLI_DONE_FADE_MS);
+    }, CLI_DONE_DWELL_MS);
+    return () => {
+      window.clearTimeout(dwellTimer);
+      window.clearTimeout(fadeTimer);
+    };
+  }, [cliPopoverOpen, pillState.mode]);
+
   const closeCliPopover = useCallback(() => setCliPopoverOpen(false), []);
   useDismissOnOutsidePointer(cliAnchorRef, cliPopoverOpen, closeCliPopover, cliPopoverRef);
   const cliPopoverPosition = useAnchoredPosition({
@@ -348,10 +316,48 @@ export function SettingsLauncher({
     margin: 12,
   });
 
-  const showInlineCliHint = wide && !prefs.cliUpdatesMuted && cliUpdates.length > 0;
-  const cliSummary = cliUpdates
-    .map((item) => `${item.harnessName} ${item.currentVersion} → ${item.latestVersion}`)
-    .join(" · ");
+  const handleManualRefresh = useCallback(() => {
+    refreshCliUpdates(true, true);
+  }, [refreshCliUpdates]);
+
+  const handleUpdateAll = useCallback(() => {
+    void sharedCliUpdateRunner.updateAll();
+  }, []);
+
+  const handleRetryFailed = useCallback(() => {
+    void sharedCliUpdateRunner.retryFailed();
+  }, []);
+
+  const handleUpdateOne = useCallback((harnessId: string) => {
+    void sharedCliUpdateRunner.updateOne(harnessId);
+  }, []);
+
+  const handleConfirmUpdate = useCallback((harnessId: string) => {
+    void sharedCliUpdateRunner.confirmUpdate(harnessId);
+  }, []);
+
+  const handleSkipConfirmation = useCallback((harnessId: string) => {
+    sharedCliUpdateRunner.skipConfirmation(harnessId);
+  }, []);
+
+  const handleManageInSettings = useCallback(() => {
+    setCliPopoverOpen(false);
+    openSection("codexhost-connections");
+  }, [openSection]);
+
+  const handleIgnoreCurrent = useCallback(() => {
+    const pendingRows = sharedCliUpdateRunner
+      .getSnapshot()
+      .rows.filter(
+        (row) => row.status === "idle" || row.status === "failed" || row.status === "confirming",
+      );
+    dismissCliUpdateVersions(pendingRows);
+    sharedCliUpdateRunner.clearNonRunning();
+    setCliPopoverOpen(false);
+  }, []);
+
+  const showInlineCliHint = pillState.mode !== "hidden";
+  const shortTooltip = showInlineCliHint ? cliTooltipLabel(pillState, t) : "";
 
   const label = readyVersion
     ? t("settings.updateReady", { version: readyVersion })
@@ -386,96 +392,79 @@ export function SettingsLauncher({
       </Tooltip>
 
       {showInlineCliHint ? (
-        <Tooltip
-          disabled={cliPopoverOpen}
-          label={t("opsStrip.cliTooltip", {
-            count: String(cliUpdates.length),
-            detail: cliSummary,
-          })}
-          side="top"
-          portal
-        >
-          <button
-            ref={cliAnchorRef}
-            type="button"
-            className={css.cliHint}
-            data-cli-updates-hint=""
-            aria-haspopup="dialog"
-            aria-expanded={cliPopoverOpen}
-            aria-label={t("opsStrip.cliUpdatesAria", {
-              count: String(cliUpdates.length),
-              detail: cliSummary,
-            })}
-            onClick={() => setCliPopoverOpen((open) => !open)}
+        <span ref={cliAnchorRef} className={css.cliHintAnchor}>
+          <Tooltip
+            disabled={cliPopoverOpen}
+            label={shortTooltip}
+            side="top"
+            align="end"
+            maxWidth={220}
+            portal
           >
-            <span className={css.cliHintDot} aria-hidden="true" />
-            <svg className={css.cliHintArrow} viewBox="0 0 12 12" aria-hidden="true">
-              <path d="M6 9.25V2.75M3.5 5.25L6 2.75l2.5 2.5" />
-            </svg>
-            <span className={css.cliHintCount}>{cliUpdates.length}</span>
-          </button>
-        </Tooltip>
+            <button
+              type="button"
+              className={css.cliHint}
+              data-cli-updates-hint=""
+              data-state={pillState.mode}
+              data-fading={pillFading || undefined}
+              aria-haspopup="dialog"
+              aria-expanded={cliPopoverOpen}
+              aria-label={shortTooltip}
+              onClick={() => setCliPopoverOpen((open) => !open)}
+            >
+              <span className={css.cliHintPill}>
+                {pillState.mode === "updating" ? (
+                  <>
+                    <svg className={css.cliHintSpinner} viewBox="0 0 12 12" aria-hidden="true">
+                      <circle cx="6" cy="6" r="4.25" className={css.cliHintSpinnerTrack} />
+                      <path d="M6 1.75A4.25 4.25 0 0 1 10.25 6" className={css.cliHintSpinnerArc} />
+                    </svg>
+                    <span className={css.cliHintCount}>
+                      {pillState.done}/{pillState.total}
+                    </span>
+                  </>
+                ) : pillState.mode === "failed" ? (
+                  <>
+                    <span className={css.cliHintDot} aria-hidden="true" />
+                    <svg className={css.cliHintAlert} viewBox="0 0 12 12" aria-hidden="true">
+                      <path d="M6 2.5v4.2" />
+                      <circle cx="6" cy="9.25" r="0.75" fill="currentColor" stroke="none" />
+                    </svg>
+                    <span className={css.cliHintCount}>{pillState.count}</span>
+                  </>
+                ) : pillState.mode === "done" ? (
+                  <IconCheckOutlineMedium size={12} className={css.cliHintCheck} />
+                ) : (
+                  <>
+                    <span className={css.cliHintDot} aria-hidden="true" />
+                    <svg className={css.cliHintArrow} viewBox="0 0 12 12" aria-hidden="true">
+                      <path d="M6 9.25V2.75M3.5 5.25L6 2.75l2.5 2.5" />
+                    </svg>
+                    <span className={css.cliHintCount}>{pillState.count}</span>
+                  </>
+                )}
+              </span>
+            </button>
+          </Tooltip>
+        </span>
       ) : null}
 
-      {cliPopoverOpen && showInlineCliHint
-        ? createPortal(
-            <div
-              ref={cliPopoverRef}
-              className={css.cliPopover}
-              data-cli-updates-popover=""
-              role="dialog"
-              aria-label={t("opsStrip.cliSectionTitle", { count: String(cliUpdates.length) })}
-              style={cliPopoverPosition ?? MEASURE_STYLE}
-            >
-              <div className={css.cliPopoverHeader}>
-                <span className={css.cliPopoverTitle}>
-                  {t("opsStrip.cliSectionTitle", { count: String(cliUpdates.length) })}
-                </span>
-              </div>
-              <ul className={css.cliList}>
-                {cliUpdates.map((item) => (
-                  <li key={item.harnessId} className={css.cliItem}>
-                    <span className={css.cliItemName}>
-                      <RoleHarnessIcon harnessId={item.harnessId} size={13} />
-                      <span>{item.harnessName}</span>
-                    </span>
-                    <span className={css.cliItemVersion}>
-                      {item.currentVersion} → {item.latestVersion}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <div className={css.cliActions}>
-                <button
-                  type="button"
-                  className={css.cliPrimaryAction}
-                  data-cli-updates-open=""
-                  onClick={() => {
-                    setCliPopoverOpen(false);
-                    openSection("codexhost-connections");
-                  }}
-                >
-                  <span>{t("opsStrip.manageUpdates")}</span>
-                  <svg className={css.cliChevron} viewBox="0 0 12 12" aria-hidden="true">
-                    <path d="M4.5 2.75L7.75 6 4.5 9.25" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  className={css.cliMuteAction}
-                  data-cli-updates-mute=""
-                  onClick={() => {
-                    setCliPopoverOpen(false);
-                    setCliUpdatesMuted(true);
-                  }}
-                >
-                  {t("opsStrip.cliMute")}
-                </button>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+      <CliUpdatesPopover
+        open={cliPopoverOpen && showInlineCliHint}
+        popoverRef={cliPopoverRef}
+        position={cliPopoverPosition}
+        snapshot={runnerSnap}
+        refreshing={cliRefreshing}
+        onRefresh={handleManualRefresh}
+        onUpdateAll={handleUpdateAll}
+        onRetryFailed={handleRetryFailed}
+        onUpdateOne={handleUpdateOne}
+        onConfirmUpdate={handleConfirmUpdate}
+        onSkipConfirmation={handleSkipConfirmation}
+        onManageInSettings={handleManageInSettings}
+        onIgnoreCurrent={handleIgnoreCurrent}
+        t={t}
+      />
     </div>
   );
 }

@@ -218,7 +218,10 @@ function createContributionComponent({
 /** Manages all slot-backed contributions owned by one extension activation generation. */
 export class ExtensionContributionRegistry {
   private readonly settingsPages = new Map<string, RegisteredContributionRecord>();
-  private readonly panels = new Map<string, RegisteredContributionRecord>();
+  private readonly panels = new Map<
+    string,
+    RegisteredContributionRecord & { panelId: MainPanelId }
+  >();
   private readonly activeControllers = new Set<AbortController>();
   private disposed = false;
 
@@ -284,6 +287,21 @@ export class ExtensionContributionRegistry {
     };
     this.settingsPages.set(contributionId, record);
     return record.dispose;
+  }
+
+  openMain(id: string): boolean {
+    if (this.disposed || this.extensionSignal.aborted || typeof id !== "string") return false;
+    const panel = this.panels.get(`main:${id.trim()}`);
+    if (!panel) return false;
+    const layout = this.ctx.get("layout");
+    if (!layout) return false;
+    try {
+      layout.selectPanel(panel.panelId);
+      return true;
+    } catch {
+      // Layout rejects panels whose main slot is no longer available.
+      return false;
+    }
   }
 
   registerPanel(panel: WebExtensionContribution & { placement: "main" | "sidebar" }): () => void {
@@ -384,7 +402,8 @@ export class ExtensionContributionRegistry {
     }
 
     let released = false;
-    const record: RegisteredContributionRecord = {
+    const record = {
+      panelId,
       dispose: () => {
         if (released) return;
         released = true;

@@ -180,6 +180,13 @@ class FakeControl implements ModernSessionControl {
     this.#rows[key] = row;
     for (const listener of this.#listeners.get(key) ?? []) listener(row);
   }
+
+  remove(key: string): void {
+    delete this.#rows[key];
+    for (const listener of this.#listeners.get(key) ?? []) {
+      listener(undefined);
+    }
+  }
 }
 
 class EventFeed
@@ -2428,6 +2435,131 @@ describe("DeepSeek Harness Modern Session", () => {
     await test.session.close();
   });
 
+  it("initializes native totals and pressure from a coordinated journal seed", async () => {
+    const control = new FakeControl();
+    const remote = new FakeRemote([]);
+    const feed = new EventFeed();
+    const message = finalAssistantMessage(3, 1, "done", "think");
+    const history = [
+      event(0, "turn/start", { turn: 1 }),
+      event(1, "step/start", { turn: 1, step: 1 }),
+      userMessage(2, "hello"),
+      {
+        ...message,
+        data: {
+          ...(message.data as Record<string, ModernJournalJson>),
+          usage: { inputTokens: 11, outputTokens: 7, cacheReadTokens: 3, cacheWriteTokens: 2 },
+        },
+      },
+      event(4, "step/end", { turn: 1, step: 1 }),
+      event(5, "turn/end", { turn: 1, reason: { kind: "completed" } }),
+    ];
+    const projections = {
+      asOfSeq: 5,
+      values: {
+        tokenUsage: {
+          uncachedInputTokens: 30,
+          outputTokens: 20,
+          cacheReadTokens: 9,
+          cacheWriteTokens: 6,
+        },
+        contextPressure: { projectedTokens: 25, contextWindow: 200 },
+      },
+    };
+    control.seed(SESSION_ID, projections);
+    control.update(
+      "tokenUsage",
+      {
+        uncachedInputTokens: 40,
+        outputTokens: 21,
+        cacheReadTokens: 12,
+        cacheWriteTokens: 8,
+      },
+      6,
+    );
+    control.seed(SESSION_ID, projections);
+    const session = new ModernHarnessSession({
+      remote,
+      control,
+      eventGateway: new ModernEventGateway(remote),
+      modelCatalog: MODEL_CATALOG,
+      permissionModes: null,
+      sessionId: SESSION_ID,
+      journal: {
+        header: { version: 4, id: SESSION_ID, createdAt: 1, isSeeded: false, delegationDepth: 0 },
+        events: history,
+        cursor: 5,
+        projections,
+        live: feed,
+        close: async () => {
+          feed.finish();
+        },
+      },
+    });
+    expect(session.initialUsage).toEqual({
+      inputTokens: 40,
+      outputTokens: 21,
+      cachedInputTokens: 12,
+      cacheWriteInputTokens: 8,
+      contextUsedTokens: 25,
+      contextWindowTokens: 200,
+      cacheHitRatePercent: 18.75,
+    });
+    await session.close();
+  });
+
+  it("publishes native cumulative replacements independently of journal arrival", async () => {
+    const test = setup([]);
+    const outputs = lifecycleOutputs(test.session);
+    expect(test.session.initialUsage).toEqual({ tokenUsageUnknown: true });
+    test.control.update(
+      "tokenUsage",
+      {
+        uncachedInputTokens: 12,
+        outputTokens: 7,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 2,
+      },
+      10,
+    );
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.usage.changed",
+      usage: { inputTokens: 12, outputTokens: 7, cachedInputTokens: 3, cacheWriteInputTokens: 2 },
+    });
+    test.control.update("tokenUsage", { uncachedInputTokens: "invalid" }, 11);
+    test.control.update("contextPressure", { projectedTokens: 0, contextWindow: 200 }, 11);
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.usage.changed",
+      usage: { inputTokens: 12, contextUsedTokens: 0, contextWindowTokens: 200 },
+    });
+    test.control.update(
+      "tokenUsage",
+      {
+        uncachedInputTokens: 4,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+      12,
+    );
+    expect(await nextEvent(outputs)).toMatchObject({
+      type: "session.usage.changed",
+      usage: { inputTokens: 4, outputTokens: 2, cachedInputTokens: 0 },
+    });
+    test.control.update("contextPressure", {}, 13);
+    const cleared = await nextEvent(outputs);
+    expect(cleared).toMatchObject({ type: "session.usage.changed", usage: { inputTokens: 4 } });
+    if (cleared.type === "session.usage.changed") {
+      expect(cleared.usage).not.toHaveProperty("contextUsedTokens");
+    }
+    test.control.remove("tokenUsage");
+    expect(await nextEvent(outputs)).toEqual({
+      type: "session.usage.changed",
+      usage: { tokenUsageUnknown: true },
+    });
+    await test.session.close();
+  });
+
   it("keeps a live Turn healthy when chunk and message Usage telemetry are malformed", async () => {
     const test = setup([() => accepted()], [], ["request-1"]);
     const outputs = lifecycleOutputs(test.session);
@@ -2442,7 +2574,17 @@ describe("DeepSeek Harness Modern Session", () => {
     test.feed.push(userMessage(2, "usage", "request-1"));
     expect(await nextEvent(outputs)).toEqual({ type: "turn.started", turnId: id });
 
-    // Failed attempts settle their streamed Usage durably; only valid Usage counts.
+    // Native totals are independent of malformed journal telemetry.
+    test.control.update(
+      "tokenUsage",
+      {
+        uncachedInputTokens: 4,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+      3,
+    );
     const attempt = (seq: number, usage: Record<string, ModernJournalJson>) =>
       event(seq, "assistant/attempt", {
         turn: 1,
@@ -2465,11 +2607,12 @@ describe("DeepSeek Harness Modern Session", () => {
     const emitted = await eventsThrough(outputs, "turn.completed");
     expect(emitted.some(({ type }) => type === "session.faulted")).toBe(false);
     const usageEvents = emitted.filter(({ type }) => type === "session.usage.changed");
-    expect(usageEvents).toHaveLength(1);
+    expect(usageEvents).toHaveLength(2);
     expect(usageEvents[0]).toMatchObject({
       type: "session.usage.changed",
       usage: { inputTokens: 4, outputTokens: 2 },
     });
+    expect(usageEvents.at(-1)).toMatchObject({ usage: { cacheHitRatePercent: 0 } });
     expect(emitted.at(-1)).toMatchObject({
       type: "turn.completed",
       outcome: { status: "succeeded" },

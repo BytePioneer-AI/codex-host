@@ -9,10 +9,13 @@ import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/cl
 import {
   buildThreadTree,
   effectiveThreadDescendantCount,
+  indexThreadForest,
+  shiftThreadTreeDepth,
   THREAD_CHILDREN_INITIAL_LIMIT,
   THREAD_CHILDREN_PAGE_SIZE,
   threadChildrenMoreInfo,
   threadChildrenOverflowKey,
+  threadTreeRowKeyPrefix,
   threadChildrenWindow,
   unloadedThreadDescendantCount,
   visibleThreadRowKeys,
@@ -38,6 +41,10 @@ import {
   runningThreadSubtree,
 } from "../src/client/thread-tree-catalog.ts";
 import { sidebarWindow } from "../src/client/rows/sidebar-window.ts";
+import {
+  collectGroupShownMemberIds,
+  resolveGroupMemberNodes,
+} from "../src/client/rows/group-member-tree.ts";
 import { createWorkspaceViewStore } from "../src/client/stores.ts";
 import { pinOrderAccounts, pinOrderSource } from "../src/client/pin-order.ts";
 
@@ -196,6 +203,34 @@ it("places a promoted child's subtree in pins using Host parents, outside the or
   assert.equal(pins[0]?.tree?.updatedAt, 10);
   assert.deepEqual(pinOrderSource([workspace("y", "b", "c")], list, rowState).members.y, ["b"]);
   assert.deepEqual(rowState.pinnedSessionIds, ["b"]);
+});
+
+it("dates a group by its newest ordinary Thread, including delegated children and pinned rows", () => {
+  const list = catalog(
+    row("a", null, 10),
+    row("a-child", "a", 100),
+    row("b", null, 50),
+    row("p", null, 70),
+  );
+  const rowState = { ...state, pinnedSessionIds: [id("p")] };
+  const groups = deriveGroups(
+    list,
+    [workspace("A", "a", "a-child"), workspace("B", "b"), workspace("P", "p"), workspace("none")],
+    rowState,
+    new Map(),
+    { expandedGroups: [], excludePinned: true },
+  );
+  assert.deepEqual(
+    groups
+      .filter((group) => group.workspaceId !== undefined)
+      .map((group) => [group.key, group.lastActivityAt]),
+    [
+      ["A", 100],
+      ["B", 50],
+      ["P", 70],
+      ["none", undefined],
+    ],
+  );
 });
 
 it("pins a whole subtree once, outside ordinary workspace and flat roots", () => {
@@ -763,7 +798,7 @@ it("prunes hidden group members inside delegation trees without dropping visible
   assert.ok(wsGroup);
   assert.deepEqual(
     wsGroup.sessions.map((node) => node.id),
-    ["p", "c-under-hidden-root"],
+    ["p", "c-under-hidden-root", "c-under-pinned-branch"],
   );
   const pNode = wsGroup.sessions.find((node) => node.id === "p");
   assert.ok(pNode);
@@ -783,20 +818,45 @@ it("prunes hidden group members inside delegation trees without dropping visible
   assert.equal(promotedRoot.tree?.children[0]?.tree.depth, 1);
   assert.equal(promotedRoot.tree?.children[0]?.tree.parentId, "c-under-hidden-root");
 
-  // Unexcluded pinned hidden root stays visible while its hidden non-pinned child is pruned.
+  // Workspace strictly hides pinned hidden members even when excludePinned is false,
+  // promoting non-hidden descendants while keeping g-pinned in the top Pinned section only.
   const withoutExcludePinned = deriveGroups(list, [ws], rowState, new Map(), {
     expandedGroups: ["ws"],
     excludePinned: false,
     hiddenSessionIds,
   });
-  const pinnedNode = withoutExcludePinned[0]?.sessions.find((node) => node.id === "g-pinned");
-  assert.ok(pinnedNode);
-  assert.deepEqual(pinnedNode.tree?.descendantIds, ["c-under-pinned-branch"]);
   assert.deepEqual(
-    visibleThreadRows([pinnedNode], { "g-pinned": true, "g-nested-under-pinned": true }).map(
-      (node) => node.id,
-    ),
-    ["g-pinned", "c-under-pinned-branch"],
+    withoutExcludePinned[0]?.sessions.map((node) => node.id),
+    ["p", "c-under-hidden-root", "c-under-pinned-branch"],
+  );
+  assert.equal(
+    withoutExcludePinned[0]?.sessions.some((node) => node.id === "g-pinned"),
+    false,
+  );
+
+  // Top Pinned section retains g-pinned while pruning its hidden non-pinned child.
+  const pinnedRows = deriveFlat(list, rowState.pinnedSessionIds, rowState, new Map(), undefined, {
+    hiddenSessionIds,
+  });
+  assert.deepEqual(
+    pinnedRows.map((node) => node.id),
+    ["g-pinned"],
+  );
+  assert.deepEqual(pinnedRows[0]?.tree?.descendantIds, ["c-under-pinned-branch"]);
+
+  // Archived-only filter stays exempt from hidden group member filtering.
+  const archivedOnlyState: SessionRowState = {
+    pinnedSessionIds: [id("g-pinned")],
+    archivedSessionIds: [id("g-pinned")],
+    archivedFilter: "only",
+  };
+  const archivedGroups = deriveGroups(list, [ws], archivedOnlyState, new Map(), {
+    expandedGroups: ["ws"],
+    excludePinned: true,
+  });
+  assert.deepEqual(
+    archivedGroups.find((group) => group.key === "ws")?.sessions.map((node) => node.id),
+    ["g-pinned"],
   );
 });
 
@@ -1364,4 +1424,414 @@ it("keeps both handed-off source and target rows visible independently in the si
     archivedChildForest.map((node) => node.id),
     [id("handoff-source"), id("handoff-target")],
   );
+});
+
+it("indexes a forest and shifts member delegation subtrees across multiple levels", () => {
+  const forest = deriveThreadForest(
+    catalog(
+      row("member-a", null, 10),
+      row("child-a1", "member-a", 20),
+      row("grandchild-a1", "child-a1", 30),
+    ),
+    state,
+    new Map(),
+  );
+  const byId = indexThreadForest(forest);
+  assert.equal(byId.size, 3);
+  const member = byId.get(id("member-a"));
+  assert.ok(member);
+
+  const shifted = shiftThreadTreeDepth(member, 1, "recent-group:room-1");
+  assert.equal(shifted.tree?.depth, 1);
+  assert.equal(shifted.tree?.parentId, "recent-group:room-1");
+  const child = shifted.tree?.children[0];
+  assert.equal(child?.id, id("child-a1"));
+  assert.equal(child?.tree?.depth, 2);
+  assert.equal(child?.tree?.parentId, id("member-a"));
+  const grandchild = child?.tree?.children[0];
+  assert.equal(grandchild?.id, id("grandchild-a1"));
+  assert.equal(grandchild?.tree?.depth, 3);
+  assert.equal(grandchild?.tree?.parentId, id("child-a1"));
+});
+
+it("retains fallback member rows for remote, blank, unloaded, and archived members outside rawForest", () => {
+  const blankSummary: SessionSummary = {
+    ...row("local-blank", null, 50),
+    title: "",
+    displayTitle: "",
+    blank: true,
+  };
+  const archivedSummary = row("local-archived", null, 40);
+  const loadedSummary = row("local-loaded", null, 60);
+  const list = catalog(blankSummary, archivedSummary, loadedSummary);
+  const forest = deriveThreadForest(
+    list,
+    { ...state, archivedSessionIds: [id("local-archived")] },
+    new Map(),
+  );
+  const forestById = indexThreadForest(forest);
+  assert.equal(forestById.has(id("local-blank")), false);
+  assert.equal(forestById.has(id("local-archived")), false);
+  assert.equal(forestById.has(id("local-loaded")), true);
+
+  const nodes = resolveGroupMemberNodes(
+    {
+      roomId: "room-mixed",
+      title: "Mixed",
+      pinned: false,
+      updatedAt: 100,
+      members: [
+        {
+          memberId: "m-remote",
+          threadId: id("web-remote:peer-1:sess-1"),
+          displayName: "Remote Bot",
+          openable: false,
+          remote: { hostId: "remote-peer:p1", displayName: "Peer 1", online: false },
+        },
+        {
+          memberId: "m-blank",
+          threadId: id("local-blank"),
+          displayName: "Blank Local",
+          openable: true,
+        },
+        {
+          memberId: "m-unloaded",
+          threadId: id("local-unloaded"),
+          displayName: "Older Paged Local",
+          openable: true,
+        },
+        {
+          memberId: "m-archived",
+          threadId: id("local-archived"),
+          displayName: "Archived Local",
+          openable: true,
+        },
+        {
+          memberId: "m-loaded",
+          threadId: id("local-loaded"),
+          displayName: "Loaded Local",
+          openable: true,
+        },
+      ],
+    },
+    "group:room-mixed",
+    forestById,
+    { list, archivedSessionIds: [id("local-archived")] },
+  );
+
+  assert.deepEqual(
+    nodes.map((node) => node.id),
+    [
+      id("web-remote:peer-1:sess-1"),
+      id("local-blank"),
+      id("local-unloaded"),
+      id("local-archived"),
+      id("local-loaded"),
+    ],
+  );
+  assert.deepEqual(nodes[0]?.groupMemberFallback, {
+    displayName: "Remote Bot",
+    openable: false,
+  });
+  assert.equal(nodes[0]?.remote?.hostId, "remote-peer:p1");
+  assert.equal(nodes[0]?.remote?.state, "offline");
+
+  assert.deepEqual(nodes[1]?.groupMemberFallback, {
+    displayName: "Blank Local",
+    openable: true,
+  });
+  assert.equal(nodes[1]?.blank, true);
+
+  assert.deepEqual(nodes[2]?.groupMemberFallback, {
+    displayName: "Older Paged Local",
+    openable: true,
+  });
+  assert.equal(nodes[2]?.blank, true);
+
+  assert.equal(nodes[3]?.archived, true);
+  assert.equal(nodes[3]?.blank, false);
+  assert.deepEqual(nodes[3]?.groupMemberFallback, {
+    displayName: "Archived Local",
+    openable: true,
+  });
+
+  assert.equal(nodes[4]?.groupMemberFallback, undefined);
+  assert.equal(nodes[4]?.tree?.parentId, "group:room-mixed");
+
+  // Remote rooms must not match local forestById entries even if raw thread IDs collide.
+  const remoteRoomNodes = resolveGroupMemberNodes(
+    {
+      roomId: "remote-room",
+      title: "Remote Room",
+      pinned: false,
+      updatedAt: 100,
+      remote: { hostId: "remote-peer:p1", displayName: "Peer 1", state: "connected" },
+      members: [
+        {
+          memberId: "m-1",
+          threadId: id("local-loaded"),
+          displayName: "Remote Member",
+          openable: false,
+        },
+      ],
+    },
+    "group:remote-room",
+    forestById,
+    { list },
+  );
+  assert.equal(remoteRoomNodes.length, 1);
+  assert.deepEqual(remoteRoomNodes[0]?.groupMemberFallback, {
+    displayName: "Remote Member",
+    openable: false,
+  });
+});
+
+it("deduplicates ancestor/descendant members independently of roster order and collects shown descendants", () => {
+  const forest = deriveThreadForest(
+    catalog(
+      row("member-a", null, 10),
+      row("member-b", "member-a", 20),
+      row("leaf-c", "member-b", 30),
+    ),
+    state,
+    new Map(),
+  );
+  const forestById = indexThreadForest(forest);
+
+  const memberB = {
+    memberId: "m-b",
+    threadId: id("member-b"),
+    displayName: "B",
+    openable: true,
+  } as const;
+  const memberA = {
+    memberId: "m-a",
+    threadId: id("member-a"),
+    displayName: "A",
+    openable: true,
+  } as const;
+
+  const reversedOrderNodes = resolveGroupMemberNodes(
+    {
+      roomId: "room-order",
+      title: "Order",
+      pinned: false,
+      updatedAt: 100,
+      members: [memberB, memberA],
+    },
+    "recent-group:room-order",
+    forestById,
+  );
+  const forwardOrderNodes = resolveGroupMemberNodes(
+    {
+      roomId: "room-order",
+      title: "Order",
+      pinned: false,
+      updatedAt: 100,
+      members: [memberA, memberB],
+    },
+    "recent-group:room-order",
+    forestById,
+  );
+
+  assert.deepEqual(
+    reversedOrderNodes.map((node) => node.id),
+    [id("member-a")],
+  );
+  assert.deepEqual(
+    forwardOrderNodes.map((node) => node.id),
+    [id("member-a")],
+  );
+  assert.deepEqual(
+    reversedOrderNodes[0]?.tree?.children.map((child) => child.id),
+    [id("member-b")],
+  );
+  assert.deepEqual(
+    [...collectGroupShownMemberIds(reversedOrderNodes)],
+    [id("member-a"), id("member-b"), id("leaf-c")],
+  );
+});
+
+it("preserves full group projection prefixes on Show more overflow keys", () => {
+  assert.equal(threadTreeRowKeyPrefix("group:room-1:member-a"), "group:room-1:");
+  assert.equal(
+    threadTreeRowKeyPrefix("pinned-group:room-1:web-remote:peer:t1"),
+    "pinned-group:room-1:",
+  );
+  assert.equal(threadTreeRowKeyPrefix("recent-group:room-1:member-a"), "recent-group:room-1:");
+  assert.equal(threadTreeRowKeyPrefix("linked:ws-1:member-a"), "linked:ws-1:");
+  assert.equal(threadTreeRowKeyPrefix("recent:member-a"), "recent:");
+  assert.equal(threadTreeRowKeyPrefix("session:member-a"), "session:");
+
+  assert.equal(
+    threadChildrenOverflowKey("member-a", "group:room-1:member-a"),
+    "group:room-1:overflow-children:member-a",
+  );
+  assert.equal(
+    threadChildrenOverflowKey("member-a", "pinned-group:room-1:member-a"),
+    "pinned-group:room-1:overflow-children:member-a",
+  );
+  assert.equal(
+    threadChildrenOverflowKey("member-a", "recent-group:room-1:member-a"),
+    "recent-group:room-1:overflow-children:member-a",
+  );
+  assert.equal(threadTreeRowKeyPrefix("activity-group:room-1:member-a"), "activity-group:room-1:");
+  assert.equal(
+    threadChildrenOverflowKey("member-a", "activity-group:room-1:member-a"),
+    "activity-group:room-1:overflow-children:member-a",
+  );
+
+  const children = Array.from({ length: THREAD_CHILDREN_INITIAL_LIMIT + 2 }, (_, idx) =>
+    row(`child-${idx}`, "member-a", idx + 1),
+  );
+  const forest = deriveThreadForest(
+    catalog(row("member-a", null, 1), ...children),
+    state,
+    new Map(),
+  );
+  const byId = indexThreadForest(forest);
+  for (const prefix of ["group:room-1", "activity-group:room-1"]) {
+    const member = shiftThreadTreeDepth(byId.get(id("member-a"))!, 1, prefix);
+    const keys = visibleThreadRowKeys(
+      [member],
+      { [id("member-a")]: true },
+      (nodeId) => `${prefix}:${nodeId}`,
+      { defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT },
+    );
+    assert.equal(keys.at(-1), `${prefix}:overflow-children:${id("member-a")}`);
+  }
+});
+
+it("resolves host-matched remote group members with delegated children and former seats while isolating cross-host and transitive seats", () => {
+  const remoteRow = (
+    sessionId: string,
+    hostId: string,
+    parent: string | null,
+    updatedAt: number,
+    remoteState = "connected",
+  ) => ({
+    ...row(sessionId, parent, updatedAt),
+    projectionValues: {
+      threadTreeParent: parent,
+      threadReference: { hostId, threadId: sessionId },
+      remoteHost: {
+        hostId,
+        displayName: hostId === "remote-peer:p1" ? "Peer 1" : "Peer 2",
+        state: remoteState,
+      },
+    },
+  });
+
+  const list = catalog(
+    remoteRow("web-remote:p1-m1", "remote-peer:p1", null, 300),
+    remoteRow("web-remote:p1-child", "remote-peer:p1", "web-remote:p1-m1", 320),
+    remoteRow("web-remote:p1-former", "remote-peer:p1", null, 200),
+    remoteRow("web-remote:p1-offline-cached", "remote-peer:p1", null, 250, "disconnected"),
+    // Same ID on a different remote host must not match a Peer 1 room.
+    remoteRow("web-remote:p2-other", "remote-peer:p2", null, 400),
+    // Colliding node on peer-2 matching transitive seat's threadId must never be resolved.
+    remoteRow("web-remote:p1-transitive-p2", "remote-peer:p2", null, 500),
+  );
+  const forest = deriveThreadForest(list, state, new Map());
+  const forestById = indexThreadForest(forest);
+
+  const nodes = resolveGroupMemberNodes(
+    {
+      roomId: "remote-room-1",
+      title: "Remote Squad",
+      pinned: false,
+      updatedAt: 500,
+      remote: { hostId: "remote-peer:p1", displayName: "Peer 1", state: "connected" },
+      members: [
+        {
+          memberId: "m-online",
+          threadId: id("web-remote:p1-m1"),
+          formerThreadIds: [id("web-remote:p1-former"), id("web-remote:p2-other")],
+          displayName: "Online Member",
+          openable: true,
+          remote: { hostId: "remote-peer:p1", displayName: "Peer 1", online: true },
+        },
+        {
+          memberId: "m-offline-cached",
+          threadId: id("web-remote:p1-offline-cached"),
+          displayName: "Cached Offline Member",
+          openable: false,
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer 1",
+            state: "disconnected",
+            online: false,
+          },
+        },
+        {
+          memberId: "m-offline-unloaded",
+          threadId: id("web-remote:p1-unloaded"),
+          displayName: "Unloaded Offline Member",
+          openable: false,
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer 1",
+            state: "offline",
+            online: false,
+          },
+        },
+        {
+          memberId: "m-wrong-host",
+          threadId: id("web-remote:p2-other"),
+          displayName: "Wrong Host Collision",
+          openable: true,
+          remote: { hostId: "remote-peer:p1", displayName: "Peer 1", online: true },
+        },
+        {
+          memberId: "m-transitive",
+          threadId: id("web-remote:p1-transitive-p2"),
+          displayName: "Transitive Peer 2",
+          openable: false,
+          remote: { hostId: "remote-peer:p2", displayName: "Peer 2", online: false },
+        },
+      ],
+    },
+    "recent-group:remote-room-1",
+    forestById,
+    { list },
+    { includeFormerThreads: true },
+  );
+
+  assert.deepEqual(
+    nodes.map((node) => node.id),
+    [
+      id("web-remote:p1-m1"),
+      id("web-remote:p1-offline-cached"),
+      id("web-remote:p1-unloaded"),
+      id("web-remote:p2-other"),
+      id("web-remote:p1-transitive-p2"),
+    ],
+  );
+  // 1. Online remote member resolves from forestById with delegated child + same-host former seat only
+  assert.equal(nodes[0]?.groupMemberFallback, undefined);
+  assert.deepEqual(
+    nodes[0]?.tree?.children.map((child) => child.id),
+    [id("web-remote:p1-child"), id("web-remote:p1-former")],
+  );
+  // 2. Cached offline remote member resolves from forestById
+  assert.equal(nodes[1]?.groupMemberFallback, undefined);
+  assert.equal(nodes[1]?.remote?.state, "disconnected");
+  // 3. Unloaded offline remote member stays disabled fallback with remote marker
+  assert.deepEqual(nodes[2]?.groupMemberFallback, {
+    displayName: "Unloaded Offline Member",
+    openable: false,
+  });
+  assert.equal(nodes[2]?.remote?.state, "offline");
+  // 4. Cross-host ID collision does not resolve peer-2 node under peer-1 member
+  assert.deepEqual(nodes[3]?.groupMemberFallback, {
+    displayName: "Wrong Host Collision",
+    openable: true,
+  });
+  assert.equal(nodes[3]?.blank, true);
+  // 5. Transitive foreign-peer member never resolves forestById and stays disabled
+  assert.deepEqual(nodes[4]?.groupMemberFallback, {
+    displayName: "Transitive Peer 2",
+    openable: false,
+  });
+  assert.equal(nodes[4]?.blank, true);
 });

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  accountCreditBalanceSchema,
+  accountCreditsSnapshotSchema,
+  formatAccountCreditBalance,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
   threadUsageSnapshotSchema,
@@ -200,5 +203,52 @@ describe("Thread Usage contracts", () => {
         unpricedModels: ["auto"],
       }).success,
     ).toBe(false);
+  });
+
+  it("supports coexisting and standalone creditBalance on accountCreditsSnapshotSchema", () => {
+    const withWindow = accountCreditsSnapshotSchema.parse({
+      usedPercent: 0,
+      periodType: "monthly",
+      resetsAt: "2026-12-23T12:00:00.000Z",
+      creditBalance: { balance: 62103.09905 },
+    });
+    expect(withWindow.creditBalance).toEqual({ balance: 62103.09905 });
+
+    const unlimitedOnly = accountCreditsSnapshotSchema.parse({
+      periodType: "unknown",
+      creditBalance: { unlimited: true },
+    });
+    expect(unlimitedOnly.usedPercent).toBeUndefined();
+    expect(unlimitedOnly.creditBalance).toEqual({ unlimited: true });
+
+    const sharedPoolOnly = accountCreditsSnapshotSchema.parse({
+      periodType: "unknown",
+      creditBalance: { balance: null },
+    });
+    expect(sharedPoolOnly.creditBalance).toEqual({ balance: null });
+
+    // Legacy percentage snapshot without creditBalance stays valid.
+    expect(
+      accountCreditsSnapshotSchema.parse({
+        usedPercent: 25,
+        periodType: "five_hour",
+      }),
+    ).toEqual({ usedPercent: 25, periodType: "five_hour" });
+
+    // Rejects invalid creditBalance or snapshot missing both usedPercent and creditBalance.
+    expect(accountCreditBalanceSchema.safeParse({ balance: 0 }).success).toBe(false);
+    expect(accountCreditBalanceSchema.safeParse({ balance: -5 }).success).toBe(false);
+    expect(accountCreditBalanceSchema.safeParse({}).success).toBe(false);
+    expect(accountCreditsSnapshotSchema.safeParse({ periodType: "monthly" }).success).toBe(false);
+  });
+
+  it("formats creditBalance consistently for zh-CN and en-US", () => {
+    expect(formatAccountCreditBalance({ balance: 62103.09905 }, "zh-CN")).toBe("62,104");
+    expect(formatAccountCreditBalance({ balance: 62103.09905 }, "en-US")).toBe("62,104");
+    expect(formatAccountCreditBalance({ unlimited: true }, "zh-CN")).toBe("无限额度");
+    expect(formatAccountCreditBalance({ unlimited: true }, "en-US")).toBe("Unlimited");
+    expect(formatAccountCreditBalance({ balance: null }, "zh-CN")).toBe("可用");
+    expect(formatAccountCreditBalance({ balance: null }, "en-US")).toBe("Available");
+    expect(formatAccountCreditBalance(null, "en-US")).toBeNull();
   });
 });

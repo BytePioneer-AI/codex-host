@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { webToolOutputPreviews } from "@codexhost/shared-contracts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
-import { EXTERNAL_RESUME_TEXT } from "../src/ch-resume.ts";
+import { formatThreadAsMarkdown } from "../src/ch-thread-markdown.ts";
+import { EXTERNAL_RESUME_TEXT, NATIVE_RESUME_INPUT } from "../src/ch-resume.ts";
 import { RpcError } from "../src/transport.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
@@ -44,6 +45,62 @@ function fixture(count = 205) {
   const view = new ChThreadHistory(host, row, "fake", () => {});
   return { host, row, view };
 }
+
+it("hides marked native resume input in live history, reopened pages, and Markdown", async () => {
+  const { host, row } = fixture(7);
+  row.modelProvider = "openai";
+  const history = new ChThreadHistory(host, row, "codex", () => {});
+  const earlierInstruction = "Continue the interrupted task.";
+  defined(row.turns[0]?.items[0]).content = [
+    {
+      ...NATIVE_RESUME_INPUT,
+      text: earlierInstruction,
+      text_elements: [
+        {
+          ...NATIVE_RESUME_INPUT.text_elements[0],
+          byteRange: { start: 0, end: Buffer.byteLength(earlierInstruction) },
+        },
+      ],
+    },
+  ];
+  defined(row.turns[6]?.items[0]).content = [NATIVE_RESUME_INPUT];
+  const plainText = NATIVE_RESUME_INPUT.text;
+  defined(row.turns[5]?.items[0]).content = [{ type: "text", text: plainText }];
+  const resumed = defined(row.turns[6]);
+  resumed.status = "inProgress";
+  row.status = { type: "active" };
+
+  const messages = (view: ChThreadHistory) =>
+    view.log.events.filter((event) => event.type === "user/message");
+  await history.refresh();
+  assert.equal(messages(history).length, 4);
+  assert.equal(
+    messages(history).filter((event) => JSON.stringify(event.data).includes(plainText)).length,
+    1,
+  );
+
+  resumed.status = "completed";
+  row.status = { type: "idle" };
+  const reopened = new ChThreadHistory(host, row, "codex", () => {});
+  await reopened.refresh();
+  await reopened.loadOlder();
+  assert.equal(messages(reopened).length, 5);
+  assert.equal(
+    messages(reopened).filter((event) => JSON.stringify(event.data).includes(plainText)).length,
+    1,
+  );
+  for (const answer of ["Answer 0", "Answer 6"])
+    assert.ok(
+      reopened.log.events.some(
+        (event) =>
+          event.type === "assistant/message" && JSON.stringify(event.data).includes(answer),
+      ),
+    );
+  const { markdown } = formatThreadAsMarkdown(row, row.turns);
+  assert.equal(markdown.split(plainText).length - 1, 1);
+  assert.ok(!markdown.includes(earlierInstruction));
+  assert.match(markdown, /Answer 6/u);
+});
 
 it("opens only the latest five full Turns, then pages backwards without renumbering the tail", async () => {
   const { host, row, view } = fixture();
@@ -782,4 +839,80 @@ it("rejects history as rewritten when native split inserts a Turn before the new
   ];
   single.row.updatedAt++;
   await assert.rejects(single.view.refresh(), { code: "host/history-changed" });
+});
+
+function firstHistoryFixture(start: "new" | "turnSeen") {
+  const host = new FakeChChannel();
+  const row = host.add("first-history", "/project");
+  row.turns = [];
+  const hint = { value: start as "new" | "turnSeen" | undefined };
+  const view = new ChThreadHistory(host, row, "codex", () => {}, undefined, undefined, undefined, {
+    firstHistory: () => hint.value,
+  });
+  return { host, row, view, hint };
+}
+
+it("sends the first-history hint and treats an empty page before any send as a loaded, empty Thread", async () => {
+  const { host, view } = firstHistoryFixture("new");
+  await view.refresh();
+  assert.equal(view.isLoaded, true);
+  assert.deepEqual(view.thread.turns, []);
+  assert.equal(host.snapshotOptions[0]?.nativeFirstHistory, "new");
+});
+
+it("does not publish an empty or shell-only first page once a Turn is known", async () => {
+  for (const turnSeen of [true, false]) {
+    const { row, view, hint } = firstHistoryFixture(turnSeen ? "turnSeen" : "new");
+    if (!turnSeen) row.turns = [{ id: "shell", status: "inProgress", items: [] }];
+    await assert.rejects(view.refresh(), { code: "host/initial-history-unavailable" });
+    assert.equal(view.isLoaded, false);
+    assert.equal(view.ownerSnapshot, undefined);
+    assert.equal(view.log.events.length, 0);
+    assert.equal(hint.value, turnSeen ? "turnSeen" : "new");
+  }
+});
+
+it("rereads once as turnSeen when a Turn appears during an empty first read", async () => {
+  const { host, row, view, hint } = firstHistoryFixture("new");
+  host.delaySnapshot = async () => {
+    host.delaySnapshot = undefined;
+    hint.value = "turnSeen";
+    row.turns = turns(1);
+  };
+  await view.refresh();
+  assert.deepEqual(
+    host.snapshotOptions.map((options) => options.nativeFirstHistory),
+    ["new", "turnSeen"],
+  );
+  assert.deepEqual(
+    view.thread.turns.map((turn) => turn.id),
+    ["turn-0"],
+  );
+});
+
+it("maps a Host rejection of the hinted read to a final error but keeps connectivity errors retryable", async () => {
+  const { host, view } = firstHistoryFixture("turnSeen");
+  const reject = (hostCode: number) =>
+    Object.assign(host.realtime, {
+      snapshot: async () => {
+        throw new RpcError("host/rejected", "failed to read C:\secret\rollout.jsonl", { hostCode });
+      },
+    });
+  reject(-32603);
+  await assert.rejects(view.refresh(), (error: RpcError) => {
+    assert.equal(error.code, "host/initial-history-unavailable");
+    assert.deepEqual(error.details, { hostCode: -32603 });
+    assert.doesNotMatch(error.message, /secret/);
+    return true;
+  });
+  reject(-32093);
+  await assert.rejects(view.refresh(), { code: "host/rejected" });
+});
+
+it("sends no hint after the first-turn scope ended", async () => {
+  const { host, view, hint } = firstHistoryFixture("new");
+  hint.value = undefined;
+  host.add("other", "/project");
+  await view.refresh();
+  assert.equal("nativeFirstHistory" in (host.snapshotOptions[0] ?? {}), false);
 });

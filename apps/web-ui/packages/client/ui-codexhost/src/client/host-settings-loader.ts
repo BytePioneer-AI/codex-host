@@ -18,6 +18,7 @@ export interface WebSettingsPages {
         listener: (harnessId?: string, directoryChanged?: boolean) => void,
       ) => () => void;
       installationCache?: CliInstallationCache;
+      navigateToPage?: (pageId: string) => boolean;
     },
   ): () => void;
   focusConnectionsAgent?(agentKey: string): void;
@@ -41,6 +42,7 @@ export interface HostSettingsSectionFace {
   locale: HostSettingsSource<string>;
   colorScheme: HostSettingsSource<"light" | "dark">;
   shadowCss?: string;
+  navigateToPage?: (pageId: string) => boolean;
 }
 
 export const LOAD_PAGES_TIMEOUT_MS = 15_000;

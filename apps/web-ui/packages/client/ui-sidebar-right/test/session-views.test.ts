@@ -128,6 +128,47 @@ describe("SidebarSessionViews stale-reference safety", () => {
       vi.useRealTimers();
     }
   });
+
+  it("ignores expected ready rejections after rapid view disposal while still logging active failures", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const rejectors = new Map<SessionId, (reason: Error) => void>();
+      const sessions = {
+        retain: vi.fn((sessionId: SessionId) => {
+          const ready = new Promise<void>((_resolve, reject) => {
+            rejectors.set(sessionId, reject);
+          });
+          return {
+            sessionId,
+            ready,
+            release: vi.fn(() => {
+              rejectors.get(sessionId)?.(new Error(`Session reference "${sessionId}" is released`));
+            }),
+          };
+        }),
+      } as unknown as ISessions;
+
+      const views = new SidebarSessionViews(sessions);
+      views.select(S1);
+      // Rapid switch disposes S1 before its reference finishes opening.
+      views.select(S2);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // Genuine opening failure on an active view is still logged.
+      const boom = new Error("transport failed");
+      rejectors.get(S2)?.(boom);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledWith("Sidebar Session opening failed:", boom);
+
+      views.dispose();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe("SidebarRightController ready, expanded, and panel session binding", () => {

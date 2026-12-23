@@ -14,7 +14,11 @@ import {
   type ModelPriceOverridesSet,
 } from "@codexhost/shared-contracts";
 
-import { parseModelPriceOverrides, type ModelPriceCatalog } from "./model-prices.js";
+import {
+  parseModelPriceOverrides,
+  parseModelPriceOverridesText,
+  type ModelPriceCatalog,
+} from "./model-prices.js";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -41,7 +45,7 @@ async function readDocument(file: string): Promise<OverridesDocument> {
     return { document: null, view: { path: file, entries: [], error: errorMessage(error) } };
   }
   try {
-    const document: unknown = JSON.parse(text);
+    const document: unknown = parseModelPriceOverridesText(text);
     const entries = [...parseModelPriceOverrides(document)].map(([key, price]) => ({
       key,
       price,

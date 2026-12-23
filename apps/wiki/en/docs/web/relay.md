@@ -17,17 +17,25 @@ When you want to run the relay on your own server, use **Relay v2 (prebuilt sing
 
 ## Quick Start: One-Line Installer (Recommended)
 
-SSH into your Linux server and run one command to download the ~8 MB static binary, set up a non-root `systemd` service, and print your copy-pasteable pairing link (re-running upgrades cleanly while preserving your existing access key and certificate):
+SSH into your Linux server (only standard `curl` and `bash` required — zero extra dependencies) and run one command to race CNB & GitHub mirrors for the ~8 MB static binary, set up a non-root `systemd` service, verify local health, and print your copy-pasteable pairing link (re-running upgrades cleanly while preserving your existing access key and certificate):
 
 ```bash
-# Bare IP (no domain required; self-signed TLS on TCP 18443 — open TCP 18443 in your firewall/security group)
-curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash
+# 1. Bare IP (no domain required; self-signed TLS on TCP 18443 — open TCP 18443 in your firewall/security group)
+curl -fsSL https://app.chost.dev/install.sh | sudo bash
 
-# With a domain (behind Nginx / Caddy / Cloudflare; listens on 127.0.0.1:8080)
-curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash -s -- --domain relay.example.com
+#    To use a custom port (e.g. an already-open 8443), pass --port:
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --port 8443
+
+# 2. Direct domain with built-in Let's Encrypt HTTPS (listens on TCP 443 + HTTP-01 on TCP 80)
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --domain relay.example.com
+
+# 3. Behind an existing Nginx / Caddy / Cloudflare reverse proxy (listens on 127.0.0.1:8080)
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --proxy relay.example.com
 ```
 
-Copy the pairing link printed by the script and jump straight to [Connect on your computer](#connect-on-your-computer). Optional flags include `--port`, `--public-url`, `--version`, and `--data-dir` (see [`services/relay-v2/install.sh`](https://github.com/BytePioneer-AI/codex-host/blob/main/services/relay-v2/install.sh)).
+> GitHub Raw fallback: `curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash` (append `-s -- [options]` for the same flags).
+
+Copy the pairing link printed by the script and jump straight to [Connect on your computer](#connect-on-your-computer). Optional flags include `--port`, `--public-url`, `--acme-email`, `--version`, and `--data-dir` (see [`services/relay-v2/install.sh`](https://github.com/BytePioneer-AI/codex-host/blob/main/services/relay-v2/install.sh)).
 
 Prefer full manual control? Follow the manual steps below instead.
 

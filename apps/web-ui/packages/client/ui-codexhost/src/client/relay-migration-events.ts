@@ -76,7 +76,8 @@ export function isLoopbackHostname(hostname: string): boolean {
 }
 
 export function isLegacyRelayV1Hostname(hostname: string): boolean {
-  return hostname.trim().toLowerCase().endsWith(".r.chost.dev");
+  const normalized = hostname.trim().toLowerCase().replace(/\.+$/, "");
+  return normalized.length > ".r.chost.dev".length && normalized.endsWith(".r.chost.dev");
 }
 
 export interface RelayV2JumpEligibilityContext {
@@ -100,17 +101,14 @@ export interface RelayV2JumpTarget {
  *
  * Eligible only when:
  * 1. Not already running inside the Relay v2 web entry shell (`window.__CODEXHOST_RELAY_V2__`) or native shell.
- * 2. Opened remotely through a legacy Relay v1 URL (`*.r.chost.dev`) or remote non-loopback session.
+ * 2. Opened through an official legacy Relay v1 URL (`*.r.chost.dev`).
  * 3. Local Relay v2 is enabled & connected (or just pushed ready after switching) with a usable `#v=2&...&key=...` link.
  */
 export function resolveRelayV2JumpTarget(
   ctx: RelayV2JumpEligibilityContext,
 ): RelayV2JumpTarget | null {
   if (ctx.isRelayV2Shell || ctx.isNativeShell) return null;
-  const legacyV1Host = isLegacyRelayV1Hostname(ctx.hostname);
-  const remoteSession =
-    !isLoopbackHostname(ctx.hostname) && ctx.authAuthenticated && !ctx.authLocal;
-  if (!legacyV1Host && !remoteSession) return null;
+  if (!isLegacyRelayV1Hostname(ctx.hostname)) return null;
 
   const pushed = ctx.pushedV2Ready;
   if (pushed) {

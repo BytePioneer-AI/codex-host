@@ -5,6 +5,7 @@ import { startClientChannelServer } from "../src/client-channel-server.js";
 import { PINNED_THREAD_SECTION_ID as PINNED } from "../src/external-thread-pins.js";
 import {
   closeFixture,
+  completePiTurn,
   createFixture,
   startPiThread,
   startExternalThread,
@@ -37,7 +38,13 @@ function nativeSections(fixture: ReturnType<typeof createFixture>, pinned: strin
       else if (request.method === "threadSection/list")
         result = { data: [{ id: PINNED, name: "Pinned", appearance: null }], nextCursor: null };
       else if (request.method === "thread/list")
-        result = { data: pinned.map((id) => ({ id })), nextCursor: null, backwardsCursor: null };
+        result = {
+          data: pinned.map((id) =>
+            id === "official-child" ? { id, parentThreadId: "parent" } : { id },
+          ),
+          nextCursor: null,
+          backwardsCursor: null,
+        };
       else if (request.method === "thread/read") {
         if (!id.startsWith("official")) error = { code: -32600, message: "Thread not found" };
         else
@@ -205,6 +212,121 @@ it("moves official pins around External anchors without changing either owner's 
   expect(await read(fixture)).toEqual({ result: { threadIds: ["official-second"] } });
   expect(await set(fixture, "official-second", false)).toEqual({ result: { threadIds: [] } });
   expect(await fixture.mappingStore.listThreads()).toHaveLength(1);
+});
+
+it("rejects pinned children as either endpoint, including moves that would be no-ops", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  const native = nativeSections(fixture, ["official-child", "official"]);
+  const threadId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+    historyMode: "paginated",
+  });
+  await completePiTurn(fixture, threadId, 2);
+  writeRequest(fixture.desktopInput, {
+    id: 601,
+    method: "thread/fork",
+    params: { threadId, attachToSource: true, excludeTurns: true },
+  });
+  const fork = await fixture.collector.waitFor((message) => message.id === 601);
+  expect(fork.error).toBeUndefined();
+  const side = (fork.result as JsonObject).thread as JsonObject;
+  expect(side.attachedToThreadId).toBe(threadId);
+  const child = String(side.id);
+  await set(fixture, child, true);
+  const expectedThreadIds = [child, "official-child", "official"];
+  expect(await read(fixture)).toEqual({ result: { threadIds: expectedThreadIds } });
+  const writes = vi.spyOn(fixture.mappingStore, "replaceSectionPlacements");
+  for (const id of [child, "official-child"]) {
+    for (const [source, target] of [
+      [id, "official"],
+      ["official", id],
+    ] as const) {
+      const reply = await fixture.host.handleClientRequest("codexhost/thread/pins/reorder", {
+        threadId: source,
+        targetThreadId: target,
+        position: "before",
+        expectedThreadIds,
+      });
+      expect(reply).toMatchObject({ error: { message: expect.stringContaining("top-level") } });
+    }
+  }
+  expect(writes).not.toHaveBeenCalled();
+  expect(native.requests.some((request) => request.method === "thread/section/move")).toBe(false);
+});
+
+it("notifies Desktop once when an External pin move persists but its final read fails", async () => {
+  const { fixture, threadId, native } = await setup(["official"]);
+  await set(fixture, threadId, true);
+  const save = fixture.mappingStore.replaceSectionPlacements.bind(fixture.mappingStore);
+  const writes = vi
+    .spyOn(fixture.mappingStore, "replaceSectionPlacements")
+    .mockImplementationOnce(async (rows) => {
+      const result = await save(rows);
+      native.fail();
+      return result;
+    });
+  const start = fixture.collector.messages.length;
+  const reply = await fixture.host.handleClientRequest("codexhost/thread/pins/reorder", {
+    threadId,
+    targetThreadId: "official",
+    position: "after",
+    expectedThreadIds: [threadId, "official"],
+  });
+  expect(reply).toHaveProperty("error");
+  expect(writes).toHaveBeenCalledOnce();
+  expect(await fixture.mappingStore.listSectionPlacements()).toMatchObject([
+    { hostThreadId: threadId, beforeThreadId: null },
+  ]);
+  const events = fixture.collector.messages
+    .slice(start)
+    .filter((message) => message.method === "thread/section/changed");
+  expect(events).toMatchObject([{ params: { threadId, sectionId: PINNED } }]);
+});
+
+it("moves a single pin against the complete order and rejects stale or invalid drags", async () => {
+  const a = "official-a",
+    b = "official-b",
+    hidden = "official-hidden";
+  const { fixture, threadId: external, native } = await setup([a, hidden, b]);
+  await set(fixture, external, true);
+  const move = (
+    threadId: string,
+    targetThreadId: string,
+    position: string,
+    expectedThreadIds: string[],
+  ) =>
+    fixture.host.handleClientRequest("codexhost/thread/pins/reorder", {
+      threadId,
+      targetThreadId,
+      position,
+      expectedThreadIds,
+    });
+  const projection = [external, a, b];
+  expect(await move(b, a, "after", projection)).toEqual({
+    result: { threadIds: [external, a, b, hidden] },
+  });
+  expect(await move(external, b, "after", projection)).toEqual({
+    result: { threadIds: [a, b, external, hidden] },
+  });
+  expect(await move(a, external, "before", projection)).toHaveProperty("error");
+  expect(await move(a, b, "before", [a, b, external])).toEqual({
+    result: { threadIds: [a, b, external, hidden] },
+  });
+  for (const invalid of [
+    [a, b, b],
+    [a, external],
+    [a, b, "official-missing"],
+  ]) {
+    expect(await move(a, b, "after", invalid)).toHaveProperty("error");
+  }
+  expect(await move(a, a, "before", [a, b])).toHaveProperty("error");
+  expect(await move(a, b, "over", [a, b])).toHaveProperty("error");
+  expect(
+    native.requests.filter((r) => r.method === "thread/section/move").map((r) => r.params),
+  ).toEqual([{ threadId: b, sectionId: PINNED, beforeThreadId: hidden }]);
+  native.failMoves();
+  expect(await move(b, a, "before", [a, b])).toHaveProperty("error");
+  expect(await read(fixture)).toEqual({ result: { threadIds: [a, b, external, hidden] } });
 });
 
 it("does not expose orphan External placements as official pins", async () => {

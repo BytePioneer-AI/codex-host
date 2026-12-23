@@ -1,9 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { JSDOM } from "jsdom";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   creditsPeriodLabel,
   formatRendererBalance,
   formatRendererCreditsReset,
+  mountRendererCreditsControl,
   productLabel,
   rendererCreditsTone,
   renderRendererCreditsControl,
@@ -118,5 +120,64 @@ describe("Renderer credits control", () => {
         minute: "2-digit",
       }),
     );
+  });
+
+  describe("Desktop injected credits popover with monthly limit and creditBalance", () => {
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+
+    afterEach(() => {
+      globalThis.window = originalWindow;
+      globalThis.document = originalDocument;
+    });
+
+    it("renders monthly window with coexisting Credits balance and credits-only mode", () => {
+      const dom = new JSDOM(
+        "<!doctype html><html><body><div id='host'><span id='anchor'></span></div></body></html>",
+      );
+      globalThis.window = dom.window as unknown as Window & typeof globalThis;
+      globalThis.document = dom.window.document;
+
+      const control = mountRendererCreditsControl("composer-1");
+      const anchor = dom.window.document.getElementById("anchor")!;
+      control.place(anchor);
+
+      expect(
+        renderRendererCreditsControl(
+          control,
+          {
+            usedPercent: 0,
+            periodType: "monthly",
+            resetsAt: "2026-12-23T12:00:00.000Z",
+            creditBalance: { balance: 62103.09905 },
+          },
+          "zh-CN",
+        ),
+      ).toBe(true);
+      expect(control.trigger.textContent).toContain("100%");
+      expect(control.popover.textContent).toContain("月额度");
+      expect(
+        control.popover.querySelector("[data-codexhost-credit-balance]")?.textContent,
+      ).toContain("62,104");
+
+      // Credits-only account (no percentage window) renders balance mode without hiding.
+      expect(
+        renderRendererCreditsControl(
+          control,
+          {
+            periodType: "unknown",
+            creditBalance: { unlimited: true },
+          },
+          "en",
+        ),
+      ).toBe(true);
+      expect(control.root.getAttribute("data-codexhost-credits-mode")).toBe("balance");
+      expect(control.trigger.textContent).toContain("Unlimited");
+      expect(
+        control.popover.querySelector("[data-codexhost-credit-balance]")?.textContent,
+      ).toContain("Unlimited");
+
+      control.dispose();
+    });
   });
 });

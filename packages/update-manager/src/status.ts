@@ -1,10 +1,37 @@
-import { npmDownloadProgressSchema } from "@codexhost/shared-contracts";
+import {
+  npmDownloadProgressSchema,
+  updateRollbackSchema,
+  updateServiceRecoverySchema,
+  type UpdateStatus,
+} from "@codexhost/shared-contracts";
 
 import type { NpmDownloadProgress } from "./npm-registry.js";
 
 export const STATUS_SCHEMA_VERSION = 1;
 export const SEMVER_PATTERN =
   /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+export const INTERRUPTED_UPDATE_PHASES: ReadonlySet<BackgroundUpdatePhase> = new Set([
+  "waiting-for-exit",
+  "installing",
+  "restarting",
+]);
+export const INTERRUPTED_UPDATE_ERROR_PREFIX = "Background Updater stopped unexpectedly during";
+
+export function isInterruptedUpdatePhase(phase: BackgroundUpdatePhase): boolean {
+  return INTERRUPTED_UPDATE_PHASES.has(phase);
+}
+
+export function buildInterruptedUpdateStatus(
+  status: BackgroundUpdateStatus,
+  options: { updaterLogPath?: string } = {},
+): BackgroundUpdateStatus {
+  const logSuffix = options.updaterLogPath ? `; updater log: ${options.updaterLogPath}` : "";
+  return {
+    ...status,
+    phase: "failed",
+    error: `${INTERRUPTED_UPDATE_ERROR_PREFIX} ${status.phase}; retry the update${logSuffix}`,
+  };
+}
 
 export type BackgroundUpdateInstallation =
   "npm" | "windows-installer" | "macos-dmg" | "linux-archive";
@@ -17,7 +44,7 @@ export type BackgroundUpdatePhase =
   | "succeeded"
   | "failed";
 
-export interface BackgroundUpdateStatus {
+export interface BackgroundUpdateStatus extends Pick<UpdateStatus, "rollback" | "serviceRecovery"> {
   schemaVersion: 1;
   version: string;
   installation: BackgroundUpdateInstallation;
@@ -46,7 +73,9 @@ export function parseUpdateStatus(value: unknown): BackgroundUpdateStatus {
     "installation",
     "npmDownload",
     "phase",
+    "rollback",
     "schemaVersion",
+    "serviceRecovery",
     "serviceStopOutput",
     "totalBytes",
     "updatedAt",
@@ -85,6 +114,9 @@ export function parseUpdateStatus(value: unknown): BackgroundUpdateStatus {
       status.downloadedBytes > status.totalBytes) ||
     (status.npmDownload !== undefined &&
       !npmDownloadProgressSchema.safeParse(status.npmDownload).success) ||
+    (status.rollback !== undefined && !updateRollbackSchema.safeParse(status.rollback).success) ||
+    (status.serviceRecovery !== undefined &&
+      !updateServiceRecoverySchema.safeParse(status.serviceRecovery).success) ||
     (status.error !== undefined && typeof status.error !== "string") ||
     (status.serviceStopOutput !== undefined && typeof status.serviceStopOutput !== "string")
   ) {

@@ -195,8 +195,8 @@ describe("Personal Coding Plan read-only account integration", () => {
       else expect(config.codingPlan.issue).toBeUndefined();
     },
   );
-  function locationKey(family: string, user = userId) {
-    return `project-key-location:v1:${encodeURIComponent(
+  function locationKey(family: string, user = userId, version: "v1" | "v2" = "v1") {
+    return `project-key-location:${version}:${encodeURIComponent(
       JSON.stringify([
         personalCodingPlanOrigin(family as "zai" | "bigmodel", environment),
         family,
@@ -207,11 +207,14 @@ describe("Personal Coding Plan read-only account integration", () => {
       ]),
     )}`;
   }
-  async function projectLogin(family: "zai" | "bigmodel" = "bigmodel") {
+  async function projectLogin(
+    family: "zai" | "bigmodel" = "bigmodel",
+    keyVersion: "v1" | "v2" = "v1",
+  ) {
     await login(family);
     Reflect.deleteProperty(credentials, keyName(family));
     credentials[`oauth:${family}:access_token`] = LOGIN;
-    credentials[locationKey(family)] = JSON.stringify(location);
+    credentials[locationKey(family, userId, keyVersion)] = JSON.stringify(location);
     await saveCredentials();
     installation.version = "3.16.3";
     vi.mocked(fetch).mockImplementation(
@@ -361,13 +364,14 @@ describe("Personal Coding Plan read-only account integration", () => {
   );
 
   it.each([
-    ["zai", "v1"],
-    ["bigmodel", "v1"],
-    ["bigmodel", "v2"],
+    ["zai", "v1", "v1"],
+    ["bigmodel", "v1", "v1"],
+    ["bigmodel", "v2", "v1"],
+    ["bigmodel", "v2", "v2"],
   ] as const)(
-    "recognizes %s %s project credentials and authenticates without a legacy key",
-    async (family, format) => {
-      await projectLogin(family);
+    "recognizes %s %s project credentials (%s locator) and authenticates without a legacy key",
+    async (family, format, keyVersion) => {
+      await projectLogin(family, keyVersion);
       if (format === "v2") {
         installation.version = "3.18.2";
         await saveCredentials(format);
@@ -398,6 +402,41 @@ describe("Personal Coding Plan read-only account integration", () => {
       expect(verifier).not.toHaveBeenCalled();
     },
   );
+
+  it("prefers project-key-location:v2 over v1 and does not fall back on malformed v2", async () => {
+    await projectLogin("bigmodel", "v1");
+    const v2Location = { organizationId: "org/v2", projectId: "project/v2", apiKeyId: "key/v2" };
+    credentials[locationKey("bigmodel", userId, "v2")] = JSON.stringify(v2Location);
+    installation.version = "4.2.1";
+    await saveCredentials("v2");
+
+    const config = await accountConfig(installation, environment);
+    expect(config.params.states[id("bigmodel")]).toMatchObject({
+      availability: "available",
+      entitled: true,
+      current: true,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      "https://bigmodel.cn/api/biz/v1/organization/org%2Fv2/projects/project%2Fv2/api_keys/key%2Fv2/access_tokens",
+      expect.anything(),
+    );
+    expect(await auth(config, request("bigmodel"))).toMatchObject({
+      headersApplied: true,
+      requestAuth: { apiKey: TOKEN, apiKeyId: v2Location.apiKeyId },
+    });
+
+    vi.mocked(fetch).mockClear();
+    credentials[locationKey("bigmodel", userId, "v2")] = "{malformed";
+    await saveCredentials("v2");
+    const malformed = await accountConfig(installation, environment);
+    expect(malformed.params.states[id("bigmodel")]).toMatchObject({
+      availability: "unknown",
+      entitled: false,
+      current: true,
+    });
+    expect(malformed.codingPlan.issue).toContain("Personal Coding Plan");
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it("reuses valid project tokens and renews a rejected token only in the same account scope", async () => {
     await projectLogin();

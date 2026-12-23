@@ -137,7 +137,7 @@ export interface UpsertTurnMappingsMetadataBatch {
     readonly expectedNativeSessionRef: NativeSessionRef;
     readonly values: PersistedThreadUsageValues | null;
   };
-  readonly metadataPatch?: ThreadMetadataPatch;
+  readonly metadataPatch?: Omit<ThreadMetadataPatch, "cwd">;
   readonly onMetadataError?: (error: unknown) => void;
 }
 
@@ -183,12 +183,16 @@ function hydrateRecord(
   return { ...rest, turnMappings, createdAt, updatedAt } as StoredThreadRecordV1;
 }
 
-function isAbandonedProvisionalThread(record: StoredThreadRecordV1): boolean {
+function isAbandonedProvisionalThread(
+  record: StoredThreadRecordV1,
+  activeGroupThreadIds?: ReadonlySet<HostThreadId>,
+): boolean {
   return (
     record.state === "creating" &&
     !record.nativeSessionRef &&
     !record.importSourceRef &&
-    (record.pendingInjectedText?.length ?? 0) === 0
+    (record.pendingInjectedText?.length ?? 0) === 0 &&
+    !activeGroupThreadIds?.has(record.hostThreadId)
   );
 }
 
@@ -383,6 +387,12 @@ function applyThreadMetadataPatch(
   patch: ThreadMetadataPatch,
 ): StoredThreadRecordV1 {
   const next = { ...current };
+  if (patch.cwd !== undefined) {
+    if (!patch.cwd || !path.isAbsolute(patch.cwd)) {
+      throw new Error("External Thread cwd must be an absolute path");
+    }
+    next.cwd = patch.cwd;
+  }
   if (patch.preview !== undefined) {
     if (patch.preview === null) delete next.preview;
     else next.preview = patch.preview;
@@ -500,11 +510,19 @@ export class MappingStore {
     try {
       await this.#cleanupResidue();
       await this.#groupRooms.initialize();
+      const activeGroupThreadIds = new Set<HostThreadId>();
+      for (const room of await this.#groupRooms.list()) {
+        for (const member of room.members) {
+          if (member.status !== "removed") activeGroupThreadIds.add(member.threadId);
+        }
+      }
       const names = (await readdir(this.#threadsDirectory)).filter((name) =>
         name.endsWith(".json"),
       );
       const pendingQuarantines = new Set<string>();
-      const threadReads = readStartupBatches(names, (name) => this.#readStartupThread(name));
+      const threadReads = readStartupBatches(names, (name) =>
+        this.#readStartupThread(name, activeGroupThreadIds),
+      );
       for await (const { name, record: primaryRecord, metadataText } of threadReads) {
         const primary = path.join(this.#threadsDirectory, name);
         const backup = path.join(this.#backupsDirectory, name);
@@ -541,7 +559,7 @@ export class MappingStore {
             continue;
           }
         }
-        if (isAbandonedProvisionalThread(record)) {
+        if (isAbandonedProvisionalThread(record, activeGroupThreadIds)) {
           await rm(primary, { force: true });
           await rm(backup, { force: true });
           await rm(this.#metadataPath(record.hostThreadId), { force: true });
@@ -770,10 +788,13 @@ export class MappingStore {
 
   async getDelegationByChild(
     childHostThreadId: HostThreadId,
+    options?: { includeDetached?: boolean },
   ): Promise<StoredDelegationRecordV1 | null> {
     this.#requireInitialized();
     const delegationId = this.#delegationChildren.get(childHostThreadId);
-    return delegationId ? this.getDelegation(delegationId) : null;
+    const record = delegationId ? this.#delegations.get(delegationId) : undefined;
+    if (!record || (record.detached && !options?.includeDetached)) return null;
+    return cloneRecord(record);
   }
 
   async findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null> {
@@ -787,7 +808,9 @@ export class MappingStore {
     options?: { readonly?: boolean },
   ): Promise<StoredDelegationRecordV1[]> {
     this.#requireInitialized();
-    this.#delegationsSnapshot ??= [...this.#delegations.values()];
+    this.#delegationsSnapshot ??= [...this.#delegations.values()].filter(
+      (record) => !record.detached,
+    );
     const matched = parentHostThreadId
       ? this.#delegationsSnapshot.filter(
           (record) => record.parentHostThreadId === parentHostThreadId,
@@ -847,33 +870,55 @@ export class MappingStore {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    const current = this.#delegations.get(delegationId);
-    if (!current) {
-      throw new MappingStoreError("DELEGATION_NOT_FOUND", "Delegation was not found");
-    }
-    if (current.status === status) return cloneRecord(current);
-    const terminal = new Set<DelegationStatus>(["completed", "failed", "interrupted"]);
-    if (terminal.has(current.status) && !terminal.has(status)) return cloneRecord(current);
-    const next = storedDelegationRecordV1Schema.parse({
-      ...current,
-      revision: current.revision + 1,
-      status,
-      updatedAt: this.#now().toISOString(),
-    }) as StoredDelegationRecordV1;
-    await this.#replaceDelegationFile(next);
-    this.#setDelegation(delegationId, next);
-    return cloneRecord(next);
+    return this.#enqueue(async () => {
+      const current = this.#delegations.get(delegationId);
+      if (!current) {
+        throw new MappingStoreError("DELEGATION_NOT_FOUND", "Delegation was not found");
+      }
+      if (current.status === status) return cloneRecord(current);
+      const terminal = new Set<DelegationStatus>(["completed", "failed", "interrupted"]);
+      if (terminal.has(current.status) && !terminal.has(status)) return cloneRecord(current);
+      const next = storedDelegationRecordV1Schema.parse({
+        ...current,
+        revision: current.revision + 1,
+        status,
+        updatedAt: this.#now().toISOString(),
+      }) as StoredDelegationRecordV1;
+      await this.#replaceDelegationFile(next);
+      this.#setDelegation(delegationId, next);
+      return cloneRecord(next);
+    });
+  }
+
+  /** Keep the creation receipt for retries and terminal events, but drop the live parent edge. */
+  async detachDelegation(delegationId: HostThreadId): Promise<boolean> {
+    this.#requireInitialized();
+    return this.#enqueue(async () => {
+      const current = this.#delegations.get(delegationId);
+      if (!current || current.detached || current.status === "creating") return false;
+      const next = {
+        ...current,
+        detached: true as const,
+        revision: current.revision + 1,
+        updatedAt: this.#now().toISOString(),
+      };
+      await this.#replaceDelegationFile(next);
+      this.#setDelegation(delegationId, next);
+      return true;
+    });
   }
 
   async removeDelegation(delegationId: HostThreadId): Promise<void> {
     this.#requireInitialized();
-    const current = this.#delegations.get(delegationId);
-    await rm(this.#delegationPath(delegationId), { force: true });
-    if (current) {
-      this.#unindexDelegation(current);
-      this.#delegations.delete(delegationId);
-      this.#delegationsSnapshot = null;
-    }
+    return this.#enqueue(async () => {
+      const current = this.#delegations.get(delegationId);
+      await rm(this.#delegationPath(delegationId), { force: true });
+      if (current) {
+        this.#unindexDelegation(current);
+        this.#delegations.delete(delegationId);
+        this.#delegationsSnapshot = null;
+      }
+    });
   }
 
   async findThreadByTurn(hostTurnId: HostTurnId): Promise<StoredThreadRecordV1 | null> {
@@ -1054,6 +1099,45 @@ export class MappingStore {
     });
     await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
     return synced;
+  }
+
+  async replaceReadySessionPrefix(
+    input: ReplaceReadySessionAfterLastTurnInput,
+  ): Promise<StoredThreadRecordV1> {
+    const replaced = await this.#replaceReadySessionPrefix(input);
+    const synced = await this.#pruneMetadataAfterTurnChangeBestEffort(replaced, {
+      clearUsageSnapshot: true,
+    });
+    await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
+    return synced;
+  }
+
+  #replaceReadySessionPrefix(
+    input: ReplaceReadySessionAfterLastTurnInput,
+  ): Promise<StoredThreadRecordV1> {
+    return this.#update(input.hostThreadId, (current) => {
+      if (
+        current.state !== "ready" ||
+        !current.nativeSessionRef ||
+        current.revision !== input.expectedRevision ||
+        !sameJson(current.nativeSessionRef, input.expectedNativeSessionRef) ||
+        input.turnMappings.length >= current.turnMappings.length ||
+        input.turnMappings.some(
+          ({ hostTurnId }, index) => hostTurnId !== current.turnMappings[index]?.hostTurnId,
+        )
+      ) {
+        throw new MappingStoreError(
+          "MAPPING_CONFLICT",
+          "Prefix Session replacement must match the expected record and retain an exact shorter Host Turn prefix",
+        );
+      }
+      return {
+        ...current,
+        nativeSessionRef: input.nativeSessionRef,
+        turnMappings: input.turnMappings,
+        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+      };
+    });
   }
 
   #replaceReadySessionAfterLastTurn(
@@ -1329,6 +1413,16 @@ export class MappingStore {
       }));
     }
     this.#requireInitialized();
+    if (
+      batch.metadataPatch &&
+      "cwd" in batch.metadataPatch &&
+      batch.metadataPatch.cwd !== undefined
+    ) {
+      throw new MappingStoreError(
+        "INVALID_RECORD",
+        "upsertTurnMappings metadataPatch cannot modify cwd; use updateMetadata instead",
+      );
+    }
     const parsedTimes = batch.turnTimes
       ? Object.entries(batch.turnTimes).map(
           ([turnId, timing]) =>
@@ -1661,7 +1755,7 @@ export class MappingStore {
   async updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options: { ifProjectId?: string } = {},
+    options: { ifProjectId?: string; ifCwd?: string } = {},
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
@@ -1669,25 +1763,34 @@ export class MappingStore {
         if (options.ifProjectId !== undefined && current.projectId !== options.ifProjectId) {
           return null;
         }
+        if (options.ifCwd !== undefined && current.cwd !== options.ifCwd) {
+          return null;
+        }
         const next = applyThreadMetadataPatch(current, patch);
         return sameJson(next, current) ? null : next;
       },
-      // Backfilling a display hint is not new conversation activity.
-      Object.keys(patch).every((key) => key === "preview"),
+      // Backfilling display hints or migrating a renamed cwd is not new conversation activity.
+      Object.keys(patch).every((key) => key === "preview" || key === "cwd"),
     );
   }
 
   /** Section placements of stored External Threads, in insertion order. */
   async listSectionPlacements(): Promise<StoredSectionPlacementV1[]> {
     this.#requireInitialized();
+    return this.#retainedSectionPlacements(this.#sectionPlacements);
+  }
+
+  #retainedSectionPlacements(
+    placements: readonly StoredSectionPlacementV1[],
+  ): StoredSectionPlacementV1[] {
     // A removed Thread's placement still names its successor; Threads anchored to it
     // follow that chain so they keep their position instead of falling to the end.
     const removedSuccessors = new Map<string, string | null>(
-      this.#sectionPlacements
+      placements
         .filter((placement) => !this.#records.has(placement.hostThreadId))
         .map((placement) => [placement.hostThreadId, placement.beforeThreadId]),
     );
-    return this.#sectionPlacements
+    return placements
       .filter((placement) => this.#records.has(placement.hostThreadId))
       .map((placement) => {
         const next = cloneRecord(placement);
@@ -1711,9 +1814,8 @@ export class MappingStore {
     this.#requireInitialized();
     let result: StoredSectionPlacementV1[] = [];
     await this.#enqueue(async () => {
-      const retained = placements.filter((placement) =>
-        this.#records.has(placement.hostThreadId as HostThreadId),
-      );
+      // Threads may have been removed while a reorder was awaiting the native move.
+      const retained = this.#retainedSectionPlacements(placements);
       try {
         this.#sectionPlacements = await writeSectionPlacementsFile(
           this.#sectionPlacementsPath,
@@ -2013,6 +2115,12 @@ export class MappingStore {
     return this.#groupRooms.list();
   }
 
+  /** Like listGroupRooms, but throws when any room file exists and cannot be read or parsed. */
+  async listGroupRoomsStrict(): Promise<GroupRoom[]> {
+    this.#requireInitialized();
+    return this.#groupRooms.listStrict();
+  }
+
   async listGroupRoomIds(): Promise<string[]> {
     this.#requireInitialized();
     return this.#groupRooms.listIds();
@@ -2021,6 +2129,12 @@ export class MappingStore {
   async getGroupRoom(roomId: string): Promise<GroupRoom | null> {
     this.#requireInitialized();
     return this.#groupRooms.get(roomId);
+  }
+
+  /** Like getGroupRoom, but throws when the room file exists and cannot be read or parsed. */
+  async getGroupRoomStrict(roomId: string): Promise<GroupRoom | null> {
+    this.#requireInitialized();
+    return this.#groupRooms.getStrict(roomId);
   }
 
   async saveGroupRoom(room: GroupRoom): Promise<GroupRoom> {
@@ -2495,11 +2609,11 @@ export class MappingStore {
     return parsed.data as StoredThreadRecordV1;
   }
 
-  async #readStartupThread(name: string) {
+  async #readStartupThread(name: string, activeGroupThreadIds: ReadonlySet<HostThreadId>) {
     const primary = path.join(this.#threadsDirectory, name);
     const record = await this.#readRecord(primary, name).catch(() => null);
     const metadataText =
-      record && !isAbandonedProvisionalThread(record)
+      record && !isAbandonedProvisionalThread(record, activeGroupThreadIds)
         ? await this.#readMetadataText(record.hostThreadId)
         : null;
     return { name, record, metadataText };

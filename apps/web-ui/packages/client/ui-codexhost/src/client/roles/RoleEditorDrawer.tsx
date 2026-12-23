@@ -2,6 +2,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,12 +31,15 @@ import {
   IconCloseOutlineRegular,
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
+  Input,
   ROLE_ACCENT_SWATCHES,
   RoleAvatar,
   RoleBadgeGlyph,
   StateDot,
+  Textarea,
   useModalLayer,
   usePortalContainer,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { SelectField } from "../SelectField.tsx";
@@ -63,6 +67,7 @@ import css from "./RoleEditorDrawer.module.css";
 export { resolveRoleThinkingEfforts } from "./role-thinking.ts";
 
 const ACCENT_COLORS: readonly RoleAccentColor[] = roleAccentColorSchema.options;
+const DRAWER_EXIT_MS = 200;
 
 export type RoleEditorTarget =
   | { readonly mode: "create"; readonly seed?: Partial<SaveAgentRoleInput> }
@@ -195,12 +200,21 @@ export function RoleEditorDrawer({
   t,
 }: RoleEditorDrawerProps): ReactNode {
   const open = target !== null;
+  const lastTargetRef = useRef<RoleEditorTarget | null>(target);
+  const { mounted, leaving } = usePresenceExit(open, DRAWER_EXIT_MS);
+  const renderTarget = target ?? lastTargetRef.current;
   const portalContainer = usePortalContainer();
   const canUploadAvatar = isRoleAvatarUploadEnabled();
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const defaultHarnessIdRef = useRef(defaultHarnessId);
-  defaultHarnessIdRef.current = defaultHarnessId;
+  useLayoutEffect(() => {
+    if (target !== null) lastTargetRef.current = target;
+    defaultHarnessIdRef.current = defaultHarnessId;
+  }, [target, defaultHarnessId]);
+  useEffect(() => {
+    if (!mounted) lastTargetRef.current = null;
+  }, [mounted]);
   const editSessionRef = useRef(0);
   const nameInputId = useId();
   const descInputId = useId();
@@ -401,11 +415,11 @@ export function RoleEditorDrawer({
           : "editor.speedUnsupported";
   const speedLocked = supportedSpeeds.length === 0 && !savedSpeedUnsupported;
 
-  if (!open || target === null) return null;
+  if (!mounted || renderTarget === null) return null;
 
-  const isEdit = target.mode === "edit";
+  const isEdit = renderTarget.mode === "edit";
   const externallyDeleted = isEdit && liveRole === null;
-  const effectiveEditRole = isEdit ? (liveRole ?? baselineRole ?? target.role) : null;
+  const effectiveEditRole = isEdit ? (liveRole ?? baselineRole ?? renderTarget.role) : null;
   const harnessDisplayName = selectedHarness?.name ?? harnessId;
   const fallbackModelLabel =
     baseModelKey.length > 0
@@ -499,6 +513,8 @@ export function RoleEditorDrawer({
   };
 
   const handleSubmit = async (submitAfterSave = false) => {
+    if (!open || leaving) return;
+    const session = editSessionRef.current;
     const trimmedName = name.trim();
     if (trimmedName.length === 0) {
       setNameError(t("editor.nameRequired"));
@@ -514,42 +530,51 @@ export function RoleEditorDrawer({
     setSaveError(null);
     setSaving(true);
     try {
-      const trimmedModel = model.trim();
-      const trimmedThinking = thinkingOptionId.trim();
       const parsedThinking =
-        trimmedThinking.length > 0
-          ? harnessThinkingOptionIdSchema.parse(trimmedThinking)
+        thinkingOptionId.trim().length > 0
+          ? harnessThinkingOptionIdSchema.parse(thinkingOptionId)
           : undefined;
       const payload: SaveAgentRoleInput = {
-        ...(isEdit && !externallyDeleted ? { slug: target.role.slug } : {}),
+        ...(isEdit && !externallyDeleted ? { slug: renderTarget.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
         harnessId: parsedHarness.data,
-        ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
+        ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
         ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
         avatar,
         accentColor,
         instructions,
       };
       const saved = await onSave(payload);
+      if (editSessionRef.current !== session) return;
       onClose();
       if (submitAfterSave) {
         onSaveAndSubmit?.(saved);
       }
     } catch (error: unknown) {
+      if (editSessionRef.current !== session) return;
       setSaveError(
         t("editor.saveFailed", {
           message: error instanceof Error ? error.message : String(error),
         }),
       );
     } finally {
-      setSaving(false);
+      if (editSessionRef.current === session) setSaving(false);
     }
   };
 
   return createPortal(
-    <div className={css.root} role="presentation">
-      <div className={css.mask} aria-hidden="true" onClick={handleRequestClose} />
+    <div
+      className={css.root}
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
+      role="presentation"
+    >
+      <div
+        className={css.mask}
+        aria-hidden="true"
+        onClick={leaving ? undefined : handleRequestClose}
+      />
       <div
         ref={dialogRef}
         tabIndex={-1}
@@ -572,7 +597,7 @@ export function RoleEditorDrawer({
             className={css.closeButton}
             aria-label={t("editor.close")}
             disabled={saving}
-            onClick={handleRequestClose}
+            onClick={leaving ? undefined : handleRequestClose}
           >
             <IconCloseOutlineRegular size={14} />
           </button>
@@ -624,9 +649,9 @@ export function RoleEditorDrawer({
                 <span>{t("editor.collapse")}</span>
               </button>
             </div>
-            <textarea
+            <Textarea
               id={instructionsInputId}
-              className={clsx(css.textarea, css.expandedTextarea)}
+              className={css.expandedTextarea}
               value={instructions}
               placeholder={t("editor.instructionsPlaceholder")}
               disabled={saving}
@@ -645,7 +670,7 @@ export function RoleEditorDrawer({
                     preview
                     t={t}
                     role={{
-                      ...(isEdit ? { slug: target.role.slug } : {}),
+                      ...(isEdit ? { slug: renderTarget.role.slug } : {}),
                       name,
                       description,
                       avatar,
@@ -784,10 +809,11 @@ export function RoleEditorDrawer({
                   <label htmlFor={nameInputId} className={css.label}>
                     {t("editor.name")}
                   </label>
-                  <input
+                  <Input
                     id={nameInputId}
                     type="text"
-                    className={clsx(css.input, nameError !== null && css.inputError)}
+                    className={css.nameInput}
+                    invalid={nameError !== null}
                     value={name}
                     placeholder={t("editor.namePlaceholder")}
                     disabled={saving}
@@ -808,10 +834,10 @@ export function RoleEditorDrawer({
                   <label htmlFor={descInputId} className={css.label}>
                     {t("editor.description")}
                   </label>
-                  <textarea
+                  <Textarea
                     id={descInputId}
                     rows={2}
-                    className={clsx(css.textarea, css.descriptionTextarea)}
+                    className={css.descriptionTextarea}
                     value={description}
                     placeholder={t("editor.descriptionPlaceholder")}
                     disabled={saving}
@@ -960,10 +986,11 @@ export function RoleEditorDrawer({
                     <span>{t("editor.expand")}</span>
                   </button>
                 </div>
-                <textarea
+                <Textarea
                   id={instructionsInputId}
                   rows={8}
-                  className={clsx(css.textarea, css.instructionsTextarea)}
+                  resize="vertical"
+                  className={css.instructionsTextarea}
                   value={instructions}
                   placeholder={t("editor.instructionsPlaceholder")}
                   disabled={saving}
@@ -1012,7 +1039,7 @@ export function RoleEditorDrawer({
                     type="button"
                     className={css.submitShortcutButton}
                     data-role-editor-submit-shortcut=""
-                    disabled={saving || uploading}
+                    disabled={saving || uploading || leaving}
                     onClick={() => void handleSubmit(true)}
                   >
                     <SubmitUpIcon size={12.5} />
@@ -1028,14 +1055,12 @@ export function RoleEditorDrawer({
             <span />
           )}
           <div className={css.footerActions}>
-            <Button variant="outline" size="sm" disabled={saving} onClick={onClose}>
+            <Button variant="outline" disabled={saving} onClick={leaving ? undefined : onClose}>
               {t("cancel")}
             </Button>
             <Button
               variant="primary"
-              size="sm"
-              className={css.saveButton}
-              disabled={saving || uploading}
+              disabled={saving || uploading || leaving}
               onClick={() => void handleSubmit(false)}
             >
               {saving

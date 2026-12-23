@@ -7,6 +7,7 @@ import {
   fetchLatestGitHubRelease,
   fetchLatestGitHubReleaseWithGitHubCli,
   parseLatestGitHubRelease,
+  parseReleaseManifest,
   selectInstallerReleaseArtifact,
   type GitHubCliRunner,
 } from "@codexhost/update-manager";
@@ -278,5 +279,92 @@ describe("GitHub Release update discovery", () => {
       fetchLatestGitHubReleaseWithGitHubCli({ signal: controller.signal, run }),
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(run).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      name: "marked GitHub Release sections",
+      body: [
+        "<!-- codexhost:github-release-nav:start -->",
+        "[⬇️ 前往下载 / Download](#download)",
+        "<!-- codexhost:github-release-nav:end -->",
+        "",
+        "## Changes",
+        "",
+        "- Safer updates",
+        "",
+        "<!-- codexhost:github-release-download:start -->",
+        "---",
+        "",
+        '## <a id="download"></a>⬇️ 下载 / Download',
+        "",
+        "- **常用版本**（在下方 Assets 直接点击下载）：",
+        "  - Windows 64位：`codexhost-1.2.3-windows-x64.exe`",
+        "  - macOS M芯片：`codexhost-1.2.3-macos-arm64.dmg`",
+        "- **国内高速下载**：[前往官网下载 →](https://chost.dev/download?src=gh_release&v=1.2.3)",
+        "<!-- codexhost:github-release-download:end -->",
+      ].join("\n"),
+    },
+    {
+      name: "unmarked GitHub Release sections",
+      body: [
+        "[⬇️ 前往下载 / Download](#-下载--download)",
+        "",
+        "## Changes",
+        "",
+        "- Safer updates",
+        "",
+        "---",
+        "",
+        "## ⬇️ 下载 / Download",
+        "",
+        "- **常用版本**（在下方 Assets 直接点击下载）：",
+        "  - Windows 64位：`codexhost-1.2.3-windows-x64.exe`",
+        "- **国内高速下载**：[前往官网下载 →](https://chost.dev/download?src=gh_release&v=1.2.3)",
+      ].join("\n"),
+    },
+  ])("strips $name from GitHub Release and manifest releaseNotes", ({ body }) => {
+    const parsedRelease = parseLatestGitHubRelease(release({ body }));
+    expect(parsedRelease.releaseNotes).toBe("## Changes\n\n- Safer updates");
+
+    const parsedManifest = parseReleaseManifest(
+      {
+        schemaVersion: 1,
+        tagName: "v1.2.3",
+        version: "1.2.3",
+        prerelease: false,
+        body,
+        assets: [
+          {
+            name: "codexhost-1.2.3-windows-x64.exe",
+            size: 42,
+            sha256: "ab".repeat(32),
+          },
+        ],
+      },
+      { primarySource: "github" },
+    );
+    expect(parsedManifest.releaseNotes).toBe("## Changes\n\n- Safer updates");
+  });
+
+  it("returns null releaseNotes when GitHub Release body only contains jump and download blocks", () => {
+    const parsed = parseLatestGitHubRelease(
+      release({
+        body: [
+          "<!-- codexhost:github-release-nav:start -->",
+          "[⬇️ 前往下载 / Download](#download)",
+          "<!-- codexhost:github-release-nav:end -->",
+          "",
+          "<!-- codexhost:github-release-download:start -->",
+          "---",
+          "",
+          '## <a id="download"></a>⬇️ 下载 / Download',
+          "",
+          "- **国内高速下载**：[前往官网下载 →](https://chost.dev/download?src=gh_release&v=1.2.3)",
+          "<!-- codexhost:github-release-download:end -->",
+        ].join("\n"),
+      }),
+    );
+    expect(parsed.releaseNotes).toBeNull();
   });
 });

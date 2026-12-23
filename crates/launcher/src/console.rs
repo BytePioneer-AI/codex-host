@@ -68,8 +68,8 @@ fn node_command(command: &ConsoleCommand) -> Result<Command, Box<dyn Error>> {
     let launcher = env::current_exe()?.canonicalize()?;
     let mut process = Command::new(&command.node);
     process
-        // Suppress only the experimental proxy notice, not other diagnostics.
-        .arg("--disable-warning=UNDICI-EHPA")
+        // Suppress only the experimental proxy notice and trust system CAs.
+        .args(crate::NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&command.console_server))
         .env(LAUNCHER_EXECUTABLE_ENV, &launcher)
         // The console checks and downloads updates itself when no Host is running.
@@ -461,7 +461,11 @@ mod tests {
         .expect("console command");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            ["--disable-warning=UNDICI-EHPA", "console-server.mjs"]
+            [
+                "--disable-warning=UNDICI-EHPA",
+                "--use-system-ca",
+                "console-server.mjs",
+            ]
         );
     }
 
@@ -526,7 +530,7 @@ mod tests {
         std::fs::write(
             &node,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$3\" >> '{}'\nif [ \"$3\" = ensure ] || [ \"$3\" = open ]; then echo 'codexhost console: http://127.0.0.1:4399/'; fi\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$4\" >> '{}'\nif [ \"$4\" = ensure ] || [ \"$4\" = open ]; then echo 'codexhost console: http://127.0.0.1:4399/'; fi\n",
                 calls.display()
             ),
         )
@@ -624,7 +628,7 @@ mod tests {
         std::fs::write(
             &node,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$3\" >> '{}'\nif [ \"$3\" = ensure ]; then echo 'codexhost console: http://127.0.0.1:4399/'; fi\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$4\" >> '{}'\nif [ \"$4\" = ensure ]; then echo 'codexhost console: http://127.0.0.1:4399/'; fi\n",
                 calls.display()
             ),
         )

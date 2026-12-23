@@ -9,6 +9,7 @@ import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type { RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
+import type { SessionCreateRequest } from "../../types.ts";
 import type { AgentContext } from "../scope.ts";
 import type { SessionSearchResultItem } from "../sessions/manager.ts";
 import type { SessionBinding, SessionListState } from "../sessions/service.ts";
@@ -94,13 +95,7 @@ export interface ISessions {
    *   the project's current default.
    * @returns the catalogued identity; retain it before borrowing its binding.
    */
-  create(opts?: {
-    workspaceId?: WorkspaceId;
-    cwd?: string;
-    sessionId?: SessionId;
-    matchProjectDefault?: boolean;
-    roleSlug?: string;
-  }): Promise<SessionId>;
+  create(opts?: Omit<SessionCreateRequest, "agentPreset">): Promise<SessionId>;
   /**
    * Resolve an already discovered direct-parent address without opening it.
    * @param id - possible addressed child id.

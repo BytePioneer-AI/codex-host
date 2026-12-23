@@ -1,4 +1,4 @@
-import { nativeRpcObjectShape } from "./renderer-native-rpc-discovery.js";
+import { findNativeRpcControllerOwners } from "./renderer-native-rpc-discovery.js";
 import { findRendererAppScopeStore } from "./renderer-host-rpc-discovery.js";
 
 interface Client {
@@ -11,22 +11,20 @@ interface Remote {
   description?: string;
   value?: unknown;
 }
-interface Property {
-  name: string;
-  value?: Remote;
-}
-interface Properties {
-  result: Property[];
-  internalProperties?: Property[];
-}
 interface Evaluation {
   result: Remote;
   exceptionDetails?: unknown;
 }
 
 const RETRY_BASE_MS = 5_000;
-const RETRY_MAX_MS = 300_000;
-const retries = new WeakMap<Client, { attempts: number; nextAt: number }>();
+const MAX_DISCOVERY_ATTEMPTS = 3;
+const DISCOVERY_LEASE_MS = 60_000;
+const MAX_UNCLAIMED_RESERVATIONS = 32;
+const UNCLAIMED_RESERVATION_TTL_MS = 10 * 60_000;
+
+// A page can outlive its CDP client. Retain recent lost receipts across pages,
+// but bound the history of requests that may never have reached a live Realm.
+const unclaimedReservations = new Map<string, number>();
 
 /** The Controller reconciles every monitor tick and discovery walks the heap, so failures back
  * off. A failure keeps external submission gated and must not tear down the Renderer Session:
@@ -36,28 +34,75 @@ export async function installRendererRpcSteeringDirect(
   now: () => number = Date.now,
 ): Promise<boolean> {
   try {
-    const needed = await client.evaluate<boolean>(`(() => {
+    const token = crypto.randomUUID();
+    const time = now();
+    for (const [pending, expiresAt] of unclaimedReservations) {
+      if (time >= expiresAt) unclaimedReservations.delete(pending);
+    }
+    // The page owns the budget so a new document or Realm permits discovery again.
+    let reservation: { attempt: number; recovered: string | null };
+    try {
+      reservation = await client.evaluate<typeof reservation>(`(() => {
+      const previous = window.__codexhostRpcSteeringDiscoveryV1;
+      let recovered = null;
+      if (previous && ${JSON.stringify([...unclaimedReservations.keys()])}.includes(previous.token)) {
+        recovered = previous.token;
+        if (!previous.refunded) {
+          previous.attempts--;
+          previous.nextAt = 0;
+          previous.refunded = true;
+        }
+      }
       const steering = window.__codexhostRpcSteeringV1;
-      if (steering && steering.controller.forHost === steering.forHost) return false;
+      if (steering && steering.controller.forHost === steering.forHost) return { attempt: 0, recovered };
       steering?.release();
       const routing=window.__codexhostHostRoutingV1;
-      return ['local', ...(routing?.knownHostIds?.() ?? [])].some(id => routing?.forHost(id)?.manager.kind === 'main-process-rpc');
+      const needed = ['local', ...(routing?.knownHostIds?.() ?? [])].some(
+        id => routing?.forHost(id)?.manager.kind === 'main-process-rpc'
+      );
+      if (!needed) return { attempt: 0, recovered };
+      const time = ${time};
+      if (previous && (previous.attempts >= ${MAX_DISCOVERY_ATTEMPTS} || time < previous.nextAt)) return { attempt: 0, recovered };
+      const attempts = previous ? previous.attempts + 1 : 1;
+      window.__codexhostRpcSteeringDiscoveryV1 = {
+        attempts, token: ${JSON.stringify(token)}, nextAt: time + ${DISCOVERY_LEASE_MS}
+      };
+      return { attempt: attempts, recovered };
     })()`);
-    if (!needed) return false;
-    const retry = retries.get(client);
-    if (retry && now() < retry.nextAt) return false;
+    } catch {
+      // A reservation is provisional until the Controller receives the reply.
+      // No discovery can start for a token whose receipt was lost.
+      unclaimedReservations.set(token, now() + UNCLAIMED_RESERVATION_TTL_MS);
+      if (unclaimedReservations.size > MAX_UNCLAIMED_RESERVATIONS) {
+        const oldest = unclaimedReservations.keys().next().value;
+        if (oldest !== undefined) unclaimedReservations.delete(oldest);
+      }
+      return false;
+    }
+    const { attempt, recovered } = reservation;
+    if (recovered !== null) unclaimedReservations.delete(recovered);
+    if (!attempt) return false;
     try {
-      await discoverAndInstall(client);
-      retries.delete(client);
+      await discoverAndInstall(client, token);
       return true;
     } catch (error) {
-      const attempts = (retry?.attempts ?? 0) + 1;
-      const delay = Math.min(RETRY_BASE_MS * 2 ** (attempts - 1), RETRY_MAX_MS);
-      retries.set(client, { attempts, nextAt: now() + delay });
       console.error(
-        `codexhost native steering discovery failed (attempt ${attempts}):`,
+        `codexhost native steering discovery failed (attempt ${attempt}):`,
         error instanceof Error ? error.message : String(error),
       );
+      const delay = RETRY_BASE_MS * 2 ** (attempt - 1);
+      const backoff = `(() => {
+        const discovery = window.__codexhostRpcSteeringDiscoveryV1;
+        if (discovery?.token !== ${JSON.stringify(token)}) return false;
+        discovery.nextAt = ${now() + delay};
+        return true;
+      })()`;
+      // Retry only the token-guarded write, keeping the original deadline.
+      // If both writes fail, the page's discovery lease remains the fallback.
+      await client
+        .evaluate(backoff)
+        .catch(() => client.evaluate(backoff))
+        .catch(() => undefined);
       return false;
     }
   } catch {
@@ -67,12 +112,10 @@ export async function installRendererRpcSteeringDirect(
 
 /** Locate the already-owned UI Controller through its snapshot closure. This
  * works across ES-module and bundler layouts without importing native code. */
-async function discoverAndInstall(client: Client): Promise<void> {
+async function discoverAndInstall(client: Client, token: string): Promise<void> {
   const group = `codexhost-rpc-steering-${crypto.randomUUID()}`;
   const command = <T>(method: string, params: Record<string, unknown>): Promise<T> =>
     client.command(method, params) as Promise<T>;
-  const properties = (objectId: string) =>
-    command<Properties>("Runtime.getProperties", { objectId, ownProperties: true });
   const call = (
     objectId: string,
     functionDeclaration: string,
@@ -86,70 +129,29 @@ async function discoverAndInstall(client: Client): Promise<void> {
       returnByValue: true,
     });
   try {
-    const proto = await command<Evaluation>("Runtime.evaluate", {
-      expression: "Object.getPrototypeOf(async function(){})",
-      objectGroup: group,
-    });
-    if (!proto.result.objectId) throw new Error("Native RPC steering discovery is unavailable");
-    const objects = await command<{ objects: Remote }>("Runtime.queryObjects", {
-      prototypeObjectId: proto.result.objectId,
-      objectGroup: group,
-    });
-    if (!objects.objects.objectId) throw new Error("Native RPC steering discovery is unavailable");
-    const filtered = await command<Evaluation>("Runtime.callFunctionOn", {
-      objectId: objects.objects.objectId,
-      functionDeclaration:
-        'function(){return this.filter(fn=>fn.name==="collectAppStateSnapshot"&&String(fn).includes("collectSnapshot")).slice(0,9)}',
-      objectGroup: group,
-    });
-    if (!filtered.result.objectId) throw new Error("Native RPC Controller is unavailable");
-    const snapshots = (await properties(filtered.result.objectId)).result.flatMap((entry) =>
-      entry.value?.type === "function" && entry.value.objectId ? [entry.value.objectId] : [],
-    );
-    if (snapshots.length > 8) throw new Error("Native RPC Controller is ambiguous");
+    const owners = await findNativeRpcControllerOwners(client, group);
+    if (!owners) throw new Error("Native RPC Controller is unavailable");
     const controllers: string[] = [];
-    for (const snapshot of snapshots) {
-      const scopes = (await properties(snapshot)).internalProperties?.find(
-        (entry) => entry.name === "[[Scopes]]",
-      )?.value?.objectId;
-      if (!scopes) continue;
-      for (const scope of (await properties(scopes)).result) {
-        if (!scope.value?.objectId || !scope.value.description?.startsWith("Closure")) continue;
-        const bindings = (await properties(scope.value.objectId)).result;
-        const owners: string[] = [];
-        let rootScope: string | undefined;
-        for (const binding of bindings) {
-          if (binding.value?.type !== "object" || !binding.value.objectId) continue;
-          const id = binding.value.objectId;
-          const result = await call(
-            id,
-            `function(){return (${nativeRpcObjectShape.toString()})(this)}`,
-          );
-          const shape = result.result.value as ReturnType<typeof nativeRpcObjectShape> | undefined;
-          if (shape?.scope) rootScope = id;
-          if (
-            shape?.controller &&
-            (
-              await call(id, "function(fn){return this.collectAppStateSnapshot===fn}", [
-                { objectId: snapshot },
-              ])
-            ).result.value === true
-          )
-            owners.push(id);
-        }
-        if (owners.length !== 1 || !rootScope) continue;
-        // The Controller and scope must be native objects in this exact Realm.
-        const root = await call(
-          rootScope,
-          `function(){let node=this.node;const seen=new Set();while(node?.parent&&!seen.has(node.parent)&&seen.size<100){seen.add(node);node=node.parent}return (${findRendererAppScopeStore.toString()})(document)===node}`,
-        );
-        if (root.result.value === true) controllers.push(owners[0] as string);
-      }
+    for (const owner of owners) {
+      // The Controller and scope must be native objects in this exact Realm.
+      const root = await call(
+        owner.scope,
+        `function(){let node=this.node;const seen=new Set();while(node?.parent&&!seen.has(node.parent)&&seen.size<100){seen.add(node);node=node.parent}return (${findRendererAppScopeStore.toString()})(document)===node}`,
+      );
+      if (root.result.value === true) controllers.push(owner.controller);
     }
     if (controllers.length !== 1) throw new Error("Native RPC Controller is missing or ambiguous");
     const result = await call(
       controllers[0] as string,
-      "function(){return window.__codexhostInstallRpcSteeringV1?.(this) === true}",
+      `function(){
+        const token = ${JSON.stringify(token)};
+        if (window.__codexhostRpcSteeringDiscoveryV1?.token !== token) return false;
+        if (window.__codexhostInstallRpcSteeringV1?.(this) !== true) return false;
+        // Clear the budget in the same evaluation as installation, even if CDP later fails.
+        if (window.__codexhostRpcSteeringDiscoveryV1?.token === token)
+          delete window.__codexhostRpcSteeringDiscoveryV1;
+        return true;
+      }`,
     );
     if (result.exceptionDetails || result.result.value !== true)
       throw new Error("Native RPC steering installation failed");

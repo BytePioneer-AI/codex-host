@@ -867,6 +867,10 @@ export class OfficialRuntimeOwner {
   ): void {
     const active = this.#activeTurns.get(threadId);
     const newerStart = (this.#threadStartOrdinal.get(threadId) ?? 0) > snapshotOrdinal;
+    // A successful resume attaches this client to the active turns in this same snapshot.
+    // An unrelated read from a detached client cannot revive a disconnected observer.
+    const subscribed =
+      method === "thread/resume" || client.threads.get(threadId)?.generation === this.#generation;
     const snapshotActiveIds = new Set<string>();
     const historyOnly = new Map<string, number>();
     let confirmedStart = 0;
@@ -886,7 +890,7 @@ export class OfficialRuntimeOwner {
           const observers = active?.get(entry.id);
           if (!observers || !this.#nativeStarts.has(observers)) {
             historyOnly.set(entry.id, startedAt);
-          } else if (this.#hasLiveObserver(observers)) {
+          } else if (subscribed || this.#hasLiveObserver(observers)) {
             confirmedStart = Math.max(confirmedStart, startedAt);
           }
         } else if (
@@ -902,8 +906,7 @@ export class OfficialRuntimeOwner {
             if (!observers || newerStart || this.#isStarting(observers)) continue;
           }
           snapshotCompletedIds.add(entry.id);
-          if (startedAt !== undefined && this.isTurnCompleted(threadId, entry.id))
-            confirmedStart = Math.max(confirmedStart, startedAt);
+          if (startedAt !== undefined) confirmedStart = Math.max(confirmedStart, startedAt);
         }
       }
     }
@@ -923,6 +926,12 @@ export class OfficialRuntimeOwner {
       this.#rememberCompletedTurn(threadId, recentId);
     }
     if (newerStart) return;
+    // An interrupted process can leave older inProgress rows behind. Prune them before
+    // checking for idle, keeping ties and independently observed starts ambiguous.
+    const reportedActive = snapshotActiveIds.size > 0;
+    for (const [id, startedAt] of historyOnly) {
+      if (startedAt < confirmedStart) snapshotActiveIds.delete(id);
+    }
     const statusType = object(thread.status) ? thread.status.type : undefined;
     if (
       (statusType === "idle" || statusType === "notLoaded" || statusType === "systemError") &&
@@ -932,15 +941,7 @@ export class OfficialRuntimeOwner {
       this.#clearThreadActiveTurns(threadId, statusType === "idle");
       return;
     }
-    if (statusType === "active" && snapshotActiveIds.size > 0) {
-      // An interrupted process can leave an older inProgress row in a resumed rollout.
-      // A later native start or known completion in this snapshot supersedes that row.
-      // Never break a tie, guess from row order, or discard a second native start.
-      for (const [id, startedAt] of historyOnly) {
-        if (startedAt < confirmedStart) snapshotActiveIds.delete(id);
-      }
-      const subscribed =
-        method === "thread/resume" || client.threads.get(threadId)?.generation === this.#generation;
+    if (statusType === "active" && reportedActive) {
       let current = this.#activeTurns.get(threadId);
       if (current) {
         for (const existingId of [...current.keys()]) {

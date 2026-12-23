@@ -355,13 +355,13 @@ final class SessionWebViewController: UIViewController {
         coverMessageLabel.numberOfLines = 0
 
         var primaryConfig = UIButton.Configuration.filled()
-        primaryConfig.title = "Retry"
+        primaryConfig.title = L10n.Common.retry
         primaryConfig.cornerStyle = .medium
         coverPrimaryButton.configuration = primaryConfig
         coverPrimaryButton.addTarget(self, action: #selector(handlePrimaryCoverAction), for: .touchUpInside)
 
         var switchConfig = UIButton.Configuration.tinted()
-        switchConfig.title = "Switch Computer"
+        switchConfig.title = L10n.Session.switchComputer
         switchConfig.cornerStyle = .medium
         coverSwitchButton.configuration = switchConfig
         coverSwitchButton.addTarget(self, action: #selector(handleOpenSwitcherTap), for: .touchUpInside)
@@ -419,8 +419,8 @@ final class SessionWebViewController: UIViewController {
                 connectTask?.cancel()
                 connectTask = nil
                 showError(
-                    title: currentHostName.isEmpty ? "Offline" : currentHostName,
-                    message: "No network connection. Will reconnect automatically when back online.",
+                    title: currentHostName.isEmpty ? L10n.Session.offlineTitle : currentHostName,
+                    message: L10n.Session.offlineMessage,
                     retryOnNetwork: true
                 )
             }
@@ -508,7 +508,7 @@ final class SessionWebViewController: UIViewController {
         authRecovery = .ready
 
         guard let profile = store.get(id: hostID) else {
-            showError(title: "Computer Not Found", message: "The selected computer is no longer saved on this device.")
+            showError(title: L10n.Session.notFoundTitle, message: L10n.Session.notFoundMessage)
             return
         }
 
@@ -516,14 +516,14 @@ final class SessionWebViewController: UIViewController {
         pillTitleLabel.text = profile.name
 
         guard let origin = profile.parsedOrigin else {
-            showError(title: profile.name, message: "Saved computer address is invalid.")
+            showError(title: profile.name, message: L10n.Session.invalidOrigin)
             return
         }
 
         let relayV2 = profile.relayV2
         let relayOrigin = relayV2?.relayOrigin
         if relayV2 != nil && relayOrigin == nil {
-            showError(title: profile.name, message: "Saved relay address is invalid.")
+            showError(title: profile.name, message: L10n.Session.invalidRelay)
             return
         }
 
@@ -539,7 +539,7 @@ final class SessionWebViewController: UIViewController {
         if !isOnline {
             showError(
                 title: profile.name,
-                message: "No network connection. Will reconnect automatically when back online.",
+                message: L10n.Session.offlineMessage,
                 retryOnNetwork: true
             )
             return
@@ -565,7 +565,7 @@ final class SessionWebViewController: UIViewController {
             guard let dataStore else {
                 self.showError(
                     title: profile.name,
-                    message: "Unable to initialize isolated network boundary."
+                    message: L10n.Session.boundaryInit
                 )
                 return
             }
@@ -582,7 +582,7 @@ final class SessionWebViewController: UIViewController {
                         let applied = await AuthSessionClient.applyCookie(cookie, origin: origin, to: dataStore)
                         guard !Task.isCancelled, self.connectGeneration == generation else { return }
                         if !applied {
-                            self.showError(title: profile.name, message: "Failed to store sign-in cookie.")
+                            self.showError(title: profile.name, message: L10n.Session.cookieStore)
                             return
                         }
                         self.authRecovery = .loadingWithFreshCookie
@@ -593,17 +593,17 @@ final class SessionWebViewController: UIViewController {
                         self.showRevoked()
                         return
                     case .rateLimited:
-                        self.showError(title: profile.name, message: "Too many sign-in attempts. Please wait a moment and retry.")
+                        self.showError(title: profile.name, message: L10n.Session.rateLimited)
                         return
                     case .unavailable:
                         self.showError(
                             title: profile.name,
-                            message: self.isOnline ? "Unable to reach this computer." : "No network connection.",
+                            message: self.isOnline ? L10n.Session.hostUnreachable : L10n.Session.offlineShort,
                             retryOnNetwork: true
                         )
                         return
                     case .rejected:
-                        self.showError(title: profile.name, message: "The computer rejected the sign-in response.")
+                        self.showError(title: profile.name, message: L10n.Session.hostRejected)
                         return
                     }
                 }
@@ -645,7 +645,7 @@ final class SessionWebViewController: UIViewController {
             ) ?? "\(origin.address)/"
 
             guard let destinationURL = URL(string: destinationString) else {
-                self.showError(title: profile.name, message: "Unable to construct destination URL.")
+                self.showError(title: profile.name, message: L10n.Session.destinationUrl)
                 return
             }
 
@@ -765,7 +765,7 @@ final class SessionWebViewController: UIViewController {
         coverTitleLabel.text = title
         coverMessageLabel.text = message
         var primaryConfig = coverPrimaryButton.configuration ?? UIButton.Configuration.filled()
-        primaryConfig.title = "Retry"
+        primaryConfig.title = L10n.Common.retry
         coverPrimaryButton.configuration = primaryConfig
         coverPrimaryButton.isHidden = false
         coverSwitchButton.isHidden = false
@@ -783,10 +783,10 @@ final class SessionWebViewController: UIViewController {
         fallbackPillButton.isHidden = true
         coverView.isHidden = false
         coverSpinner.stopAnimating()
-        coverTitleLabel.text = currentHostName.isEmpty ? "Access Token Expired" : currentHostName
-        coverMessageLabel.text = "This computer rejected the saved token. Scan a new pairing QR code to reconnect."
+        coverTitleLabel.text = currentHostName.isEmpty ? L10n.Session.revokedTitle : currentHostName
+        coverMessageLabel.text = L10n.Session.revokedMessage
         var primaryConfig = coverPrimaryButton.configuration ?? UIButton.Configuration.filled()
-        primaryConfig.title = "Pair Again"
+        primaryConfig.title = L10n.Session.pairAgain
         coverPrimaryButton.configuration = primaryConfig
         coverPrimaryButton.isHidden = false
         coverSwitchButton.isHidden = false
@@ -869,7 +869,7 @@ final class SessionWebViewController: UIViewController {
         if authRecovery.canRefreshAfterUnauthorized(nowMs: Self.monotonicNowMs()) {
             connect(forceRefresh: true)
         } else {
-            showError(title: currentHostName, message: "Authentication failed repeatedly. Try reconnecting or pairing again.")
+            showError(title: currentHostName, message: L10n.Session.authRepeated)
         }
     }
 
@@ -1095,7 +1095,7 @@ extension SessionWebViewController: WKNavigationDelegate {
             }
             if httpResponse.statusCode == 429 {
                 decisionHandler(.cancel)
-                showError(title: currentHostName, message: "Too many requests. Please wait a moment and retry.")
+                showError(title: currentHostName, message: L10n.Session.tooManyRequests)
                 return
             }
         }
@@ -1168,7 +1168,7 @@ extension SessionWebViewController: WKNavigationDelegate {
         }
         showError(
             title: currentHostName,
-            message: isOnline ? "Unable to load this computer session." : "No network connection.",
+            message: isOnline ? L10n.Session.loadFailed : L10n.Session.offlineShort,
             retryOnNetwork: true
         )
     }
@@ -1204,12 +1204,12 @@ extension SessionWebViewController: WKNavigationDelegate {
         ) {
         case .reconnectOnResume:
             reconnectOnResume = true
-            showConnectingCover(title: currentHostName, message: "Reconnecting…")
+            showConnectingCover(title: currentHostName, message: L10n.Session.reconnecting)
         case .reconnectNow:
             autoRecoveredRendererCrash = true
             connect()
         case .showError:
-            showError(title: currentHostName, message: "Session process terminated unexpectedly.")
+            showError(title: currentHostName, message: L10n.Session.processTerminated)
         }
     }
 

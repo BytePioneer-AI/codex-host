@@ -140,7 +140,7 @@ struct NativeHeaderChromeOverlayView: View {
             .frame(width: hitWidth, height: hitHeight)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel(leading.label)
+        .accessibilityLabel(leading.explicitLabel ?? L10n.HeaderChrome.openSidebar)
 
         if useLiquidGlass {
             button.buttonStyle(.plain)
@@ -204,7 +204,7 @@ struct NativeHeaderChromeOverlayView: View {
         }
         .disabled(buttonModel.disabled)
         .opacity(buttonModel.disabled ? 0.38 : 1.0)
-        .accessibilityLabel(buttonModel.label)
+        .accessibilityLabel(localizedTrailingLabel(for: buttonModel))
         .accessibilityAddTraits(buttonModel.active ? .isSelected : [])
 
         if useLiquidGlass {
@@ -309,7 +309,7 @@ struct NativeHeaderChromeOverlayView: View {
                 )
                 .disabled(buttonModel.disabled)
                 .opacity(buttonModel.disabled ? 0.38 : 1.0)
-                .accessibilityLabel(buttonModel.label)
+                .accessibilityLabel(localizedTrailingLabel(for: buttonModel))
                 .accessibilityAddTraits(buttonModel.active ? .isSelected : [])
             }
         }
@@ -430,6 +430,18 @@ struct NativeHeaderChromeOverlayView: View {
 
     private func iconForegroundStyle(active: Bool) -> Color {
         active ? Color.accentColor : Color(uiColor: .label)
+    }
+
+    private func localizedTrailingLabel(for button: NativeHeaderChromeTrailingButton) -> String {
+        if let explicit = button.explicitLabel {
+            return explicit
+        }
+        switch button.id {
+        case .newSession:
+            return L10n.HeaderChrome.newSession
+        case .rightSidebar:
+            return L10n.HeaderChrome.openRightSidebar
+        }
     }
 
     private func symbolName(for id: NativeHeaderChromeTrailingButtonID) -> String {

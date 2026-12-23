@@ -10,9 +10,9 @@ public enum KeychainHostStoreError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .keychainFailure(let status):
-            return "Keychain error (\(status))."
+            return L10n.Keychain.failure(status)
         case .encodingFailure:
-            return "Failed to encode credential."
+            return L10n.Keychain.encodingFailure
         }
     }
 }

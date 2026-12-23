@@ -2,12 +2,13 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-private var liveActivityIsChinese: Bool {
-    Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+private func widgetLocalized(_ key: String) -> String {
+    NSLocalizedString(key, tableName: nil, bundle: .main, value: key, comment: "")
 }
 
-private func LA(_ en: String, _ zh: String) -> String {
-    liveActivityIsChinese ? zh : en
+private func widgetLocalizedFormat(_ key: String, _ arguments: CVarArg...) -> String {
+    let template = widgetLocalized(key)
+    return String(format: template, locale: .autoupdatingCurrent, arguments: arguments)
 }
 
 struct CodexHostLiveActivityWidget: Widget {
@@ -133,30 +134,30 @@ private struct LiveActivityPhaseStyle {
     var fallbackSubtitle: String {
         switch phase {
         case "needs_you":
-            return LA("Waiting for your reply", "等待你的处理")
+            return widgetLocalized("live_activity.fallback.needs_you")
         case "running":
-            return LA("Working in progress", "正在执行任务")
+            return widgetLocalized("live_activity.fallback.running")
         case "completed":
-            return LA("Finished", "任务已完成")
+            return widgetLocalized("live_activity.fallback.completed")
         case "error":
-            return LA("Needs review", "运行失败，需查看")
+            return widgetLocalized("live_activity.fallback.error")
         default:
-            return LA("Active", "活跃中")
+            return widgetLocalized("live_activity.fallback.active")
         }
     }
 
     var shortStatusLabel: String {
         switch phase {
         case "needs_you":
-            return LA("Action", "待处理")
+            return widgetLocalized("live_activity.status.action")
         case "running":
-            return LA("Running", "运行中")
+            return widgetLocalized("live_activity.status.running")
         case "completed":
-            return LA("Done", "已完成")
+            return widgetLocalized("live_activity.status.done")
         case "error":
-            return LA("Error", "出错")
+            return widgetLocalized("live_activity.status.error")
         default:
-            return LA("Active", "活跃")
+            return widgetLocalized("live_activity.status.active")
         }
     }
 }
@@ -245,7 +246,7 @@ private struct CountPillsRow: View {
                 StatusCapsule(
                     icon: "exclamationmark.circle.fill",
                     text: state.phase == "needs_you"
-                        ? "\(LA("Action", "待处理")) \(state.pendingCount)"
+                        ? widgetLocalizedFormat("live_activity.status.action_count", state.pendingCount)
                         : "\(state.pendingCount)",
                     tint: Color(red: 0.96, green: 0.65, blue: 0.14)
                 )
@@ -295,7 +296,7 @@ private struct ExpandedCountBadge: View {
         if state.pendingCount > 0 {
             StatusCapsule(
                 icon: "exclamationmark.circle.fill",
-                text: "\(LA("Action", "待处理")) \(state.pendingCount)",
+                text: widgetLocalizedFormat("live_activity.status.action_count", state.pendingCount),
                 tint: Color(red: 0.96, green: 0.65, blue: 0.14)
             )
         } else if state.runningCount > 0 {

@@ -77,6 +77,7 @@ public struct NativeHeaderChromeLeading: Equatable, Sendable {
     public let rect: NativeHeaderChromeRect
     public let indicator: NativeHeaderChromeIndicator?
     public let label: String
+    public let explicitLabel: String?
 
     public init(
         rect: NativeHeaderChromeRect,
@@ -86,6 +87,7 @@ public struct NativeHeaderChromeLeading: Equatable, Sendable {
         self.rect = rect
         self.indicator = indicator
         let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.explicitLabel = trimmed.isEmpty ? nil : trimmed
         self.label = trimmed.isEmpty ? "Open sidebar" : trimmed
     }
 }
@@ -93,6 +95,7 @@ public struct NativeHeaderChromeLeading: Equatable, Sendable {
 public struct NativeHeaderChromeTrailingButton: Equatable, Hashable, Sendable, Identifiable {
     public let id: NativeHeaderChromeTrailingButtonID
     public let label: String
+    public let explicitLabel: String?
     public let disabled: Bool
     public let active: Bool
 
@@ -104,6 +107,7 @@ public struct NativeHeaderChromeTrailingButton: Equatable, Hashable, Sendable, I
     ) {
         self.id = id
         let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.explicitLabel = trimmed.isEmpty ? nil : trimmed
         self.label = trimmed.isEmpty ? id.defaultLabel : trimmed
         self.disabled = disabled
         self.active = active

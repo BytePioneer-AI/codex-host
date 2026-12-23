@@ -262,6 +262,7 @@ export function SelectionActions({
   labels,
   onAdd,
   canAdd,
+  canComment,
   extraActions,
   container,
   portalZIndex,
@@ -271,6 +272,8 @@ export function SelectionActions({
   onAdd: (annotation: SelectionAnnotationDraft, host: Element) => boolean;
   /** When provided, "addToChat" is only offered for hosts that satisfy this check. */
   canAdd?: ((host: Element) => boolean) | undefined;
+  /** When provided, "comment" is only offered for hosts that satisfy this check. */
+  canComment?: ((host: Element) => boolean) | undefined;
   extraActions?: readonly SelectionExtraAction[] | undefined;
   container: RefObject<Element | null>;
   /** The toolbar and note editor are both portaled outside the originating surface. */
@@ -613,30 +616,32 @@ export function SelectionActions({
           <span>{labels.addToChat}</span>
         </button>
       )}
-      <button
-        type="button"
-        className={css.action}
-        onClick={() => {
-          if (!stillInTranscript()) return;
-          // Capture the live range before the card focuses its input and the
-          // browser collapses the page selection. While streaming, omit the DOM
-          // offset anchor so text-only comments attach reliably even mid-turn.
-          const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
-            ? undefined
-            : captureResponseAnnotationAnchor(selection.host, selection.range);
-          clearSelection(selection.host);
-          // Set before state so a selection frame already queued sees the card.
-          composingRef.current = true;
-          setComposing({
-            ...selection,
-            anchor,
-            placement: placeSelection(selection.rect, COMMENT_CARD_HEIGHT),
-          });
-          updateSelection(null);
-        }}
-      >
-        <span>{labels.comment}</span>
-      </button>
+      {(canComment === undefined || canComment(selection.host)) && (
+        <button
+          type="button"
+          className={css.action}
+          onClick={() => {
+            if (!stillInTranscript() || canComment?.(selection.host) === false) return;
+            // Capture the live range before the card focuses its input and the
+            // browser collapses the page selection. While streaming, omit the DOM
+            // offset anchor so text-only comments attach reliably even mid-turn.
+            const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
+              ? undefined
+              : captureResponseAnnotationAnchor(selection.host, selection.range);
+            clearSelection(selection.host);
+            // Set before state so a selection frame already queued sees the card.
+            composingRef.current = true;
+            setComposing({
+              ...selection,
+              anchor,
+              placement: placeSelection(selection.rect, COMMENT_CARD_HEIGHT),
+            });
+            updateSelection(null);
+          }}
+        >
+          <span>{labels.comment}</span>
+        </button>
+      )}
       {extraActions
         ?.filter((action) => action.available?.(selection.host) !== false)
         .map((action) => (

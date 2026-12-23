@@ -616,6 +616,7 @@ function BoundTranscript({
               unavailable: t("selection.commentUnavailable"),
             }}
             canAdd={isCompletedAnswerHost}
+            canComment={isCompletedAnswerHost}
             onAdd={(draft, host) =>
               isCompletedAnswerHost(host) &&
               onQuoteSelection({

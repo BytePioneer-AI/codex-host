@@ -5,7 +5,7 @@ export {
   type SelectionExtraAction,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 
-/** True only for settled assistant replies; streaming answers can still change their text. */
+/** True only for settled assistant replies; running and interrupted answers are excluded. */
 export function isCompletedAnswerHost(host: Element): boolean {
-  return !host.hasAttribute("data-selection-answer-streaming");
+  return host.hasAttribute("data-selection-answer-settled");
 }

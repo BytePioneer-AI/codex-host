@@ -39,7 +39,6 @@ import {
   SCHEDULE_MAX_NAME_LENGTH,
   SCHEDULE_MIN_INTERVAL_MINUTES,
   validateScheduleTrigger,
-  type ScheduleBusyPolicy,
   type ScheduleRecord,
   type ScheduleTarget,
   type ScheduleTrigger,
@@ -138,9 +137,7 @@ interface FormDraft {
   cronExpression: string;
   timezone: string;
   // advanced
-  busyPolicy: ScheduleBusyPolicy;
   silentNoReply: boolean;
-  maxRuns: string;
 }
 
 function defaultOnceLocal(): string {
@@ -186,9 +183,7 @@ function createInitialDraft(
       weekdays: tr.kind === "weekly" ? [...tr.weekdays] : [1, 2, 3, 4, 5],
       cronExpression: tr.kind === "cron" ? tr.expression : "0 9 * * 1-5",
       timezone: tr.timezone || localTz,
-      busyPolicy: s.busyPolicy,
       silentNoReply: s.silentNoReply,
-      maxRuns: s.maxRuns !== undefined ? String(s.maxRuns) : "",
     };
   }
 
@@ -222,9 +217,7 @@ function createInitialDraft(
     weekdays: [1, 2, 3, 4, 5],
     cronExpression: "0 9 * * 1-5",
     timezone: localTz,
-    busyPolicy: "queue",
     silentNoReply: true,
-    maxRuns: "",
   };
 }
 
@@ -323,25 +316,22 @@ export function ScheduleEditorDrawer({
     createInitialDraft(request, defaultCwd, defaultHarnessId, firstRoomId),
   );
   const [threadSearch, setThreadSearch] = useState("");
-  const [tzSearch, setTzSearch] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const localTimezone = useMemo(() => detectLocalTimezone(), []);
 
   useEffect(() => {
     if (request === null) return;
     setLastRequest(request);
     setDraft(createInitialDraft(request, defaultCwd, defaultHarnessId, firstRoomId));
     setThreadSearch("");
-    setTzSearch("");
     setSubmitError(null);
     setAdvancedOpen(
       request.mode === "edit" &&
-        (request.schedule.busyPolicy !== "queue" ||
-          !request.schedule.silentNoReply ||
-          request.schedule.maxRuns !== undefined),
+        (!request.schedule.silentNoReply || request.schedule.trigger.timezone !== localTimezone),
     );
-  }, [request, defaultCwd, defaultHarnessId, firstRoomId]);
+  }, [request, defaultCwd, defaultHarnessId, firstRoomId, localTimezone]);
 
   useModalLayer(drawerRef, open && !isMobile, onClose);
 
@@ -488,14 +478,12 @@ export function ScheduleEditorDrawer({
 
   const timezoneOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
     const all = buildTimezoneOptions(draft.timezone);
-    const query = tzSearch.trim().toLowerCase();
-    const filtered = query ? all.filter((tz) => tz.toLowerCase().includes(query)) : all;
-    const limited = filtered.slice(0, 60);
+    const limited = all.slice(0, 80);
     if (draft.timezone && !limited.includes(draft.timezone)) {
       limited.unshift(draft.timezone);
     }
     return limited.map((tz) => ({ value: tz, label: tz }));
-  }, [draft.timezone, tzSearch]);
+  }, [draft.timezone]);
 
   // Real-time trigger validation & next 3 runs preview
   const triggerAnalysis = useMemo(() => {
@@ -628,16 +616,6 @@ export function ScheduleEditorDrawer({
       };
     }
 
-    let maxRuns: number | undefined;
-    if (draft.maxRuns.trim() !== "") {
-      const parsed = Number(draft.maxRuns.trim());
-      if (!Number.isSafeInteger(parsed) || parsed < 1) {
-        setSubmitError(t("editor.validation.maxRunsInvalid"));
-        return;
-      }
-      maxRuns = parsed;
-    }
-
     setSaving(true);
     try {
       const saved =
@@ -648,18 +626,16 @@ export function ScheduleEditorDrawer({
               prompt,
               trigger: triggerAnalysis.trigger,
               target,
-              busyPolicy: draft.busyPolicy,
+              busyPolicy: "queue",
               silentNoReply: draft.silentNoReply,
-              maxRuns: maxRuns ?? null,
             })
           : await schedulesStore.create({
               name,
               prompt,
               trigger: triggerAnalysis.trigger,
               target,
-              busyPolicy: draft.busyPolicy,
+              busyPolicy: "queue",
               silentNoReply: draft.silentNoReply,
-              ...(maxRuns !== undefined ? { maxRuns } : {}),
             });
       onSaved?.(saved);
       onClose();
@@ -719,17 +695,67 @@ export function ScheduleEditorDrawer({
       {/* Target */}
       <section className={css.section}>
         <h3 className={css.sectionTitle}>{t("editor.targetSection")}</h3>
-        <SegmentedControl<TargetKind>
+        <SegmentedControl<"direct" | "group">
           id={`${formId}-target`}
           label={t("editor.targetKindAria")}
-          value={draft.targetKind}
+          value={draft.targetKind === "group" ? "group" : "direct"}
           options={[
-            { value: "thread", label: t("editor.target.thread") },
-            { value: "new_thread", label: t("editor.target.new_thread") },
+            { value: "direct", label: t("editor.target.direct") },
             { value: "group", label: t("editor.target.group") },
           ]}
-          onChange={(next) => setDraft((prev) => ({ ...prev, targetKind: next }))}
+          onChange={(next) =>
+            setDraft((prev) => ({
+              ...prev,
+              targetKind:
+                next === "group"
+                  ? "group"
+                  : prev.targetKind === "group"
+                    ? "new_thread"
+                    : prev.targetKind,
+            }))
+          }
         />
+
+        {draft.targetKind !== "group" && (
+          <div className={css.field}>
+            <span className={css.label}>{t("editor.directModeLabel")}</span>
+            <SegmentedControl<"existing" | "reuse" | "per_run">
+              id={`${formId}-direct-mode`}
+              label={t("editor.directModeLabel")}
+              value={
+                draft.targetKind === "thread"
+                  ? "existing"
+                  : draft.sessionMode === "reuse"
+                    ? "reuse"
+                    : "per_run"
+              }
+              options={[
+                { value: "existing", label: t("editor.directMode.existing") },
+                { value: "reuse", label: t("editor.directMode.reuse") },
+                { value: "per_run", label: t("editor.directMode.per_run") },
+              ]}
+              onChange={(mode) => {
+                if (mode === "existing") {
+                  setDraft((prev) => ({ ...prev, targetKind: "thread" }));
+                } else {
+                  setDraft((prev) => ({
+                    ...prev,
+                    targetKind: "new_thread",
+                    sessionMode: mode,
+                    showInSidebar: mode === "reuse",
+                  }));
+                }
+              }}
+            />
+            <span className={css.hint}>
+              {draft.targetKind === "thread"
+                ? t("editor.directMode.hint.existing")
+                : draft.sessionMode === "reuse"
+                  ? t("editor.directMode.hint.reuse")
+                  : t("editor.directMode.hint.per_run")}
+            </span>
+          </div>
+        )}
 
         {draft.targetKind === "thread" && (
           <div className={css.subStack}>
@@ -760,26 +786,6 @@ export function ScheduleEditorDrawer({
 
         {draft.targetKind === "new_thread" && (
           <div className={css.subStack}>
-            <div className={css.field}>
-              <span className={css.label}>{t("editor.sessionModeLabel")}</span>
-              <SegmentedControl<"reuse" | "per_run">
-                id={`${formId}-session-mode`}
-                label={t("editor.sessionModeLabel")}
-                value={draft.sessionMode}
-                options={[
-                  { value: "reuse", label: t("editor.sessionMode.reuse") },
-                  { value: "per_run", label: t("editor.sessionMode.per_run") },
-                ]}
-                onChange={(next) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    sessionMode: next,
-                    showInSidebar: next === "reuse",
-                  }))
-                }
-              />
-            </div>
-
             <div className={css.twoCol}>
               <label className={css.field}>
                 <span className={css.label}>{t("editor.roleLabel")}</span>
@@ -1099,32 +1105,6 @@ export function ScheduleEditorDrawer({
           </div>
         )}
 
-        {/* Timezone */}
-        <div className={css.subStack}>
-          <div className={css.twoCol}>
-            <label className={css.field}>
-              <span className={css.label}>{t("editor.timezoneLabel")}</span>
-              <SelectField
-                value={draft.timezone}
-                options={timezoneOptions}
-                ariaLabel={t("editor.timezoneLabel")}
-                onChange={(value) => setDraft((prev) => ({ ...prev, timezone: value }))}
-              />
-            </label>
-            <div className={css.field}>
-              <span className={css.label}>{t("page.searchPlaceholder").slice(0, 0) || " "}</span>
-              <SearchField
-                value={tzSearch}
-                placeholder={draft.timezone}
-                aria-label={t("editor.timezoneLabel")}
-                clearLabel={t("editor.close")}
-                onChange={setTzSearch}
-                onClear={() => setTzSearch("")}
-              />
-            </div>
-          </div>
-        </div>
-
         {/* Live Next 3 Runs Preview / Validation */}
         <div
           className={clsx(css.previewBox, triggerAnalysis.error && css.previewBoxError)}
@@ -1137,6 +1117,7 @@ export function ScheduleEditorDrawer({
               <CalendarClock size={14} strokeWidth={1.7} aria-hidden="true" />
             )}
             <span>{triggerAnalysis.error ? triggerAnalysis.error : t("editor.previewTitle")}</span>
+            {!triggerAnalysis.error && <span className={css.previewTz}>{draft.timezone}</span>}
           </div>
           {!triggerAnalysis.error &&
             (triggerAnalysis.previews.length > 0 ? (
@@ -1180,19 +1161,15 @@ export function ScheduleEditorDrawer({
 
         {advancedOpen && (
           <div className={css.subStack}>
-            <div className={css.field}>
-              <span className={css.label}>{t("editor.busyPolicyLabel")}</span>
-              <SegmentedControl<ScheduleBusyPolicy>
-                id={`${formId}-busy`}
-                label={t("editor.busyPolicyLabel")}
-                value={draft.busyPolicy}
-                options={[
-                  { value: "queue", label: t("editor.busyPolicy.queue") },
-                  { value: "skip", label: t("editor.busyPolicy.skip") },
-                ]}
-                onChange={(next) => setDraft((prev) => ({ ...prev, busyPolicy: next }))}
+            <label className={css.field}>
+              <span className={css.label}>{t("editor.timezoneLabel")}</span>
+              <SelectField
+                value={draft.timezone}
+                options={timezoneOptions}
+                ariaLabel={t("editor.timezoneLabel")}
+                onChange={(value) => setDraft((prev) => ({ ...prev, timezone: value }))}
               />
-            </div>
+            </label>
 
             <div className={css.switchRow}>
               <div className={css.switchMeta}>
@@ -1205,19 +1182,6 @@ export function ScheduleEditorDrawer({
                 onChange={(checked) => setDraft((prev) => ({ ...prev, silentNoReply: checked }))}
               />
             </div>
-
-            <label className={css.field}>
-              <span className={css.label}>{t("editor.maxRunsLabel")}</span>
-              <Input
-                type="number"
-                min={1}
-                step={1}
-                value={draft.maxRuns}
-                placeholder={t("editor.maxRunsPlaceholder")}
-                onChange={(event) => setDraft((prev) => ({ ...prev, maxRuns: event.target.value }))}
-                className={clsx(css.mobileInput, css.tabularInput)}
-              />
-            </label>
           </div>
         )}
       </section>

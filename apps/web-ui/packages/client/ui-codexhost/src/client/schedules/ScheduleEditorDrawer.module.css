@@ -298,6 +298,13 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.previewTz {
+  margin-left: auto;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .previewBoxError .previewHeader {
   color: var(--dsw-alias-state-error-primary);
 }

@@ -77,7 +77,7 @@ export interface SchedulesPageFace {
 
 export type SchedulesPageProps = SchedulesPageFace & PropsLocale<"codexhostSchedules">;
 
-type TargetFilter = "all" | "thread" | "new_thread" | "group";
+type TargetFilter = "all" | "direct" | "group";
 type StatusFilter = "all" | ScheduleStatus;
 
 function statusTagTone(status: ScheduleStatus): TagTone {
@@ -261,7 +261,8 @@ export function SchedulesPage({
   const filtered = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return enriched.filter(({ schedule, targetInfo }) => {
-      if (targetFilter !== "all" && schedule.target.kind !== targetFilter) return false;
+      if (targetFilter === "direct" && schedule.target.kind === "group") return false;
+      if (targetFilter === "group" && schedule.target.kind !== "group") return false;
       if (statusFilter !== "all" && schedule.status !== statusFilter) return false;
       if (hostFilter !== "all" && targetInfo.hostId !== hostFilter) return false;
       if (query) {
@@ -418,8 +419,7 @@ export function SchedulesPage({
                 value={targetFilter}
                 options={[
                   { value: "all", label: t("page.filter.target.all") },
-                  { value: "thread", label: t("page.filter.target.thread") },
-                  { value: "new_thread", label: t("page.filter.target.new_thread") },
+                  { value: "direct", label: t("page.filter.target.direct") },
                   { value: "group", label: t("page.filter.target.group") },
                 ]}
                 onChange={setTargetFilter}

@@ -41,7 +41,6 @@ import {
   type GitFileEntry,
   type GitFileStatus,
   type GitInProgressOperation,
-  type GitRepoDescriptor,
   type GitRepoKind,
   type WebGitBranchesResult,
   type WebGitCheckoutResult,
@@ -60,9 +59,11 @@ import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
 import { extractPatchHeaderPaths, parseStashListOutput } from "./web-git-patch.ts";
+import { collectExtraWorkspaceGitRepos, formatDiscoveredGitRepos } from "./workspace-roots.ts";
 
 export interface WebGitWorkspaceResolver {
   fileWorkspaceRoot(sessionId: string): string | undefined;
+  fileWorkspaceRoots?(sessionId: string): readonly string[] | undefined;
   ensureLocalWorkspaceRoot(sessionId: string, signal?: AbortSignal): Promise<string | undefined>;
 }
 
@@ -1132,6 +1133,16 @@ export class WebGit {
     // 2. Bounded shallow scan for sub-repositories / submodules.
     const subrepos = await this.scanShallowSubrepos(workspaceRoot, candidates, signal);
 
+    await collectExtraWorkspaceGitRepos({
+      workspaceRoot,
+      extraRoots: this.workspaces.fileWorkspaceRoots?.(sessionId) ?? [],
+      candidates,
+      maxRepos: MAX_DISCOVERED_REPOS,
+      signal,
+      resolveTopLevel: (dir, sig) => this.resolveTopLevel(dir, sig),
+      scanShallowSubrepos: (dir, map, sig) => this.scanShallowSubrepos(dir, map, sig),
+    });
+
     // When the workspace itself is a non-Git parent directory, also discover linked worktrees
     // of discovered subrepos (bounded by MAX_DISCOVERED_REPOS).
     if (!currentRoot && subrepos.length > 0) {
@@ -1185,50 +1196,7 @@ export class WebGit {
       }),
     );
 
-    // 5. Assign friendly names & disambiguate colliding base names.
-    const preliminary = list.map((item) => {
-      const formatted = formatDisplayPath(item.repoRoot, workspaceRoot);
-      return { item, name: formatted.name, displayPath: formatted.displayPath };
-    });
-
-    const nameCounts = new Map<string, number>();
-    for (const entry of preliminary) {
-      nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
-    }
-
-    const repos: GitRepoDescriptor[] = preliminary.map(({ item, name, displayPath }) => {
-      let finalName = name;
-      if ((nameCounts.get(name) ?? 0) > 1 && !name.includes("/")) {
-        const parentName = basename(dirname(item.repoRoot));
-        if (parentName) finalName = `${parentName}/${name}`;
-      }
-      return {
-        repoRoot: item.repoRoot,
-        name: finalName,
-        displayPath,
-        kind: item.kind,
-        ...(item.branch ? { branch: item.branch } : {}),
-        ...(item.detached === undefined ? {} : { detached: item.detached }),
-        ...(item.headSha ? { headSha: item.headSha } : {}),
-        ...(item.isMainWorktree === undefined ? {} : { isMainWorktree: item.isMainWorktree }),
-        canWrite: true,
-        removable: item.removable,
-      };
-    });
-
-    repos.sort((a, b) => {
-      const pa = REPO_KIND_PRIORITY[a.kind];
-      const pb = REPO_KIND_PRIORITY[b.kind];
-      if (pa !== pb) return pa - pb;
-      return a.name.localeCompare(b.name);
-    });
-
-    const defaultRepoRoot = repos[0]?.repoRoot;
-    return {
-      workspaceRoot,
-      repos,
-      ...(defaultRepoRoot ? { defaultRepoRoot } : {}),
-    };
+    return formatDiscoveredGitRepos(list, workspaceRoot, formatDisplayPath, REPO_KIND_PRIORITY);
   }
 
   async addRepo(

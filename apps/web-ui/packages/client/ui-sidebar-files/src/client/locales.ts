@@ -63,6 +63,8 @@ export const zh = {
   "changed.failed": "无法读取 Git 状态：{message}",
   "turn.empty": "本轮对话暂无 Agent 文件改动",
   "drag.hint": "拖拽到输入框引用",
+  "multiRoot.primary": "主目录",
+  "multiRoot.folderCount": "{n} 目录",
 } satisfies Record<string, string>;
 
 /** Files dictionary key union. */
@@ -115,4 +117,6 @@ export const en = {
   "changed.failed": "Could not read Git status: {message}",
   "turn.empty": "No Agent file changes in this turn",
   "drag.hint": "Drag into composer to reference",
+  "multiRoot.primary": "Primary",
+  "multiRoot.folderCount": "{n} folders",
 } satisfies Record<SidebarFilesKey, string>;

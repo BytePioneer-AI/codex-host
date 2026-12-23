@@ -42,7 +42,12 @@ import {
   type ExternalThreadRepository,
   type PendingTurnIdentityHint,
 } from "./external-thread-repository.js";
-import { openWithMissingCwdRecovery, type ProjectRootsResolver } from "./external-thread-cwd.js";
+import {
+  buildExternalSessionOpeners,
+  openWithMissingCwdRecovery,
+  resolveExternalRuntimeRoots,
+  type ProjectRootsResolver,
+} from "./external-thread-cwd.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import {
   normalizeStoredSelection,
@@ -1280,6 +1285,7 @@ export class ExternalThreadRuntime {
       preserveUpdatedAt?: boolean;
       skipInitialSnapshot?: boolean;
       cwd?: string;
+      runtimeWorkspaceRoots?: readonly string[];
       recreateEmptySessionOnNotFound?: boolean;
     },
   ): Promise<ExternalThreadResolution> {
@@ -2947,6 +2953,7 @@ export class ExternalThreadRuntime {
       skipInitialSnapshot?: boolean;
       cwd?: string;
       recreateEmptySessionOnNotFound?: boolean;
+      runtimeWorkspaceRoots?: readonly string[];
     },
   ): Promise<Extract<ExternalThreadResolution, { kind: "external" }>> {
     const harnessId = record.harnessId as ExternalHarnessId;
@@ -3010,34 +3017,19 @@ export class ExternalThreadRuntime {
     }
     const restore = await this.#storedSelection(adapter, record);
     const restoredSelection = restore.selection;
-    const openCreate = (target: StoredThreadRecordV1) =>
-      adapter.open({
-        kind: "create",
-        cwd: target.cwd,
-        environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
-        ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-        ...(restoredSelection?.thinkingOptionId
-          ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-          : {}),
-        ...(restoredSelection?.permissionModeId
-          ? { permissionModeId: restoredSelection.permissionModeId }
-          : {}),
-      });
-    const openResume = (target: StoredThreadRecordV1) =>
-      adapter.open({
-        kind: "resume",
-        cwd: target.cwd,
-        environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
-        nativeRef: target.nativeSessionRef as NativeSessionRef,
-        knownTurnRefs: target.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
-        ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-        ...(restoredSelection?.thinkingOptionId
-          ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-          : {}),
-        ...(restoredSelection?.permissionModeId
-          ? { permissionModeId: restoredSelection.permissionModeId }
-          : {}),
-      });
+    const runtimeRoots = await resolveExternalRuntimeRoots(
+      adapter,
+      record,
+      options?.runtimeWorkspaceRoots,
+      this.#resolveProjectRoots,
+    );
+    const { openCreate, openResume } = buildExternalSessionOpeners({
+      adapter,
+      environment: this.#environment,
+      runtimeRoots,
+      ...(restoredSelection ? { restoredSelection } : {}),
+      threadEnvironment: threadDelegationEnvironment,
+    });
     const openSession = (operation: "create" | "resume") =>
       openWithMissingCwdRecovery({
         record,

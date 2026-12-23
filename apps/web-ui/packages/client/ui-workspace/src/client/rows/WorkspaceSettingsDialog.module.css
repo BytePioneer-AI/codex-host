@@ -1,0 +1,377 @@
+/* Unified Workspace Settings modal styles using design tokens exclusively. */
+
+.dialog {
+  width: min(460px, 100%);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sectionLabel {
+  margin: 0;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.nameField {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-settings-control);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.nameField:focus-within {
+  box-shadow: var(--dsw-elevation-focus-ring, var(--dsw-elevation-settings-control-hover));
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+}
+
+.nameField[data-invalid="true"] {
+  outline: 1px solid var(--dsw-alias-state-error-primary);
+  outline-offset: -1px;
+}
+
+.nameIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.nameInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--dsw-font-s-14-font-size);
+  line-height: var(--dsw-font-s-14-line-height);
+  color: var(--dsw-alias-label-primary);
+}
+
+.nameInput:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.folderList {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  overflow: hidden;
+}
+
+.folderRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 10px 9px 12px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.folderIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.folderText {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.folderHeading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.folderName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.primaryBadge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-pill);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 500;
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.folderPath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.folderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.setPrimaryButton {
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.setPrimaryButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.setPrimaryButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.removeFolderButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.removeFolderButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.removeFolderButton:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.addFolderButton {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.addFolderButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.addFolderButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hintText {
+  margin: 0;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.harnessTrigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-settings-control-fill);
+  box-shadow: var(--dsw-elevation-settings-control);
+  font-family: inherit;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  color: var(--dsw-alias-label-primary);
+  text-align: start;
+  cursor: pointer;
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.harnessTrigger:hover:not(:disabled) {
+  box-shadow: var(--dsw-elevation-settings-control-hover);
+}
+
+.harnessTrigger:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.harnessTrigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.harnessTrigger > :is(svg, img) {
+  flex: none;
+}
+
+.harnessTrigger > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.harnessMenu {
+  width: min(412px, calc(100vw - 64px));
+}
+
+.statusText {
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.errorText {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.footerBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.footerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.removeWorkspaceButton {
+  color: var(--dsw-alias-state-error-primary);
+  background: transparent;
+}
+
+.removeWorkspaceButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (pointer: coarse) {
+  .removeFolderButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .setPrimaryButton {
+    min-height: 44px;
+    padding: 0 10px;
+  }
+
+  .addFolderButton {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .dialog {
+    width: 100%;
+  }
+
+  .nameInput {
+    font-size: var(--dsw-font-base-16-font-size);
+    line-height: var(--dsw-font-base-16-line-height);
+  }
+
+  .footerBar {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .footerActions {
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .footerActions > button,
+  .removeWorkspaceButton {
+    width: 100%;
+    min-height: 44px;
+  }
+}

@@ -31,8 +31,10 @@ export interface WorkspaceView {
   readonly workspaceId: WorkspaceId;
   /** Canonical project identity when Codex owns the workspace. */
   readonly projectId?: string;
-  /** Canonical host directory path. */
+  /** Canonical host directory path (primary root). */
   readonly path: string;
+  /** Ordered source folders for multi-root workspaces; first entry matches `path`. */
+  readonly rootPaths?: readonly string[];
   /** User-visible title. */
   readonly title: string;
   /** Sessions accounted to this Workspace in manual order. */

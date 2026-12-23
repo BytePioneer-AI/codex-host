@@ -4365,4 +4365,30 @@ describe("ClaudeSdkTransport steer", () => {
     expect(takeovers).toEqual([false]);
     await expect(steered).rejects.not.toBeInstanceOf(ClaudeSteerMissedTurnError);
   });
+
+  it("forwards additionalDirectories to Claude SDK query options when non-empty", async () => {
+    const fakeQuery = new FakeQuery();
+    let captured: QueryInput | undefined;
+    const transport = new ClaudeSdkTransport({
+      command: process.execPath,
+      cwd: process.cwd(),
+      additionalDirectories: ["/tmp/extra-a", "/tmp/extra-b"],
+      sessionId: "00000000-0000-4000-8000-000000000042",
+      openMode: "create",
+      permissionMode: "default",
+      thinkingOptionId: harnessThinkingOptionIdSchema.parse("auto"),
+      allowDangerouslySkipPermissions: true,
+      closeTimeoutMs: 100,
+      onPermissionModeChanged: vi.fn(),
+      onFault: vi.fn(),
+      onPlanLimit: vi.fn(),
+      queryFactory: vi.fn((input) => {
+        captured = input;
+        return fakeQuery as unknown as Query;
+      }),
+    });
+    await transport.start();
+    expect(captured?.options?.additionalDirectories).toEqual(["/tmp/extra-a", "/tmp/extra-b"]);
+    await transport.close();
+  });
 });

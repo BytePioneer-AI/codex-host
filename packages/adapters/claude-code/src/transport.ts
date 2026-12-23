@@ -383,6 +383,7 @@ export interface ClaudeTurnTransport {
 
 export interface ClaudeTransportFactoryInput {
   cwd: string;
+  additionalDirectories?: readonly string[];
   environment?: NodeJS.ProcessEnv;
   sessionId: string;
   openMode: "create" | "resume";

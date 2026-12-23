@@ -39,6 +39,7 @@ const createSchema = z
   .object({
     kind: z.literal("create"),
     cwd: cwdSchema,
+    additionalDirectories: z.array(cwdSchema).max(128).optional(),
     executionPolicy: z.enum(["default", "unattended-full-access"]).optional(),
     environment: brokerEnvironmentSchema.optional(),
     model: harnessModelRefSchema.optional(),
@@ -56,6 +57,7 @@ const resumeSchema = z
     thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
     nativeRef: nativeSessionRefSchema,
     cwd: cwdSchema,
+    additionalDirectories: z.array(cwdSchema).max(128).optional(),
     knownTurnRefs: z.array(nativeTurnRefSchema).max(100_000).optional(),
   })
   .strict();

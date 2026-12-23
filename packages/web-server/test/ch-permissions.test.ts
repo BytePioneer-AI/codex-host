@@ -743,3 +743,79 @@ it("preserves a real Harness mode whose native ID is default", async (t) => {
   f.host.modes.set("existing", "default");
   assert.equal((await f.controls("existing")).permissions.currentValue, "default");
 });
+
+it("reads and updates unified workspace/settings (name, multi-root folders, default Harness) and forwards runtimeWorkspaceRoots", async (t) => {
+  const f = setup(t);
+  const folderA = join(f.root, "folder-a");
+  const folderB = join(f.root, "folder-b");
+  mkdirSync(folderA, { recursive: true });
+  mkdirSync(folderB, { recursive: true });
+
+  const created = f.workspaces.create(folderA);
+  const readInitial = await f.call<{
+    workspaceId: string;
+    title: string;
+    rootPaths: string[];
+    selection: { mode: string };
+  }>("workspace/settings", { request: { workspaceId: created.workspace.workspaceId } });
+  assert.equal(readInitial.workspaceId, created.workspace.workspaceId);
+  assert.deepEqual(readInitial.rootPaths, [folderA]);
+  assert.deepEqual(readInitial.selection, { mode: "global" });
+
+  // Update name, add secondary folder (with duplicate ignored), and set fixed default Harness.
+  const updated = await f.call<{
+    workspace: { workspaceId: string; title: string; path: string; rootPaths?: string[] };
+    title: string;
+    rootPaths: string[];
+    selection: { mode: string; harnessId?: string };
+  }>("workspace/settings", {
+    request: {
+      workspaceId: created.workspace.workspaceId,
+      title: "Etch Workspace",
+      rootPaths: [folderA, folderB, folderA],
+      selection: { mode: "manual", harnessId: "codex" },
+    },
+  });
+  assert.equal(updated.title, "Etch Workspace");
+  assert.deepEqual(updated.rootPaths, [folderA, folderB]);
+  assert.deepEqual(updated.workspace.rootPaths, [folderA, folderB]);
+  assert.deepEqual(updated.selection, { mode: "manual", harnessId: "codex" });
+
+  // Persistence survives Workspaces reload.
+  const reopened = new Workspaces(f.data, f.root);
+  const reloaded = reopened.get(created.workspace.workspaceId);
+  assert.ok(reloaded);
+  assert.equal(reloaded.title, "Etch Workspace");
+  assert.deepEqual(reloaded.rootPaths, [folderA, folderB]);
+  assert.deepEqual(reopened.harnessPreference(created.workspace.workspaceId).selection, {
+    mode: "manual",
+    harnessId: "codex",
+  });
+
+  // Opening a session in the multi-root workspace forwards runtimeWorkspaceRoots on thread/start & turn/start.
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    request: { workspaceId: created.workspace.workspaceId },
+  });
+  await f.call("session/prompt", {
+    request: { sessionId, content: [{ type: "text", text: "check multi-root" }] },
+  });
+  const threadStart = f.host.requests.find(({ method }) => method === "thread/start");
+  assert.ok(threadStart);
+  assert.deepEqual(threadStart.params.runtimeWorkspaceRoots, [folderA, folderB]);
+  const turnStart = f.host.requests.find(({ method }) => method === "turn/start");
+  assert.ok(turnStart);
+  assert.deepEqual(turnStart.params.runtimeWorkspaceRoots, [folderA, folderB]);
+
+  // Reordering primary folder updates workspace.path and rootPaths order.
+  const reordered = await f.call<{
+    workspace: { path: string; rootPaths?: string[] };
+    rootPaths: string[];
+  }>("workspace/settings", {
+    request: {
+      workspaceId: created.workspace.workspaceId,
+      rootPaths: [folderB, folderA],
+    },
+  });
+  assert.equal(reordered.workspace.path, folderB);
+  assert.deepEqual(reordered.rootPaths, [folderB, folderA]);
+});

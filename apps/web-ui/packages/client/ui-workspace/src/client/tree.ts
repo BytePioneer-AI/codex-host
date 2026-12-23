@@ -109,6 +109,8 @@ export interface GroupNode {
   /** Backing Workspace id; absent for Recents. */
   workspaceId: WorkspaceId | undefined;
   cwd: string | undefined;
+  /** Ordered source folders when a local Workspace spans multiple roots. */
+  rootPaths?: readonly string[];
   /** Workspace creation time (epoch ms); absent for Recents. */
   createdAt: number | undefined;
   label: string;
@@ -177,6 +179,7 @@ interface Group {
   key: string;
   workspaceId: WorkspaceId | undefined;
   cwd: string | undefined;
+  rootPaths?: readonly string[];
   createdAt: number | undefined;
   label: string;
   sessions: SessionSummary[];
@@ -405,8 +408,18 @@ function buildGroup(
   label: string,
   members: readonly SessionSummary[],
   remote?: WorkspaceView["remote"],
+  rootPaths?: readonly string[],
 ): Group {
-  return { key, workspaceId, cwd, createdAt, label, sessions: [...members], remote };
+  return {
+    key,
+    workspaceId,
+    cwd,
+    ...(rootPaths && rootPaths.length > 0 ? { rootPaths } : {}),
+    createdAt,
+    label,
+    sessions: [...members],
+    remote,
+  };
 }
 
 /**
@@ -444,6 +457,7 @@ function groupByWorkspace(
         workspace.title,
         members,
         workspace.remote,
+        workspace.rootPaths,
       ),
     );
   }
@@ -905,6 +919,7 @@ export function deriveGroups(
       key: g.key,
       workspaceId: g.workspaceId,
       cwd: g.cwd,
+      ...(g.rootPaths ? { rootPaths: g.rootPaths } : {}),
       createdAt: g.createdAt,
       label: g.label,
       remote: g.remote,

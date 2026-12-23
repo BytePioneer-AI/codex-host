@@ -118,7 +118,7 @@ import { threadTreeOrderSource, workspaceTreeMembers } from "../thread-tree-orde
 import { ActivityFilterIcon, ActivityViewList } from "./ActivityViewList.tsx";
 import { ThreadTreeViewProvider, useThreadTreeView } from "./ThreadTreeView.tsx";
 import { ProjectRowItem, type RowDragProps, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
-import { ProjectDefaultHarnessDialog } from "./ProjectDefaultHarnessDialog.tsx";
+import { WorkspaceSettingsDialog } from "./WorkspaceSettingsDialog.tsx";
 import { indexThreadForest } from "../thread-tree.ts";
 import {
   collectGroupShownMemberIds,
@@ -744,9 +744,8 @@ type SessionTreeProps = Pick<
     onSectionAddProject?: (sectionId: string) => void;
     /** Switch the archived filter back to the default hide-archived view. */
     onLeaveArchivedOnly: () => void;
-    /** Open the browser-owned rename dialog for a real Workspace group. */
-    onRenameRequest: (workspaceId: WorkspaceId, currentTitle: string) => void;
-    onDefaultHarnessRequest: (
+    /** Open the unified Workspace Settings dialog for a real local Workspace group. */
+    onSettingsRequest: (
       workspaceId: WorkspaceId,
       title: string,
       returnFocusTo: HTMLElement | null,
@@ -856,8 +855,7 @@ function SessionTree({
   allWorkspacesShown,
   setAllWorkspacesShown,
   usePanelInfo,
-  onRenameRequest,
-  onDefaultHarnessRequest,
+  onSettingsRequest,
   onDeleteRequest,
   onSessionRenameRequest,
   renderSlot,
@@ -1828,9 +1826,8 @@ function SessionTree({
                     ...(canMoveToSection
                       ? { moveToSection: () => setSectionMoveId(workspaceId) }
                       : {}),
-                    rename: () => onRenameRequest(workspaceId, group.label),
-                    defaultHarness: (returnFocusTo) =>
-                      onDefaultHarnessRequest(workspaceId, group.label, returnFocusTo),
+                    settings: (returnFocusTo) =>
+                      onSettingsRequest(workspaceId, group.label, returnFocusTo),
                     delete: () => onDeleteRequest(workspaceId, group.label),
                   }
                 : undefined
@@ -2670,7 +2667,6 @@ function WorkspaceBrowserContent({
   markGroupRoomsRead,
   requestSessionRename,
   notifyArchivedNotOpenable,
-  renameWorkspace,
   deleteWorkspace,
   insertWorkspaceBefore,
   moveWorkspaceToSection,
@@ -3507,8 +3503,6 @@ function WorkspaceBrowserContent({
     phoneSidebar,
     shortcutState.addRequested,
   ]);
-  const composingRef = useRef(false);
-
   const openSearchResult = (sessionId: SessionId, options?: SessionOpenOptions): void => {
     if (archivedSessionIds.includes(sessionId)) {
       notifyArchivedNotOpenable();
@@ -3667,61 +3661,19 @@ function WorkspaceBrowserContent({
     };
   }, [normalizedQuery, searchSessions]);
 
-  // Rename dialog (browser-owned so it outlives row unmounts during collapse).
-  // The stored title decides whether confirming is a real rename; the draft is
-  // seeded with the label on screen. They differ for a Workspace still
-  // carrying its automatic title, so confirming the prefill pins that name.
-  const [renameTarget, setRenameTarget] = useState<{
-    workspaceId: WorkspaceId;
-    storedTitle: string;
-  } | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const [defaultHarnessTarget, setDefaultHarnessTarget] = useState<{
+  // Unified Workspace Settings dialog (browser-owned so it outlives row unmounts during collapse).
+  const [settingsTarget, setSettingsTarget] = useState<{
     workspaceId: WorkspaceId;
     title: string;
+    rootPaths: readonly string[];
   } | null>(null);
-  const defaultHarnessReturnFocusRef = useRef<HTMLElement | null>(null);
+  const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (defaultHarnessTarget !== null) return;
-    const returnFocusTo = defaultHarnessReturnFocusRef.current;
-    defaultHarnessReturnFocusRef.current = null;
+    if (settingsTarget !== null) return;
+    const returnFocusTo = settingsReturnFocusRef.current;
+    settingsReturnFocusRef.current = null;
     if (returnFocusTo?.isConnected) returnFocusTo.focus();
-  }, [defaultHarnessTarget]);
-  const [renaming, setRenaming] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const renameTrimmed = renameDraft.trim();
-  // Self is excluded by identity, not by title: the draft is seeded with the
-  // localized label, which for an automatically titled Workspace equals its
-  // own displayed title without being a conflict with itself.
-  const renameDuplicate =
-    renameTarget !== null &&
-    renameTrimmed !== "" &&
-    workspaces.some((w) => w.workspaceId !== renameTarget.workspaceId && w.title === renameTrimmed);
-  const renameBlocked =
-    renaming ||
-    renameTrimmed === "" ||
-    renameTarget === null ||
-    renameTrimmed === renameTarget.storedTitle ||
-    renameDuplicate;
-  const closeRename = () => {
-    if (renaming) return;
-    setRenameTarget(null);
-    setRenameError(null);
-  };
-  const confirmRename = () => {
-    if (renameBlocked) return;
-    setRenaming(true);
-    setRenameError(null);
-    renameWorkspace(renameTarget.workspaceId, renameTrimmed)
-      .then(() => {
-        setRenaming(false);
-        setRenameTarget(null);
-      })
-      .catch((reason: unknown) => {
-        setRenaming(false);
-        setRenameError(reason instanceof Error ? reason.message : String(reason));
-      });
-  };
+  }, [settingsTarget]);
 
   // The search results' restore button; the row actions own the rest of the
   // Session verbs as slot entries.
@@ -4166,23 +4118,24 @@ function WorkspaceBrowserContent({
               addWorkspaceButtonRef={wsPlusRef}
               home={home}
               t={t}
-              onRenameRequest={(workspaceId, displayTitle) => {
-                setRenameTarget({
+              onSettingsRequest={(workspaceId, displayTitle, returnFocusTo) => {
+                settingsReturnFocusRef.current = returnFocusTo;
+                const matched = storedWorkspaces.find((w) => w.workspaceId === workspaceId);
+                const rootPaths =
+                  matched?.rootPaths && matched.rootPaths.length > 0
+                    ? matched.rootPaths
+                    : matched?.path
+                      ? [matched.path]
+                      : [];
+                setSettingsTarget({
                   workspaceId,
-                  storedTitle:
-                    storedWorkspaces.find((w) => w.workspaceId === workspaceId)?.title ??
-                    displayTitle,
+                  title: matched?.title ?? displayTitle,
+                  rootPaths,
                 });
-                setRenameDraft(displayTitle);
-                setRenameError(null);
               }}
               onDeleteRequest={(workspaceId, title) => {
                 setDeleteTarget({ workspaceId, title });
                 setDeleteError(null);
-              }}
-              onDefaultHarnessRequest={(workspaceId, title, returnFocusTo) => {
-                defaultHarnessReturnFocusRef.current = returnFocusTo;
-                setDefaultHarnessTarget({ workspaceId, title });
               }}
             />
           ))}
@@ -4197,68 +4150,27 @@ function WorkspaceBrowserContent({
         />
       )}
 
-      {defaultHarnessTarget && (
-        <ProjectDefaultHarnessDialog
-          key={defaultHarnessTarget.workspaceId}
-          {...defaultHarnessTarget}
+      {settingsTarget && (
+        <WorkspaceSettingsDialog
+          key={settingsTarget.workspaceId}
+          workspaceId={settingsTarget.workspaceId}
+          initialTitle={settingsTarget.title}
+          initialRootPaths={settingsTarget.rootPaths}
+          workspaces={workspaces}
+          home={home}
+          directoryFlowAvailable={directoryFlowAvailable}
+          renderDirectoryFlow={(owner) => renderSlot("sidebar.workspaces.directoryFlow", owner)}
+          onDeleteRequest={() => {
+            setDeleteTarget({
+              workspaceId: settingsTarget.workspaceId,
+              title: settingsTarget.title,
+            });
+            setDeleteError(null);
+          }}
           t={t}
-          onClose={() => setDefaultHarnessTarget(null)}
+          onClose={() => setSettingsTarget(null)}
         />
       )}
-
-      <Modal
-        open={renameTarget !== null}
-        onClose={closeRename}
-        closeLabel={t("close")}
-        title={t("rename.workspace.title")}
-        footer={
-          <>
-            <Button variant="outline" disabled={renaming} onClick={closeRename}>
-              {t("cancel")}
-            </Button>
-            <Button variant="primary" disabled={renameBlocked} onClick={confirmRename}>
-              {t("rename")}
-            </Button>
-          </>
-        }
-      >
-        <input
-          className={css.renameInput}
-          value={renameDraft}
-          aria-label={t("field.workspaceName")}
-          data-modal-autofocus
-          disabled={renaming}
-          onFocus={(e) => {
-            e.target.select();
-          }}
-          onChange={(e) => {
-            setRenameDraft(e.target.value);
-            setRenameError(null);
-          }}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !composingRef.current) {
-              e.preventDefault();
-              confirmRename();
-            }
-          }}
-        />
-        {renameDuplicate && (
-          <div className={css.renameError} role="alert">
-            {t("conflict.named", { name: renameTrimmed })}
-          </div>
-        )}
-        {renameError !== null && (
-          <div className={css.renameError} role="alert">
-            {renameError}
-          </div>
-        )}
-      </Modal>
 
       <Modal
         open={deleteTarget !== null}

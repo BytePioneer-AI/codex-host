@@ -235,6 +235,10 @@ import {
   threadReferenceSourceHost,
 } from "@codexhost/shared-contracts";
 import { HarnessAccountInspectionCache } from "./harness-accounts.js";
+import {
+  additionalDirectoriesParam,
+  parseOfficialProjectReadResponse,
+} from "./external-thread-cwd.js";
 import type { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
@@ -9419,37 +9423,19 @@ export class AppServerHost {
     }
   }
 
-  #projectExists(projectId: string): Promise<boolean> {
+  #readProject(projectId: string): Promise<{ exists: boolean; rootPaths: string[] }> {
     return this.#requestOfficial("project/read", { projectId }).then(
-      (response) =>
-        !isRecord(response.error) &&
-        isRecord(response.result) &&
-        isRecord(response.result.project) &&
-        response.result.project.id === projectId,
-      () => false,
+      (response) => parseOfficialProjectReadResponse(projectId, response),
+      () => ({ exists: false, rootPaths: [] }),
     );
   }
 
+  #projectExists(projectId: string): Promise<boolean> {
+    return this.#readProject(projectId).then((project) => project.exists);
+  }
+
   #readProjectRootPaths(projectId: string): Promise<string[]> {
-    return this.#requestOfficial("project/read", { projectId }).then(
-      (response) => {
-        if (
-          isRecord(response.error) ||
-          !isRecord(response.result) ||
-          !isRecord(response.result.project) ||
-          response.result.project.id !== projectId ||
-          !Array.isArray(response.result.project.roots)
-        ) {
-          return [];
-        }
-        return response.result.project.roots.flatMap((root) =>
-          isRecord(root) && typeof root.path === "string" && root.path.length > 0
-            ? [root.path]
-            : [],
-        );
-      },
-      () => [],
-    );
+    return this.#readProject(projectId).then((project) => project.rootPaths);
   }
 
   async #listDelegationNativeProjects() {
@@ -11571,10 +11557,15 @@ export class AppServerHost {
       );
       return;
     }
-    if (projectId !== undefined && !(await this.#projectExists(projectId))) {
-      this.#routeObservationTracker.rejectCreate(request.id);
-      await write(rpcError(request, -32602, "Project is unavailable"));
-      return;
+    let projectRootPaths: string[] | undefined;
+    if (projectId !== undefined) {
+      const projectInfo = await this.#readProject(projectId);
+      if (!projectInfo.exists) {
+        this.#routeObservationTracker.rejectCreate(request.id);
+        await write(rpcError(request, -32602, "Project is unavailable"));
+        return;
+      }
+      projectRootPaths = projectInfo.rootPaths;
     }
     let attachedToThreadId: HostThreadId | undefined;
     if (params.attachedToThreadId !== undefined) {
@@ -11649,6 +11640,7 @@ export class AppServerHost {
     const sessionResult = await adapter.open({
       kind: "create",
       cwd,
+      ...additionalDirectoriesParam(adapter, cwd, params.runtimeWorkspaceRoots, projectRootPaths),
       ...(prewarm ? { prewarm: true } : {}),
       environment: threadDelegationEnvironment(
         this.#options.environment ?? process.env,
@@ -11784,6 +11776,7 @@ export class AppServerHost {
     options?: {
       skipInitialSnapshot?: boolean;
       cwd?: string;
+      runtimeWorkspaceRoots?: readonly string[];
       recreateEmptySessionOnNotFound?: boolean;
     },
   ): Promise<ExternalThreadResolution> {

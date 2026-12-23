@@ -79,6 +79,7 @@ type FilesActions = {
   loaded: (draft: FilesState, tabId: TabId, path: string, level: DirLevel) => void;
   failed: (draft: FilesState, tabId: TabId, path: string, failure: RemoteFailure) => void;
   toggled: (draft: FilesState, tabId: TabId, path: string) => void;
+  ensureExpanded: (draft: FilesState, tabId: TabId, path: string) => void;
   scrolled: (draft: FilesState, tabId: TabId, scrollTop: number) => void;
   reset: (draft: FilesState, tabId: TabId) => void;
   forget: (draft: FilesState, tabId: TabId) => void;
@@ -172,6 +173,12 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
         const at = state.expanded.indexOf(path);
         if (at >= 0) state.expanded.splice(at, 1);
         else state.expanded.push(path);
+      },
+      ensureExpanded: (d, tabId: TabId, path: string) => {
+        const state = d.byTab[tabId];
+        if (state !== undefined && !state.expanded.includes(path)) {
+          state.expanded.push(path);
+        }
       },
       /**
        * Record where one tab's body is scrolled to.

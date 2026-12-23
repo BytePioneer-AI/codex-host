@@ -37,6 +37,9 @@ import { childPath } from "./face.ts";
 import type { FilesInjected } from "./face.ts";
 import {
   WORKSPACE_FILE_DRAG_MIME,
+  compactWorkspaceLabel,
+  deduplicateSessionRoots,
+  displayPathAcrossRoots,
   extractLatestTurnChangedFiles,
   filterItemsByPath,
   gitStatusShortLabel,
@@ -46,6 +49,7 @@ import {
   relativePathFor,
   resolveGitChangedEntry,
   resolvePathUnderRoot,
+  rootCompareKey,
   searchLoadedTreeEntries,
   serializeWorkspaceFileDrag,
   type FilesFilterMode,
@@ -55,7 +59,12 @@ import {
 import type {} from "./locales.ts";
 import { filesRoot } from "./root.ts";
 import type { FilesTabState, createFilesStore } from "./store.ts";
-import { WorkbenchRpcError, fetchGitStatus, searchWorkspaceContentRpc } from "./workbench-api.ts";
+import {
+  WorkbenchRpcError,
+  fetchGitRepos,
+  fetchGitStatus,
+  searchWorkspaceContentRpc,
+} from "./workbench-api.ts";
 import css from "./FilesBody.module.css";
 
 /** The body's composed props: the tab it draws, its store, its face, and its copy. */
@@ -66,6 +75,8 @@ export type FilesBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
   PropsLocale<"sidebarFiles">;
 
 const SEARCH_DEBOUNCE_MS = 180;
+const EMPTY_ROOTS: readonly string[] = [];
+const useEmptyWorkspaceRoots = (_cwd?: string): readonly string[] => EMPTY_ROOTS;
 
 /** Natural, case-insensitive name order, so `file2` precedes `file10`. */
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -138,13 +149,10 @@ function splitDisplayPath(relPath: string): { readonly name: string; readonly di
   return { name: clean.slice(slash + 1), dir: clean.slice(0, slash) };
 }
 
-function compactWorkspaceLabel(rootPath: string, remoteDisplayName?: string): string {
-  if (rootPath === "." && remoteDisplayName?.trim()) return remoteDisplayName.trim();
-  const clean = rootPath.replaceAll("\\", "/").replace(/\/+$/u, "");
-  const slash = clean.lastIndexOf("/");
-  const leaf = slash >= 0 ? clean.slice(slash + 1) : clean;
-  if (leaf !== "") return leaf;
-  return remoteDisplayName?.trim() || rootPath;
+interface ResolvedGitChangedEntry {
+  readonly item: GitChangedFileItem;
+  readonly path: string;
+  readonly relativePath: string;
 }
 
 type GitChangedState =
@@ -155,8 +163,7 @@ type GitChangedState =
   | { readonly kind: "error"; readonly message: string }
   | {
       readonly kind: "ready";
-      readonly repoRoot: string | undefined;
-      readonly files: readonly GitChangedFileItem[];
+      readonly entries: readonly ResolvedGitChangedEntry[];
     };
 
 type PathSearchState =
@@ -451,6 +458,8 @@ export function FilesBody({
   useStore,
   actions,
   start,
+  syncExtraRoots,
+  useWorkspaceRoots,
   refresh,
   setAutoRefresh,
   toggle,
@@ -461,6 +470,8 @@ export function FilesBody({
   const { tab } = useTabInfo();
   const { signal, actions: tabActions } = tab;
   const cwd = useSessions((sessions) => sessions.byId[sessionId]?.cwd || undefined);
+  const resolvedUseWorkspaceRoots = useWorkspaceRoots ?? useEmptyWorkspaceRoots;
+  const workspaceRootPaths = resolvedUseWorkspaceRoots(cwd);
   const remoteHost = useSessions(
     (sessions) =>
       (
@@ -491,6 +502,15 @@ export function FilesBody({
   const root = filesRoot(cwd, directory, remoteFilesReady);
   const isOutsideWorkspace =
     root !== undefined && (workspaceRoot === undefined || !isPathWithinRoot(workspaceRoot, root));
+  const sessionRoots = useMemo<readonly string[]>(
+    () =>
+      remoteHost != null || directory !== undefined
+        ? EMPTY_ROOTS
+        : deduplicateSessionRoots(cwd, workspaceRootPaths),
+    [remoteHost, directory, cwd, workspaceRootPaths],
+  );
+  const isMultiRoot = sessionRoots.length >= 2;
+  const extraRootsKey = sessionRoots.slice(1).join("\0");
   const stored = useStore((store) => store.byTab[tab.id]);
   const state = stored?.root === root ? stored : undefined;
   const stateLevelsRef = useRef(state?.levels);
@@ -530,7 +550,7 @@ export function FilesBody({
     [turnFiles],
   );
 
-  // Load Git changed files for the active session workspace.
+  // Load Git changed files for the active session workspace (aggregating across all source folders).
   useEffect(() => {
     if (root === undefined || signal.aborted) {
       setGitState({ kind: "idle" });
@@ -546,41 +566,89 @@ export function FilesBody({
     };
     signal.addEventListener("abort", onAbort, { once: true });
     setGitState((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
-    void fetchGitStatus(sessionId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        if (!result.isGitRepo) {
+
+    const loadSingleRepo = async (): Promise<void> => {
+      const result = await fetchGitStatus(sessionId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!result.isGitRepo) {
+        setGitState({ kind: "not-repo" });
+        return;
+      }
+      const entries = normalizeGitChangedFiles(result).map((item) => ({
+        item,
+        ...resolveGitChangedEntry(result.repoRoot, workspaceRoot, item.path),
+      }));
+      setGitState({ kind: "ready", entries });
+    };
+
+    const loadMultiRepo = async (): Promise<void> => {
+      const reposResult = await fetchGitRepos(sessionId, controller.signal).catch(() => undefined);
+      if (controller.signal.aborted) return;
+      if (reposResult === undefined || reposResult.repos.length === 0) {
+        await loadSingleRepo();
+        return;
+      }
+      const settled = await Promise.allSettled(
+        reposResult.repos.map((repo) =>
+          fetchGitStatus(sessionId, controller.signal, repo.repoRoot).then((status) => ({
+            repoRoot: status.repoRoot ?? repo.repoRoot,
+            status,
+          })),
+        ),
+      );
+      if (controller.signal.aborted) return;
+      const seenPaths = new Set<string>();
+      const entries: ResolvedGitChangedEntry[] = [];
+      let anyRepo = false;
+      for (const outcome of settled) {
+        if (outcome.status !== "fulfilled" || !outcome.value.status.isGitRepo) continue;
+        anyRepo = true;
+        for (const item of normalizeGitChangedFiles(outcome.value.status)) {
+          const resolved = resolveGitChangedEntry(outcome.value.repoRoot, workspaceRoot, item.path);
+          const key = rootCompareKey(resolved.path);
+          if (seenPaths.has(key)) continue;
+          seenPaths.add(key);
+          entries.push({ item, ...resolved });
+        }
+      }
+      if (!anyRepo) {
+        setGitState({ kind: "not-repo" });
+        return;
+      }
+      setGitState({ kind: "ready", entries });
+    };
+
+    void (isMultiRoot ? loadMultiRepo() : loadSingleRepo()).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof WorkbenchRpcError) {
+        if (error.code === "git/not-repo") {
           setGitState({ kind: "not-repo" });
           return;
         }
-        setGitState({
-          kind: "ready",
-          repoRoot: result.repoRoot,
-          files: normalizeGitChangedFiles(result),
-        });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        if (error instanceof WorkbenchRpcError) {
-          if (error.code === "git/not-repo") {
-            setGitState({ kind: "not-repo" });
-            return;
-          }
-          if (error.code === "git/remote-unsupported") {
-            setGitState({ kind: "remote-unsupported" });
-            return;
-          }
+        if (error.code === "git/remote-unsupported") {
+          setGitState({ kind: "remote-unsupported" });
+          return;
         }
-        setGitState({
-          kind: "error",
-          message: error instanceof Error ? error.message : String(error),
-        });
+      }
+      setGitState({
+        kind: "error",
+        message: error instanceof Error ? error.message : String(error),
       });
+    });
     return () => {
       signal.removeEventListener("abort", onAbort);
       controller.abort();
     };
-  }, [sessionId, root, remoteHost, gitRefreshSeq, signal]);
+  }, [
+    sessionId,
+    root,
+    workspaceRoot,
+    remoteHost,
+    gitRefreshSeq,
+    isMultiRoot,
+    extraRootsKey,
+    signal,
+  ]);
 
   // Refresh Git status automatically when turn changes update (agent edited files).
   const turnFingerprint = useMemo(
@@ -592,16 +660,7 @@ export function FilesBody({
     setGitRefreshSeq((seq) => seq + 1);
   }, [turnFingerprint]);
 
-  const gitFiles = gitState.kind === "ready" ? gitState.files : [];
-  const gitRepoRoot = gitState.kind === "ready" ? gitState.repoRoot : undefined;
-  const resolvedGitEntries = useMemo(
-    () =>
-      gitFiles.map((item) => ({
-        item,
-        ...resolveGitChangedEntry(gitRepoRoot, workspaceRoot, item.path),
-      })),
-    [gitFiles, gitRepoRoot, workspaceRoot],
-  );
+  const resolvedGitEntries = gitState.kind === "ready" ? gitState.entries : [];
   const gitStatusByRel = useMemo(() => {
     const map = new Map<string, GitChangedFileItem>();
     for (const entry of resolvedGitEntries) map.set(entry.relativePath, entry.item);
@@ -793,6 +852,11 @@ export function FilesBody({
     start(tab.id, root, signal);
   }, [state, root, tab.id, signal, start]);
 
+  useEffect(() => {
+    if (state === undefined || signal.aborted || syncExtraRoots === undefined) return;
+    syncExtraRoots(tab.id, sessionRoots.slice(1), signal);
+  }, [state?.root, tab.id, extraRootsKey, signal, syncExtraRoots]);
+
   if (root === undefined) {
     const emptyLine =
       remoteHost == null
@@ -831,8 +895,11 @@ export function FilesBody({
     openFile(path);
   };
 
-  const headerFullPath =
-    state.root === "." && remoteHost?.displayName ? remoteHost.displayName : state.root;
+  const headerFullPath = isMultiRoot
+    ? sessionRoots.join("\n")
+    : state.root === "." && remoteHost?.displayName
+      ? remoteHost.displayName
+      : state.root;
   const headerWorkspaceLabel = compactWorkspaceLabel(state.root, remoteHost?.displayName);
 
   const tree: TreeContext = {
@@ -861,16 +928,25 @@ export function FilesBody({
   };
 
   const rootLevel = state.levels[state.root];
-  const rootCount = rootLevel?.kind === "ready" ? rootLevel.level.entries.length : undefined;
+  const rootCount = isMultiRoot
+    ? sessionRoots.reduce<number | undefined>((total, rootPath) => {
+        const level = state.levels[rootPath];
+        if (level?.kind !== "ready") return total;
+        return (total ?? 0) + level.level.entries.length;
+      }, undefined)
+    : rootLevel?.kind === "ready"
+      ? rootLevel.level.entries.length
+      : undefined;
   const searchBaseRoot = workspaceRoot ?? state.root;
 
   const filteredGitItems = filterItemsByPath(
     resolvedGitEntries,
-    (entry) => entry.relativePath,
+    (entry) => displayPathAcrossRoots(entry.path, entry.relativePath, sessionRoots),
     parsedSearch.mode === "path" ? parsedSearch.needle : "",
   ).map((entry) => ({
     path: entry.path,
-    relativePath: entry.relativePath,
+    relativePath: displayPathAcrossRoots(entry.path, entry.relativePath, sessionRoots),
+    referencePath: entry.relativePath,
     kind: "file" as const,
     status: entry.item.status,
     added: entry.item.additions,
@@ -900,12 +976,16 @@ export function FilesBody({
       pathSearchState.kind === "ready" &&
       pathSearchState.results.length > 0
     ) {
-      return pathSearchState.results.map((candidate) => ({
-        path: resolvePathUnderRoot(searchBaseRoot, candidate.path),
-        relativePath: candidate.path,
-        kind: candidate.kind,
-        status: gitStatusByRel.get(candidate.path)?.status,
-      }));
+      return pathSearchState.results.map((candidate) => {
+        const absPath = resolvePathUnderRoot(searchBaseRoot, candidate.path);
+        return {
+          path: absPath,
+          relativePath: displayPathAcrossRoots(absPath, candidate.path, sessionRoots),
+          referencePath: candidate.path,
+          kind: candidate.kind,
+          status: gitStatusByRel.get(candidate.path)?.status,
+        };
+      });
     }
     if (
       isOutsideWorkspace ||
@@ -920,6 +1000,7 @@ export function FilesBody({
         parsedSearch.needle,
       ).map((item) => ({
         ...item,
+        relativePath: displayPathAcrossRoots(item.path, item.relativePath, sessionRoots),
         status: gitStatusByRel.get(item.relativePath)?.status,
       }));
     }
@@ -995,7 +1076,8 @@ export function FilesBody({
           <ul className={css.flatList}>
             {contentSearchState.matches.map((match, idx) => {
               const absPath = resolvePathUnderRoot(searchBaseRoot, match.path);
-              const { name, dir } = splitDisplayPath(match.path);
+              const displayPath = displayPathAcrossRoots(absPath, match.path, sessionRoots);
+              const { name, dir } = splitDisplayPath(displayPath);
               return (
                 <li
                   key={`${match.path}:${match.line}:${match.column}:${idx}`}
@@ -1006,7 +1088,7 @@ export function FilesBody({
                     type="button"
                     draggable
                     className={clsx(css.row, css.matchRow)}
-                    title={`${match.path}:${match.line}`}
+                    title={`${displayPath}:${match.line}`}
                     onDragStart={(event) => {
                       startWorkspaceFileDrag(
                         event,
@@ -1124,6 +1206,54 @@ export function FilesBody({
     }
 
     // 5. All tab default tree
+    if (isMultiRoot) {
+      return (
+        <div className={css.multiRootList} data-files-multi-root="true">
+          {sessionRoots.map((rootPath, index) => {
+            const expanded = state.expanded.includes(rootPath);
+            return (
+              <section
+                key={rootPath}
+                className={css.rootSection}
+                data-files-root-section={rootPath}
+              >
+                <button
+                  type="button"
+                  className={clsx(css.row, css.directoryRow, css.rootHeader)}
+                  aria-expanded={expanded}
+                  title={rootPath}
+                  onClick={() => {
+                    tree.onToggle("", rootPath);
+                  }}
+                >
+                  <span
+                    className={clsx(css.chevron, expanded && css.chevronExpanded)}
+                    aria-hidden="true"
+                  >
+                    <IconChevronRightOutlineRegular size={12} />
+                  </span>
+                  {expanded ? (
+                    <IconFolderOpenRegular className={css.icon} />
+                  ) : (
+                    <IconFolderCloseRegular className={css.icon} />
+                  )}
+                  <span className={css.name}>{compactWorkspaceLabel(rootPath)}</span>
+                  {index === 0 && (
+                    <span className={css.rootPrimaryBadge}>{t("multiRoot.primary")}</span>
+                  )}
+                </button>
+                {expanded && (
+                  <ul className={css.level} data-files-nested="true">
+                    <Level path={rootPath} tree={tree} />
+                  </ul>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      );
+    }
+
     return (
       <ul className={css.level}>
         <Level path={state.root} tree={tree} />
@@ -1154,8 +1284,13 @@ export function FilesBody({
         <span className={css.segmentContent} data-files-filter="changed">
           <span className={css.segmentLabel}>{t("filter.changed")}</span>
           {gitState.kind === "ready" && (
-            <span className={clsx(css.segmentCount, gitFiles.length > 0 && css.segmentCountAccent)}>
-              {gitFiles.length}
+            <span
+              className={clsx(
+                css.segmentCount,
+                resolvedGitEntries.length > 0 && css.segmentCountAccent,
+              )}
+            >
+              {resolvedGitEntries.length}
             </span>
           )}
         </span>
@@ -1183,6 +1318,11 @@ export function FilesBody({
           <span className={css.workspacePill} title={headerFullPath} data-files-path="">
             <IconFolderCloseRegular size={13} className={css.workspacePillIcon} />
             <span className={css.workspacePillName}>{headerWorkspaceLabel}</span>
+            {isMultiRoot && (
+              <span className={css.multiRootCount}>
+                {t("multiRoot.folderCount", { n: sessionRoots.length })}
+              </span>
+            )}
           </span>
         </Tooltip>
         <div className={css.headerActions}>

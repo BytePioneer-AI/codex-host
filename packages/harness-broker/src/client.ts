@@ -891,6 +891,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
   readonly #sessions = new Set<BrokeredHarnessSession>();
   readonly commandCatalog?: HarnessCommandCatalog;
   readonly liveCommandCatalog?: boolean;
+  readonly supportsAdditionalDirectories?: boolean;
   readonly harnessId: HarnessId;
   readonly auth?: HarnessAuthCapability;
   readonly availabilityTimeoutMs?: number;
@@ -958,6 +959,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       environment?: NodeJS.ProcessEnv;
       commandCatalog?: HarnessCommandCatalog;
       liveCommandCatalog?: boolean;
+      supportsAdditionalDirectories?: boolean;
       /** Broker request budget for availability inspections. */
       availabilityTimeoutMs?: number;
       /** Cheap local check; a broker is never started for a CLI that is not installed. */
@@ -1048,6 +1050,7 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
     this.#forwardEnvironment = input.forwardDelegationEnvironment === true;
     if (input.commandCatalog) this.commandCatalog = input.commandCatalog;
     if (input.liveCommandCatalog) this.liveCommandCatalog = true;
+    if (input.supportsAdditionalDirectories) this.supportsAdditionalDirectories = true;
     this.#descriptorPath =
       input.descriptorPath ?? defaultHarnessBrokerDescriptorPath(input.environment, this.harnessId);
     this.#isInstalled = input.isInstalled;

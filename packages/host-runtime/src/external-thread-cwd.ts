@@ -1,13 +1,158 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import type { HarnessResult, HarnessSession } from "@codexhost/harness-adapter";
+import type { HarnessAdapter, HarnessResult, HarnessSession } from "@codexhost/harness-adapter";
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
+import {
+  desktopProjectPathKey,
+  type HarnessModelRef,
+  type HarnessPermissionModeId,
+  type HarnessThinkingOptionId,
+} from "@codexhost/shared-contracts";
 import {
   mapExternalThreadHarnessError,
   type ExternalThreadRpcError,
 } from "@codexhost/protocol-core";
 
 export type ProjectRootsResolver = (projectId: string) => Promise<readonly string[]>;
+
+/** Parse official `project/read` JSON-RPC response into existence + ordered root paths. */
+export function parseOfficialProjectReadResponse(
+  projectId: string,
+  response: unknown,
+): { exists: boolean; rootPaths: string[] } {
+  const rec =
+    typeof response === "object" && response !== null
+      ? (response as Record<string, unknown>)
+      : undefined;
+  const result =
+    rec && typeof rec.result === "object" && rec.result !== null
+      ? (rec.result as Record<string, unknown>)
+      : undefined;
+  const project =
+    result && typeof result.project === "object" && result.project !== null
+      ? (result.project as Record<string, unknown>)
+      : undefined;
+  if (
+    (rec && typeof rec.error === "object" && rec.error !== null) ||
+    !project ||
+    project.id !== projectId
+  ) {
+    return { exists: false, rootPaths: [] };
+  }
+  const rootPaths = Array.isArray(project.roots)
+    ? project.roots.flatMap((root) => {
+        if (typeof root !== "object" || root === null) return [];
+        const rootPath = (root as Record<string, unknown>).path;
+        return typeof rootPath === "string" && rootPath.length > 0 ? [rootPath] : [];
+      })
+    : [];
+  return { exists: true, rootPaths };
+}
+
+/**
+ * Filter and deduplicate project/runtime workspace roots into additional absolute directories
+ * beyond `cwd`, using platform-consistent path keys so `cwd` and duplicates are never repeated.
+ */
+export function additionalDirectoriesForRoots(
+  cwd: string,
+  roots: readonly string[] | undefined,
+): string[] {
+  if (!roots || roots.length === 0) return [];
+  const seen = new Set<string>();
+  if (cwd) seen.add(desktopProjectPathKey(path.resolve(cwd)));
+  const extras: string[] = [];
+  for (const raw of roots) {
+    if (typeof raw !== "string" || !raw.trim() || !path.isAbsolute(raw)) continue;
+    const resolved = path.resolve(raw);
+    const key = desktopProjectPathKey(resolved);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    extras.push(resolved);
+  }
+  return extras;
+}
+
+/** Build optional `{ additionalDirectories }` spread for adapters that natively support multi-root sessions. */
+export function additionalDirectoriesParam(
+  adapter: Pick<HarnessAdapter, "supportsAdditionalDirectories">,
+  cwd: string,
+  rawRequestedRoots: unknown,
+  fallbackRoots?: readonly string[],
+): { additionalDirectories?: string[] } {
+  if (adapter.supportsAdditionalDirectories !== true) return {};
+  const requested = Array.isArray(rawRequestedRoots)
+    ? rawRequestedRoots.filter(
+        (value): value is string => typeof value === "string" && value.length > 0,
+      )
+    : undefined;
+  const dirs = additionalDirectoriesForRoots(
+    cwd,
+    requested && requested.length > 0 ? requested : fallbackRoots,
+  );
+  return dirs.length > 0 ? { additionalDirectories: dirs } : {};
+}
+
+/** Resolve runtime workspace roots for reopening/resuming an External Thread on a multi-root adapter. */
+export async function resolveExternalRuntimeRoots(
+  adapter: Pick<HarnessAdapter, "supportsAdditionalDirectories">,
+  record: Pick<StoredThreadRecordV1, "projectId">,
+  requestedRoots: readonly string[] | undefined,
+  resolveProjectRoots: ProjectRootsResolver | undefined,
+): Promise<readonly string[] | undefined> {
+  if (adapter.supportsAdditionalDirectories !== true) return undefined;
+  if (requestedRoots?.length) return requestedRoots;
+  if (record.projectId && resolveProjectRoots) {
+    return resolveProjectRoots(record.projectId).catch(() => undefined);
+  }
+  return undefined;
+}
+
+/** Build create/resume `adapter.open` inputs with restored selection and multi-root directories. */
+export function buildExternalSessionOpeners(options: {
+  adapter: HarnessAdapter;
+  environment: NodeJS.ProcessEnv;
+  runtimeRoots: readonly string[] | undefined;
+  restoredSelection?: {
+    model?: HarnessModelRef | undefined;
+    thinkingOptionId?: HarnessThinkingOptionId | undefined;
+    permissionModeId?: HarnessPermissionModeId | undefined;
+  };
+  threadEnvironment: (
+    env: NodeJS.ProcessEnv,
+    threadId: StoredThreadRecordV1["hostThreadId"],
+  ) => NodeJS.ProcessEnv;
+}) {
+  const { adapter, environment, runtimeRoots, restoredSelection, threadEnvironment } = options;
+  const selectionFields = {
+    ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+    ...(restoredSelection?.thinkingOptionId
+      ? { thinkingOptionId: restoredSelection.thinkingOptionId }
+      : {}),
+    ...(restoredSelection?.permissionModeId
+      ? { permissionModeId: restoredSelection.permissionModeId }
+      : {}),
+  };
+  return {
+    openCreate: (target: StoredThreadRecordV1) =>
+      adapter.open({
+        kind: "create",
+        cwd: target.cwd,
+        ...additionalDirectoriesParam(adapter, target.cwd, runtimeRoots),
+        environment: threadEnvironment(environment, target.hostThreadId),
+        ...selectionFields,
+      }),
+    openResume: (target: StoredThreadRecordV1) =>
+      adapter.open({
+        kind: "resume",
+        cwd: target.cwd,
+        ...additionalDirectoriesParam(adapter, target.cwd, runtimeRoots),
+        environment: threadEnvironment(environment, target.hostThreadId),
+        nativeRef: target.nativeSessionRef as NonNullable<StoredThreadRecordV1["nativeSessionRef"]>,
+        knownTurnRefs: target.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
+        ...selectionFields,
+      }),
+  };
+}
 
 export interface PersistExternalCwdConditions {
   ifCwd: string;

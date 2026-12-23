@@ -1497,3 +1497,48 @@ test("disabledReadHooksPath uses NUL on win32 and /dev/null on POSIX platforms",
   assert.equal(disabledReadHooksPath("darwin"), "/dev/null");
   assert.equal(disabledReadHooksPath("linux"), "/dev/null");
 });
+
+test("discovers Git repositories across multiple workspace source folders", async () => {
+  const repoA = await initTempRepo("ch-web-git-multi-a-");
+  const repoB = await initTempRepo("ch-web-git-multi-b-");
+  try {
+    await writeFile(join(repoA, "web.ts"), "export const a = 1;\n", "utf8");
+    await runGit(repoA, ["add", "-A"]);
+    await runGit(repoA, ["commit", "-m", "init a"]);
+    await writeFile(join(repoA, "web.ts"), "export const a = 2;\n", "utf8");
+
+    await writeFile(join(repoB, "api.ts"), "export const b = 1;\n", "utf8");
+    await runGit(repoB, ["add", "-A"]);
+    await runGit(repoB, ["commit", "-m", "init b"]);
+    await writeFile(join(repoB, "api.ts"), "export const b = 2;\n", "utf8");
+
+    const rpc = new RpcRegistry();
+    const git = new WebGit({
+      fileWorkspaceRoot: (id) => (id === "multi" ? repoA : undefined),
+      fileWorkspaceRoots: (id) => (id === "multi" ? [repoA, repoB] : []),
+      ensureLocalWorkspaceRoot: async (id) => (id === "multi" ? repoA : undefined),
+    });
+    git.register(rpc);
+
+    const reposRes = await rpc.dispatch(WEB_GIT_METHODS.repos, { args: { sessionId: "multi" } });
+    assert.equal(reposRes.ok, true);
+    const parsedRepos = webGitReposResultSchema.parse(reposRes.value);
+    const discovered = new Set(
+      await Promise.all(parsedRepos.repos.map((entry) => realpath(entry.repoRoot))),
+    );
+    assert.ok(discovered.has(await realpath(repoA)));
+    assert.ok(discovered.has(await realpath(repoB)));
+
+    const statusB = await rpc.dispatch(WEB_GIT_METHODS.status, {
+      args: { sessionId: "multi", repoPath: repoB },
+    });
+    assert.equal(statusB.ok, true);
+    const parsedB = webGitStatusResultSchema.parse(statusB.value);
+    assert.equal(parsedB.isGitRepo, true);
+    assert.equal(parsedB.unstaged.length, 1);
+    assert.equal(parsedB.unstaged[0]?.path, "api.ts");
+  } finally {
+    await rm(repoA, { recursive: true, force: true });
+    await rm(repoB, { recursive: true, force: true });
+  }
+});

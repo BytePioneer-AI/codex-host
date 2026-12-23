@@ -101,7 +101,11 @@ export interface DesktopThreadRoutingHost {
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   resolveExternalThread(
     threadId: string,
-    options?: { skipInitialSnapshot?: boolean; cwd?: string },
+    options?: {
+      skipInitialSnapshot?: boolean;
+      cwd?: string;
+      runtimeWorkspaceRoots?: readonly string[];
+    },
   ): Promise<ExternalThreadResolution>;
   replayExternalSteer(request: JsonRpcRequest, threadId: string): Promise<boolean>;
   readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead>;
@@ -854,12 +858,22 @@ export class DesktopThreadRouting {
         params.cwd.length > 0
           ? params.cwd
           : undefined;
+      const requestedRoots =
+        request.method === "thread/resume" && Array.isArray(params.runtimeWorkspaceRoots)
+          ? params.runtimeWorkspaceRoots.filter(
+              (value): value is string => typeof value === "string" && value.length > 0,
+            )
+          : undefined;
+      const resumeOptions =
+        requestedCwd || requestedRoots?.length
+          ? {
+              ...(requestedCwd ? { cwd: requestedCwd } : {}),
+              ...(requestedRoots?.length ? { runtimeWorkspaceRoots: requestedRoots } : {}),
+            }
+          : undefined;
       const resolution =
         typeof params.threadId === "string"
-          ? await this.#host.resolveExternalThread(
-              params.threadId,
-              requestedCwd ? { cwd: requestedCwd } : undefined,
-            )
+          ? await this.#host.resolveExternalThread(params.threadId, resumeOptions)
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, resolution)) return true;
       if (resolution.kind === "external") {

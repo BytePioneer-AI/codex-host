@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
-import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
+import { desktopProjectPathKey, type ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { expandHomePath } from "./data-paths.ts";
 import { RpcError } from "./transport.ts";
@@ -82,6 +82,59 @@ export function nativeProjectCommands(
       mutate(async () => {
         await host.request("project/update", { projectId: projectId(workspaceId), name: title });
         await refreshCommitted();
+        const workspace = workspaces.get(workspaceId);
+        if (!workspace)
+          throw new RpcError("workspace/not-found", "The Codex project is no longer available.");
+        return { workspace };
+      }),
+    update: (workspaceId, patch) =>
+      mutate(async () => {
+        const name = patch.title !== undefined ? patch.title.trim() : undefined;
+        if (name !== undefined && !name) {
+          throw new RpcError("workspace/invalid-request", "Workspace name cannot be empty.");
+        }
+        let roots: { path: string }[] | undefined;
+        if (patch.rootPaths !== undefined) {
+          const normalized: string[] = [];
+          const seen = new Set<string>();
+          for (const raw of patch.rootPaths) {
+            if (typeof raw !== "string" || !raw.trim()) {
+              throw new RpcError("workspace/invalid-path", "Choose an existing absolute folder.", {
+                path: String(raw ?? ""),
+              });
+            }
+            const expanded = expandHomePath(raw.trim());
+            if (
+              !isAbsolute(expanded) ||
+              !(await stat(expanded).catch(() => undefined))?.isDirectory()
+            ) {
+              throw new RpcError("workspace/invalid-path", "Choose an existing absolute folder.", {
+                path: raw,
+              });
+            }
+            const absolute = resolve(expanded);
+            const key = desktopProjectPathKey(absolute);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            normalized.push(absolute);
+          }
+          if (normalized.length === 0) {
+            throw new RpcError(
+              "workspace/invalid-path",
+              "A workspace requires at least one folder.",
+              { path: "" },
+            );
+          }
+          roots = normalized.map((path) => ({ path }));
+        }
+        if (name !== undefined || roots !== undefined) {
+          await host.request("project/update", {
+            projectId: projectId(workspaceId),
+            ...(name !== undefined ? { name } : {}),
+            ...(roots !== undefined ? { roots } : {}),
+          });
+          await refreshCommitted();
+        }
         const workspace = workspaces.get(workspaceId);
         if (!workspace)
           throw new RpcError("workspace/not-found", "The Codex project is no longer available.");

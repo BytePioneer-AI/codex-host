@@ -39,6 +39,7 @@ export async function createHarnessAdapter(context: HarnessPluginContext): Promi
       forwardDelegationEnvironment: true,
       commandCatalog: claudeCommandCatalog,
       liveCommandCatalog: true,
+      supportsAdditionalDirectories: true,
       environment,
       prepareMissingLaunchAgent: true,
       isInstalled: () => {

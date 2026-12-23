@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
-import { loadClaudeSdk } from "./claude-sdk.js";
+import { buildClaudeQueryCoreOptions, loadClaudeSdk } from "./claude-sdk.js";
 import type {
   query,
   CanUseTool,
@@ -143,6 +143,7 @@ export interface ClaudeSdkTransportOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
   cwd: string;
+  additionalDirectories?: readonly string[];
   sessionId: string;
   openMode: "create" | "resume";
   model?: string;
@@ -484,6 +485,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
   readonly #closeTimeoutMs: number;
   readonly #command: string | undefined;
   readonly #cwd: string;
+  readonly #additionalDirectories: readonly string[] | undefined;
   readonly #environment: NodeJS.ProcessEnv;
   readonly #input = new PushableInput<SDKUserMessage>();
   readonly #model: string | undefined;
@@ -545,6 +547,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
   constructor(options: ClaudeSdkTransportOptions) {
     this.sessionId = options.sessionId;
     this.#cwd = options.cwd;
+    this.#additionalDirectories = options.additionalDirectories;
     this.#abortTimeoutMs = options.abortTimeoutMs ?? DEFAULT_ABORT_TIMEOUT_MS;
     this.#steerQueuedTimeoutMs = options.steerQueuedTimeoutMs ?? DEFAULT_STEER_QUEUED_TIMEOUT_MS;
     this.#awaitingTaskNotificationTimeoutMs =
@@ -600,21 +603,14 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     const activeQuery = queryFactory({
       prompt: this.#input,
       options: {
-        cwd: this.#cwd,
-        ...(this.#openMode === "resume"
-          ? { resume: this.sessionId }
-          : { sessionId: this.sessionId }),
-        ...(this.#model ? { model: this.#model } : {}),
-        // Adaptive Thinking is redacted by default: the API streams `thinking_delta`
-        // frames carrying only token estimates and empty text, so no Reasoning Item
-        // would ever start. Summarized display is the official channel for readable
-        // Thinking and is what Claude Code's own TUI renders. The SDK passes this as
-        // `--thinking adaptive`, which only turns Thinking on: Claude Code sends adaptive
-        // Thinking to Models that support it and a token budget to the rest. The caller
-        // fits the effort to the Model's catalog levels.
-        thinking: thinking.enabled
-          ? { type: "adaptive", display: "summarized" }
-          : { type: "disabled" },
+        ...buildClaudeQueryCoreOptions({
+          cwd: this.#cwd,
+          additionalDirectories: this.#additionalDirectories,
+          openMode: this.#openMode,
+          sessionId: this.sessionId,
+          model: this.#model,
+          thinkingEnabled: thinking.enabled,
+        }),
         ...(thinking.effort ? { effort: thinking.effort } : {}),
         pathToClaudeCodeExecutable: executable,
         // Omitted settingSources loads user, project and local settings like the

@@ -877,13 +877,7 @@ const roles = new WebRoles(chHost, events, {
   subscribe: (listener) => peerManager.onRolesChange(listener),
 });
 roles.register(rpc);
-new WebGit(
-  {
-    fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
-    ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
-  },
-  { dataDir: data },
-).register(rpc);
+new WebGit(sessions, { dataDir: data }).register(rpc);
 const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   peerClient: (hostId) => peerManager.client(hostId),
   uploadGroupAttachment: (peer, roomId, chunks, name, imageMediaType, contentLength) =>

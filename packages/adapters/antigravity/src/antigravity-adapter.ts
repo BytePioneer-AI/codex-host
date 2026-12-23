@@ -2715,6 +2715,7 @@ export class AntigravitySession implements HarnessSession {
       promptPhase: "notSubmitted",
       wakeInteraction: true,
       accounting: new AbortController(),
+      steerConfirmAbort: new AbortController(),
       detachedToolCallIds: new Map(),
       emittedCompactions: new Set(),
       replyItems: [],

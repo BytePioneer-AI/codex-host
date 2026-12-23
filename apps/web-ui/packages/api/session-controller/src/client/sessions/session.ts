@@ -59,6 +59,11 @@ import type { SessionJournalCache, SessionViewData } from "./recent-views.ts";
 import type { ProjectionsBaseline } from "./projection-store.ts";
 import { resolvedClientTimeZone } from "../time-zone.ts";
 import { ClientAssistantStream, type ClientAssistantStreamResult } from "./assistant-stream.ts";
+import {
+  applyInboxSpliceToReceipt,
+  userCommandRequestId,
+  type SubmissionReceipt,
+} from "./submission-events.ts";
 
 /** Normalize non-RemoteFailure open/stream exceptions into RemoteError so UI enters openState = "error". */
 function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFailure {
@@ -199,12 +204,7 @@ export class Session implements SessionFace {
       readonly placement: PendingSubmission["placement"];
       readonly expectedTurnId: string | null;
       /** Latest received Inbox position; null means removed from that queue. */
-      receipt?: {
-        readonly target: InboxTarget;
-        readonly seq: number;
-        readonly index: number | null;
-        readonly attachments: readonly (ImageAttachmentRef | FileAttachmentRef)[];
-      };
+      receipt?: SubmissionReceipt;
       /** Durable admission may precede the Inbox projection acknowledging its claim. */
       admitted?: readonly (ImageAttachmentRef | FileAttachmentRef)[];
       readonly onObserved?:
@@ -1215,24 +1215,20 @@ export class Session implements SessionFace {
       this.promptError?.requestId === undefined
     )
       return;
+    if (event.type === "command/run") {
+      const requestId = userCommandRequestId(event);
+      if (requestId !== undefined) {
+        this.confirmPrompt(requestId);
+        this.scheduleObservedRetirement(requestId, []);
+      }
+      return;
+    }
     if (event.type === "agent/inbox/spliced") {
-      const { target, start, removedCount = 0, inserted, outcome } = event.data;
+      const { target, start, inserted } = event.data;
       for (const [requestId, settlement] of this.submissionSettlements) {
-        const receipt = settlement.receipt;
-        if (receipt?.target !== target || receipt.index === null || receipt.seq >= event.seq)
-          continue;
-        const removed = receipt.index >= start && receipt.index < start + removedCount;
-        if (removed && outcome === "canceled") this.retireFailedSubmission(requestId);
-        else
-          settlement.receipt = {
-            ...receipt,
-            seq: event.seq,
-            index: removed
-              ? null
-              : receipt.index < start
-                ? receipt.index
-                : receipt.index + inserted.length - removedCount,
-          };
+        const next = applyInboxSpliceToReceipt(settlement.receipt, event);
+        if (next.kind === "canceled") this.retireFailedSubmission(requestId);
+        else if (next.kind === "updated") settlement.receipt = next.receipt;
       }
       this.observeSubmissionInsertions(target, inserted, start, event.seq);
       for (const message of inserted) this.observeSubmissionMessage(message, false, target);

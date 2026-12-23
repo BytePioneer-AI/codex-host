@@ -1,5 +1,6 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { TURN_NOTIFICATION_METHOD } from "@codexhost/shared-contracts";
+import type { ApnsPushNotifier, LiveActivityInteractionSync } from "./apns-push.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { PushMessage, PushNotifier } from "./push.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -13,6 +14,10 @@ const INTERACTION_METHODS = new Set([
 ]);
 
 export interface ChPushNotificationOptions {
+  /** Optional iOS APNs notifier sharing the same deduplicated notifications. */
+  apns?: Pick<ApnsPushNotifier, "hasActiveAlertDevices" | "notify">;
+  /** Invoked when a snapshot reads a thread's current pending interaction count. */
+  onInteractions?: (update: LiveActivityInteractionSync) => void;
   /** Invoked for every deduplicated notification, e.g. to broadcast to online EventHub clients. */
   onNotification?: (message: PushMessage) => void;
   /** Returns true when online listeners want notifications even with zero Web Push subscriptions. */
@@ -27,6 +32,8 @@ export interface ChPushNotificationOptions {
  * and interaction invalidations read a bounded snapshot; token deltas do not. */
 export class ChPushNotifications {
   private readonly unsubscribe: () => void;
+  private readonly apns: Pick<ApnsPushNotifier, "hasActiveAlertDevices" | "notify"> | undefined;
+  private readonly onInteractions: ((update: LiveActivityInteractionSync) => void) | undefined;
   private readonly onNotification: ((message: PushMessage) => void) | undefined;
   private readonly hasOnlineListeners: () => boolean;
   private readonly mapSessionId: (threadId: string) => string;
@@ -44,6 +51,8 @@ export class ChPushNotifications {
     private readonly push: Pick<PushNotifier, "subscriptionCount" | "notify">,
     options: ChPushNotificationOptions = {},
   ) {
+    this.apns = options.apns;
+    this.onInteractions = options.onInteractions;
     this.onNotification = options.onNotification;
     this.hasOnlineListeners =
       options.hasListeners ?? (options.onNotification ? () => true : () => false);
@@ -53,7 +62,11 @@ export class ChPushNotifications {
   }
 
   private shouldNotify(): boolean {
-    return this.push.subscriptionCount > 0 || this.hasOnlineListeners();
+    return (
+      this.push.subscriptionCount > 0 ||
+      this.apns?.hasActiveAlertDevices === true ||
+      this.hasOnlineListeners()
+    );
   }
 
   private receive(event: HostClientUpdate): void {
@@ -122,6 +135,12 @@ export class ChPushNotifications {
     const sessionId = this.mapSessionId(event.threadId);
     const rawRoomId = event.type === "group-turn-notification" ? event.roomId : undefined;
     const roomId = rawRoomId === undefined ? undefined : this.mapRoomId(rawRoomId);
+    this.onInteractions?.({
+      sessionId,
+      ...(roomId !== undefined ? { roomId } : {}),
+      title,
+      pendingCount: snapshot.interactions.length,
+    });
     const messages: Array<{ key: string; message: PushMessage; roomId?: string }> = [];
     if (
       event.type === "group-turn-notification" ||
@@ -200,6 +219,9 @@ export class ChPushNotifications {
       }
       if (this.push.subscriptionCount > 0) {
         await this.push.notify(fullMessage);
+      }
+      if (this.apns?.hasActiveAlertDevices) {
+        await this.apns.notify(fullMessage);
       }
     }
   }

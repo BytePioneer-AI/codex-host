@@ -868,6 +868,22 @@ export class RemoteGroupMemberCoordinator {
     };
   }
 
+  async interruptTurn(member: GroupMember, turnId: string) {
+    const { hostId, threadId } = member;
+    if (!hostId) return;
+    const key = groupMemberThreadKey(hostId, threadId);
+    const flight = this.#flights.get(key);
+    if (!flight) this.#scheduleBusyRecovery(key, hostId, threadId);
+    if (flight && flight.turnId !== turnId) return;
+    const expectedTurnId = flight ? flight.remoteTurnId : turnId;
+    if (!expectedTurnId || expectedTurnId === "remote-busy") return;
+    await this.options.bridge.call({
+      hostId,
+      operation: "interruptTurn",
+      input: { threadId, expectedTurnId },
+    });
+  }
+
   async steerTurn(
     member: GroupMember,
     turnId: string,

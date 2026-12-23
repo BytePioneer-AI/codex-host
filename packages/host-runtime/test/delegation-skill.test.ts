@@ -127,7 +127,7 @@ describe("delegation Skill installation", () => {
   });
 
   it("scopes delegation requests to CodexHost and points execution to the authoritative help", () => {
-    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 18");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 19");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("Use in a CodexHost-managed session");
     expect(CODEXHOST_DELEGATION_SKILL).toContain(
       "when the user explicitly requests\n  delegation or Thread operations through the codexhost CLI bridge",
@@ -171,6 +171,13 @@ describe("delegation Skill installation", () => {
     expect(CODEXHOST_DELEGATION_SKILL).toContain(
       "failure, pending input, or cancellation still wakes you immediately",
     );
+  });
+
+  it("teaches group create and lifecycle CLI commands for multi-agent Group Chats", () => {
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("`codexhost group create`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("`group delete --archive-threads`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("`codexhost group --help`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("`codexhost group create --help`");
   });
 
   it("resolves the managed Skill reference from environment HOME", async () => {

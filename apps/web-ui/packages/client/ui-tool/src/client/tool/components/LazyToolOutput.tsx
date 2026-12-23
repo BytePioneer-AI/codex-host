@@ -67,7 +67,6 @@ export function LazyToolOutput({
   async function expand(): Promise<void> {
     try {
       await load();
-      disclosure.setExpanded(true);
       setExpanded(true);
     } catch {
       return;
@@ -80,7 +79,7 @@ export function LazyToolOutput({
   return (
     <div data-tool-output-preview>
       {children(expanded && full ? full : block, copyOutput, () => disclosure)}
-      {!expanded && (
+      {disclosure.expanded && !expanded && (
         <Button variant="ghost" size="sm" disabled={loading} onClick={() => void expand()}>
           {loading
             ? t("tool.output.loading")
@@ -89,8 +88,8 @@ export function LazyToolOutput({
               : t("tool.output.showFull", { size: String(size) })}
         </Button>
       )}
-      {loading && <span role="status">{t("tool.output.loading")}</span>}
-      {error && <p role="alert">{error}</p>}
+      {disclosure.expanded && loading && <span role="status">{t("tool.output.loading")}</span>}
+      {disclosure.expanded && error && <p role="alert">{error}</p>}
     </div>
   );
 }

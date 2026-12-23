@@ -1058,6 +1058,7 @@ export class GrokAuthCapability implements HarnessAuthCapability {
             this.#runtimeOverlay = { suppressEnvApiKeys: true };
           }
         }
+        this.#deps.invalidateAfterAuthMutation();
         return;
       }
       const activeSlot = index.activeSlotId
@@ -1119,10 +1120,11 @@ export class GrokAuthCapability implements HarnessAuthCapability {
           this.#overlayLoadPromise = Promise.resolve();
           this.#runtimeOverlay = { apiKey: payload.apiKey, suppressEnvApiKeys: false };
         }
+        // Native credentials are already live even if saving the active slot fails.
+        this.#deps.invalidateAfterAuthMutation();
       },
     });
 
-    this.#deps.invalidateAfterAuthMutation();
     return this.#buildStatus();
   }
 

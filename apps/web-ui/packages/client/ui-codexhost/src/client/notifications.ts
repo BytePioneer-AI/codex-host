@@ -2,6 +2,7 @@
 import { isRelayV2Active, isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import { pushApi } from "./api.ts";
 import {
+  getMobileNotificationsBridge,
   getShellNotificationBridge,
   type ShellNotificationMode,
   type ShellNotificationPermission,
@@ -260,7 +261,10 @@ export async function sendTestNotification(
 export function ensureServiceWorker(targetWindow?: Window): void {
   const win = resolveWindow(targetWindow);
   if (win === undefined || !("serviceWorker" in win.navigator)) return;
-  if (getShellNotificationBridge(win) !== undefined) {
+  if (
+    getShellNotificationBridge(win) !== undefined ||
+    getMobileNotificationsBridge(win) !== undefined
+  ) {
     const sw = win.navigator.serviceWorker;
     if (typeof sw.getRegistrations === "function") {
       void sw
@@ -284,7 +288,12 @@ export function ensureServiceWorker(targetWindow?: Window): void {
 /** Restore missing subscriptions and associate them with the current sign-in token. */
 export function resubmitNotifications(targetWindow?: Window): void {
   const win = resolveWindow(targetWindow);
-  if (win === undefined || getShellNotificationBridge(win) !== undefined) return;
+  if (
+    win === undefined ||
+    getShellNotificationBridge(win) !== undefined ||
+    getMobileNotificationsBridge(win) !== undefined
+  )
+    return;
   if (
     !win.isSecureContext ||
     !("serviceWorker" in win.navigator) ||

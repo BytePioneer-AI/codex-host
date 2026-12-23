@@ -42,6 +42,7 @@ export interface PaletteMessageSource {
   readonly archived: boolean;
   readonly role?: "user" | "assistant";
   readonly messageId?: string;
+  readonly seq?: number;
   readonly updatedAt?: number;
   readonly harnessId?: string;
   readonly harnessName?: string;

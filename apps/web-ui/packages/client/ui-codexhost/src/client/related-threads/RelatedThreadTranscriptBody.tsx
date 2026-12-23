@@ -6,6 +6,7 @@ import type {
   WebFileDiff,
 } from "@codexhost/shared-contracts";
 import type { MessageImageLoader } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type { SelectionAnnotationDraft } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { SessionSeq, type SessionEvent } from "@deepseek-ai/dsh-session/types";
@@ -253,6 +254,7 @@ export function RelatedThreadTranscriptBody({
   snapshot,
   store,
   onBringToMain,
+  onQuoteSelection,
   renderSlot,
   t,
 }: {
@@ -260,6 +262,7 @@ export function RelatedThreadTranscriptBody({
   readonly snapshot: RelatedViewerSnapshot;
   readonly store: RelatedThreadsStore;
   readonly onBringToMain?: ((text: string) => boolean) | undefined;
+  readonly onQuoteSelection?: ((draft: SelectionAnnotationDraft) => boolean) | undefined;
   readonly renderSlot: PropsRenderSlots<"conversation.chat.readonly">["renderSlot"];
   readonly t: PropsLocale<typeof RELATED_THREADS_LOCALE_NS>["t"];
 }): ReactNode {
@@ -491,6 +494,7 @@ export function RelatedThreadTranscriptBody({
         turnChanges: assembled.turnChanges,
         loadTurnDiffs,
         ...(onBringToMain !== undefined ? { bringToMain: onBringToMain } : {}),
+        ...(onQuoteSelection !== undefined ? { onQuoteSelection } : {}),
         loadImage,
         topBanner,
         hasOlder: snapshot.hasOlder,

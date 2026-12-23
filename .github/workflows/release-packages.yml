@@ -210,7 +210,7 @@ jobs:
             . -> target
             apps/desktop-shell/src-tauri -> target
           shared-key: release-${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
           cache-on-failure: false
 
       - name: Setup Inno Setup
@@ -273,7 +273,23 @@ jobs:
             openssl pkcs12 -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null || true
           fi
           if [[ -s "$CA_PEM" ]] && grep -Fq "BEGIN CERTIFICATE" "$CA_PEM"; then
-            sudo security add-certificates -k /Library/Keychains/System.keychain "$CA_PEM"
+            CA_SPLIT_DIR="${RUNNER_TEMP}/codexhost-signing-ca-certs"
+            rm -rf "$CA_SPLIT_DIR"
+            mkdir -p "$CA_SPLIT_DIR"
+            awk -v dir="$CA_SPLIT_DIR" '/-----BEGIN CERTIFICATE-----/{n++; out=sprintf("%s/ca-%02d.pem", dir, n)} out{print > out} /-----END CERTIFICATE-----/{if (out) close(out); out=""}' "$CA_PEM"
+            for cert_file in "$CA_SPLIT_DIR"/ca-*.pem; do
+              [[ -s "$cert_file" ]] || continue
+              if ! add_err="$(sudo security add-certificates -k /Library/Keychains/System.keychain "$cert_file" 2>&1)"; then
+                if [[ "$add_err" == *"already in"* ]]; then
+                  echo "Skipping intermediate CA already present in System.keychain: $(basename "$cert_file")"
+                else
+                  echo "$add_err" >&2
+                  rm -rf "$CA_SPLIT_DIR" "$CA_PEM"
+                  exit 1
+                fi
+              fi
+            done
+            rm -rf "$CA_SPLIT_DIR"
           fi
           rm -f "$CA_PEM"
 

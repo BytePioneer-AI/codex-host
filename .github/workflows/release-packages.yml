@@ -208,7 +208,7 @@ jobs:
         with:
           workspaces: |
             . -> target
-            apps/desktop-shell/src-tauri -> apps/desktop-shell/src-tauri/target
+            apps/desktop-shell/src-tauri -> target
           shared-key: release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false

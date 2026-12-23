@@ -114,6 +114,11 @@ export async function stageSharedJs({
   }
   const resolvedRoot = path.resolve(sharedJsRoot);
   const manifest = await readSharedJsManifest(resolvedRoot);
+  if (version && manifest.version !== version) {
+    throw new Error(
+      `shared JS bundle at '${resolvedRoot}' was built for version '${manifest.version}', expected '${version}'`,
+    );
+  }
   if (!manifest.targets.includes(target.id)) {
     throw new Error(
       `shared JS bundle at '${resolvedRoot}' does not include target '${target.id}' (available: ${manifest.targets.join(", ")})`,

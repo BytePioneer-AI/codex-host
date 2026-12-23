@@ -78,6 +78,7 @@ describe("workflow and form contracts", () => {
     expect(packageJob).toContain(
       "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3",
     );
+    expect(packageJob).toContain("apps/desktop-shell/src-tauri -> target");
     expect(packageJob).toContain("shared-key: release-${{ matrix.target }}");
     expect(packageJob).toContain("save-if: ${{ github.ref == 'refs/heads/main' }}");
     expect(packageJob).toContain("cache-on-failure: false");

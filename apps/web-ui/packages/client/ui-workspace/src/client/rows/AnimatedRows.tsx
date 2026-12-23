@@ -431,7 +431,10 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private syncHoverAtLastPointer(): void {
     if (this.lastPointer === null || document.hidden) return;
     const row = resolveHoveredRowAtPoint(this.list.current, this.lastPointer, this.movements);
-    if (row === null) return;
+    if (row === null) {
+      if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
+      return;
+    }
     this.setHoveredRow(row);
     this.positionGlide(row);
   }

@@ -283,8 +283,11 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
         .envs(codexhost_platform::proxy_environment());
     #[cfg(target_os = "macos")]
     command.env(crate::LAUNCHER_EXEC_DISCLAIMED_ENV, "1");
-    if let Some(shell) =
-        crate::installation_layout::InstalledResources::from_current_executable()?.desktop_shell
+    let installed = crate::installation_layout::InstalledResources::from_current_executable()?;
+    // Only a shell with built-in code can be started from this path alone.
+    if let Some(shell) = installed
+        .desktop_shell
+        .filter(|_| installed.desktop_shell_app_dir.is_none())
     {
         command.env("CODEXHOST_DESKTOP_SHELL_PATH", shell);
     }

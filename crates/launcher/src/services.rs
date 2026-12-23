@@ -220,46 +220,7 @@ pub fn graphical_session() -> bool {
             || env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty()))
 }
 
-fn should_ensure_persistent_tray(
-    supported_platform: bool,
-    graphical: bool,
-    shell_available: bool,
-    update_recovery: bool,
-) -> bool {
-    supported_platform && graphical && shell_available && !update_recovery
-}
-
-/// Best-effort background launch of the silent resident tray on macOS/Windows
-/// graphical sessions. Failures degrade silently without interrupting the
-/// primary launch command.
-pub fn ensure_persistent_tray(data: &Path) {
-    if !should_ensure_persistent_tray(
-        cfg!(any(target_os = "macos", target_os = "windows")),
-        graphical_session(),
-        true,
-        false,
-    ) {
-        return;
-    }
-    let Ok(installed) = InstalledResources::from_current_executable() else {
-        return;
-    };
-    let Some(shell) = installed.desktop_shell.as_deref() else {
-        return;
-    };
-    if crate::service_update::ensure_start_allowed(data).is_err() {
-        return;
-    }
-    if let Err(error) = desktop_shell::ensure_tray(shell, data) {
-        eprintln!("codexhost: could not start persistent tray: {error}");
-    }
-}
-
-pub fn ensure_persistent_tray_default() {
-    if let Some(data) = data_directory() {
-        ensure_persistent_tray(&data);
-    }
-}
+pub use crate::app_launch::{ensure_persistent_tray, ensure_persistent_tray_default};
 
 pub fn open_for_launch(options: &LaunchOptions, open_browser: bool) -> Result<(), Box<dyn Error>> {
     let resolved = resolve_options(
@@ -274,36 +235,6 @@ pub fn open_for_launch(options: &LaunchOptions, open_browser: bool) -> Result<()
     } else {
         ensure_current(&resolved, &[], options.update_recovery)
     }
-}
-
-fn select_app_shell(
-    shell: Option<&Path>,
-    onboarding: bool,
-    graphical: bool,
-) -> Result<Option<&Path>, &'static str> {
-    if !graphical {
-        if onboarding {
-            return Err("Desktop shell onboarding requires a graphical session");
-        }
-        return Ok(None);
-    }
-    if onboarding && shell.is_none() {
-        return Err("The codexhost desktop shell is required for onboarding");
-    }
-    Ok(shell)
-}
-
-pub fn open_app(shell: Option<&Path>, onboarding: bool) -> Result<(), Box<dyn Error>> {
-    let Some(shell) = select_app_shell(shell, onboarding, graphical_session())? else {
-        return open_for_launch(&crate::default_launch_options(), true);
-    };
-    let data = data_directory().ok_or("User data directory is unavailable")?;
-    if onboarding {
-        crate::service_update::ensure_start_allowed(&data)?;
-    } else {
-        open_for_launch(&crate::default_launch_options(), false)?;
-    }
-    desktop_shell::spawn(shell, &data, onboarding)
 }
 
 // LaunchServices may reparent Desktop, so its bridge cannot rely on Updater ancestry.
@@ -1177,26 +1108,6 @@ mod tests {
         };
         assert!(open_web_with(&options, &[], false, true, &ensure).is_err());
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn headless_app_uses_web_even_with_a_shell_and_rejects_onboarding() {
-        let shell = Some(Path::new("codexhost-shell"));
-        assert_eq!(select_app_shell(shell, false, false), Ok(None));
-        assert_eq!(
-            select_app_shell(shell, true, false),
-            Err("Desktop shell onboarding requires a graphical session")
-        );
-        assert_eq!(select_app_shell(shell, false, true), Ok(shell));
-    }
-
-    #[test]
-    fn persistent_tray_requires_supported_platform_graphical_session_shell_and_non_recovery() {
-        assert!(should_ensure_persistent_tray(true, true, true, false));
-        assert!(!should_ensure_persistent_tray(false, true, true, false));
-        assert!(!should_ensure_persistent_tray(true, false, true, false));
-        assert!(!should_ensure_persistent_tray(true, true, false, false));
-        assert!(!should_ensure_persistent_tray(true, true, true, true));
     }
 
     #[test]

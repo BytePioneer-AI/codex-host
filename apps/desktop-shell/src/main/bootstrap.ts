@@ -120,6 +120,7 @@ export function resolveShellEntry(
 
 function runBootstrap(): void {
   try {
+    (globalThis as { __codexhostBootstrapped?: boolean }).__codexhostBootstrapped = true;
     const entryPath = resolveShellEntry(
       process.env,
       path.join(__dirname, "main.cjs"),
@@ -127,7 +128,16 @@ function runBootstrap(): void {
     );
     // Avoid static bundler resolution for external runtime-loaded entry paths.
     const dynamicRequire = require;
-    dynamicRequire(entryPath);
+    const loaded = dynamicRequire(entryPath) as {
+      startDesktopShell?: () => Promise<unknown>;
+    } | null;
+    if (typeof loaded?.startDesktopShell === "function") {
+      loaded.startDesktopShell().catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`CodexHost desktop shell failed to start: ${message}`);
+        process.exit(1);
+      });
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`CodexHost desktop shell bootstrap failed: ${message}`);
@@ -135,6 +145,10 @@ function runBootstrap(): void {
   }
 }
 
-if (typeof require !== "undefined" && require.main === module) {
+if (
+  typeof process !== "undefined" &&
+  typeof process.versions?.electron === "string" &&
+  !process.env.VITEST
+) {
   runBootstrap();
 }

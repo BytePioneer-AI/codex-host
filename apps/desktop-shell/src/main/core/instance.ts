@@ -20,6 +20,7 @@ import { validHostRoute } from "./security.js";
 const MAX_RECORD_BYTES = 16 * 1024;
 const MAX_REQUEST_BYTES = 4 * 1024;
 const IO_TIMEOUT_MS = 500;
+const ASYNC_ACTION_TIMEOUT_MS = 10_000;
 const EXT_MIN_SIZE = 96;
 const EXT_MAX_SIZE = 640;
 
@@ -430,6 +431,7 @@ export class InstanceServer {
       if (newlineIdx !== -1) {
         chunks.push(chunk.subarray(0, newlineIdx));
         const line = Buffer.concat(chunks).toString("utf8").trim();
+        socket.setTimeout(ASYNC_ACTION_TIMEOUT_MS);
         void processLine(line);
         return;
       }
@@ -440,6 +442,7 @@ export class InstanceServer {
       if (!settled) {
         const line = Buffer.concat(chunks).toString("utf8").trim();
         if (line.length > 0 && line.length <= MAX_REQUEST_BYTES) {
+          socket.setTimeout(ASYNC_ACTION_TIMEOUT_MS);
           void processLine(line);
         } else {
           finish("denied\n");

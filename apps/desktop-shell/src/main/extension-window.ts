@@ -379,10 +379,12 @@ interface DragState {
 
 interface ManagedWindowEntry {
   windowId: string;
+  senderId: number;
   window: ManagedBrowserWindowLike;
   positionPath: string;
   lastPosition: WindowPosition | null;
   shown: boolean;
+  cleanedUp: boolean;
   hitRegions: ExtensionHitRegion[] | null;
   ignored: boolean;
   dragState: DragState | null;
@@ -467,13 +469,15 @@ export function createExtensionWindowManager(
   };
 
   const cleanupEntry = (entry: ManagedWindowEntry, destroyWindow: boolean): void => {
+    if (entry.cleanedUp) return;
+    entry.cleanedUp = true;
     stopPolling(entry);
     const tracked = windowsById.get(entry.windowId);
     if (tracked === entry) {
       windowsById.delete(entry.windowId);
     }
-    if (windowsBySenderId.get(entry.window.webContents.id) === entry) {
-      windowsBySenderId.delete(entry.window.webContents.id);
+    if (windowsBySenderId.get(entry.senderId) === entry) {
+      windowsBySenderId.delete(entry.senderId);
     }
     if (!entry.window.isDestroyed()) {
       try {
@@ -627,10 +631,12 @@ export function createExtensionWindowManager(
 
       const entry: ManagedWindowEntry = {
         windowId: validated.windowId,
+        senderId: win.webContents.id,
         window: win,
         positionPath: validated.positionPath,
         lastPosition: initialPosition,
         shown: false,
+        cleanedUp: false,
         hitRegions: null,
         ignored: false,
         dragState: null,

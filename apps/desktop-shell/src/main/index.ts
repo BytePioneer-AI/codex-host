@@ -54,7 +54,12 @@ export async function startDesktopShell(
   return application;
 }
 
-if (typeof require !== "undefined" && require.main === module) {
+if (
+  typeof process !== "undefined" &&
+  typeof process.versions?.electron === "string" &&
+  !process.env.VITEST &&
+  !(globalThis as { __codexhostBootstrapped?: boolean }).__codexhostBootstrapped
+) {
   startDesktopShell().catch((error) => {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`CodexHost desktop shell failed to start: ${message}`);

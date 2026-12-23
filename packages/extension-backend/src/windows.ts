@@ -28,6 +28,7 @@ export function createExtensionWindows(
   const INSTANCE_FILE = "desktop-shell-instance.json";
   const MAX_RECORD_BYTES = 16 * 1024;
   const REQUEST_TIMEOUT_MS = 500;
+  const OPEN_REQUEST_TIMEOUT_MS = 2_500;
   const STARTUP_TIMEOUT_MS = 8_000;
   const POLL_INTERVAL_MS = 50;
 
@@ -228,10 +229,14 @@ export function createExtensionWindows(
     unavailableMessage: string,
     registerCancel?: (cancel: () => void) => void,
   ): Promise<void> => {
+    const requestTimeoutMs =
+      typeof action === "object" && action !== null && "extensionWindowOpen" in action
+        ? OPEN_REQUEST_TIMEOUT_MS
+        : REQUEST_TIMEOUT_MS;
     const initialRecord = readLiveInstanceRecord(targetHostDataDir);
     let staleRecordKey: string | null = null;
     if (initialRecord) {
-      const result = await sendInstanceAction(initialRecord, action, REQUEST_TIMEOUT_MS);
+      const result = await sendInstanceAction(initialRecord, action, requestTimeoutMs);
       if (result.kind === "ok") return;
       if (result.kind === "rejected" || result.kind === "timeout") throw result.error;
       staleRecordKey = `${initialRecord.pid}:${initialRecord.port}:${initialRecord.nonce}`;
@@ -290,7 +295,7 @@ export function createExtensionWindows(
         const record = readLiveInstanceRecord(targetHostDataDir);
         const recordKey = record ? `${record.pid}:${record.port}:${record.nonce}` : null;
         if (record && recordKey !== staleRecordKey) {
-          const result = await sendInstanceAction(record, action, REQUEST_TIMEOUT_MS);
+          const result = await sendInstanceAction(record, action, requestTimeoutMs);
           if (result.kind === "ok") return;
           if (result.kind === "rejected" || result.kind === "timeout") throw result.error;
         }

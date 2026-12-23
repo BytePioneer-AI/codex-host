@@ -34,7 +34,7 @@ import {
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
-import { sessionListMetadataForThread, threadRecencyMs } from "./ch-thread-time.ts";
+import { isRecord, threadListMeta, threadRecencyMs } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
 import { localImagePath, nativeUserInput, type NativeUserPart } from "./native-user-input.ts";
@@ -109,10 +109,6 @@ export interface ChThread {
   roleSnapshot?: ThreadRoleSnapshot | undefined;
   showInSidebar?: boolean | undefined;
   scheduleRef?: ThreadScheduleRef | undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function fileChangeKind(value: unknown): HostFileChange["kind"] {
@@ -1252,7 +1248,7 @@ export class ChThreadView {
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);
     this.log.setProjection(
       "sessionListMetadata",
-      sessionListMetadataForThread(thread, thread.turns.length === 0),
+      threadListMeta(thread, thread.turns.length === 0),
     );
     let newlyCompleted: Set<string>;
     try {

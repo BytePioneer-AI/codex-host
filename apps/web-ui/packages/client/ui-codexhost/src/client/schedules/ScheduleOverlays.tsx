@@ -35,10 +35,13 @@ export function ScheduleOverlays({
   t,
 }: ScheduleOverlaysFace & PropsLocale<"codexhostSchedules">): ReactNode {
   const state = useSyncExternalStore(
-    schedulesStore.store.subscribe,
-    schedulesStore.store.getSnapshot,
+    (listener) => schedulesStore.store.subscribe(listener),
+    () => schedulesStore.store.getSnapshot(),
   );
-  const activeLocale = useSyncExternalStore(locale.subscribe, locale.get);
+  const activeLocale = useSyncExternalStore(
+    (listener) => locale.subscribe(listener),
+    () => locale.get(),
+  );
   const runsSchedule =
     state.runsDrawerScheduleId !== null
       ? (state.byId.get(state.runsDrawerScheduleId) ?? null)

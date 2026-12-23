@@ -8104,14 +8104,17 @@ export class AppServerHost {
     rows: readonly JsonObject[],
     snapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
   ): JsonObject[] {
-    const withRoles =
-      snapshots.size === 0
-        ? [...rows]
-        : rows.map((row) => {
-            if (typeof row.id !== "string") return row;
-            const snapshot = snapshots.get(row.id);
-            return snapshot ? { ...row, roleSnapshot: snapshot } : row;
-          });
+    const withRoles = rows.map((row) => {
+      if (typeof row.id !== "string") return row;
+      const snapshot = snapshots.get(row.id);
+      const hidden = this.#schedules.isHiddenFromSidebar(row.id);
+      if (!snapshot && !hidden) return row;
+      return {
+        ...row,
+        ...(snapshot ? { roleSnapshot: snapshot } : {}),
+        ...(hidden ? { showInSidebar: false } : {}),
+      };
+    });
     return overlayDelegatedOfficialRows(withRoles, this.#options.delegatedThreadActivity);
   }
 

@@ -48,7 +48,7 @@ import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-i
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
-import { sessionListMetadataForThread, threadRecencyMs } from "./ch-thread-time.ts";
+import { threadListMeta, threadRecencyMs } from "./ch-thread-time.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
 import type { PeerThreadSource } from "./peer-thread-source.ts";
@@ -3109,11 +3109,7 @@ export class RemoteSessions {
           remoteHistoryError: entry.historyError ?? null,
           attachmentInput: { enabled: attachmentsSupported },
           ...(attachmentsSupported ? { imageLimits: WEB_IMAGE_LIMITS } : {}),
-          sessionListMetadata: sessionListMetadataForThread(
-            entry.row,
-            false,
-            entry.identity.hostId,
-          ),
+          sessionListMetadata: threadListMeta(entry.row, false, entry.identity.hostId),
         },
       },
     };

@@ -95,12 +95,13 @@
 }
 
 .filterSelect {
-  min-width: 132px;
+  width: 140px;
+  flex: none;
 }
 
 .searchField {
-  flex: 1 1 220px;
-  max-width: 300px;
+  flex: 1 1 200px;
+  max-width: 280px;
   min-width: 0;
 }
 
@@ -408,6 +409,7 @@
     flex-direction: column;
     align-items: stretch;
     gap: 12px;
+    padding-top: calc(56px + var(--dsh-frame-top-clearance, 0px));
   }
 
   .headerActions {
@@ -419,7 +421,12 @@
     align-items: stretch;
   }
 
+  .filterSelect {
+    width: 100%;
+  }
+
   .searchField {
+    flex: 0 0 auto;
     max-width: none;
   }
 

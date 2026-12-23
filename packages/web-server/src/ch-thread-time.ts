@@ -14,8 +14,12 @@ export function threadRecencyMs(thread: {
   return (thread.recencyAt ?? thread.updatedAt) * 1000;
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** Build `sessionListMetadata` carrying recency plus optional `showInSidebar` and `scheduleRef`. */
-export function sessionListMetadataForThread(
+export function threadListMeta(
   row: {
     updatedAt: number;
     recencyAt?: number | null | undefined;

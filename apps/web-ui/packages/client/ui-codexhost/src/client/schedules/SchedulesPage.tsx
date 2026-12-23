@@ -114,15 +114,21 @@ export function SchedulesPage({
   t,
 }: SchedulesPageProps): ReactNode {
   const state = useSyncExternalStore(
-    schedulesStore.store.subscribe,
-    schedulesStore.store.getSnapshot,
+    (listener) => schedulesStore.store.subscribe(listener),
+    () => schedulesStore.store.getSnapshot(),
   );
-  const sessions = useSyncExternalStore(sessionsList.subscribe, sessionsList.getSnapshot);
+  const sessions = useSyncExternalStore(
+    (listener) => sessionsList.subscribe(listener),
+    () => sessionsList.getSnapshot(),
+  );
   const groupState = useSyncExternalStore(
     (listener) => (groupStore ? groupStore.store.subscribe(listener) : () => {}),
     () => (groupStore ? groupStore.store.getSnapshot() : null),
   );
-  const activeLocale = useSyncExternalStore(locale.subscribe, locale.get);
+  const activeLocale = useSyncExternalStore(
+    (listener) => locale.subscribe(listener),
+    () => locale.get(),
+  );
 
   const [targetFilter, setTargetFilter] = useState<TargetFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");

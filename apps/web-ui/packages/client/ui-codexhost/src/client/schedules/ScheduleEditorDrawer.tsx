@@ -287,10 +287,22 @@ export function ScheduleEditorDrawer({
   const { mounted, leaving } = usePresenceExit(open && !isMobile, DRAWER_EXIT_MS);
   const ime = useImeGuard(request);
 
-  const sessions = useSyncExternalStore(sessionsList.subscribe, sessionsList.getSnapshot);
-  const workspaces = useSyncExternalStore(workspacesList.subscribe, workspacesList.getSnapshot);
-  const rolesState = useSyncExternalStore(rolesStore.subscribe, rolesStore.getSnapshot);
-  const catalogState = useSyncExternalStore(harnessCatalog.subscribe, harnessCatalog.getSnapshot);
+  const sessions = useSyncExternalStore(
+    (listener) => sessionsList.subscribe(listener),
+    () => sessionsList.getSnapshot(),
+  );
+  const workspaces = useSyncExternalStore(
+    (listener) => workspacesList.subscribe(listener),
+    () => workspacesList.getSnapshot(),
+  );
+  const rolesState = useSyncExternalStore(
+    (listener) => rolesStore.subscribe(listener),
+    () => rolesStore.getSnapshot(),
+  );
+  const catalogState = useSyncExternalStore(
+    (listener) => harnessCatalog.subscribe(listener),
+    () => harnessCatalog.getSnapshot(),
+  );
   const groupState = useSyncExternalStore(
     (listener) => (groupStore ? groupStore.store.subscribe(listener) : () => {}),
     () => (groupStore ? groupStore.store.getSnapshot() : null),

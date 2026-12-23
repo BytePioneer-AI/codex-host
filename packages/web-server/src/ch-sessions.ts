@@ -71,7 +71,7 @@ import {
 import { projectRootTitles } from "./workspaces.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { readThreadMarkdown } from "./ch-thread-markdown.ts";
-import { sessionListMetadataForThread, threadRecencyMs } from "./ch-thread-time.ts";
+import { threadListMeta, threadRecencyMs } from "./ch-thread-time.ts";
 import { ChThreadHistory, isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
 import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-harness-commands.ts";
@@ -1979,7 +1979,7 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
-      sessionListMetadata: sessionListMetadataForThread(row, false),
+      sessionListMetadata: threadListMeta(row, false),
     };
     return {
       sessionId: row.id,

@@ -200,6 +200,7 @@ export class ScheduleEngine {
   readonly #activeScheduleIds = new Set<string>();
   readonly #inFlightRuns = new Set<Promise<void>>();
   readonly #scheduleOriginatedThreads = new Map<string, number>();
+  readonly #hiddenSidebarThreadIds = new Set<string>();
 
   readonly #abortController = new AbortController();
   #slotWaiters: Array<() => void> = [];
@@ -236,6 +237,11 @@ export class ScheduleEngine {
     return (this.#scheduleOriginatedThreads.get(threadId) ?? 0) > 0;
   }
 
+  /** Thread IDs created by schedules with `showInSidebar === false` (covers Official Codex rows). */
+  isHiddenFromSidebar(threadId: string): boolean {
+    return this.#hiddenSidebarThreadIds.has(threadId);
+  }
+
   async start(): Promise<void> {
     if (this.#started || this.#closed) return;
     this.#started = true;
@@ -256,6 +262,17 @@ export class ScheduleEngine {
         });
       }
       this.#setInMemory(current);
+      if (
+        current.target.kind === "new_thread" &&
+        (current.target.showInSidebar ?? current.target.sessionMode === "reuse") === false
+      ) {
+        const runs = await this.#options.store.listScheduleRuns(current.id);
+        for (const run of runs) {
+          if (run.deliveryRef?.threadId) {
+            this.#hiddenSidebarThreadIds.add(run.deliveryRef.threadId);
+          }
+        }
+      }
     }
     await this.#tick();
   }
@@ -965,6 +982,9 @@ export class ScheduleEngine {
     }
 
     this.#markScheduleOriginated(started.threadId, 1);
+    if (!showInSidebar) {
+      this.#hiddenSidebarThreadIds.add(started.threadId);
+    }
     try {
       if (target.sessionMode === "reuse") {
         const latest = this.#schedules.get(schedule.id);

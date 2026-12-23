@@ -34,10 +34,13 @@ export function SessionScheduleButton({
   const sessionBlank = useSession((s) => s.blank);
   const summary = useSessions((s) => s.byId[sessionId]);
   const state = useSyncExternalStore(
-    schedulesStore.store.subscribe,
-    schedulesStore.store.getSnapshot,
+    (listener) => schedulesStore.store.subscribe(listener),
+    () => schedulesStore.store.getSnapshot(),
   );
-  const activeLocale = useSyncExternalStore(locale.subscribe, locale.get);
+  const activeLocale = useSyncExternalStore(
+    (listener) => locale.subscribe(listener),
+    () => locale.get(),
+  );
 
   const threadSchedules = useMemo(
     () => state.byThreadId.get(String(sessionId)) ?? EMPTY_SCHEDULES,

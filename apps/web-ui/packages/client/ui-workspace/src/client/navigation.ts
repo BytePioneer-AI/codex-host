@@ -22,7 +22,6 @@ import {
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import type {
   IWorkspaces,
-  WorkspaceArchiveError,
   WorkspaceCreateError,
   WorkspaceId,
   WorkspaceSnapshot,
@@ -39,32 +38,8 @@ import { SessionKeepalive } from "./session-keepalive.ts";
 import { RecentVisits } from "./recent-visits.ts";
 import { NavigationHistoryController, type PanelSubView } from "./navigation-history-controller.ts";
 import type { NavigationHistoryState } from "./navigation-history.ts";
-import { archiveParentOutcome } from "./thread-tree-catalog.ts";
-
-/**
- * Clone a partial archive failure without the stale Host confirmation of an archived
- * parent, keeping the error class, message, code, and failed descendants intact.
- */
-function withoutParentArchivedConfirmation(error: WorkspaceArchiveError): WorkspaceArchiveError {
-  const rpcError = error.rpcError as { code: string; message?: string; details?: unknown };
-  const { parentArchived: _parentArchived, ...details } = (rpcError.details ?? {}) as Record<
-    string,
-    unknown
-  >;
-  const clone = Object.assign(
-    Object.create(Object.getPrototypeOf(error) as object) as Error,
-    error,
-    {
-      rpcError: { ...rpcError, details },
-    },
-  );
-  Object.defineProperty(clone, "message", {
-    value: error.message,
-    writable: true,
-    configurable: true,
-  });
-  return clone as WorkspaceArchiveError;
-}
+import { TreeArchiveCoordinator, type WorkspaceArchiveOptions } from "./thread-tree-archive.ts";
+export type { WorkspaceArchiveOptions };
 
 type HiddenRelatedThread =
   | {
@@ -216,13 +191,7 @@ export interface UiWorkspace {
    *   refusing; `scope` defaults to `"single"` and `"tree"` archives the complete descendant tree
    *   on Hosts that support it.
    */
-  archiveSession(
-    sessionId: SessionId,
-    options?: {
-      readonly stopActivity?: boolean;
-      readonly scope?: "single" | "tree";
-    },
-  ): Promise<void>;
+  archiveSession(sessionId: SessionId, options?: WorkspaceArchiveOptions): Promise<void>;
   /**
    * Unarchive a Session, restoring it to its recorded Workspace position.
    * @param sessionId - Session to unarchive.
@@ -332,14 +301,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   );
   private mainReference: SessionReference | undefined;
   private mainIsRemote = false;
-  /**
-   * Tree archive calls in flight per root. While any is pending, the optimistic root
-   * overlay must not close the open root view.
-   */
-  private readonly pendingTreeArchives = new Map<SessionId, number>();
-  /** Restore sequence when each Session was last restored by an explicit unarchive. */
-  private restoreRequestSeq = 0;
-  private readonly restoredSessionSeq = new Map<SessionId, number>();
+  private readonly treeArchive: TreeArchiveCoordinator;
   private disposeMainSessionWatch: (() => void) | undefined;
   readonly opening = createSnapshotStore<SessionOpeningState>({ state: "idle" });
   private retryOpen: (() => void) | undefined;
@@ -394,6 +356,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   ) {
     super(ctx, "uiWorkspace");
     this.keepalive = new SessionKeepalive(sessions, workspaces);
+    this.treeArchive = new TreeArchiveCoordinator({
+      workspaces,
+      sessions,
+      currentSessionId: () => this.mainReference?.sessionId,
+      clearMain: () => this.clearMain(),
+      replacing: (action) => this.history.replacing(action),
+    });
     const remote = ctx.get("remote");
     this.recentVisits = new RecentVisits(
       sessions,
@@ -1279,95 +1248,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     throw new Error(message);
   }
 
-  async archiveSession(
-    sessionId: SessionId,
-    options: {
-      readonly stopActivity?: boolean;
-      readonly scope?: "single" | "tree";
-    } = {},
-  ): Promise<void> {
-    const tree = options.scope === "tree";
-    const restoreSeq = this.restoreRequestSeq;
-    if (tree) this.holdTreeArchive(sessionId);
-    try {
-      await this.workspaces.archiveSession(sessionId, options);
-    } catch (reason: unknown) {
-      const partial =
-        reason instanceof Error &&
-        reason.name === "WorkspaceArchiveError" &&
-        (reason as WorkspaceArchiveError).rpcError.code === "session/archive-partial";
-      const restored = this.restoredSince(sessionId, restoreSeq);
-      // A tree cascade can confirm the parent while some descendants fail; the
-      // parent is still archived, so its open view clears before the partial error surfaces.
-      // That confirmation is stale once the parent was restored after this write began, and
-      // a newer tree archive still protecting the root owns its view.
-      if (
-        this.mainReference?.sessionId === sessionId &&
-        partial &&
-        !restored &&
-        archiveParentOutcome(
-          reason,
-          sessionId,
-          this.sessions.syncList?.() ?? this.sessions.list.getSnapshot(),
-          this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
-        ) !== "restored" &&
-        this.pendingTreeArchives.get(sessionId) === 1
-      ) {
-        // The partial response confirms the parent before the archive push lands, so
-        // leaving the unavailable view replaces the entry instead of adding one.
-        this.history.replacing(() => {
-          this.clearMain();
-        });
-      }
-      // A restore that settled after this write began supersedes the Host's parent
-      // confirmation; dropping it lets callers judge the parent from their own snapshot.
-      throw partial && restored
-        ? withoutParentArchivedConfirmation(reason as WorkspaceArchiveError)
-        : reason;
-    } finally {
-      if (tree) this.releaseTreeArchive(sessionId);
-    }
-    // A tree archive that settled while a newer one still protects the root leaves
-    // the view to that newer request.
-    if (
-      this.mainReference?.sessionId === sessionId &&
-      (!tree ||
-        (archiveParentOutcome(
-          undefined,
-          sessionId,
-          this.sessions.syncList?.() ?? this.sessions.list.getSnapshot(),
-          this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
-        ) !== "restored" &&
-          !this.pendingTreeArchives.has(sessionId)))
-    ) {
-      this.clearMain();
-    }
+  archiveSession(sessionId: SessionId, options?: WorkspaceArchiveOptions): Promise<void> {
+    return this.treeArchive.archiveSession(sessionId, options);
   }
 
-  /** Count one in-flight tree archive that protects the open view of `sessionId`. */
-  private holdTreeArchive(sessionId: SessionId): void {
-    this.pendingTreeArchives.set(sessionId, (this.pendingTreeArchives.get(sessionId) ?? 0) + 1);
-  }
-
-  /** Drop one in-flight tree archive; the last to settle reconciles the open view. */
-  private releaseTreeArchive(sessionId: SessionId): void {
-    const remaining = (this.pendingTreeArchives.get(sessionId) ?? 0) - 1;
-    if (remaining > 0) {
-      this.pendingTreeArchives.set(sessionId, remaining);
-      return;
-    }
-    this.pendingTreeArchives.delete(sessionId);
-    this.clearArchivedCurrent();
-  }
-
-  async unarchiveSession(sessionId: SessionId): Promise<void> {
-    await this.workspaces.unarchiveSession(sessionId);
-    this.restoredSessionSeq.set(sessionId, ++this.restoreRequestSeq);
-  }
-
-  /** @returns true when an explicit unarchive of `sessionId` settled after `restoreSeq`. */
-  private restoredSince(sessionId: SessionId, restoreSeq: number): boolean {
-    return (this.restoredSessionSeq.get(sessionId) ?? 0) > restoreSeq;
+  unarchiveSession(sessionId: SessionId): Promise<void> {
+    return this.treeArchive.unarchiveSession(sessionId);
   }
 
   async deleteSession(sessionId: SessionId): Promise<void> {
@@ -1446,7 +1332,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       if (current !== undefined && !this.mainIsRemote && this.isRemoteSession(current)) {
         this.mainIsRemote = true;
       }
-      if (this.clearArchivedCurrent() || this.clearRemovedRemoteCurrent()) return;
+      if (this.treeArchive.clearArchivedCurrent() || this.clearRemovedRemoteCurrent()) return;
       if (initial !== "waiting") return;
       const workspace = this.workspaces.list.getSnapshot();
       const sessions = this.sessions.list.getSnapshot();
@@ -1622,21 +1508,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       if (!signal.aborted) this.notify({ kind: "defaultWorkspaceFailed" });
       return undefined;
     }
-  }
-
-  /** @returns true when an archived current selection was cleared. */
-  private clearArchivedCurrent(): boolean {
-    const current = this.mainReference?.sessionId;
-    if (
-      current === undefined ||
-      this.pendingTreeArchives.has(current) ||
-      !this.workspaces.list.getSnapshot().archivedSessionIds.includes(current)
-    )
-      return false;
-    this.history.replacing(() => {
-      this.clearMain();
-    });
-    return true;
   }
 
   private isDurableSubagent(sessionId: SessionId): boolean {

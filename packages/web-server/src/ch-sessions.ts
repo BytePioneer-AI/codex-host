@@ -11,7 +11,6 @@ import { resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
   NATIVE_CODEX_GOAL_METHOD,
-  THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_TREE_DETACH_METHOD,
   THREAD_SECTION_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_FIELD,
@@ -43,7 +42,6 @@ import {
   sameHarnessModelRef,
   threadInspectionSchema,
   threadOwnershipSchema,
-  threadArchiveConfirmResultSchema,
   threadUsageInspectionSchema,
   ROLES_GET_METHOD,
   roleModelToSelectionKey,
@@ -96,6 +94,7 @@ import {
 } from "./related-threads-relation.ts";
 import { SessionMessageSearchIndex, extractIndexableMessages } from "./session-message-search.ts";
 import { ChThreadTree } from "./ch-thread-tree.ts";
+import { ChSessionArchiveCoordinator } from "./ch-thread-tree-archive.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
 import { ChFileInputs, type FileUploadTiming } from "./ch-file-inputs.ts";
@@ -131,7 +130,6 @@ import {
 } from "./remote-session-list.ts";
 import {
   collectThreadTreeDescendants,
-  computeThreadTreeArchiveDescendantCounts,
   computeThreadTreeDescendantCounts,
   type ThreadTreeCountNode,
 } from "./thread-tree-counts.ts";
@@ -267,14 +265,8 @@ export class ChSessions {
   private refreshingArchiveChanges: Map<string, boolean> | undefined;
   private refreshingDeletedIds: Set<string> | undefined;
   private archiveRevision = 0;
-  /** Complete Host archived-ID set once confirmed for unloaded archive-count members. */
-  private confirmedArchivedIds: Set<string> | undefined;
-  private confirmingArchivedIds: Promise<void> | undefined;
-  private readonly archiveChangesDuringConfirmation = new Map<string, boolean>();
-  private readonly knownArchiveStateIds = new Set<string>();
-  private archiveStateGeneration = 0;
+  private readonly archive: ChSessionArchiveCoordinator;
   private refreshingProjectAssignments: Map<string, string> | undefined;
-  private readonly archiveOperations = new Map<string, symbol>();
   private readonly queueOperations = new Map<string, Promise<void>>();
   private refreshingTiming: SessionListTiming | undefined;
   private catalogReadAt = -Infinity;
@@ -369,6 +361,41 @@ export class ChSessions {
     });
     this.pins = new ChPinnedThreads(host, workspaces);
     this.tree = new ChThreadTree(host, true);
+    this.archive = new ChSessionArchiveCoordinator({
+      host,
+      workspaces,
+      tree: this.tree,
+      threads: this.threads,
+      getRows: () => this.rows,
+      hasDraft: (id) => this.drafts.has(id),
+      isClosed: () => this.closed,
+      hasControls: () => this.controls.size > 0,
+      getPublishedCatalog: () => this.publishedCatalog,
+      resolveId: (id) => this.id(id),
+      setRow: (id, row) => this.setRow(id, row),
+      readThread: (id) => this.readThread(id),
+      readOwnership: (id) => this.readOwnership(id),
+      archiveForkParent: (row, harnessId) => this.archiveForkParent(row, harnessId),
+      computeDescendantCounts: (archivedOverride, sectionedOverride) =>
+        this.computeDescendantCounts(archivedOverride, sectionedOverride),
+      catalogKey: (row, descendantCounts, archiveCounts) =>
+        this.catalogKey(row, descendantCounts, archiveCounts),
+      publishDroppedCatalog: (row, descendantCounts, archiveCounts) =>
+        this.publishDroppedCatalog(row, descendantCounts, archiveCounts),
+      summary: (row, harnessId, descendantCounts, archiveCounts) =>
+        this.summary(row, harnessId, descendantCounts, archiveCounts),
+      emitSessionAdded: (summary) => {
+        this.events.emit("api-session/added", summary);
+      },
+      waitForRefreshing: async () => {
+        await this.refreshing?.catch(() => undefined);
+      },
+      refresh: async () => {
+        await this.refresh().catch(() => undefined);
+      },
+      updateArchive: (id, archived) => this.updateArchive(id, archived),
+      forgetDeleted: (id) => this.forgetDeleted(id),
+    });
     workspaces.setReferenceArchives([]);
     this.interactions = host.realtime
       ? new ChInteractions(host.realtime, events, (id, message) => {
@@ -412,7 +439,7 @@ export class ChSessions {
             }
           },
           archived: (id, archived) => {
-            this.archiveOperations.delete(id);
+            this.archive.deleteOperation(id);
             this.updateArchive(id, archived);
           },
           deleted: (id) => {
@@ -423,8 +450,8 @@ export class ChSessions {
             if (!online) {
               this.workspaceRevision++;
               this.catalogDirty = true;
-              this.invalidateConfirmedArchivedIds();
-              this.archiveOperations.clear();
+              this.archive.invalidateConfirmed();
+              this.archive.clearOperations();
               this.syncedRunningInteractions.clear();
               this.cancelAllStatusReads();
               this.interactions?.clear();
@@ -435,13 +462,13 @@ export class ChSessions {
               });
           },
           reset: (epoch, full) => {
-            this.invalidateConfirmedArchivedIds();
+            this.archive.invalidateConfirmed();
             this.catalogDirty = true;
             this.catalogMutationSeq += 1;
             this.fullArchivedScanned = false;
             this.pendingArchivedScanCursors.clear();
             this.controlsGeneration += 1;
-            this.archiveOperations.clear();
+            this.archive.clearOperations();
             this.cancelAllStatusReads();
             if (full) this.syncedRunningInteractions.clear();
             if (full && this.hostEpoch === epoch) this.threads.forgetKnownTurns();
@@ -570,255 +597,6 @@ export class ChSessions {
           : {}),
       },
     );
-  }
-
-  /**
-   * Reachability graph of the whole-tree archive cascade: delegation edges plus discovered Fork edges.
-   * Known archive state (the supplied/local archive set and a cached row's flag) wins; confirmed
-   * Host archive IDs only fill in unloaded members the local catalog has never loaded.
-   */
-  private buildArchiveCountNodes(archivedOverride?: ReadonlySet<string>): ThreadTreeCountNode[] {
-    const forkParents = this.archiveForkParents();
-    const ids = new Set<string>(this.rows.keys());
-    for (const [child, parent] of this.tree.parentEntries()) {
-      ids.add(child);
-      ids.add(parent);
-    }
-    for (const [child, parent] of Object.entries(forkParents)) {
-      ids.add(child);
-      ids.add(parent);
-    }
-    const archived = archivedOverride ?? new Set(this.workspaces.localArchivedSessionIds());
-    const pinned = new Set(this.workspaces.localPinnedSessionIds());
-    const nodes: ThreadTreeCountNode[] = [];
-    for (const id of ids) {
-      const row = this.rows.get(id);
-      const delegationParent = this.tree.parent(id);
-      const forkParent = forkParents[id];
-      const parentId =
-        delegationParent && delegationParent !== id
-          ? delegationParent
-          : forkParent && forkParent !== id
-            ? forkParent
-            : null;
-      const confirmedArchived =
-        this.confirmedArchivedIds?.has(id) === true && row?.archived !== false;
-      nodes.push({
-        id,
-        parentId,
-        archived: archived.has(id) || row?.archived === true || confirmedArchived,
-        pinned: pinned.has(id),
-        sectioned: false,
-        subagent: Boolean(row?.parentThreadId),
-      });
-    }
-    return nodes;
-  }
-
-  private computeArchiveDescendantCounts(
-    archivedOverride?: ReadonlySet<string>,
-  ): Map<string, number> {
-    return computeThreadTreeArchiveDescendantCounts(this.buildArchiveCountNodes(archivedOverride));
-  }
-
-  private needsArchiveConfirmation(archived: ReadonlySet<string>): boolean {
-    if (this.confirmedArchivedIds !== undefined) return false;
-    const unloaded = (id: string) =>
-      !this.rows.has(id) && !archived.has(id) && !this.knownArchiveStateIds.has(id);
-    for (const [child, parent] of this.tree.parentEntries()) {
-      if (unloaded(child) || unloaded(parent)) return true;
-    }
-    for (const [child, parent] of Object.entries(this.archiveForkParents())) {
-      if (unloaded(child) || unloaded(parent)) return true;
-    }
-    return false;
-  }
-
-  /**
-   * Confirm complete Host archive state before publishing archive descendant counts. Ordinary
-   * catalog pages omit archived native rows, so an unloaded Codex descendant archived before
-   * this process started would otherwise look live. The complete read runs only while the count
-   * graph contains an unloaded member with unknown archive state; its result stays cached until
-   * local mutations and archive notifications update it or a Host reset invalidates it.
-   */
-  private async confirmUnloadedArchiveMembers(
-    archivedOverride?: ReadonlySet<string>,
-  ): Promise<void> {
-    if (this.confirmedArchivedIds !== undefined) return;
-    const archived = archivedOverride ?? new Set(this.workspaces.localArchivedSessionIds());
-    if (!this.needsArchiveConfirmation(archived)) return;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const generation = this.archiveStateGeneration;
-      let pending = this.confirmingArchivedIds;
-      if (pending === undefined) {
-        pending = this.readConfirmedArchivedIds(generation).finally(() => {
-          if (this.confirmingArchivedIds === pending) this.confirmingArchivedIds = undefined;
-        });
-        this.confirmingArchivedIds = pending;
-      }
-      await pending;
-      if (this.confirmedArchivedIds !== undefined || this.archiveStateGeneration === generation)
-        return;
-    }
-  }
-
-  private async readConfirmedArchivedIds(generation: number): Promise<void> {
-    try {
-      const archivedIds = await this.tree.readArchivedIds();
-      if (this.archiveStateGeneration !== generation) {
-        this.archiveChangesDuringConfirmation.clear();
-        return;
-      }
-      const confirmed = new Set(archivedIds);
-      // Local mutations that landed during the read win over its older snapshot.
-      for (const [id, archived] of this.archiveChangesDuringConfirmation) {
-        if (archived) confirmed.add(id);
-        else confirmed.delete(id);
-      }
-      this.archiveChangesDuringConfirmation.clear();
-      this.confirmedArchivedIds = confirmed;
-    } catch {
-      // Best effort: a failed complete read keeps the previous archive-count behavior.
-      this.archiveChangesDuringConfirmation.clear();
-    }
-  }
-
-  /**
-   * Merge a catalog snapshot into the confirmed archive cache. Notifications received while
-   * the snapshot read was in flight supersede its archived/live evidence and are applied last.
-   */
-  private syncConfirmedArchivedIds(
-    archived: Iterable<string>,
-    live: Iterable<string>,
-    archiveChanges: ReadonlyMap<string, boolean>,
-    deletedIds: ReadonlySet<string>,
-  ): void {
-    const confirmed = this.confirmedArchivedIds;
-    if (confirmed === undefined) return;
-    for (const id of archived) {
-      if (!archiveChanges.has(id) && !deletedIds.has(id)) confirmed.add(id);
-    }
-    for (const id of live) {
-      if (!archiveChanges.has(id) && !deletedIds.has(id)) confirmed.delete(id);
-    }
-    for (const [id, isArchived] of archiveChanges) {
-      if (isArchived) confirmed.add(id);
-      else confirmed.delete(id);
-    }
-    for (const id of deletedIds) confirmed.delete(id);
-  }
-
-  private invalidateConfirmedArchivedIds(): void {
-    this.archiveStateGeneration += 1;
-    this.confirmedArchivedIds = undefined;
-    this.knownArchiveStateIds.clear();
-    this.archiveChangesDuringConfirmation.clear();
-  }
-
-  /** Whether an archive cascade must skip this descendant because it or its native subagents run. */
-  private async archiveDescendantActive(memberId: string): Promise<boolean> {
-    if (this.rows.get(memberId)?.status.type === "active") return true;
-    const stack = [memberId];
-    const seen = new Set<string>();
-    const confirmedIdle = new Set<string>();
-    while (stack.length > 0) {
-      const parentId = stack.pop()!;
-      if (seen.has(parentId)) continue;
-      seen.add(parentId);
-      if (
-        parentId !== memberId &&
-        !confirmedIdle.has(parentId) &&
-        (await this.descendantActive(parentId))
-      )
-        return true;
-      const raw = this.threads.view(parentId)?.log.projections.subagentCatalog;
-      if (Array.isArray(raw)) {
-        for (const entry of raw) {
-          if (typeof entry !== "object" || entry === null) continue;
-          const childId = (entry as { id?: unknown }).id;
-          if (typeof childId !== "string") continue;
-          if (this.rows.get(childId)?.status.type === "active") return true;
-          stack.push(childId);
-        }
-        continue;
-      }
-      // An unloaded member has no subagentCatalog projection, so read its direct native
-      // subagents from the Host before deciding the descendant is idle.
-      for (const child of await this.listNativeSubagentChildren(parentId)) {
-        if (child.active || this.rows.get(child.id)?.status.type === "active") return true;
-        confirmedIdle.add(child.id);
-        stack.push(child.id);
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Confirm one descendant's own status through the Host. Catalog entries carry no status, and
-   * a cached idle row may predate a status event for a just-started subagent, so tree archive
-   * reads the current status instead of trusting the cache.
-   */
-  private async descendantActive(id: string): Promise<boolean> {
-    try {
-      const reply = await this.host.request<{ thread?: { status?: { type?: unknown } } }>(
-        "thread/read",
-        { threadId: id, includeTurns: false },
-      );
-      return reply?.thread?.status?.type === "active";
-    } catch {
-      // Best effort: an unreadable subagent keeps the existing idle behavior.
-      return false;
-    }
-  }
-
-  /**
-   * Direct native subagent children of an unloaded member via Host `thread/list`.
-   * A Host failure keeps the previous behavior (treat the member as having no known
-   * active subagent) instead of failing the whole archive cascade.
-   */
-  private async listNativeSubagentChildren(
-    parentId: string,
-  ): Promise<Array<{ id: string; active: boolean }>> {
-    const children: Array<{ id: string; active: boolean }> = [];
-    const seenCursors = new Set<string>();
-    const maxPages = 5;
-    let cursor: string | undefined;
-    try {
-      for (let page = 0; page < maxPages; page += 1) {
-        const reply = await this.host.request<{ data?: unknown; nextCursor?: unknown }>(
-          "thread/list",
-          {
-            parentThreadId: parentId,
-            sourceKinds: ["subAgentThreadSpawn"],
-            archived: false,
-            limit: 100,
-            sortKey: "recency_at",
-            sortDirection: "desc",
-            modelProviders: [],
-            ...(cursor === undefined ? {} : { cursor }),
-          },
-        );
-        if (!Array.isArray(reply?.data)) break;
-        for (const entry of reply.data) {
-          if (typeof entry !== "object" || entry === null) continue;
-          const id = (entry as { id?: unknown }).id;
-          if (typeof id !== "string") continue;
-          const status = (entry as { status?: unknown }).status;
-          const type =
-            typeof status === "object" && status !== null
-              ? (status as { type?: unknown }).type
-              : undefined;
-          children.push({ id, active: type === "active" });
-        }
-        const next = reply.nextCursor;
-        if (typeof next !== "string" || next.length === 0 || seenCursors.has(next)) break;
-        seenCursors.add(next);
-        cursor = next;
-      }
-    } catch {
-      // Best-effort fallback; see the method comment.
-    }
-    return children;
   }
 
   private id(id: string): string {
@@ -1171,9 +949,9 @@ export class ChSessions {
     for (const id of deletedIds) localArchives.delete(id);
     this.workspaces.setReferenceArchives([...localArchives].sort());
     const descendantCounts = this.computeDescendantCounts(localArchives);
-    await this.confirmUnloadedArchiveMembers(localArchives);
-    const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
-    await this.publishArchiveCountUpdates(members.keys(), localArchives);
+    await this.archive.confirmUnloadedMembers(localArchives);
+    const archiveCounts = this.archive.computeArchiveDescendantCounts(localArchives);
+    await this.archive.publishArchiveCountUpdates(members.keys(), localArchives);
     const workspaceItems = await timing.measure("summaries", () =>
       Promise.all(
         [...rows.values()]
@@ -1318,7 +1096,7 @@ export class ChSessions {
       const row = rows.get(id);
       if (row) row.projectId = projectId;
     }
-    this.syncConfirmedArchivedIds(
+    this.archive.syncConfirmed(
       snapshotArchives,
       [...found.keys()].filter((id) => !snapshotArchives.has(id)),
       archiveChanges,
@@ -1523,15 +1301,6 @@ export class ChSessions {
       ? row.forkedFromId
       : null;
   }
-  /** Discovered local Codex Fork edges merged into the complete tree cascade. */
-  private archiveForkParents(): Record<string, string> {
-    const parents: Record<string, string> = {};
-    for (const row of this.rows.values()) {
-      const parent = this.archiveForkParent(row);
-      if (parent && parent !== row.id) parents[row.id] = parent;
-    }
-    return parents;
-  }
   /** Only fields used by the list summary; projections have their own
    * streams. Re-emitting every row makes each browser rebuild its entire
    * catalog thousands of times and starves interactive history frames.
@@ -1575,7 +1344,7 @@ export class ChSessions {
       threadTreeDescendantCount:
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
       threadTreeArchiveDescendantCount:
-        (archiveCounts ?? this.computeArchiveDescendantCounts()).get(row.id) ?? 0,
+        (archiveCounts ?? this.archive.computeArchiveDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
@@ -1597,53 +1366,6 @@ export class ChSessions {
     return seq;
   }
 
-  /**
-   * Refresh catalog projections for rows whose archive reachability changed,
-   * walking delegation and discovered Fork parents so already-sent Fork-parent
-   * counts (including a cached 0) advance when a new row is discovered.
-   */
-  private async publishArchiveCountUpdates(
-    seedIds: Iterable<string>,
-    archivedOverride?: ReadonlySet<string>,
-  ): Promise<void> {
-    await this.confirmUnloadedArchiveMembers(archivedOverride);
-    const counts = this.computeDescendantCounts(archivedOverride);
-    const archiveCounts = this.computeArchiveDescendantCounts(archivedOverride);
-    const forkParents = this.archiveForkParents();
-    const seeds = new Set(seedIds);
-    const stack = [...seeds];
-    const visited = new Set<string>();
-    while (stack.length > 0) {
-      const id = stack.pop()!;
-      if (visited.has(id)) continue;
-      visited.add(id);
-      const delegationParent = this.tree.parent(id);
-      const forkParent = forkParents[id];
-      const parent =
-        delegationParent && delegationParent !== id
-          ? delegationParent
-          : forkParent && forkParent !== id
-            ? forkParent
-            : null;
-      if (parent !== null && !visited.has(parent)) stack.push(parent);
-      const row = this.rows.get(id);
-      if (!row) continue;
-      const published = this.publishedCatalog?.get(id);
-      const key = this.catalogKey(row, counts, archiveCounts);
-      if (published === key) continue;
-      this.threads
-        .view(id)
-        ?.log.setProjection("threadTreeArchiveDescendantCount", archiveCounts.get(id) ?? 0);
-      if (this.controls.size > 0) this.publishDroppedCatalog(row, counts, archiveCounts);
-      // Only refresh already-published parents/ancestors; newly discovered seed rows stay local.
-      if (published !== undefined && !seeds.has(id) && !this.closed && row.archived !== true)
-        this.events.emit(
-          "api-session/added",
-          await this.summary(row, undefined, counts, archiveCounts),
-        );
-      if (published !== undefined && !seeds.has(id)) this.publishedCatalog?.set(id, key);
-    }
-  }
   private async publishCatalogChanges(
     timing: SessionListTiming,
     previousRows: ReadonlyMap<string, ChThread>,
@@ -1656,9 +1378,9 @@ export class ChSessions {
     const before = this.publishedCatalog;
     const next = new Map<string, string>();
     const changed: ChThread[] = [];
-    await this.confirmUnloadedArchiveMembers(archivedIds);
+    await this.archive.confirmUnloadedMembers(archivedIds);
     const descendantCounts = this.computeDescendantCounts(archivedIds, sectionIds);
-    const archiveCounts = this.computeArchiveDescendantCounts(archivedIds);
+    const archiveCounts = this.archive.computeArchiveDescendantCounts(archivedIds);
     for (const row of this.rows.values()) {
       const priorKey = before?.get(row.id);
       const sectionMember = sectionIds.has(row.id);
@@ -1700,7 +1422,7 @@ export class ChSessions {
       ? this.computeDescendantCounts(archivedIds, sectionIds)
       : descendantCounts;
     const finalArchiveCounts = lateChanges
-      ? this.computeArchiveDescendantCounts(archivedIds)
+      ? this.archive.computeArchiveDescendantCounts(archivedIds)
       : archiveCounts;
     if (lateChanges) {
       // Late notifications change descendant and archive counts for rows that stay visible.
@@ -2012,14 +1734,14 @@ export class ChSessions {
       view.log.setProjection("threadReference", { hostId: "local" });
       view.log.setProjection("threadTreeParent", this.tree.parent(id));
       view.log.setProjection("codexhostHandoffTarget", this.tree.continuation(id));
-      await this.confirmUnloadedArchiveMembers();
+      await this.archive.confirmUnloadedMembers();
       view.log.setProjection(
         "threadTreeDescendantCount",
         this.computeDescendantCounts().get(id) ?? 0,
       );
       view.log.setProjection(
         "threadTreeArchiveDescendantCount",
-        this.computeArchiveDescendantCounts().get(id) ?? 0,
+        this.archive.computeArchiveDescendantCounts().get(id) ?? 0,
       );
       if (this.images) {
         view.log.setProjection("attachmentInput", this.files ? WEB_FILE_INPUT : WEB_IMAGE_INPUT);
@@ -2332,7 +2054,7 @@ export class ChSessions {
   ) {
     if (!harnessId)
       throw new RpcError("session/ownership-unconfirmed", "CH did not confirm Thread ownership.");
-    if (archiveCounts === undefined) await this.confirmUnloadedArchiveMembers();
+    if (archiveCounts === undefined) await this.archive.confirmUnloadedMembers();
     const projections = this.threads.view(row.id)?.log.projections ?? {};
     // List readers use connection hints and child navigation, not full controls.
     const hintKeys = [
@@ -2355,7 +2077,7 @@ export class ChSessions {
       threadTreeDescendantCount:
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
       threadTreeArchiveDescendantCount:
-        (archiveCounts ?? this.computeArchiveDescendantCounts()).get(row.id) ?? 0,
+        (archiveCounts ?? this.archive.computeArchiveDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row, harnessId),
       nativeDiscovery: !row.parentThreadId && row.canAcceptDirectInput !== false,
       threadReference: { hostId: "local" },
@@ -3164,9 +2886,9 @@ export class ChSessions {
             this.events.emit("api-session/status", threadId, running);
           }
           if (this.publishedCatalog?.has(threadId) && thread.archived !== true) {
-            await this.confirmUnloadedArchiveMembers();
+            await this.archive.confirmUnloadedMembers();
             const counts = this.computeDescendantCounts();
-            const archiveCounts = this.computeArchiveDescendantCounts();
+            const archiveCounts = this.archive.computeArchiveDescendantCounts();
             const key = this.catalogKey(thread, counts, archiveCounts);
             if (this.publishedCatalog.get(threadId) !== key) {
               const summary = await this.summary(thread, undefined, counts, archiveCounts).catch(
@@ -3205,7 +2927,7 @@ export class ChSessions {
 
   private forgetDeleted(id: string): void {
     this.refreshingDeletedIds?.add(id);
-    this.archiveOperations.delete(id);
+    this.archive.deleteOperation(id);
     this.queueOperations.delete(id);
     this.titleRequests.delete(id);
     this.syncedRunningInteractions.delete(id);
@@ -3234,10 +2956,7 @@ export class ChSessions {
     this.publishedCatalog?.delete(id);
     this.headCatalog?.headIds.delete(id);
     this.publishedRunning.delete(id);
-    if (this.confirmedArchivedIds !== undefined) this.confirmedArchivedIds.delete(id);
-    else if (this.confirmingArchivedIds !== undefined)
-      this.archiveChangesDuringConfirmation.set(id, false);
-    this.knownArchiveStateIds.delete(id);
+    this.archive.recordDeleted(id);
     this.events.emit("api-session/removed", id);
   }
 
@@ -3256,13 +2975,7 @@ export class ChSessions {
 
   private updateArchive(id: string, archived: boolean): void {
     this.archiveRevision++;
-    this.knownArchiveStateIds.add(id);
-    if (this.confirmedArchivedIds !== undefined) {
-      if (archived) this.confirmedArchivedIds.add(id);
-      else this.confirmedArchivedIds.delete(id);
-    } else if (this.confirmingArchivedIds !== undefined) {
-      this.archiveChangesDuringConfirmation.set(id, archived);
-    }
+    this.archive.recordArchiveUpdate(id, archived);
     if (archived) delete this.threads.get(id)?.nativeFirstHistory;
     this.refreshingArchiveChanges?.set(id, archived);
     const ids = new Set(this.workspaces.localArchivedSessionIds());
@@ -3279,170 +2992,6 @@ export class ChSessions {
     }
     this.workspaces.setReferenceArchives([...ids].sort());
     this.messageSearch.updateSessionMetadata(id, { archived });
-  }
-
-  private async setArchived(
-    sessionId: string,
-    archived: boolean,
-    rejectActive = false,
-  ): Promise<"archived" | "deleted" | "superseded"> {
-    const id = this.id(sessionId);
-    const operation = Symbol();
-    this.archiveOperations.set(id, operation);
-    try {
-      if (this.drafts.has(id))
-        throw new RpcError(
-          "session/not-started",
-          "Send the first message before archiving this Thread.",
-        );
-      // Registered descendants may have become active since their cached row; both
-      // unloaded rows and registered descendants refresh from the Host before the check.
-      const read =
-        !this.threads.hasHarness(id) || rejectActive ? await this.readThread(id) : undefined;
-      if (read) {
-        this.setRow(id, read.thread);
-        if (!this.threads.hasHarness(id)) this.threads.setHarness(id, read.harnessId);
-      }
-      if (rejectActive && (await this.archiveDescendantActive(id)))
-        throw new RpcError("workspace/session-active", "Session is still running.", {
-          activity: [],
-        });
-      const owner = read?.ownership ?? (await this.readOwnership(id));
-      if (this.archiveOperations.get(id) !== operation) {
-        return archived && !this.threads.hasHarness(id) ? "deleted" : "superseded";
-      }
-      let reply: unknown;
-      try {
-        reply = await this.host.request(archived ? "thread/archive" : "thread/unarchive", {
-          threadId: id,
-        });
-      } catch (error) {
-        if (
-          !archived ||
-          owner.owner !== "codex" ||
-          !(error instanceof RpcError) ||
-          error.code !== "host/rejected" ||
-          !("hostCode" in error.details) ||
-          error.details.hostCode !== -32600
-        )
-          throw error;
-        if (error.message === `no rollout found for thread id ${id}`) {
-          // Drain older catalog merges before the final, native-only confirmation.
-          await this.refreshing?.catch(() => undefined);
-          if (this.archiveOperations.get(id) !== operation) throw error;
-          const confirmation = await this.host
-            .request(THREAD_ARCHIVE_CONFIRM_METHOD, { threadId: id })
-            .then((value) => threadArchiveConfirmResultSchema.safeParse(value))
-            .catch(() => undefined);
-          if (
-            !confirmation?.success ||
-            !confirmation.data.confirmed ||
-            this.archiveOperations.get(id) !== operation
-          )
-            throw error;
-          this.updateArchive(id, true);
-          return "archived";
-        }
-        if (error.message !== `thread not loaded: ${id}`) throw error;
-        // The Host owns this Thread but cannot load it, so the row may be stale. Archive
-        // counts as "nothing to archive" only when read-only probes agree the Thread is
-        // gone from every catalog branch; anything unconfirmed keeps surfacing the rejection.
-        if (!(await this.confirmedVanishedRow(id, operation))) throw error;
-        this.forgetDeleted(id);
-        return "deleted";
-      }
-      if (
-        archived &&
-        typeof reply === "object" &&
-        reply !== null &&
-        "deleted" in reply &&
-        (reply as { deleted?: unknown }).deleted === true
-      ) {
-        this.forgetDeleted(id);
-        return "deleted";
-      }
-      // A failed read cannot reject an acknowledged mutation. Newer operations
-      // and realtime notifications, however, supersede this completion.
-      await this.refreshing?.catch(() => undefined);
-      if (this.archiveOperations.get(id) === operation) {
-        this.updateArchive(id, archived);
-        return "archived";
-      }
-      return archived && !this.threads.hasHarness(id) ? "deleted" : "superseded";
-    } finally {
-      if (this.archiveOperations.get(id) === operation) this.archiveOperations.delete(id);
-    }
-  }
-
-  /**
-   * Read-only absence check for a `thread not loaded` archive rejection: the Host must reject
-   * the read with that same shape and both official catalog branches must be scanned to their
-   * end without listing the Thread before a stale row may be forgotten. A successful read, a
-   * partial scan, or any other failure keeps the row.
-   */
-  private async confirmedVanishedRow(id: string, operation: symbol): Promise<boolean> {
-    const absent = await this.host
-      .request("thread/read", { threadId: id, includeTurns: false })
-      .then(
-        () => false,
-        (error: unknown) =>
-          error instanceof RpcError &&
-          error.code === "host/rejected" &&
-          "hostCode" in error.details &&
-          error.details.hostCode === -32600 &&
-          error.message === `thread not loaded: ${id}`,
-      );
-    if (!absent || this.archiveOperations.get(id) !== operation) return false;
-    // Drain older catalog merges, then re-check the operation identity before concluding.
-    await this.refreshing?.catch(() => undefined);
-    if (this.archiveOperations.get(id) !== operation) return false;
-    try {
-      const listed = await this.catalogBeyondFirstPageLists(id);
-      // The scan is unbounded, so the operation identity is checked again after the last wait.
-      return !listed && this.archiveOperations.get(id) === operation;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Full scan of both official catalog branches; absence only holds once neither branch lists
-   * the Thread. Repeated cursors and incomplete scans fail closed (like archive IDs in the
-   * thread tree).
-   */
-  private async catalogBeyondFirstPageLists(id: string): Promise<boolean> {
-    const seen: { live: Set<string>; archived: Set<string> } = {
-      live: new Set(),
-      archived: new Set(),
-    };
-    let cursors: { live: string | null; archived: string | null } | undefined;
-    for (;;) {
-      const params =
-        cursors === undefined
-          ? { includeArchived: true }
-          : {
-              includeArchived: true,
-              officialCursor: { live: cursors.live, archived: cursors.archived },
-            };
-      const page = await this.host.request<{
-        threads: Array<{ id: unknown }>;
-        officialCursor?: { live: string | null; archived?: string | null };
-      }>("codexhost/thread/catalog/read", params);
-      if (page.threads.some((row) => row.id === id)) return true;
-      if (page.officialCursor === undefined)
-        throw new RpcError("host/catalog-invalid", "Host catalog cursor is missing.");
-      const live = page.officialCursor.live ?? null;
-      const archived = page.officialCursor.archived ?? null;
-      for (const branch of ["live", "archived"] as const) {
-        const next = branch === "live" ? live : archived;
-        if (next == null) continue;
-        if (seen[branch].has(next))
-          throw new RpcError("host/catalog-invalid", "Host catalog cursor did not advance.");
-        seen[branch].add(next);
-      }
-      cursors = { live, archived };
-      if (live === null && archived === null) return false;
-    }
   }
 
   /** Read-only alias resolution for parent-scoped related-thread queries (no rows/view mutation). */
@@ -3562,9 +3111,9 @@ export class ChSessions {
             if (restored) await this.syncWorkspace().catch(() => undefined);
             const currentArchived = new Set(this.workspaces.localArchivedSessionIds());
             if (!this.closed && !currentArchived.has(id)) {
-              await this.confirmUnloadedArchiveMembers(currentArchived);
+              await this.archive.confirmUnloadedMembers(currentArchived);
               const descendantCounts = this.computeDescendantCounts(currentArchived);
-              const archiveCounts = this.computeArchiveDescendantCounts(currentArchived);
+              const archiveCounts = this.archive.computeArchiveDescendantCounts(currentArchived);
               const log = this.threads.view(id)?.log;
               if (log) {
                 for (const [key, value] of Object.entries(
@@ -3867,10 +3416,10 @@ export class ChSessions {
           if (ancestor.thread.archived === true) this.updateArchive(ancestorId, true);
           return ancestor.thread;
         });
-        await this.confirmUnloadedArchiveMembers();
+        await this.archive.confirmUnloadedMembers();
         const counts = this.computeDescendantCounts();
-        const archiveCounts = this.computeArchiveDescendantCounts();
-        await this.publishArchiveCountUpdates([thread.id, ...direct.keys()]);
+        const archiveCounts = this.archive.computeArchiveDescendantCounts();
+        await this.archive.publishArchiveCountUpdates([thread.id, ...direct.keys()]);
         // Catalog/organization refreshes reconcile project grouping for these retained rows.
         return {
           items: await Promise.all(
@@ -4026,9 +3575,9 @@ export class ChSessions {
         });
         const archivedSessionIds = this.workspaces.archivedSessionIds();
         const archived = new Set(archivedSessionIds);
-        await this.confirmUnloadedArchiveMembers(localArchives);
+        await this.archive.confirmUnloadedMembers(localArchives);
         const counts = this.computeDescendantCounts(localArchives);
-        const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
+        const archiveCounts = this.archive.computeArchiveDescendantCounts(localArchives);
         if (discoveredArchived) {
           this.threads
             .view(canonicalParentId)
@@ -4088,9 +3637,9 @@ export class ChSessions {
         const archivedSessionIds = this.workspaces.archivedSessionIds();
         const archived = new Set(archivedSessionIds);
         const localArchives = new Set(this.workspaces.localArchivedSessionIds());
-        await this.confirmUnloadedArchiveMembers(localArchives);
+        await this.archive.confirmUnloadedMembers(localArchives);
         const counts = this.computeDescendantCounts(localArchives);
-        const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
+        const archiveCounts = this.archive.computeArchiveDescendantCounts(localArchives);
         const items = await timing.measure("summaries", async () => [
           ...(await Promise.all(
             [...this.rows.values()]
@@ -4139,9 +3688,9 @@ export class ChSessions {
       const archivedSessionIds = this.workspaces.archivedSessionIds();
       const archived = new Set(archivedSessionIds);
       const localArchives = new Set(this.workspaces.localArchivedSessionIds());
-      await this.confirmUnloadedArchiveMembers(localArchives);
+      await this.archive.confirmUnloadedMembers(localArchives);
       const counts = this.computeDescendantCounts(localArchives);
-      const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
+      const archiveCounts = this.archive.computeArchiveDescendantCounts(localArchives);
       const items = await timing.measure("summaries", async () => [
         ...(await Promise.all(
           [...this.rows.values()]
@@ -4834,9 +4383,9 @@ export class ChSessions {
         const updated = { ...cachedRow, name: request.title };
         this.setRow(id, updated);
         this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
-        await this.confirmUnloadedArchiveMembers();
+        await this.archive.confirmUnloadedMembers();
         const counts = this.computeDescendantCounts();
-        const archiveCounts = this.computeArchiveDescendantCounts();
+        const archiveCounts = this.archive.computeArchiveDescendantCounts();
         const seq = this.publishDroppedCatalog(updated, counts, archiveCounts) ?? 0;
         this.publishedCatalog?.set(id, this.catalogKey(updated, counts, archiveCounts));
         this.events.emit(
@@ -5056,70 +4605,7 @@ export class ChSessions {
       ["session/archive", true],
       ["session/unarchive", false],
     ] as const)
-      rpc.register(method, async (args) => {
-        const { sessionId, scope } = requestOf<{
-          sessionId: string;
-          scope?: "single" | "tree";
-        }>(args);
-        const id = this.id(sessionId);
-        if (scope !== undefined && scope !== "single" && scope !== "tree")
-          throw new RpcError("session/archive-invalid", "Invalid archive scope.");
-        this.archiveOperations.delete(id);
-        let partialError: RpcError | undefined;
-        try {
-          if (scope === "single") {
-            const outcome = await this.setArchived(id, archived);
-            if (
-              outcome !== "deleted" &&
-              this.workspaces.localArchivedSessionIds().includes(id) !== archived
-            )
-              throw new RpcError(
-                "session/archive-unconfirmed",
-                "The requested archive state was not confirmed.",
-              );
-          } else {
-            try {
-              await this.tree.archive(
-                id,
-                archived,
-                new Set(this.workspaces.localArchivedSessionIds()),
-                (member) => this.setArchived(member, archived, archived && member !== id),
-                this.archiveForkParents(),
-                // A restore or newer root operation can supersede the root outcome while
-                // descendants are still running; omit it so the client falls back to its snapshot.
-                (outcome) =>
-                  outcome === "deleted" ||
-                  (this.workspaces.localArchivedSessionIds().includes(id) &&
-                    !this.archiveOperations.has(id)),
-              );
-            } catch (error) {
-              if (!(error instanceof RpcError) || error.code !== "session/archive-partial")
-                throw error;
-              partialError = error;
-            }
-          }
-        } finally {
-          await this.refresh().catch(() => undefined);
-        }
-        if (partialError !== undefined) {
-          const details = partialError.details as Record<string, unknown>;
-          if (
-            details.parentArchived === true &&
-            !(
-              this.workspaces.localArchivedSessionIds().includes(id) &&
-              !this.archiveOperations.has(id)
-            )
-          ) {
-            const rest = { ...details };
-            delete rest.parentArchived;
-            throw new RpcError(partialError.code, partialError.message, rest);
-          }
-          throw partialError;
-        }
-        return method.startsWith("workspace/")
-          ? { archivedSessionIds: this.workspaces.archivedSessionIds() }
-          : {};
-      });
+      rpc.register(method, (args) => this.archive.handleArchiveRpc(method, archived, args));
     for (const method of ["workspace/deleteSession", "session/delete"] as const)
       rpc.register(method, async (args) => {
         const { sessionId } = requestOf<{ sessionId: string }>(args);
@@ -5153,11 +4639,11 @@ export class ChSessions {
       // clear non-catalog global projections; replay current catalog values as
       // live frames above the retired sequence watermark instead.
       const droppedIds = this.threads.droppedViewIds();
-      if (droppedIds.length > 0) await this.confirmUnloadedArchiveMembers();
+      if (droppedIds.length > 0) await this.archive.confirmUnloadedMembers();
       const droppedDescendantCounts =
         droppedIds.length > 0 ? this.computeDescendantCounts() : undefined;
       const droppedArchiveCounts =
-        droppedIds.length > 0 ? this.computeArchiveDescendantCounts() : undefined;
+        droppedIds.length > 0 ? this.archive.computeArchiveDescendantCounts() : undefined;
       for (const id of droppedIds) {
         if (sink.closed) break;
         const row = this.rows.get(id);
@@ -5733,7 +5219,7 @@ export class ChSessions {
     this.messageSearch.close();
     this.skills.close();
     this.closed = true;
-    this.archiveOperations.clear();
+    this.archive.clearOperations();
     this.queueOperations.clear();
     this.titleRequests.clear();
     this.pins.close();

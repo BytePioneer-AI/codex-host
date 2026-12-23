@@ -47,7 +47,7 @@ import type { ModelSelection } from "./ch-harness-catalog.ts";
 import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
-import type { ThreadArchiveOutcome } from "./ch-thread-tree.ts";
+import { archiveRemotePeerSession } from "./remote-session-archive.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
@@ -3889,114 +3889,26 @@ export class RemoteSessions {
     epoch: string,
     archived: boolean,
   ): Promise<{ deletedRoot: boolean }> {
-    const peerArchived = this.peerArchivedIds.get(hostId) ?? new Set<string>();
-    const updated: string[] = [];
-    const deleted: string[] = [];
-    let rootArchiveSeqBefore = 0;
-    const rootDeletedSince = (): boolean => {
-      if (!archived) return false;
-      const deleted = source.lastDeletedSeq(threadId);
-      return deleted !== undefined && deleted > rootArchiveSeqBefore;
-    };
-    const rootArchiveSuperseded = (): boolean => {
-      if (!archived) return false;
-      if (rootDeletedSince()) return true;
-      const known = source.archiveState(threadId);
-      if (known !== undefined && known.seq > rootArchiveSeqBefore && !known.archived) return true;
-      const restored = source.lastRestoredSeq(threadId);
-      return restored !== undefined && restored > rootArchiveSeqBefore;
-    };
-    const confirmRootOutcome = (outcome: ThreadArchiveOutcome): boolean => {
-      if (outcome === "deleted") return true;
-      if (outcome !== "archived") return false;
-      return !rootArchiveSuperseded();
-    };
-    const setMemberArchived = async (memberId: string) => {
-      const memberEntry = this.entries.get(remoteSessionId(hostId, memberId));
-      const memberActive =
-        memberEntry?.row.status.type === "active" ||
-        memberEntry?.view?.thread.status.type === "active";
-      if (archived && memberId !== threadId && memberActive)
-        throw new RpcError("workspace/session-active", "Session is still running.", {
-          activity: [],
-        });
-      if (memberId === threadId)
-        rootArchiveSeqBefore = Math.max(
-          source.archiveState(threadId)?.seq ?? 0,
-          source.lastRestoredSeq(threadId) ?? 0,
-          source.lastDeletedSeq(threadId) ?? 0,
-        );
-      const reply = await this.invoke({
-        kind: "archive",
-        hostId,
-        threadId: memberId,
-        epoch,
-        archived,
-      });
-      if (archived && this.isArchiveDeletedReply(reply)) {
-        deleted.push(memberId);
-        return "deleted";
-      }
-      updated.push(memberId);
-      return "archived";
-    };
-    try {
-      await source.tree.archive(
-        threadId,
-        archived,
-        peerArchived,
-        setMemberArchived,
-        undefined,
-        confirmRootOutcome,
-      );
-    } catch (error) {
-      if (updated.length === 0 && deleted.length === 0 && isMethodUnavailableError(error)) {
-        await setMemberArchived(threadId);
-      } else {
-        throw error;
-      }
-    } finally {
-      // A realtime restore or deletion of the root supersedes this write while descendants
-      // run; keep the confirmed descendants, but do not write the stale root projection back.
-      const supersededRoot = archived && updated.includes(threadId) && rootArchiveSuperseded();
-      const deletedRoot = archived && updated.includes(threadId) && rootDeletedSince();
-      const target = this.peerArchivedIds.get(hostId) ?? peerArchived;
-      for (const memberId of updated) {
-        if (supersededRoot && memberId === threadId) continue;
-        if (archived) target.add(memberId);
-        else target.delete(memberId);
-        source.setArchived(memberId, archived);
-        const memberEntry = this.entries.get(remoteSessionId(hostId, memberId));
-        if (memberEntry) memberEntry.archived = archived;
-      }
-      if (supersededRoot) {
-        target.delete(threadId);
-        // A deleted root has no archive state left to restore.
-        if (!deletedRoot) {
-          source.setArchived(threadId, false);
-          const rootEntry = this.entries.get(remoteSessionId(hostId, threadId));
-          if (rootEntry) rootEntry.archived = false;
-        }
-      }
-      this.peerArchivedIds.set(hostId, target);
-      for (const memberId of deleted) {
-        this.forgetDeletedPeerThread(hostId, memberId, source);
-      }
-      if (updated.length > 0 || deleted.length > 0) {
-        this.syncArchives();
-        if (
-          archived &&
-          updated.length > 0 &&
-          this.dropPeerPinnedThreads(
-            hostId,
-            supersededRoot ? updated.filter((memberId) => memberId !== threadId) : updated,
-          )
-        ) {
-          this.syncPins();
-        }
-      }
-    }
-    return { deletedRoot: deleted.includes(threadId) };
+    return archiveRemotePeerSession(
+      {
+        peerArchivedIds: this.peerArchivedIds,
+        entries: this.entries,
+        remoteSessionId,
+        invoke: (request) => this.invoke(request),
+        isArchiveDeletedReply: (reply) => this.isArchiveDeletedReply(reply),
+        forgetDeletedPeerThread: (targetHostId, targetThreadId, targetSource) =>
+          this.forgetDeletedPeerThread(targetHostId, targetThreadId, targetSource),
+        syncArchives: () => this.syncArchives(),
+        dropPeerPinnedThreads: (targetHostId, threadIds) =>
+          this.dropPeerPinnedThreads(targetHostId, threadIds),
+        syncPins: () => this.syncPins(),
+      },
+      source,
+      hostId,
+      threadId,
+      epoch,
+      archived,
+    );
   }
   private loadQueue(id: string, entry: Entry): void {
     const { view, epoch } = entry;

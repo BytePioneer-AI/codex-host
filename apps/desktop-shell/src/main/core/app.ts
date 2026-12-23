@@ -1,0 +1,783 @@
+import crypto from "node:crypto";
+
+import { app } from "electron";
+
+import {
+  SHELL_BUNDLE_ID,
+  type ExtensionWindowManager,
+  type NativeDownloadController,
+  type NativeNotificationController,
+  type NativeOcclusionBridge,
+  type NativeSidebarController,
+  type NativeTrayAndMenuController,
+  type ShellCoreHostContext,
+} from "../../shared/contracts.js";
+import {
+  canonicalizeDataDir,
+  extractCliArgsFromProcessArgv,
+  optionsToActivation,
+  parseCliOptions,
+  parseCodexHostUrl,
+  type ShellCliOptions,
+  type TraditionalActivationAction,
+} from "./cli.js";
+import {
+  installEmbeddedProtocolHandler,
+  registerEmbeddedSchemePrivilege,
+} from "./embedded-protocol.js";
+import { HibernateTimer, emptyHibernateBlockers } from "./hibernate.js";
+import {
+  InstanceServer,
+  forwardActivationToExistingInstance,
+  getUserDataPath,
+} from "./instance.js";
+import { registerShellIpcHandlers, type IpcCallerInfo } from "./ipc-router.js";
+import { LauncherBridge } from "./launcher-bridge.js";
+import {
+  MainWindowController,
+  createGeometryAdapter,
+  sanitizeHostSwitchFailureReason,
+} from "./main-window.js";
+import { PreviewWindowManager } from "./preview-window.js";
+import { createProcessIdentityProvider } from "./process-identity.js";
+import { ShellReadyFile, WebReadinessWatcher, type WebReadinessEvent } from "./readiness.js";
+import { WebContentRecovery } from "./recovery.js";
+import {
+  LOADING_PATH,
+  ONBOARDING_PATH,
+  applyHostRoute,
+  embeddedUrl,
+  isLiveWebDocument,
+  isSameWebOrigin,
+  mainPageRecoveryUrl,
+  originString,
+  shouldDispatchInPageRoute,
+} from "./security.js";
+import { SessionWindowManager } from "./session-window.js";
+import { createShellIpcHandlers } from "./shell-ipc-handlers.js";
+import {
+  buildUserAgent,
+  resolveDefaultUiDir,
+  resolvePackageVersion,
+  resolvePreloadPath,
+} from "./shell-paths.js";
+import {
+  createFallbackDownloadController,
+  createFallbackExtensionWindowManager,
+  createFallbackNotificationController,
+  createFallbackOcclusionBridge,
+  createFallbackSidebarController,
+  createFallbackTrayAndMenuController,
+} from "./stubs.js";
+import {
+  pageAcceptsWebEvents,
+  pageRelaunchShowsChooser,
+  type HomeComputerMeta,
+  type PendingHostSwitch,
+  type ShellPage,
+  type ShellRuntimeOptions,
+  type ShellStatus,
+} from "./types.js";
+import { WindowVisibilityTracker } from "./visibility.js";
+import { WindowStateStore } from "./window-state.js";
+import { ZoomController } from "./zoom.js";
+
+const MAIN_LABEL = "main";
+
+export class ShellApplication {
+  private readonly cli: ShellCliOptions;
+  private readonly canonicalDataDir: string;
+  private readonly version: string;
+  private readonly uiDir: string;
+  private readonly preloadPath: string;
+  private readonly userAgent: string;
+  private readonly bootId: string;
+  private readonly homeOriginNonce: string;
+  private readonly launcher: LauncherBridge;
+  private readonly processIdentity: ReturnType<typeof createProcessIdentityProvider>;
+  private readonly zoom: ZoomController;
+  private readonly windowState: WindowStateStore;
+  private readonly visibility = new WindowVisibilityTracker(true);
+  private readonly hibernate = new HibernateTimer();
+  private readonly recovery = new WebContentRecovery();
+
+  private sidebar: NativeSidebarController = createFallbackSidebarController();
+  private downloads: NativeDownloadController = createFallbackDownloadController();
+  private notifications: NativeNotificationController = createFallbackNotificationController();
+  private trayAndMenu: NativeTrayAndMenuController = createFallbackTrayAndMenuController();
+  private occlusion: NativeOcclusionBridge = createFallbackOcclusionBridge();
+  private extensionWindows: ExtensionWindowManager = createFallbackExtensionWindowManager();
+  private allowForegroundFn: () => boolean = () => false;
+  private supportsSidebarBrowser = false;
+  private supportsNativeDownloads = true;
+  private sidebarBrowserVersion = 1;
+
+  private mainWindow!: MainWindowController;
+  private previewWindows!: PreviewWindowManager;
+  private sessionWindows!: SessionWindowManager;
+  private instanceServer: InstanceServer | null = null;
+  private readyFile: ShellReadyFile | null = null;
+  private watcher: WebReadinessWatcher | null = null;
+  private disposeIpc: (() => void) | null = null;
+
+  private page: ShellPage;
+  private homeLogin: string | null = null;
+  private activeOrigin: string | null = null;
+  private pendingSwitch: PendingHostSwitch | null = null;
+  private homeMeta: HomeComputerMeta = { name: null, platform: null };
+  private pendingRoute: string | null;
+  private hostRouteRevision = 0;
+  private hostRouteFallback: string | null = null;
+  private wakeAfterDestroy: "show" | "onboarding" | null = null;
+  private memoryDraft = false;
+  private activeDownloads = false;
+  private activeSidebarTab = false;
+  private notificationsEnabled = false;
+  private badgeEnabled = false;
+  private startupPendingOpenUrlRoute: string | null = null;
+  private setupComplete = false;
+  private cleaningUp = false;
+
+  constructor(private readonly runtimeOptions: ShellRuntimeOptions = {}) {
+    const cliArgs = extractCliArgsFromProcessArgv(process.argv, Boolean(process.defaultApp));
+    this.cli = parseCliOptions(cliArgs, process.env, process.platform);
+    this.canonicalDataDir = canonicalizeDataDir(this.cli.dataDir);
+    this.version = runtimeOptions.version ?? resolvePackageVersion();
+    this.uiDir = runtimeOptions.uiDir ?? resolveDefaultUiDir();
+    this.preloadPath = resolvePreloadPath();
+    this.userAgent = buildUserAgent(this.version, process.platform);
+    this.bootId = `${process.pid}-${Date.now()}`;
+    this.homeOriginNonce = crypto.randomBytes(16).toString("hex");
+    this.pendingRoute = this.cli.route;
+    this.page = this.cli.tray
+      ? { kind: "dormant" }
+      : this.cli.onboarding
+        ? { kind: "onboarding" }
+        : { kind: "loading", status: "starting", message: null };
+
+    this.launcher = new LauncherBridge({
+      shellExecutable: process.execPath,
+      dataDir: this.canonicalDataDir,
+      explicitDataDir: this.cli.explicitDataDir,
+    });
+    this.processIdentity = createProcessIdentityProvider(() => this.launcher.executable);
+    this.zoom = ZoomController.load(this.canonicalDataDir);
+    this.windowState = WindowStateStore.load(this.canonicalDataDir);
+  }
+
+  async start(): Promise<void> {
+    app.setPath("userData", getUserDataPath(this.canonicalDataDir));
+    if (process.platform === "win32") {
+      app.setAppUserModelId(SHELL_BUNDLE_ID);
+    }
+    registerEmbeddedSchemePrivilege();
+
+    const initialActivation = optionsToActivation(this.cli);
+    if (
+      await forwardActivationToExistingInstance(
+        this.canonicalDataDir,
+        initialActivation,
+        this.processIdentity,
+      )
+    ) {
+      app.exit(0);
+      return;
+    }
+
+    if (!app.requestSingleInstanceLock()) {
+      await forwardActivationToExistingInstance(
+        this.canonicalDataDir,
+        initialActivation,
+        this.processIdentity,
+      );
+      app.exit(0);
+      return;
+    }
+
+    app.on("second-instance", (_event, argv) => {
+      try {
+        const args = extractCliArgsFromProcessArgv(argv, Boolean(process.defaultApp));
+        this.handleActivation(
+          optionsToActivation(parseCliOptions(args, process.env, process.platform)),
+        );
+      } catch {
+        this.showMain(null);
+      }
+    });
+
+    app.on("open-url", (event, rawUrl) => {
+      event.preventDefault();
+      const parsed = parseCodexHostUrl(rawUrl);
+      if (!parsed.ok) return;
+      if (!this.setupComplete) this.startupPendingOpenUrlRoute = parsed.route;
+      else this.showMain(parsed.route);
+    });
+
+    app.on("activate", () => {
+      if (this.setupComplete) this.showMain(null);
+    });
+
+    app.on("window-all-closed", () => {
+      // Tray / hibernated mode keeps the shell process alive until explicit quit.
+    });
+
+    app.on("before-quit", () => {
+      this.cleanupSync();
+    });
+
+    await app.whenReady();
+    await this.initializeAfterReady();
+  }
+
+  private async initializeAfterReady(): Promise<void> {
+    if (process.platform === "darwin") {
+      app.setActivationPolicy("accessory");
+    }
+
+    installEmbeddedProtocolHandler(this.uiDir);
+    this.wireCapabilities();
+
+    this.previewWindows = new PreviewWindowManager({
+      userAgent: this.userAgent,
+      getLocale: () => app.getLocale() || "en",
+      onWindowOpened: () => this.applyMacActivationPolicy("regular"),
+      onWindowClosed: (label) => this.syncMacDockAfterSecondaryClose(label),
+    });
+
+    this.sessionWindows = new SessionWindowManager({
+      preloadPath: this.preloadPath,
+      userAgent: this.userAgent,
+      platform: process.platform,
+      getHomeLogin: () => this.homeLogin,
+      getZoomFactor: () => this.zoom.getFactor(),
+      openPreviewWindow: (url, loginUrl) => this.previewWindows.open(url, loginUrl),
+      onShortcutRelease: (label) => this.trayAndMenu.setShortcutRecording(label, false),
+      onWindowOpened: () => this.applyMacActivationPolicy("regular"),
+      onWindowClosed: (label) => this.syncMacDockAfterSecondaryClose(label),
+    });
+
+    this.mainWindow = new MainWindowController({
+      preloadPath: this.preloadPath,
+      userAgent: this.userAgent,
+      platform: process.platform,
+      windowState: this.windowState,
+      visibility: this.visibility,
+      occlusion: this.occlusion,
+      getPage: () => this.page,
+      getHomeLogin: () => this.homeLogin,
+      getActiveOrigin: () => this.activeOrigin,
+      getPendingOrigin: () => this.pendingSwitch?.origin ?? null,
+      getZoomFactor: () => this.zoom.getFactor(),
+      isStopping: () => this.launcher.isStopping(),
+      onNavigationStarted: (url) => this.handleMainNavigationStarted(url),
+      onPendingSwitchFailed: (url, reason) => this.handleHostSwitchFailed(url, reason),
+      onRenderProcessGone: () => this.handleRenderProcessGone(),
+      onCloseRequested: () => this.setMainVisible(false),
+      onDestroyed: () => this.handleMainDestroyed(),
+      onOpenPreviewWindow: (url, loginUrl) => this.previewWindows.open(url, loginUrl),
+    });
+
+    this.disposeIpc = registerShellIpcHandlers(
+      createShellIpcHandlers({
+        canonicalDataDir: this.canonicalDataDir,
+        version: this.version,
+        bootId: this.bootId,
+        homeOriginNonce: this.homeOriginNonce,
+        launcher: this.launcher,
+        processIdentity: this.processIdentity,
+        zoom: this.zoom,
+        visibility: this.visibility,
+        recovery: this.recovery,
+        mainWindow: this.mainWindow,
+        sessionWindows: this.sessionWindows,
+        sidebar: this.sidebar,
+        downloads: this.downloads,
+        notifications: this.notifications,
+        trayAndMenu: this.trayAndMenu,
+        supportsNativeDownloads: this.supportsNativeDownloads,
+        supportsSidebarBrowser: this.supportsSidebarBrowser,
+        sidebarBrowserVersion: this.sidebarBrowserVersion,
+        allowForeground: () => this.allowForegroundFn(),
+        getPage: () => this.page,
+        setPage: (next) => {
+          this.page = next;
+        },
+        getHomeLogin: () => this.homeLogin,
+        getActiveOrigin: () => this.activeOrigin,
+        setActiveOrigin: (next) => {
+          this.activeOrigin = next;
+        },
+        setPendingSwitch: (next) => {
+          this.pendingSwitch = next;
+        },
+        setPendingRoute: (next) => {
+          this.pendingRoute = next;
+        },
+        getHomeMeta: () => this.homeMeta,
+        getHostRouteRevision: () => this.hostRouteRevision,
+        takeHostRouteFallback: () => {
+          const fallback = this.hostRouteFallback;
+          this.hostRouteFallback = null;
+          return fallback;
+        },
+        setMemoryDraft: (active) => {
+          this.memoryDraft = active;
+        },
+        setActiveDownloads: (active) => {
+          this.activeDownloads = active;
+        },
+        setActiveSidebarTab: (active) => {
+          this.activeSidebarTab = active;
+        },
+        setNotificationFlags: (enabled, badgeEnabled) => {
+          this.notificationsEnabled = enabled;
+          this.badgeEnabled = badgeEnabled;
+        },
+        getNotificationsEnabled: () => this.notificationsEnabled,
+        beginWeb: (replacePage) => this.beginWeb(replacePage),
+        navigateMain: (url) => this.navigateMain(url),
+        setMainVisible: (visible) => this.setMainVisible(visible),
+        applyZoom: (caller, nextPercent) => this.applyZoom(caller, nextPercent),
+      }),
+    );
+
+    this.instanceServer = new InstanceServer({
+      dataDir: this.canonicalDataDir,
+      processIdentity: this.processIdentity,
+      onActivation: (action) => this.handleActivation(action),
+      extensionWindows: this.extensionWindows,
+    });
+    await this.instanceServer.start();
+
+    this.readyFile = await ShellReadyFile.publish(
+      this.canonicalDataDir,
+      this.version,
+      this.processIdentity,
+    );
+    this.trayAndMenu.ensureTray();
+
+    this.watcher = new WebReadinessWatcher(this.launcher, this.processIdentity, (event) =>
+      this.handleWebEvent(event),
+    );
+
+    if (!this.cli.tray) {
+      const initialUrl = this.cli.onboarding
+        ? embeddedUrl(ONBOARDING_PATH, `zoom=${this.zoom.getPercent()}`)
+        : embeddedUrl(LOADING_PATH, `status=starting&zoom=${this.zoom.getPercent()}`);
+      this.mainWindow.create(initialUrl);
+      this.showMain(null);
+      if (!this.cli.onboarding) this.beginWeb(false);
+    }
+
+    this.setupComplete = true;
+    if (this.startupPendingOpenUrlRoute) {
+      const route = this.startupPendingOpenUrlRoute;
+      this.startupPendingOpenUrlRoute = null;
+      this.showMain(route);
+    }
+  }
+
+  private wireCapabilities(): void {
+    const hostContext: ShellCoreHostContext = {
+      dataDir: this.canonicalDataDir,
+      version: this.version,
+      platform: process.platform,
+      getHomeOrigin: () => originString(this.homeLogin),
+      getLauncherExecutable: () => this.launcher.executable,
+      emitToMainRenderer: (channel, payload) => {
+        if (channel === "download") {
+          const phase = (payload as { phase?: string } | null)?.phase;
+          if (phase === "started" || phase === "progress") this.activeDownloads = true;
+          if (phase === "completed" || phase === "failed" || phase === "cancelled") {
+            this.activeDownloads = false;
+          }
+          this.mainWindow?.emitEvent({ type: "download", payload });
+        } else if (channel === "sidebar-browser") {
+          const kind = (payload as { kind?: string } | null)?.kind;
+          if (kind === "closed") this.activeSidebarTab = false;
+          this.mainWindow?.emitEvent({ type: "sidebar-browser", payload });
+        } else if (channel === "notification-click") {
+          this.mainWindow?.emitEvent({ type: "notification-click", payload });
+        } else {
+          this.mainWindow?.emitEvent({ type: channel, payload });
+        }
+      },
+      dispatchMenuCommand: (commandId) => {
+        this.mainWindow?.emitEvent({ type: "menu-command", commandId });
+      },
+      activateMainWindow: (action) => {
+        if (action === "onboarding") this.showOnboarding();
+        else if (action === "show") this.showMain(null);
+        else this.showMain(action.route);
+      },
+      quitApp: () => {
+        this.launcher.beginStop();
+        app.quit();
+      },
+    };
+
+    const nativeCap =
+      typeof this.runtimeOptions.nativeCapabilities === "function"
+        ? this.runtimeOptions.nativeCapabilities(hostContext)
+        : this.runtimeOptions.nativeCapabilities;
+    if (nativeCap) {
+      if (nativeCap.sidebar) {
+        this.sidebar = nativeCap.sidebar;
+        this.supportsSidebarBrowser = nativeCap.supportsSidebarBrowser ?? true;
+      }
+      if (nativeCap.downloads) this.downloads = nativeCap.downloads;
+      if (nativeCap.notifications) this.notifications = nativeCap.notifications;
+      if (nativeCap.trayAndMenu) this.trayAndMenu = nativeCap.trayAndMenu;
+      if (nativeCap.occlusion) this.occlusion = nativeCap.occlusion;
+      if (nativeCap.allowSetForegroundAny) this.allowForegroundFn = nativeCap.allowSetForegroundAny;
+      if (typeof nativeCap.supportsNativeDownloads === "boolean") {
+        this.supportsNativeDownloads = nativeCap.supportsNativeDownloads;
+      }
+      if (typeof nativeCap.sidebarBrowserVersion === "number") {
+        this.sidebarBrowserVersion = nativeCap.sidebarBrowserVersion;
+      }
+    }
+
+    const extMgr =
+      typeof this.runtimeOptions.extensionWindowManager === "function"
+        ? this.runtimeOptions.extensionWindowManager(hostContext)
+        : this.runtimeOptions.extensionWindowManager;
+    if (extMgr) this.extensionWindows = extMgr;
+  }
+
+  private applyMacActivationPolicy(policy: "regular" | "accessory"): void {
+    if (process.platform === "darwin") {
+      try {
+        app.setActivationPolicy(policy);
+      } catch {
+        // ignore unsupported platform
+      }
+    }
+  }
+
+  private syncMacDockAfterSecondaryClose(excludingLabel: string): void {
+    if (process.platform !== "darwin") return;
+    const mainWin = this.mainWindow.getWindow();
+    const mainVisible = mainWin ? mainWin.isVisible() : false;
+    if (
+      !mainVisible &&
+      !this.previewWindows.hasOtherWindows(excludingLabel) &&
+      !this.sessionWindows.hasOtherWindows(excludingLabel)
+    ) {
+      this.applyMacActivationPolicy(this.badgeEnabled ? "regular" : "accessory");
+    }
+  }
+
+  private handleActivation(action: TraditionalActivationAction): void {
+    if (action === "tray" || this.launcher.isStopping()) return;
+    if (action === "onboarding") {
+      if (pageRelaunchShowsChooser(this.page)) this.showOnboarding();
+      else this.showMain(null);
+      return;
+    }
+    this.showMain(action === "show" ? null : action.route);
+  }
+
+  private setMainVisible(visible: boolean): void {
+    const win = this.mainWindow.getWindow();
+    if (!win) return;
+    if (visible || !pageAcceptsWebEvents(this.page)) this.hibernate.cancel();
+    else this.scheduleHibernate();
+
+    if (visible) {
+      this.applyMacActivationPolicy("regular");
+      win.show();
+      if (win.isMinimized()) win.restore();
+      win.focus();
+      this.windowState.setShown(true);
+      this.mainWindow.syncVisibilityExplicit(false);
+    } else {
+      this.windowState.capture(createGeometryAdapter(win));
+      this.windowState.flush();
+      this.windowState.setShown(false);
+      win.hide();
+      this.mainWindow.syncVisibilityExplicit(true);
+      if (!this.previewWindows.hasOpenWindows() && !this.sessionWindows.hasOpenWindows()) {
+        this.applyMacActivationPolicy(this.badgeEnabled ? "regular" : "accessory");
+      }
+    }
+  }
+
+  private scheduleHibernate(): void {
+    this.hibernate.schedule((generation) => {
+      const win = this.mainWindow.getWindow();
+      if (!win) return;
+      const blockers = emptyHibernateBlockers({
+        visible: win.isVisible(),
+        stopping: this.launcher.isStopping(),
+        notifications: this.notificationsEnabled,
+        downloads: this.activeDownloads,
+        preview: this.previewWindows.hasOpenWindows(),
+        sessionWindow: this.sessionWindows.hasOpenWindows(),
+        sidebar: this.activeSidebarTab,
+        memoryDraft: this.memoryDraft,
+        remote:
+          this.activeOrigin !== null || (this.pendingSwitch !== null && !this.pendingSwitch.isHome),
+      });
+      const result = this.hibernate.evaluateExpire(generation, this.page, blockers);
+      if (result.action === "cancel") return;
+      if (result.action === "retry") {
+        this.scheduleHibernate();
+        return;
+      }
+      this.page = result.nextPage;
+      this.sidebar.closeAll();
+      this.activeSidebarTab = false;
+      this.mainWindow.destroy();
+    });
+  }
+
+  private navigateMain(url: string): void {
+    this.hostRouteFallback = null;
+    this.mainWindow.navigate(url);
+  }
+
+  private navigateLoading(status: ShellStatus): void {
+    this.navigateMain(embeddedUrl(LOADING_PATH, `status=${status}&zoom=${this.zoom.getPercent()}`));
+  }
+
+  private navigateOnboarding(): void {
+    this.navigateMain(embeddedUrl(ONBOARDING_PATH, `zoom=${this.zoom.getPercent()}`));
+  }
+
+  private beginWeb(replacePage: boolean): void {
+    if (this.launcher.isStopping()) return;
+    this.page = { kind: "loading", status: "starting", message: null };
+    this.activeOrigin = null;
+    this.pendingSwitch = null;
+    if (replacePage) {
+      this.sidebar.closeAll();
+      this.activeSidebarTab = false;
+      this.navigateLoading("starting");
+    }
+    this.watcher?.triggerEnsure();
+  }
+
+  private handleWebEvent(event: WebReadinessEvent): void {
+    if (this.launcher.isStopping() || !pageAcceptsWebEvents(this.page)) return;
+    const viewingRemote =
+      this.page.kind === "web" &&
+      (this.activeOrigin !== null || (this.pendingSwitch !== null && !this.pendingSwitch.isHome));
+
+    if (event.type === "connected") {
+      this.homeLogin = event.ready.loginUrl;
+      this.recovery.clearTripped();
+      const homeOrigin = originString(event.ready.loginUrl);
+      if (homeOrigin) this.mainWindow.emitEvent({ type: "home-origin", origin: homeOrigin });
+      if (viewingRemote && !this.pendingRoute) return;
+      this.page = { kind: "web" };
+      this.activeOrigin = null;
+      this.pendingSwitch = null;
+      let target = event.ready.loginUrl;
+      if (this.pendingRoute) {
+        target = applyHostRoute(target, this.pendingRoute);
+        this.pendingRoute = null;
+      }
+      this.navigateMain(target);
+      return;
+    }
+
+    if (viewingRemote) return;
+    this.pendingSwitch = null;
+    if (event.type === "reconnecting") {
+      this.page = { kind: "loading", status: "reconnecting", message: null };
+      this.navigateLoading("reconnecting");
+    } else {
+      this.page = { kind: "loading", status: "error", message: event.message };
+      this.navigateLoading("error");
+    }
+  }
+
+  private showMain(route: string | null): void {
+    if (this.launcher.isStopping()) return;
+    const win = this.mainWindow.getWindow();
+    if (win && this.page.kind === "hibernated") {
+      if (route) this.pendingRoute = route;
+      this.wakeAfterDestroy = "show";
+      return;
+    }
+
+    const currentUrl = this.mainWindow.getCurrentUrl();
+    const shouldBegin =
+      this.page.kind === "dormant" ||
+      this.page.kind === "hibernated" ||
+      (this.page.kind === "onboarding" && route !== null);
+    if (shouldBegin) this.recovery.reset();
+
+    let target: string | null = null;
+    let inPage: { route: string; revision: number } | null = null;
+    if (route !== null) {
+      this.hostRouteRevision += 1;
+      this.hostRouteFallback = null;
+      if (this.page.kind === "web") {
+        this.activeOrigin = null;
+        this.pendingSwitch = null;
+        if (this.homeLogin) target = applyHostRoute(this.homeLogin, route);
+        if (shouldDispatchInPageRoute(this.page, win !== null, currentUrl, this.homeLogin, route)) {
+          inPage = { route, revision: this.hostRouteRevision };
+          this.hostRouteFallback = target;
+        }
+      } else {
+        this.pendingRoute = route;
+      }
+    } else if (currentUrl) {
+      target = mainPageRecoveryUrl(this.page, this.homeLogin, this.activeOrigin, currentUrl);
+    }
+
+    const created = !win;
+    if (created) {
+      this.page = { kind: "loading", status: "starting", message: null };
+      this.mainWindow.create(
+        embeddedUrl(LOADING_PATH, `status=starting&zoom=${this.zoom.getPercent()}`),
+      );
+    }
+    if (shouldBegin) this.beginWeb(!created);
+    else if (inPage) this.mainWindow.emitEvent({ type: "host-route", ...inPage });
+    else if (target) this.navigateMain(target);
+
+    this.setMainVisible(true);
+  }
+
+  private showOnboarding(): void {
+    if (this.launcher.isStopping()) return;
+    const win = this.mainWindow.getWindow();
+    if (win && this.page.kind === "hibernated") {
+      this.wakeAfterDestroy = "onboarding";
+      return;
+    }
+    this.page = { kind: "onboarding" };
+    this.activeOrigin = null;
+    this.pendingSwitch = null;
+    this.pendingRoute = null;
+    this.recovery.reset();
+    this.sidebar.closeAll();
+    this.activeSidebarTab = false;
+    if (!win)
+      this.mainWindow.create(embeddedUrl(ONBOARDING_PATH, `zoom=${this.zoom.getPercent()}`));
+    else this.navigateOnboarding();
+    this.setMainVisible(true);
+  }
+
+  private handleMainNavigationStarted(loadedUrl: string): void {
+    this.memoryDraft = false;
+    if (this.hibernate.isArmed()) this.scheduleHibernate();
+    this.trayAndMenu.setShortcutRecording(MAIN_LABEL, false);
+    this.sidebar.closeAll();
+    this.activeSidebarTab = false;
+    if (this.page.kind !== "web") {
+      this.pendingSwitch = null;
+      return;
+    }
+    if (this.pendingSwitch && isLiveWebDocument(loadedUrl, this.pendingSwitch.origin)) {
+      const pending = this.pendingSwitch;
+      this.pendingSwitch = null;
+      this.activeOrigin =
+        pending.isHome || (this.homeLogin && isSameWebOrigin(loadedUrl, this.homeLogin))
+          ? null
+          : pending.origin;
+      return;
+    }
+    if (this.homeLogin && isLiveWebDocument(loadedUrl, this.homeLogin)) {
+      this.activeOrigin = null;
+    }
+  }
+
+  private handleHostSwitchFailed(failingUrl: string | null, reason: string): void {
+    if (!this.pendingSwitch || this.launcher.isStopping()) return;
+    if (failingUrl && !isSameWebOrigin(failingUrl, this.pendingSwitch.origin)) return;
+    this.pendingSwitch = null;
+    this.mainWindow.emitEvent({
+      type: "host-switch-failed",
+      reason: sanitizeHostSwitchFailureReason(reason),
+    });
+  }
+
+  private handleRenderProcessGone(): void {
+    if (this.launcher.isStopping() || this.page.kind === "hibernated") return;
+    const action = this.recovery.decide(
+      this.page,
+      this.homeLogin,
+      this.activeOrigin,
+      this.mainWindow.getCurrentUrl(),
+      Date.now(),
+    );
+    switch (action.type) {
+      case "ignore":
+        return;
+      case "reload_current_web":
+        if (!this.mainWindow.reload()) {
+          if (this.homeLogin) this.navigateMain(this.homeLogin);
+          else this.beginWeb(true);
+        }
+        return;
+      case "navigate_web_login":
+        this.navigateMain(action.url);
+        return;
+      case "restart_web":
+        this.beginWeb(true);
+        return;
+      case "reload_loading":
+        this.navigateLoading(action.status);
+        return;
+      case "reload_onboarding":
+        this.navigateOnboarding();
+        return;
+      case "trip_circuit_breaker":
+        this.page = { kind: "loading", status: "error", message: action.message };
+        this.navigateLoading("error");
+        return;
+    }
+  }
+
+  private handleMainDestroyed(): void {
+    this.trayAndMenu.setShortcutRecording(MAIN_LABEL, false);
+    this.sidebar.closeAll();
+    this.activeSidebarTab = false;
+    this.memoryDraft = false;
+    this.pendingSwitch = null;
+    const wake = this.wakeAfterDestroy;
+    this.wakeAfterDestroy = null;
+    if (wake === "onboarding") setImmediate(() => this.showOnboarding());
+    else if (wake === "show") setImmediate(() => this.showMain(null));
+  }
+
+  private async applyZoom(caller: IpcCallerInfo, nextPercent: number) {
+    const factor = nextPercent / 100;
+    if (!caller.window.isDestroyed()) caller.window.webContents.setZoomFactor(factor);
+    const mainWin = this.mainWindow.getWindow();
+    if (!caller.isMainWindow && mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.setZoomFactor(factor);
+    }
+    this.sessionWindows.applyZoomFactorToAll(factor, caller.webContentsId);
+    this.sidebar.setZoomFactor(factor);
+    const { state, changed } = this.zoom.commit(nextPercent);
+    if (changed) this.zoom.persistIfChanged(this.canonicalDataDir);
+    return state;
+  }
+
+  private cleanupSync(): void {
+    if (this.cleaningUp) return;
+    this.cleaningUp = true;
+    this.launcher.beginStop();
+    this.hibernate.cancel();
+    this.watcher?.stop();
+    this.disposeIpc?.();
+    this.disposeIpc = null;
+    this.sidebar.closeAll();
+    this.downloads.cancelAll();
+    this.extensionWindows.closeAll();
+    this.previewWindows?.closeAll();
+    this.sessionWindows?.closeAll();
+    this.windowState.flush();
+    this.zoom.persistIfChanged(this.canonicalDataDir);
+    this.notifications.dispose();
+    this.trayAndMenu.dispose();
+    this.readyFile?.removeIfOwned();
+    this.instanceServer?.shutdownSync();
+  }
+}

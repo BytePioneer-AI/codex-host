@@ -561,7 +561,6 @@ export interface RendererSettingsMessages {
   readonly updateDownloadFromReleases: string;
   readonly updateDownloadWindowsInstaller: string;
   readonly updateViewAnnouncement: string;
-  readonly updateOptionsGroup: string;
   readonly updateResourcesGroup: string;
   readonly updateAnnouncementRowTitle: string;
   readonly updateAnnouncementRowDescription: string;
@@ -582,17 +581,6 @@ export interface RendererSettingsMessages {
   readonly githubStarCardBody: string;
   readonly githubStarCardThanks: string;
   readonly githubStarCardClose: string;
-  readonly macosSigningTitle: string;
-  readonly macosSigningDescription: string;
-  readonly macosSigningHelpLabel: string;
-  readonly macosSigningHelpLines: readonly string[];
-  readonly macosSigningStatusEnabled: string;
-  readonly macosSigningStatusNeedsResign: string;
-  readonly macosSigningEnableButton: string;
-  readonly macosSigningResignButton: string;
-  readonly macosSigningSettingUp: string;
-  readonly macosSigningRemoveButton: string;
-  readonly macosSigningRemoving: string;
   readonly aboutDescription: string;
   readonly aboutTagline: string;
   readonly aboutParagraphs: readonly string[];
@@ -974,7 +962,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateDownloadFromReleases: "Download from GitHub Releases",
   updateDownloadWindowsInstaller: "Download Windows installer",
   updateViewAnnouncement: "View release announcement",
-  updateOptionsGroup: "Update options",
   updateResourcesGroup: "Releases & manual install",
   updateAnnouncementRowTitle: "Release announcement",
   updateAnnouncementRowDescription: "Highlights and key changes in this release.",
@@ -996,20 +983,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStarCardBody: "Enjoying CodexHost? A GitHub star helps more developers find it.",
   githubStarCardThanks: "Thanks for starring CodexHost!",
   githubStarCardClose: "Dismiss",
-  macosSigningTitle: "Keep macOS permissions after updates",
-  macosSigningDescription: "Keep notification and microphone permissions across updates.",
-  macosSigningHelpLabel: "How local signing keeps macOS permissions",
-  macosSigningHelpLines: Object.freeze([
-    "Verified once on this Mac with a local signing certificate.",
-    "Future DMG updates reuse the same local identity so macOS does not reset app permissions.",
-  ]),
-  macosSigningStatusEnabled: "On",
-  macosSigningStatusNeedsResign: "Needs re-sign",
-  macosSigningEnableButton: "Enable",
-  macosSigningResignButton: "Re-sign",
-  macosSigningSettingUp: "Verifying...",
-  macosSigningRemoveButton: "Turn off",
-  macosSigningRemoving: "Turning off...",
   aboutDescription: "Product overview, open-source links, and local support tools.",
   aboutTagline: "Multi-Agent workbench synced across desktop, web, and mobile",
   aboutParagraphs: Object.freeze([
@@ -1439,7 +1412,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateDownloadFromReleases: "前往 GitHub Releases 下载",
   updateDownloadWindowsInstaller: "下载 Windows 安装包",
   updateViewAnnouncement: "查看本版公告",
-  updateOptionsGroup: "更新选项",
   updateResourcesGroup: "发布与获取",
   updateAnnouncementRowTitle: "本版更新公告",
   updateAnnouncementRowDescription: "查看当前版本的重点更新与亮点。",
@@ -1460,20 +1432,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStarCardBody: "CodexHost 用着顺手吗？点个 Star 支持一下开源吧。",
   githubStarCardThanks: "感谢你的 Star 支持！",
   githubStarCardClose: "关闭",
-  macosSigningTitle: "更新后保留系统权限",
-  macosSigningDescription: "更新后无需重新授予通知、麦克风等系统权限。",
-  macosSigningHelpLabel: "了解本机签名如何保留系统权限",
-  macosSigningHelpLines: Object.freeze([
-    "仅需在本机验证一次，通过本机自签证书保持应用签名身份一致。",
-    "开启后，后续 DMG 更新会自动复用同一签名，避免系统重置通知与麦克风权限。",
-  ]),
-  macosSigningStatusEnabled: "已开启",
-  macosSigningStatusNeedsResign: "需重新验证",
-  macosSigningEnableButton: "开启",
-  macosSigningResignButton: "重新验证",
-  macosSigningSettingUp: "验证中…",
-  macosSigningRemoveButton: "关闭",
-  macosSigningRemoving: "关闭中…",
   aboutDescription: "了解 CodexHost 的产品定位、开源仓库与本机工具入口。",
   aboutTagline: "多 Agent 协作工作台，桌面、Web 与手机实时同步",
   aboutParagraphs: Object.freeze([

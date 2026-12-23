@@ -598,7 +598,13 @@ main() {
   /usr/bin/ditto "${MOUNT_DIR}/codexhost.app" "$STAGED_APP"
   /usr/bin/hdiutil detach "$MOUNT_DIR" -quiet || true
 
-  /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
+  local has_developer_id=0
+  if is_developer_id_signed_app "$STAGED_APP"; then
+    has_developer_id=1
+  fi
+  if [[ "$has_developer_id" -eq 0 ]]; then
+    /usr/bin/xattr -dr com.apple.quarantine "$STAGED_APP" 2>/dev/null || true
+  fi
   /usr/bin/codesign --verify --deep --strict "$STAGED_APP" >/dev/null
 
   if [[ -d "$target_app" ]]; then
@@ -613,18 +619,6 @@ main() {
   fi
   rm -rf "$BACKUP_APP"
 
-  local has_developer_id=0
-  if is_developer_id_signed_app "$target_app"; then
-    has_developer_id=1
-  fi
-
-  # If the app is not officially Developer ID signed and the user previously opted
-  # into local code signing, re-sign automatically.
-  local signing_config="${CODEXHOST_DATA_DIR:-${HOME}/.codexhost}/macos-local-signing-v1.json"
-  if [[ "$has_developer_id" -eq 0 && -f "$signing_config" && -x "${target_app}/Contents/MacOS/codexhost" ]]; then
-    "${target_app}/Contents/MacOS/codexhost" macos-signing setup --app "$target_app" >/dev/null 2>&1 || true
-  fi
-
   local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
   local shell_app="$target_app/Contents/Helpers/CodexHost.app"
   "$lsregister" -f "$target_app" >/dev/null 2>&1 || true
@@ -635,9 +629,6 @@ main() {
   echo ""
   echo "CodexHost ${tag} installed to ${target_app}"
   echo "You can open CodexHost from Applications or Spotlight without Gatekeeper warnings."
-  if [[ "$has_developer_id" -eq 0 ]]; then
-    echo "Optional: to keep macOS notification/microphone permissions across future updates, enable 'Local signing' in Settings -> Updates (or run '${target_app}/Contents/MacOS/codexhost' macos-signing setup)."
-  fi
 }
 
 if [[ "${BASH_SOURCE[0]:-}" == "$0" || -z "${BASH_SOURCE[0]:-}" ]]; then

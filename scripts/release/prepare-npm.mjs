@@ -643,7 +643,6 @@ if (userArguments.length === 0) {
   userArguments[0] === "status" ||
   userArguments[0] === "autostart" ||
   userArguments[0] === "shortcut" ||
-  userArguments[0] === "macos-signing" ||
   userArguments[0] === "app" ||
   userArguments[0] === "launch-prefs"
 ) {
@@ -692,7 +691,6 @@ if (userArguments.length === 0) {
       "  codexhost status",
       "  codexhost autostart on|off|status",
       "  codexhost shortcut install|remove|status [--json]",
-      "  codexhost macos-signing status|setup|remove [--app <path>] [--json]",
       "  codexhost console",
       "  codexhost update",
       "  codexhost launch [launcher options]",

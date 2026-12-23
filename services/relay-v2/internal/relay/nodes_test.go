@@ -232,6 +232,136 @@ func TestParseNodesDocumentAcceptsBareIPHTTPSURLs(t *testing.T) {
 	}
 }
 
+func TestParseNodesDocumentPinnedNodesValidationAndCompatibility(t *testing.T) {
+	validPin := "AbCdEf0123456789_-abcdefghijklmnopqrstuvwxyz"[:43]
+	validPin2 := "ZyXwVu9876543210-_ABCDEFGHIJKLMNOPQRSTUVWXYZ"[:43]
+
+	// Legacy document without pinnedNodes omits pinnedNodes in serialized JSON.
+	legacyDoc, err := ParseNodesDocument([]byte(`{"version":1,"nodes":[{"id":"us-1","url":"https://ws.chost.dev"}]}`))
+	if err != nil {
+		t.Fatalf("ParseNodesDocument legacy: %v", err)
+	}
+	if len(legacyDoc.PinnedNodes) != 0 {
+		t.Fatalf("expected no pinnedNodes for legacy catalog, got %+v", legacyDoc.PinnedNodes)
+	}
+	legacyJSON, err := json.Marshal(legacyDoc)
+	if err != nil {
+		t.Fatalf("marshal legacy doc: %v", err)
+	}
+	if bytes.Contains(legacyJSON, []byte(`"pinnedNodes"`)) {
+		t.Fatalf("legacy serialized catalog must omit pinnedNodes, got %s", string(legacyJSON))
+	}
+
+	// Valid IPv4 + IPv6 high-port pinnedNodes.
+	raw := `{
+		"version": 1,
+		"updated": "2026-12-23T00:00:00Z",
+		"nodes": [
+			{ "id": "us-1", "url": "https://ws.chost.dev", "region": "us-west" }
+		],
+		"pinnedNodes": [
+			{
+				"id": "CN-SH-1",
+				"url": "HTTPS://8.8.8.10:28443/",
+				"pin": "` + validPin + `",
+				"region": "cn-east",
+				"label": "Shanghai",
+				"weight": 120
+			},
+			{
+				"id": "cn-v6-1",
+				"url": "https://[2606:4700::0001]:18443/",
+				"pin": "` + validPin2 + `",
+				"region": "cn-north",
+				"healthy": false
+			}
+		]
+	}`
+	doc, err := ParseNodesDocument([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseNodesDocument valid pinnedNodes: %v", err)
+	}
+	if len(doc.PinnedNodes) != 2 {
+		t.Fatalf("expected 2 pinnedNodes, got %d", len(doc.PinnedNodes))
+	}
+	if doc.PinnedNodes[0].ID != "cn-sh-1" ||
+		doc.PinnedNodes[0].URL != "https://8.8.8.10:28443" ||
+		doc.PinnedNodes[0].Pin != validPin ||
+		doc.PinnedNodes[0].Tier != "official" ||
+		doc.PinnedNodes[0].Weight != 120 ||
+		!doc.PinnedNodes[0].Healthy {
+		t.Fatalf("unexpected pinnedNodes[0]: %+v", doc.PinnedNodes[0])
+	}
+	if doc.PinnedNodes[1].ID != "cn-v6-1" ||
+		doc.PinnedNodes[1].URL != "https://[2606:4700::1]:18443" ||
+		doc.PinnedNodes[1].Pin != validPin2 ||
+		doc.PinnedNodes[1].Weight != DefaultNodeWeight ||
+		doc.PinnedNodes[1].Healthy {
+		t.Fatalf("unexpected pinnedNodes[1]: %+v", doc.PinnedNodes[1])
+	}
+
+	// Reject pin mixed into public nodes[].
+	if _, err := ParseNodesDocument([]byte(`{"version":1,"nodes":[{"id":"us-1","url":"https://ws.chost.dev","pin":"` + validPin + `"}]}`)); err == nil {
+		t.Fatalf("expected error when pin is mixed into nodes[]")
+	}
+
+	// Reject invalid pinnedNodes entries.
+	badCases := []struct {
+		name  string
+		entry string
+	}{
+		{"domain instead of ip", `{"id":"p1","url":"https://cn-1.n.chost.dev:8443","pin":"` + validPin + `"}`},
+		{"documentation ipv4", `{"id":"p1","url":"https://203.0.113.10:8443","pin":"` + validPin + `"}`},
+		{"documentation ipv6", `{"id":"p1","url":"https://[2001:db8::1]:8443","pin":"` + validPin + `"}`},
+		{"plaintext http", `{"id":"p1","url":"http://8.8.8.10:8443","pin":"` + validPin + `"}`},
+		{"missing explicit port", `{"id":"p1","url":"https://8.8.8.10","pin":"` + validPin + `"}`},
+		{"port 443 rejected", `{"id":"p1","url":"https://8.8.8.10:443","pin":"` + validPin + `"}`},
+		{"port 80 rejected", `{"id":"p1","url":"https://8.8.8.10:80","pin":"` + validPin + `"}`},
+		{"privileged port 1023", `{"id":"p1","url":"https://8.8.8.10:1023","pin":"` + validPin + `"}`},
+		{"port overflow", `{"id":"p1","url":"https://8.8.8.10:65536","pin":"` + validPin + `"}`},
+		{"credentials in url", `{"id":"p1","url":"https://u:p@8.8.8.10:8443","pin":"` + validPin + `"}`},
+		{"query in url", `{"id":"p1","url":"https://8.8.8.10:8443?x=1","pin":"` + validPin + `"}`},
+		{"fragment in url", `{"id":"p1","url":"https://8.8.8.10:8443#f","pin":"` + validPin + `"}`},
+		{"path in url", `{"id":"p1","url":"https://8.8.8.10:8443/prefix","pin":"` + validPin + `"}`},
+		{"rfc1918 10/8", `{"id":"p1","url":"https://10.0.0.1:8443","pin":"` + validPin + `"}`},
+		{"rfc1918 172.16/12", `{"id":"p1","url":"https://172.16.5.4:8443","pin":"` + validPin + `"}`},
+		{"rfc1918 192.168/16", `{"id":"p1","url":"https://192.168.1.1:8443","pin":"` + validPin + `"}`},
+		{"loopback ipv4", `{"id":"p1","url":"https://127.0.0.1:8443","pin":"` + validPin + `"}`},
+		{"link-local ipv4", `{"id":"p1","url":"https://169.254.169.254:8443","pin":"` + validPin + `"}`},
+		{"cgnat 100.64/10", `{"id":"p1","url":"https://100.64.0.1:8443","pin":"` + validPin + `"}`},
+		{"cgnat upper", `{"id":"p1","url":"https://100.127.255.254:8443","pin":"` + validPin + `"}`},
+		{"unspecified ipv4", `{"id":"p1","url":"https://0.0.0.0:8443","pin":"` + validPin + `"}`},
+		{"this-network 0/8", `{"id":"p1","url":"https://0.1.2.3:8443","pin":"` + validPin + `"}`},
+		{"multicast ipv4", `{"id":"p1","url":"https://224.0.0.1:8443","pin":"` + validPin + `"}`},
+		{"reserved 240/4", `{"id":"p1","url":"https://240.0.0.1:8443","pin":"` + validPin + `"}`},
+		{"broadcast ipv4", `{"id":"p1","url":"https://255.255.255.255:8443","pin":"` + validPin + `"}`},
+		{"ipv6 loopback", `{"id":"p1","url":"https://[::1]:8443","pin":"` + validPin + `"}`},
+		{"ipv6 unspecified", `{"id":"p1","url":"https://[::]:8443","pin":"` + validPin + `"}`},
+		{"ipv6 ula fc00", `{"id":"p1","url":"https://[fc00::1]:8443","pin":"` + validPin + `"}`},
+		{"ipv6 ula fd00", `{"id":"p1","url":"https://[fd12:3456::1]:8443","pin":"` + validPin + `"}`},
+		{"ipv6 link-local", `{"id":"p1","url":"https://[fe80::1]:8443","pin":"` + validPin + `"}`},
+		{"ipv6 multicast", `{"id":"p1","url":"https://[ff02::1]:8443","pin":"` + validPin + `"}`},
+		{"ipv6 ipv4-mapped public", `{"id":"p1","url":"https://[::ffff:8.8.8.10]:8443","pin":"` + validPin + `"}`},
+		{"ipv6 ipv4-mapped loopback", `{"id":"p1","url":"https://[::ffff:127.0.0.1]:8443","pin":"` + validPin + `"}`},
+		{"ipv6 non-global unicast", `{"id":"p1","url":"https://[64:ff9b::1]:8443","pin":"` + validPin + `"}`},
+		{"missing pin", `{"id":"p1","url":"https://8.8.8.10:8443"}`},
+		{"short pin", `{"id":"p1","url":"https://8.8.8.10:8443","pin":"shortpin"}`},
+		{"padded pin", `{"id":"p1","url":"https://8.8.8.10:8443","pin":"` + validPin[:42] + `="}`},
+		{"std base64 plus in pin", `{"id":"p1","url":"https://8.8.8.10:8443","pin":"` + validPin[:42] + `+"}`},
+		{"bad tier", `{"id":"p1","url":"https://8.8.8.10:8443","pin":"` + validPin + `","tier":"community"}`},
+		{"bad id", `{"id":"bad id!","url":"https://8.8.8.10:8443","pin":"` + validPin + `"}`},
+		{"duplicate id", `{"id":"p1","url":"https://8.8.8.10:8443","pin":"` + validPin + `"},{"id":"P1","url":"https://1.1.1.20:8443","pin":"` + validPin2 + `"}`},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := `{"version":1,"nodes":[],"pinnedNodes":[` + tc.entry + `]}`
+			if _, err := ParseNodesDocument([]byte(payload)); err == nil {
+				t.Fatalf("expected error for pinnedNodes case %q", tc.name)
+			}
+		})
+	}
+}
+
 func TestParseBandwidthRate(t *testing.T) {
 	cases := []struct {
 		raw  string

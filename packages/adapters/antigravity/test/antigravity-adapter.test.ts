@@ -5269,6 +5269,79 @@ describe("Antigravity idle wake Turns", () => {
     }
   });
 
+  it("requires a fresh native user step for a confirmed steer, even for repeated text", async () => {
+    const { session, transport, outputs, db } = await setup();
+    try {
+      // Legacy Hosts read the cached property or query without requesting a receipt.
+      expect(session.capabilities.confirmedSteer).toBeUndefined();
+      expect((await session.readCapabilities?.())?.confirmedSteer).toBeUndefined();
+      await expect(
+        session.readCapabilities?.({ requireConfirmation: true }),
+      ).resolves.toMatchObject({
+        steer: true,
+        confirmedSteer: "text",
+      });
+      expect((await session.readCapabilities?.())?.confirmedSteer).toBeUndefined();
+      const steer = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        requireConfirmation: true,
+        input: [{ type: "text", text: "hello" }],
+      });
+      transport.result.resolve({ stopReason: "end_turn" });
+      // Neither the pre-existing "hello" nor the end of the superseded prompt is a receipt.
+      expect(await Promise.race([steer, setImmediate("pending")])).toBe("pending");
+      userStep(db, 2, "hello", "steered");
+      await expect(steer).resolves.toEqual({ ok: true, value: { accepted: true } });
+      required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+    } finally {
+      await session.close();
+      db.close();
+    }
+  });
+
+  it("refuses a confirmed steer without a readable boundary before submitting it", async () => {
+    const { session, transport, db } = await setup();
+    try {
+      // An unrelated step is visible but the first prompt has not committed its input yet.
+      db.exec("DELETE FROM steps WHERE step_type = 14");
+      const result = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        requireConfirmation: true,
+        input: [{ type: "text", text: "hello" }],
+      });
+      // The original prompt with identical text finally arrives. This is not a steer receipt.
+      userStep(db, 2, "hello", "original");
+      await expect(result).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+      expect(transport.steer).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+      db.close();
+    }
+  });
+
+  it("leaves a failed prompt unconfirmed after submission instead of enabling a replay", async () => {
+    const { session, transport, outputs, db } = await setup();
+    try {
+      const steer = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        requireConfirmation: true,
+        input: [{ type: "text", text: "correction" }],
+      });
+      transport.result.resolve({ stopReason: "end_turn" });
+      userStep(db, 2, "unrelated input", "other");
+      required(transport.steerResults[0]).reject(new Error("late failure"));
+      await expect(steer).rejects.toThrow(/confirm/i);
+      await completed(outputs);
+    } finally {
+      await session.close();
+      db.close();
+    }
+  });
+
   it("steers an active prompt via concurrent session/prompt without cancelling background work", async () => {
     const { session, outputs, transport, db } = await setup();
     try {

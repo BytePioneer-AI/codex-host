@@ -150,15 +150,14 @@ import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
-import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
-import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import {
   dispatchRelayMigrationProgress,
   dispatchRelayV2Ready,
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
-import { SessionOpeningNotice, SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
+import { SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
+import { registerConversationHeaderNotices } from "./register-header-notices.ts";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
   ComposerAttachment,
@@ -2264,42 +2263,7 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.relay-migration-banner",
-        locale: NS,
-      },
-      RelayMigrationBanner,
-    ),
-  );
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.connection",
-        locale: NS,
-        inject: () => ({
-          list: ctx.sessions.list,
-          connection: ctx.get("connection") as ConnectionHandle,
-          retryHistory: (id: SessionId) => ctx.sessions.retryHistory(id),
-        }),
-      },
-      HostConnectionStatus,
-    ),
-  );
-  ctx.slots.inject("conversation.header.notice", () =>
-    ctx.slots.register(
-      {
-        name: "conversation.header.notice",
-        id: "codexhost.session-opening",
-        locale: NS,
-        inject: () => ({ navigation: ctx.uiWorkspace }),
-      },
-      SessionOpeningNotice,
-    ),
-  );
+  registerConversationHeaderNotices(ctx, NS);
   ctx.slots.inject("shell.overlay", () =>
     ctx.slots.register(
       {

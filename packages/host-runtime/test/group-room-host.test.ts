@@ -2329,7 +2329,7 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   const sessionA = fixture.adapter.sessions[0]!;
   const sessionB = fixture.adapter.sessions[1]!;
   expect(sessionA.steers).toHaveLength(0);
-  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB });
+  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB, requireConfirmation: true });
   expect(sessionB.steers[0]?.input[0]?.text).toContain("skip migrations");
   expect(sessionB.steers[0]?.input[0]?.text).not.toContain("keep this queued");
 
@@ -2380,6 +2380,131 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
     { content: "migration skipped", sourceTurnId: turnB, triggerSeq: first.message.seq },
   ]);
 });
+
+it("allows a Desktop interrupt through a pending external group steer", async () => {
+  const { fixture, create, post, started } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "target" }]);
+  const threadId = member!.threadId;
+  await post(roomId, "start", { mentionAll: true });
+  const turnId = await started(threadId);
+  const submitted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const session = fixture.adapter.sessions[0]!;
+  vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+    submitted.resolve();
+    await release.promise;
+    return {
+      ok: false as const,
+      error: { code: "unsupported" as const, message: "not taken", retryable: false },
+    };
+  });
+  const pending = post(roomId, "@!target correction");
+  try {
+    await submitted.promise;
+    writeRequest(fixture.desktopInput, {
+      id: 811,
+      method: "turn/interrupt",
+      params: { threadId, turnId },
+    });
+    await vi.waitFor(() =>
+      expect(fixture.collector.messages.find((m) => requestId(m, 811))).toMatchObject({
+        result: {},
+      }),
+    );
+    session.completeCancellation();
+  } finally {
+    release.resolve();
+    await pending;
+  }
+});
+
+const interruptedSteerCases = [
+  "late acceptance",
+  "refusal after failed stop",
+  "refusal after pause",
+  "storage unavailable",
+] as const;
+it.each(interruptedSteerCases)(
+  "reconciles the selected message after an interrupted group steer (%s)",
+  async (scenario) => {
+    const { fixture, create, post, call, started, answer, read } = await setup();
+    fixture.adapter.supportsSteer = true;
+    const {
+      roomId,
+      members: [member],
+    } = await create([{ kind: "harness", harnessId: "pi", handle: "target" }]);
+    await post(roomId, "start", { mentionAll: true });
+    const turnId = await started(member!.threadId);
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<void>();
+    const rejected = scenario !== "late acceptance";
+    const session = fixture.adapter.sessions[0]!;
+    vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+      submitted.resolve();
+      await receipt.promise;
+      return rejected
+        ? {
+            ok: false as const,
+            error: { code: "unsupported" as const, message: "not taken", retryable: false },
+          }
+        : { ok: true as const, value: { accepted: true as const } };
+    });
+    try {
+      const pending = post(roomId, "@!target correction");
+      await submitted.promise;
+      let failedRollback = false;
+      if (scenario === "refusal after failed stop" || scenario === "storage unavailable") {
+        const save = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+        vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementation(async (room) => {
+          if (room.relayPaused) throw new Error("failed to save stop");
+          if (
+            scenario === "storage unavailable" &&
+            !failedRollback &&
+            !room.members[0]?.steeredSeqs?.length
+          ) {
+            failedRollback = true;
+            throw new Error("failed to roll back reservation");
+          }
+          return save(room);
+        });
+        await expect(call(GROUPS_STOP_METHOD, { roomId })).rejects.toThrow();
+      } else {
+        await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
+      }
+      const result = await pending;
+      expect(result.steerResults?.[0]?.status).toBe("unconfirmed");
+      receipt.resolve();
+      if (rejected) {
+        await vi.waitFor(async () => {
+          const { room } = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId }));
+          expect(room?.pendingWakes).toMatchObject([
+            { memberId: member!.memberId, triggerSeq: result.message.seq },
+          ]);
+          if (scenario === "storage unavailable") expect(failedRollback).toBe(true);
+          else expect(room?.members[0]?.steeredSeqs ?? []).not.toContain(result.message.seq);
+        });
+        await answer(turnId, 0, GROUP_NO_REPLY_MARKER);
+        const next = await started(member!.threadId, turnId);
+        await answer(next, 0, GROUP_NO_REPLY_MARKER);
+        const snapshot = await session.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.turns[1]?.input[0]?.text).toContain("correction");
+      } else {
+        await answer(turnId, 0, "accepted correction");
+        await vi.waitFor(async () => {
+          const replies = (await read(roomId)).filter((m) => m.senderType === "agent");
+          expect(replies).toMatchObject([{ content: "accepted correction", sourceTurnId: turnId }]);
+        });
+      }
+    } finally {
+      receipt.resolve();
+    }
+  },
+);
 
 it("keeps image and submission-only corrections queued for a text-only external member", async () => {
   const { fixture, create, post, started, answer } = await setup();

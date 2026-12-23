@@ -821,6 +821,10 @@ class BrokeredHarnessSession implements HarnessSession {
             kind: "resume",
             ...(connection.supportsRestoreSelection ? { restoreSelection: true } : {}),
             cwd: this.openInput.cwd,
+            ...((this.openInput.kind === "create" || this.openInput.kind === "resume") &&
+            this.openInput.additionalDirectories?.length
+              ? { additionalDirectories: this.openInput.additionalDirectories }
+              : {}),
             nativeRef,
             ...(this.openInput.environment ? { environment: this.openInput.environment } : {}),
             ...(this.#state.effectiveModel ? { model: this.#state.effectiveModel } : {}),

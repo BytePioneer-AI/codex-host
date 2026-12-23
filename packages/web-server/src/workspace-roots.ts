@@ -81,15 +81,17 @@ export function applyLocalWorkspacePatch(
   if (workspace.remote) {
     throw new RpcError("workspace/invalid-request", "Remote workspaces cannot be edited here.");
   }
-  if (patch.title !== undefined) {
-    const trimmed = patch.title.trim();
-    if (!trimmed) {
-      throw new RpcError("workspace/invalid-request", "Workspace name cannot be empty.");
-    }
-    workspace.title = trimmed;
+  const title = patch.title?.trim();
+  if (title === "") {
+    throw new RpcError("workspace/invalid-request", "Workspace name cannot be empty.");
   }
-  if (patch.rootPaths !== undefined) {
-    const normalized = normalizeLocalRootPaths(patch.rootPaths, resolveWorkspacePath);
+  const normalized =
+    patch.rootPaths === undefined
+      ? undefined
+      : normalizeLocalRootPaths(patch.rootPaths, resolveWorkspacePath);
+
+  if (title !== undefined) workspace.title = title;
+  if (normalized !== undefined) {
     workspace.path = normalized[0]!;
     if (normalized.length > 1) workspace.rootPaths = normalized;
     else delete workspace.rootPaths;

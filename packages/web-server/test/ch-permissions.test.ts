@@ -781,6 +781,18 @@ it("reads and updates unified workspace/settings (name, multi-root folders, defa
   assert.deepEqual(updated.workspace.rootPaths, [folderA, folderB]);
   assert.deepEqual(updated.selection, { mode: "manual", harnessId: "codex" });
 
+  const rejected = await f.rpc.dispatch("workspace/settings", {
+    args: {
+      request: {
+        workspaceId: created.workspace.workspaceId,
+        title: "Not applied",
+        rootPaths: [folderA, join(f.root, "missing")],
+      },
+    },
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(f.workspaces.get(created.workspace.workspaceId)?.title, updated.title);
+
   // Persistence survives Workspaces reload.
   const reopened = new Workspaces(f.data, f.root);
   const reloaded = reopened.get(created.workspace.workspaceId);

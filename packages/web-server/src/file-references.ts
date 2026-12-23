@@ -1,5 +1,5 @@
 /** Web file discovery uses server-owned workspace identities and DSH's path index. */
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import {
   WORKSPACE_CONTENT_SEARCH_METHOD,
   desktopProjectPathKey,
@@ -38,9 +38,9 @@ function normalizeSearchRoots(raw: string | readonly string[] | undefined): stri
   return result;
 }
 
-function toDisplayAbsolute(root: string, relativePath: string): string {
-  const joined = join(root, relativePath);
-  return joined.replaceAll("\\", "/");
+function toDisplayAbsolute(root: string, path: string): string {
+  const absolute = isAbsolute(path) ? path : join(root, path);
+  return absolute.replaceAll("\\", "/");
 }
 
 /** Bounded workspace cache shared by local Threads and their drafts, with remote Peer delegation. */

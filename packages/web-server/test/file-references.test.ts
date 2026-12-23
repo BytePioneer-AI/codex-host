@@ -98,14 +98,20 @@ it("lists and searches across multiple workspace source folders", async (t) => {
   assert.equal(listAll.ok, true);
   const paths = (listAll.ok ? (listAll.value as Array<{ path: string }>) : []).map((c) => c.path);
   assert.ok(paths.includes("src/app.ts"));
-  assert.ok(paths.includes(join(backend, "srv", "routes.ts")));
+  const backendFile = join(backend, "srv", "routes.ts").replaceAll("\\", "/");
+  assert.ok(paths.includes(backendFile));
+
+  const absolute = await rpc.dispatch("fileReferences/list", {
+    args: { agentId: "multi", query: backendFile },
+  });
+  assert.deepEqual(absolute.ok ? absolute.value : undefined, [{ path: backendFile, kind: "file" }]);
 
   const folderScoped = await rpc.dispatch("fileReferences/list", {
     args: { agentId: "multi", query: "etch-api/routes" },
   });
   assert.equal(folderScoped.ok, true);
   assert.deepEqual(folderScoped.ok ? folderScoped.value : undefined, [
-    { path: join(backend, "srv", "routes.ts"), kind: "file" },
+    { path: backendFile, kind: "file" },
   ]);
 
   const content = await rpc.dispatch("codexhost/workspaceFiles/searchContent", {
@@ -116,5 +122,5 @@ it("lists and searches across multiple workspace source folders", async (t) => {
     content.ok ? (content.value as { matches: Array<{ path: string }> }).matches : []
   ).map((m) => m.path);
   assert.ok(matchPaths.includes("src/app.ts"));
-  assert.ok(matchPaths.includes(join(backend, "srv", "routes.ts")));
+  assert.ok(matchPaths.includes(backendFile));
 });

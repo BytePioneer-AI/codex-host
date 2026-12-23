@@ -126,6 +126,7 @@ describe("broker recovery ownership", () => {
     const created = await client.open({
       kind: "create",
       cwd: f.root,
+      additionalDirectories: [path.join(f.root, "extra")],
       environment: { CODEXHOST_THREAD_ID: "parent" },
     });
     if (!created.ok) throw Error(created.error.message);
@@ -182,6 +183,7 @@ describe("broker recovery ownership", () => {
       kind: "resume",
       nativeRef: ref,
       cwd: f.root,
+      additionalDirectories: [path.join(f.root, "extra")],
       environment: { CODEXHOST_THREAD_ID: "parent" },
     });
   });

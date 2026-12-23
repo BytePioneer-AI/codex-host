@@ -306,6 +306,84 @@ describe("ScheduleEngine & delivery integration", () => {
     }
   });
 
+  it.each(["completed", "failed", "interrupted"] as const)(
+    "keeps the new time of a one-time schedule moved while its run was going (%s)",
+    async (outcome) => {
+      const store = await createStore();
+      let nowMs = Date.parse("2026-06-15T10:00:00Z");
+      let finished = false;
+      const engine = new ScheduleEngine({
+        store,
+        now: () => nowMs,
+        pollTurnIntervalMs: 10,
+        sendDirectThread: async ({ threadId }) => ({
+          threadId,
+          turnId: "turn-1",
+          harnessId: "codex",
+          status: "running",
+          next: { read: "", wait: "" },
+        }),
+        startNewThread: async () => {
+          throw new Error("unused");
+        },
+        readThread: async ({ threadId }) =>
+          finished
+            ? {
+                ...completedSnapshot(threadId, "turn-1"),
+                status: outcome,
+                turn: { turnId: "turn-1", status: outcome },
+                matchedTurns: [{ turnId: "turn-1", status: outcome }],
+              }
+            : runningSnapshot(threadId, "turn-1"),
+        postGroupMessage: async () => {
+          throw new Error("unused");
+        },
+      });
+      try {
+        await engine.start();
+        const { schedule } = await engine.create({
+          name: "One shot",
+          prompt: "once",
+          trigger: { kind: "once", runAt: nowMs + 60_000, timezone: "UTC" },
+          target: { kind: "thread", threadId: "t-once" },
+        });
+        nowMs += 60_000;
+        await engine.tickNow();
+        await vi.waitFor(async () => {
+          expect((await engine.get({ id: schedule.id })).schedule?.lastRunStatus).toBe("running");
+        });
+
+        const runAt = nowMs + 60 * 60_000;
+        await engine.update({
+          id: schedule.id,
+          trigger: { kind: "once", runAt, timezone: "UTC" },
+        });
+        finished = true;
+        await engine.waitForIdle();
+
+        expect((await engine.get({ id: schedule.id })).schedule).toMatchObject({
+          status: "active",
+          enabled: true,
+          nextRunAt: runAt,
+          lastRunStatus: outcome,
+        });
+
+        nowMs = runAt;
+        await engine.tickNow();
+        await engine.waitForIdle();
+        expect((await engine.get({ id: schedule.id })).schedule).toMatchObject({
+          status: "completed",
+          enabled: false,
+          nextRunAt: null,
+          runNumber: 2,
+        });
+      } finally {
+        engine.close();
+        await store.close();
+      }
+    },
+  );
+
   it("coalesces busy direct-thread deliveries via DelegationWatchService.mail dedupeKey and delivers once idle", async () => {
     const store = await createStore();
     let nowMs = Date.parse("2026-06-15T10:00:00Z");

@@ -245,3 +245,78 @@ test("WebGit discovers managed worktrees and delegates cleanup through #2735 Hos
   );
   assert.equal(existsSync(canonicalOtherTab), true);
 });
+
+test("WebGit reports initialized submodule failures distinctly while keeping worktreeDirty code", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-git-wt-submod-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  git(repoDir, "init", "-b", "main");
+  git(repoDir, "config", "user.name", "Test User");
+  git(repoDir, "config", "user.email", "test@example.com");
+  writeFileSync(join(repoDir, "README.md"), "hello\n", "utf8");
+  git(repoDir, "add", "README.md");
+  git(repoDir, "commit", "-m", "initial");
+
+  const managedPool = join(root, "managed-worktrees");
+  const submodWt = join(managedPool, "repo-aaa", "feat-submod");
+  mkdirSync(join(managedPool, "repo-aaa"), { recursive: true });
+  git(repoDir, "worktree", "add", "-b", "feat/submod", submodWt, "HEAD");
+
+  const canonicalRepo = realpathSync(repoDir);
+  const canonicalSubmodWt = realpathSync(submodWt);
+
+  const worktreeStorage: WebGitWorktreeStorageClient = {
+    async request<T>(method: string): Promise<T> {
+      if (method === WORKTREE_STORAGE_SETTINGS_GET_METHOD) {
+        return {
+          configuredDir: managedPool,
+          effectiveDir: managedPool,
+          defaultDir: join(root, "default-worktrees"),
+          envOverrideDir: null,
+          dataDir: join(root, "data"),
+          legacyDir: join(root, "data", "worktrees"),
+        } as T;
+      }
+      if (method === WORKTREE_STORAGE_CLEAN_METHOD) {
+        const result: WorktreeStorageCleanResult = {
+          removedCount: 0,
+          skippedCount: 0,
+          failedCount: 1,
+          freedBytes: 0,
+          prunedRepos: [],
+          items: [
+            {
+              path: canonicalSubmodWt,
+              status: "failed",
+              freedBytes: 0,
+              reason: "fatal: working trees containing submodules cannot be moved or removed",
+            },
+          ],
+        };
+        return result as T;
+      }
+      throw new RpcError("host/method-unavailable", `Unexpected method: ${method}`);
+    },
+  };
+
+  const webGit = new WebGit(
+    {
+      fileWorkspaceRoot: () => canonicalRepo,
+      ensureLocalWorkspaceRoot: async () => undefined,
+    },
+    { environment: { ...process.env, CODEXHOST_WORKTREES_DIR: managedPool }, worktreeStorage },
+  );
+
+  await assert.rejects(
+    webGit.removeWorktree({ sessionId: "s-main", repoPath: canonicalSubmodWt, force: false }),
+    (err: unknown) => {
+      assert.ok(err instanceof RpcError);
+      assert.equal(err.code, WEB_GIT_ERROR_CODES.worktreeDirty);
+      assert.match(err.message, /submodules/iu);
+      assert.doesNotMatch(err.message, /detached-HEAD/iu);
+      return true;
+    },
+  );
+});

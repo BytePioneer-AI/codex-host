@@ -1,5 +1,5 @@
 import { open, readdir, realpath, stat } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { parseDocument } from "yaml";
 
 import {
@@ -33,7 +33,7 @@ let active = 0;
 const waiting: (() => void)[] = [];
 
 /** All library instances share the same file-operation budget. */
-async function io<T>(operation: () => Promise<T>): Promise<T> {
+export async function io<T>(operation: () => Promise<T>): Promise<T> {
   if (active >= limits.concurrency) await new Promise<void>((resolve) => waiting.push(resolve));
   else active++;
   try {
@@ -59,9 +59,9 @@ export async function exists(path: string): Promise<boolean> {
   }
 }
 
-function within(path: string, directory: string): boolean {
+export function within(path: string, directory: string): boolean {
   const suffix = relative(directory, path);
-  return suffix === "" || (suffix !== ".." && !suffix.startsWith(`..${sep}`));
+  return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
 }
 
 async function metadata(
@@ -121,19 +121,27 @@ export async function scanRoot(root: SkillRoot, previous?: RootSnapshot): Promis
       if (within(path, directory)) files.set(path, file);
     }
   };
+  let boundary: string | undefined;
+  const allowed = (path: string) => {
+    if (!boundary || within(path, boundary)) return true;
+    warnings.push(`${boundary}: Ignoring skills path outside plugin root: ${path}`);
+    return false;
+  };
   const visit = async (directory: string, depth: number): Promise<void> => {
     let resolved = directory;
     try {
       resolved = await io(() => realpath(directory));
+      if (!allowed(resolved)) return;
       directories.set(directory, resolved);
       if (visited.has(resolved)) return;
       visited.add(resolved);
-      if (depth > 0) {
+      if (depth > 0 || root.includeRootSkill) {
         const path = join(resolved, "SKILL.md");
         try {
           const info = await io(() => stat(path));
           if (info.isFile()) {
             const canonical = await io(() => realpath(path));
+            if (!allowed(canonical)) return;
             const cached = previous?.files.get(canonical);
             try {
               const file =
@@ -191,6 +199,11 @@ export async function scanRoot(root: SkillRoot, previous?: RootSnapshot): Promis
       if (!missing(error)) retain(resolved, error);
     }
   };
-  await visit(root.path, 0);
+  try {
+    if (root.pluginRoot) boundary = await io(() => realpath(root.pluginRoot!));
+    await visit(root.path, 0);
+  } catch (error) {
+    if (!missing(error)) retain(root.path, error);
+  }
   return { files, directories, warnings };
 }

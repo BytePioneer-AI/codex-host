@@ -338,15 +338,15 @@ export const GroupTimeline = memo(function GroupTimeline({
     window.open(href, "_blank", "noopener,noreferrer");
   }, []);
   const copyText = useCallback(
-    (value: string, successText?: string) => {
-      void writeClipboard(value).then((copied) => {
+    (value: string, successText?: string): Promise<boolean> =>
+      writeClipboard(value).then((copied) => {
         if (!copied) {
           showToast(t("markdown.linkMenu.copyFailed"));
         } else if (successText) {
           showToast(successText);
         }
-      });
-    },
+        return copied;
+      }),
     [showToast, t],
   );
   const reportOpenFileFailure = useCallback(
@@ -978,6 +978,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         collapseCodeLabel={collapseCodeLabel}
         onJumpThread={onJumpThread}
         onReply={onReply}
+        onCopyMessage={copyText}
         onOpenExternalLink={openExternalLink}
         onOpenFileLink={invokeOpenFile}
         onOpenAttachmentContextMenu={openAttachmentContextMenu}

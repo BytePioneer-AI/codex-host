@@ -1,5 +1,5 @@
 import { expectedWebPaths, isWebResource, webBuildCommand } from "./web-resources.mjs";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
   chmod,
@@ -23,7 +23,13 @@ import {
   validatePreinstalledHarnessPluginSharedChunks,
 } from "./harness-plugins-metadata.mjs";
 import { linuxGlibcCargoArguments, stripLinuxDebugInfo } from "./linux-glibc.mjs";
-import { MACOS_SHELL_BUNDLE_PATHS, stageMacosShellBundle } from "./macos-shell-bundle.mjs";
+import {
+  MACOS_APP_ENTITLEMENTS_PATH,
+  MACOS_SHELL_APP_RELATIVE,
+  MACOS_SHELL_BUNDLE_PATHS,
+  signMacosShellBundle,
+  stageMacosShellBundle,
+} from "./macos-shell-bundle.mjs";
 import {
   NPM_PACKAGE_NAME,
   NPM_PLATFORM_PACKAGE_NAMES,
@@ -637,7 +643,6 @@ if (userArguments.length === 0) {
   userArguments[0] === "status" ||
   userArguments[0] === "autostart" ||
   userArguments[0] === "shortcut" ||
-  userArguments[0] === "macos-signing" ||
   userArguments[0] === "app" ||
   userArguments[0] === "launch-prefs"
 ) {
@@ -686,7 +691,6 @@ if (userArguments.length === 0) {
       "  codexhost status",
       "  codexhost autostart on|off|status",
       "  codexhost shortcut install|remove|status [--json]",
-      "  codexhost macos-signing status|setup|remove [--app <path>] [--json]",
       "  codexhost console",
       "  codexhost update",
       "  codexhost launch [launcher options]",
@@ -1296,6 +1300,87 @@ export async function resolveNpmPackageVersion(root, explicitVersion) {
   return manifest.version;
 }
 
+export async function signMacosNpmPackage({
+  packageRoot,
+  signIdentity = process.env.CODEXHOST_MACOS_SIGN_IDENTITY || "-",
+  execFile = execFileSync,
+}) {
+  const identity = String(signIdentity || "-").trim();
+  if (!identity || identity === "-") return { signed: false };
+
+  const webModulesRoot = path.join(packageRoot, "app", "web-modules");
+  const webModuleFiles = await walkFiles(webModulesRoot);
+  const nativeLibraries = webModuleFiles.filter((file) =>
+    /\.(?:node|dylib|so)$/u.test(file.relative),
+  );
+  const spawnHelpers = webModuleFiles.filter(
+    (file) => path.basename(file.relative) === "spawn-helper",
+  );
+
+  const hasPtyNode = nativeLibraries.some((file) => path.basename(file.relative) === "pty.node");
+  const hasKoffiNode = nativeLibraries.some(
+    (file) => path.basename(file.relative) === "koffi.node",
+  );
+  if (!hasPtyNode) {
+    throw new Error(`missing native module pty.node under ${webModulesRoot}`);
+  }
+  if (spawnHelpers.length === 0) {
+    throw new Error(`missing native helper spawn-helper under ${webModulesRoot}`);
+  }
+  if (!hasKoffiNode) {
+    throw new Error(`missing native module koffi.node under ${webModulesRoot}`);
+  }
+
+  for (const file of nativeLibraries) {
+    execFile("/usr/bin/codesign", ["--force", "--timestamp", "--sign", identity, file.absolute], {
+      stdio: "pipe",
+    });
+  }
+  for (const file of spawnHelpers) {
+    await chmod(file.absolute, 0o755);
+    execFile(
+      "/usr/bin/codesign",
+      ["--force", "--options", "runtime", "--timestamp", "--sign", identity, file.absolute],
+      { stdio: "pipe" },
+    );
+  }
+  for (const relativeExecutable of ["libexec/codexhost-shim", "libexec/codexhost-updater"]) {
+    execFile(
+      "/usr/bin/codesign",
+      [
+        "--force",
+        "--options",
+        "runtime",
+        "--timestamp",
+        "--sign",
+        identity,
+        path.join(packageRoot, relativeExecutable),
+      ],
+      { stdio: "pipe" },
+    );
+  }
+  signMacosShellBundle(path.join(packageRoot, MACOS_SHELL_APP_RELATIVE), {
+    signIdentity: identity,
+    execFile,
+  });
+  execFile(
+    "/usr/bin/codesign",
+    [
+      "--force",
+      "--options",
+      "runtime",
+      "--timestamp",
+      "--entitlements",
+      MACOS_APP_ENTITLEMENTS_PATH,
+      "--sign",
+      identity,
+      path.join(packageRoot, "bin", "codexhost"),
+    ],
+    { stdio: "pipe" },
+  );
+  return { signed: true };
+}
+
 export async function prepareNpmPackage({
   target,
   version,
@@ -1477,6 +1562,9 @@ export async function prepareNpmPackage({
     createNpmReadme({ version: packageVersion, target }),
     "utf8",
   );
+  if (target.hostPlatform === "darwin") {
+    await signMacosNpmPackage({ packageRoot });
+  }
   await validateNpmPackage({ packageRoot, target, root });
 
   return { version: packageVersion, outputRoot, packageRoot, target };

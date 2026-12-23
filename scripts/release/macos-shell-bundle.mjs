@@ -115,14 +115,40 @@ export function createMacosShellInfoPlist(version) {
 `;
 }
 
-export function signMacosShellBundle(appPath, { signIdentity } = {}) {
+export const MACOS_APP_ENTITLEMENTS_PATH = path.resolve(
+  import.meta.dirname,
+  "macos",
+  "entitlements-app.plist",
+);
+
+export function signMacosShellBundle(appPath, { signIdentity, execFile = execFileSync } = {}) {
   const identity = signIdentity ?? (process.env.CODEXHOST_MACOS_SIGN_IDENTITY || "-");
   // Bind Info.plist (CFBundleIdentifier = com.codexhost.shell) and seal bundle resources so
   // macOS usernotificationsd matches the signing identifier instead of the linker-signed binary name.
-  execFileSync("/usr/bin/codesign", ["--force", "--sign", identity, appPath], {
-    stdio: "pipe",
-  });
-  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath], {
+  if (identity === "-") {
+    execFile("/usr/bin/codesign", ["--force", "--sign", identity, appPath], {
+      stdio: "pipe",
+    });
+  } else {
+    const executablePath = path.join(appPath, "Contents", "MacOS", "CodexHost");
+    const signingArgs = [
+      "--force",
+      "--options",
+      "runtime",
+      "--timestamp",
+      "--entitlements",
+      MACOS_APP_ENTITLEMENTS_PATH,
+      "--sign",
+      identity,
+    ];
+    execFile("/usr/bin/codesign", [...signingArgs, executablePath], {
+      stdio: "pipe",
+    });
+    execFile("/usr/bin/codesign", [...signingArgs, appPath], {
+      stdio: "pipe",
+    });
+  }
+  execFile("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath], {
     stdio: "pipe",
   });
 }

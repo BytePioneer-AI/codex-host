@@ -2546,7 +2546,7 @@ it("inherits proxy, CA, and runtime environment variables into bridged MCP proce
     ALL_PROXY: "socks5://127.0.0.1:7897",
     NO_PROXY: "127.0.0.1,localhost,::1",
     http_proxy: "http://127.0.0.1:7897",
-    https_proxy: "http://127.0.0.1:7897",
+    https_proxy: process.platform === "win32" ? "http://127.0.0.1:9999" : "http://127.0.0.1:7897",
     all_proxy: "socks5://127.0.0.1:7897",
     no_proxy: "127.0.0.1,localhost,::1",
     NODE_USE_ENV_PROXY: "1",

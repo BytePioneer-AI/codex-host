@@ -135,11 +135,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install desktop-shell JS build tools (without Electron binary)
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm --prefix apps/desktop-shell ci --prefer-offline
+
       - name: Build TypeScript prerequisites
         run: npm run build:typescript
 
       - name: Build Renderer
         run: npm run build:renderer
+
+      - name: Build desktop-shell JS
+        run: node apps/desktop-shell/scripts/build.mjs --js-only
 
       - name: Build shared JS release bundle
         run: node scripts/release/build-shared-js.mjs --output build/shared-js --skip-prereqs
@@ -208,7 +216,6 @@ jobs:
         with:
           workspaces: |
             . -> target
-            apps/desktop-shell/src-tauri -> target
           shared-key: release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
           cache-on-failure: false
@@ -229,6 +236,78 @@ jobs:
         with:
           name: release-shared-js
           path: build/shared-js
+
+      - name: Resolve pinned Electron runtime skeleton metadata
+        id: electron-runtime
+        if: runner.os != 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync("scripts/release/electron-runtime-config.json", "utf8"));
+            const map = { "macos-arm64": "darwin-arm64", "macos-x64": "darwin-x64", "windows-x64": "win32-x64", "windows-arm64": "win32-arm64" };
+            const key = map[process.env.TARGET];
+            const entry = cfg.targets[key];
+            const tag = `${cfg.releaseTagPrefix || "electron-runtime-v"}${cfg.runtimeVersion}`;
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `runtime_version=${cfg.runtimeVersion}\n`);
+            fs.appendFileSync(out, `runtime_key=${key}\n`);
+            fs.appendFileSync(out, `release_tag=${tag}\n`);
+            fs.appendFileSync(out, `asset_name=${entry.assetName}\n`);
+            fs.appendFileSync(out, `archive_format=${entry.archiveFormat}\n`);
+          '
+
+      - name: Cache Electron runtime skeleton archive
+        if: runner.os != 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: .codexhost/release-cache/electron-runtime/${{ steps.electron-runtime.outputs.runtime_version }}
+          key: electron-runtime-${{ steps.electron-runtime.outputs.runtime_version }}-${{ steps.electron-runtime.outputs.runtime_key }}
+
+      - name: Fetch and unpack prebuilt Electron runtime skeleton
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUNTIME_VERSION: ${{ steps.electron-runtime.outputs.runtime_version }}
+          RUNTIME_KEY: ${{ steps.electron-runtime.outputs.runtime_key }}
+          RELEASE_TAG: ${{ steps.electron-runtime.outputs.release_tag }}
+          ASSET_NAME: ${{ steps.electron-runtime.outputs.asset_name }}
+          ARCHIVE_FORMAT: ${{ steps.electron-runtime.outputs.archive_format }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          CACHE_DIR=".codexhost/release-cache/electron-runtime/${RUNTIME_VERSION}"
+          EXTRACT_DIR="build/electron-runtime/${TARGET}"
+          MANIFEST_NAME="desktop-shell-runtime-${RUNTIME_KEY}.json"
+          mkdir -p "$CACHE_DIR" "$EXTRACT_DIR"
+          if [[ ! -s "${CACHE_DIR}/${ASSET_NAME}" || ! -s "${CACHE_DIR}/${MANIFEST_NAME}" ]]; then
+            gh release download "$RELEASE_TAG" \
+              --repo "${{ github.repository }}" \
+              --pattern "$ASSET_NAME" \
+              --pattern "$MANIFEST_NAME" \
+              --dir "$CACHE_DIR" \
+              --clobber
+          fi
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const bytes = fs.readFileSync(process.argv[2]);
+            const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+            if (bytes.length !== manifest.size || sha256 !== manifest.sha256) {
+              throw new Error(`Electron runtime integrity mismatch for ${process.argv[2]}`);
+            }
+          ' "${CACHE_DIR}/${MANIFEST_NAME}" "${CACHE_DIR}/${ASSET_NAME}"
+          cp "${CACHE_DIR}/${MANIFEST_NAME}" "${EXTRACT_DIR}/desktop-shell-runtime.json"
+          if [[ "$ARCHIVE_FORMAT" == "tar.gz" ]]; then
+            /usr/bin/tar -xzf "${CACHE_DIR}/${ASSET_NAME}" -C "$EXTRACT_DIR"
+          elif [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+            /c/Windows/System32/tar.exe -xf "${CACHE_DIR}/${ASSET_NAME}" -C "$EXTRACT_DIR"
+          else
+            unzip -q "${CACHE_DIR}/${ASSET_NAME}" -d "$EXTRACT_DIR"
+          fi
 
       - name: Import macOS signing certificate
         if: runner.os == 'macOS'
@@ -321,10 +400,13 @@ jobs:
           npm run release:package --
           --target ${{ matrix.target }}
           --reuse-shared-js build/shared-js
+          --electron-runtime-dir build/electron-runtime/${{ matrix.target }}
 
       - name: Build npm package from installer outputs
         if: runner.os != 'Linux'
         shell: bash
+        env:
+          CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY: "1"
         run: >
           npm run release:npm --
           --target ${{ matrix.target }}
@@ -332,6 +414,7 @@ jobs:
           --pack
           --skip-build
           --reuse-shared-js build/shared-js
+          --electron-runtime-manifest build/electron-runtime/${{ matrix.target }}/desktop-shell-runtime.json
 
       - name: Setup cargo-zigbuild
         if: runner.os == 'Linux'

@@ -9,6 +9,7 @@ const root = path.resolve(import.meta.dirname, "..");
 
 export const vitestInclude = [
   "packages/**/test/**/*.test.ts",
+  "apps/desktop-shell/test/**/*.test.ts",
   "tests/integration/**/*.test.ts",
   "apps/web-ui/packages/api/session-controller/test/archived-query.test.ts",
   "apps/web-ui/packages/api/session-controller/test/prompt-delivery.test.ts",

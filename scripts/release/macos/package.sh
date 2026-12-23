@@ -69,7 +69,20 @@ rm -f "$DMG_PATH"
 mkdir -p "$CONTENTS/MacOS" "$RESOURCES" "$OUTPUT_DIRECTORY"
 
 cp "$PAYLOAD_ROOT/bin/codexhost" "$CONTENTS/MacOS/codexhost"
-cp -R "$PAYLOAD_ROOT/libexec" "$RESOURCES/libexec"
+mkdir -p "$RESOURCES/libexec"
+for entry in "$PAYLOAD_ROOT/libexec"/*; do
+  [[ -e "$entry" || -L "$entry" ]] || continue
+  base="$(basename "$entry")"
+  if [[ "$base" == "CodexHost.app" ]]; then
+    # Use ditto so nested Electron .framework relative symlinks remain intact.
+    mkdir -p "$CONTENTS/Helpers"
+    /usr/bin/ditto "$entry" "$CONTENTS/Helpers/CodexHost.app"
+    chmod 755 "$CONTENTS/Helpers/CodexHost.app/Contents/MacOS/CodexHost"
+    /usr/bin/plutil -lint "$CONTENTS/Helpers/CodexHost.app/Contents/Info.plist" >/dev/null
+  else
+    /usr/bin/ditto "$entry" "$RESOURCES/libexec/$base"
+  fi
+done
 cp -R "$PAYLOAD_ROOT/runtime" "$RESOURCES/runtime"
 cp -R "$PAYLOAD_ROOT/app" "$RESOURCES/app"
 cp -R "$PAYLOAD_ROOT/licenses" "$RESOURCES/licenses"
@@ -80,14 +93,7 @@ chmod 755 \
   "$RESOURCES/libexec/codexhost-updater" \
   "$RESOURCES/runtime/node"
 
-# Move the embedded desktop shell bundle into Contents/Helpers so strict
-# macOS deep signing accepts the nested app bundle.
-if [[ -d "$RESOURCES/libexec/CodexHost.app" ]]; then
-  mkdir -p "$CONTENTS/Helpers"
-  mv "$RESOURCES/libexec/CodexHost.app" "$CONTENTS/Helpers/CodexHost.app"
-  chmod 755 "$CONTENTS/Helpers/CodexHost.app/Contents/MacOS/CodexHost"
-  /usr/bin/plutil -lint "$CONTENTS/Helpers/CodexHost.app/Contents/Info.plist" >/dev/null
-elif [[ -f "$PAYLOAD_ROOT/libexec/codexhost-shell" ]]; then
+if [[ -f "$RESOURCES/libexec/codexhost-shell" ]]; then
   chmod 755 "$RESOURCES/libexec/codexhost-shell"
 fi
 
@@ -189,6 +195,8 @@ PLIST
 SIGN_IDENTITY="${CODEXHOST_MACOS_SIGN_IDENTITY:--}"
 ENTITLEMENTS_NODE="$SCRIPT_DIR/entitlements-node.plist"
 ENTITLEMENTS_APP="$SCRIPT_DIR/entitlements-app.plist"
+ENTITLEMENTS_ELECTRON="$SCRIPT_DIR/entitlements-electron.plist"
+ENTITLEMENTS_ELECTRON_HELPER="$SCRIPT_DIR/entitlements-electron-helper.plist"
 
 codesign_library() {
   local target="$1"
@@ -246,8 +254,38 @@ codesign_executable "$RESOURCES/runtime/node" "$ENTITLEMENTS_NODE"
 codesign_executable "$RESOURCES/libexec/codexhost-shim"
 codesign_executable "$RESOURCES/libexec/codexhost-updater"
 if [[ -d "$CONTENTS/Helpers/CodexHost.app" ]]; then
-  codesign_executable "$CONTENTS/Helpers/CodexHost.app/Contents/MacOS/CodexHost" "$ENTITLEMENTS_APP"
-  codesign_executable "$CONTENTS/Helpers/CodexHost.app" "$ENTITLEMENTS_APP"
+  SHELL_APP="$CONTENTS/Helpers/CodexHost.app"
+  # Bottom-up deep signing for the nested Electron bundle:
+  # 1. Native libraries (.dylib / .so / .node)
+  while IFS= read -r -d '' shell_lib; do
+    codesign_library "$shell_lib"
+  done < <(find "$SHELL_APP" -type f \( -name '*.dylib' -o -name '*.so' -o -name '*.node' \) -print0 | LC_ALL=C sort -z)
+
+  # 2. Standalone executables nested inside Frameworks (e.g. chrome_crashpad_handler, ShipIt)
+  if [[ -d "$SHELL_APP/Contents/Frameworks" ]]; then
+    while IFS= read -r -d '' fw_helper; do
+      codesign_executable "$fw_helper" "$ENTITLEMENTS_ELECTRON_HELPER"
+    done < <(
+      find "$SHELL_APP/Contents/Frameworks" -type f \
+        \( -name 'chrome_crashpad_handler' -o -name 'ShipIt' -o -path '*.framework/*/Helpers/*' \) \
+        -print0 | LC_ALL=C sort -z
+    )
+
+    # 3. Nested .framework bundles (deepest first)
+    while IFS= read -r -d '' framework_bundle; do
+      codesign_library "$framework_bundle"
+    done < <(find "$SHELL_APP/Contents/Frameworks" -type d -name '*.framework' -print0 | LC_ALL=C sort -z -r)
+
+    # 4. Helper app bundles (*Helper*.app)
+    while IFS= read -r -d '' helper_app; do
+      codesign_executable "$helper_app" "$ENTITLEMENTS_ELECTRON_HELPER"
+    done < <(find "$SHELL_APP/Contents/Frameworks" -maxdepth 1 -type d -name '*Helper*.app' -print0 | LC_ALL=C sort -z)
+  fi
+
+  # 5. Main CodexHost.app executable and bundle with Electron entitlements
+  codesign_executable "$SHELL_APP/Contents/MacOS/CodexHost" "$ENTITLEMENTS_ELECTRON"
+  codesign_executable "$SHELL_APP" "$ENTITLEMENTS_ELECTRON"
+  /usr/bin/codesign --verify --deep --strict "$SHELL_APP"
 elif [[ -f "$RESOURCES/libexec/codexhost-shell" ]]; then
   codesign_executable "$RESOURCES/libexec/codexhost-shell" "$ENTITLEMENTS_APP"
 fi

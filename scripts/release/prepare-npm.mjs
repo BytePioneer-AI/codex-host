@@ -18,25 +18,36 @@ import { pathToFileURL } from "node:url";
 import { isHostChunk, validateHostChunks } from "./host-chunks.mjs";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
+  buildDesktopShellRuntimeManifest,
+  DESKTOP_SHELL_REQUIRED_APP_PATHS,
+  ELECTRON_RUNTIME_APP_DIR_RELATIVE,
+  ELECTRON_RUNTIME_MANIFEST_RELATIVE,
+  electronRuntimeTargetKey,
+  isDesktopShellAppResource,
+  isForbiddenNpmDesktopBinary,
+  validateDesktopShellRuntimeManifest,
+  WINDOWS_SHELL_DIR_RELATIVE,
+} from "./electron-runtime.mjs";
+import {
   isPreinstalledHarnessPluginSharedChunk,
   preinstalledHarnessPluginPaths,
   validatePreinstalledHarnessPluginSharedChunks,
 } from "./harness-plugins-metadata.mjs";
 import { linuxGlibcCargoArguments, stripLinuxDebugInfo } from "./linux-glibc.mjs";
-import {
-  MACOS_APP_ENTITLEMENTS_PATH,
-  MACOS_SHELL_APP_RELATIVE,
-  MACOS_SHELL_BUNDLE_PATHS,
-  signMacosShellBundle,
-  stageMacosShellBundle,
-} from "./macos-shell-bundle.mjs";
+import { MACOS_APP_ENTITLEMENTS_PATH } from "./macos-shell-bundle.mjs";
 import {
   NPM_PACKAGE_NAME,
   NPM_PLATFORM_PACKAGE_NAMES,
   npmPlatformPackageName,
   npmTarballFileName,
 } from "./npm-artifacts.mjs";
-import { stageAppFromPayload, stageSharedJs } from "./shared-js.mjs";
+import {
+  stageAppFromPayload,
+  stageDesktopShellAssets,
+  stageDesktopShellFromCheckout,
+  stageSharedJs,
+} from "./shared-js.mjs";
+import { existsSync } from "node:fs";
 import { hostReleaseTarget, npmReleaseUsage, releaseTargetForHost } from "./targets.mjs";
 
 export { NPM_PACKAGE_NAME, NPM_PLATFORM_PACKAGE_NAMES, npmPlatformPackageName, npmTarballFileName };
@@ -221,20 +232,12 @@ export function npmReleaseBuildCommands(
         ...(target.hostPlatform === "win32" ? ["--package", "codexhost-screenshot"] : []),
       ],
     },
-    ...(target.hostPlatform !== "linux"
+    ...(target.hostPlatform !== "linux" && !skipJsBuild
       ? [
           {
-            label: "Desktop shell release build",
-            command: "cargo",
-            args: [
-              "build",
-              "--manifest-path",
-              "apps/desktop-shell/src-tauri/Cargo.toml",
-              "--release",
-              "--locked",
-              "--target",
-              target.rustTarget,
-            ],
+            label: "Desktop shell JS build",
+            command: nodePath,
+            args: ["apps/desktop-shell/scripts/build.mjs", "--js-only"],
           },
         ]
       : []),
@@ -314,11 +317,9 @@ export function expectedNpmPackagePaths(target) {
     ...(target.hostPlatform === "win32"
       ? ["libexec/codexhost-node-repl.exe", "libexec/codexhost-screenshot.exe"]
       : []),
-    ...(target.hostPlatform === "darwin"
-      ? MACOS_SHELL_BUNDLE_PATHS
-      : target.hostPlatform !== "linux"
-        ? [`libexec/codexhost-shell${target.executableSuffix}`]
-        : []),
+    ...(target.hostPlatform !== "linux"
+      ? [ELECTRON_RUNTIME_MANIFEST_RELATIVE, ...DESKTOP_SHELL_REQUIRED_APP_PATHS]
+      : []),
     `libexec/codexhost-updater${target.executableSuffix}`,
     "app/codexhost-distribution.json",
     "app/console-server.mjs",
@@ -1124,19 +1125,34 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   const expected = expectedNpmPackagePaths(target);
   const files = await walkFiles(packageRoot);
   const actual = files.map((file) => file.relative).sort();
+  const forbiddenBinaries = actual.filter((relative) => isForbiddenNpmDesktopBinary(relative));
+  if (forbiddenBinaries.length > 0) {
+    throw new Error(
+      `npm package must not embed desktop shell binaries: ${forbiddenBinaries.join(", ")}`,
+    );
+  }
   const missing = expected.filter((relative) => !actual.includes(relative));
   const extra = actual.filter(
     (relative) =>
       !expected.includes(relative) &&
       !isWebResource(relative, target) &&
       !isHostChunk(relative) &&
-      !isPreinstalledHarnessPluginSharedChunk(relative),
+      !isPreinstalledHarnessPluginSharedChunk(relative) &&
+      !isDesktopShellAppResource(relative, target),
   );
   if (missing.length > 0) {
     throw new Error(`npm package is missing files: ${missing.join(", ")}`);
   }
   if (extra.length > 0) {
     throw new Error(`npm package contains non-allowlist files: ${extra.join(", ")}`);
+  }
+  if (target.hostPlatform !== "linux") {
+    const runtimeManifestPath = path.join(
+      packageRoot,
+      ...ELECTRON_RUNTIME_MANIFEST_RELATIVE.split("/"),
+    );
+    const runtimeManifest = JSON.parse(await readFile(runtimeManifestPath, "utf8"));
+    validateDesktopShellRuntimeManifest(runtimeManifest, electronRuntimeTargetKey(target));
   }
   await validateHostChunks(packageRoot, actual);
   await validatePreinstalledHarnessPluginSharedChunks({
@@ -1196,6 +1212,7 @@ export function parseNpmReleaseArguments(
   let skipBuild = false;
   let reuseSharedJs;
   let reusePayload;
+  let electronRuntimeManifest;
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
     if (argument === "--help" || argument === "-h") return { help: true };
@@ -1267,6 +1284,23 @@ export function parseNpmReleaseArguments(
       if (!reusePayload) throw new Error("--reuse-payload requires a value");
       continue;
     }
+    if (argument === "--electron-runtime-manifest") {
+      if (electronRuntimeManifest !== undefined) {
+        throw new Error("--electron-runtime-manifest may only be provided once");
+      }
+      electronRuntimeManifest = arguments_[index + 1];
+      if (!electronRuntimeManifest) throw new Error("--electron-runtime-manifest requires a value");
+      index += 1;
+      continue;
+    }
+    if (argument.startsWith("--electron-runtime-manifest=")) {
+      if (electronRuntimeManifest !== undefined) {
+        throw new Error("--electron-runtime-manifest may only be provided once");
+      }
+      electronRuntimeManifest = argument.slice("--electron-runtime-manifest=".length);
+      if (!electronRuntimeManifest) throw new Error("--electron-runtime-manifest requires a value");
+      continue;
+    }
     throw new Error(`unknown npm release option: ${argument}`);
   }
 
@@ -1278,7 +1312,16 @@ export function parseNpmReleaseArguments(
     targetName === undefined
       ? hostReleaseTarget(hostPlatform, hostArch)
       : releaseTargetForHost(targetName, hostPlatform);
-  return { help: false, target, version, pack, skipBuild, reuseSharedJs, reusePayload };
+  return {
+    help: false,
+    target,
+    version,
+    pack,
+    skipBuild,
+    reuseSharedJs,
+    reusePayload,
+    electronRuntimeManifest,
+  };
 }
 
 export async function resolveNpmPackageVersion(root, explicitVersion) {
@@ -1359,10 +1402,6 @@ export async function signMacosNpmPackage({
       { stdio: "pipe" },
     );
   }
-  signMacosShellBundle(path.join(packageRoot, MACOS_SHELL_APP_RELATIVE), {
-    signIdentity: identity,
-    execFile,
-  });
   execFile(
     "/usr/bin/codesign",
     [
@@ -1381,6 +1420,25 @@ export async function signMacosNpmPackage({
   return { signed: true };
 }
 
+async function writeNpmDesktopShellRuntimeManifest({
+  packageRoot,
+  target,
+  electronRuntimeManifest,
+  requireIntegrity,
+}) {
+  const targetKey = electronRuntimeTargetKey(target);
+  let manifest;
+  if (electronRuntimeManifest) {
+    const raw = JSON.parse(await readFile(path.resolve(electronRuntimeManifest), "utf8"));
+    manifest = validateDesktopShellRuntimeManifest(raw, targetKey);
+  } else {
+    manifest = buildDesktopShellRuntimeManifest(target, { requireIntegrity });
+  }
+  const destination = path.join(packageRoot, ...ELECTRON_RUNTIME_MANIFEST_RELATIVE.split("/"));
+  await mkdir(path.dirname(destination), { recursive: true });
+  await writeFile(destination, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+}
+
 export async function prepareNpmPackage({
   target,
   version,
@@ -1389,6 +1447,8 @@ export async function prepareNpmPackage({
   skipJsBuild = false,
   reuseSharedJs,
   reusePayload,
+  electronRuntimeManifest = process.env.CODEXHOST_ELECTRON_RUNTIME_MANIFEST,
+  requireRuntimeIntegrity = process.env.CODEXHOST_REQUIRE_ELECTRON_RUNTIME_INTEGRITY === "1",
 }) {
   if (target.hostPlatform !== process.platform) {
     throw new Error(
@@ -1446,32 +1506,6 @@ export async function prepareNpmPackage({
     "npm Updater",
     true,
   );
-  if (target.hostPlatform !== "linux") {
-    const shellOutput = path.join(
-      root,
-      "apps",
-      "desktop-shell",
-      "src-tauri",
-      "target",
-      target.rustTarget,
-      "release",
-    );
-    if (target.hostPlatform === "darwin") {
-      await stageMacosShellBundle({
-        sourceExecutable: path.join(shellOutput, `codexhost-shell${target.executableSuffix}`),
-        iconSource: path.join(root, "apps/desktop-shell/src-tauri/icons/AppIcon.icns"),
-        destinationRoot: packageRoot,
-        version: packageVersion,
-      });
-    } else {
-      await copyReleaseFile(
-        path.join(shellOutput, `codexhost-shell${target.executableSuffix}`),
-        path.join(packageRoot, "libexec", `codexhost-shell${target.executableSuffix}`),
-        "npm Desktop shell",
-        true,
-      );
-    }
-  }
   if (target.hostPlatform === "linux") stripLinuxDebugInfo({ packageRoot });
 
   if (reuseSharedJs) {
@@ -1552,6 +1586,67 @@ export async function prepareNpmPackage({
     await writeThirdPartyNotices(root, packageRoot);
   }
 
+  // Lightweight desktop-shell JS assets + runtime manifest (never Electron binaries).
+  if (target.hostPlatform !== "linux") {
+    const npmDesktopShellDir = path.join(
+      packageRoot,
+      ...ELECTRON_RUNTIME_APP_DIR_RELATIVE.split("/"),
+    );
+    if (!existsSync(path.join(npmDesktopShellDir, "main.cjs"))) {
+      let stagedFromPayload = false;
+      if (reusePayload) {
+        const resolvedPayload = path.resolve(root, reusePayload);
+        const payloadShellCandidates = [
+          path.join(
+            resolvedPayload,
+            "libexec",
+            "CodexHost.app",
+            "Contents",
+            "Resources",
+            "app",
+            "shell",
+          ),
+          path.join(
+            resolvedPayload,
+            ...WINDOWS_SHELL_DIR_RELATIVE.split("/"),
+            "resources",
+            "app",
+            "shell",
+          ),
+        ];
+        const payloadShellDir = payloadShellCandidates.find((dir) =>
+          existsSync(path.join(dir, "main.cjs")),
+        );
+        if (payloadShellDir) {
+          await stageDesktopShellAssets({
+            sourceDir: payloadShellDir,
+            destinationDir: npmDesktopShellDir,
+            includeRuntimeInstaller: false,
+          });
+          await copyReleaseFile(
+            path.join(root, "apps", "desktop-shell", "runtime-installer.mjs"),
+            path.join(npmDesktopShellDir, "runtime-installer.mjs"),
+            "desktop-shell runtime-installer.mjs",
+          );
+          stagedFromPayload = true;
+        }
+      }
+      if (!stagedFromPayload) {
+        await stageDesktopShellFromCheckout({
+          repositoryRoot: root,
+          destinationDir: npmDesktopShellDir,
+          includeRuntimeInstaller: true,
+        });
+      }
+    }
+    await writeNpmDesktopShellRuntimeManifest({
+      packageRoot,
+      target,
+      electronRuntimeManifest,
+      requireIntegrity: requireRuntimeIntegrity,
+    });
+  }
+
   await writeFile(
     path.join(packageRoot, "package.json"),
     `${JSON.stringify(createNpmPackageManifest({ version: packageVersion, target }), null, 2)}\n`,
@@ -1612,6 +1707,7 @@ export async function runNpmReleaseCli(arguments_) {
     skipBuild: parsed.skipBuild,
     reuseSharedJs: parsed.reuseSharedJs,
     reusePayload: parsed.reusePayload,
+    electronRuntimeManifest: parsed.electronRuntimeManifest,
   });
   console.log(`package=${prepared.packageRoot}`);
   console.log(`version=${prepared.version}`);

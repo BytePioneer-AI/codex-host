@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "runtimeVersion": "45.8.2-1",
+  "electronVersion": "45.8.2",
+  "releaseTagPrefix": "electron-runtime-v",
+  "r2Prefix": "releases/electron-runtime",
+  "githubRepo": "BytePioneer-AI/codex-host",
+  "cnbRepo": "BytePioneer-AI/codex-host",
+  "r2Origin": "https://dl.chost.dev",
+  "targets": {
+    "darwin-arm64": {
+      "releaseTargetId": "macos-arm64",
+      "electronZip": "electron-v45.8.2-darwin-arm64.zip",
+      "assetName": "codexhost-electron-runtime-45.8.2-1-darwin-arm64.tar.gz",
+      "archiveFormat": "tar.gz",
+      "bundleRoot": "CodexHost.app",
+      "executableRelativePath": "CodexHost.app/Contents/MacOS/CodexHost",
+      "size": 0,
+      "sha256": ""
+    },
+    "darwin-x64": {
+      "releaseTargetId": "macos-x64",
+      "electronZip": "electron-v45.8.2-darwin-x64.zip",
+      "assetName": "codexhost-electron-runtime-45.8.2-1-darwin-x64.tar.gz",
+      "archiveFormat": "tar.gz",
+      "bundleRoot": "CodexHost.app",
+      "executableRelativePath": "CodexHost.app/Contents/MacOS/CodexHost",
+      "size": 0,
+      "sha256": ""
+    },
+    "win32-x64": {
+      "releaseTargetId": "windows-x64",
+      "electronZip": "electron-v45.8.2-win32-x64.zip",
+      "assetName": "codexhost-electron-runtime-45.8.2-1-win32-x64.zip",
+      "archiveFormat": "zip",
+      "bundleRoot": "codexhost-shell",
+      "executableRelativePath": "codexhost-shell/codexhost-shell.exe",
+      "size": 0,
+      "sha256": ""
+    },
+    "win32-arm64": {
+      "releaseTargetId": "windows-arm64",
+      "electronZip": "electron-v45.8.2-win32-arm64.zip",
+      "assetName": "codexhost-electron-runtime-45.8.2-1-win32-arm64.zip",
+      "archiveFormat": "zip",
+      "bundleRoot": "codexhost-shell",
+      "executableRelativePath": "codexhost-shell/codexhost-shell.exe",
+      "size": 0,
+      "sha256": ""
+    }
+  }
+}

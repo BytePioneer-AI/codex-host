@@ -1,12 +1,28 @@
 import { expectedWebPaths, isWebResource, webBuildCommand } from "./web-resources.mjs";
 import { spawn } from "node:child_process";
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { isHostChunk, validateHostChunks } from "./host-chunks.mjs";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
+import {
+  isInstallerDesktopShellPath,
+  WINDOWS_SHELL_DIR_RELATIVE,
+  WINDOWS_SHELL_EXECUTABLE_RELATIVE,
+} from "./electron-runtime.mjs";
 import {
   isPreinstalledHarnessPluginSharedChunk,
   preinstalledHarnessPluginPaths,
@@ -17,9 +33,19 @@ import {
   stripLinuxDebugInfo,
   verifyLinuxGlibcBaseline,
 } from "./linux-glibc.mjs";
-import { MACOS_SHELL_BUNDLE_PATHS, stageMacosShellBundle } from "./macos-shell-bundle.mjs";
+import {
+  copyMacosAppBundle,
+  createMacosShellInfoPlist,
+  MACOS_SHELL_APP_RELATIVE,
+  MACOS_SHELL_BUNDLE_PATHS,
+  signMacosShellBundle,
+} from "./macos-shell-bundle.mjs";
 import { ensureNodeArchive, extractNodeRuntime } from "./node-runtime.mjs";
-import { stageSharedJs } from "./shared-js.mjs";
+import {
+  stageDesktopShellAssets,
+  stageDesktopShellFromCheckout,
+  stageSharedJs,
+} from "./shared-js.mjs";
 import { parseReleaseArguments, releaseUsage } from "./targets.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -182,21 +208,13 @@ export function releaseBuildCommands(
       ],
     },
     // Linux releases have no native Desktop shell; Web and Codex Desktop remain the interfaces.
-    ...(target.hostPlatform === "linux"
+    ...(target.hostPlatform === "linux" || skipJsBuild
       ? []
       : [
           {
-            label: "Desktop shell release build",
-            command: "cargo",
-            args: [
-              "build",
-              "--manifest-path",
-              "apps/desktop-shell/src-tauri/Cargo.toml",
-              "--release",
-              "--locked",
-              "--target",
-              target.rustTarget,
-            ],
+            label: "Desktop shell JS build",
+            command: nodePath,
+            args: ["apps/desktop-shell/scripts/build.mjs", "--js-only"],
           },
         ]),
   ];
@@ -356,7 +374,13 @@ export function expectedPayloadPaths(target) {
       ? MACOS_SHELL_BUNDLE_PATHS
       : target.hostPlatform === "linux"
         ? []
-        : [`libexec/codexhost-shell${target.executableSuffix}`]),
+        : [
+            WINDOWS_SHELL_EXECUTABLE_RELATIVE,
+            `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/bootstrap.cjs`,
+            `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/shell/main.cjs`,
+            `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/shell/preload/main-preload.cjs`,
+            `${WINDOWS_SHELL_DIR_RELATIVE}/resources/app/shell/preload/extension-window-preload.cjs`,
+          ]),
     `libexec/codexhost-updater${target.executableSuffix}`,
     `runtime/node${target.executableSuffix}`,
     "app/codexhost-distribution.json",
@@ -400,7 +424,39 @@ export function expectedPayloadPaths(target) {
   return paths.sort();
 }
 
-async function walkFiles(root, current = root) {
+function isPathInside(rootDir, candidatePath) {
+  const relative = path.relative(rootDir, candidatePath);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+async function validateMacosShellSymlink(payloadRoot, absoluteLinkPath, relativeLinkPath) {
+  const linkTarget = await readlink(absoluteLinkPath);
+  if (path.isAbsolute(linkTarget)) {
+    throw new Error(`release Payload contains an absolute symbolic link: ${relativeLinkPath}`);
+  }
+  const bundleRoot = path.resolve(payloadRoot, ...MACOS_SHELL_APP_RELATIVE.split("/"));
+  const resolvedLexical = path.resolve(path.dirname(absoluteLinkPath), linkTarget);
+  if (!isPathInside(bundleRoot, resolvedLexical)) {
+    throw new Error(
+      `release Payload symbolic link escapes ${MACOS_SHELL_APP_RELATIVE}: ${relativeLinkPath}`,
+    );
+  }
+  let realBundleRoot;
+  let realTarget;
+  try {
+    realBundleRoot = await realpath(bundleRoot);
+    realTarget = await realpath(absoluteLinkPath);
+  } catch {
+    throw new Error(`release Payload contains a broken symbolic link: ${relativeLinkPath}`);
+  }
+  if (!isPathInside(realBundleRoot, realTarget)) {
+    throw new Error(
+      `release Payload symbolic link escapes ${MACOS_SHELL_APP_RELATIVE}: ${relativeLinkPath}`,
+    );
+  }
+}
+
+async function walkFiles(root, target, current = root) {
   const entries = await readdir(current, { withFileTypes: true });
   entries.sort((left, right) => left.name.localeCompare(right.name));
   const files = [];
@@ -408,9 +464,17 @@ async function walkFiles(root, current = root) {
     const absolute = path.join(current, entry.name);
     const relative = path.relative(root, absolute).split(path.sep).join("/");
     const metadata = await lstat(absolute);
-    if (metadata.isSymbolicLink())
+    if (metadata.isSymbolicLink()) {
+      if (
+        target?.hostPlatform === "darwin" &&
+        relative.startsWith(`${MACOS_SHELL_APP_RELATIVE}/`)
+      ) {
+        await validateMacosShellSymlink(root, absolute, relative);
+        continue;
+      }
       throw new Error(`release Payload contains a symbolic link: ${relative}`);
-    if (metadata.isDirectory()) files.push(...(await walkFiles(root, absolute)));
+    }
+    if (metadata.isDirectory()) files.push(...(await walkFiles(root, target, absolute)));
     else if (metadata.isFile()) files.push({ absolute, relative });
     else throw new Error(`release Payload contains a non-file: ${relative}`);
   }
@@ -419,7 +483,7 @@ async function walkFiles(root, current = root) {
 
 export async function validatePayload({ payloadRoot, target, root }) {
   const expected = expectedPayloadPaths(target);
-  const files = await walkFiles(payloadRoot);
+  const files = await walkFiles(payloadRoot, target);
   const actual = files.map((file) => file.relative).sort();
   const missing = expected.filter((relative) => !actual.includes(relative));
   const extra = actual.filter(
@@ -427,7 +491,8 @@ export async function validatePayload({ payloadRoot, target, root }) {
       !expected.includes(relative) &&
       !isWebResource(relative, target) &&
       !isHostChunk(relative) &&
-      !isPreinstalledHarnessPluginSharedChunk(relative),
+      !isPreinstalledHarnessPluginSharedChunk(relative) &&
+      !isInstallerDesktopShellPath(relative, target),
   );
   if (missing.length > 0)
     throw new Error(`release Payload is missing files: ${missing.join(", ")}`);
@@ -462,11 +527,85 @@ export async function validatePayload({ payloadRoot, target, root }) {
   return actual;
 }
 
+async function copyDirectoryTreeNoSymlinks(sourceDir, destinationDir, label) {
+  const stats = await lstat(sourceDir).catch((error) => {
+    throw new Error(`${label} is unavailable: ${error.message}`);
+  });
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(`${label} must be a regular directory: ${sourceDir}`);
+  }
+  await mkdir(destinationDir, { recursive: true });
+  const entries = await readdir(sourceDir, { withFileTypes: true });
+  entries.sort((left, right) => left.name.localeCompare(right.name));
+  for (const entry of entries) {
+    const src = path.join(sourceDir, entry.name);
+    const dst = path.join(destinationDir, entry.name);
+    const meta = await lstat(src);
+    if (meta.isSymbolicLink()) {
+      throw new Error(`${label} contains a symbolic link: ${entry.name}`);
+    }
+    if (meta.isDirectory()) {
+      await copyDirectoryTreeNoSymlinks(src, dst, label);
+    } else if (meta.isFile()) {
+      await copyFile(src, dst);
+      if (process.platform !== "win32" && (meta.mode & 0o111) !== 0) {
+        await chmod(dst, meta.mode & 0o777);
+      }
+    }
+  }
+}
+
+async function stageEmbeddedShellCode({ root, reuseSharedJs, destinationDir }) {
+  const sharedDesktopShell = reuseSharedJs
+    ? path.join(path.resolve(root, reuseSharedJs), "desktop-shell")
+    : null;
+  if (sharedDesktopShell && existsSync(sharedDesktopShell)) {
+    await stageDesktopShellAssets({
+      sourceDir: sharedDesktopShell,
+      destinationDir,
+      includeRuntimeInstaller: false,
+    });
+    return;
+  }
+  await stageDesktopShellFromCheckout({
+    repositoryRoot: root,
+    destinationDir,
+    includeRuntimeInstaller: false,
+  });
+}
+
+function resolveElectronRuntimeBundleSource(runtimeDir, target) {
+  if (!runtimeDir) {
+    throw new Error(
+      `Electron runtime skeleton directory is required for '${target.id}'; ` +
+        "pass --electron-runtime-dir <dir> or set CODEXHOST_ELECTRON_RUNTIME_DIR",
+    );
+  }
+  const resolved = path.resolve(runtimeDir);
+  if (target.hostPlatform === "darwin") {
+    if (path.basename(resolved) === "CodexHost.app" && existsSync(resolved)) {
+      return resolved;
+    }
+    const nested = path.join(resolved, "CodexHost.app");
+    if (existsSync(nested)) return nested;
+    throw new Error(`CodexHost.app skeleton not found under ${resolved}`);
+  }
+  const nestedWin = path.join(resolved, "codexhost-shell");
+  if (existsSync(path.join(nestedWin, "codexhost-shell.exe"))) {
+    return nestedWin;
+  }
+  if (existsSync(path.join(resolved, "codexhost-shell.exe"))) {
+    return resolved;
+  }
+  throw new Error(`codexhost-shell.exe skeleton not found under ${resolved}`);
+}
+
 export async function prepareReleasePayload({
   target,
   root = repositoryRoot,
   skipBuild = false,
   reuseSharedJs,
+  electronRuntimeDir = process.env.CODEXHOST_ELECTRON_RUNTIME_DIR,
 }) {
   if (target.hostPlatform !== process.platform) {
     throw new Error(
@@ -528,32 +667,37 @@ export async function prepareReleasePayload({
     "release Updater",
     true,
   );
-  const shellOutput = path.join(
-    root,
-    "apps",
-    "desktop-shell",
-    "src-tauri",
-    "target",
-    target.rustTarget,
-    "release",
-  );
   if (target.hostPlatform === "darwin") {
-    await stageMacosShellBundle({
-      sourceExecutable: path.join(shellOutput, `codexhost-shell${target.executableSuffix}`),
-      iconSource: path.join(root, "apps/desktop-shell/src-tauri/icons/AppIcon.icns"),
-      destinationRoot: payloadRoot,
-      version,
+    const skeletonApp = resolveElectronRuntimeBundleSource(electronRuntimeDir, target);
+    const destinationApp = path.join(payloadRoot, ...MACOS_SHELL_APP_RELATIVE.split("/"));
+    await copyMacosAppBundle(skeletonApp, destinationApp);
+    await stageEmbeddedShellCode({
+      root,
+      reuseSharedJs,
+      destinationDir: path.join(destinationApp, "Contents", "Resources", "app", "shell"),
     });
+    await writeFile(
+      path.join(destinationApp, "Contents", "Info.plist"),
+      createMacosShellInfoPlist(version),
+      "utf8",
+    );
+    signMacosShellBundle(destinationApp);
   } else if (target.hostPlatform === "linux") {
     stripLinuxDebugInfo({ packageRoot: payloadRoot });
     verifyLinuxGlibcBaseline({ packageRoot: payloadRoot });
   } else {
-    await copyReleaseFile(
-      path.join(shellOutput, `codexhost-shell${target.executableSuffix}`),
-      path.join(payloadRoot, "libexec", `codexhost-shell${target.executableSuffix}`),
-      "release Desktop shell",
-      true,
+    const skeletonDir = resolveElectronRuntimeBundleSource(electronRuntimeDir, target);
+    const destinationShellDir = path.join(payloadRoot, ...WINDOWS_SHELL_DIR_RELATIVE.split("/"));
+    await copyDirectoryTreeNoSymlinks(
+      skeletonDir,
+      destinationShellDir,
+      "Windows Electron runtime skeleton",
     );
+    await stageEmbeddedShellCode({
+      root,
+      reuseSharedJs,
+      destinationDir: path.join(destinationShellDir, "resources", "app", "shell"),
+    });
   }
 
   if (reuseSharedJs) {
@@ -675,8 +819,15 @@ export async function packageReleaseTarget({
   root = repositoryRoot,
   skipBuild = false,
   reuseSharedJs,
+  electronRuntimeDir = process.env.CODEXHOST_ELECTRON_RUNTIME_DIR,
 }) {
-  const prepared = await prepareReleasePayload({ target, root, skipBuild, reuseSharedJs });
+  const prepared = await prepareReleasePayload({
+    target,
+    root,
+    skipBuild,
+    reuseSharedJs,
+    electronRuntimeDir,
+  });
   const artifactName = `codexhost-${prepared.version}-${target.id}`;
   const artifactBase = path.join(prepared.outputRoot, artifactName);
   const artifactPath = `${artifactBase}${releaseArtifactExtension(target)}`;
@@ -751,6 +902,7 @@ export async function runReleaseCli(arguments_) {
     target: parsed.target,
     skipBuild: parsed.skipBuild,
     reuseSharedJs: parsed.reuseSharedJs,
+    electronRuntimeDir: parsed.electronRuntimeDir,
   });
   console.log(`payload=${result.payloadRoot}`);
   console.log(`artifact=${result.artifactPath}`);

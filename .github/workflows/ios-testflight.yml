@@ -17,16 +17,33 @@ on:
         description: "Archive, sign, and upload build to TestFlight"
         type: boolean
         default: false
+      runner:
+        description: "macOS runner label (fallback to macos-15-intel during arm64 capacity crunches)"
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-15-intel
+          - macos-15
 
 permissions:
   contents: read
 
 jobs:
   ios-shell:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select newest installed Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
 
       - name: Run CodexHostCore unit tests
         run: swift test --package-path apps/ios-shell/Core

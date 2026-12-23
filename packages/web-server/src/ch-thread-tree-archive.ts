@@ -26,6 +26,7 @@ export interface ChSessionArchiveHost {
   readonly workspaces: Workspaces;
   readonly tree: ChThreadTree;
   readonly threads: WebThreadStates;
+  readonly archiveOperations: Map<string, symbol>;
   readonly getRows: () => ReadonlyMap<string, ChThread>;
   readonly hasDraft: (id: string) => boolean;
   readonly isClosed: () => boolean;
@@ -78,16 +79,15 @@ export class ChSessionArchiveCoordinator {
   private readonly archiveChangesDuringConfirmation = new Map<string, boolean>();
   private readonly knownArchiveStateIds = new Set<string>();
   private archiveStateGeneration = 0;
-  private readonly archiveOperations = new Map<string, symbol>();
 
   constructor(private readonly ctx: ChSessionArchiveHost) {}
 
   deleteOperation(id: string): void {
-    this.archiveOperations.delete(id);
+    this.ctx.archiveOperations.delete(id);
   }
 
   clearOperations(): void {
-    this.archiveOperations.clear();
+    this.ctx.archiveOperations.clear();
   }
 
   invalidateConfirmed(): void {
@@ -243,7 +243,7 @@ export class ChSessionArchiveCoordinator {
     const id = this.ctx.resolveId(sessionId);
     if (scope !== undefined && scope !== "single" && scope !== "tree")
       throw new RpcError("session/archive-invalid", "Invalid archive scope.");
-    this.archiveOperations.delete(id);
+    this.ctx.archiveOperations.delete(id);
     let partialError: RpcError | undefined;
     try {
       if (scope === "single") {
@@ -269,7 +269,7 @@ export class ChSessionArchiveCoordinator {
             (outcome) =>
               outcome === "deleted" ||
               (this.ctx.workspaces.localArchivedSessionIds().includes(id) &&
-                !this.archiveOperations.has(id)),
+                !this.ctx.archiveOperations.has(id)),
           );
         } catch (error) {
           if (!(error instanceof RpcError) || error.code !== "session/archive-partial") throw error;
@@ -285,7 +285,7 @@ export class ChSessionArchiveCoordinator {
         details.parentArchived === true &&
         !(
           this.ctx.workspaces.localArchivedSessionIds().includes(id) &&
-          !this.archiveOperations.has(id)
+          !this.ctx.archiveOperations.has(id)
         )
       ) {
         const rest = { ...details };
@@ -491,7 +491,7 @@ export class ChSessionArchiveCoordinator {
   ): Promise<"archived" | "deleted" | "superseded"> {
     const id = this.ctx.resolveId(sessionId);
     const operation = Symbol();
-    this.archiveOperations.set(id, operation);
+    this.ctx.archiveOperations.set(id, operation);
     try {
       if (this.ctx.hasDraft(id))
         throw new RpcError(
@@ -513,7 +513,7 @@ export class ChSessionArchiveCoordinator {
           activity: [],
         });
       const owner = read?.ownership ?? (await this.ctx.readOwnership(id));
-      if (this.archiveOperations.get(id) !== operation) {
+      if (this.ctx.archiveOperations.get(id) !== operation) {
         return archived && !this.ctx.threads.hasHarness(id) ? "deleted" : "superseded";
       }
       let reply: unknown;
@@ -534,7 +534,7 @@ export class ChSessionArchiveCoordinator {
         if (error.message === `no rollout found for thread id ${id}`) {
           // Drain older catalog merges before the final, native-only confirmation.
           await this.ctx.waitForRefreshing();
-          if (this.archiveOperations.get(id) !== operation) throw error;
+          if (this.ctx.archiveOperations.get(id) !== operation) throw error;
           const confirmation = await this.ctx.host
             .request(THREAD_ARCHIVE_CONFIRM_METHOD, { threadId: id })
             .then((value) => threadArchiveConfirmResultSchema.safeParse(value))
@@ -542,7 +542,7 @@ export class ChSessionArchiveCoordinator {
           if (
             !confirmation?.success ||
             !confirmation.data.confirmed ||
-            this.archiveOperations.get(id) !== operation
+            this.ctx.archiveOperations.get(id) !== operation
           )
             throw error;
           this.ctx.updateArchive(id, true);
@@ -569,13 +569,13 @@ export class ChSessionArchiveCoordinator {
       // A failed read cannot reject an acknowledged mutation. Newer operations
       // and realtime notifications, however, supersede this completion.
       await this.ctx.waitForRefreshing();
-      if (this.archiveOperations.get(id) === operation) {
+      if (this.ctx.archiveOperations.get(id) === operation) {
         this.ctx.updateArchive(id, archived);
         return "archived";
       }
       return archived && !this.ctx.threads.hasHarness(id) ? "deleted" : "superseded";
     } finally {
-      if (this.archiveOperations.get(id) === operation) this.archiveOperations.delete(id);
+      if (this.ctx.archiveOperations.get(id) === operation) this.ctx.archiveOperations.delete(id);
     }
   }
 
@@ -597,14 +597,14 @@ export class ChSessionArchiveCoordinator {
           error.details.hostCode === -32600 &&
           error.message === `thread not loaded: ${id}`,
       );
-    if (!absent || this.archiveOperations.get(id) !== operation) return false;
+    if (!absent || this.ctx.archiveOperations.get(id) !== operation) return false;
     // Drain older catalog merges, then re-check the operation identity before concluding.
     await this.ctx.waitForRefreshing();
-    if (this.archiveOperations.get(id) !== operation) return false;
+    if (this.ctx.archiveOperations.get(id) !== operation) return false;
     try {
       const listed = await this.catalogBeyondFirstPageLists(id);
       // The scan is unbounded, so the operation identity is checked again after the last wait.
-      return !listed && this.archiveOperations.get(id) === operation;
+      return !listed && this.ctx.archiveOperations.get(id) === operation;
     } catch {
       return false;
     }

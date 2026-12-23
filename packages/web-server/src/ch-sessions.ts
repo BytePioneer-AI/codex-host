@@ -265,6 +265,7 @@ export class ChSessions {
   private refreshingArchiveChanges: Map<string, boolean> | undefined;
   private refreshingDeletedIds: Set<string> | undefined;
   private archiveRevision = 0;
+  private readonly archiveOperations = new Map<string, symbol>();
   private readonly archive: ChSessionArchiveCoordinator;
   private refreshingProjectAssignments: Map<string, string> | undefined;
   private readonly queueOperations = new Map<string, Promise<void>>();
@@ -366,6 +367,7 @@ export class ChSessions {
       workspaces,
       tree: this.tree,
       threads: this.threads,
+      archiveOperations: this.archiveOperations,
       getRows: () => this.rows,
       hasDraft: (id) => this.drafts.has(id),
       isClosed: () => this.closed,

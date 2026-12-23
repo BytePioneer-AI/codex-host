@@ -9,6 +9,7 @@ import type { ProcessActivitySummary } from "../contract/process-groups.ts";
  * @returns the secondary disclosure title.
  */
 export function processTitle(summary: ProcessActivitySummary, t: ChatViewSlotProps["t"]): string {
+  if (summary.browserOnly) return t("message.stepProcess.done.browserUse");
   const labels = summary.counts.slice(0, 3).map(({ kind, count }) => {
     if (kind !== "commands") return t(`message.stepProcess.done.${kind}`);
     return count === 1

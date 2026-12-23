@@ -44,6 +44,7 @@ import { registerOpenInNewWindowSidebarAction } from "./open-in-new-window-actio
 import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
+import { registerWorktreeSlots } from "./git/register-worktree.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
   createSessionSummaryIslandController,
@@ -890,6 +891,7 @@ export function apply(ctx: ClientContext): void {
         scope.uiWorkspace.openSession(targetSessionId);
       },
     };
+    registerWorktreeSlots(scope, ctx.sessions.list, openGitChanges);
     scope.slots.inject("conversation.session.header.utilities", () =>
       scope.slots.register(
         {

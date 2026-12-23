@@ -14,22 +14,15 @@ import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
-import {
-  DEFAULT_PEER_CAPABILITIES,
-  PeerEndpointError,
-  peerEndpoint,
-  resolveServerVersion,
-} from "./peer-manifest.ts";
-import { servePeerAttachments } from "./peer-attachments-http.ts";
+import { resolveServerVersion } from "./peer-manifest.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
-import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
-import { collectPeerShareOrigins, resolvePeerSelfOrigin } from "./peer-pairing.ts";
+import { peerPairingEnabled } from "./peer-pairing-http.ts";
+import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
 import { createPeerUpdateController } from "./peer-update-http.ts";
 import { PeerLatestReleaseCache } from "./peer-latest-release.ts";
-import { servePeerDelegation } from "./peer-delegation-http.ts";
+import { servePeerV1Request } from "./peer-v1-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
 import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
-import { servePeerWorkspaceFiles } from "./peer-workspace-files-http.ts";
 import { RemotePeerAttachments } from "./remote-peer-attachments.ts";
 import { RemotePeerWorkspaceFiles } from "./remote-peer-workspace-files.ts";
 import { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
@@ -99,6 +92,12 @@ import {
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
+import {
+  createLocalTerminalWorkspaceResolver,
+  PEER_TERMINALS_MUX_PATH,
+  upgradePeerTerminalsMux,
+} from "./peer-terminals-http.ts";
+import { RemotePeerTerminals } from "./remote-peer-terminals.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
@@ -484,11 +483,16 @@ const sessions = new ChSessions(
   (path) => listWorkspaceFileApplications(launcher, path),
   data.path("cache", SEARCH_INDEX_FILENAME),
 );
+const localTerminalWorkspace = createLocalTerminalWorkspaceResolver({
+  listLocalWorkspaces: () => workspaces.list(),
+  terminalWorkspaceRoot: (scopeId) => sessions.terminalWorkspaceRoot(scopeId),
+  ensureLocalWorkspaceRoot: (scopeId, signal) => sessions.ensureLocalWorkspaceRoot(scopeId, signal),
+});
 // The right Sidebar's DSH backend runs in this process; a failure disables the
 // panel without taking Web down.
 const dsh = await DshWebServices.open({
   workspaceRoot: resolve(values.workspace as string),
-  threadWorkspace: (id) => sessions.terminalWorkspaceRoot(id),
+  threadWorkspace: localTerminalWorkspace.resolve,
   fileWorkspace: (id) => sessions.fileWorkspaceRoot(id),
   ensureFileWorkspace: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
   ...(RELEASE_WEB
@@ -851,29 +855,43 @@ const peerPortForwardServer = new PeerPortForwardServer({
   },
 });
 peerManager.onChange = (hostId) => {
-  if (hostId !== undefined && peerManager.client(hostId)?.record.enabled !== true) {
-    peerPortForwardClient.closePeer(hostId);
+  if (hostId !== undefined) {
+    if (peerManager.client(hostId)?.record.enabled !== true) {
+      peerPortForwardClient.closePeer(hostId);
+    }
+    remoteTerminals.syncPeer(hostId);
   }
   stateVector.bumpMany(["catalogRev", "workspaceRev"]);
   remoteSessions.hostsChanged(hostId);
 };
 const previousPeerOnConnection = peerManager.onConnection;
 peerManager.onConnection = (hostId, online) => {
-  if (!online) peerPortForwardClient.closePeer(hostId);
+  if (!online) {
+    peerPortForwardClient.closePeer(hostId);
+    if (peerManager.client(hostId)?.state !== "connected") {
+      remoteTerminals.dropPeer(hostId);
+    }
+  }
   previousPeerOnConnection?.(hostId, online);
 };
 peerManager.onPeerRemoved = (hostId) => {
-  workspaces.removeRemoteHostOrder(hostId);
-  peerPortForwardClient.closePeer(hostId);
-  stateVector.bumpMany(["catalogRev", "workspaceRev"]);
+  try {
+    workspaces.removeRemoteHostOrder(hostId);
+  } finally {
+    peerPortForwardClient.closePeer(hostId);
+    remoteTerminals.dropPeer(hostId);
+    stateVector.bumpMany(["catalogRev", "workspaceRev"]);
+  }
 };
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);
+const remoteTerminals = new RemotePeerTerminals(remoteSessions);
 sessions.setRemoteFileSearch((sessionId, query, signal) =>
   remoteWorkspaceFiles.searchFiles(sessionId, query, signal),
 );
 streams.setFallback((endpoint, args, sink) => {
   if (remoteWorkspaceFiles.handleStream(endpoint, args, sink)) return true;
+  if (remoteTerminals.handleStream(endpoint, args, sink)) return true;
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
@@ -1199,133 +1217,32 @@ const server = createWebServer((request, response) => {
       return;
     }
     if (pathname.startsWith("/api/peer/v1/")) {
-      if (!requestAuth) {
-        response.writeHead(401).end();
-        return;
-      }
-      if (!trust.sameOrigin(request)) {
-        response.writeHead(403).end();
-        return;
-      }
-      const peerRoute = pathname.slice("/api/peer/v1/".length);
-      if (peerRoute === "peers" || peerRoute === "peers/ssh-prepare") {
-        await servePeerPairing(request, response, peerManager, peerRoute, requestAuth.credential);
-        return;
-      }
-      if (peerRoute === "update") {
-        await peerUpdateController.serve(request, response);
-        return;
-      }
-      const sendPeerJson = async (status: number, value: unknown): Promise<void> => {
-        const contentType = "application/json; charset=utf-8";
-        const compressed = await compressResponse(
-          Buffer.from(JSON.stringify(value)),
-          contentType,
-          request.headers["accept-encoding"],
-        );
-        if (response.destroyed || response.writableEnded || response.headersSent) return;
-        response
-          .writeHead(status, {
-            "content-type": contentType,
-            "cache-control": "no-store",
-            ...compressed.headers,
-          })
-          .end(compressed.body);
-      };
-      const peerAttachmentsAvailable = Boolean(files && images);
-      const peerWorkspaceFilesAvailable = Boolean(dsh);
-      const peerDelegationAvailable =
-        process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" &&
-        chHost.realtime?.peerDelegationSupported?.() === true;
-      if (peerRoute === "delegation") {
-        await servePeerDelegation(request, response, {
-          enabled: peerDelegationAvailable,
-          chHost,
-          credential: requestAuth.credential,
-        });
-        return;
-      }
-      if (
-        peerRoute === "uploads" ||
-        peerRoute === "prompt" ||
-        peerRoute === "file" ||
-        peerRoute === "group-attachments/upload" ||
-        peerRoute === "group-attachments/image" ||
-        peerRoute === "group-attachments/download"
-      ) {
-        if (!peerAttachmentsAvailable) {
-          await sendPeerJson(404, { error: "Peer attachments unavailable" });
-          return;
-        }
-        await servePeerAttachments(request, response, peerRoute, {
-          sessions,
-          files,
-          images,
-          rpc,
-        });
-        return;
-      }
-      if (
-        peerRoute === "workspace-files/rpc" ||
-        peerRoute === "workspace-files/download" ||
-        peerRoute === "workspace-files/search"
-      ) {
-        const route =
-          peerRoute === "workspace-files/rpc"
-            ? "rpc"
-            : peerRoute === "workspace-files/download"
-              ? "download"
-              : "search";
-        await servePeerWorkspaceFiles(request, response, route, {
-          resolveWorkspaceRoot: (threadId, signal) =>
-            sessions.ensureLocalWorkspaceRoot(threadId, signal),
-          ...(dsh ? { dsh } : {}),
-          searchCache: sharedWorkspaceSearchCache,
-        });
-        return;
-      }
-      try {
-        const body = request.method === "GET" ? "{}" : await readBody(request, response);
-        if (body === undefined) return;
-        let parsedBody: unknown;
-        try {
-          parsedBody = JSON.parse(body);
-        } catch {
-          throw new PeerEndpointError(400, "Invalid JSON request body");
-        }
-        const result = await peerEndpoint(
-          request.method ?? "",
-          new URL(url, "http://localhost"),
-          parsedBody,
-          workspaces,
-          rpc,
-          await resolvePeerEpoch(),
-          SERVER_VERSION,
-          {
-            attachments: peerAttachmentsAvailable,
-            groupAttachments: peerAttachmentsAvailable,
-            workspaceFiles: peerWorkspaceFilesAvailable,
-            officePreview: peerWorkspaceFilesAvailable,
-            delegation: peerDelegationAvailable,
-            peerPairing: peerPairingEnabled(),
-            ...DEFAULT_PEER_CAPABILITIES,
-            selfUpdate: Boolean(chHost.realtime),
-            portForward: auth !== undefined,
-            nodeId: peerManager.selfNodeId(),
-            peerNodes: peerManager.peerNodes(),
-            getShareOrigins: async () =>
-              collectPeerShareOrigins((await readNetworkAccess()).networkUrls).slice(0, 16),
-          },
-        );
-        await sendPeerJson(200, result);
-      } catch (error) {
-        if (error instanceof PeerEndpointError) {
-          await sendPeerJson(error.status, { error: error.message });
-        } else {
-          console.error("[remote-peers] unexpected /api/peer/v1 error:", error);
-          await sendPeerJson(500, { error: "Internal peer endpoint error" });
-        }
-      }
+      await servePeerV1Request({
+        request,
+        response,
+        url,
+        pathname,
+        credential: requestAuth?.credential,
+        hasAuth: auth !== undefined,
+        sameOrigin: trust.sameOrigin(request),
+        serverVersion: SERVER_VERSION,
+        peerManager,
+        peerUpdateController,
+        peerPairingEnabled: peerPairingEnabled(),
+        peerDelegationSupported: chHost.realtime?.peerDelegationSupported?.() === true,
+        chHost,
+        sessions,
+        files,
+        images,
+        rpc,
+        workspaces,
+        dsh,
+        searchCache: sharedWorkspaceSearchCache,
+        resolveTerminalWorkspaceRoot: localTerminalWorkspace.ensure,
+        resolvePeerEpoch,
+        readNetworkUrls: async () => (await readNetworkAccess()).networkUrls,
+        readBody,
+      });
       return;
     }
     if (pathname.startsWith("/api/ch/v1/")) {
@@ -1399,6 +1316,7 @@ const server = createWebServer((request, response) => {
       const body = await readBody(request, response);
       if (body === undefined) return;
       if (await remoteWorkspaceFiles.handleApiRequest(request, body, response)) return;
+      if (await remoteTerminals.handleApiRequest(request, body, response)) return;
       if (dsh && (await dsh.handleApiRequest(request, body, response))) return;
       let listTiming: SessionListTiming | undefined;
       let listOk = false;
@@ -1696,6 +1614,11 @@ server.on("upgrade", (request, socket, head) => {
     wss.handleUpgrade(request, socket, head, (ws) =>
       streams.attach(ws, trust.isRelay(request), upgradeLocal),
     );
+  } else if (path === PEER_TERMINALS_MUX_PATH) {
+    upgradePeerTerminalsMux(request, socket, head, upgradeCredential, wss, {
+      ...(dsh ? { dsh } : {}),
+      resolveTerminalWorkspaceRoot: localTerminalWorkspace.ensure,
+    });
   } else {
     void (pluginRuntime?.upgrade(request, socket, head) ?? Promise.resolve(false))
       .then((handled) => {
@@ -1804,6 +1727,7 @@ function shutdown(exitCode = 0): Promise<void> {
       relatedThreads.close();
       await sessions.close();
       sharedWorkspaceSearchCache.close();
+      remoteTerminals.close();
       remoteSessions.close();
       await preferences?.close();
       roles.close();

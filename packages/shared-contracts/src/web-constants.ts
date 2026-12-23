@@ -66,6 +66,8 @@ export const RELATED_THREADS_SIDE_CHAT_CREATE_METHOD =
   "codexhost/relatedThreads/sideChat/create" as const;
 export const RELATED_THREADS_SIDE_CHAT_SEND_METHOD =
   "codexhost/relatedThreads/sideChat/send" as const;
+export const RELATED_THREADS_SIDE_CHAT_DELETE_METHOD =
+  "codexhost/relatedThreads/sideChat/delete" as const;
 export const RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD =
   "codexhost/relatedThreads/sideChat/interrupt" as const;
 export const RELATED_THREADS_CHANGED_EVENT = "codexhost/related-threads-changed" as const;

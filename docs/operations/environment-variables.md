@@ -64,6 +64,7 @@
 | `CODEXHOST_ALLOW_LOOPBACK_PEERS` | 允许 Peer Hub 连接回环地址的远端 `codexhost web`（默认因 SSRF 防护拒绝）。 | 默认拒绝；设为 `1` 允许 | 常规远端主机直接在 Web 设置页添加 |
 | `CODEXHOST_DISABLE_PEER_PAIRING` | 禁用 `/api/peer/v1/peers` 与 SSH 互配引入端点。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_DISABLE_PEER_DELEGATION` | 禁用 `/api/peer/v1/delegation` 跨机委派端点。 | 默认开启；设为 `1` 禁用 | 无 |
+| `CODEXHOST_DISABLE_PEER_TERMINALS` | 禁用 `/api/peer/v1/terminals/*` 远端侧栏终端端点及相关能力声明。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_RELAY_DATA_DIR` | 自建 `remote-relay` 服务端保存证书与注册名称的数据目录。 | `./data`（Docker 镜像默认 `/data`） | CLI `--data-dir` |
 | `CODEXHOST_RELAY_ACME_DIRECTORY` | 覆盖 `remote-relay` 与 Web 端自动申请证书使用的 ACME 目录 URL（如 Let's Encrypt staging 或自建 CA）。 | 默认生产 ACME 目录 | 无 |
 | `CODEXHOST_SSH_ASKPASS_TIMEOUT_MS` | 覆盖内置跨平台 OpenSSH `SSH_ASKPASS` 交互回调超时时间（毫秒）。 | `120000`（正整数） | 无 |

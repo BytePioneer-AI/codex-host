@@ -585,6 +585,34 @@ export const clientInteractionSchema = z.object({
   request: record,
 });
 export type ClientInteraction = z.infer<typeof clientInteractionSchema>;
+
+export const BROWSER_ALL_SITES_ACTION = "acceptAllSites";
+
+/** Keep the selected scope intact across the Web and Desktop approval surfaces. */
+export function elicitationApprovalResult(action: { id: string; effect: string }) {
+  switch (action.effect) {
+    case "deny":
+      return { action: "decline" };
+    case "allowOnce":
+      return { action: "accept", content: {} };
+    case "allowForSession":
+      return { action: "accept", content: {}, _meta: { persist: "session" } };
+    case "allowAlways":
+      return {
+        action: "accept",
+        content: {},
+        _meta: {
+          persist: "always",
+          ...(action.id === BROWSER_ALL_SITES_ACTION
+            ? { browser_use_persistent_approval_scope: "all-sites" }
+            : {}),
+        },
+      };
+    default:
+      throw new Error("Host approval action is unsupported by this client version");
+  }
+}
+
 const clientQueuedSubmissionSchema = z
   .object({
     id: z.string().min(1),

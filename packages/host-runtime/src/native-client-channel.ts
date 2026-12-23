@@ -42,6 +42,8 @@ import { NativeClientItems } from "./native-client-items.js";
 import { NativeThreadProgress } from "./native-thread-progress.js";
 import { NATIVE_ASYNC_QUESTION_WINDOW, NativeAsyncQuestions } from "./native-async-questions.js";
 import {
+  browserOriginApproval,
+  isPersistentBrowserOrigin,
   nativeElicitationApproval,
   nativeElicitationApprovalResponse,
 } from "./native-elicitation.js";
@@ -101,6 +103,7 @@ export interface NativeClientChannelDependencies {
 }
 
 interface PendingNativeInteraction {
+  readonly checkingBrowserPolicy?: boolean;
   readonly requestId: string;
   readonly nativeRequestId: string | number;
   readonly threadId: string;
@@ -117,6 +120,7 @@ const isJsonObject = (value: unknown): value is JsonObject => isRecord(value);
 
 const requestKey = (id: string | number): string => JSON.stringify([typeof id, id]);
 const NATIVE_REQUEST_PREFIX = "codexhost:native-interaction:";
+const BROWSER_POLICY_TIMEOUT_MS = 2_000;
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -432,8 +436,8 @@ function nativeResponse(pending: PendingNativeInteraction, value: JsonValue): Js
   if (pending.method === "item/fileChange/requestApproval") {
     return validatedDecision(pending, value);
   }
-  if (pending.method === "mcpServer/elicitation/request" && pending.kind === "approval")
-    return nativeElicitationApprovalResponse(pending.params, value);
+  if (pending.method === "mcpServer/elicitation/request" && pending.interaction.type === "approval")
+    return nativeElicitationApprovalResponse(pending.params, value, pending.interaction);
   if (pending.method === "mcpServer/elicitation/request" && isRecord(value)) {
     if (typeof value.action === "string") return value as JsonObject;
     if (isRecord(value.answers)) {
@@ -702,7 +706,12 @@ export class NativeClientChannel {
     if (!threadId) return;
     if (this.#pendingNativeIds.has(requestKey(value.id))) return;
     const publicId = `${NATIVE_REQUEST_PREFIX}${this.#generationToken}:${randomUUID()}`;
+    const checkingBrowserPolicy =
+      value.method === "mcpServer/elicitation/request" &&
+      interaction.kind === "approval" &&
+      isPersistentBrowserOrigin(params);
     this.#pending.set(publicId, {
+      checkingBrowserPolicy,
       requestId: publicId,
       nativeRequestId: value.id,
       threadId,
@@ -711,6 +720,27 @@ export class NativeClientChannel {
       ...interaction,
     });
     this.#pendingNativeIds.set(requestKey(value.id), publicId);
+    if (checkingBrowserPolicy) void this.#checkBrowserPolicy(publicId);
+  }
+
+  // Clients bind the menu on the first snapshot. Keep the request tracked while
+  // checking policy so resolution or a backend restart can still retire it.
+  async #checkBrowserPolicy(publicId: string): Promise<void> {
+    const requirements = await Promise.race([
+      this.#host
+        .request("configRequirements/read", {})
+        .then((reply) => resultObject(reply)?.requirements)
+        .catch(() => undefined),
+      delay(BROWSER_POLICY_TIMEOUT_MS, undefined, { ref: false }),
+    ]);
+    const pending = this.#pending.get(publicId);
+    if (!pending || pending.interaction.type !== "approval") return;
+    this.#pending.set(publicId, {
+      ...pending,
+      checkingBrowserPolicy: false,
+      interaction: browserOriginApproval(pending.interaction, requirements),
+    });
+    this.#host.events.changed(pending.threadId, pending.method);
   }
 
   #updateConfiguration(threadId: string, settings: JsonObject): void {
@@ -1578,7 +1608,7 @@ export class NativeClientChannel {
   interactions(threadId: string): ClientInteraction[] {
     const prefix = `${NATIVE_REQUEST_PREFIX}${this.#generationToken}:`;
     return [...this.#pending.values()]
-      .filter((pending) => pending.threadId === threadId)
+      .filter((pending) => pending.threadId === threadId && !pending.checkingBrowserPolicy)
       .map<ClientInteraction>((pending) => ({
         requestId: pending.requestId,
         threadId,

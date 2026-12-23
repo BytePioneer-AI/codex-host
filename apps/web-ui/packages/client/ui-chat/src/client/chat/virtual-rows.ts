@@ -677,7 +677,7 @@ export function findMessageRevealTarget(input: {
         }
       }
     }
-    if (reasoningFallback !== null) return reasoningFallback;
+    if (reasoningFallback !== null || hasExplicitMessageId) return reasoningFallback;
   }
 
   const tokens = normalizeSearchText(query)

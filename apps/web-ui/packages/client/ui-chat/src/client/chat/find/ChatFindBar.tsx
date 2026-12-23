@@ -179,6 +179,7 @@ export function useChatFind({
     jumpSeqRef.current += 1;
     clearTransientTimer();
     clearFindHighlights(highlightOwner);
+    clearFindHighlights(jumpHighlightOwner);
     domMatchesRef.current = [];
     remoteHitsRef.current = [];
     domFallbackRef.current = false;
@@ -193,7 +194,7 @@ export function useChatFind({
     if (prevFocus?.isConnected) {
       prevFocus.focus();
     }
-  }, [clearTransientTimer, highlightOwner]);
+  }, [clearTransientTimer, highlightOwner, jumpHighlightOwner]);
 
   // Reset state cleanly when switching sessions.
   useEffect(() => {
@@ -291,6 +292,7 @@ export function useChatFind({
       const myJumpSeq = ++jumpSeqRef.current;
       const isCancelled = () => jumpSeqRef.current !== myJumpSeq;
       clearTransientTimer();
+      clearFindHighlights(jumpHighlightOwner);
       setJumping(false);
 
       if (!useBackendSearchRef.current || domFallbackRef.current) {
@@ -394,6 +396,7 @@ export function useChatFind({
       flushTailHydration,
       highlightOwner,
       highlightVisibleDom,
+      jumpHighlightOwner,
       loadThrough,
     ],
   );
@@ -691,6 +694,8 @@ export function useChatFind({
       const myJumpSeq = ++jumpSeqRef.current;
       const isCancelled = () => jumpSeqRef.current !== myJumpSeq;
       clearTransientTimer();
+      clearFindHighlights(jumpHighlightOwner);
+      setJumping(false);
 
       let targetSeq = jump.seq;
       let targetMessageId = jump.messageId;

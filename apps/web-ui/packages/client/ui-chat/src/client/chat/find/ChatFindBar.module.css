@@ -154,7 +154,7 @@
   }
 
   .input {
-    font-size: var(--dsh-content-font-size);
+    font-size: max(16px, var(--dsh-content-font-size, 14px));
     line-height: 22px;
   }
 }

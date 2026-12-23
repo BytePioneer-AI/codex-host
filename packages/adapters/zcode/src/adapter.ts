@@ -111,6 +111,7 @@ export class ZcodeAdapter implements HarnessAdapter {
       dependencies: options.authDependencies,
       onAuthChanged: () => {
         this.#inspectedModels.clear();
+        this.#accountQuota.reset();
       },
     });
     this.#accountQuota = new ZcodeAccountQuota({

@@ -873,4 +873,102 @@ describe("ZcodeAccountQuota", () => {
     expect(quotaGets).toBe(0);
     expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
+
+  it("invalidates a cached project token when the quota endpoint returns 401", async () => {
+    await writeProjectCredentials();
+    const credential = await readCredentials(installation, environment);
+    const codingPlan = new PersonalCodingPlanAccount(installation, environment);
+    let tokenCalls = 0;
+    let quotaCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/access_tokens")) {
+        tokenCalls += 1;
+        return new Response(
+          JSON.stringify({
+            code: 200,
+            success: true,
+            data: {
+              accessToken: `${PROJECT_TOKEN}-${tokenCalls}`,
+              tokenType: "Bearer",
+              expiresIn: 3600,
+              expiresAt: Date.now() / 1000 + 3600,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`unexpected global fetch ${url}`);
+    });
+    const fetchStub = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.includes("/api/monitor/usage/quota/limit"))
+        throw new Error(`unexpected quota fetch ${url}`);
+      quotaCalls += 1;
+      const auth = new Headers(init?.headers).get("authorization");
+      if (quotaCalls === 1) {
+        expect(auth).toBe(`${PROJECT_TOKEN}-1`);
+        return new Response("unauthorized", { status: 401 });
+      }
+      expect(auth).toBe(`${PROJECT_TOKEN}-2`);
+      return new Response(JSON.stringify(codingPayload), { status: 200 });
+    }) as typeof fetch;
+
+    expect(
+      await codingPlan.quotaSnapshot(CODING_PROVIDER_ID, "zai", credential, { fetch: fetchStub }),
+    ).toBeNull();
+    expect(tokenCalls).toBe(1);
+    const retried = await codingPlan.quotaSnapshot(CODING_PROVIDER_ID, "zai", credential, {
+      fetch: fetchStub,
+    });
+    expect(retried?.plan).toBe("pro");
+    expect(tokenCalls).toBe(2);
+    expect(quotaCalls).toBe(2);
+  });
+
+  it("clears cached credits and ignores pre-reset in-flight responses when auth changes", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let holdFirst = false;
+    const gatedFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (holdFirst && url.includes("/api/v1/zcode-plan/billing/balance")) {
+        holdFirst = false;
+        await gate;
+      }
+      return quotaFetch(input, init);
+    }) as typeof fetch;
+    const adapter = new ZcodeAdapter({
+      environment,
+      fetch: gatedFetch,
+      resolveInstallation: async () => installation,
+      authDependencies: {
+        platform: "darwin",
+        resolveInstallation: async () => installation,
+      },
+    });
+    try {
+      await adapter.inspectAccounts();
+      expect(adapter.credits()?.periodType).toBe("five_hour");
+
+      holdFirst = true;
+      const pending = adapter.inspectAccounts();
+      await vi.waitFor(() => expect(holdFirst).toBe(false));
+
+      await adapter.auth.handle({
+        harnessId: "zcode",
+        action: "loginStart",
+        methodId: "zcode-keychain-retry",
+      });
+      expect(adapter.credits()).toBeNull();
+
+      release();
+      await pending;
+      expect(adapter.credits()).toBeNull();
+    } finally {
+      await adapter.close();
+    }
+  });
 });

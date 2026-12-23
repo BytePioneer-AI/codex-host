@@ -134,6 +134,13 @@ export class ZcodeAccountQuota {
     return this.#load(false, true).then(() => this.credits());
   }
 
+  reset(): void {
+    const sequence = ++this.#nextSequence;
+    this.#startSequence = sequence;
+    this.#codingSequence = sequence;
+    this.#dropCache();
+  }
+
   close(): void {
     this.#abort.abort();
     this.#dropCache();

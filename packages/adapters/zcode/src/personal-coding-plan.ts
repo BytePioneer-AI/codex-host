@@ -520,6 +520,7 @@ export class PersonalCodingPlanAccount {
           signal,
         },
       );
+      if (context.project && response.status === 401) this.#projectToken.invalidate(apiKey);
       if (!response.ok) return skipped(false);
       const payload: unknown = await response.json();
       const after = await this.#context(providerId, family);

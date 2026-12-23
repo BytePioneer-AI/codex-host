@@ -25,7 +25,6 @@ import {
   BottomSheet,
   Button,
   Input,
-  SearchField,
   SegmentedControl,
   Switch,
   Textarea,
@@ -315,7 +314,6 @@ export function ScheduleEditorDrawer({
   const [draft, setDraft] = useState<FormDraft>(() =>
     createInitialDraft(request, defaultCwd, defaultHarnessId, firstRoomId),
   );
-  const [threadSearch, setThreadSearch] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -325,7 +323,6 @@ export function ScheduleEditorDrawer({
     if (request === null) return;
     setLastRequest(request);
     setDraft(createInitialDraft(request, defaultCwd, defaultHarnessId, firstRoomId));
-    setThreadSearch("");
     setSubmitError(null);
     setAdvancedOpen(
       request.mode === "edit" &&
@@ -340,7 +337,6 @@ export function ScheduleEditorDrawer({
 
   // Build selectable thread options (excluding blank & subagent sessions)
   const threadOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
-    const query = threadSearch.trim().toLowerCase();
     const list = Object.values(sessions.byId)
       .filter((item) => !item.blank && item.origin !== "subagent")
       .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -350,20 +346,12 @@ export function ScheduleEditorDrawer({
       const folder = item.cwd ? workspaceTitleOf(item.cwd) || item.cwd : undefined;
       const remoteName = item.projectionValues?.remoteHost?.displayName;
       const description = [remoteName, folder].filter(Boolean).join(" · ") || undefined;
-      if (
-        query &&
-        !title.toLowerCase().includes(query) &&
-        !(description?.toLowerCase().includes(query) ?? false) &&
-        !String(item.id).toLowerCase().includes(query)
-      ) {
-        continue;
-      }
       options.push({
         value: String(item.id),
         label: title,
         ...(description ? { description } : {}),
       });
-      if (options.length >= 80) break;
+      if (options.length >= 200) break;
     }
     if (draft.threadId && !options.some((opt) => opt.value === draft.threadId)) {
       const snapshotTitle =
@@ -378,7 +366,7 @@ export function ScheduleEditorDrawer({
       });
     }
     return options;
-  }, [sessions.byId, threadSearch, draft.threadId, activeRequest, t]);
+  }, [sessions.byId, draft.threadId, activeRequest, t]);
 
   const roleOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
     const base: SelectFieldOption<string>[] = [{ value: "", label: t("editor.roleNone") }];
@@ -758,30 +746,21 @@ export function ScheduleEditorDrawer({
         )}
 
         {draft.targetKind === "thread" && (
-          <div className={css.subStack}>
-            <SearchField
-              value={threadSearch}
-              placeholder={t("editor.threadPlaceholder")}
-              aria-label={t("editor.threadLabel")}
-              clearLabel={t("editor.close")}
-              onChange={setThreadSearch}
-              onClear={() => setThreadSearch("")}
+          <label className={css.field}>
+            <span className={css.label}>{t("editor.threadLabel")}</span>
+            <SelectField
+              value={draft.threadId}
+              options={threadOptions}
+              searchable
+              searchPlaceholder={t("editor.threadPlaceholder")}
+              searchEmptyMessage={t("editor.threadEmpty")}
+              placeholder={
+                threadOptions.length === 0 ? t("editor.threadEmpty") : t("editor.threadPlaceholder")
+              }
+              ariaLabel={t("editor.threadLabel")}
+              onChange={(value) => setDraft((prev) => ({ ...prev, threadId: value }))}
             />
-            <label className={css.field}>
-              <span className={css.label}>{t("editor.threadLabel")}</span>
-              <SelectField
-                value={draft.threadId}
-                options={threadOptions}
-                placeholder={
-                  threadOptions.length === 0
-                    ? t("editor.threadEmpty")
-                    : t("editor.threadPlaceholder")
-                }
-                ariaLabel={t("editor.threadLabel")}
-                onChange={(value) => setDraft((prev) => ({ ...prev, threadId: value }))}
-              />
-            </label>
-          </div>
+          </label>
         )}
 
         {draft.targetKind === "new_thread" && (
@@ -909,6 +888,9 @@ export function ScheduleEditorDrawer({
               <SelectField
                 value={draft.roomId}
                 options={roomOptions}
+                searchable
+                searchPlaceholder={t("editor.groupPlaceholder")}
+                searchEmptyMessage={t("editor.groupEmpty")}
                 placeholder={
                   roomOptions.length === 0 ? t("editor.groupEmpty") : t("editor.groupPlaceholder")
                 }
@@ -1166,6 +1148,8 @@ export function ScheduleEditorDrawer({
               <SelectField
                 value={draft.timezone}
                 options={timezoneOptions}
+                searchable
+                searchPlaceholder={draft.timezone}
                 ariaLabel={t("editor.timezoneLabel")}
                 onChange={(value) => setDraft((prev) => ({ ...prev, timezone: value }))}
               />

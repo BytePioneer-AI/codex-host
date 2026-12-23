@@ -368,6 +368,7 @@ export const groupMessageSchema = z.object({
   mentionAll: z.boolean().optional(),
   visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
+  source: z.literal("direct_turn").optional(),
   durationMs: nonnegativeInteger.optional(),
   schedule: groupMessageScheduleSchema.optional().catch(undefined),
   createdAt: timestamp,

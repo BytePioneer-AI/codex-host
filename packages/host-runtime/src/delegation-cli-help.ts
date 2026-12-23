@@ -19,6 +19,7 @@ With --archive-threads, archive eligible local member Threads created by this ro
   "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--format text|json|compact]
 Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
   "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
+During a 1:1 Turn only the target room's active leader may post while relay is unpaused. Only explicit posts become public. Agent mentions and relay limits still apply. JSON includes message.seq and awakenedMemberIds (including queued wakes).
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
   "group member add": `usage: codexhost group member add <roomId> (--member <spec> | --member-json <json> | --thread <threadId>) [--handle <@handle>] [--name <displayName>] [--note <text>] [--cwd <path>] [--model <id>] [--thinking <option-id>] [--permission-mode <id>] [--worktree true|false] [--include-recent-history [true|false]] [--format text|json|compact]
 Add a new Role, Harness, or existing Thread member to a Group Room. --member uses the same syntax as group create. Requires dispatch scope, or the managed session that created the room.`,

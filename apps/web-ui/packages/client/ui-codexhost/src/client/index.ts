@@ -105,8 +105,8 @@ import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
   refreshCachedVoiceStatus,
-  retainVoiceStatusWatchers,
   roomIdFromGroupVoiceKey,
+  watchVoiceStatusLifecycle,
   VoiceTray,
 } from "./voice-status-store.ts";
 import type { VoiceActivityFace, VoiceFace } from "./VoiceInput.tsx";
@@ -185,8 +185,8 @@ import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
 import { LazyConnectDevicesSection } from "./LazyConnectDevicesSection.tsx";
 import {
+  createRemoteWorkspaceDialogFace,
   RemoteWorkspaceDialogController,
-  type RemoteWorkspaceDialogFace,
 } from "./remote-workspace-dialog-controller.ts";
 import { LazyRemoteWorkspaceDialog } from "./LazyRemoteWorkspaceDialog.tsx";
 import {
@@ -597,13 +597,13 @@ export function apply(ctx: ClientContext): void {
   });
   const tray = new VoiceTray();
   void refreshCachedVoiceStatus();
-  ctx.effect(() => retainVoiceStatusWatchers(), "ui-codexhost: watch voice status");
   ctx.effect(
     () =>
-      ctx.on("connection/reset", () => {
-        void refreshCachedVoiceStatus({ force: true });
-      }),
-    "ui-codexhost: refresh voice status on reconnect",
+      watchVoiceStatusLifecycle(
+        (listener) => ctx.on("connection/reset", listener),
+        (ctx.get("connection") as ConnectionHandle | undefined)?.state,
+      ),
+    "ui-codexhost: watch voice status",
   );
   ctx.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
   const activeVoiceSessionId = (): string | undefined => {
@@ -2051,21 +2051,7 @@ export function apply(ctx: ClientContext): void {
         name: "shell.overlay",
         id: "codexhost.remote-workspace-dialog",
         locale: NS,
-        inject: (): RemoteWorkspaceDialogFace => ({
-          controller: remoteWorkspaceDialog,
-          workspaces: ctx.workspaces,
-          ...(typeof ctx.uiWorkspace.listDirectory === "function"
-            ? {
-                listLocalDirectory: (path, signal) => ctx.uiWorkspace.listDirectory(path, signal),
-              }
-            : {}),
-          ...(typeof ctx.uiWorkspace.createDirectory === "function"
-            ? {
-                createLocalDirectory: (path, name) => ctx.uiWorkspace.createDirectory(path, name),
-              }
-            : {}),
-          startLocalSession: (workspaceId) => ctx.uiWorkspace.startSession(workspaceId),
-        }),
+        inject: () => createRemoteWorkspaceDialogFace(remoteWorkspaceDialog, ctx),
       },
       LazyRemoteWorkspaceDialog,
     ),

@@ -319,6 +319,7 @@ import {
 
 interface PublishOptions {
   readonly viaCli?: boolean;
+  readonly directTurn?: boolean;
   readonly stickyReply?: boolean;
   readonly privateReply?: boolean;
   readonly creatorThreadId?: HostThreadId;
@@ -3688,10 +3689,13 @@ export class GroupRoomHost {
       const prepared = prepareGroupCliPost(room, input, handles, threadId, {
         getFlight: (key) => this.#flights.get(key),
         isDirectInputDetached: (key) => this.#directInputDetachedThreads.has(key),
+        isHandoffPaused: (key) => this.#handoffPausedThreads.has(key),
+        hasActiveTurn: (key) => Boolean(this.options.activeTurn(key)),
       });
       if (prepared.kind === "notice") return this.#publishNotice(room, input);
       return this.#publish(room, prepared.params, prepared.member, prepared.flight, undefined, {
         viaCli: true,
+        directTurn: prepared.directTurn,
         ...(prepared.creatorThreadId !== undefined
           ? { creatorThreadId: prepared.creatorThreadId }
           : {}),
@@ -3950,6 +3954,7 @@ export class GroupRoomHost {
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       mentionedMemberIds: mentioned.map((m) => m.memberId),
       hopCount: hop,
+      ...(publishOptions?.directTurn ? { source: "direct_turn" as const } : {}),
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(visibleToMemberIds !== undefined ? { visibleToMemberIds } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
@@ -4428,15 +4433,9 @@ export class GroupRoomHost {
       let claimed = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const startedWallMs = this.#nowMs();
-      let wakeIsScheduleOriginated = Boolean(wake.scheduleOriginated);
-      if (!wakeIsScheduleOriginated) {
-        for (const trigger of wakeTriggers(wake)) {
-          if (trigger.scheduleOriginated) {
-            wakeIsScheduleOriginated = true;
-            break;
-          }
-        }
-      }
+      const wakeIsScheduleOriginated =
+        Boolean(wake.scheduleOriginated) ||
+        [...wakeTriggers(wake)].some((trigger) => trigger.scheduleOriginated);
       const flight: Flight = {
         wake: { ...wake },
         bindingGeneration: prepared.bindingGeneration,

@@ -586,6 +586,8 @@ export function prepareGroupCliPost<TFlight extends GroupCliPostFlightLike>(
   deps: {
     readonly getFlight: (threadKey: string) => TFlight | undefined;
     readonly isDirectInputDetached: (threadKey: string) => boolean;
+    readonly isHandoffPaused: (threadKey: string) => boolean;
+    readonly hasActiveTurn: (threadKey: string) => boolean;
   },
 ):
   | { readonly kind: "notice" }
@@ -594,6 +596,7 @@ export function prepareGroupCliPost<TFlight extends GroupCliPostFlightLike>(
       readonly params: GroupsPostMessageParams;
       readonly member: GroupMember | undefined;
       readonly flight: TFlight | undefined;
+      readonly directTurn: boolean;
       readonly creatorThreadId: HostThreadId | undefined;
     } {
   if (input.notice) {
@@ -624,16 +627,27 @@ export function prepareGroupCliPost<TFlight extends GroupCliPostFlightLike>(
     !flight.completing &&
     !flight.steered &&
     flight.wake.roomId === room.roomId;
-  if (
-    member &&
-    threadKey !== undefined &&
-    !hasActiveRoomFlight &&
-    deps.isDirectInputDetached(threadKey)
-  ) {
-    throw new DelegationControlError(
-      "FORBIDDEN",
-      "This Thread is currently in a 1:1 direct chat session and cannot post to the group room. Reply directly in the 1:1 conversation instead; wait for an @mention in the group or a group-initiated turn before posting to the group.",
-    );
+  const directTurn =
+    threadKey !== undefined && !hasActiveRoomFlight && deps.isDirectInputDetached(threadKey);
+  if (directTurn) {
+    // A 1:1 steer on a group Turn does not grant a new public dispatch.
+    if (
+      member?.status !== "active" ||
+      member.memberId !== room.leaderMemberId ||
+      flight ||
+      deps.isHandoffPaused(threadKey) ||
+      !deps.hasActiveTurn(threadKey)
+    ) {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "This Thread is currently in a 1:1 direct chat session and cannot post to the group room. Reply directly in the 1:1 conversation instead; wait for an @mention in the group or a group-initiated turn before posting to the group.",
+      );
+    }
+    if (room.relayPaused)
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Group relay is paused. Wait for a human to resume relay before posting from 1:1.",
+      );
   }
   const targets = handles
     .filter((handle) => handle !== "all")
@@ -651,6 +665,7 @@ export function prepareGroupCliPost<TFlight extends GroupCliPostFlightLike>(
     },
     member,
     flight,
+    directTurn,
     creatorThreadId:
       !member && isCreator && room.createdByThreadId !== undefined
         ? room.createdByThreadId

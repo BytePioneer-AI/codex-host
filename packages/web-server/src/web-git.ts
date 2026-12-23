@@ -70,7 +70,6 @@ import {
   removeManagedWorktree,
   sanitizeGitOutput,
   type HostManagedRootsCache,
-  type ParsedWorktreeEntry,
   type WebGitWorktreeStorageClient,
 } from "./web-git-worktree.ts";
 

@@ -18,6 +18,9 @@ class RelayTransportPolicyTest {
     private val validPinA = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     private val validPinB = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 
+    private fun RelayTransportPolicy.ingestOfficialNodesJson(bodyText: String): Boolean =
+        ingestOfficialNodesJson(bodyText, beginCatalogRequest())
+
     @Test fun `exposes bridge only for relay v2 sessions or official entry`() {
         assertTrue(RelayTransportPolicy.shouldExposeBridge(officialEntry, isRelayV2 = false))
         assertTrue(RelayTransportPolicy.shouldExposeBridge(officialEntry, isRelayV2 = true))
@@ -190,12 +193,40 @@ class RelayTransportPolicyTest {
         assertNull(policy.authorizeOpenWebSocket("wss://sg1.n.chost.dev/v2/connect/x", rawProtocols = listOf("bad\r\nheader")))
     }
 
+    @Test fun `ignores catalog responses from previous sessions and superseded requests`() {
+        val policy = RelayTransportPolicy(officialEntry, officialRelay, null)
+        val previous = policy.beginCatalogRequest()
+        policy.startSession()
+        val empty = """{"nodes":[]}"""
+        assertFalse(policy.ingestOfficialNodesJson(empty, previous))
+
+        val older = policy.beginCatalogRequest()
+        val newer = policy.beginCatalogRequest()
+        val catalog = """{"nodes":[{"url":"https://sg1.n.chost.dev"}]}"""
+        assertTrue(policy.ingestOfficialNodesJson(catalog, newer))
+        assertFalse(policy.ingestOfficialNodesJson(empty, older))
+        assertNotNull(policy.authorizeFetchJson("https://sg1.n.chost.dev/v2/info"))
+    }
+
+    @Test fun `paired pin takes precedence over unpinned official nodes`() {
+        val policy = RelayTransportPolicy(officialEntry, officialRelay, validPinA)
+        assertTrue(policy.ingestOfficialNodesJson("""{"nodes":[{"url":"https://ws.chost.dev"}]}"""))
+
+        for (pin in listOf(null, validPinB)) {
+            assertNull(policy.authorizeFetchJson("https://ws.chost.dev/v2/info", pin))
+            assertNull(policy.authorizeOpenWebSocket("wss://ws.chost.dev/v2/connect", pin))
+        }
+        assertNotNull(policy.authorizeFetchJson("https://ws.chost.dev/v2/info", validPinA))
+        assertNotNull(policy.authorizeOpenWebSocket("wss://ws.chost.dev/v2/connect", validPinA))
+    }
+
     @Test fun `filters fetch headers to safe whitelist and clamps timeout`() {
         val filtered = RelayTransportPolicy.filterFetchHeaders(
             mapOf(
                 "Accept" to "application/json",
                 "If-None-Match" to "\"etag-1\"",
-                "Cache-Control" to "no-cache",
+                "Cache-Control" to "no-cache,\tno-store",
+                "Accept-Language" to "中文",
                 "Authorization" to "Bearer secret",
                 "Cookie" to "codexhost_token=abc",
                 "Origin" to "https://evil.example",
@@ -207,7 +238,7 @@ class RelayTransportPolicyTest {
             mapOf(
                 "accept" to "application/json",
                 "if-none-match" to "\"etag-1\"",
-                "cache-control" to "no-cache",
+                "cache-control" to "no-cache,\tno-store",
             ),
             filtered,
         )

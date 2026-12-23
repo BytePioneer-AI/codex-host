@@ -83,8 +83,21 @@ internal class RelayTransportPolicy(
 ) {
     private val pairedPin: String? = pairedRelayPin?.takeIf(SpkiPinVerifier::isValidPin)
     private val lock = Any()
+    private var sessionGeneration = 0L
+    private var catalogSequence = 0L
+    private var committedSequence = 0L
     private var officialNodes: Set<Origin> = emptySet()
     private var officialPinnedNodes: Set<PinnedRelayNode> = emptySet()
+
+    data class CatalogRequest(val generation: Long, val sequence: Long)
+
+    fun startSession() {
+        synchronized(lock) { sessionGeneration++ }
+    }
+
+    fun beginCatalogRequest(): CatalogRequest = synchronized(lock) {
+        CatalogRequest(sessionGeneration, ++catalogSequence)
+    }
 
     fun currentOfficialNodes(): Set<Origin> = synchronized(lock) { officialNodes }
 
@@ -106,7 +119,7 @@ internal class RelayTransportPolicy(
             parsed.rawPath == OFFICIAL_NODES_PATH &&
             effectivePin == null
 
-        if (!isOfficialCatalog && !isOriginAuthorized(parsed.origin, effectivePin)) {
+        if (!isOriginAuthorized(parsed.origin, effectivePin, isOfficialCatalog)) {
             return null
         }
 
@@ -144,7 +157,7 @@ internal class RelayTransportPolicy(
         )
     }
 
-    fun ingestOfficialNodesJson(bodyText: String): Boolean {
+    fun ingestOfficialNodesJson(bodyText: String, request: CatalogRequest): Boolean {
         if (entryOrigin != OFFICIAL_ENTRY_ORIGIN) return false
         val root = runCatching { Json.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return false
 
@@ -173,29 +186,25 @@ internal class RelayTransportPolicy(
         }
 
         synchronized(lock) {
+            if (request.generation != sessionGeneration || request.sequence < committedSequence) return false
+            committedSequence = request.sequence
             officialNodes = parsedNodes.toSet()
             officialPinnedNodes = parsedPinned.toSet()
         }
         return true
     }
 
-    private fun isOriginAuthorized(origin: Origin, pin: String?): Boolean {
+    private fun isOriginAuthorized(origin: Origin, pin: String?, isOfficialCatalog: Boolean = false): Boolean {
         if (!origin.secure) return false
-        return if (pin != null) {
-            if (pairedRelayOrigin != null && pairedPin != null &&
-                origin == pairedRelayOrigin && pinsEqual(pin, pairedPin)
-            ) {
-                return true
-            }
-            synchronized(lock) {
+        if (origin == pairedRelayOrigin && pairedPin != null) {
+            return pin != null && pinsEqual(pin, pairedPin)
+        }
+        return synchronized(lock) {
+            if (pin != null) {
                 officialPinnedNodes.any { it.origin == origin && pinsEqual(pin, it.pin) }
-            }
-        } else {
-            if (pairedRelayOrigin != null && pairedPin == null && origin == pairedRelayOrigin) {
-                return true
-            }
-            synchronized(lock) {
-                origin in officialNodes
+            } else {
+                officialPinnedNodes.none { it.origin == origin } &&
+                    (isOfficialCatalog || origin == pairedRelayOrigin || origin in officialNodes)
             }
         }
     }
@@ -265,7 +274,7 @@ internal class RelayTransportPolicy(
                 val lowerName = rawName.trim().lowercase(Locale.ROOT)
                 if (lowerName !in ALLOWED_FETCH_HEADERS) continue
                 if (rawValue.length > MAX_HEADER_VALUE_LENGTH) continue
-                if (rawValue.any { it == '\r' || it == '\n' || it == '\u0000' || it.isISOControl() }) continue
+                if (rawValue.any { it != '\t' && it.code !in 0x20..0x7E }) continue
                 result[lowerName] = rawValue
             }
             return result

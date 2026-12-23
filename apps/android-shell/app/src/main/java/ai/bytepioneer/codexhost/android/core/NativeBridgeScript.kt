@@ -324,7 +324,11 @@ internal object NativeBridgeScript {
                 state.subscribers.push(handlers);
               }
               var invalidPin = req && req.pin !== undefined && req.pin !== null && typeof req.pin !== "string";
-              var invalidProtocols = req && req.protocols !== undefined && req.protocols !== null && !Array.isArray(req.protocols);
+              var protocols = req && req.protocols;
+              if (Array.isArray(protocols)) protocols = Array.from(protocols);
+              var invalidProtocols = protocols != null && (
+                !Array.isArray(protocols) || protocols.some(function (protocol) { return typeof protocol !== "string"; })
+              );
               if (!req || typeof req !== "object" || typeof req.url !== "string" || invalidPin || invalidProtocols) {
                 Promise.resolve().then(function () {
                   deliverSocketEvent(id, {
@@ -346,8 +350,8 @@ internal object NativeBridgeScript {
               if (typeof req.pin === "string" && req.pin.length > 0) {
                 payload.pin = req.pin;
               }
-              if (Array.isArray(req.protocols)) {
-                payload.protocols = req.protocols.slice();
+              if (Array.isArray(protocols)) {
+                payload.protocols = protocols;
               }
               try {
                 postCommand(payload);

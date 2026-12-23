@@ -198,6 +198,7 @@ internal class NativeRelayTransportBridge(
         val command = RelayTransportPolicy.parseCommand(rawJson) ?: return
         when (command) {
             RelayBridgeCommand.Init -> {
+                policy.startSession()
                 if (activeReplyProxy != null && activeReplyProxy !== replyProxy) {
                     cancelAllSocketsSilently()
                 }
@@ -255,12 +256,17 @@ internal class NativeRelayTransportBridge(
         authorized: AuthorizedFetchJson,
         replyProxy: JavaScriptReplyProxy,
     ) {
-        val requestBuilder = Request.Builder()
-            .url(authorized.url)
-            .get()
-        for ((name, value) in authorized.headers) {
-            requestBuilder.header(name, value)
+        val request = try {
+            val requestBuilder = Request.Builder().url(authorized.url).get()
+            for ((name, value) in authorized.headers) {
+                requestBuilder.header(name, value)
+            }
+            requestBuilder.build()
+        } catch (e: IllegalArgumentException) {
+            postToJs(RelayTransportPolicy.encodeFetchFailure(requestId, "invalid_request"), replyProxy)
+            return
         }
+        val catalogRequest = if (authorized.isOfficialNodesCatalog) policy.beginCatalogRequest() else null
         val callClient = clientFor(authorized.pin)
             .newBuilder()
             .connectTimeout(authorized.timeoutMs, TimeUnit.MILLISECONDS)
@@ -268,7 +274,7 @@ internal class NativeRelayTransportBridge(
             .callTimeout(authorized.timeoutMs, TimeUnit.MILLISECONDS)
             .build()
 
-        callClient.newCall(requestBuilder.build()).enqueue(object : Callback {
+        callClient.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (destroyed) return
                 val message = e.message?.take(200) ?: e.javaClass.simpleName
@@ -295,8 +301,8 @@ internal class NativeRelayTransportBridge(
                         )
                         return
                     }
-                    if (authorized.isOfficialNodesCatalog && res.code == 200) {
-                        policy.ingestOfficialNodesJson(bodyText)
+                    if (catalogRequest != null && res.code == 200) {
+                        policy.ingestOfficialNodesJson(bodyText, catalogRequest)
                     }
                     postToJs(
                         RelayTransportPolicy.encodeFetchSuccess(requestId, res.code, bodyText),

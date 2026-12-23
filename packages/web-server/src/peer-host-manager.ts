@@ -15,6 +15,7 @@ import {
   parseConnectionLink,
   PeerHostPolicyError,
   validateRelayV2UrlPolicy,
+  withRelayV2Url,
   type PeerDnsLookup,
   type PeerHostStore,
   type PeerRecord,
@@ -393,6 +394,12 @@ export class PeerHostManager {
       pin: record.relayV2.pin,
       allowLoopback: this.allowLoopback,
       dnsLookup: this.dnsLookup,
+      onConnectionStateChanged: () => {
+        if (this.relayV2Tunnels.get(peerId) !== createdTunnel) return;
+        const client = this.clients.get(peerId);
+        if (!client || client.state !== "connected") return;
+        this.changed(client.hostId);
+      },
       ...(isOfficialPeer
         ? {
             resolveFallbackRelayUrls: (failedUrl) => this.resolveRelayV2FallbackUrls(failedUrl),
@@ -403,17 +410,7 @@ export class PeerHostManager {
               const client = this.clients.get(peerId);
               if (!client || !client.record.relayV2) return;
               if (client.record.relayV2.relayUrl === nextRelayUrl) return;
-              const nextRelayV2: c.RemotePeerRelayV2Config = {
-                ...client.record.relayV2,
-                relayUrl: nextRelayUrl,
-                trustDomain: "official",
-              };
-              client.record = {
-                ...client.record,
-                relayV2: nextRelayV2,
-                origin: formatRelayV2PeerOrigin(nextRelayV2),
-                updatedAt: new Date().toISOString(),
-              };
+              client.record = withRelayV2Url(client.record, nextRelayUrl, "official");
               this.store.save(this.records());
               this.changed(client.hostId);
             },
@@ -444,9 +441,8 @@ export class PeerHostManager {
         : relayV2Tunnel
           ? {
               managedLoopbackPort: () => relayV2Tunnel.livePort(),
-              prepareConnection: async (signal) => {
-                await relayV2Tunnel.ensureConnected(signal);
-              },
+              isTransportConnected: () => relayV2Tunnel.connected,
+              prepareConnection: (signal) => relayV2Tunnel.ensureConnected(signal),
               stopOnAuthError: true,
             }
           : {}),
@@ -1479,7 +1475,7 @@ export class PeerHostManager {
           ...(p.manifest?.nodeId !== undefined ? { nodeId: p.manifest.nodeId } : {}),
           displayName: p.record.name,
           online,
-          state: p.state,
+          state: p.state === "connected" && !online ? "connecting" : p.state,
           delegation: online && p.manifest?.capabilities?.delegation === 1,
           projects: (p.manifest?.projects ?? []).map(({ id, name, path }) => ({ id, name, path })),
           ...(p.manifest?.platform !== undefined ? { platform: p.manifest.platform } : {}),

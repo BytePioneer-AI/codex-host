@@ -444,7 +444,8 @@ export class PeerHostClient {
   private readonly allowLoopback: boolean;
   private readonly allowLoopbackShareOrigins: boolean;
   private readonly managedLoopbackPort: (() => number | undefined) | undefined;
-  private readonly prepareConnection: ((signal: AbortSignal) => Promise<void>) | undefined;
+  private readonly isTransportConnected: (() => boolean) | undefined;
+  private readonly prepareConnection: ((signal: AbortSignal) => Promise<unknown>) | undefined;
   private readonly stopOnAuthError: boolean;
   private readonly dnsLookup: PeerDnsLookup | undefined;
   private probedAddresses: readonly PeerResolvedAddress[] | undefined;
@@ -458,12 +459,13 @@ export class PeerHostClient {
     return this.life.signal.aborted;
   }
   get isStreamOnline(): boolean {
-    return this.streamOnline;
+    return this.streamOnline && (this.isTransportConnected?.() ?? true);
   }
   get isHttpReady(): boolean {
     return (
       this.record.enabled &&
       !this.closed &&
+      (this.isTransportConnected?.() ?? true) &&
       (this.state === "connected" || (this.state === "connecting" && this.manifestVerified))
     );
   }
@@ -481,7 +483,8 @@ export class PeerHostClient {
       allowLoopback?: boolean;
       allowLoopbackShareOrigins?: boolean;
       managedLoopbackPort?: () => number | undefined;
-      prepareConnection?: (signal: AbortSignal) => Promise<void>;
+      isTransportConnected?: () => boolean;
+      prepareConnection?: (signal: AbortSignal) => Promise<unknown>;
       stopOnAuthError?: boolean;
       dnsLookup?: PeerDnsLookup;
     } = {},
@@ -491,20 +494,17 @@ export class PeerHostClient {
     this.manifestRefreshIntervalMs =
       options.manifestRefreshIntervalMs ?? DEFAULT_MANIFEST_REFRESH_INTERVAL_MS;
     this.reconnectGraceMs = Math.max(0, options.reconnectGraceMs ?? DEFAULT_RECONNECT_GRACE_MS);
-    this.fastReconnectDelayMs = Math.max(
-      1,
-      options.fastReconnectDelayMs ?? DEFAULT_FAST_RECONNECT_DELAY_MS,
-    );
+    const fastDelay = options.fastReconnectDelayMs ?? DEFAULT_FAST_RECONNECT_DELAY_MS;
+    this.fastReconnectDelayMs = Math.max(1, fastDelay);
     this.rejectNodeId = options.rejectNodeId;
     this.allowLoopback = options.allowLoopback === true;
     this.allowLoopbackShareOrigins = options.allowLoopbackShareOrigins ?? this.allowLoopback;
     this.managedLoopbackPort = options.managedLoopbackPort;
+    this.isTransportConnected = options.isTransportConnected;
     this.prepareConnection = options.prepareConnection;
     this.stopOnAuthError = options.stopOnAuthError === true;
     this.dnsLookup = options.dnsLookup;
-    if (options.initialManifest !== undefined) {
-      this.manifest = options.initialManifest;
-    }
+    if (options.initialManifest !== undefined) this.manifest = options.initialManifest;
   }
 
   httpOrigin(): string {

@@ -10,6 +10,11 @@ import { DelegationControlError } from "./delegation-types.js";
 import { isSafeAbsoluteLocalPath, normalizeLocalFilePath } from "./group-attachments.js";
 
 const LOCAL_FILE_OPEN_TIMEOUT_MS = 10_000;
+/**
+ * Without a desktop-specific opener (i3, sway, ...), xdg-open stays in the foreground until the
+ * viewer closes. It exits early when nothing can open the target, so still running means opened.
+ */
+const XDG_OPEN_SETTLE_MS = 2_000;
 
 export interface GroupLocalFileCommand {
   readonly command: string;
@@ -97,6 +102,13 @@ export function defaultGroupLocalFileOpener(
         );
       }
     });
+    if (spec.command === "xdg-open") {
+      timeout = setTimeout(() => {
+        child.unref();
+        finish();
+      }, XDG_OPEN_SETTLE_MS);
+      return;
+    }
     timeout = setTimeout(() => {
       try {
         child.kill("SIGKILL");

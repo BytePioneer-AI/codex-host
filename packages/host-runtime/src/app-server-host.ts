@@ -2742,9 +2742,8 @@ export class AppServerHost {
       executeThreadCommand: (request) => this.#executeThreadCommand(request),
       sendQueuedExternalTurnNow: (request, thread) =>
         this.#sendQueuedExternalTurnNow(request, thread),
-      hasExternalQueuedItems: (threadId) => this.#externalQueue.has(threadId),
-      listUnloadedExternalQueue: (request, threadId) =>
-        this.#listUnloadedExternalQueue(request, threadId),
+      handleStoredQueueRequest: (request, threadId) =>
+        this.#handleStoredQueueRequest(request, threadId),
       handleExternalQueueRequest: (request, thread) =>
         this.#handleExternalQueueRequest(request, thread),
       listSectionThreads: (request, frame, query) => {
@@ -2795,7 +2794,8 @@ export class AppServerHost {
         this.#resumeExternalThread(request, thread, params, historyFresh),
       setExternalThreadName: (request, location, name) =>
         this.#setExternalThreadName(request, location, name),
-      deleteExternalThread: (request, location) => this.#deleteExternalThread(request, location),
+      deleteExternalThread: (request, location, mode) =>
+        this.#deleteExternalThread(request, location, mode),
       injectExternalThreadItems: (request, location) =>
         this.#injectExternalThreadItems(request, location),
       cleanExternalBackgroundTerminals: (request, threadId) =>
@@ -12398,8 +12398,10 @@ export class AppServerHost {
   async #deleteExternalThread(
     request: JsonRpcRequest,
     location: Extract<ExternalThreadLocation, { kind: "external" }>,
+    mode: "check" | "delete",
   ): Promise<void> {
     const { hostThreadId: threadId } = location.record;
+    const checkOnly = mode === "check";
     // Only a ready Side Chat is listed, so only it can block: Desktop deletes those first.
     const attached = (await this.#repository.listSummaries()).find(
       ({ attachedToThreadId, state }) => attachedToThreadId === threadId && state === "ready",
@@ -12415,24 +12417,24 @@ export class AppServerHost {
         (!this.#externalQueue.has(threadId) &&
           !this.#externalSteering.hasPending(threadId) &&
           !this.#pendingExternalCommandRequests.has(threadId));
-      if (!(await this.#externalRuntime.deleteThread(threadId, ready))) {
-        await this.#writer.json(
-          rpcError(
-            request,
-            -32072,
-            "Stop the Side Chat and clear queued messages before deleting it",
-          ),
-        );
+      // Run both guards under the lifecycle lock, including the final check before release.
+      if (!(await this.#externalRuntime.deleteThread(threadId, ready, checkOnly))) {
+        const message = "Stop the Side Chat and clear queued messages before deleting it";
+        await this.#writer.json(rpcError(request, -32072, message));
         return;
       }
     } catch (error) {
-      if (!(error instanceof ExternalSessionReleaseError) && location.thread)
+      if (!checkOnly && !(error instanceof ExternalSessionReleaseError) && location.thread)
         await this.#resolveThreadInteractions(location.thread);
       await this.#writer.json(
         error instanceof ExternalSessionReleaseError
           ? rpcError(request, -32075, error.message)
           : rpcError(request, -32081, "External Thread could not be removed"),
       );
+      return;
+    }
+    if (checkOnly) {
+      await this.#writer.json(rpcEnvelope(request, { result: { ready: true } }));
       return;
     }
     this.#externalPrewarms.forget(threadId);
@@ -13292,13 +13294,32 @@ export class AppServerHost {
     }
   }
 
-  async #listUnloadedExternalQueue(request: JsonRpcRequest, threadId: string): Promise<void> {
+  async #handleStoredQueueRequest(request: JsonRpcRequest, threadId: string): Promise<void> {
+    const params = requestObject(request);
     try {
-      await this.#writer.json(
-        rpcEnvelope(request, {
-          result: this.#externalQueue.list(threadId, requestObject(request)),
-        }),
-      );
+      if (request.method === "thread/queue/list") {
+        const result = this.#externalQueue.list(threadId, params);
+        await this.#writer.json(rpcEnvelope(request, { result }));
+        return;
+      }
+      if (request.method !== "thread/queue/delete")
+        throw new ExternalQueueError(-32601, "Unsupported External Thread queue method");
+      const itemId = params.queuedSubmissionId;
+      if (typeof itemId !== "string" || !itemId)
+        throw new ExternalQueueError(-32602, "Queued submission identity is required");
+      this.#assertQueuedExternalItemUnclaimed(threadId, itemId);
+      const deleted = this.#externalQueue.delete(threadId, itemId);
+      if (deleted) await this.#publishExternalQueue(threadId);
+      await this.#writer.json(rpcEnvelope(request, { result: { deleted } }));
+      const thread = this.#externalRuntime.get(threadId);
+      if (
+        deleted &&
+        (!thread || !this.#externalThreadBusy(thread)) &&
+        (!this.#externalQueue.canStartAutomatically(threadId) ||
+          this.#externalQueue.isPaused(threadId))
+      ) {
+        this.#notifyThreadIdle(threadId);
+      }
     } catch (error) {
       if (!(error instanceof ExternalQueueError)) throw error;
       await this.#writer.json(rpcError(request, error.code, error.message));
@@ -13317,14 +13338,6 @@ export class AppServerHost {
           ? this.#externalQueue.head(thread.id)?.id
           : undefined;
     try {
-      if (request.method === "thread/queue/list") {
-        await this.#writer.json(
-          rpcEnvelope(request, {
-            result: this.#externalQueue.list(thread.id, params),
-          }),
-        );
-        return;
-      }
       if (request.method === "thread/queue/add") {
         params.input = await materializeExternalImages(
           requestInput(params),
@@ -13396,21 +13409,6 @@ export class AppServerHost {
             result: { queuedSubmission: nativeQueuedSubmission(queuedSubmission) },
           }),
         );
-        return;
-      }
-      if (request.method === "thread/queue/delete") {
-        this.#assertQueuedExternalItemUnclaimed(thread.id, itemId);
-        const deleted = this.#externalQueue.delete(thread.id, itemId);
-        if (deleted) await this.#publishExternalQueue(thread.id);
-        await this.#writer.json(rpcEnvelope(request, { result: { deleted } }));
-        if (
-          deleted &&
-          !this.#externalThreadBusy(thread) &&
-          (!this.#externalQueue.canStartAutomatically(thread.id) ||
-            this.#externalQueue.isPaused(thread.id))
-        ) {
-          this.#notifyThreadIdle(thread.id);
-        }
         return;
       }
       if (request.method === "thread/queue/start") {

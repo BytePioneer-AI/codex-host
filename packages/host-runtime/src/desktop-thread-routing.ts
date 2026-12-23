@@ -145,9 +145,7 @@ export interface DesktopThreadRoutingHost {
   inspectThreadCommands(request: JsonRpcRequest, origin: HostRequestOrigin): Promise<void>;
   executeThreadCommand(request: JsonRpcRequest): Promise<void>;
   sendQueuedExternalTurnNow(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
-  hasExternalQueuedItems(threadId: string): boolean;
-  /** Lists a Thread's follow-up queue without opening its Harness Session. */
-  listUnloadedExternalQueue(request: JsonRpcRequest, threadId: string): Promise<void>;
+  handleStoredQueueRequest(request: JsonRpcRequest, threadId: string): Promise<void>;
   handleExternalQueueRequest(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   listSectionThreads(
     request: JsonRpcRequest,
@@ -240,7 +238,11 @@ export interface DesktopThreadRoutingHost {
     location: ExternalLocation,
     name: JsonValue | undefined,
   ): Promise<void>;
-  deleteExternalThread(request: JsonRpcRequest, location: ExternalLocation): Promise<void>;
+  deleteExternalThread(
+    request: JsonRpcRequest,
+    location: ExternalLocation,
+    mode: "check" | "delete",
+  ): Promise<void>;
   injectExternalThreadItems(request: JsonRpcRequest, location: ExternalLocation): Promise<void>;
   cleanExternalBackgroundTerminals(request: JsonRpcRequest, threadId: string): Promise<void>;
   startExternalCompaction(request: JsonRpcRequest, threadId: string): Promise<void>;
@@ -376,23 +378,15 @@ export class DesktopThreadRouting {
       );
       return true;
     }
-    if (request.method === "thread/queue/list") {
-      // An unloaded Thread with an empty queue needs only persisted ownership. The request
-      // stays in the per-Thread Desktop queue, so it cannot pass an earlier write.
+    if (request.method === "thread/queue/list" || request.method === "thread/queue/delete") {
+      // The Host owns the queue even when a faulted Session can no longer resume.
       const threadId = routingParams(request).threadId;
-      if (typeof threadId === "string") {
-        const location = await this.#host.locateExternalThread(threadId);
-        if (await this.#host.writeResolutionError(request, location)) return true;
-        if (location.kind === "official") return false;
-        if (
-          location.kind === "external" &&
-          !location.thread &&
-          !this.#host.hasExternalQueuedItems(threadId)
-        ) {
-          await this.#host.listUnloadedExternalQueue(request, threadId);
-          return true;
-        }
-      }
+      if (typeof threadId !== "string") return false;
+      const location = await this.#host.locateExternalThread(threadId);
+      if (await this.#host.writeResolutionError(request, location)) return true;
+      if (location.kind !== "external") return false;
+      await this.#host.handleStoredQueueRequest(request, threadId);
+      return true;
     }
     if (request.method.startsWith("thread/queue/")) {
       const params = routingParams(request);
@@ -915,32 +909,39 @@ export class DesktopThreadRouting {
       if (request.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD) {
         // Never forward this request to native Codex or interpret an unknown mode as consent.
         if (
-          location.kind !== "external" ||
-          !location.record.attachedToThreadId ||
-          location.record.attachedToThreadId !== params.parentId ||
-          location.record.ephemeral ||
-          location.record.state !== "ready" ||
-          (params.mode !== "check" && params.mode !== "delete")
+          location.kind === "external" &&
+          !location.record.ephemeral &&
+          location.record.state === "ready"
         ) {
-          await this.#host.writeJson(
-            rpcError(request, -32602, "Expected a persistent attached Side Chat"),
-          );
-          return true;
+          const parentId = location.record.attachedToThreadId;
+          if (
+            parentId &&
+            parentId === params.parentId &&
+            (params.mode === "check" || params.mode === "delete")
+          ) {
+            await this.#host.deleteExternalThread(request, location, params.mode);
+            return true;
+          }
+          // Only the external source's owner can rule out archived and live attachments
+          // independently of the aggregate list. This path can never delete the source.
+          if (
+            params.mode === "checkParent" &&
+            params.parentId === undefined &&
+            !parentId &&
+            !location.record.subagent
+          ) {
+            await this.#host.deleteExternalThread(request, location, "check");
+            return true;
+          }
         }
-        if (params.mode === "check") {
-          await this.#host.writeJson(
-            this.#host.hasExternalQueuedItems(location.record.hostThreadId)
-              ? rpcError(request, -32072, "Side Chat has queued messages")
-              : rpcEnvelope(request, { result: { ready: true } }),
-          );
-          return true;
-        }
+        await this.#host.writeJson(rpcError(request, -32602, "Invalid Side Chat deletion target"));
+        return true;
       }
       if (location.kind === "external") {
         if (request.method === "thread/name/set") {
           await this.#host.setExternalThreadName(request, location, params.name);
         } else {
-          await this.#host.deleteExternalThread(request, location);
+          await this.#host.deleteExternalThread(request, location, "delete");
         }
         return true;
       }

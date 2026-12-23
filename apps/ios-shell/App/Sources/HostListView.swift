@@ -66,7 +66,14 @@ struct HostListView: View {
             }
             .navigationTitle("codexhost")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        appState.isShowingNotificationSettings = true
+                    } label: {
+                        Image(systemName: "bell")
+                    }
+                    .accessibilityLabel("Notifications")
+
                     Button {
                         appState.presentPairNewHost()
                     } label: {

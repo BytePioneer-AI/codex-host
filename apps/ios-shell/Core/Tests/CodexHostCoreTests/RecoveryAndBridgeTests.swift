@@ -77,12 +77,21 @@ struct RecoveryAndBridgeTests {
     }
 
     @Test func webChromeThemeParserAndBridgeScriptGeneration() {
-        let dark = WebChromeThemeParser.parse(rawColor: "#151517", darkHint: true)
+        let dark = WebChromeThemeParser.parse(rawColor: "#151517", darkHint: true, themeSource: "dark")
         #expect(dark?.backgroundColor == WebChromeColor(red: 0x15, green: 0x15, blue: 0x17))
         #expect(dark?.lightSystemBars == false)
+        #expect(dark?.themeSource == .dark)
 
-        let light = WebChromeThemeParser.parse(rawColor: "rgb(255, 255, 255)", darkHint: false)
+        let light = WebChromeThemeParser.parse(rawColor: "rgb(255, 255, 255)", darkHint: false, themeSource: "light")
         #expect(light?.lightSystemBars == true)
+        #expect(light?.themeSource == .light)
+
+        let systemDark = WebChromeThemeParser.parse(rawColor: "#14161b", darkHint: true, themeSource: "system")
+        #expect(systemDark?.lightSystemBars == false)
+        #expect(systemDark?.themeSource == .system)
+
+        let legacyFallback = WebChromeThemeParser.parse(rawColor: "#151517", darkHint: true)
+        #expect(legacyFallback?.themeSource == .dark)
 
         let extreme = WebChromeThemeParser.parse(rawColor: "rgb(1e20, -1e20, 1e308%)", darkHint: false)
         #expect(extreme?.backgroundColor == WebChromeColor(red: 255, green: 0, blue: 255))
@@ -96,6 +105,7 @@ struct RecoveryAndBridgeTests {
         #expect(script.contains("__CODEXHOST_NATIVE_SHELL__ = true"))
         #expect(script.contains("__codexhostMobileHostSwitcher"))
         #expect(script.contains("__codexhostAndroidHostSwitcher"))
+        #expect(script.contains("readThemeSource"))
         #expect(script.contains("wss://app.chost.dev"))
         #expect(script.contains("wss://ws.chost.dev"))
 

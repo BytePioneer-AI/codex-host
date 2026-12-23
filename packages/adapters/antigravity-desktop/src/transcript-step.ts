@@ -1,4 +1,13 @@
+import { isId } from "./paths.js";
+
 type Step = Record<string, unknown>;
+
+// Source code and command output can quote the prefix. Only a complete
+// request ID on its own line establishes a potential input boundary.
+export function requestMarkerId(text: string) {
+  for (const match of text.matchAll(/^[ \t]*\[codexhost:([a-f0-9-]+)\][ \t]*$/gmu))
+    if (isId(match[1])) return match[1];
+}
 
 export function hasMarker(text: string, marker: string) {
   return (
@@ -62,13 +71,13 @@ function taskHeader(step: Step, id: string) {
     step.type !== "SYSTEM_MESSAGE" ||
     step.source !== "SYSTEM" ||
     step.status !== "DONE" ||
-    typeof step.content !== "string" ||
-    step.content.includes("[codexhost:")
+    typeof step.content !== "string"
   )
     return;
   const header = messageHeader(step.content);
-  if (header?.[2] === "MESSAGE_PRIORITY_HIGH" && /^(\S+)\/task-\d+$/u.exec(header[1]!)?.[1] === id)
-    return header;
+  if (header?.[2] !== "MESSAGE_PRIORITY_HIGH" || /^(\S+)\/task-\d+$/u.exec(header[1]!)?.[1] !== id)
+    return;
+  if (!requestMarkerId(step.content)) return header;
 }
 
 export function taskNotification(step: Step, id: string) {

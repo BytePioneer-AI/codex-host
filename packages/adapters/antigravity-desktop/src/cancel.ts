@@ -6,6 +6,7 @@ import { metadataFields } from "./desktop-fields.js";
 import { hasBlockingWork, spawnedHere } from "./native-tools.js";
 import { call } from "./pipe.js";
 import { withConversation } from "./native-acceptance.js";
+import { turnInput } from "./transcript-step.js";
 
 export function executorBoundary(home: string, conversationId: string) {
   return withConversation(home, conversationId, (db) => {
@@ -40,6 +41,7 @@ export function systemMessage(payload: Uint8Array) {
     sender: sender && Buffer.from(sender).toString("utf8"),
     recipient: recipient && Buffer.from(recipient).toString("utf8"),
     peer: !!kind && Buffer.from(kind).equals(Buffer.from("agent_message")),
+    task: !!kind && Buffer.from(kind).equals(Buffer.from("task_notification")),
   };
 }
 
@@ -183,7 +185,7 @@ export async function transcriptOnly(home: string, id: string) {
 // An executor may end before a later input, so only check through its own tail.
 export function ownsSlice(
   db: DatabaseSync,
-  marker: string,
+  { conversationId, marker }: { conversationId: string; marker: string },
   inputStep: number,
   through: number,
   children?: ReadonlyMap<number, string>,
@@ -198,12 +200,23 @@ export function ownsSlice(
   for (const row of rows) {
     if (row.idx === inputStep) found = true;
     else {
-      if (
-        row.step_type === 14 ||
-        !(row.payload instanceof Uint8Array) ||
-        Buffer.from(row.payload).includes("[codexhost:")
-      )
-        return false;
+      if (row.step_type === 14 || !(row.payload instanceof Uint8Array)) return false;
+      if (Buffer.from(row.payload).includes("[codexhost:")) {
+        // SQLite can lead the log. Apply the same task rules only to native,
+        // completed system events addressed to this conversation.
+        if (typeof row.idx !== "number") return false;
+        const event = confirmedMessage(db, row.idx, "[Message] ");
+        if (!event?.task || event.recipient !== conversationId || !event.message) return false;
+        const content = Buffer.from(event.message).toString("utf8");
+        const update = turnInput(
+          { type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content },
+          conversationId,
+          marker,
+        );
+        if (typeof update !== "object" || event.sender !== conversationId + "/task-" + update.task)
+          return false;
+        continue;
+      }
       const event = systemMessage(row.payload);
       if (!event) return false;
       if (event.peer) {
@@ -232,12 +245,12 @@ export async function latestInput(
   children?: ReadonlyMap<number, string>,
 ) {
   if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
-  const { conversationId, marker } = pending;
+  const { conversationId } = pending;
   if (pending.executorBoundary === undefined && (await transcriptOnly(home, conversationId)))
     return true;
   const matched = await withConversation(home, conversationId, (db) => {
     db.exec("BEGIN");
-    if (!ownsSlice(db, marker, inputStep, Number.MAX_SAFE_INTEGER, children)) return false;
+    if (!ownsSlice(db, pending, inputStep, Number.MAX_SAFE_INTEGER, children)) return false;
     const row = db
       .prepare(
         "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data " +
@@ -376,7 +389,7 @@ export async function executorConfirms(
       if (nextInput !== undefined && end.lastStep >= nextInput) continue;
       if (typeof row.nextUser === "number" && end.lastStep >= row.nextUser) continue;
       if (reason === "cancelled")
-        return end.reason === 2 && ownsSlice(db, marker, inputStep, end.lastStep, turn.children);
+        return end.reason === 2 && ownsSlice(db, pending, inputStep, end.lastStep, turn.children);
       // NO_TOOL_CALL or TERMINAL_STEP_TYPE with the same planner DONE (3) or ERROR (7).
       // A subsequent input in both stores closes the slice even if the App
       // is now busy on that newer turn. Never skip past intervening work.

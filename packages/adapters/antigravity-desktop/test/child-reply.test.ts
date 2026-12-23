@@ -395,6 +395,35 @@ it.each(["owned", "unrelated"])(
       put.run(6, 15, 3, null, null);
       db.exec("UPDATE executor_metadata SET data=X'1806' WHERE idx=1");
       expect(await canCancel(home, receipt)).toBe(kind === "owned");
+      if (kind === "owned") {
+        // The native task result can reach SQLite before the visible log.
+        const notice = (recipient: string, output: string) =>
+          put.run(
+            7,
+            101,
+            3,
+            Buffer.from([24, 5]),
+            field(
+              114,
+              Buffer.concat([
+                field(
+                  1,
+                  `[Message] timestamp=2026-01-01T00:01:00Z sender=${task} priority=MESSAGE_PRIORITY_HIGH content=Task id "${task}" finished with result:\n${output}`,
+                ),
+                field(3, "task_notification"),
+                field(4, Buffer.concat([field(2, recipient), field(3, task)])),
+              ]),
+            ),
+          );
+        const output = 'const prefix = "[codexhost:"';
+        notice(child, output);
+        expect(await canCancel(home, receipt)).toBe(false);
+        notice(id, "[codexhost:" + randomUUID() + "]");
+        expect(await canCancel(home, receipt)).toBe(false);
+        notice(id, output);
+        expect(await canCancel(home, receipt)).toBe(true);
+        db.exec("DELETE FROM steps WHERE idx=7");
+      }
       db.exec("UPDATE executor_metadata SET data=X'08041806' WHERE idx=1");
       expect(await canCancel(home, receipt)).toBe(false);
       index.exec(

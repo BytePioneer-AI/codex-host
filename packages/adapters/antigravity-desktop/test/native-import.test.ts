@@ -409,6 +409,30 @@ it("resumes an imported conversation only in its native workspace even when ping
         ],
       },
     });
+    // Host replaces its mappings with each successful snapshot, including
+    // refreshes of an already open Session and detached reads after restart.
+    const suffix = [
+      { type: "USER_INPUT", source: "USER_EXPLICIT", step_index: 2, content: "next" },
+      { ...planner, step_index: 3, status: "DONE", content: "ok" },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n");
+    await appendFile(file, "\n" + suffix);
+    const all = await opened.value.readSnapshot();
+    expect(all).toMatchObject({
+      ok: true,
+      value: {
+        turns: [
+          { nativeTurnRef: { nativeTurnKey: "step-0" } },
+          { nativeTurnRef: { nativeTurnKey: "step-2" } },
+        ],
+      },
+    });
+    for (const clipped of [suffix, ""]) {
+      await writeFile(file, clipped);
+      expect.soft(await opened.value.readSnapshot()).toMatchObject(busy);
+      expect.soft(await adapter.readSnapshot({ ...resume, cwd })).toMatchObject(busy);
+    }
   } finally {
     await adapter.close();
     await rm(home, { recursive: true, force: true });
@@ -464,11 +488,15 @@ it("matches idle summaries to logical steps across streamed updates and numberin
               code: "sessionBusy",
             });
           }
-          // A clipped planner followed by a continuing index preserves the App turn key.
+          // Previewing the visible suffix preserves its App turn key, but
+          // the suffix cannot replace the Host's complete history.
           await save([rows[2]!, { ...rows.at(-1), step_index: 2 }, { ...answer, step_index: 3 }]);
-          expect(await client.history(id, home, "align")).toMatchObject([
+          expect(await client.history(id, home)).toMatchObject([
             { requestId: "step-2", text: "last" },
           ]);
+          await expect(client.history(id, home, "align")).rejects.toMatchObject({
+            code: "sessionBusy",
+          });
           // Native transcripts can skip step indices without clipping a turn.
           await save([rows[0]!, { ...answer, step_index: 3 }]);
           expect(await client.history(id, home, "align")).toMatchObject([
@@ -507,6 +535,32 @@ it("matches idle summaries to logical steps across streamed updates and numberin
             await expect(client.history(id, home, "align")).rejects.toMatchObject({
               code: "sessionBusy",
             });
+            // A nonzero first input can be legitimate when the native store
+            // confirms that only unrelated setup steps have been trimmed.
+            await save([{ ...rows[0], step_index: 2 }, tail]);
+            await expect(client.history(id, home, "align")).rejects.toMatchObject({
+              code: "sessionBusy",
+            });
+            native.exec("DELETE FROM steps WHERE idx=0");
+            expect(await client.history(id, home, "align")).toMatchObject([
+              { requestId: "step-2", text: "first" },
+            ]);
+            const message = (text: string) => {
+              const raw = Buffer.from(text);
+              const payload = Buffer.from([146, 7, raw.length + 2, 10, raw.length, ...raw]);
+              native.prepare("INSERT OR REPLACE INTO steps VALUES(0,101,?)").run(payload);
+            };
+            message("output contains [codexhost:");
+            expect(await client.history(id, home, "align")).toMatchObject([
+              { requestId: "step-2", text: "first" },
+            ]);
+            const marker = "[codexhost:" + randomUUID() + "]";
+            for (const text of [marker, "<SYSTEM_MESSAGE>\n" + marker + "\n</SYSTEM_MESSAGE>"]) {
+              message(text);
+              await expect(client.history(id, home, "align")).rejects.toMatchObject({
+                code: "sessionBusy",
+              });
+            }
           } finally {
             native.close();
           }

@@ -120,7 +120,7 @@ async function parentExecutor(
   children: string[],
   settled = false,
 ) {
-  const { conversationId: id, marker } = pending;
+  const { conversationId: id } = pending;
   const before =
     pending.executorBoundary ?? (pending.afterStep === -1 && !pending.afterLines ? -1 : undefined);
   if (before === undefined || turn.plannerStep === undefined) return;
@@ -128,7 +128,7 @@ async function parentExecutor(
   return withConversation(home, id, (db) => {
     db.exec("BEGIN");
     if (
-      !ownsSlice(db, marker, turn.inputStep, Number.MAX_SAFE_INTEGER, turn.children) ||
+      !ownsSlice(db, pending, turn.inputStep, Number.MAX_SAFE_INTEGER, turn.children) ||
       hasBlockingWork(db, id, settled ? [] : turn.commands)
     )
       return;

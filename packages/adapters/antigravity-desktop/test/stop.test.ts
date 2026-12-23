@@ -125,14 +125,16 @@ it.each(["task", "tool"])(
 
 it("keeps the same follow-up across concurrent task notices and publishes only the final answer", async () => {
   await bind({ afterLines: 1 });
+  const progress = taskNotice(2, false);
+  const finished = taskNotice(3, true);
   const partial = [
     model,
     input,
     running,
     running,
     { ...model, content: "progress" },
-    taskNotice(2, false),
-    taskNotice(3, true),
+    { ...progress, content: progress.content.replace("example", "grep '[codexhost:'") },
+    { ...finished, content: finished.content.replace("OK", 'const marker = "[codexhost:" + id;') },
     { ...model, content: "still working" },
   ];
   await steps(...partial);

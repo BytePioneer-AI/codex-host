@@ -204,10 +204,10 @@ const THEME_SCRIPT = `(() => {
   const dark = preference === 'dark' || systemDark
   const root = document.documentElement
   root.dataset.dsThemeSource = preference
-  if (!root.hasAttribute('data-platform') && typeof navigator !== 'undefined') {
+  if (!root.hasAttribute('data-dsh-os') && typeof navigator !== 'undefined') {
     const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || ''
     if (/^win/i.test(p) || /windows/i.test(navigator.userAgent || '')) {
-      root.setAttribute('data-platform', 'win32')
+      root.setAttribute('data-dsh-os', 'win32')
     }
   }
   if (uiFont) {

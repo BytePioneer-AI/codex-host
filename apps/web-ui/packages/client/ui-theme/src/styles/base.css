@@ -58,6 +58,7 @@
 
 /* Windows pairs variable Segoe UI with static Microsoft YaHei UI (400/700).
  * Keeping UI weight at 400 avoids Latin rendering heavier than CJK at 430. */
+html[data-dsh-os="win32"],
 html[data-platform="win32"],
 html[data-windows-titlebar] {
   --dsw-font-ui-weight: 400;

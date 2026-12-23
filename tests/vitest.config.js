@@ -16,6 +16,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/api/workspace-controller/test/thread-sections.test.ts",
   "apps/web-ui/packages/client/connection/test/*.test.ts",
   "apps/web-ui/packages/client/resources/test/*.test.ts",
+  "apps/web-ui/packages/client/shortcuts/test/*.test.ts",
   "apps/web-ui/packages/client/ui-attachment/test/*.test.ts",
   "apps/web-ui/packages/client/ui-chat/test/*.test.ts",
   "apps/web-ui/packages/client/ui-codexhost/test/*.test.ts",

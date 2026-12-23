@@ -314,54 +314,35 @@ describe("official Runtime Scope recovery", () => {
     }
   });
 
-  it("re-resolves a missing executable on ENOENT within the same start and skips non-ENOENT errors", async () => {
-    let executable = "/removed/codex";
-    const recoverMissingExecutable = vi.fn(async () => {
-      if (executable === "/removed/codex") {
-        executable = "/updated/codex";
-        return true;
-      }
-      return false;
-    });
-    const attempted: string[] = [];
+  it("retries a missing executable in the same start but does not rediscover on EACCES", async () => {
+    const official = officialProcesses();
+    const recoverMissingExecutable = vi.fn(async () => true);
+    let failure: "ENOENT" | "EACCES" | undefined = "ENOENT";
     const scope = new OfficialRuntimeScope({
       permanentHome: "/synthetic/home",
       diagnosticOutput: new PassThrough(),
-      recovery: { delaysMs: [5] },
       recoverMissingExecutable,
       createBackend: () => {
-        const selected = executable;
-        attempted.push(selected);
-        const exit = Promise.withResolvers<OfficialAppServerExit>();
-        return {
-          closed: exit.promise,
-          async start() {
-            if (selected === "/removed/codex") {
-              throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
-            }
-            if (selected === "/forbidden/codex") {
-              throw Object.assign(new Error("spawn EACCES"), { code: "EACCES" });
-            }
-          },
-          async connect() {
-            return connection();
-          },
-          async stop() {
-            exit.resolve({ code: 0, signal: null });
-          },
-        };
+        const backend = official.createBackend();
+        const code = failure;
+        failure = undefined;
+        if (code)
+          backend.start = async () => {
+            throw Object.assign(new Error(`spawn ${code}`), { code });
+          };
+        return backend;
       },
     });
     try {
-      await expect(scope.start()).resolves.toBeUndefined();
-      expect(attempted).toEqual(["/removed/codex", "/updated/codex"]);
-      expect(recoverMissingExecutable).toHaveBeenCalledTimes(1);
+      await scope.start();
       expect(scope.gate.phase).toBe("ready");
+      expect(official.events).toEqual(["stop:0", "start:1"]);
+      expect(recoverMissingExecutable).toHaveBeenCalledOnce();
 
       await scope.stop();
-      executable = "/forbidden/codex";
+      failure = "EACCES";
       await expect(scope.start()).rejects.toThrow("unavailable");
-      expect(recoverMissingExecutable).toHaveBeenCalledTimes(1);
+      expect(recoverMissingExecutable).toHaveBeenCalledOnce();
     } finally {
       await scope.close();
     }

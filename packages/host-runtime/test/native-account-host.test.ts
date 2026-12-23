@@ -10,6 +10,7 @@ import { createOwnedLoopbackBackend } from "../src/codex-runtime/owned-official-
 import { prepareLocalCodex, type PreparedLocalCodex } from "../src/native-account-host.js";
 import { OfficialRuntimeClient } from "../src/codex-runtime/official-runtime-scope.js";
 import { CodexRuntimeFilesRemovedError } from "../src/codex-runtime/backend-files.js";
+import type { OfficialCodexDiscovery } from "../src/codex-runtime/command.js";
 
 vi.mock("../src/codex-runtime/owned-official-backends.js", () => ({
   createOwnedLoopbackBackend: vi.fn(),
@@ -40,6 +41,31 @@ function configureStartup(
   attachment = new AbortController().signal,
 ) {
   return local.configureStartup(input, attachment);
+}
+
+function desktopDiscovery(executablePath: string | null): OfficialCodexDiscovery {
+  return {
+    executablePath,
+    rawCandidatePath: null,
+    version: executablePath ? "0.180.0-alpha.5" : null,
+    source: executablePath ? "desktop" : "none",
+    installChannel: executablePath ? "desktop" : "none",
+    rejectedCandidate: null,
+    canUpdateNpm: false,
+  };
+}
+
+function failNextLaunchWithEnoent() {
+  vi.mocked(createOwnedLoopbackBackend).mockReturnValueOnce({
+    closed: Promise.resolve({ code: 1, signal: null }),
+    async start() {
+      throw Object.assign(new Error("sensitive startup details"), { code: "ENOENT" });
+    },
+    async connect() {
+      throw new Error("Synthetic connection failure");
+    },
+    async stop() {},
+  });
 }
 
 function nativeFixture() {
@@ -151,7 +177,7 @@ describe("local Codex read-only identity startup", () => {
     temporaryDirectories.add(directory);
     const executable = path.join(directory, "codex.exe");
     const tool = path.join(directory, "codex-code-mode-host.exe");
-    await writeFile(executable, "backend fixture");
+    await writeFile(executable, "backend fixture", { mode: 0o755 });
     if (companion) await writeFile(tool, "tool fixture");
     return { executable, tool };
   }
@@ -239,6 +265,7 @@ describe("local Codex read-only identity startup", () => {
     const files = await runtimeFiles("active");
     const first = nativeFixture();
     const local = await startLocal(true, undefined, new PassThrough(), files.executable);
+    const dataDir = local.codexRuntimeControl.currentStartup().environment.CODEXHOST_DATA_DIR!;
     await local.officialRuntimeScope.start();
     first.notify({
       method: "turn/started",
@@ -246,7 +273,8 @@ describe("local Codex read-only identity startup", () => {
     });
     await vi.waitFor(() => expect(local.officialRuntimeScope.owner.hasActiveWork).toBe(true));
     await rm(files.executable);
-    for (const executable of [files.executable, (await runtimeFiles("proposed")).executable]) {
+    const proposed = await runtimeFiles("proposed");
+    for (const executable of [files.executable, proposed.executable]) {
       await expect(
         configureStartup(local, {
           stockCodexPath: executable,
@@ -258,6 +286,9 @@ describe("local Codex read-only identity startup", () => {
     expect(first.stop).not.toHaveBeenCalled();
     expect(local.officialRuntimeScope.owner.hasActiveWork).toBe(true);
     expect(createOwnedLoopbackBackend).toHaveBeenCalledOnce();
+    expect(
+      JSON.parse(await readFile(path.join(dataDir, "official-startup-v1.json"), "utf8")),
+    ).toMatchObject({ stockCodexPath: proposed.executable });
   });
 
   it.runIf(process.platform === "win32")(
@@ -359,19 +390,7 @@ describe("local Codex read-only identity startup", () => {
 
   it("accepts Desktop's valid configuration after a failed startup generation", async () => {
     nativeFixture();
-    vi.mocked(createOwnedLoopbackBackend).mockImplementationOnce(
-      () =>
-        ({
-          closed: Promise.resolve({ code: 1, signal: null }),
-          start: vi.fn(async () => {
-            throw Object.assign(new Error("sensitive startup details"), { code: "ENOENT" });
-          }),
-          connect: vi.fn(async () => {
-            throw new Error("Synthetic connection failure");
-          }),
-          stop: vi.fn(async () => {}),
-        }) as unknown as ReturnType<typeof createOwnedLoopbackBackend>,
-    );
+    failNextLaunchWithEnoent();
     const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-recovery-startup-"));
     temporaryDirectories.add(directory);
     const diagnostics = new PassThrough();
@@ -382,6 +401,7 @@ describe("local Codex read-only identity startup", () => {
       diagnosticOutput: diagnostics,
       deferStart: true,
       remoteControl: true,
+      discoverOfficialCodex: async () => desktopDiscovery(null),
     });
     prepared.add(local);
     await configureStartup(local, {
@@ -474,6 +494,7 @@ describe("local Codex read-only identity startup", () => {
       diagnosticOutput: new PassThrough(),
       deferStart: true,
       remoteControl: true,
+      discoverOfficialCodex: async () => desktopDiscovery(null),
     });
     prepared.add(local);
     const starting = local.officialRuntimeScope.start();
@@ -509,6 +530,7 @@ describe("local Codex read-only identity startup", () => {
       diagnosticOutput: new PassThrough(),
       deferStart: true,
       remoteControl: true,
+      discoverOfficialCodex: async () => desktopDiscovery(null),
     });
     prepared.add(local);
     const scope = local.officialRuntimeScope;
@@ -571,6 +593,7 @@ describe("local Codex read-only identity startup", () => {
         diagnosticOutput: new PassThrough(),
         deferStart: true,
         remoteControl: true,
+        discoverOfficialCodex: async () => desktopDiscovery(null),
       });
       prepared.add(local);
       const configuration = {
@@ -1035,6 +1058,7 @@ describe("local Codex read-only identity startup", () => {
       diagnosticOutput: new PassThrough(),
       deferStart: true,
       remoteControl: true,
+      discoverOfficialCodex: async () => desktopDiscovery(null),
     });
     prepared.add(local);
     const scope = local.officialRuntimeScope;
@@ -1329,13 +1353,14 @@ describe("local Codex read-only identity startup", () => {
   );
 
   it.each(["idle", "stoppedAfterEnoent"] as const)(
-    "accepts an updated Desktop executable on Remote Control when the pinned binary was removed (%s)",
+    "accepts Desktop context but only a Host-discovered replacement for a missing Remote Control binary (%s)",
     async (mode) => {
       const oldFiles = await runtimeFiles("rc-old");
       const newFiles = await runtimeFiles("rc-new");
       const first = nativeFixture();
       const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-upgrade-"));
       temporaryDirectories.add(directory);
+      let replacement: string | null = null;
       const local = await prepareLocalCodex({
         stockCodexPath: oldFiles.executable,
         arguments: ["app-server"],
@@ -1343,6 +1368,7 @@ describe("local Codex read-only identity startup", () => {
         diagnosticOutput: new PassThrough(),
         deferStart: true,
         remoteControl: true,
+        discoverOfficialCodex: async () => desktopDiscovery(replacement),
       });
       prepared.add(local);
       await local.officialRuntimeScope.start();
@@ -1351,28 +1377,23 @@ describe("local Codex read-only identity startup", () => {
       await rm(oldFiles.executable);
       if (mode === "stoppedAfterEnoent") {
         await local.officialRuntimeScope.stop();
-        vi.mocked(createOwnedLoopbackBackend).mockImplementationOnce(
-          () =>
-            ({
-              closed: Promise.resolve({ code: 1, signal: null }),
-              start: vi.fn(async () => {
-                throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
-              }),
-              connect: vi.fn(async () => {
-                throw new Error("Synthetic connection failure");
-              }),
-              stop: vi.fn(async () => {}),
-            }) as unknown as ReturnType<typeof createOwnedLoopbackBackend>,
-        );
+        failNextLaunchWithEnoent();
         await expect(local.officialRuntimeScope.start()).rejects.toThrow("unavailable");
       }
 
-      nativeFixture();
-      await configureStartup(local, {
-        stockCodexPath: newFiles.executable,
+      const configuration = {
+        stockCodexPath: mode === "idle" ? process.execPath : path.join(directory, "codexhost-shim"),
         arguments: ["-c", "features.code_mode_host=true", "app-server"],
         environment: { BROWSER_USE_ACCESS_PIPE_PATH: "upgraded-pipe" },
+      };
+      await configureStartup(local, configuration);
+      expect(local.codexRuntimeControl.currentStartup()).toMatchObject({
+        stockCodexPath: oldFiles.executable,
+        environment: configuration.environment,
       });
+      replacement = newFiles.executable;
+      nativeFixture();
+      await configureStartup(local, configuration);
       if (mode === "idle") {
         expect(first.stop).toHaveBeenCalledOnce();
       }
@@ -1395,15 +1416,7 @@ describe("local Codex read-only identity startup", () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-enoent-recover-"));
     temporaryDirectories.add(directory);
     nativeFixture();
-    const discoverOfficialCodex = vi.fn(async () => ({
-      executablePath: newFiles.executable,
-      rawCandidatePath: null,
-      version: "0.180.0-alpha.5",
-      source: "desktop" as const,
-      installChannel: "desktop" as const,
-      rejectedCandidate: null,
-      canUpdateNpm: false,
-    }));
+    const discoverOfficialCodex = vi.fn(async () => desktopDiscovery(newFiles.executable));
     const local = await prepareLocalCodex({
       stockCodexPath: oldFiles.executable,
       arguments: ["app-server"],
@@ -1418,19 +1431,7 @@ describe("local Codex read-only identity startup", () => {
     await local.officialRuntimeScope.stop();
     await rm(oldFiles.executable);
 
-    vi.mocked(createOwnedLoopbackBackend).mockImplementationOnce(
-      () =>
-        ({
-          closed: Promise.resolve({ code: 1, signal: null }),
-          start: vi.fn(async () => {
-            throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
-          }),
-          connect: vi.fn(async () => {
-            throw new Error("Synthetic connection failure");
-          }),
-          stop: vi.fn(async () => {}),
-        }) as unknown as ReturnType<typeof createOwnedLoopbackBackend>,
-    );
+    failNextLaunchWithEnoent();
     nativeFixture();
     await expect(local.officialRuntimeScope.start()).resolves.toBeUndefined();
     expect(discoverOfficialCodex).toHaveBeenCalledOnce();
@@ -1447,15 +1448,25 @@ describe("local Codex read-only identity startup", () => {
 
     // Clearing a missing path during an upgrade gap must still allow lazy rediscovery on start().
     await local.officialRuntimeScope.stop();
+    const { revision } = local.codexRuntimeControl.currentStartup();
     await expect(local.codexRuntimeControl.applyDiscoveredExecutable("")).resolves.toEqual({
       applied: true,
+      revision: revision + 1,
     });
     expect(local.codexRuntimeControl.currentStartup().stockCodexPath).toBe("");
+    discoverOfficialCodex.mockResolvedValueOnce(desktopDiscovery(null));
     nativeFixture();
-    await expect(local.officialRuntimeScope.start()).resolves.toBeUndefined();
-    expect(local.codexRuntimeControl.currentStartup()).toMatchObject({
-      stockCodexPath: newFiles.executable,
-      fromDesktop: true,
-    });
+    vi.useFakeTimers();
+    try {
+      await expect(local.officialRuntimeScope.start()).rejects.toThrow("unavailable");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(local.officialRuntimeScope.gate.phase).toBe("ready");
+      expect(local.codexRuntimeControl.currentStartup()).toMatchObject({
+        stockCodexPath: newFiles.executable,
+        fromDesktop: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

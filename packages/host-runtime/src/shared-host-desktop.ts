@@ -100,7 +100,7 @@ export function sharedHostDesktop(
 ): RemoteAppServerSession {
   const { environment, arguments: nativeArguments } = desktopContext(options.environment, request);
   const stockCodexPath = environment.CODEXHOST_STOCK_CODEX_PATH ?? options.stockCodex;
-  if (nativeArguments && !path.isAbsolute(stockCodexPath))
+  if (nativeArguments && stockCodexPath && !path.isAbsolute(stockCodexPath))
     throw new Error("Desktop requires an absolute native Codex executable");
   const runtime = environment.CODEXHOST_HOST_RUNTIME_PATH;
   const runtimePath = runtime && path.isAbsolute(runtime) ? runtime : undefined;

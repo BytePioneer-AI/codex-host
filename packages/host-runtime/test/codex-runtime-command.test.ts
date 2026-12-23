@@ -246,55 +246,23 @@ describe("Windows npm shim discovery", () => {
 });
 
 describe("Desktop executable rediscovery via launcher inspect", () => {
-  it("parses valid inspect output, supports installRoot fallback, and rejects malformed or relative paths", () => {
-    const winExtended =
-      "\\\\?\\C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe";
-    expect(
-      parseDesktopCodexExecutableFromInspect(
-        JSON.stringify({
-          schemaVersion: 1,
-          desktop: { executableCodexCli: winExtended },
-        }),
-        "win32",
-      ),
-    ).toEqual({ executablePath: winExtended, authoritative: true });
-    expect(
-      parseDesktopCodexExecutableFromInspect(
-        JSON.stringify({
-          schemaVersion: 1,
-          desktop: {
-            platform: "windows",
-            installRoot:
-              "\\\\?\\C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0",
-          },
-        }),
-        "win32",
-      ),
-    ).toEqual({ executablePath: winExtended, authoritative: false });
-    expect(
-      parseDesktopCodexExecutableFromInspect(
-        JSON.stringify({
-          schemaVersion: 1,
-          desktop: { executableCodexCli: "/Applications/Codex.app/Contents/Resources/codex" },
-        }),
-        "darwin",
-      ),
-    ).toEqual({
-      executablePath: "/Applications/Codex.app/Contents/Resources/codex",
-      authoritative: true,
-    });
-    expect(
-      parseDesktopCodexExecutableFromInspect(
-        JSON.stringify({
-          schemaVersion: 1,
-          desktop: { platform: "macos", installRoot: "/Applications/Codex.app" },
-        }),
-        "darwin",
-      ),
-    ).toEqual({
-      executablePath: "/Applications/Codex.app/Contents/Resources/codex",
-      authoritative: false,
-    });
+  it("prefers the reported CLI and recognizes legacy Windows and macOS install roots", () => {
+    const winRoot = "\\\\?\\C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.5643.0";
+    const macRoot = "/Applications/Codex.app";
+    for (const [platform, desktop, installRoot, executablePath] of [
+      ["win32", "windows", winRoot, winRoot + "\\app\\resources\\codex.exe"],
+      ["darwin", "macos", macRoot, macRoot + "/Contents/Resources/codex"],
+    ] as const) {
+      const inspect = (fields: object) =>
+        parseDesktopCodexExecutableFromInspect(
+          JSON.stringify({ schemaVersion: 1, desktop: { platform: desktop, ...fields } }),
+          platform,
+        );
+      expect(
+        inspect({ executableCodexCli: executablePath, installRoot: installRoot + "-old" }),
+      ).toEqual({ executablePath, authoritative: true });
+      expect(inspect({ installRoot })).toEqual({ executablePath, authoritative: false });
+    }
     expect(
       parseDesktopCodexExecutableFromInspect(
         JSON.stringify({ schemaVersion: 2, desktop: { executableCodexCli: "/abs/codex" } }),

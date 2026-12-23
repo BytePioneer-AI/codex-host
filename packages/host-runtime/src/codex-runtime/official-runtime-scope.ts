@@ -134,26 +134,25 @@ export class OfficialRuntimeScope {
     this.#clearRecoveryTimer();
     const starting = (async () => {
       await this.#stopGeneration();
+      if (this.#closed || this.#stopping) throw new OfficialAdmissionError("unavailable");
       try {
         await this.owner.start();
       } catch (error) {
         const cause = error instanceof OfficialAdmissionError ? error.cause : error;
-        const reason = officialStartupReason(cause);
         if (
-          !this.#closed &&
-          !this.#stopping &&
-          this.#recoverMissingExecutable &&
-          (reason === "ENOENT" || reason === "no compatible Codex executable found")
-        ) {
-          const recovered = await this.#recoverMissingExecutable().catch(() => false);
-          if (!recovered || this.#closed || this.#stopping) throw error;
-          await this.#stopGeneration();
-          await this.owner.start();
-        } else {
+          this.#closed ||
+          this.#stopping ||
+          !this.#recoverMissingExecutable ||
+          officialStartupReason(cause) !== "ENOENT"
+        )
           throw error;
-        }
+        const recovered = await this.#recoverMissingExecutable().catch(() => false);
+        if (!recovered || this.#closed || this.#stopping) throw error;
+        await this.#stopGeneration();
+        if (this.#closed || this.#stopping) throw error;
+        await this.owner.start();
       }
-      if (this.#closed) throw new OfficialAdmissionError("unavailable");
+      if (this.#closed || this.#stopping) throw new OfficialAdmissionError("unavailable");
       this.#started = true;
       this.#readyAt = Date.now();
       this.#lastRecoveryLogKey = undefined;
@@ -229,9 +228,14 @@ export class OfficialRuntimeScope {
     }
   }
 
-  /** Retire an idle generation without closing its clients or scheduling recovery. */
-  stop(): Promise<void> {
-    if (this.#maintenance) return this.#maintenance.then(() => this.stop());
+  /** An idle retirement must not stop work or a successor installed during maintenance. */
+  stop(idleGeneration?: number): Promise<void> {
+    if (this.#maintenance) return this.#maintenance.then(() => this.stop(idleGeneration));
+    if (
+      idleGeneration !== undefined &&
+      (this.owner.generation !== idleGeneration || !this.owner.running || this.owner.busyForRestart)
+    )
+      return Promise.resolve();
     return this.#stopCore();
   }
 

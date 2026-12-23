@@ -211,6 +211,7 @@ describe("TurnProjector", () => {
       (result.data as { message: { content: Array<{ text: string }> } }).message.content[0],
     ).text;
     assert.equal(text, "a\nb\n\n[exit code: 2]");
+    assert.deepEqual((result.data as { meta: unknown }).meta, { commandExitCode: 2 });
     assert.deepEqual(result.sourceEventSeqs, [
       defined(log.events.find((event) => event.type === "tool/call")).seq,
     ]);

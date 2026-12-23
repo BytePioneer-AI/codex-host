@@ -2,8 +2,9 @@ import { memo, useCallback, useMemo, type KeyboardEvent } from "react";
 import {
   shellActions,
   commandBody,
+  commandFailed,
   shellCategory,
-} from "@deepseek-ai/dsh-client-ui-conversation/client";
+} from "@deepseek-ai/dsh-client-ui-conversation/shell-actions";
 import type { Context } from "@deepseek-ai/cordis";
 import clsx from "clsx";
 import {
@@ -83,7 +84,8 @@ export const BashRow = memo(function BashRow({
   // A failing exit status is the terminal card's own error signal (the call
   // itself settles isError:false), surfaced through the row's error summary.
   const state =
-    model.state === "ok" && terminalModel !== null && terminalFailed(terminalModel)
+    model.state === "ok" &&
+    (commandFailed(block) || (terminalModel !== null && terminalFailed(terminalModel)))
       ? "error"
       : model.state;
   const status = stateStatus(state, t);
@@ -122,8 +124,7 @@ export const BashRow = memo(function BashRow({
     ?.map(({ kind, target }) => t(`shell.${kind}`, { target }))
     .join(t("shell.join"));
   const normalSummary = terminal?.description ?? summary ?? model.summary;
-  const failedCommand =
-    state === "error" && !block.args.text("description") ? block.args.text("command") : undefined;
+  const failedCommand = state === "error" ? block.args.text("command") : undefined;
   const settlementLine =
     state === "error"
       ? failedCommand
@@ -194,6 +195,9 @@ export const BashRow = memo(function BashRow({
       </div>
       {open && (
         <div className={css.bodyWrap}>
+          {failedCommand && terminal?.description && (
+            <div className={css.ioText}>{terminal.description}</div>
+          )}
           {terminal !== null ? (
             <TerminalBlock
               {...terminal.card}

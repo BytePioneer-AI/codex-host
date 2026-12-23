@@ -1,9 +1,6 @@
 /** Tool-category and live-detail interpretation owned by Chat grouping. */
-import {
-  shellActions,
-  shellCategory,
-  type ToolArgs,
-} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { shellActions, shellCategory } from "@deepseek-ai/dsh-client-ui-conversation/shell-actions";
+import type { ToolArgs } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {
   ProcessActivity,
   ProcessActivitySummary,

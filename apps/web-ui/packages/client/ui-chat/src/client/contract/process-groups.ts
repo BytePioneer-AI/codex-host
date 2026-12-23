@@ -1,4 +1,4 @@
-import type { shellCategory } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type { shellCategory } from "@deepseek-ai/dsh-client-ui-conversation/shell-actions";
 /** Business data for Chat process groups; source Nodes remain in the Chat store. */
 export type ProcessActivity =
   | "read"

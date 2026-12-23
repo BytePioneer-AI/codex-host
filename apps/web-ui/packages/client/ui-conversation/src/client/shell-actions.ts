@@ -95,6 +95,8 @@ function parseStep(step: string): Action | undefined {
     return;
   const words = head.match(/'[^']*'|"[^"]*"|[^\s'"]+/g);
   if (!words || words.join(" ").replace(/\s+/g, " ") !== head.trim().replace(/\s+/g, " ")) return;
+  // Unquoted splats expand at runtime, including in named parameter values.
+  if (words.some((word) => word.startsWith("@"))) return;
   const kind = kinds.get(words.shift()!.toLowerCase());
   if (!kind) return;
   const positional: string[] = [];
@@ -156,15 +158,35 @@ function parseStep(step: string): Action | undefined {
   return safe(target) ? { kind, target } : undefined;
 }
 
+/** Host success describes dispatch and can accompany a non-zero process exit. */
+export function commandFailed(block: ToolCallBlock): boolean {
+  if (!("kind" in block)) return false;
+  const meta = block.meta;
+  return (
+    block.isError ||
+    (!!meta &&
+      typeof meta === "object" &&
+      "commandExitCode" in meta &&
+      typeof meta.commandExitCode === "number" &&
+      meta.commandExitCode !== 0)
+  );
+}
+
 /** Shared interpretation for settled rows and their group. No evaluation or output parsing. */
 export function shellActions(name: string, block: ToolCallBlock): Action[] | undefined {
-  if (name !== "bash" || block.args.text("description")) return;
+  if (
+    name !== "bash" ||
+    commandFailed(block) ||
+    typeof block.args.text !== "function" ||
+    block.args.text("description")
+  )
+    return;
   if ("kind" in block) {
     const native = nativeActions(block.meta);
     if (native) return native;
   }
   const command = block.args.text("command");
-  if (!command || command.length > 4096 || !block.args.complete("command")) return;
+  if (!command || command.length > 4096 || !block.args.complete?.("command")) return;
   const body = commandBody(command);
   if (/[\r\n&<>$\x60{}()#]|\|\||['"][^'"]*[;|][^'"]*['"]/.test(body)) return;
   const steps = body.split(";").map(parseStep);

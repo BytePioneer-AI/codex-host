@@ -794,13 +794,15 @@ export class TurnProjector {
         content.push({ type: "image", mediaType: image.mimeType, data: image.base64Data });
     }
     const meta =
-      item.type === "commandExecution" && item.commandActions
-        ? { commandActions: item.commandActions }
-        : item.type === "fileChange"
-          ? { diffs: item.changes.map(diffTexts) }
-          : isError
-            ? undefined
-            : editMeta(tool.name, tool.args);
+      item.type === "commandExecution" && item.exitCode != null && item.exitCode !== 0
+        ? { commandExitCode: item.exitCode }
+        : item.type === "commandExecution" && item.commandActions
+          ? { commandActions: item.commandActions }
+          : item.type === "fileChange"
+            ? { diffs: item.changes.map(diffTexts) }
+            : isError
+              ? undefined
+              : editMeta(tool.name, tool.args);
     this.log.append(
       "tool/result",
       {

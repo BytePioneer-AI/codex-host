@@ -125,6 +125,8 @@ export class OfficialRuntimeOwner {
   readonly #clientRequestSentListeners = new Set<(method: string, params: JsonObject) => void>();
   /** Observed active official Turns per Thread, keyed by Turn ID -> live observer clients. */
   readonly #activeTurns = new Map<string, Map<string | null, Set<Client>>>();
+  /** Observer sets established by a native start reply or notification, not just a history read. */
+  readonly #nativeStarts = new WeakSet<Set<Client>>();
   /** Start acknowledged but not yet visible in notifications or active history. */
   readonly #startingTurns = new WeakSet<Set<Client>>();
   readonly #executionHosts = new WeakMap<Set<Client>, string>();
@@ -835,6 +837,7 @@ export class OfficialRuntimeOwner {
         active.set(turnId, observers);
         if (source === "reply") this.#startingTurns.add(observers);
       }
+      this.#nativeStarts.add(observers);
       if (source === "turn/started") this.#startingTurns.delete(observers);
       observers.add(client);
     } else if (active.size === 0) {
@@ -865,12 +868,27 @@ export class OfficialRuntimeOwner {
     const active = this.#activeTurns.get(threadId);
     const newerStart = (this.#threadStartOrdinal.get(threadId) ?? 0) > snapshotOrdinal;
     const snapshotActiveIds = new Set<string>();
+    const historyOnly = new Map<string, number>();
+    let confirmedStart = 0;
     const snapshotCompletedIds = new Set<string>();
     if (Array.isArray(thread.turns)) {
       for (const entry of thread.turns) {
         if (!object(entry) || typeof entry.id !== "string") continue;
+        const startedAt =
+          typeof entry.startedAt === "number" &&
+          Number.isFinite(entry.startedAt) &&
+          entry.startedAt > 0
+            ? entry.startedAt
+            : undefined;
         if (entry.status === "inProgress" || entry.status === "running") {
           snapshotActiveIds.add(entry.id);
+          if (startedAt === undefined) continue;
+          const observers = active?.get(entry.id);
+          if (!observers || !this.#nativeStarts.has(observers)) {
+            historyOnly.set(entry.id, startedAt);
+          } else if (this.#hasLiveObserver(observers)) {
+            confirmedStart = Math.max(confirmedStart, startedAt);
+          }
         } else if (
           entry.status === "completed" ||
           entry.status === "failed" ||
@@ -884,6 +902,8 @@ export class OfficialRuntimeOwner {
             if (!observers || newerStart || this.#isStarting(observers)) continue;
           }
           snapshotCompletedIds.add(entry.id);
+          if (startedAt !== undefined && this.isTurnCompleted(threadId, entry.id))
+            confirmedStart = Math.max(confirmedStart, startedAt);
         }
       }
     }
@@ -913,6 +933,12 @@ export class OfficialRuntimeOwner {
       return;
     }
     if (statusType === "active" && snapshotActiveIds.size > 0) {
+      // An interrupted process can leave an older inProgress row in a resumed rollout.
+      // A later native start or known completion in this snapshot supersedes that row.
+      // Never break a tie, guess from row order, or discard a second native start.
+      for (const [id, startedAt] of historyOnly) {
+        if (startedAt < confirmedStart) snapshotActiveIds.delete(id);
+      }
       const subscribed =
         method === "thread/resume" || client.threads.get(threadId)?.generation === this.#generation;
       let current = this.#activeTurns.get(threadId);

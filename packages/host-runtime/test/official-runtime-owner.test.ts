@@ -1795,6 +1795,57 @@ describe("single official runtime owner", () => {
     },
   );
 
+  it("ignores older rollout residue beside a live turn without choosing between independent starts", async () => {
+    const f = fixture();
+    const { client } = f.attach();
+    const threadId = "thread-one";
+    const current = { id: "current", startedAt: 200, status: "inProgress" };
+    const older = { id: "previous", startedAt: 100, status: "inProgress" };
+    try {
+      await f.owner.start();
+      await client.initialize(initialization);
+      f.gate.initialized();
+      await client.request("thread/start", {});
+      const connection = f.connection();
+      connection.emit({ method: "turn/started", params: { threadId, turn: current } });
+      await vi.waitFor(() => expect(f.owner.activeTurnId(threadId)).toBe(current.id));
+      const read = (other: JsonObject, latest: JsonObject = current) => {
+        connection.setResponse(({ id }) => ({
+          id: id ?? null,
+          result: { thread: { id: threadId, status: { type: "active" }, turns: [other, latest] } },
+        }));
+        return client.request("thread/read", { threadId, includeTurns: true });
+      };
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBe(current.id);
+      // Equal timestamps give no evidence to discard a candidate.
+      await read({ ...older, startedAt: 200 });
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBe(current.id);
+      connection.emit({ method: "turn/started", params: { threadId, turn: older } });
+      await vi.waitFor(() => expect(f.owner.activeTurnId(threadId)).toBeUndefined());
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      for (const turn of [older, current]) {
+        connection.emit({
+          method: "turn/completed",
+          params: { threadId, turn: { ...turn, status: "completed" } },
+        });
+      }
+      await vi.waitFor(() => expect(f.owner.hasActiveTurn(threadId)).toBe(false));
+      // Re-reading the last page after completion must not re-introduce an orphan as active.
+      await read(
+        { ...older, id: "leftover" },
+        { ...current, status: "completed", completedAt: 210 },
+      );
+      expect(f.owner.hasActiveTurn(threadId)).toBe(false);
+    } finally {
+      await f.owner.stop();
+      client.close();
+    }
+  });
+
   it("does not clear a successor Turn when a stale turn/completed arrives on another connection", async () => {
     const f = fixture();
     const a = f.attach();

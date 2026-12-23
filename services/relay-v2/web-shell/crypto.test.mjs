@@ -2693,9 +2693,11 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
         status: 200,
         headers: {
           "content-type": "image/png",
-          "cache-control": data.path.startsWith("/role-avatars/custom/")
-            ? "private, max-age=31536000, immutable"
-            : "public, max-age=31536000, immutable",
+          "cache-control":
+            data.path.startsWith("/role-avatars/custom/") ||
+            data.path.startsWith("/group-avatars/custom/")
+              ? "private, max-age=31536000, immutable"
+              : "public, max-age=31536000, immutable",
         },
         body: utf8Encode(`host-a:${data.path}`).buffer,
       });
@@ -2709,9 +2711,11 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
         status: 200,
         headers: {
           "content-type": "image/png",
-          "cache-control": data.path.startsWith("/role-avatars/custom/")
-            ? "private, max-age=31536000, immutable"
-            : "public, max-age=31536000, immutable",
+          "cache-control":
+            data.path.startsWith("/role-avatars/custom/") ||
+            data.path.startsWith("/group-avatars/custom/")
+              ? "private, max-age=31536000, immutable"
+              : "public, max-age=31536000, immutable",
         },
         body: utf8Encode(`host-b:${data.path}`).buffer,
       });
@@ -2774,6 +2778,36 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
       "custom avatar cache must be isolated by hostId",
     );
     assert.equal(requestsB.filter((p) => p === "/role-avatars/custom/shared-name.png").length, 1);
+
+    // 3. Custom group avatars are also cached per-host in CAS without cross-host leakage.
+    const groupA1 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/group-avatars/custom/shared-room.webp"),
+      tabA.id,
+    );
+    assert.equal(await groupA1.response.text(), "host-a:/group-avatars/custom/shared-room.webp");
+    await new Promise((r) => setTimeout(r, 10));
+
+    const groupA2 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/group-avatars/custom/shared-room.webp"),
+      tabA.id,
+    );
+    assert.equal(await groupA2.response.text(), "host-a:/group-avatars/custom/shared-room.webp");
+    assert.equal(
+      requestsA.filter((p) => p === "/group-avatars/custom/shared-room.webp").length,
+      1,
+      "custom group avatar must serve from CAS on repeat fetch for the same host",
+    );
+
+    const groupB1 = await sw.dispatchFetch(
+      new Request("https://app.chost.dev/group-avatars/custom/shared-room.webp"),
+      tabB.id,
+    );
+    assert.equal(
+      await groupB1.response.text(),
+      "host-b:/group-avatars/custom/shared-room.webp",
+      "custom group avatar cache must be isolated by hostId",
+    );
+    assert.equal(requestsB.filter((p) => p === "/group-avatars/custom/shared-room.webp").length, 1);
   });
 
   it("caches /harness-icons and /role-avatars/catalog|peer per host, skips stale/no-store, coalesces concurrent GETs, and revalidates via SWR", async () => {

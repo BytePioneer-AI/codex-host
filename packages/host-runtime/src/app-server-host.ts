@@ -114,7 +114,6 @@ function isOfficialDirectInputMethod(method: string): boolean {
 import {
   isConsoleHostMethod,
   isHostExtensionManagementMethod,
-  isStorageRpcMethod,
   consoleOpenParamsSchema,
   consoleOpenResultSchema,
   desktopShellOpenParamsSchema,
@@ -131,26 +130,15 @@ import {
   type AgentRole,
   type HostThreadId,
   type ThreadRoleSnapshot,
-  IDLE_RELEASE_SETTINGS_METHOD,
   restoreHarnessCommandMentions,
-  LOADED_SESSIONS_METHOD,
-  PROJECTLESS_WORKSPACE_GET_METHOD,
-  PROJECTLESS_WORKSPACE_SET_METHOD,
-  RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
-  EXTENSION_AUTO_STAR_GET_METHOD,
-  EXTENSION_AUTO_STAR_SET_METHOD,
-  EXTENSION_STAR_BACKFILL_GET_METHOD,
-  EXTENSION_STAR_BACKFILL_SET_METHOD,
-  GITHUB_STAR_ADD_METHOD,
-  GITHUB_STAR_PROMPT_ACTION_METHOD,
-  GITHUB_STAR_PROMPT_GET_METHOD,
-  GITHUB_STAR_STATUS_METHOD,
-  RELEASE_ANNOUNCEMENT_GET_METHOD,
 } from "@codexhost/shared-contracts";
+import {
+  isExternalOnlyDesktopMethod,
+  isWorktreeDesktopMethod,
+} from "./external-only-desktop-methods.js";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { resolveDelegatedProjectId } from "./delegation-project.js";
 import { listNativeProjects } from "./native-project-list.js";
-import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
 import {
   GROUPS_CHANGED_EVENT,
   PEER_GROUP_ROLE_CHECK_FAILED,
@@ -165,7 +153,6 @@ import {
   relatedThreadHostReadResultSchema,
   THREAD_TREE_DETACH_METHOD,
   clientThreadTreeDetachParamsSchema,
-  SESSIONS_RECYCLE_METHOD,
   groupMemberThreadKey,
   peerWatchNudgeParamsSchema,
   sessionsRecycleParamsSchema,
@@ -185,7 +172,6 @@ import {
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
-import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import {
   GroupRoomHost,
@@ -204,7 +190,7 @@ import {
   type RemoteGroupMemberBridge,
 } from "./group-remote-members.js";
 import type { NewGroupThread } from "./group-room-members.js";
-import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
+import { handleGroupRoomRequest } from "./group-room-requests.js";
 import {
   createCachedMemberHarnessInspector,
   type CachedMemberHarnessInspector,
@@ -592,6 +578,10 @@ import { ExtensionActivity, type ExtensionActivityMetadata } from "./extension-a
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import { readNativeWorkspaceSnapshot } from "./native-workspace-snapshot.js";
+import {
+  createExternalClientCommand,
+  createExternalCommandProjection,
+} from "./external-client-command.js";
 import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
@@ -685,7 +675,6 @@ import { ModelPriceCatalog } from "./model-prices.js";
 import { UsageMeasurementsStore } from "./usage-measurements-store.js";
 import { ObservedSessionUsage } from "./observed-session-usage.js";
 import type { UsageStatistics, UsageStatisticsSource } from "./usage-statistics.js";
-import { USAGE_STATISTICS_METHOD } from "@codexhost/shared-contracts";
 import {
   CodexTurnProjector,
   decodeCreateRoute,
@@ -4407,41 +4396,7 @@ export class AppServerHost {
       });
       return;
     }
-    if (
-      this.#options.externalOnly &&
-      !(
-        request.method.startsWith("thread/") ||
-        request.method.startsWith("turn/") ||
-        request.method.startsWith("codexhost/thread/") ||
-        request.method.startsWith("codexhost/harness/") ||
-        request.method === RELATED_THREADS_HOST_READ_METHOD ||
-        request.method === LOADED_SESSIONS_METHOD ||
-        request.method === PROJECTLESS_WORKSPACE_GET_METHOD ||
-        request.method === PROJECTLESS_WORKSPACE_SET_METHOD ||
-        request.method === SESSIONS_RECYCLE_METHOD ||
-        request.method === IDLE_RELEASE_SETTINGS_METHOD ||
-        request.method === USAGE_STATISTICS_METHOD ||
-        // Settings requests from Web clients; the shared service owns these handlers too.
-        request.method.startsWith("codexhost/codex/") ||
-        request.method.startsWith("codexhost/account/") ||
-        request.method.startsWith("codexhost/update/") ||
-        request.method === GITHUB_STAR_STATUS_METHOD ||
-        request.method === GITHUB_STAR_ADD_METHOD ||
-        request.method === GITHUB_STAR_PROMPT_GET_METHOD ||
-        request.method === GITHUB_STAR_PROMPT_ACTION_METHOD ||
-        request.method === EXTENSION_AUTO_STAR_GET_METHOD ||
-        request.method === EXTENSION_AUTO_STAR_SET_METHOD ||
-        request.method === EXTENSION_STAR_BACKFILL_GET_METHOD ||
-        request.method === EXTENSION_STAR_BACKFILL_SET_METHOD ||
-        request.method === RELEASE_ANNOUNCEMENT_GET_METHOD ||
-        request.method === RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD ||
-        isModelPriceOverridesMethod(request.method) ||
-        isRoleMethod(request.method) ||
-        isGroupMethod(request.method) ||
-        isHostExtensionManagementMethod(request.method) ||
-        isStorageRpcMethod(request.method)
-      )
-    ) {
+    if (this.#options.externalOnly && !isExternalOnlyDesktopMethod(request.method)) {
       await this.#writer.json(
         rpcError(request, -32601, "Method is unavailable on the shared Thread service"),
       );
@@ -4600,6 +4555,21 @@ export class AppServerHost {
       this.#dispatchDesktopReply(request, () =>
         this.#startOfficialRoleThread(request, selectedRole, origin),
       );
+      return;
+    }
+    if (isWorktreeDesktopMethod(request.method)) {
+      this.#dispatchDesktopReply(request, async () => {
+        try {
+          const reply = await this.handleClientRequest(request.method, request.params);
+          await this.#writer.json(
+            "error" in reply
+              ? rpcEnvelope(request, { error: reply.error })
+              : rpcEnvelope(request, { result: reply.result }),
+          );
+        } catch (error) {
+          await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
+        }
+      });
       return;
     }
     await this.#forwardOfficialRequest(
@@ -10761,6 +10731,7 @@ export class AppServerHost {
     sourceHostId?: unknown,
     assertActive?: () => void,
     preserveGroupSticky = false,
+    clientUserMessageId?: string,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     if (!this.#externalAdapters.has(thread.harnessId)) {
       throw new ExternalCommandError(-32070, "Harness is unavailable");
@@ -10783,32 +10754,14 @@ export class AppServerHost {
       );
     }
     const turnId = requestedTurnId ?? hostTurnIdSchema.parse(randomUUID());
-    const manualCompaction =
-      descriptor.invocation === "/compact" || descriptor.invocation === "/compress";
-    const argumentText = typeof arguments_?.text === "string" ? arguments_.text.trim() : "";
-    const startedAtMs = Date.now();
-    const projection: ProjectedTurn = {
-      startedAtMs,
-      projector: new CodexTurnProjector({
-        threadId: thread.id,
-        turnId,
-        cwd: thread.cwd,
-        startedAtMs,
-        // An agy prompt-backed command can settle as a persisted conversation Turn.
-        ...(thread.harnessId === "antigravity" && !manualCompaction
-          ? {
-              snapshotInput: [
-                {
-                  type: "text",
-                  text: argumentText
-                    ? `${descriptor.invocation} ${argumentText}`
-                    : descriptor.invocation,
-                },
-              ],
-            }
-          : {}),
-      }),
-    };
+    const { manualCompaction, argumentText, projection } = createExternalCommandProjection({
+      threadId: thread.id,
+      turnId,
+      cwd: thread.cwd,
+      harnessId: thread.harnessId,
+      invocation: descriptor.invocation,
+      arguments_,
+    });
     const gate = turnProjectionGate();
     thread.admittingTurnId = turnId;
     thread.projectedTerminalTurnId = null;
@@ -10858,10 +10811,11 @@ export class AppServerHost {
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
-      thread.clientCommand = {
-        name: descriptor.invocation.slice(1),
-        turn: projection.projector.snapshotTurn(),
-      };
+      thread.clientCommand = createExternalClientCommand(
+        descriptor.invocation,
+        projection.projector.snapshotTurn(),
+        { manualCompaction, argumentText, clientUserMessageId },
+      );
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {
       restoreExecutionHost();
@@ -13923,6 +13877,7 @@ export class AppServerHost {
         sourceHostId,
         assertActive,
         preserveGroupSticky,
+        clientUserMessageId,
       );
     } catch (error) {
       busyRefusal = isUnacceptedSessionBusyError(error);

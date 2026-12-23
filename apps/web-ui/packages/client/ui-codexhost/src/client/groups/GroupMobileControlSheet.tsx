@@ -284,7 +284,12 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
         {/* 1. Group Identity Row */}
         <div className={css.identityRow}>
           <div className={css.identityLeft}>
-            <GroupAvatarStack members={members} avatar={room.avatar} size="md" />
+            <GroupAvatarStack
+              members={members}
+              avatar={room.avatar}
+              hostId={room.remote?.hostId}
+              size="md"
+            />
             <div className={css.identityText}>
               <h2 className={css.roomTitle} title={room.title}>
                 {room.title}

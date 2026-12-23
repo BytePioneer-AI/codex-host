@@ -56,6 +56,7 @@ import {
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
 } from "./group-chat-pure.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
+import { WORKTREE_CREATE_METHOD, WORKTREE_INSPECT_METHOD } from "./worktree.js";
 import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
 import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
@@ -220,6 +221,8 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  WORKTREE_INSPECT_METHOD,
+  WORKTREE_CREATE_METHOD,
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
@@ -586,6 +589,34 @@ export const clientInteractionSchema = z.object({
   request: record,
 });
 export type ClientInteraction = z.infer<typeof clientInteractionSchema>;
+
+export const BROWSER_ALL_SITES_ACTION = "acceptAllSites";
+
+/** Keep the selected scope intact across the Web and Desktop approval surfaces. */
+export function elicitationApprovalResult(action: { id: string; effect: string }) {
+  switch (action.effect) {
+    case "deny":
+      return { action: "decline" };
+    case "allowOnce":
+      return { action: "accept", content: {} };
+    case "allowForSession":
+      return { action: "accept", content: {}, _meta: { persist: "session" } };
+    case "allowAlways":
+      return {
+        action: "accept",
+        content: {},
+        _meta: {
+          persist: "always",
+          ...(action.id === BROWSER_ALL_SITES_ACTION
+            ? { browser_use_persistent_approval_scope: "all-sites" }
+            : {}),
+        },
+      };
+    default:
+      throw new Error("Host approval action is unsupported by this client version");
+  }
+}
+
 const clientQueuedSubmissionSchema = z
   .object({
     id: z.string().min(1),
@@ -822,6 +853,8 @@ export const clientThreadSnapshotSchema = z.object({
     .object({
       name: z.string().min(1),
       turn: clientTurnSchema,
+      /** Correlates a typed command with its optimistic input, absent for menu actions. */
+      clientUserMessageId: z.string().min(1).optional(),
       /** First ordinary Turn started after this command; its retained result is not a new event. */
       subsequentTurnId: z.string().min(1).optional(),
     })

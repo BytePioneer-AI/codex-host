@@ -98,6 +98,7 @@ import type {
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
+import type { MobileApnsPreferences } from "./shell-notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
   parseRemotePeerListResultWithSsh,
@@ -766,6 +767,22 @@ export const pushApi = {
   unsubscribe: (endpoint: string) =>
     call<{ subscribed: boolean }>("codexhost/pushUnsubscribe", { endpoint }),
   test: (endpoint: string) => call<{ sent: number }>("codexhost/pushTest", { endpoint }),
+};
+
+export const apnsApi = {
+  register: (payload: {
+    deviceId: string;
+    alertToken?: string;
+    pushToStartToken?: string;
+    activityToken?: string;
+    environment: "production" | "sandbox";
+    gatewayUrl?: string;
+    preferences: MobileApnsPreferences;
+  }) => call<{ registered: true; devices: number }>("codexhost/apnsRegister", payload),
+  unregister: (deviceId: string) =>
+    call<{ registered: false; devices: number }>("codexhost/apnsUnregister", { deviceId }),
+  test: (deviceId: string) =>
+    call<{ sent: number; reason?: string }>("codexhost/apnsTest", { deviceId }),
 };
 
 export const importApi = {

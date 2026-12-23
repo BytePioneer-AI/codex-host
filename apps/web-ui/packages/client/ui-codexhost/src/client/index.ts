@@ -43,6 +43,7 @@ import { registerOpenInNewWindowSidebarAction } from "./open-in-new-window-actio
 import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
+import { registerWorktreeSlots } from "./git/register-worktree.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
   createSessionSummaryIslandController,
@@ -226,10 +227,15 @@ import {
 } from "./shell-badge.ts";
 import {
   getAndroidNotificationPort,
+  getMobileNotificationsBridge,
   getShellNotificationBridge,
   isNativeShell,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
+import {
+  createMobileForegroundSource,
+  startMobileNotificationsBridge,
+} from "./mobile-notifications-bridge.ts";
 import {
   clearPendingShellHostRoute,
   getShellHostNavigationBridge,
@@ -889,6 +895,7 @@ export function apply(ctx: ClientContext): void {
         scope.uiWorkspace.openSession(targetSessionId);
       },
     };
+    registerWorktreeSlots(scope, ctx.sessions.list, openGitChanges);
     scope.slots.inject("conversation.session.header.utilities", () =>
       scope.slots.register(
         {
@@ -2473,6 +2480,35 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: release announcement",
   );
+  const mobileNotifications = getMobileNotificationsBridge();
+  if (mobileNotifications !== undefined) {
+    ctx.inject(["uiSession", "layout"], (scope) => {
+      scope.effect(
+        () =>
+          startMobileNotificationsBridge({
+            bridge: mobileNotifications,
+            connection: (ctx.get("connection") as ConnectionHandle).state,
+            openNotification,
+            getForegroundCopy: () => ({
+              needsYou: t("notifications.mobile.needsAttention"),
+              running: t("notifications.mobile.running"),
+              runningCount: (count) => t("notifications.mobile.runningCount", { count }),
+              completed: t("notifications.mobile.completed"),
+            }),
+            subscribeLocale: (listener) => ctx.locale.subscribe(listener),
+            foregroundSource: createMobileForegroundSource({
+              sessionStatus: scope.uiSession.sessionStatus,
+              sessionsList: ctx.sessions.list,
+              workspacesList: ctx.workspaces.list,
+              panelInfo: scope.layout.panelInfo,
+              isMainViewCoveredByPanel,
+              getGroupStore: () => activeGroupStore,
+            }),
+          }),
+        "ui-codexhost: mobile notifications bridge",
+      );
+    });
+  }
   const androidPort = getAndroidNotificationPort();
   androidPort?.postMessage("receipts:v2");
   const openAndroidTarget = (target: string, deliveryId: string): void => {

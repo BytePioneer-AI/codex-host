@@ -516,6 +516,7 @@ function setup(
   profile: DeepSeekModernProfile = DEEPSEEK_V4_PROFILE,
   maxBufferedLiveBytes?: number,
   refreshModelCatalog?: () => Promise<typeof MODEL_CATALOG>,
+  steerConfirmationTimeoutMs?: number,
 ): {
   feed: EventFeed;
   remote: FakeRemote;
@@ -571,6 +572,7 @@ function setup(
     now: () => 10,
     promptCorrelationGraceMs,
     acceptedCorrelationTimeoutMs,
+    ...(steerConfirmationTimeoutMs === undefined ? {} : { steerConfirmationTimeoutMs }),
     ...(maxHistoryBytes === undefined ? {} : { maxHistoryBytes }),
     ...(maxBufferedLiveBytes === undefined ? {} : { maxBufferedLiveBytes }),
   });
@@ -6456,4 +6458,304 @@ describe("DeepSeek Harness timed user questions", () => {
       await q.test.session.close();
     },
   );
+});
+
+describe("ModernHarnessSession native confirmedSteer", () => {
+  async function startActiveTurn(
+    extraHandlers: CallHandler[] = [],
+    steerConfirmationTimeoutMs = 200,
+  ) {
+    const test = setup(
+      [() => ({ ok: true, value: { accepted: true } }), ...extraHandlers],
+      [],
+      ["req-start", "req-steer-1", "req-steer-2"],
+      5_000,
+      null,
+      undefined,
+      MODERN_ACCEPTED_CORRELATION_TIMEOUT_MS,
+      [],
+      DEEPSEEK_V4_PROFILE,
+      undefined,
+      undefined,
+      steerConfirmationTimeoutMs,
+    );
+    const iterator = lifecycleOutputs(test.session);
+    const activeTurnId = turnId("turn-1");
+    expect(test.session.capabilities.confirmedSteer).toBe("text");
+    expect(test.session.capabilities.steer).toBe(false);
+    expect((await test.session.readCapabilities()).steer).toBe(false);
+
+    const started = await test.session.execute({
+      type: "turn.start",
+      turnId: activeTurnId,
+      input: [{ type: "text", text: "initial task" }],
+    });
+    expect(started).toEqual({ ok: true, value: { turnId: activeTurnId } });
+
+    test.feed.push(event(0, "turn/start", { turn: 1 }));
+    test.feed.push(userMessage(1, "initial task", "req-start"));
+    test.feed.push(event(2, "step/start", { turn: 1, step: 1 }));
+    test.feed.push(requestHeader(3));
+
+    await expect(nextEvent(iterator)).resolves.toMatchObject({
+      type: "turn.started",
+      turnId: activeTurnId,
+    });
+    expect(test.session.capabilities.steer).toBe(true);
+    expect((await test.session.readCapabilities()).steer).toBe(true);
+
+    return { test, iterator, activeTurnId };
+  }
+
+  it("sends mode=steer and confirms only after a matching durable user/message arrives in the same nativeTurn", async () => {
+    const { test, iterator, activeTurnId } = await startActiveTurn([
+      () => ({ ok: true, value: { accepted: true } }),
+    ]);
+
+    let settled = false;
+    const steerPromise = test.session
+      .execute({
+        type: "turn.steer",
+        turnId: activeTurnId,
+        input: [{ type: "text", text: "focus on error handling" }],
+      })
+      .then((res) => {
+        settled = true;
+        return res;
+      });
+
+    await vi.waitFor(() => expect(test.remote.calls).toHaveLength(2));
+    expect(test.remote.calls[1]).toMatchObject({
+      endpoint: "session/prompt",
+      args: {
+        request: {
+          requestId: "req-steer-1",
+          sessionId: SESSION_ID,
+          mode: "steer",
+          content: [{ type: "text", text: "focus on error handling" }],
+        },
+      },
+    });
+
+    // RPC ack alone only means gateway admission; steer must stay pending until durable echo.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    test.feed.push(userMessage(4, "focus on error handling", "req-steer-1"));
+    await expect(steerPromise).resolves.toEqual({ ok: true, value: { accepted: true } });
+
+    test.feed.push(finalAssistantMessage(5, 1, "done", "checked"));
+    test.feed.push(event(6, "step/end", { turn: 1, step: 1 }));
+    test.feed.push(event(7, "turn/end", { turn: 1, reason: { kind: "completed" } }));
+    let completed = false;
+    while (!completed) {
+      const ev = await nextEvent(iterator);
+      if (ev.type === "turn.completed") completed = true;
+    }
+    expect(test.session.capabilities.steer).toBe(false);
+    await test.session.close();
+  });
+
+  it("confirms steer even when the durable user/message arrives before the RPC ack resolves", async () => {
+    let resolveRpc!: (result: ModernRemoteResult<unknown>) => void;
+    const { test, activeTurnId } = await startActiveTurn([
+      () =>
+        new Promise((resolve) => {
+          resolveRpc = resolve;
+        }),
+    ]);
+
+    const steerPromise = test.session.execute({
+      type: "turn.steer",
+      turnId: activeTurnId,
+      input: [{ type: "text", text: "early echo" }],
+    });
+
+    await vi.waitFor(() => expect(test.remote.calls).toHaveLength(2));
+    test.feed.push(userMessage(4, "early echo", "req-steer-1"));
+    resolveRpc({ ok: true, value: { accepted: true } });
+
+    await expect(steerPromise).resolves.toEqual({ ok: true, value: { accepted: true } });
+    await test.session.close();
+  });
+
+  it("refuses before RPC submission for images, empty text, wrong turnId, compaction, pending interactions, or gateway rejection", async () => {
+    const { test, activeTurnId } = await startActiveTurn([
+      () => ({
+        ok: false,
+        error: { code: "INVALID_STATE", message: "steer refused by gateway" },
+      }),
+    ]);
+
+    await expect(
+      test.session.execute({
+        type: "turn.steer",
+        turnId: activeTurnId,
+        input: [{ type: "text", text: "with image" }],
+        imagePaths: ["/tmp/screenshot.png"],
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+
+    await expect(
+      test.session.execute({
+        type: "turn.steer",
+        turnId: activeTurnId,
+        input: [{ type: "text", text: "   " }],
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+
+    await expect(
+      test.session.execute({
+        type: "turn.steer",
+        turnId: turnId("other-turn"),
+        input: [{ type: "text", text: "wrong turn" }],
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+
+    // Compaction disables steer capability and refuses pre-submission.
+    test.feed.push(event(4, "compaction/start", { turn: 1, compactionId: "cmp-1" }));
+    await vi.waitFor(() => expect(test.session.capabilities.steer).toBe(false));
+    await expect(
+      test.session.execute({
+        type: "turn.steer",
+        turnId: activeTurnId,
+        input: [{ type: "text", text: "during compaction" }],
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+    test.feed.push(event(5, "compaction/end", { turn: 1, compactionId: "cmp-1" }));
+    await vi.waitFor(() => expect(test.session.capabilities.steer).toBe(true));
+
+    // Pending interaction disables steer capability and refuses pre-submission.
+    test.session.onDelivery(
+      questionDelivery(
+        "event-steer-block",
+        {
+          questions: [{ id: "q1", question: "Proceed?" }],
+        },
+        vi.fn(async () => undefined),
+        vi.fn(async () => undefined),
+      ),
+    );
+    await vi.waitFor(() => expect(test.session.capabilities.steer).toBe(false));
+    await expect(
+      test.session.execute({
+        type: "turn.steer",
+        turnId: activeTurnId,
+        input: [{ type: "text", text: "during interaction" }],
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+    test.session.onCancel("event-steer-block");
+    await vi.waitFor(() => expect(test.session.capabilities.steer).toBe(true));
+
+    // Zero steer RPC calls should have been sent so far.
+    expect(test.remote.calls).toHaveLength(1);
+
+    // Explicit gateway rejection without observed admission returns { ok: false } (notTaken).
+    await expect(
+      test.session.execute({
+        type: "turn.steer",
+        turnId: activeTurnId,
+        input: [{ type: "text", text: "gateway rejects" }],
+      }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(test.remote.calls).toHaveLength(2);
+
+    await test.session.close();
+  });
+
+  it("throws (unknown outcome) instead of returning notTaken when turn/end arrives before durable echo", async () => {
+    const { test, iterator, activeTurnId } = await startActiveTurn([
+      () => ({ ok: true, value: { accepted: true } }),
+    ]);
+
+    const steerPromise = test.session.execute({
+      type: "turn.steer",
+      turnId: activeTurnId,
+      input: [{ type: "text", text: "missed before turn end" }],
+    });
+    await vi.waitFor(() => expect(test.remote.calls).toHaveLength(2));
+
+    test.feed.push(event(4, "step/end", { turn: 1, step: 1 }));
+    test.feed.push(event(5, "turn/end", { turn: 1, reason: { kind: "completed" } }));
+
+    await expect(steerPromise).rejects.toThrow(/Turn ended before steer confirmation/u);
+    await expect(nextEvent(iterator)).resolves.toMatchObject({
+      type: "turn.completed",
+      turnId: activeTurnId,
+    });
+    // Durable echo still confirms even if an interaction arrives between submit and echo.
+    const lateInteraction = await startActiveTurn([
+      () => ({ ok: true, value: { accepted: true } }),
+    ]);
+    const lateSteer = lateInteraction.test.session.execute({
+      type: "turn.steer",
+      turnId: lateInteraction.activeTurnId,
+      input: [{ type: "text", text: "steer before interaction" }],
+    });
+    await vi.waitFor(() => expect(lateInteraction.test.remote.calls).toHaveLength(2));
+    lateInteraction.test.session.onDelivery(
+      questionDelivery(
+        "event-steer-late-interaction",
+        {
+          questions: [{ id: "q-late", question: "Proceed?" }],
+        },
+        vi.fn(async () => undefined),
+        vi.fn(async () => undefined),
+      ),
+    );
+    lateInteraction.test.feed.push(userMessage(4, "steer before interaction", "req-steer-1"));
+    await expect(lateSteer).resolves.toEqual({ ok: true, value: { accepted: true } });
+    await lateInteraction.test.session.close();
+
+    // Unsettled steer RPC must also unblock immediately when turn/end arrives before RPC returns.
+    const pendingRpc = await startActiveTurn([() => new Promise(() => {})]);
+    const hangingSteer = pendingRpc.test.session.execute({
+      type: "turn.steer",
+      turnId: pendingRpc.activeTurnId,
+      input: [{ type: "text", text: "rpc still hanging at turn end" }],
+    });
+    await vi.waitFor(() => expect(pendingRpc.test.remote.calls).toHaveLength(2));
+    pendingRpc.test.feed.push(event(4, "step/end", { turn: 1, step: 1 }));
+    pendingRpc.test.feed.push(event(5, "turn/end", { turn: 1, reason: { kind: "completed" } }));
+    await expect(hangingSteer).rejects.toThrow(/Turn ended before steer confirmation/u);
+    await pendingRpc.test.session.close();
+
+    await test.session.close();
+  });
+
+  it("throws (unknown outcome) on confirmation timeout or when gateway rejects after inbox admission was observed", async () => {
+    const timed = await startActiveTurn([() => ({ ok: true, value: { accepted: true } })], 40);
+    await expect(
+      timed.test.session.execute({
+        type: "turn.steer",
+        turnId: timed.activeTurnId,
+        input: [{ type: "text", text: "no echo" }],
+      }),
+    ).rejects.toThrow(/not confirmed.*timeout/u);
+    await timed.test.session.close();
+
+    let rejectAfterAdmission!: (result: ModernRemoteResult<unknown>) => void;
+    const admitted = await startActiveTurn([
+      () =>
+        new Promise((resolve) => {
+          rejectAfterAdmission = resolve;
+        }),
+    ]);
+    const steerPromise = admitted.test.session.execute({
+      type: "turn.steer",
+      turnId: admitted.activeTurnId,
+      input: [{ type: "text", text: "admitted then rpc error" }],
+    });
+    await vi.waitFor(() => expect(admitted.test.remote.calls).toHaveLength(2));
+    admitted.test.feed.push(inboxAdmission(4, "req-steer-1"));
+    await Promise.resolve();
+    await Promise.resolve();
+    rejectAfterAdmission({
+      ok: false,
+      error: { code: "INTERNAL", message: "late gateway error" },
+    });
+    await expect(steerPromise).rejects.toThrow(/rejected after admission/u);
+    await admitted.test.session.close();
+  });
 });

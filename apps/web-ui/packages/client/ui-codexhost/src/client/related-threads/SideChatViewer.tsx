@@ -8,13 +8,18 @@ import {
   type ReactNode,
 } from "react";
 import { SideChatActions, SideChatDeleteDialog } from "./SideChatActions.tsx";
-import type { RelatedThreadSummary, RelatedThreadTarget } from "@codexhost/shared-contracts";
+import type {
+  RelatedSideChatQuote,
+  RelatedThreadSummary,
+  RelatedThreadTarget,
+} from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
   type ApprovalCardLabels,
   type MenuEntry,
+  type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
@@ -32,7 +37,15 @@ import {
   isTerminalRelatedUnavailable,
   RelatedThreadTranscriptBody,
 } from "./RelatedThreadTranscriptBody.tsx";
-import { SideChatComposer, type SideChatComposerSubmitPayload } from "./SideChatComposer.tsx";
+import {
+  isSameSideChatQuote,
+  SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS,
+  SIDE_CHAT_MAX_QUOTE_CHARS,
+  SIDE_CHAT_MAX_QUOTES,
+  SideChatComposer,
+  type SideChatComposerSubmitPayload,
+  type SideChatPendingQuote,
+} from "./SideChatComposer.tsx";
 import { sideChatSendErrorMessage } from "./side-chat-composer-images.ts";
 import { SideChatBranchIcon } from "./SideChatIcon.tsx";
 import {
@@ -403,6 +416,14 @@ function NewSideChatView({
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingCreated, setPendingCreated] = useState<PendingCreatedSideChat | null>(null);
+  const pendingQuote = useSyncExternalStore(
+    useCallback(
+      (listener) => store.subscribePendingSideChatQuote(sessionId, listener),
+      [sessionId, store],
+    ),
+    useCallback(() => store.getPendingSideChatQuote(sessionId), [sessionId, store]),
+    useCallback(() => store.getPendingSideChatQuote(sessionId), [sessionId, store]),
+  );
 
   const handleSubmit = useCallback(
     async (payload: SideChatComposerSubmitPayload): Promise<boolean> => {
@@ -523,6 +544,8 @@ function NewSideChatView({
         currentModelLabel={pendingCreated?.model ?? null}
         errorMessage={errorMessage}
         onDismissError={() => setErrorMessage(null)}
+        incomingQuote={pendingQuote}
+        onClaimIncomingQuote={(id) => store.claimPendingSideChatQuote(sessionId, id)}
         onSubmit={handleSubmit}
         t={t}
       />
@@ -635,12 +658,19 @@ function SideChatDetailView({
 }): ReactNode {
   const [submitting, setSubmitting] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
+  const [pendingQuotes, setPendingQuotes] = useState<readonly SideChatPendingQuote[]>([]);
+  const pendingQuotesRef = useRef<readonly SideChatPendingQuote[]>([]);
+  pendingQuotesRef.current = pendingQuotes;
+  const quotesRef = useRef<readonly RelatedSideChatQuote[]>([]);
   const [fallbackNotice, setFallbackNotice] = useState<string | undefined>(() =>
     store.getSideChatFallbackNotice(target.childId),
   );
 
   useEffect(() => {
     setComposerError(null);
+    pendingQuotesRef.current = [];
+    setPendingQuotes([]);
+    quotesRef.current = [];
     setFallbackNotice(store.getSideChatFallbackNotice(target.childId));
   }, [store, target.childId]);
 
@@ -715,6 +745,61 @@ function SideChatDetailView({
     (text: string): boolean =>
       onBringToMain({ text, title: summary?.title, childId: target.childId }),
     [onBringToMain, summary?.title, target.childId],
+  );
+
+  const canQuoteSelection = summary?.archived !== true && !isComposerDisabled;
+  const handleQuoteSelection = useCallback(
+    (draft: SelectionAnnotationDraft): boolean => {
+      if (!canQuoteSelection || submitting) return false;
+      const trimmedText = draft.text.trim();
+      const trimmedAnnotation = draft.annotation?.trim();
+      if (trimmedText.length === 0) return false;
+      if (trimmedText.length > SIDE_CHAT_MAX_QUOTE_CHARS) {
+        setComposerError(
+          t("sidechat.composer.quoteTooLong", { max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString() }),
+        );
+        return false;
+      }
+      if (trimmedAnnotation && trimmedAnnotation.length > SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS) {
+        setComposerError(
+          t("sidechat.composer.quoteNoteTooLong", {
+            max: SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS.toLocaleString(),
+          }),
+        );
+        return false;
+      }
+      const nextQuote: RelatedSideChatQuote = {
+        text: trimmedText,
+        ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
+      };
+      const current = quotesRef.current;
+      const isDuplicate =
+        current.some((entry) => isSameSideChatQuote(entry, nextQuote)) ||
+        pendingQuotesRef.current.some((item) => isSameSideChatQuote(item.quote, nextQuote));
+      // Composer enforces the cap against the actual quote array length, so count
+      // every occupied slot and only deduplicate distinct queued additions.
+      const distinctPending: RelatedSideChatQuote[] = [];
+      for (const item of pendingQuotesRef.current) {
+        if (
+          !current.some((entry) => isSameSideChatQuote(entry, item.quote)) &&
+          !distinctPending.some((entry) => isSameSideChatQuote(entry, item.quote))
+        ) {
+          distinctPending.push(item.quote);
+        }
+      }
+      if (!isDuplicate && current.length + distinctPending.length >= SIDE_CHAT_MAX_QUOTES) {
+        setComposerError(
+          t("sidechat.composer.quoteTooMany", { max: SIDE_CHAT_MAX_QUOTES.toLocaleString() }),
+        );
+        return false;
+      }
+      setComposerError(null);
+      const nextQueue = [...pendingQuotesRef.current, { id: randomUUID(), quote: nextQuote }];
+      pendingQuotesRef.current = nextQueue;
+      setPendingQuotes(nextQueue);
+      return true;
+    },
+    [canQuoteSelection, submitting, t],
   );
 
   return (
@@ -793,6 +878,7 @@ function SideChatDetailView({
         snapshot={snapshot}
         store={store}
         onBringToMain={handleDetailBringToMain}
+        onQuoteSelection={canQuoteSelection ? handleQuoteSelection : undefined}
         renderSlot={(_slotName, props) => renderSlot("conversation.chat.readonly.sidechat", props)}
         t={t}
       />
@@ -813,6 +899,15 @@ function SideChatDetailView({
             currentModelLabel={summary?.model ?? null}
             errorMessage={composerError}
             onDismissError={() => setComposerError(null)}
+            incomingQuote={pendingQuotes[0] ?? null}
+            onIncomingQuoteHandled={(id) => {
+              const next = pendingQuotesRef.current.filter((item) => item.id !== id);
+              pendingQuotesRef.current = next;
+              setPendingQuotes(next);
+            }}
+            onQuotesChange={(nextQuotes) => {
+              quotesRef.current = nextQuotes;
+            }}
             onSubmit={handleSideChatSend}
             onInterrupt={handleSideChatInterrupt}
             t={t}

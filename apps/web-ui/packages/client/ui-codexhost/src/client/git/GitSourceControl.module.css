@@ -186,10 +186,107 @@
   padding: 18px 16px;
 }
 
-.stashSection {
+.stashSection,
+.worktreesSection {
   margin-top: 4px;
   border-top: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 55%, transparent);
   padding-top: 2px;
+}
+
+.worktreeRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 26px;
+  padding: 2px 8px 2px 22px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.worktreeRow:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.worktreeRowActive {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 9%, transparent);
+}
+
+.worktreeIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.worktreeRowActive .worktreeIcon {
+  color: var(--dsw-alias-brand-primary);
+}
+
+.worktreeLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.worktreeTag,
+.worktreeTagManaged {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-xs);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-weight: 500;
+}
+
+.worktreeTag {
+  color: var(--dsw-alias-label-tertiary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+.worktreeTagManaged {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .worktreeTagManaged {
+  color: color-mix(in srgb, var(--dsw-alias-brand-primary) 68%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent);
+}
+
+.worktreeRemoveBtn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.worktreeRemoveBtn:hover:not(:disabled) {
+  color: var(--dsw-alias-state-error);
+  background: color-mix(in srgb, var(--dsw-alias-state-error) 12%, transparent);
+}
+
+.worktreeRemoveBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .stashHeaderIcon {
@@ -573,7 +670,8 @@
 
 @media (pointer: coarse) {
   .toolBtn,
-  .rowActionBtn {
+  .rowActionBtn,
+  .worktreeRemoveBtn {
     min-width: 44px;
     min-height: 44px;
   }
@@ -582,6 +680,7 @@
   .repoRow,
   .dirRow,
   .fileRow,
+  .worktreeRow,
   .confirmDangerBtn,
   .confirmCancelBtn,
   .retryBtn,

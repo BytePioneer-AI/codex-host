@@ -46,8 +46,53 @@ interface AndroidNotificationPort {
   onmessage: ((event: MessageEvent<string>) => void) | null;
 }
 
+export interface MobileApnsPreferences {
+  readonly enabled: boolean;
+  readonly needsAttention: boolean;
+  readonly taskFinished: boolean;
+  readonly hideTitles: boolean;
+  readonly liveActivityEnabled: boolean;
+}
+
+export interface ApnsRegistrationSyncPayload {
+  readonly action?: "register" | "unregister";
+  readonly deviceId: string;
+  readonly alertToken?: string;
+  readonly pushToStartToken?: string;
+  readonly activityToken?: string;
+  readonly environment?: "production" | "sandbox";
+  readonly gatewayUrl?: string;
+  readonly preferences?: MobileApnsPreferences;
+}
+
+export interface MobileForegroundState {
+  readonly activeSessionId?: string | null;
+  readonly activeRoomId?: string | null;
+  readonly unreadCount: number;
+  readonly runningCount: number;
+  readonly pendingCount: number;
+  readonly phase: "idle" | "running" | "needs_you" | "completed" | "error";
+  readonly title?: string;
+  readonly subtitle?: string;
+  readonly sessionId?: string;
+  readonly roomId?: string;
+}
+
+export interface MobileNotificationsBridge {
+  readonly version: 1;
+  openSettings(): void;
+  onRegistrationChange(listener: (payload: ApnsRegistrationSyncPayload) => void): () => void;
+  onTestRequest(listener: (req: { deviceId: string }) => void): () => void;
+  reportTestResult(result: { ok: boolean; sent: number; reason?: string }): void;
+  onNotificationClick(
+    listener: (payload: { sessionId?: string; roomId?: string }) => void,
+  ): () => void;
+  updateForegroundState?(state: MobileForegroundState): void;
+}
+
 type NativeShellWindow = Window & {
   __codexhostAndroidNotifications?: AndroidNotificationPort;
+  __codexhostMobileNotifications?: Partial<MobileNotificationsBridge>;
   __codexhostNotifications?: Partial<ShellNotificationBridge>;
   __CODEXHOST_DESKTOP_SHELL__?: boolean;
   __CODEXHOST_NATIVE_SHELL__?: boolean;
@@ -59,6 +104,24 @@ export function getAndroidNotificationPort(): AndroidNotificationPort | undefine
   if (typeof window === "undefined") return undefined;
   const port = (window as NativeShellWindow).__codexhostAndroidNotifications;
   return typeof port?.postMessage === "function" ? port : undefined;
+}
+
+export function getMobileNotificationsBridge(
+  targetWindow: Window | undefined = typeof window === "undefined" ? undefined : window,
+): MobileNotificationsBridge | undefined {
+  const candidate = (targetWindow as NativeShellWindow | undefined)?.__codexhostMobileNotifications;
+  if (
+    candidate === undefined ||
+    candidate.version !== 1 ||
+    typeof candidate.openSettings !== "function" ||
+    typeof candidate.onRegistrationChange !== "function" ||
+    typeof candidate.onTestRequest !== "function" ||
+    typeof candidate.reportTestResult !== "function" ||
+    typeof candidate.onNotificationClick !== "function"
+  ) {
+    return undefined;
+  }
+  return candidate as MobileNotificationsBridge;
 }
 
 export function getShellNotificationBridge(
@@ -87,6 +150,7 @@ export function isNativeShell(
   return (
     candidate.__CODEXHOST_DESKTOP_SHELL__ === true ||
     candidate.__CODEXHOST_NATIVE_SHELL__ === true ||
+    candidate.__codexhostMobileNotifications != null ||
     candidate.__codexhostMobileHostSwitcher != null ||
     candidate.__codexhostAndroidHostSwitcher != null
   );

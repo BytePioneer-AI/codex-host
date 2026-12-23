@@ -166,6 +166,7 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
   const seen = new Set<string>();
   let running: ProcessActivity | undefined;
   let runningDetail = "";
+  let browserOnly = true;
   let runningTime = -Infinity;
   let preparing: boolean | undefined;
   const visit = (tool: ToolCallBlock): void => {
@@ -174,6 +175,7 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
     const call = isRunningTool(tool) ? tool : tool.call;
     if (call !== null) {
       const kind = activity(call.name);
+      browserOnly &&= call.name === "cua_repl__js";
       if (isRunningTool(tool) && tool.time >= runningTime) {
         running = kind;
         preparing = tool.phase === "preparing";
@@ -189,6 +191,7 @@ export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySumm
   }
   if (running === undefined) runningDetail = liveReasoningDetail(nodes);
   return {
+    ...(browserOnly && counts.size > 0 ? { browserOnly: true } : {}),
     counts: [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count),
     running,
     runningDetail,

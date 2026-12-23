@@ -112,9 +112,49 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-js-shared:
+    name: Build shared JS release bundle
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - name: Checkout immutable release commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build TypeScript prerequisites
+        run: npm run build:typescript
+
+      - name: Build Renderer
+        run: npm run build:renderer
+
+      - name: Build shared JS release bundle
+        run: node scripts/release/build-shared-js.mjs --output build/shared-js --skip-prereqs
+
+      - name: Upload shared JS release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-shared-js
+          path: build/shared-js
+          if-no-files-found: error
+          retention-days: 7
+
   package:
     name: Build ${{ matrix.target }}
-    needs: prepare
+    needs: [prepare, build-js-shared]
     runs-on: ${{ matrix.runner }}
     env:
       # Skip rust-toolchain.toml component installs (rustfmt/clippy); they conflict with the
@@ -126,10 +166,10 @@ jobs:
       matrix:
         include:
           - target: macos-arm64
-            runner: macos-26
+            runner: macos-15
             rustTarget: aarch64-apple-darwin
           - target: macos-x64
-            runner: macos-26
+            runner: macos-15
             rustTarget: x86_64-apple-darwin
           - target: windows-x64
             runner: windows-latest
@@ -155,16 +195,23 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .node-version
-          cache: npm
-
-      - name: Setup npm
-        run: npm install --global npm@11.8.0
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           toolchain: 1.97.1
           targets: ${{ matrix.rustTarget }}
+
+      - name: Cache Rust build
+        if: runner.os != 'Linux'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop-shell/src-tauri -> target
+          shared-key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Setup Inno Setup
         if: runner.os == 'Windows'
@@ -173,17 +220,22 @@ jobs:
 
       - name: Install create-dmg
         if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install create-dmg
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build TypeScript prerequisites
-        run: npm run build:typescript
+      - name: Download shared JS release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-shared-js
+          path: build/shared-js
 
       - name: Build installer package
         if: runner.os != 'Linux'
-        run: npm run release:package -- --target ${{ matrix.target }}
+        run: >
+          npm run release:package --
+          --target ${{ matrix.target }}
+          --reuse-shared-js build/shared-js
 
       - name: Build npm package from installer outputs
         if: runner.os != 'Linux'
@@ -194,6 +246,7 @@ jobs:
           --version ${{ needs.prepare.outputs.version }}
           --pack
           --skip-build
+          --reuse-shared-js build/shared-js
 
       - name: Setup cargo-zigbuild
         if: runner.os == 'Linux'
@@ -209,10 +262,15 @@ jobs:
           node scripts/release/smoke-npm-package.mjs
           --target ${{ matrix.target }}
           --version ${{ needs.prepare.outputs.version }}
+          --reuse-shared-js build/shared-js
 
       - name: Build Linux archive
         if: runner.os == 'Linux'
-        run: npm run release:package -- --target ${{ matrix.target }}
+        run: >
+          npm run release:package --
+          --target ${{ matrix.target }}
+          --skip-build
+          --reuse-shared-js build/shared-js
 
       - name: Build npm meta package
         if: matrix.target == 'macos-arm64'

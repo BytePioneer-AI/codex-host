@@ -663,8 +663,7 @@ it("runs real multi-host loopback HTTP mixed group chat across Hub A + modern Pe
       localTurns.push({ threadId, turnId, context });
       return turnId;
     },
-    steerTurn: (member, turnId, context, images) =>
-      coordinator.steerTurn(member, turnId, context, images),
+    steerTurn: (...args) => coordinator.steerTurn(...args),
     startRemoteTurn: (input) => coordinator.startTurn(input),
     inspectRemoteCwd: (hostId, cwd) => coordinator.inspectCwd(hostId, cwd),
     trackRemoteMember: (hostId, threadId) => coordinator.trackMember(hostId, threadId),

@@ -2381,8 +2381,55 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   ]);
 });
 
-it.each(["late acceptance", "refusal after failed stop"] as const)(
-  "reconciles an interrupted group steer (%s)",
+it("allows a Desktop interrupt through a pending external group steer", async () => {
+  const { fixture, create, post, started } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "target" }]);
+  const threadId = member!.threadId;
+  await post(roomId, "start", { mentionAll: true });
+  const turnId = await started(threadId);
+  const submitted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const session = fixture.adapter.sessions[0]!;
+  vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+    submitted.resolve();
+    await release.promise;
+    return {
+      ok: false as const,
+      error: { code: "unsupported" as const, message: "not taken", retryable: false },
+    };
+  });
+  const pending = post(roomId, "@!target correction");
+  try {
+    await submitted.promise;
+    writeRequest(fixture.desktopInput, {
+      id: 811,
+      method: "turn/interrupt",
+      params: { threadId, turnId },
+    });
+    await vi.waitFor(() =>
+      expect(fixture.collector.messages.find((m) => requestId(m, 811))).toMatchObject({
+        result: {},
+      }),
+    );
+    session.completeCancellation();
+  } finally {
+    release.resolve();
+    await pending;
+  }
+});
+
+const interruptedSteerCases = [
+  "late acceptance",
+  "refusal after failed stop",
+  "refusal after pause",
+  "storage unavailable",
+] as const;
+it.each(interruptedSteerCases)(
+  "reconciles the selected message after an interrupted group steer (%s)",
   async (scenario) => {
     const { fixture, create, post, call, started, answer, read } = await setup();
     fixture.adapter.supportsSteer = true;
@@ -2394,7 +2441,7 @@ it.each(["late acceptance", "refusal after failed stop"] as const)(
     const turnId = await started(member!.threadId);
     const submitted = Promise.withResolvers<void>();
     const receipt = Promise.withResolvers<void>();
-    const rejected = scenario === "refusal after failed stop";
+    const rejected = scenario !== "late acceptance";
     const session = fixture.adapter.sessions[0]!;
     vi.spyOn(session, "execute").mockImplementationOnce(async () => {
       submitted.resolve();
@@ -2409,10 +2456,19 @@ it.each(["late acceptance", "refusal after failed stop"] as const)(
     try {
       const pending = post(roomId, "@!target correction");
       await submitted.promise;
-      if (rejected) {
+      let failedRollback = false;
+      if (scenario === "refusal after failed stop" || scenario === "storage unavailable") {
         const save = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
         vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementation(async (room) => {
           if (room.relayPaused) throw new Error("failed to save stop");
+          if (
+            scenario === "storage unavailable" &&
+            !failedRollback &&
+            !room.members[0]?.steeredSeqs?.length
+          ) {
+            failedRollback = true;
+            throw new Error("failed to roll back reservation");
+          }
           return save(room);
         });
         await expect(call(GROUPS_STOP_METHOD, { roomId })).rejects.toThrow();
@@ -2428,7 +2484,8 @@ it.each(["late acceptance", "refusal after failed stop"] as const)(
           expect(room?.pendingWakes).toMatchObject([
             { memberId: member!.memberId, triggerSeq: result.message.seq },
           ]);
-          expect(room?.members[0]?.steeredSeqs ?? []).not.toContain(result.message.seq);
+          if (scenario === "storage unavailable") expect(failedRollback).toBe(true);
+          else expect(room?.members[0]?.steeredSeqs ?? []).not.toContain(result.message.seq);
         });
         await answer(turnId, 0, GROUP_NO_REPLY_MARKER);
         const next = await started(member!.threadId, turnId);

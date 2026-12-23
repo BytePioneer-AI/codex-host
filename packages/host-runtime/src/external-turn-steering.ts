@@ -200,9 +200,12 @@ export async function insertNativeSteer(
     },
   ];
   host.beforeExecute?.();
-  const beforeSend = input.group?.beforeSend;
   const { session } = thread;
-  if (!session.executeQueuedSteer) beforeSend?.();
+  let handedOff = false;
+  const beforeSend = () => {
+    input.group?.beforeSend?.();
+    handedOff = true;
+  };
   const displayed: HostTextInput[] = [{ type: "text", text: restored }];
   const projectionDone = Promise.withResolvers<undefined>();
   thread.pendingSteerProjections.add(projectionDone.promise);
@@ -216,11 +219,17 @@ export async function insertNativeSteer(
         ...(input.group ? { requireConfirmation: true } : {}),
         ...(input.group?.imagePaths?.length ? { imagePaths: input.group.imagePaths } : {}),
       };
-      result =
-        beforeSend && session.executeQueuedSteer
-          ? await session.executeQueuedSteer(command, beforeSend)
-          : await session.execute(command);
+      if (input.group?.beforeSend && session.executeQueuedSteer) {
+        result = await session.executeQueuedSteer(command, beforeSend);
+      } else {
+        beforeSend();
+        result = await session.execute(command);
+      }
     } catch (error) {
+      if (!handedOff)
+        throw new ExternalSteerNotTakenError(
+          error instanceof Error ? error.message : String(error),
+        );
       throw new ExternalSteerOutcomeUnknownError(error);
     }
     if (!result.ok) throw new ExternalSteerNotTakenError(result.error.message);

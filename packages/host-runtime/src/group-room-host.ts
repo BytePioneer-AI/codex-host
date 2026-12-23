@@ -1934,7 +1934,7 @@ export class GroupRoomHost {
 
   update({ roomId, ...patch }: GroupsUpdateParams) {
     const interruptsRelays = patch.relayPaused === true || patch.allowAgentMentions === false;
-    return this.#locks.run(roomId, interruptsRelays ? "control" : "normal", async () => {
+    return this.#locks.run(roomId, interruptsRelays ? "pause" : "normal", async () => {
       const room = await this.#room(roomId);
       const previousLeaderId = room.leaderMemberId;
       const explicitUnmentionedChange =
@@ -2061,7 +2061,7 @@ export class GroupRoomHost {
   }
 
   stop({ roomId }: GroupsStopParams): Promise<GroupsStopResult> {
-    return this.#locks.run(roomId, "control", async () => {
+    return this.#locks.run(roomId, "stop", async () => {
       const room = await this.#room(roomId);
       this.#stoppingRooms.add(roomId);
       room.relayPaused = true;
@@ -2113,13 +2113,10 @@ export class GroupRoomHost {
       )
         return;
       const target = await this.#eligible(threadId, wake);
-      if (
-        !target ||
-        target.member.lastDeliveredSeq >= seq ||
-        !releaseGroupSteer(target.member, seq)
-      )
-        return;
-      await this.#save(target.room);
+      if (!target || target.member.lastDeliveredSeq >= seq) return;
+      if (!releaseGroupSteer(target.member, seq)) return;
+      // The pending trigger overrides an unsaved reservation when draining the next wake.
+      await this.#savePostedRoom(target.room);
       // Older triggers, if any, were kept independently when the selected one was removed.
       const { previous: _previous, ...trigger } = wake;
       this.#enqueue(threadId, trigger);
@@ -2147,11 +2144,13 @@ export class GroupRoomHost {
       this.options.diagnose(error);
       return "queued";
     }
-    if (this.#steerableFlight(room.roomId, member) === flight) {
+    const current = () => this.#steerableFlight(room.roomId, member) === flight;
+    if (current()) {
       const result = await (flight.steering ??= new GroupSteerReceipts()).send(
         this.#locks,
         room.roomId,
-        context,
+        reserved,
+        current,
         (beforeSend) => steerTurn(member, turnId, context, imagePaths, beforeSend),
         () => this.#restoreRefusedSteer(memberThreadKey(member), flight, wake, message.seq),
         this.options.diagnose,

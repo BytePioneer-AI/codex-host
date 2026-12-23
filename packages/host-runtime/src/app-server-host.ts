@@ -3885,10 +3885,9 @@ export class AppServerHost {
       // Usage reads may wait on quota or history I/O. Track them for shutdown,
       // but do not let that optional inspection hold the Thread's routing queue.
       const sharedGroupNotification = isSharedGroupNotificationMethod(request.method);
-      const queueThreadId =
-        request.method === "codexhost/thread/usage/inspect" || sharedGroupNotification
-          ? undefined
-          : threadId;
+      const queueThreadId = sharedGroupNotification
+        ? undefined
+        : this.#desktopRequests.routingKey(request, threadId);
       this.#dispatchDesktopRequest(() =>
         this.#desktopRequests.run(queueThreadId, () =>
           this.#externalRuntime.idleRelease.runOperation(
@@ -6583,10 +6582,8 @@ export class AppServerHost {
     beforeSend: () => void,
   ): Promise<boolean | "unconfirmed"> {
     const { threadId, hostId } = member;
-    if (hostId !== undefined) {
-      beforeSend();
-      return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths);
-    }
+    if (hostId !== undefined)
+      return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths, beforeSend);
     const thread = this.#externalRuntime.get(threadId);
     if (!thread) {
       if (this.#liveActiveOfficialTurnId(threadId) !== turnId) return false;
@@ -6613,7 +6610,7 @@ export class AppServerHost {
         return "unconfirmed";
       }
     }
-    return this.#desktopRequests.run(threadId, async () => {
+    return this.#desktopRequests.groupSteer(threadId, turnId, async () => {
       // A group correction must never take the cancel-and-restart fallback.
       if (
         !(await canConfirmGroupSteer(thread, imagePaths.length > 0)) ||

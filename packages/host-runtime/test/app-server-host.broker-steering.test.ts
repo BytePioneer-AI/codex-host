@@ -212,7 +212,7 @@ it("rechecks group admission after waiting for the Broker to write a steer", asy
     paused = true;
     gate.resolve();
     await read;
-    await expect(pending).rejects.toThrow("paused");
+    await expect(pending).rejects.toMatchObject({ notStarted: true, message: "paused" });
     expect(target.steers).toHaveLength(0);
   } finally {
     gate.resolve();

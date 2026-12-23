@@ -1,5 +1,6 @@
 import type { GroupMember, GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
 import { packGroupContextWithImages } from "./group-context-packer.js";
+import { GroupWakeSuperseded } from "./group-native-turns.js";
 import type { GroupRoomLocks } from "./group-room-locks.js";
 
 /** Reserve only the selected message. The caller persists this before native dispatch. */
@@ -23,7 +24,7 @@ export function reserveGroupSteer(
   ]);
   if (packedMessageCount !== 1) return;
   member.steeredSeqs = [...(member.steeredSeqs ?? []), message.seq];
-  return { turnId, context, imagePaths };
+  return { turnId, context, imagePaths, viaPeer: member.hostId !== undefined };
 }
 
 export function releaseGroupSteer(member: GroupMember, seq: number): boolean {
@@ -60,7 +61,8 @@ export class GroupSteerReceipts {
   async send(
     locks: GroupRoomLocks,
     roomId: string,
-    context: string,
+    reservation: NonNullable<ReturnType<typeof reserveGroupSteer>>,
+    current: () => boolean,
     submit: (beforeSend: () => void) => Promise<Result>,
     recoverRefusal: () => Promise<void>,
     diagnose: (error: unknown) => void,
@@ -69,14 +71,23 @@ export class GroupSteerReceipts {
     this.#inputs.add(input.promise);
     const released = Promise.withResolvers<"unconfirmed">();
     const receipt = locks
-      .steer(roomId, submit, () => released.resolve("unconfirmed"), recoverRefusal)
+      .steer(
+        roomId,
+        (beforeSend) =>
+          submit(() => {
+            if (!current()) throw new GroupWakeSuperseded();
+            beforeSend(reservation.viaPeer);
+          }),
+        () => released.resolve("unconfirmed"),
+        recoverRefusal,
+      )
       .catch((error: unknown) => {
         diagnose(error);
         return false;
       })
       .then((result) => {
         if (result !== true) this.#inputs.delete(input.promise);
-        input.resolve(result === true ? context : undefined);
+        input.resolve(result === true ? reservation.context : undefined);
         return result;
       });
     return Promise.race([receipt, released.promise]);

@@ -89,8 +89,12 @@ struct CodexHostLiveActivityWidget: Widget {
 }
 
 private func runningStartDate(for state: CodexHostLiveActivityAttributes.ContentState) -> Date? {
-    guard state.phase == "running", state.updatedAt > 0 else { return nil }
-    return Date(timeIntervalSince1970: TimeInterval(state.updatedAt))
+    guard state.phase == "running",
+          let startedAt = state.runningStartedAt,
+          startedAt > 0 else {
+        return nil
+    }
+    return Date(timeIntervalSince1970: TimeInterval(startedAt))
 }
 
 private struct LiveActivityPhaseStyle {

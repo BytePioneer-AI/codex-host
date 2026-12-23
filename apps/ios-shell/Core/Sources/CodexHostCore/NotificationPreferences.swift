@@ -365,6 +365,23 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         return json
     }
 
+    public func resolveTargetHostID(
+        in hosts: [HostProfile],
+        activeHostID: UUID?
+    ) -> UUID? {
+        let trimmedHostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHostId.isEmpty {
+            return HostProfile.findMatch(hostId: trimmedHostId, in: hosts)?.id
+        }
+        if let activeHostID, hosts.contains(where: { $0.id == activeHostID }) {
+            return activeHostID
+        }
+        if hosts.count == 1, let onlyHost = hosts.first {
+            return onlyHost.id
+        }
+        return nil
+    }
+
     public func shouldSuppressInForeground(
         activeHostId: String?,
         activeHostUUID: UUID?,
@@ -518,6 +535,30 @@ public struct LiveActivitySnapshot: Codable, Equatable, Hashable, Sendable {
             roomId: String(roomId.trimmingCharacters(in: .whitespacesAndNewlines).prefix(NotificationDeepLink.maxFieldLength)),
             updatedAt: max(0, updatedAt)
         )
+    }
+
+    public static func resolveRunningStartedAt(
+        previousHostId: String?,
+        previousPhase: LiveActivityPhase?,
+        previousSessionId: String?,
+        previousRoomId: String?,
+        previousRunningStartedAt: Int?,
+        hostId: String,
+        phase: LiveActivityPhase,
+        sessionId: String,
+        roomId: String,
+        now: Int
+    ) -> Int? {
+        guard phase == .running else { return nil }
+        if previousHostId == hostId,
+           previousPhase == .running,
+           previousSessionId == sessionId,
+           previousRoomId == roomId,
+           let existing = previousRunningStartedAt,
+           existing > 0 {
+            return existing
+        }
+        return max(1, now)
     }
 
     public static func preferred(_ lhs: LiveActivitySnapshot, _ rhs: LiveActivitySnapshot) -> LiveActivitySnapshot {

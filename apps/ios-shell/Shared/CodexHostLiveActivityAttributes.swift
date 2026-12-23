@@ -11,6 +11,7 @@ public struct CodexHostLiveActivityAttributes: ActivityAttributes {
         public var sessionId: String
         public var roomId: String
         public var updatedAt: Int
+        public var runningStartedAt: Int?
 
         public init(
             phase: String,
@@ -20,7 +21,8 @@ public struct CodexHostLiveActivityAttributes: ActivityAttributes {
             pendingCount: Int,
             sessionId: String,
             roomId: String,
-            updatedAt: Int
+            updatedAt: Int,
+            runningStartedAt: Int? = nil
         ) {
             self.phase = phase
             self.title = title
@@ -30,6 +32,7 @@ public struct CodexHostLiveActivityAttributes: ActivityAttributes {
             self.sessionId = sessionId
             self.roomId = roomId
             self.updatedAt = updatedAt
+            self.runningStartedAt = runningStartedAt
         }
     }
 

@@ -293,6 +293,113 @@ struct NotificationAndLiveActivityTests {
         #expect(HostProfile.findMatch(hostId: "unknown", in: [directHost, relayHost]) == nil)
     }
 
+    @Test func deepLinkTargetHostResolutionDoesNotFallbackForUnknownHostId() {
+        let hostA = HostProfile(
+            id: UUID(),
+            name: "Mac A",
+            origin: "https://app.chost.dev",
+            relayV2: RelayV2Profile(relayUrl: "https://ws.chost.dev", hostId: "relay-a")
+        )
+        let hostB = HostProfile(
+            id: UUID(),
+            name: "Mac B",
+            origin: "https://app.chost.dev",
+            relayV2: RelayV2Profile(relayUrl: "https://ws.chost.dev", hostId: "relay-b")
+        )
+
+        // Explicit unknown hostId stops routing even when another host is active or is the only saved host.
+        let staleLink = NotificationDeepLink(hostId: "relay-deleted-a", sessionId: "sess-a", roomId: "")
+        #expect(staleLink.resolveTargetHostID(in: [hostB], activeHostID: hostB.id) == nil)
+        #expect(staleLink.resolveTargetHostID(in: [hostB], activeHostID: nil) == nil)
+
+        // Explicit known hostId routes to the matching host.
+        let knownLink = NotificationDeepLink(hostId: "relay-a", sessionId: "sess-a", roomId: "")
+        #expect(knownLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: hostB.id) == hostA.id)
+
+        // Empty hostId falls back to active host, or the only remaining host, otherwise stops.
+        let hostlessLink = NotificationDeepLink(hostId: "", sessionId: "sess-1", roomId: "")
+        #expect(hostlessLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: hostB.id) == hostB.id)
+        #expect(hostlessLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: UUID()) == nil)
+        #expect(hostlessLink.resolveTargetHostID(in: [hostB], activeHostID: nil) == hostB.id)
+        #expect(hostlessLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: nil) == nil)
+    }
+
+    @Test func runningStartedAtRemainsStableWithinSameRunningPhase() {
+        let initial = LiveActivitySnapshot.resolveRunningStartedAt(
+            previousHostId: nil,
+            previousPhase: nil,
+            previousSessionId: nil,
+            previousRoomId: nil,
+            previousRunningStartedAt: nil,
+            hostId: "host-a",
+            phase: .running,
+            sessionId: "sess-1",
+            roomId: "",
+            now: 1_735_000_100
+        )
+        #expect(initial == 1_735_000_100)
+
+        // Same host/phase/session/room preserves start time across content/subtitle updates.
+        let unchanged = LiveActivitySnapshot.resolveRunningStartedAt(
+            previousHostId: "host-a",
+            previousPhase: .running,
+            previousSessionId: "sess-1",
+            previousRoomId: "",
+            previousRunningStartedAt: initial,
+            hostId: "host-a",
+            phase: .running,
+            sessionId: "sess-1",
+            roomId: "",
+            now: 1_735_000_250
+        )
+        #expect(unchanged == 1_735_000_100)
+
+        // Switching session resets start time.
+        let newSession = LiveActivitySnapshot.resolveRunningStartedAt(
+            previousHostId: "host-a",
+            previousPhase: .running,
+            previousSessionId: "sess-1",
+            previousRoomId: "",
+            previousRunningStartedAt: initial,
+            hostId: "host-a",
+            phase: .running,
+            sessionId: "sess-2",
+            roomId: "",
+            now: 1_735_000_300
+        )
+        #expect(newSession == 1_735_000_300)
+
+        // Re-entering running after needs_you resets start time.
+        let resumed = LiveActivitySnapshot.resolveRunningStartedAt(
+            previousHostId: "host-a",
+            previousPhase: .needsYou,
+            previousSessionId: "sess-1",
+            previousRoomId: "",
+            previousRunningStartedAt: nil,
+            hostId: "host-a",
+            phase: .running,
+            sessionId: "sess-1",
+            roomId: "",
+            now: 1_735_000_400
+        )
+        #expect(resumed == 1_735_000_400)
+
+        // Non-running phase has no timer start time.
+        let waiting = LiveActivitySnapshot.resolveRunningStartedAt(
+            previousHostId: "host-a",
+            previousPhase: .running,
+            previousSessionId: "sess-1",
+            previousRoomId: "",
+            previousRunningStartedAt: initial,
+            hostId: "host-a",
+            phase: .needsYou,
+            sessionId: "sess-1",
+            roomId: "",
+            now: 1_735_000_500
+        )
+        #expect(waiting == nil)
+    }
+
     @Test func notificationOnboardingPolicyPromptsAtMostOnce() {
         #expect(
             NotificationOnboardingPolicy.actionOnFirstSessionOpen(

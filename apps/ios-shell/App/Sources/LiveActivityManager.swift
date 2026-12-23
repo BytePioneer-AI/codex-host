@@ -8,14 +8,30 @@ final class LiveActivityManager: ObservableObject {
     @Published private(set) var areActivitiesEnabled: Bool
 
     var onPushToStartTokenChange: ((String?) -> Void)?
-    var onActivityTokenChange: ((String?) -> Void)?
+    var onActivityTokenChange: ((String, String?) -> Void)?
+
+    private struct SyncContext {
+        let state: ForegroundNotificationState
+        let hostId: String
+        let hostName: String
+    }
+
+    private struct RunningContext {
+        let hostId: String
+        let phase: LiveActivityPhase
+        let sessionId: String
+        let roomId: String
+        let runningStartedAt: Int?
+    }
 
     private var started = false
     private var enablementTask: Task<Void, Never>?
     private var pushToStartTask: Task<Void, Never>?
     private var activityUpdatesTask: Task<Void, Never>?
-    private var perActivityTasks: [String: (token: Task<Void, Never>, state: Task<Void, Never>)] = [:]
+    private var perActivityTasks: [String: (hostId: String, token: Task<Void, Never>, state: Task<Void, Never>)] = [:]
     private var lastSyncedKey: String?
+    private var lastSyncContext: SyncContext?
+    private var lastRunningContext: RunningContext?
 
     init() {
         self.areActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
@@ -76,6 +92,73 @@ final class LiveActivityManager: ObservableObject {
         areActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     }
 
+    func reapplyPreferences(_ preferences: MobileNotificationPreferences) {
+        refreshAuthorizationStatus()
+
+        guard preferences.liveActivityEnabled, areActivitiesEnabled else {
+            endAllActivities(immediate: true)
+            return
+        }
+
+        let activeActivities = currentActiveActivities()
+        guard !activeActivities.isEmpty else { return }
+
+        let syncedHostId: String?
+        if let context = lastSyncContext,
+           activeActivities.contains(where: { $0.attributes.hostId == context.hostId }) {
+            syncedHostId = context.hostId
+            syncForegroundState(
+                context.state,
+                hostId: context.hostId,
+                hostName: context.hostName,
+                preferences: preferences
+            )
+        } else {
+            syncedHostId = nil
+        }
+
+        guard preferences.hideTitles else { return }
+        let fallbackActivities = activeActivities.filter { $0.attributes.hostId != syncedHostId }
+        guard !fallbackActivities.isEmpty else { return }
+
+        Task {
+            for activity in fallbackActivities {
+                let current = activity.content.state
+                let redacted = LiveActivitySnapshot(
+                    phase: current.phase,
+                    title: current.title,
+                    subtitle: current.subtitle,
+                    runningCount: current.runningCount,
+                    pendingCount: current.pendingCount,
+                    sessionId: current.sessionId,
+                    roomId: current.roomId,
+                    updatedAt: current.updatedAt
+                ).sanitized(
+                    hideTitles: true,
+                    fallbackHostName: activity.attributes.hostName
+                )
+                let updatedState = CodexHostLiveActivityAttributes.ContentState(
+                    phase: redacted.phase,
+                    title: redacted.title,
+                    subtitle: redacted.subtitle,
+                    runningCount: redacted.runningCount,
+                    pendingCount: redacted.pendingCount,
+                    sessionId: redacted.sessionId,
+                    roomId: redacted.roomId,
+                    updatedAt: redacted.updatedAt,
+                    runningStartedAt: current.runningStartedAt
+                )
+                guard updatedState != current else { continue }
+                let updatedContent = ActivityContent(
+                    state: updatedState,
+                    staleDate: activity.content.staleDate,
+                    relevanceScore: activity.content.relevanceScore
+                )
+                await activity.update(updatedContent)
+            }
+        }
+    }
+
     func syncForegroundState(
         _ state: ForegroundNotificationState,
         hostId: String,
@@ -97,6 +180,59 @@ final class LiveActivityManager: ObservableObject {
         )
         let phase = snapshot.parsedPhase
 
+        let activeActivities = currentActiveActivities()
+
+        if phase == .idle {
+            lastSyncedKey = nil
+            lastSyncContext = nil
+            lastRunningContext = nil
+            if !activeActivities.isEmpty {
+                endAllActivities(immediate: true)
+            }
+            return
+        }
+
+        lastSyncContext = SyncContext(state: state, hostId: hostId, hostName: hostName)
+
+        let matchingActivity = activeActivities.first(where: { $0.attributes.hostId == hostId })
+        let previousHostId: String?
+        let previousPhase: LiveActivityPhase?
+        let previousSessionId: String?
+        let previousRoomId: String?
+        let previousRunningStartedAt: Int?
+        if let lastRunningContext, lastRunningContext.hostId == hostId {
+            previousHostId = lastRunningContext.hostId
+            previousPhase = lastRunningContext.phase
+            previousSessionId = lastRunningContext.sessionId
+            previousRoomId = lastRunningContext.roomId
+            previousRunningStartedAt = lastRunningContext.runningStartedAt
+        } else if let matchingState = matchingActivity?.content.state {
+            previousHostId = hostId
+            previousPhase = LiveActivityPhase(rawOrFallback: matchingState.phase)
+            previousSessionId = matchingState.sessionId
+            previousRoomId = matchingState.roomId
+            previousRunningStartedAt = matchingState.runningStartedAt
+        } else {
+            previousHostId = nil
+            previousPhase = nil
+            previousSessionId = nil
+            previousRoomId = nil
+            previousRunningStartedAt = nil
+        }
+
+        let runningStartedAt = LiveActivitySnapshot.resolveRunningStartedAt(
+            previousHostId: previousHostId,
+            previousPhase: previousPhase,
+            previousSessionId: previousSessionId,
+            previousRoomId: previousRoomId,
+            previousRunningStartedAt: previousRunningStartedAt,
+            hostId: hostId,
+            phase: phase,
+            sessionId: snapshot.sessionId,
+            roomId: snapshot.roomId,
+            now: updatedAt
+        )
+
         let dedupeKey = [
             hostId,
             hostName,
@@ -107,17 +243,8 @@ final class LiveActivityManager: ObservableObject {
             String(snapshot.pendingCount),
             snapshot.sessionId,
             snapshot.roomId,
+            String(runningStartedAt ?? 0),
         ].joined(separator: "|")
-
-        let activeActivities = currentActiveActivities()
-
-        if phase == .idle {
-            lastSyncedKey = nil
-            if !activeActivities.isEmpty {
-                endAllActivities(immediate: true)
-            }
-            return
-        }
 
         let contentState = CodexHostLiveActivityAttributes.ContentState(
             phase: snapshot.phase,
@@ -127,17 +254,21 @@ final class LiveActivityManager: ObservableObject {
             pendingCount: snapshot.pendingCount,
             sessionId: snapshot.sessionId,
             roomId: snapshot.roomId,
-            updatedAt: snapshot.updatedAt
+            updatedAt: snapshot.updatedAt,
+            runningStartedAt: runningStartedAt
         )
 
         if phase.isTerminal {
+            lastRunningContext = nil
             guard !activeActivities.isEmpty else {
                 lastSyncedKey = nil
+                lastSyncContext = nil
                 return
             }
             if lastSyncedKey == dedupeKey { return }
             lastSyncedKey = dedupeKey
 
+            let endedHostIds = Set(activeActivities.map { $0.attributes.hostId })
             let dismissDate = Date().addingTimeInterval(90)
             let finalContent = ActivityContent(state: contentState, staleDate: dismissDate)
             Task { [weak self] in
@@ -145,14 +276,22 @@ final class LiveActivityManager: ObservableObject {
                     await activity.end(finalContent, dismissalPolicy: .after(dismissDate))
                 }
                 await MainActor.run {
-                    self?.onActivityTokenChange?("")
+                    self?.clearTokensForHostsWithoutActiveActivity(endedHostIds)
                 }
             }
             return
         }
 
+        lastRunningContext = RunningContext(
+            hostId: hostId,
+            phase: phase,
+            sessionId: snapshot.sessionId,
+            roomId: snapshot.roomId,
+            runningStartedAt: runningStartedAt
+        )
+
         // Active phase: running or needs_you
-        if lastSyncedKey == dedupeKey && activeActivities.contains(where: { $0.attributes.hostId == hostId }) {
+        if lastSyncedKey == dedupeKey && matchingActivity != nil {
             return
         }
         lastSyncedKey = dedupeKey
@@ -166,17 +305,22 @@ final class LiveActivityManager: ObservableObject {
             relevanceScore: relevanceScore
         )
 
-        if let matching = activeActivities.first(where: { $0.attributes.hostId == hostId }) {
+        if let matching = matchingActivity {
             let extras = activeActivities.filter { $0.id != matching.id }
-            Task {
+            let extraHostIds = Set(extras.map { $0.attributes.hostId }).subtracting([hostId])
+            Task { [weak self] in
                 for extra in extras {
                     await extra.end(nil, dismissalPolicy: .immediate)
+                }
+                await MainActor.run {
+                    self?.clearTokensForHostsWithoutActiveActivity(extraHostIds)
                 }
                 await matching.update(content)
             }
             return
         }
 
+        let replacedHostIds = Set(activeActivities.map { $0.attributes.hostId }).subtracting([hostId])
         let attributes = CodexHostLiveActivityAttributes(
             hostId: hostId,
             hostName: hostName.isEmpty ? "codexhost" : hostName
@@ -184,6 +328,9 @@ final class LiveActivityManager: ObservableObject {
         Task { [weak self] in
             for existing in activeActivities {
                 await existing.end(nil, dismissalPolicy: .immediate)
+            }
+            await MainActor.run {
+                self?.clearTokensForHostsWithoutActiveActivity(replacedHostIds)
             }
             do {
                 let created = try Activity<CodexHostLiveActivityAttributes>.request(
@@ -202,9 +349,13 @@ final class LiveActivityManager: ObservableObject {
 
     func endAllActivities(immediate: Bool = true) {
         lastSyncedKey = nil
+        lastSyncContext = nil
+        lastRunningContext = nil
         let activeActivities = currentActiveActivities()
+        let affectedHostIds = Set(activeActivities.map { $0.attributes.hostId })
+            .union(perActivityTasks.values.map { $0.hostId })
         guard !activeActivities.isEmpty else {
-            onActivityTokenChange?("")
+            clearTokensForHostsWithoutActiveActivity(affectedHostIds)
             return
         }
         let policy: ActivityUIDismissalPolicy = immediate
@@ -215,7 +366,7 @@ final class LiveActivityManager: ObservableObject {
                 await activity.end(nil, dismissalPolicy: policy)
             }
             await MainActor.run {
-                self?.onActivityTokenChange?("")
+                self?.clearTokensForHostsWithoutActiveActivity(affectedHostIds)
             }
         }
     }
@@ -228,13 +379,22 @@ final class LiveActivityManager: ObservableObject {
         }
     }
 
+    private func clearTokensForHostsWithoutActiveActivity(_ hostIds: Set<String>) {
+        guard !hostIds.isEmpty else { return }
+        let remainingHostIds = Set(currentActiveActivities().map { $0.attributes.hostId })
+        for hostId in hostIds where !remainingHostIds.contains(hostId) {
+            onActivityTokenChange?(hostId, "")
+        }
+    }
+
     private func observeActivity(_ activity: Activity<CodexHostLiveActivityAttributes>) {
         let activityId = activity.id
+        let hostId = activity.attributes.hostId
         guard perActivityTasks[activityId] == nil else { return }
 
         if let initialToken = activity.pushToken {
             let hex = ApnsTokenFormatting.hexString(from: initialToken)
-            onActivityTokenChange?(hex)
+            onActivityTokenChange?(hostId, hex)
         }
 
         let tokenTask = Task { [weak self] in
@@ -242,7 +402,7 @@ final class LiveActivityManager: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let hex = ApnsTokenFormatting.hexString(from: tokenData)
                 await MainActor.run {
-                    self?.onActivityTokenChange?(hex)
+                    self?.onActivityTokenChange?(hostId, hex)
                 }
             }
         }
@@ -259,17 +419,18 @@ final class LiveActivityManager: ObservableObject {
             }
         }
 
-        perActivityTasks[activityId] = (token: tokenTask, state: stateTask)
+        perActivityTasks[activityId] = (hostId: hostId, token: tokenTask, state: stateTask)
     }
 
     private func handleActivityEnded(id: String) {
-        if let tasks = perActivityTasks.removeValue(forKey: id) {
-            tasks.token.cancel()
-            tasks.state.cancel()
-        }
+        guard let entry = perActivityTasks.removeValue(forKey: id) else { return }
+        entry.token.cancel()
+        entry.state.cancel()
+        clearTokensForHostsWithoutActiveActivity([entry.hostId])
         if currentActiveActivities().isEmpty {
             lastSyncedKey = nil
-            onActivityTokenChange?("")
+            lastSyncContext = nil
+            lastRunningContext = nil
         }
     }
 }

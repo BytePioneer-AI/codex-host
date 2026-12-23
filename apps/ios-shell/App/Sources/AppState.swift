@@ -120,20 +120,15 @@ final class AppState: ObservableObject {
 
     func handleNotificationDeepLink(_ deepLink: NotificationDeepLink) {
         reloadHosts()
-        let targetHostID: UUID?
-        if let matched = HostProfile.findMatch(hostId: deepLink.hostId, in: hosts) {
-            targetHostID = matched.id
-            openHost(matched.id)
-        } else if let currentActive = activeHostID {
-            targetHostID = currentActive
-        } else if hosts.count == 1, let onlyHost = hosts.first {
-            targetHostID = onlyHost.id
-            openHost(onlyHost.id)
-        } else {
-            targetHostID = nil
+        guard let targetHostID = deepLink.resolveTargetHostID(
+            in: hosts,
+            activeHostID: activeHostID
+        ) else {
+            return
         }
-
-        guard let targetHostID else { return }
+        if activeHostID != targetHostID {
+            openHost(targetHostID)
+        }
         if !deepLink.sessionId.isEmpty || !deepLink.roomId.isEmpty {
             pendingNotificationClick = PendingNotificationClick(
                 hostProfileID: targetHostID,

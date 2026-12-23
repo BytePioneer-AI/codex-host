@@ -85,9 +85,11 @@ final class PushNotificationManager: ObservableObject {
             persistPreferences(preferences)
             if !preferences.liveActivityEnabled {
                 liveActivityManager.endAllActivities(immediate: true)
-                activityToken = ""
+                markAllActivityTokensCleared()
+            } else if preferences.hideTitles != oldValue.hideTitles {
+                liveActivityManager.reapplyPreferences(preferences)
             }
-            rebuildRegistrationPayload()
+            bumpRegistrationRevision()
         }
     }
 
@@ -95,10 +97,15 @@ final class PushNotificationManager: ObservableObject {
     @Published private(set) var areLiveActivitiesEnabled: Bool = true
     @Published private(set) var alertToken: String?
     @Published private(set) var pushToStartToken: String?
-    @Published private(set) var activityToken: String?
+    @Published private(set) var activityTokensByHostId: [String: String] = [:]
+    @Published private(set) var registrationRevision: Int = 0
     @Published private(set) var registrationPayloadJSON: String = ""
     @Published private(set) var lastRegistrationError: String?
     @Published private(set) var testState: TestNotificationState = .idle
+
+    var activityToken: String? {
+        activityToken(forHostId: activeHostId)
+    }
 
     var onSendTestRequest: ((String) -> Bool)?
 
@@ -139,15 +146,27 @@ final class PushNotificationManager: ObservableObject {
             guard let self else { return }
             if self.pushToStartToken != token {
                 self.pushToStartToken = token
-                self.rebuildRegistrationPayload()
+                self.bumpRegistrationRevision()
             }
         }
 
-        liveActivityManager.onActivityTokenChange = { [weak self] token in
+        liveActivityManager.onActivityTokenChange = { [weak self] hostId, token in
             guard let self else { return }
-            if self.activityToken != token {
-                self.activityToken = token
-                self.rebuildRegistrationPayload()
+            let cleanHostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanHostId.isEmpty else { return }
+            let changed: Bool
+            if let token {
+                if self.activityTokensByHostId[cleanHostId] != token {
+                    self.activityTokensByHostId[cleanHostId] = token
+                    changed = true
+                } else {
+                    changed = false
+                }
+            } else {
+                changed = self.activityTokensByHostId.removeValue(forKey: cleanHostId) != nil
+            }
+            if changed {
+                self.bumpRegistrationRevision()
             }
         }
 
@@ -284,7 +303,7 @@ final class PushNotificationManager: ObservableObject {
         guard let normalized = ApnsTokenFormatting.normalizeHexToken(hexToken) else { return }
         if alertToken != normalized {
             alertToken = normalized
-            rebuildRegistrationPayload()
+            bumpRegistrationRevision()
         }
     }
 
@@ -293,14 +312,38 @@ final class PushNotificationManager: ObservableObject {
     }
 
     func setActiveHost(_ profile: HostProfile?) {
-        activeHostUUID = profile?.id
-        activeHostId = profile?.notificationHostId
+        let nextUUID = profile?.id
+        let nextHostId = profile?.notificationHostId
+        let didChangeHost = nextUUID != activeHostUUID || nextHostId != activeHostId
+        activeHostUUID = nextUUID
+        activeHostId = nextHostId
         activeHostName = profile?.name ?? ""
-        activeSessionId = ""
-        activeRoomId = ""
+        if didChangeHost {
+            activeSessionId = ""
+            activeRoomId = ""
+            rebuildRegistrationPayload()
+        }
         if profile == nil {
             resetTestState()
         }
+    }
+
+    func activityToken(forHostId hostId: String?) -> String? {
+        guard let cleanHostId = hostId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cleanHostId.isEmpty else {
+            return nil
+        }
+        return activityTokensByHostId[cleanHostId]
+    }
+
+    func registrationPayloadJSON(forHostId hostId: String?) -> String {
+        Self.encodePayload(
+            deviceId: deviceId,
+            alertToken: alertToken,
+            pushToStartToken: pushToStartToken,
+            activityToken: activityToken(forHostId: hostId),
+            preferences: preferences
+        )
     }
 
     func handleForegroundStateUpdate(
@@ -406,14 +449,19 @@ final class PushNotificationManager: ObservableObject {
         UserDefaults.standard.set(true, forKey: Self.promptedInitialPermissionKey)
     }
 
+    private func markAllActivityTokensCleared() {
+        for key in Array(activityTokensByHostId.keys) {
+            activityTokensByHostId[key] = ""
+        }
+    }
+
+    private func bumpRegistrationRevision() {
+        registrationRevision &+= 1
+        rebuildRegistrationPayload()
+    }
+
     private func rebuildRegistrationPayload() {
-        let next = Self.encodePayload(
-            deviceId: deviceId,
-            alertToken: alertToken,
-            pushToStartToken: pushToStartToken,
-            activityToken: activityToken,
-            preferences: preferences
-        )
+        let next = registrationPayloadJSON(forHostId: activeHostId)
         if next != registrationPayloadJSON {
             registrationPayloadJSON = next
         }

@@ -50,7 +50,12 @@ final class SessionWebViewController: UIViewController {
     private var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private var registrationCancellable: AnyCancellable?
+    private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
+
+    private var currentNotificationHostId: String {
+        activeRelayV2?.hostId ?? hostID.uuidString
+    }
     private var enteredBackground = false
     private var connectGeneration: UInt64 = 0
     private var connectTask: Task<Void, Never>?
@@ -161,11 +166,13 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func observePushRegistration() {
-        registrationCancellable = pushManager.$registrationPayloadJSON
+        registrationCancellable = pushManager.$registrationRevision
             .dropFirst()
             .receive(on: RunLoop.main)
-            .sink { [weak self] payloadJSON in
-                self?.dispatchNotificationRegistration(payloadJSON)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let payloadJSON = self.pushManager.registrationPayloadJSON(forHostId: self.currentNotificationHostId)
+                self.dispatchNotificationRegistration(payloadJSON)
             }
 
         pushManager.onSendTestRequest = { [weak self] deviceId in
@@ -178,8 +185,12 @@ final class SessionWebViewController: UIViewController {
         }
     }
 
-    private func dispatchNotificationRegistration(_ payloadJSON: String) {
+    private func dispatchNotificationRegistration(_ payloadJSON: String, force: Bool = false) {
         guard let webView, opened, !failed, !payloadJSON.isEmpty else { return }
+        if !force && lastDispatchedRegistrationJSON == payloadJSON {
+            return
+        }
+        lastDispatchedRegistrationJSON = payloadJSON
         let script = NativeBridgeScript.makeNotificationRegistrationDispatchScript(payloadJSON: payloadJSON)
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
@@ -438,6 +449,7 @@ final class SessionWebViewController: UIViewController {
         opened = false
         retryWhenOnline = false
         reconnectOnResume = false
+        lastDispatchedRegistrationJSON = nil
         teardownWebView()
     }
 
@@ -603,12 +615,16 @@ final class SessionWebViewController: UIViewController {
         enableNativeRelayTransport: Bool
     ) -> WKWebView {
         let controller = WKUserContentController()
+        let initialNotificationRegistrationJSON = pushManager.registrationPayloadJSON(
+            forHostId: currentNotificationHostId
+        )
+        lastDispatchedRegistrationJSON = initialNotificationRegistrationJSON
         let bridgeSource = NativeBridgeScript.makeDocumentStartScript(
             initialHostName: currentHostName,
             allowedOrigins: allowedOrigins,
             observeAuthStatus401: observeAuthStatus401,
             enableNativeRelayTransport: enableNativeRelayTransport,
-            initialNotificationRegistrationJSON: pushManager.registrationPayloadJSON
+            initialNotificationRegistrationJSON: initialNotificationRegistrationJSON
         )
         let userScript = WKUserScript(
             source: bridgeSource,
@@ -1027,7 +1043,10 @@ extension SessionWebViewController: WKNavigationDelegate {
             try? store.markOpened(id: hostID)
             pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
         }
-        dispatchNotificationRegistration(pushManager.registrationPayloadJSON)
+        dispatchNotificationRegistration(
+            pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),
+            force: true
+        )
         deliverPendingNotificationClickIfReady()
     }
 

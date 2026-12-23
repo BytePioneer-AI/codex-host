@@ -109,6 +109,10 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
         return controller
     }
 
+    static func dismantleUIViewController(_ uiViewController: SessionWebViewController, coordinator: Coordinator) {
+        uiViewController.teardownSession()
+    }
+
     func updateUIViewController(_ uiViewController: SessionWebViewController, context: Context) {
         uiViewController.onOpenHostSwitcher = onOpenHostSwitcher
         uiViewController.onPairAgain = onPairAgain
@@ -117,6 +121,7 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
 
         if context.coordinator.lastHostID != hostID {
             context.coordinator.lastHostID = hostID
+            context.coordinator.lastReconnectNonce = reconnectNonce
             uiViewController.switchHost(to: hostID)
         } else if context.coordinator.lastReconnectNonce != reconnectNonce {
             context.coordinator.lastReconnectNonce = reconnectNonce

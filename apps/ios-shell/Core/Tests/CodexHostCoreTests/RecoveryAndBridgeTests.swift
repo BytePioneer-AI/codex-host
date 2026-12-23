@@ -84,6 +84,9 @@ struct RecoveryAndBridgeTests {
         let light = WebChromeThemeParser.parse(rawColor: "rgb(255, 255, 255)", darkHint: false)
         #expect(light?.lightSystemBars == true)
 
+        let extreme = WebChromeThemeParser.parse(rawColor: "rgb(1e20, -1e20, 1e308%)", darkHint: false)
+        #expect(extreme?.backgroundColor == WebChromeColor(red: 255, green: 0, blue: 255))
+
         let origin = Origin.parse("https://app.chost.dev")!
         let relay = Origin.parse("https://ws.chost.dev")!
         let script = NativeBridgeScript.makeDocumentStartScript(

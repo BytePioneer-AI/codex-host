@@ -7,6 +7,7 @@ struct HostListView: View {
     @State private var hostToRename: HostProfile?
     @State private var renameDraft = ""
     @State private var hostToDelete: HostProfile?
+    @State private var deleteFailed = false
 
     var body: some View {
         NavigationStack {
@@ -89,6 +90,11 @@ struct HostListView: View {
                     hostToRename = nil
                 }
             }
+            .alert("Couldn’t Remove Computer", isPresented: $deleteFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Some data could not be removed. The computer is still listed so you can try again.")
+            }
             .confirmationDialog(
                 "Remove \(hostToDelete?.name ?? "computer")?",
                 isPresented: Binding(
@@ -99,7 +105,13 @@ struct HostListView: View {
             ) {
                 Button("Delete Computer & Clear Data", role: .destructive) {
                     if let target = hostToDelete {
-                        Task { await appState.deleteHost(id: target.id) }
+                        Task {
+                            do {
+                                try await appState.deleteHost(id: target.id)
+                            } catch {
+                                deleteFailed = true
+                            }
+                        }
                     }
                     hostToDelete = nil
                 }

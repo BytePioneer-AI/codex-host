@@ -76,8 +76,8 @@ final class AppState: ObservableObject {
         reloadHosts()
     }
 
-    func deleteHost(id: UUID) async {
-        try? await store.delete(id: id)
+    func deleteHost(id: UUID) async throws {
+        try await store.delete(id: id)
         reloadHosts()
         if activeHostID == id {
             activeHostID = nil

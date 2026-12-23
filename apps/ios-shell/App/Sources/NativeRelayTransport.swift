@@ -191,8 +191,7 @@ final class NativeRelayTransport: @unchecked Sendable {
     }
 
     func invalidateAll() {
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async {
             self.invalidated = true
             for session in self.fetchSessions.values {
                 session.finished = true
@@ -232,7 +231,10 @@ final class NativeRelayTransport: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs), execute: timeoutItem)
 
         connection.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+            guard let self else {
+                session.connection.cancel()
+                return
+            }
             switch state {
             case .ready:
                 self.sendHttpGetRequest(for: session)
@@ -276,7 +278,10 @@ final class NativeRelayTransport: @unchecked Sendable {
             contentContext: .defaultMessage,
             isComplete: true,
             completion: .contentProcessed { [weak self] error in
-                guard let self else { return }
+                guard let self else {
+                    session.connection.cancel()
+                    return
+                }
                 if let error {
                     self.finishFetchWithError(id: session.id, message: error.localizedDescription)
                     return
@@ -289,7 +294,11 @@ final class NativeRelayTransport: @unchecked Sendable {
     private func receiveHttpChunk(for session: FetchSession) {
         guard !session.finished, !invalidated else { return }
         session.connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
-            guard let self, !session.finished, !self.invalidated else { return }
+            guard let self else {
+                session.connection.cancel()
+                return
+            }
+            guard !session.finished, !self.invalidated else { return }
             if let data, !data.isEmpty {
                 if session.buffer.count + data.count > Self.maxRawHttpResponseBytes {
                     self.finishFetchWithError(id: session.id, message: "response_too_large")
@@ -364,7 +373,11 @@ final class NativeRelayTransport: @unchecked Sendable {
         webSocketSessions[id] = session
 
         connection.stateUpdateHandler = { [weak self] state in
-            guard let self, !self.invalidated else { return }
+            guard let self else {
+                session.connection.cancel()
+                return
+            }
+            guard !self.invalidated else { return }
             switch state {
             case .ready:
                 guard !session.closed, !session.opened else { return }
@@ -394,7 +407,11 @@ final class NativeRelayTransport: @unchecked Sendable {
     private func receiveWebSocketMessage(for session: WebSocketSession) {
         guard !session.closed, !invalidated else { return }
         session.connection.receiveMessage { [weak self] content, context, _, error in
-            guard let self, !session.closed, !self.invalidated else { return }
+            guard let self else {
+                session.connection.cancel()
+                return
+            }
+            guard !session.closed, !self.invalidated else { return }
 
             if let error {
                 self.failWebSocket(id: session.id, errorMessage: error.localizedDescription, reason: "receive_error")

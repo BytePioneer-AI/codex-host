@@ -9,6 +9,7 @@ struct OriginAndTransportTests {
         #expect(Origin.parse("http://EXAMPLE.NET:80/")?.address == "http://example.net")
         #expect(Origin.parse("http://EXAMPLE.NET:4400/")?.address == "http://example.net:4400")
         #expect(Origin.parse("https://bücher.example/")?.address == "https://xn--bcher-kva.example")
+        #expect(Origin.parse("https://bu\u{0308}cher.example/") == Origin.parse("https://bücher.example/"))
         #expect(Origin.parse("http://[0:0:0:0:0:0:0:1]:4400/")?.address == "http://[::1]:4400")
     }
 

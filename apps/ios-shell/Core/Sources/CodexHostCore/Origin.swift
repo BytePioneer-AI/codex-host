@@ -243,7 +243,7 @@ public struct Origin: Hashable, Sendable, CustomStringConvertible {
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         var out: [String] = []
         for rawLabel in labels {
-            let label = String(rawLabel).lowercased()
+            let label = String(rawLabel).lowercased().precomposedStringWithCanonicalMapping
             if label.isEmpty {
                 out.append("")
                 continue

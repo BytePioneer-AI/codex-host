@@ -4,7 +4,6 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import { githubStarApi } from "./api.ts";
-import { isNativeShell } from "./shell-notifications.ts";
 import css from "./SidebarStarCard.module.css";
 
 const REPOSITORY_SLUG = "BytePioneer-AI/codex-host";
@@ -55,6 +54,9 @@ export function SidebarStarCard({
   connection,
 }: PropsRuntime<"sidebar.footer.action"> & PropsLocale<"codexhostImport"> & SidebarStarCardFace) {
   const compact = useIsCompactViewport();
+  const mobileShell =
+    typeof window !== "undefined" &&
+    (window.__codexhostMobileHostSwitcher != null || window.__codexhostAndroidHostSwitcher != null);
   const [visible, setVisible] = useState(false);
   const [documentVisible, setDocumentVisible] = useState<boolean>(() =>
     typeof document === "undefined" ? true : document.visibilityState === "visible",
@@ -78,7 +80,7 @@ export function SidebarStarCard({
   }, []);
 
   useEffect(() => {
-    if (isNativeShell()) return;
+    if (mobileShell) return;
     let active = true;
     let controller: AbortController | null = null;
 
@@ -152,9 +154,9 @@ export function SidebarStarCard({
       window.clearInterval(interval);
       controller?.abort();
     };
-  }, [connection]);
+  }, [connection, mobileShell]);
 
-  const rendered = wide && !compact && visible && !isNativeShell();
+  const rendered = wide && !compact && visible && !mobileShell;
 
   useEffect(() => {
     if (!rendered || !documentVisible || shownReportedRef.current) return;

@@ -160,7 +160,8 @@ public enum WebChromeThemeParser {
             guard let num = Double(token), num.isFinite else { return nil }
             value = num
         }
-        return UInt8(clamping: Int(value.rounded()))
+        let clamped = min(max(value, 0.0), 255.0)
+        return UInt8(Int(clamped.rounded()))
     }
 
     private static func parseAlpha(_ token: String) -> UInt8? {

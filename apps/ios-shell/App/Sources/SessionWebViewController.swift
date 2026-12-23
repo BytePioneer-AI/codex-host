@@ -46,6 +46,7 @@ final class SessionWebViewController: UIViewController {
     private var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private var enteredBackground = false
+    private var connectGeneration: UInt64 = 0
     private var connectTask: Task<Void, Never>?
     private var fallbackPillTask: Task<Void, Never>?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
@@ -96,6 +97,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     deinit {
+        relayTransport?.invalidateAll()
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
     }
@@ -119,12 +121,10 @@ final class SessionWebViewController: UIViewController {
         }
         hostID = nextID
         revoked = false
-        opened = false
         failed = false
         retryWhenOnline = false
         reconnectOnResume = false
         autoRecoveredRendererCrash = false
-        pageFinishedAtMs = nil
         authRecovery = .ready
         connect()
     }
@@ -359,19 +359,32 @@ final class SessionWebViewController: UIViewController {
 
     // MARK: - Connection Flow
 
-    private func connect(forceRefresh: Bool = false) {
+    func teardownSession() {
+        pathMonitor.cancel()
+        NotificationCenter.default.removeObserver(self)
+        resetConnection()
+    }
+
+    private func resetConnection() {
+        connectGeneration &+= 1
         connectTask?.cancel()
         connectTask = nil
         fallbackPillTask?.cancel()
         fallbackPillTask = nil
+        pageFinishedAtMs = nil
+        opened = false
+        retryWhenOnline = false
+        reconnectOnResume = false
+        teardownWebView()
+    }
 
+    private func connect(forceRefresh: Bool = false) {
+        resetConnection()
+        let generation = connectGeneration
         bridgeMounted = false
         fallbackPillButton.isHidden = true
         failed = false
-        retryWhenOnline = false
-        reconnectOnResume = false
         authRecovery = .ready
-        teardownWebView()
 
         guard let profile = store.get(id: hostID) else {
             showError(title: "Computer Not Found", message: "The selected computer is no longer saved on this device.")
@@ -415,14 +428,20 @@ final class SessionWebViewController: UIViewController {
 
         let targetHostID = hostID
         connectTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.connectTask = nil }
+            guard let self, !Task.isCancelled, self.connectGeneration == generation else { return }
+            defer {
+                if self.connectGeneration == generation {
+                    self.connectTask = nil
+                }
+            }
 
             let allowedOrigins = [origin, relayOrigin].compactMap { $0 }
-            guard let dataStore = await BrowserBoundary.makeIsolatedDataStore(
+            let dataStore = await BrowserBoundary.makeIsolatedDataStore(
                 for: targetHostID,
                 allowedOrigins: allowedOrigins
-            ) else {
+            )
+            guard !Task.isCancelled, self.connectGeneration == generation else { return }
+            guard let dataStore else {
                 self.showError(
                     title: profile.name,
                     message: "Unable to initialize isolated network boundary."
@@ -430,25 +449,26 @@ final class SessionWebViewController: UIViewController {
                 return
             }
 
-            if Task.isCancelled { return }
-
             if relayV2 == nil {
                 let hasCookie = await AuthSessionClient.hasValidCookie(for: origin, in: dataStore)
+                guard !Task.isCancelled, self.connectGeneration == generation else { return }
                 if !hasCookie || forceRefresh {
                     let outcome = await self.authClient.login(origin: origin, token: token)
-                    if Task.isCancelled { return }
+                    guard !Task.isCancelled, self.connectGeneration == generation else { return }
 
                     switch outcome {
                     case .authenticated(let cookie):
                         let applied = await AuthSessionClient.applyCookie(cookie, origin: origin, to: dataStore)
+                        guard !Task.isCancelled, self.connectGeneration == generation else { return }
                         if !applied {
                             self.showError(title: profile.name, message: "Failed to store sign-in cookie.")
                             return
                         }
                         self.authRecovery = .loadingWithFreshCookie
                     case .tokenExpiredOrInvalid:
-                        self.store.clearToken(for: targetHostID)
+                        try? self.store.clearToken(for: targetHostID)
                         await AuthSessionClient.clearCookies(in: dataStore)
+                        guard !Task.isCancelled, self.connectGeneration == generation else { return }
                         self.showRevoked()
                         return
                     case .rateLimited:
@@ -468,13 +488,11 @@ final class SessionWebViewController: UIViewController {
                 }
             }
 
-            if Task.isCancelled { return }
-
             let contentRuleList = await BrowserBoundary.compileContentRuleList(
                 hostID: targetHostID,
                 allowedOrigins: allowedOrigins
             )
-            if Task.isCancelled { return }
+            guard !Task.isCancelled, self.connectGeneration == generation else { return }
 
             let relayPolicy = RelayTransportPolicy(
                 entryOrigin: origin,
@@ -728,7 +746,11 @@ extension SessionWebViewController: WKScriptMessageHandler {
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard message.name == NativeBridgeScript.messageHandlerName,
+        guard let webView, message.webView === webView,
+              message.frameInfo.isMainFrame,
+              let selectedOrigin,
+              BrowserBoundary.matchesSecurityOrigin(message.frameInfo.securityOrigin, expected: selectedOrigin),
+              message.name == NativeBridgeScript.messageHandlerName,
               let body = message.body as? [String: Any],
               let action = body["action"] as? String else {
             return

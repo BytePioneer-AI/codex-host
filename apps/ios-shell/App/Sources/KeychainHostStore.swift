@@ -61,13 +61,9 @@ public final class KeychainHostStore: @unchecked Sendable {
     }
 
     public func token(for id: UUID) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: id.uuidString,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var query = tokenQuery(for: id)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess, let data = item as? Data else {
@@ -140,19 +136,25 @@ public final class KeychainHostStore: @unchecked Sendable {
         try persistProfilesLocked(profiles)
     }
 
-    public func clearToken(for id: UUID) {
-        let query: [String: Any] = [
+    private func tokenQuery(for id: UUID) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.keychainService,
             kSecAttrAccount as String: id.uuidString,
         ]
-        SecItemDelete(query as CFDictionary)
+    }
+
+    public func clearToken(for id: UUID) throws {
+        let status = SecItemDelete(tokenQuery(for: id) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainHostStoreError.keychainFailure(status)
+        }
     }
 
     public func delete(id: UUID) async throws {
-        clearToken(for: id)
+        try await WKWebsiteDataStore.remove(forIdentifier: id)
+        try clearToken(for: id)
         try removeProfileMetadata(id: id)
-        try? await WKWebsiteDataStore.remove(forIdentifier: id)
     }
 
     private func removeProfileMetadata(id: UUID) throws {
@@ -167,15 +169,17 @@ public final class KeychainHostStore: @unchecked Sendable {
         guard let data = token.data(using: .utf8) else {
             throw KeychainHostStoreError.encodingFailure
         }
-        clearToken(for: id)
-        let attributes: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
-            kSecAttrAccount as String: id.uuidString,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let status = SecItemAdd(attributes as CFDictionary, nil)
+        var query = tokenQuery(for: id)
+        let update = [kSecValueData as String: data]
+        let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if updateStatus == errSecSuccess { return }
+        guard updateStatus == errSecItemNotFound else {
+            throw KeychainHostStoreError.keychainFailure(updateStatus)
+        }
+
+        query[kSecValueData as String] = data
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
             throw KeychainHostStoreError.keychainFailure(status)
         }

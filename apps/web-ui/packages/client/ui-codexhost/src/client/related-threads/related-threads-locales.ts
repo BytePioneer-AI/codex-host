@@ -31,7 +31,7 @@ export const en = {
   "sidechat.delete": "Delete Side Chat",
   "sidechat.deleteTitle": "Delete “{title}”?",
   "sidechat.deleteExternal":
-    "This removes the Side Chat from CodexHost. The original Harness history is kept. The main conversation and other Side Chats are unaffected.",
+    "CodexHost will remove this Side Chat and discard any context not yet sent to the Harness. The Harness history, main conversation, and other Side Chats are unaffected.",
   "sidechat.deleteCodex":
     "Codex will delete this Side Chat. The main conversation and other Side Chats are unaffected.",
   "sidechat.deleteActive": "Stop this Side Chat before deleting it.",
@@ -214,7 +214,7 @@ export const zh: Record<RelatedThreadsLocaleKey, string> = {
   "sidechat.delete": "删除侧边聊天",
   "sidechat.deleteTitle": "删除“{title}”？",
   "sidechat.deleteExternal":
-    "将从 CodexHost 中移除此侧边聊天，保留外部智能体的原生历史。主会话和其他侧边聊天不受影响。",
+    "将从 CodexHost 移除此侧边聊天，并清除尚未发送给外部智能体的暂存上下文。智能体的原生历史、主会话和其他侧边聊天不受影响。",
   "sidechat.deleteCodex": "Codex 将删除此侧边聊天。主会话和其他侧边聊天不受影响。",
   "sidechat.deleteActive": "请先停止此侧边聊天，再删除。",
   "sidechat.deleteUnknown": "暂时无法确认侧边聊天是否已停止，请刷新后重试。",

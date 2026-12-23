@@ -48,14 +48,18 @@ export function resolvePackageVersion(baseDir = __dirname): string {
   return app.getVersion() || "0.0.0";
 }
 
-export function buildUserAgent(version: string, platform: NodeJS.Platform): string {
-  const base =
+export function buildUserAgent(
+  version: string,
+  platform: NodeJS.Platform,
+  chromeVersion = process.versions.chrome || "136.0.0.0",
+): string {
+  const platformToken =
     platform === "darwin"
-      ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
+      ? "Macintosh; Intel Mac OS X 10_15_7"
       : platform === "win32"
-        ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)"
-        : "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)";
-  return `${base} CodexHostShell/${version}`;
+        ? "Windows NT 10.0; Win64; x64"
+        : "X11; Linux x86_64";
+  return `Mozilla/5.0 (${platformToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36 CodexHostShell/${version}`;
 }
 
 export function platformNameForUi(platform: NodeJS.Platform): string {

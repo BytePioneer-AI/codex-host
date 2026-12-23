@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { resolveShellEntry } from "../../src/main/bootstrap.js";
+import { buildUserAgent } from "../../src/main/core/shell-paths.js";
 import { ENV_SHELL_APP_DIR } from "../../src/shared/contracts.js";
 
 const tempDirs: string[] = [];
@@ -124,5 +125,20 @@ describe("bootstrap resolveShellEntry", () => {
     expect(() =>
       resolveShellEntry({ [ENV_SHELL_APP_DIR]: safeDir }, "/unused/main.cjs", "linux"),
     ).toThrow(/world-writable shell entry/i);
+  });
+});
+
+describe("buildUserAgent", () => {
+  it("reports Chromium Chrome/<ver> token plus CodexHostShell/<ver> on all desktop platforms", () => {
+    for (const [platform, osFragment] of [
+      ["darwin", "Macintosh; Intel Mac OS X"],
+      ["win32", "Windows NT 10.0; Win64; x64"],
+      ["linux", "X11; Linux x86_64"],
+    ] as const) {
+      const ua = buildUserAgent("0.57.0", platform, "144.0.7559.133");
+      expect(ua).toContain(osFragment);
+      expect(ua).toContain("Chrome/144.0.7559.133 Safari/537.36");
+      expect(ua).toContain("CodexHostShell/0.57.0");
+    }
   });
 });

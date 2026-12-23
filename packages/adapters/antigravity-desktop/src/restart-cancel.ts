@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { readStableFiles } from "@codexhost/harness-adapter/session-import";
@@ -60,28 +60,21 @@ export function restartError(step: Step) {
     return "notice";
 }
 
-// The wait loop polls frequently. Only scan a transcript or open SQLite when
-// its tail contains the App's restart message.
-async function replay(
+// An ordinary cancellation has a single contiguous slice. Only the exact
+// restart sequence may rewind it and append a second copy of the input.
+async function cancelledSlice(
   file: string,
   afterLines: number,
   input: number,
   marker: string,
-  size: number,
+  last: number,
 ) {
-  const tail = Buffer.alloc(Math.min(size, 8192));
-  const handle = await open(file, "r");
-  try {
-    await handle.read(tail, 0, tail.length, size - tail.length);
-    if (!tail.includes(restart)) return;
-  } finally {
-    await handle.close();
-  }
   const stream = createReadStream(file, { encoding: "utf8" });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   let position = 0;
   let text: string | undefined;
   let errors = 0;
+  let tail = input;
   let repeated = false;
   let message: string | undefined;
   try {
@@ -95,10 +88,19 @@ async function replay(
         if (errors && step.step_index === input && restartPrompt(step, marker) === text)
           repeated = true;
         else if (
+          tail === input &&
           step.step_index === input + errors + 1 &&
           restartError(step) === (errors ? "notice" : "planner")
         )
           errors++;
+        else if (
+          !errors &&
+          step.step_index === tail + 1 &&
+          typeof step.type === "string" &&
+          step.type !== "USER_INPUT" &&
+          step.type !== "SYSTEM_MESSAGE"
+        )
+          tail++;
         else return;
       } else {
         const header = peerHeader(step);
@@ -109,16 +111,16 @@ async function replay(
         if (!message.startsWith(header + restart)) return;
       }
     }
-    if (message && text) return { text, message };
+    if (text && (message ? last === input + 1 : !errors && tail === last)) return { text, message };
   } finally {
     lines.close();
     stream.destroy();
   }
 }
 
-async function idle(home: string, id: string, input: number) {
+async function idleTail(home: string, id: string, input: number) {
   const file = join(home, ".gemini", "antigravity", "conversation_summaries.db");
-  if (relative(file, await realpath(file))) return false;
+  if (relative(file, await realpath(file))) return;
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(file, { readOnly: true });
   try {
@@ -129,25 +131,28 @@ async function idle(home: string, id: string, input: number) {
       )
       .all(id, id);
     const root = rows.find((r) => r.conversation_id === id);
-    return (
+    if (
       root &&
       !root.killed &&
       !root.parent_conversation_id &&
-      root.step_count === input + 2 &&
+      typeof root.step_count === "number" &&
+      Number.isSafeInteger(root.step_count) &&
+      root.step_count > input &&
       root.last_user_input_step_index === input &&
       rows.every((row) => row.status === "CASCADE_RUN_STATUS_IDLE" && row.not_fully_idle === 0)
-    );
+    )
+      return root.step_count - 1;
   } finally {
     db.close();
   }
 }
 
-// A restarted server can replace the failed executor's steps in SQLite while
-// appending a second copy to the transcript. No Stop arrives for this replay.
-export async function restartCancellation(
+// An interrupt can terminate an executor without firing a Stop. Require one
+// new cancelled executor, a settled native tail and the same explicit prompt.
+export async function missedCancellation(
   home: string,
   pending: Pending,
-): Promise<number | undefined> {
+): Promise<{ restartInputStep?: number } | undefined> {
   const {
     conversationId: id,
     requestId,
@@ -168,10 +173,12 @@ export async function restartCancellation(
   const file = transcriptPath(home, id);
   if (relative(file, await realpath(file))) return;
   const input = afterStep + 1;
+  const last = await idleTail(home, id, input);
+  if (last === undefined) return;
   return readStableFiles([file], async ([info]) => {
     if (!info?.isFile()) return;
-    const log = await replay(file, afterLines, input, marker, info.size);
-    if (!log || !(await idle(home, id, input))) return;
+    const log = await cancelledSlice(file, afterLines, input, marker, last);
+    if (!log) return;
     return withConversation(home, id, (db) => {
       db.exec("BEGIN");
       const executions = db
@@ -187,43 +194,50 @@ export async function restartCancellation(
       )
         return;
       const end = termination(row.data);
-      if (end?.reason !== 2 || end.lastStep !== input + 1 || hasBlockingWork(db, id)) return;
+      if (end?.reason !== 2 || end.lastStep !== last || hasBlockingWork(db, id)) return;
+      const span = db
+        .prepare("SELECT count(*) AS n,max(idx) AS tail FROM steps WHERE idx>=?")
+        .get(input);
+      if (span?.tail !== last || span.n !== last - input + 1) return;
       const rows = db
         .prepare(
           "SELECT idx,step_type,status,CASE WHEN length(metadata)<=1048576 THEN metadata END AS metadata, " +
             "CASE WHEN length(step_payload)<=1048576 THEN step_payload END AS payload FROM steps " +
-            "WHERE idx>=? OR (step_type IN (14,101) AND instr(step_payload,?)>0) ORDER BY idx LIMIT 3",
+            "WHERE step_type IN (14,101) AND (idx>=? OR instr(step_payload,?)>0) ORDER BY idx LIMIT 3",
         )
         .all(input, Buffer.from(marker));
       const [user, system] = rows;
       if (
-        rows.length !== 2 ||
         user?.idx !== input ||
         user.step_type !== 14 ||
         user.status !== 3 ||
-        system?.idx !== input + 1 ||
-        system.step_type !== 101 ||
-        system.status !== 3 ||
         !(user.metadata instanceof Uint8Array) ||
         metadataFields(user.metadata, [3])?.get(3) !== 4 ||
-        !(system.metadata instanceof Uint8Array) ||
-        metadataFields(system.metadata, [3])?.get(3) !== 5 ||
-        !(user.payload instanceof Uint8Array) ||
-        !(system.payload instanceof Uint8Array)
+        !(user.payload instanceof Uint8Array)
       )
         return;
       const request = metadataFields(user.payload, [19], true)?.get(19);
       const text = request && metadataFields(request, [2], true)?.get(2);
+      if (!text || prompt(Buffer.from(text).toString("utf8"), marker) !== log.text) return;
+      if (!log.message) return rows.length === 1 ? {} : undefined;
+      if (
+        rows.length !== 2 ||
+        system?.idx !== input + 1 ||
+        system.step_type !== 101 ||
+        system.status !== 3 ||
+        !(system.metadata instanceof Uint8Array) ||
+        metadataFields(system.metadata, [3])?.get(3) !== 5 ||
+        !(system.payload instanceof Uint8Array)
+      )
+        return;
       const notice = systemMessage(system.payload);
       if (
-        text &&
-        prompt(Buffer.from(text).toString("utf8"), marker) === log.text &&
         notice?.system &&
         notice.recipient === id &&
         notice.message &&
         Buffer.from(notice.message).equals(Buffer.from(log.message))
       )
-        return input;
+        return { restartInputStep: input };
     });
   });
 }

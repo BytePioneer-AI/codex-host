@@ -22,7 +22,7 @@ import { executorBoundary, transcriptOnly } from "./cancel.js";
 import { activeInputStep, interrupt, finishBinding, recheckStop } from "./stop.js";
 import { answerQuestion, readQuestion, type NativeQuestion } from "./native-questions.js";
 import type { HostQuestionResponse } from "@codexhost/harness-adapter";
-import { pipeVersion } from "./pipe.js";
+import { pipeBuild, pipeVersion } from "./pipe.js";
 import { result } from "./receipt.js";
 import { boundImport, resumeSource, importedBoundary } from "./native-import.js";
 import { dataRoot, isEntry, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
@@ -503,7 +503,7 @@ export async function serve(
         throw failure("configurationRequired");
       const output =
         req.url === "/ping"
-          ? { version: pipeVersion, menu: await probeMenu(home, hub) }
+          ? { version: pipeVersion, build: pipeBuild, menu: await probeMenu(home, hub) }
           : req.url === "/cancel" || req.url === "/question" || req.url === "/answer"
             ? await control(req.url, data, () => res.destroyed)
             : await submit(data, projectId);

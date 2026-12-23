@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { stat, realpath, open } from "node:fs/promises";
 import { relative, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { call, failure, pipeVersion } from "./pipe.js";
+import { call, callAt, endpoint, failure, pipeBuild, pipeVersion } from "./pipe.js";
 import { continuationNotice } from "./cancel.js";
 import { finishBinding, recheckStop } from "./stop.js";
 import { storedSession, recoverThread, submission } from "./submission.js";
@@ -313,6 +313,32 @@ export async function connect(
 ): Promise<Bridge> {
   const root = dataRoot(home);
   const live = new Map<string, { conversationId: string; text: string; cwd: string }>();
+  let verified: string | undefined;
+  async function verify(key: string, signal?: AbortSignal) {
+    const ping = (await callAt(key, "/ping", { cwd, importedId }, signal)) as {
+      version?: number;
+      build?: string;
+      menu?: Menu;
+    };
+    if (!Number.isSafeInteger(ping?.version)) throw failure("protocolError");
+    if (ping.version !== pipeVersion || ping.build !== pipeBuild) {
+      const build =
+        typeof ping.build === "string" && /^\d+\.\d+\.\d+$/u.test(ping.build)
+          ? ping.build
+          : "unknown";
+      throw Object.assign(
+        new Error(
+          `CodexHost Desktop Sidecar is running protocol v${ping.version}, build ${build}. ` +
+            `The Host expects v${pipeVersion}, build ${pipeBuild}. ` +
+            "Install matching files, restart CodexHost Desktop in Antigravity Desktop's Sidecars settings, then restart CodexHost.",
+        ),
+        { code: "configurationRequired" },
+      );
+    }
+    if (!ping.menu?.rows?.length) throw failure("protocolError");
+    verified = key;
+    return ping.menu;
+  }
   return {
     async recoverThread() {
       if (!threadId || !cwd || importedId) return;
@@ -321,22 +347,7 @@ export async function connect(
       return found;
     },
     async ping() {
-      const response = await call(root, "/ping", { cwd, importedId });
-      const ping = response as { version?: number; menu?: Menu };
-      if (Number.isSafeInteger(ping?.version) && ping.version !== pipeVersion) {
-        throw Object.assign(
-          new Error(
-            "CodexHost Desktop Sidecar is running protocol v" +
-              ping.version +
-              ", expected v" +
-              pipeVersion +
-              ". Update the plugin and restart the CodexHost Desktop Sidecar in Antigravity Desktop.",
-          ),
-          { code: "configurationRequired" },
-        );
-      }
-      if (ping?.version !== pipeVersion || !ping.menu?.rows?.length) throw failure("protocolError");
-      return ping.menu;
+      return verify(await endpoint(root));
     },
     async start(input, signal, turnId: string = randomUUID()) {
       const entry = submission(home, input, turnId, threadId);
@@ -355,7 +366,11 @@ export async function connect(
           ...(importedId && importedId === input.conversationId ? { imported: true } : {}),
         };
         try {
-          receipt = (await call(root, "/start", payload, signal)) as Receipt;
+          // A Sidecar restart rotates the endpoint. Verify and submit on
+          // the same launch, never replay a request across a pipe change.
+          const key = await endpoint(root);
+          if (key !== verified) await verify(key, signal);
+          receipt = (await callAt(key, "/start", payload, signal)) as Receipt;
         } catch (cause) {
           if (signal.aborted) throw cause;
           receipt = await recover();
@@ -402,9 +417,14 @@ export async function connect(
         });
         const idleTimeout = 30 * 60_000;
         let deadline = Date.now() + idleTimeout;
+        let nextNativeCheck = 0;
         for (;;) {
           signal.throwIfAborted();
-          await recheckStop(home, receipt);
+          // A missing Stop needs independent SQLite evidence. Keep the fast
+          // receipt and Hook checks responsive without opening SQLite every poll.
+          const checkNative = Date.now() >= nextNativeCheck;
+          if (checkNative) nextNativeCheck = Date.now() + 2000;
+          await recheckStop(home, receipt, checkNative);
           const turn = await result(root, receipt, active.text);
           if (turn) {
             if (onTool) await progress().catch(() => false);

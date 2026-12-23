@@ -209,6 +209,83 @@ it("recovers only the server restart cancellation of the same failed request wit
   }
 });
 
+it("recovers a lost cancellation Hook only after the same native invocation is fully idle", async () => {
+  const base = join(home, ".gemini", "antigravity");
+  await mkdir(join(base, "conversations"), { recursive: true });
+  const db = new DatabaseSync(join(base, "conversations", conversationId + ".db"));
+  const index = new DatabaseSync(join(base, "conversation_summaries.db"));
+  try {
+    await bind({ afterLines: 1, afterStep: 0, executorBoundary: 0 });
+    const log = [
+      model,
+      input,
+      { ...model, tool_calls: [{ name: "run_command" }] },
+      { type: "GENERIC", source: "MODEL", status: "RUNNING" },
+      { ...model, tool_calls: [{ name: "update_steps" }] },
+      { type: "GENERIC", source: "MODEL" },
+    ];
+    await steps(...log);
+    db.exec(
+      "CREATE TABLE trajectory_meta(cascade_id); CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY,data); " +
+        "CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type,status,metadata,step_payload); " +
+        "INSERT INTO executor_metadata VALUES (0,X'08021800'),(1,X'08021805'); " +
+        "INSERT INTO steps VALUES(2,15,3,NULL,NULL),(3,132,2,NULL,NULL),(4,15,3,NULL,NULL),(5,132,3,NULL,NULL)",
+    );
+    db.prepare("INSERT INTO trajectory_meta VALUES (?)").run(conversationId);
+    const body = Buffer.from("ask\n" + marker);
+    db.prepare("INSERT INTO steps VALUES (1,14,3,X'1804',?)").run(
+      Buffer.concat([Buffer.from([154, 1, body.length + 2, 18, body.length]), body]),
+    );
+    index.exec(
+      "CREATE TABLE conversation_summaries(conversation_id,status,not_fully_idle,step_count,killed,parent_conversation_id,last_user_input_step_index)",
+    );
+    index
+      .prepare(
+        "INSERT INTO conversation_summaries VALUES (?,'CASCADE_RUN_STATUS_IDLE',0,6,0,NULL,1)",
+      )
+      .run(conversationId);
+    const busy = async () => {
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+    };
+    await busy();
+    db.exec("UPDATE steps SET status=3 WHERE idx=3");
+    index
+      .prepare(
+        "INSERT INTO conversation_summaries VALUES (?,'CASCADE_RUN_STATUS_RUNNING',1,2,0,?,0)",
+      )
+      .run(randomUUID(), conversationId);
+    await busy();
+    index.exec("DELETE FROM conversation_summaries WHERE parent_conversation_id IS NOT NULL");
+    db.exec("INSERT INTO executor_metadata VALUES (2,X'1805')");
+    await busy();
+    db.exec(
+      "DELETE FROM executor_metadata WHERE idx=2; UPDATE executor_metadata SET data=X'08041805' WHERE idx=1",
+    );
+    await busy();
+    db.exec(
+      "UPDATE executor_metadata SET data=X'08021805' WHERE idx=1; UPDATE steps SET step_type=14 WHERE idx=5",
+    );
+    await busy();
+    db.exec("UPDATE steps SET step_type=132 WHERE idx=5");
+    await steps(model, { ...input, content: "different\n" + marker }, ...log.slice(2));
+    await busy();
+    for (const later of [taskNotice(3, false), { ...input, step_index: 1 }]) {
+      await steps(...log.slice(0, -1), later);
+      await busy();
+    }
+    await steps(...log, input);
+    await busy();
+    await steps(...log);
+    await Promise.all([recheck(), recheck()]);
+    expect(await result()).toEqual({ conversationId, requestId, status: "cancelled", reply: "" });
+    expect(await readdir(dirname(pending))).toEqual([]);
+  } finally {
+    db.close();
+    index.close();
+  }
+});
+
 function taskNotice(index: number, done: boolean, id: string = conversationId) {
   const sender = `${id}/task-${index}`;
   const content = done

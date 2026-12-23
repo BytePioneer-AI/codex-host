@@ -3,10 +3,14 @@ import { readFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import manifest from "../manifest.json" with { type: "json" };
 import { isId } from "./paths.js";
 import { submissionTimeout } from "./submission.js";
 
 export const pipeVersion = 8;
+// Bundled into each entry point. Reading the installed manifest at request
+// time would report the new files even in a process still running old code.
+export const pipeBuild = manifest.version;
 
 export function failure(code: string) {
   return Object.assign(new Error("Antigravity Desktop: " + code), { code });
@@ -20,19 +24,24 @@ export function pipeName(key: string) {
     : join(tmpdir(), "ch-ag-" + name + ".sock");
 }
 
+export function endpoint(root: string) {
+  return readFile(join(root, "endpoint"), "utf8").catch(() => {
+    throw failure("unavailable");
+  });
+}
+
+export async function call(root: string, path: string, payload: object, signal?: AbortSignal) {
+  return callAt(await endpoint(root), path, payload, signal);
+}
+
 // Only control requests cross the pipe. Replies are durable even after the
 // native process exits, and reading a snapshot never sends a prompt to the App.
-export async function call(
-  root: string,
+export function callAt(
+  key: string,
   path: string,
   payload: object,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  // The App can restart its Sidecar between turns. Resolve the pipe once per request,
-  // without replaying a submission whose delivery is uncertain.
-  const key = await readFile(join(root, "endpoint"), "utf8").catch(() => {
-    throw failure("unavailable");
-  });
   return new Promise((resolve, reject) => {
     const req = request(
       {

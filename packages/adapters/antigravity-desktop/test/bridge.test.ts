@@ -1346,26 +1346,43 @@ it("handles an interrupt before the native writer flushes the first input", asyn
   expect(requests).toEqual([{ method: "CancelCascadeInvocation", body: { cascadeId: app } }]);
 });
 
-it("explains how to reload a stale Sidecar without sending a prompt", async () => {
-  await close();
-  const key = randomUUID();
-  const server = createServer((_req, res) =>
-    res.end(
-      JSON.stringify({ version: 2, menu: { rows: [{ base: "old", label: "Old", id: "old" }] } }),
-    ),
-  );
-  await new Promise<void>((ok, no) => server.once("error", no).listen(pipeName(key), ok));
-  try {
-    await writeFile(join(dataRoot(home), "endpoint"), key);
+it.each([
+  { version: 2, build: undefined, expected: /Sidecar.*v2.*v8.*restart.*Antigravity Desktop/i },
+  { version: 8, build: undefined, expected: /Sidecar.*build.*restart.*Antigravity Desktop/i },
+  { version: 8, build: "0.1.20", expected: /Sidecar.*0\.1\.20.*restart.*Antigravity Desktop/i },
+])(
+  "rejects stale Sidecar v$version build $build on refresh and after a pipe change",
+  async ({ version, build, expected }) => {
     const client = await connect(home, home);
-    await expect(client.ping()).rejects.toMatchObject({
-      code: "configurationRequired",
-      message: expect.stringMatching(/Sidecar.*v2.*v8.*restart.*Antigravity Desktop/i),
+    await client.ping();
+    await close();
+    const key = randomUUID();
+    const paths: string[] = [];
+    const server = createServer((req, res) => {
+      paths.push(req.url!);
+      res.end(
+        JSON.stringify({
+          version,
+          build,
+          menu: { rows: [{ base: "old", label: "Old", id: "old" }] },
+        }),
+      );
     });
-  } finally {
-    await new Promise<void>((ok) => server.close(() => ok()));
-  }
-});
+    await new Promise<void>((ok, no) => server.once("error", no).listen(pipeName(key), ok));
+    try {
+      await writeFile(join(dataRoot(home), "endpoint"), key);
+      const error = { code: "configurationRequired", message: expect.stringMatching(expected) };
+      await expect(
+        client.start({ cwd: home, text: "Do not dispatch" }, AbortSignal.timeout(2500)),
+      ).rejects.toMatchObject(error);
+      await expect(client.ping()).rejects.toMatchObject(error);
+      expect(paths).not.toContain("/start");
+      expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+    } finally {
+      await new Promise<void>((ok) => server.close(() => ok()));
+    }
+  },
+);
 
 it("rejects a pipe request without the per-launch secret", async () => {
   const key = await readFile(join(dataRoot(home), "endpoint"), "utf8");

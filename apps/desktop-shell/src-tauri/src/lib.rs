@@ -2512,7 +2512,7 @@ async fn notification_send(
         .await
         .map_err(|error| format!("Notification delivery task failed: {error}"))??;
     }
-    Ok(allowed || (preview_badge && notifications::set_badge_count(&app, 1)))
+    Ok((preview_badge && notifications::set_badge_count(&app, 1)) || allowed)
 }
 
 #[tauri::command]

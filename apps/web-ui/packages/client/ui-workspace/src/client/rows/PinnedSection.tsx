@@ -19,6 +19,7 @@ export interface SectionDragInteraction {
   readonly draggedSessionId: SessionId | null;
   readonly over: SectionDropTarget | null;
   readonly canDragRow: (node: SessionNode) => boolean;
+  readonly canDropIntoSection: (sectionId: string) => boolean;
   readonly startFromSection: (sessionId: SessionId, sectionId: string) => void;
   readonly hoverSectionEnd: (sectionId: string) => void;
   readonly hoverSectionRow: (
@@ -103,7 +104,10 @@ export function PinnedSection({
   const isCustomManageable = section !== undefined && isManageableCustomSection(section);
   const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children);
   const acceptsSectionDrop =
-    isCustomManageable && section !== undefined && sectionDrag?.active === true;
+    isCustomManageable &&
+    section !== undefined &&
+    sectionDrag?.active === true &&
+    sectionDrag.canDropIntoSection(section.id);
   const isSectionEndTarget =
     acceptsSectionDrop &&
     sectionDrag.over?.kind === "section-end" &&
@@ -166,7 +170,7 @@ export function PinnedSection({
                       sectionDrag.startFromSection(node.id, section.id);
                     },
                     active:
-                      sectionDrag.active &&
+                      acceptsSectionDrop &&
                       !node.blank &&
                       !node.archived &&
                       node.id !== sectionDrag.draggedSessionId,

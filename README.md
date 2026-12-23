@@ -388,6 +388,7 @@ Directly reuses the official CLIs and subscriptions already logged in on your ma
   <a href="https://zcode.z.ai/"><img alt="ZCode" src="docs/imgs/badge-zcode.svg" /></a>
   <a href="docs/harnesses/copilot/copilot-harness-integration.md"><img alt="GitHub Copilot" src="https://img.shields.io/badge/Copilot-181717?logo=githubcopilot&logoColor=white" /></a>
   <a href="docs/harnesses/doubao/doubao-harness-integration.md"><img alt="Doubao" src="https://img.shields.io/badge/Doubao-3C6CF0" /></a>
+  <a href="docs/harnesses/command-code/command-code-harness-integration.md"><img alt="Command Code" src="https://img.shields.io/badge/Command_Code-111111" /></a>
 </p>
 
 <p align="center">

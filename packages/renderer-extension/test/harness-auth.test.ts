@@ -2761,9 +2761,9 @@ describe("Harness Auth client bridge and unified UI", () => {
     c3.abort();
   });
 
-  it("keeps multi-account slot quota probe controls accessible at <= 680px container widths", async () => {
+  it("keeps multi-account slot quota probe controls accessible at <= 560px container widths", async () => {
     const narrowBlockMatch = accountsCss.match(
-      /@container\s*\(max-width:\s*680px\)\s*\{([\s\S]*?)\n\}/u,
+      /@container\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/u,
     );
     expect(narrowBlockMatch).toBeTruthy();
     const narrowBlock = narrowBlockMatch![1]!;

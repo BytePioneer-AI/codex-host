@@ -1,6 +1,19 @@
 /** Host default for new conversations that do not select a project. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, IconFolderOpenOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type TransitionEvent,
+} from "react";
+import {
+  Button,
+  IconFolderOpenOutlineRegular,
+  SettingsRow,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { UnifiedDirectoryListing } from "./create-workspace-model.ts";
@@ -27,6 +40,11 @@ export function ProjectlessWorkspaceRow({
   const [settings, setSettings] = useState<ProjectlessWorkspaceSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [browsing, setBrowsing] = useState(false);
+  const [browserPhase, setBrowserPhase] = useState<"closed" | "entering" | "open" | "closing">(
+    "closed",
+  );
+  const browserWrapRef = useRef<HTMLDivElement>(null);
+  const prevBrowserOpenRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -90,56 +108,103 @@ export function ProjectlessWorkspaceRow({
 
   const effectiveRoot = settings === null ? "" : (settings.root ?? settings.defaultRoot);
   const usingDefault = settings !== null && settings.root === null;
+  const browserOpen = browsing && settings !== null;
+
+  useLayoutEffect(() => {
+    const wasOpen = prevBrowserOpenRef.current;
+    prevBrowserOpenRef.current = browserOpen;
+    if (browserOpen === wasOpen) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (browserOpen) {
+      setBrowserPhase(reduced ? "open" : "entering");
+    } else {
+      setBrowserPhase(reduced ? "closed" : "closing");
+    }
+  }, [browserOpen]);
+
+  useEffect(() => {
+    if (browserPhase === "entering") {
+      let inner = 0;
+      const outer = requestAnimationFrame(() => {
+        browserWrapRef.current?.getBoundingClientRect();
+        inner = requestAnimationFrame(() => {
+          setBrowserPhase("open");
+        });
+      });
+      return () => {
+        cancelAnimationFrame(outer);
+        cancelAnimationFrame(inner);
+      };
+    }
+    if (browserPhase === "closing") {
+      const timer = window.setTimeout(() => {
+        setBrowserPhase("closed");
+      }, 240);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+    return undefined;
+  }, [browserPhase]);
+
+  const handleBrowserTransitionEnd = (event: TransitionEvent<HTMLDivElement>): void => {
+    if (
+      browserPhase === "closing" &&
+      event.target === event.currentTarget &&
+      event.propertyName === "grid-template-rows"
+    ) {
+      setBrowserPhase("closed");
+    }
+  };
+
+  const expanded =
+    browserPhase !== "closed" && settings !== null ? (
+      <div
+        ref={browserWrapRef}
+        className={css.browserWrap}
+        data-phase={browserPhase}
+        aria-hidden={browserPhase === "closing" || undefined}
+        onTransitionEnd={handleBrowserTransitionEnd}
+      >
+        <div className={css.browserInner}>
+          <div className={css.browser}>
+            <WorkspaceDirectoryBrowser
+              hostKey="projectless-workspace-root"
+              initialPath={settings.root ?? undefined}
+              disabled={saving || browserPhase === "closing"}
+              listDirs={listDirs}
+              createDir={createDir}
+              onConfirmFolder={save}
+              t={t}
+            />
+          </div>
+        </div>
+      </div>
+    ) : undefined;
 
   return (
-    <div className={css.wrapper}>
-      <div className={css.row}>
-        <div className={css.text}>
-          <div className={css.title}>{t("projectlessWorkspace.title")}</div>
-          <div className={css.description}>{t("projectlessWorkspace.description")}</div>
-          {(loading || settings !== null) && (
-            <div className={css.pathLine}>
-              {settings !== null && (
-                <span className={css.source}>
-                  {t(
-                    usingDefault
-                      ? "projectlessWorkspace.defaultLabel"
-                      : "projectlessWorkspace.customLabel",
-                  )}
-                </span>
-              )}
-              {loading ? (
-                <span role="status" className={css.muted}>
-                  {t("projectlessWorkspace.loading")}
-                </span>
-              ) : (
-                <span className={css.path} title={effectiveRoot}>
-                  {effectiveRoot}
-                </span>
-              )}
-            </div>
-          )}
-          {notice !== "" && (
-            <div role="status" className={css.notice}>
-              {notice}
-            </div>
-          )}
-          {error !== "" && (
-            <div role="alert" className={css.error}>
-              {error}
-            </div>
-          )}
-        </div>
+    <SettingsRow
+      title={t("projectlessWorkspace.title")}
+      description={t("projectlessWorkspace.description")}
+      controlClassName={css.controlSlot}
+      control={
         <div className={css.actions}>
           {settings === null && !loading ? (
-            <Button variant="outline" size="sm" disabled={saving} onClick={load}>
+            <button
+              type="button"
+              className={settingsControlStyles.button}
+              disabled={saving}
+              onClick={load}
+            >
               {t("projectlessWorkspace.retry")}
-            </Button>
+            </button>
           ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<IconFolderOpenOutlineRegular />}
+            <button
+              type="button"
+              className={settingsControlStyles.button}
               disabled={loading || saving}
               onClick={() => {
                 setNotice("");
@@ -147,13 +212,17 @@ export function ProjectlessWorkspaceRow({
                 setBrowsing((value) => !value);
               }}
             >
-              {t(browsing ? "projectlessWorkspace.cancel" : "projectlessWorkspace.choose")}
-            </Button>
+              <IconFolderOpenOutlineRegular size={14} />
+              <span>
+                {t(browsing ? "projectlessWorkspace.cancel" : "projectlessWorkspace.choose")}
+              </span>
+            </button>
           )}
           {!loading && !usingDefault && (
             <Button
               variant="ghost"
               size="sm"
+              className={css.resetButton}
               disabled={saving}
               onClick={() => {
                 save(null);
@@ -163,20 +232,42 @@ export function ProjectlessWorkspaceRow({
             </Button>
           )}
         </div>
-      </div>
-      {browsing && settings !== null && (
-        <div className={css.browser}>
-          <WorkspaceDirectoryBrowser
-            hostKey="projectless-workspace-root"
-            initialPath={settings.root ?? undefined}
-            disabled={saving}
-            listDirs={listDirs}
-            createDir={createDir}
-            onConfirmFolder={save}
-            t={t}
-          />
+      }
+      expanded={expanded}
+      expandedFlush
+    >
+      {(loading || settings !== null) && (
+        <div className={css.pathLine}>
+          {settings !== null && (
+            <span className={css.source}>
+              {t(
+                usingDefault
+                  ? "projectlessWorkspace.defaultLabel"
+                  : "projectlessWorkspace.customLabel",
+              )}
+            </span>
+          )}
+          {loading ? (
+            <span role="status" className={css.muted}>
+              {t("projectlessWorkspace.loading")}
+            </span>
+          ) : (
+            <span className={css.path} title={effectiveRoot}>
+              {effectiveRoot}
+            </span>
+          )}
         </div>
       )}
-    </div>
+      {notice !== "" && (
+        <div role="status" className={css.notice}>
+          {notice}
+        </div>
+      )}
+      {error !== "" && (
+        <div role="alert" className={css.error}>
+          {error}
+        </div>
+      )}
+    </SettingsRow>
   );
 }

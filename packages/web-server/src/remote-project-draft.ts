@@ -8,6 +8,7 @@ import {
   harnessModelRefFromKey,
   harnessModelRefKey,
   harnessPluginRouteSchema,
+  harnessThinkingOptionIdSchema,
   roleSlugSchema,
   type RemoteSessionOperation,
 } from "@codexhost/shared-contracts";
@@ -83,6 +84,40 @@ function requestedRoleSlug(value: unknown): string | null | undefined {
   return parsed.data;
 }
 
+export interface BoundDraftTarget {
+  readonly draftId: string;
+  readonly hostId: string;
+  readonly projectId: string;
+}
+
+export function describeDraftCanonicalId(draft: RemoteProjectDraft | undefined): {
+  readonly isDraft: boolean;
+  readonly canonicalId?: string;
+  readonly hostId?: string;
+  readonly projectId?: string;
+} {
+  if (!draft) return { isDraft: false };
+  return {
+    isDraft: true,
+    ...(draft.canonicalId !== undefined ? { canonicalId: draft.canonicalId } : {}),
+    hostId: draft.target.hostId,
+    projectId: draft.projectId,
+  };
+}
+
+export function boundDraftsForCanonicalId(
+  drafts: Iterable<RemoteProjectDraft>,
+  canonicalId: string,
+): readonly BoundDraftTarget[] {
+  const matches: BoundDraftTarget[] = [];
+  for (const draft of drafts) {
+    if (draft.canonicalId === canonicalId) {
+      matches.push({ draftId: draft.id, hostId: draft.target.hostId, projectId: draft.projectId });
+    }
+  }
+  return matches;
+}
+
 /** An unsubmitted composer. Only the confirmed native ID is persisted by the workspace store. */
 export class RemoteProjectDraft {
   readonly id = "web-remote:draft-" + randomUUID();
@@ -149,6 +184,10 @@ export class RemoteProjectDraft {
         (m) => m.fastModel === request.model || m.ultrafastModel === request.model,
       );
     const bindingRole = typeof roleSlug === "string";
+    const peerRole =
+      group?.id !== "codex" &&
+      (bindingRole ||
+        (roleSlug === undefined && this.roleSlug && group?.id === previous?.provider));
     const allowCustomRoleModel =
       bindingRole &&
       group !== undefined &&
@@ -159,9 +198,11 @@ export class RemoteProjectDraft {
       !group ||
       typeof request.model !== "string" ||
       (!model && !allowCustomRoleModel) ||
-      (model !== undefined &&
-        request.reasoningEffort != null &&
-        !model.reasoning?.efforts.some((e) => e.id === request.reasoningEffort))
+      (request.reasoningEffort != null &&
+        (!harnessThinkingOptionIdSchema.safeParse(request.reasoningEffort).success ||
+          (model !== undefined &&
+            !peerRole &&
+            !model.reasoning?.efforts.some((e) => e.id === request.reasoningEffort))))
     )
       throw new RpcError("session/model-unavailable", "Choose a model from the remote project.");
     if (group.id !== previous?.provider) {

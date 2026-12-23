@@ -1,14 +1,21 @@
 /**
  * Accent-color preference row registered into the General section item slot:
- * title + description on the left, Codex-style swatch dropdown (8 built-in
- * presets + native custom color picker) on the right.
+ * title on the left, compact swatch trigger on the right, opening an anchored
+ * floating ColorPickerPanel popover (8 named presets + spectrum + hex input).
  */
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
+  ColorPickerPanel,
   IconChevronDownOutlineRegular,
-  Menu,
-  type MenuEntry,
+  MenuSurface,
+  SettingsRow,
+  settingsControlStyles,
+  useDismissOnOutsidePointer,
+  usePortalContainer,
+  usePresenceExit,
+  type ColorPreset,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -23,8 +30,10 @@ import type { ThemeKey } from "./locales.ts";
 import type { createAccentColorRowStore } from "./settings-store.ts";
 import css from "./AccentColorRow.module.css";
 
-const CUSTOM_ITEM_ID = "__dsh_accent_custom__";
-const CUSTOM_SEPARATOR_ID = "__dsh_accent_custom_sep__";
+const POPOVER_EXIT_MS = 140;
+const POPOVER_GAP = 6;
+const VIEWPORT_MARGIN = 12;
+const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
 
 const PRESET_LABEL_KEYS: Readonly<Record<AccentColorPreset, ThemeKey>> = {
   default: "accentColor.default",
@@ -49,8 +58,10 @@ export type AccentColorRowComponentProps = PropsRuntime<"settings.general.item">
   PropsLocale<"settings.theme"> &
   AccentColorRowInjected;
 
-function SwatchDot({ color }: { readonly color: string }) {
-  return <span className={css.swatch} style={{ backgroundColor: color }} aria-hidden="true" />;
+interface PopoverPlacement {
+  readonly left: number;
+  readonly top: number;
+  readonly side: "bottom" | "top";
 }
 
 /**
@@ -61,106 +72,174 @@ function SwatchDot({ color }: { readonly color: string }) {
 export function AccentColorRow({ t, setAccentColor, useStore }: AccentColorRowComponentProps) {
   const accentColor = useStore((s) => s.accentColor);
   const [open, setOpen] = useState(false);
-  const colorInputRef = useRef<HTMLInputElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const portalContainer = usePortalContainer();
+  const { mounted, leaving } = usePresenceExit(open, POPOVER_EXIT_MS);
+  const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
+  const lastPlacementRef = useRef<PopoverPlacement | null>(null);
+  if (placement !== null) lastPlacementRef.current = placement;
+
+  useEffect(() => {
+    if (!mounted) lastPlacementRef.current = null;
+  }, [mounted]);
+
+  useDismissOnOutsidePointer(triggerRef, open, setOpen, popoverRef);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPlacement(null);
+      return;
+    }
+    const place = () => {
+      const anchorRect = triggerRef.current?.getBoundingClientRect();
+      const panelEl = popoverRef.current;
+      if (anchorRect === undefined || panelEl === null) return;
+      if (anchorRect.width === 0 && anchorRect.height === 0) {
+        setOpen(false);
+        return;
+      }
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const panelW = panelEl.offsetWidth;
+      const panelH = panelEl.offsetHeight;
+      const fitsBelow =
+        panelH <= 0 || anchorRect.bottom + POPOVER_GAP + panelH <= vh - VIEWPORT_MARGIN;
+      const fitsAbove = panelH > 0 && anchorRect.top - POPOVER_GAP - panelH >= VIEWPORT_MARGIN;
+      const side: "bottom" | "top" = !fitsBelow && fitsAbove ? "top" : "bottom";
+      let top =
+        side === "top" ? anchorRect.top - POPOVER_GAP - panelH : anchorRect.bottom + POPOVER_GAP;
+      let left = anchorRect.right - panelW;
+      if (panelW > 0) {
+        left = Math.min(Math.max(left, VIEWPORT_MARGIN), vw - panelW - VIEWPORT_MARGIN);
+      }
+      if (panelH > 0) {
+        top = Math.min(Math.max(top, VIEWPORT_MARGIN), vh - panelH - VIEWPORT_MARGIN);
+      }
+      if (!Number.isFinite(left) || !Number.isFinite(top)) return;
+      setPlacement((current) =>
+        current?.left === left && current.top === top && current.side === side
+          ? current
+          : { left, top, side },
+      );
+    };
+    place();
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    const panelEl = popoverRef.current;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && panelEl !== null) {
+      observer = new ResizeObserver(place);
+      observer.observe(panelEl);
+    }
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open]);
 
   const isCustom = !isAccentColorPreset(accentColor);
   const currentSwatch = getAccentSwatchColor(accentColor);
-  const displayLabel = isCustom
-    ? `${t("accentColor.custom")} (${accentColor.toUpperCase()})`
-    : t(PRESET_LABEL_KEYS[accentColor]);
+  const displayLabel = isCustom ? accentColor.toUpperCase() : t(PRESET_LABEL_KEYS[accentColor]);
 
-  const items = useMemo<MenuEntry[]>(() => {
-    const presetItems: MenuEntry[] = ACCENT_COLOR_PRESETS.map((preset) => ({
-      id: preset,
-      role: "menuitemradio",
-      label: t(PRESET_LABEL_KEYS[preset]),
-      icon: <SwatchDot color={getAccentSwatchColor(preset)} />,
-    }));
-    return [
-      ...presetItems,
-      { type: "separator", id: CUSTOM_SEPARATOR_ID },
-      {
-        id: CUSTOM_ITEM_ID,
-        role: "menuitemradio",
-        label: t("accentColor.custom"),
-        icon: isCustom ? <SwatchDot color={currentSwatch} /> : undefined,
-      },
-    ];
-  }, [currentSwatch, isCustom, t]);
+  const presets = useMemo<readonly ColorPreset[]>(
+    () =>
+      ACCENT_COLOR_PRESETS.map((preset) => ({
+        value: getAccentSwatchColor(preset),
+        label: t(PRESET_LABEL_KEYS[preset]),
+        active: accentColor === preset,
+        separatorAfter: preset === "default",
+      })),
+    [accentColor, t],
+  );
 
-  const handleSelect = (id: string): void => {
-    if (id === CUSTOM_ITEM_ID) {
-      setOpen(false);
-      // Defer click until menu closes so the native color picker opens cleanly.
-      queueMicrotask(() => {
-        colorInputRef.current?.click();
-      });
-      return;
-    }
-    if (isAccentColorPreset(id)) {
-      setAccentColor(id);
-    }
-    setOpen(false);
-  };
+  const activePlacement = placement ?? lastPlacementRef.current;
+  const popoverStyle: CSSProperties =
+    activePlacement !== null
+      ? { left: activePlacement.left, top: activePlacement.top }
+      : MEASURE_STYLE;
 
   return (
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <div className={css.title}>{t("accentColor.title")}</div>
-        <div className={css.desc}>{t("accentColor.description")}</div>
-      </div>
-      <div className={css.control}>
-        <input
-          ref={colorInputRef}
-          type="color"
-          className={css.hiddenColorInput}
-          value={currentSwatch}
-          aria-label={t("accentColor.customAriaLabel")}
-          tabIndex={-1}
-          onChange={(event) => {
-            const next = event.target.value.trim().toLowerCase();
-            if (/^#[0-9a-f]{6}$/u.test(next)) {
-              setAccentColor(next as AccentColorPreference);
-            }
-          }}
-        />
-        <Menu
-          open={open}
-          onClose={() => {
-            setOpen(false);
-          }}
-          items={items}
-          selectedId={isCustom ? CUSTOM_ITEM_ID : accentColor}
-          onSelect={handleSelect}
-          align="end"
-          side="bottom"
-          portal
-          dense
-          className={css.menuAnchor}
-          listClassName={css.menuList}
-          anchor={
-            <button
-              type="button"
-              className={clsx(css.trigger, open && css.triggerOpen)}
-              data-accent-color-picker=""
-              aria-label={`${t("accentColor.ariaLabel")}: ${displayLabel}`}
-              aria-haspopup="menu"
-              aria-expanded={open}
-              onClick={() => {
-                setOpen((current) => !current);
-              }}
+    <>
+      <SettingsRow
+        title={t("accentColor.title")}
+        description={t("accentColor.description")}
+        control={
+          <button
+            ref={triggerRef}
+            type="button"
+            className={clsx(settingsControlStyles.trigger, css.trigger, open && css.triggerOpen)}
+            aria-label={t("accentColor.ariaLabel")}
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen((value) => !value);
+            }}
+          >
+            <span
+              className={css.swatch}
+              style={{ backgroundColor: currentSwatch }}
+              aria-hidden="true"
+            />
+            <span
+              className={clsx(settingsControlStyles.triggerLabel, isCustom && css.triggerLabelHex)}
             >
-              <SwatchDot color={currentSwatch} />
-              <span className={css.triggerLabel}>{displayLabel}</span>
-              <IconChevronDownOutlineRegular
-                size={13}
-                className={clsx(css.chevron, open && css.chevronOpen)}
-                aria-hidden="true"
-              />
-            </button>
-          }
-        />
-      </div>
-    </div>
+              {displayLabel}
+            </span>
+            <IconChevronDownOutlineRegular
+              size={12}
+              className={open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron}
+            />
+          </button>
+        }
+      />
+      {mounted &&
+        createPortal(
+          <MenuSurface
+            ref={popoverRef}
+            role="dialog"
+            aria-label={t("accentColor.ariaLabel")}
+            animateSide={activePlacement?.side ?? "bottom"}
+            animateAlign="end"
+            leaving={leaving}
+            className={css.popover}
+            style={popoverStyle}
+          >
+            <ColorPickerPanel
+              value={currentSwatch}
+              presets={presets}
+              presetsLabel={t("accentColor.ariaLabel")}
+              hexLabel={t("accentColor.customAriaLabel")}
+              onPresetSelect={(_preset, index) => {
+                const presetId = ACCENT_COLOR_PRESETS[index];
+                if (presetId !== undefined) setAccentColor(presetId);
+              }}
+              onValueChange={(hex) => {
+                const matchedPreset = ACCENT_COLOR_PRESETS.find(
+                  (preset) => getAccentSwatchColor(preset).toLowerCase() === hex.toLowerCase(),
+                );
+                setAccentColor(matchedPreset ?? (hex as AccentColorPreference));
+              }}
+            />
+          </MenuSurface>,
+          portalContainer,
+        )}
+    </>
   );
 }

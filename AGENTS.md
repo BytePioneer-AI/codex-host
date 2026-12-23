@@ -82,6 +82,7 @@ Load a skill only when its task occurs; read its `SKILL.md` before following it.
 - Split code by responsibility and ownership, not solely to satisfy a line-count target.
 - Keep executable scripts focused on orchestration. Move reusable, domain, parsing, persistence, and testable logic into the owning package or crate.
 - Generated files, fixtures, migrations, and declarative schemas are exempt from line-count guidance.
+- `tools/check-file-size.mjs` (wired into `npm run lint`) enforces a 1,500-line ceiling on unlisted production source files and ratchets existing oversized files against `tools/file-size-baseline.json`. Extract cohesive new logic into sibling modules instead of growing baselined files, and run `node tools/check-file-size.mjs --update` after shrinking one to lower its limit.
 
 ## Testing & Completion
 

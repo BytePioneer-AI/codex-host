@@ -142,13 +142,8 @@ import {
   stateForGrokModel,
   type GrokModelState,
 } from "./grok-models.js";
-import {
-  authVersion,
-  fetchGrokAccount,
-  resolveGrokHome,
-  type GrokCreditsSnapshot,
-  type UnifiedQuotaCache,
-} from "./grok-credits.js";
+import { type GrokCreditsSnapshot } from "./grok-credits.js";
+import { GrokQuotaController } from "./grok-quota.js";
 import { GrokAuthCapability } from "./auth.js";
 import { resolveGrokExecutable } from "./command.js";
 import type { HarnessAccountSnapshot } from "@codexhost/shared-contracts";
@@ -1668,19 +1663,13 @@ export class GrokAdapter implements HarnessAdapter {
     { inspection: Extract<HarnessInspection, { status: "ready" }>; expiresAt: number }
   >();
   readonly #sessions = new Set<GrokHarnessSession>();
+  readonly #quota: GrokQuotaController;
   readonly #toolOutputLimit: number;
   #closePromise: Promise<void> | null = null;
-  #creditsRefresh: Promise<GrokCreditsSnapshot | null> | null = null;
-  #creditsGeneration = 0;
-  readonly #accountAbort = new AbortController();
-  readonly #quotaCommand: string | undefined;
-  #unifiedQuota: UnifiedQuotaCache = {};
-  #loginCheck: NodeJS.Timeout | undefined;
 
   constructor(options: GrokAdapterOptions = {}, dependencies?: GrokAdapterDependencies) {
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
     this.#environment = options.environment;
-    this.#quotaCommand = options.command;
     this.sessionImport = new GrokSessionImport(options.environment);
     this.usageStatistics = createGrokUsageStatistics(options.environment ?? process.env);
     this.#toolOutputLimit = options.toolOutputLimit ?? DEFAULT_GROK_TOOL_OUTPUT_LIMIT;
@@ -1689,6 +1678,17 @@ export class GrokAdapter implements HarnessAdapter {
       createTransport: (transportOptions) =>
         new GrokAcpTransport({ ...options, ...transportOptions }),
     };
+    this.#quota = new GrokQuotaController({
+      ...(options.command ? { command: options.command } : {}),
+      ...(options.environment ? { environment: options.environment } : {}),
+      dependencies: this.#dependencies,
+      effectiveEnvironment: () => this.#effectiveEnvironment(),
+      hasSessions: () => this.#sessions.size > 0,
+      isClosed: () => this.#closePromise !== null,
+      notifyCreditsChanged: () => {
+        for (const session of this.#sessions) session.notifyCreditsChanged();
+      },
+    });
     this.#authCapability = new GrokAuthCapability({
       environment: () => ({ ...process.env, ...this.#environment }),
       ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
@@ -1737,115 +1737,25 @@ export class GrokAdapter implements HarnessAdapter {
   }
 
   #invalidateAfterAuthMutation(): void {
-    clearInterval(this.#loginCheck);
-    this.#loginCheck = undefined;
-    this.#unifiedQuota = {};
-    this.#creditsRefresh = null;
-    this.#creditsGeneration++;
+    this.#quota.invalidate();
     this.#inspectionCache.clear();
     this.#inspectionGeneration++;
   }
 
   accountCacheVersion(): string | null {
-    return authVersion(path.join(resolveGrokHome(this.#environment), "auth.json"));
+    return this.#quota.accountCacheVersion();
   }
 
-  #watchUnifiedLogin(): void {
-    const login = this.#unifiedQuota.entry?.unified;
-    if (!login || !this.#sessions.size || this.#closePromise || this.#loginCheck) return;
-    // Native CLI login bypasses the Host's auth mutation events. Only monitor
-    // metadata while an open Composer can be displaying this subscription.
-    this.#loginCheck = setInterval(() => {
-      if (this.#sessions.size && login.isCurrent()) return;
-      clearInterval(this.#loginCheck);
-      this.#loginCheck = undefined;
-      if (!this.#sessions.size) return;
-      this.credits();
-      for (const session of this.#sessions) session.notifyCreditsChanged();
-      this.#watchUnifiedLogin();
-    }, 1_000).unref();
-  }
-
-  async inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
-    if (this.#closePromise) return null;
-    const generation = this.#creditsGeneration;
-    const effectiveEnv = await this.#effectiveEnvironment();
-    if (generation !== this.#creditsGeneration) return null;
-    const account = await (this.#dependencies.fetchAccount ?? fetchGrokAccount)({
-      unifiedCache: this.#unifiedQuota,
-      ...(input?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : {}),
-      ...(this.#quotaCommand ? { command: this.#quotaCommand } : {}),
-      ...(effectiveEnv ? { environment: effectiveEnv } : {}),
-      signal: this.#accountAbort.signal,
-    });
-    // A login change or close also invalidates the result for the waiting caller.
-    if (generation !== this.#creditsGeneration) return null;
-    this.#watchUnifiedLogin();
-    // The account overview reports the shared plan cap. Product breakdowns
-    // remain available through credits(), not a Renderer Harness-ID filter.
-    if (!account?.credits) return account;
-    const credits = { ...account.credits };
-    delete credits.productUsage;
-    return { ...account, credits };
+  inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
+    return this.#quota.inspectAccount(input);
   }
 
   credits(): GrokCreditsSnapshot | null {
-    const login = this.#unifiedQuota.entry?.unified;
-    if (login && (Date.now() >= login.until || !login.isCurrent())) delete this.#unifiedQuota.entry;
-    return this.#unifiedQuota.entry?.snapshot ?? null;
+    return this.#quota.credits();
   }
 
   refreshCredits(): Promise<GrokCreditsSnapshot | null> {
-    if (this.#closePromise) return Promise.resolve(null);
-    if (this.#creditsRefresh) return this.#creditsRefresh;
-    const task = this.#loadCredits().finally(() => {
-      if (this.#creditsRefresh === task) {
-        this.#creditsRefresh = null;
-      }
-    });
-    this.#creditsRefresh = task;
-    return task;
-  }
-
-  #scheduleCreditsRefresh(): void {
-    void this.refreshCredits();
-  }
-
-  async #refreshTurnCredits(): Promise<boolean> {
-    const cache = this.#unifiedQuota;
-    // credits() evicts expired entries. Compare against what the Composer last saw.
-    const before = cache.entry?.snapshot ?? null;
-    await this.refreshCredits();
-    // A newer account inspection can supersede this refresh and commit after it.
-    while (cache === this.#unifiedQuota && cache.refresh) await cache.refresh;
-    return cache === this.#unifiedQuota && this.credits() !== before;
-  }
-
-  async #loadCredits(): Promise<GrokCreditsSnapshot | null> {
-    const generation = this.#creditsGeneration;
-    try {
-      const effectiveEnv = await this.#effectiveEnvironment();
-      if (generation !== this.#creditsGeneration || this.#closePromise) return null;
-      const cache = this.#unifiedQuota;
-      const input = effectiveEnv ? { environment: effectiveEnv } : {};
-      if (this.#dependencies.fetchCredits) {
-        const snapshot = await this.#dependencies.fetchCredits(input);
-        if (snapshot) cache.entry = { snapshot };
-      } else {
-        await fetchGrokAccount({
-          ...input,
-          ...(this.#quotaCommand ? { command: this.#quotaCommand } : {}),
-          unifiedCache: cache,
-          includePlan: false,
-          signal: this.#accountAbort.signal,
-        });
-      }
-    } catch {
-      // Optional telemetry cannot fail a Turn.
-    }
-    if (generation !== this.#creditsGeneration || this.#closePromise) return null;
-    this.#watchUnifiedLogin();
-    return this.credits();
+    return this.#quota.refreshCredits();
   }
 
   #inspectionGeneration = 0;
@@ -1886,7 +1796,7 @@ export class GrokAdapter implements HarnessAdapter {
           expiresAt: Date.now() + INSPECTION_CACHE_TTL_MS,
         });
       }
-      this.#scheduleCreditsRefresh();
+      this.#quota.scheduleCreditsRefresh();
       return ready;
     } catch (error) {
       await transport?.close().catch(() => undefined);
@@ -2191,14 +2101,14 @@ export class GrokAdapter implements HarnessAdapter {
             ? { knownTurnRefs: input.knownTurnRefs }
             : {}),
           randomUUID: this.#dependencies.randomUUID,
-          refreshCredits: () => this.#refreshTurnCredits(),
+          refreshCredits: () => this.#quota.refreshTurnCredits(),
           sessionDirectory,
           toolOutputLimit: this.#toolOutputLimit,
         },
       );
       session = openedSession;
       this.#sessions.add(openedSession);
-      this.#scheduleCreditsRefresh();
+      this.#quota.scheduleCreditsRefresh();
       return { ok: true, value: openedSession };
     } catch (error) {
       await transport.close().catch(() => undefined);
@@ -2208,11 +2118,7 @@ export class GrokAdapter implements HarnessAdapter {
 
   close(): Promise<void> {
     if (!this.#closePromise) {
-      this.#accountAbort.abort();
-      clearInterval(this.#loginCheck);
-      this.#unifiedQuota = {};
-      this.#creditsRefresh = null;
-      this.#creditsGeneration++;
+      this.#quota.close();
       this.#inspectionCache.clear();
       this.#inspectionGeneration++;
       this.#closePromise = Promise.all([

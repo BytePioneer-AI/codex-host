@@ -320,6 +320,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "session-maybe";
       owner: HeroAgentPresetOwnerProps;
     };
+    /** Compact recent-sessions strip rendered below the blank-session Hero composer. */
+    "conversation.hero.recent": {
+      kind: "single";
+      scope: "root";
+      owner: HeroRecentOwnerProps;
+    };
     /** Full-width entries above the composer card. */
     "conversation.input.dock": { kind: "list"; scope: "session"; owner: InputZone };
     /** Floating entries rendered inside the resident composer card. */
@@ -328,6 +334,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     "conversation.input.notice": { kind: "list"; scope: "session" };
     /** Ambient entries below the composer card. */
     "conversation.composer.dock": { kind: "list"; scope: "session" };
+    /** Compact controls below the blank-session Hero composer card. */
+    "conversation.hero.dock": {
+      kind: "list";
+      scope: "session";
+      ownerProps: { readonly setSubmitHold?: (token: string, held: boolean) => void };
+    };
     /** Compact controls at the left of the composer tool row. */
     "conversation.input.left": { kind: "list"; scope: "session" };
     /**
@@ -387,6 +399,7 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
         "conversation.hero.brand.mark": { kind: "single"; scope: "root" };
         "conversation.hero.workspace": { kind: "single"; scope: "root" };
         "conversation.hero.agentPreset": { kind: "single"; scope: "session-maybe" };
+        "conversation.hero.recent": { kind: "single"; scope: "root" };
       };
       inject: ConversationInjected;
       locale: "conversation";
@@ -424,6 +437,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
 /** Owner share of the Hero agent-preset control. */
 export interface HeroAgentPresetOwnerProps {
   /** Marker field: the occupant owns its roster and staged selection. */
+  children?: never;
+}
+
+/** Owner share of the Hero recent-sessions resume strip. */
+export interface HeroRecentOwnerProps {
+  /** Marker field: the occupant reads recent Sessions from workspace/session stores. */
   children?: never;
 }
 

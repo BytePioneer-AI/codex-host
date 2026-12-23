@@ -78,6 +78,12 @@
 | [`harnesses/workbuddy/workbuddy-harness-integration.md`](harnesses/workbuddy/workbuddy-harness-integration.md) | WorkBuddy 国际版与国内版两个 Harness 的内置 CLI 公开 ACP 集成、发行与认证隔离和 Desktop 私有运行时边界；维护 WorkBuddy Adapter 时阅读。 |
 | [`harnesses/cursor/cursor-cli-experimental.md`](harnesses/cursor/cursor-cli-experimental.md) | 实验性 Cursor CLI ACP 插件及能力限制；维护 Cursor Adapter 或发行接入时阅读。 |
 
+### Command Code
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/command-code/command-code-harness-integration.md`](harnesses/command-code/command-code-harness-integration.md) | Command Code 预装 ACP 插件：模型、Effort、权限模式、Taste 原生沿用、只读 V3 历史、Turn 身份与能力边界；维护 Command Code Adapter 时阅读。 |
+
 ### Devin
 
 | 文档 | 内容与阅读时机 |
@@ -102,6 +108,12 @@
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`harnesses/hermes/hermes-capabilities.md`](harnesses/hermes/hermes-capabilities.md) | Hermes Gateway-only 会话、提问、Thinking、精确派生、协作发现及原生只读导入边界；维护 Hermes Adapter 时阅读。 |
+
+### Kiro CLI
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/kiro/kiro-harness-integration.md`](harnesses/kiro/kiro-harness-integration.md) | Kiro CLI ACP v3 预装插件：轻量可用性探测、站内社交/Pro 登录与 `auth_kv` 隔离、流式思考、原生 Fork/回滚、无状态历史快照、账号额度、`update` 更新管理与无人值守边界；维护 Kiro Adapter 时阅读。 |
 
 ### MiniMax Code
 
@@ -224,6 +236,7 @@
 | [`proposals/Reasoning 实时预览与持久 Transcript 的后续方案.md`](proposals/Reasoning%20实时预览与持久%20Transcript%20的后续方案.md) | Reasoning 实时预览与持久留痕方案；规划 Reasoning 展示时阅读。 |
 | [`proposals/外部 Harness 回合文件变更汇总问题与后续方案.md`](proposals/外部%20Harness%20回合文件变更汇总问题与后续方案.md) | Turn 文件变更重复汇总问题、语义分层和候选方案；设计净 diff 时阅读。 |
 | [`proposals/独立 Web 控制台方案.md`](proposals/独立%20Web%20控制台方案.md) | 不依赖 Codex 启动的本地控制台：方案、第一阶段实现与后续阶段；扩展控制台时阅读。 |
+| [`proposals/relay-v2-pinned-ip-mobile-nodes.md`](proposals/relay-v2-pinned-ip-mobile-nodes.md) | Relay v2 移动端免备案裸 IP 高位端口 SPKI 节点方案：双轨分流、`pinnedNodes[]` 目录安全边界、`window.__codexhostNativeRelayTransport` v1 跨端契约、iOS `Network.framework` / Android OkHttp 实现与四阶段路线。 |
 | [`proposals/unified-client-entrypoints-roadmap.md`](proposals/unified-client-entrypoints-roadmap.md) | 统一用户入口收口、单安装包双桌面模式（自有薄壳 + 托盘 + 官方 Codex Desktop 共存）、Console 退居幕后及 Android 轻量 APK / iOS PWA 移动端路线图；路线图与分阶段边界参考。 |
 
 ## 历史归档

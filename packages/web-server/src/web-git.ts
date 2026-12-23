@@ -25,6 +25,7 @@ import {
   webGitPullParamsSchema,
   webGitPushParamsSchema,
   webGitRemoveRepoParamsSchema,
+  webGitRemoveWorktreeParamsSchema,
   webGitReposParamsSchema,
   webGitStageParamsSchema,
   webGitStashListParamsSchema,
@@ -60,6 +61,19 @@ import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
 import { extractPatchHeaderPaths, parseStashListOutput } from "./web-git-patch.ts";
+import {
+  CONTROL_CHAR_PATTERN,
+  isInsideRoot,
+  isManagedWorktreeRepoRoot,
+  parseWorktreeListPorcelain,
+  readHostManagedWorktreeRoots as fetchHostManagedWorktreeRoots,
+  removeManagedWorktree,
+  sanitizeGitOutput,
+  type HostManagedRootsCache,
+  type WebGitWorktreeStorageClient,
+} from "./web-git-worktree.ts";
+
+export { isManagedWorktreeRepoRoot, type WebGitWorktreeStorageClient };
 
 export interface WebGitWorkspaceResolver {
   fileWorkspaceRoot(sessionId: string): string | undefined;
@@ -68,6 +82,8 @@ export interface WebGitWorkspaceResolver {
 
 export interface WebGitOptions {
   readonly dataDir?: DataDir | undefined;
+  readonly environment?: NodeJS.ProcessEnv | undefined;
+  readonly worktreeStorage?: WebGitWorktreeStorageClient | undefined;
   readonly readTimeoutMs?: number | undefined;
   readonly networkTimeoutMs?: number | undefined;
   readonly maxDiffLines?: number | undefined;
@@ -122,16 +138,6 @@ interface PersistedManualReposFile {
   readonly workspaces: Record<string, string[]>;
 }
 
-interface ParsedWorktreeEntry {
-  readonly path: string;
-  readonly headSha?: string;
-  readonly branch?: string;
-  readonly detached: boolean;
-  readonly bare: boolean;
-  readonly prunable: boolean;
-  readonly isMainWorktree: boolean;
-}
-
 interface DiscoveredRepoCandidate {
   repoRoot: string;
   kind: GitRepoKind;
@@ -144,7 +150,6 @@ interface DiscoveredRepoCandidate {
 
 const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,64}$/u;
 const STASH_REF_PATTERN = /^stash@\{\d+\}$/u;
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:/u;
 const RECORD_SEPARATOR = "\x1e";
 const FIELD_SEPARATOR = "\x1f";
@@ -175,21 +180,6 @@ function emptyStatus(reason?: string): WebGitStatusResult {
     canWrite: false,
     ...(reason === undefined ? {} : { reason }),
   };
-}
-
-function sanitizeGitOutput(raw: string, maxLength = 1_200): string {
-  const cleaned = raw
-    .replace(/\u001b\[[0-9;]*[a-zA-Z]/gu, "")
-    .replace(/\u0000/gu, "")
-    .replace(/(https?:\/\/)([^/\s@:]+:[^/\s@]+@)/giu, "$1***@")
-    .trim();
-  if (cleaned.length <= maxLength) return cleaned;
-  return `${cleaned.slice(0, maxLength)}...`;
-}
-
-function isInsideRoot(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
 
 function countLines(text: string): number {
@@ -531,58 +521,6 @@ function isBinaryBuffer(buffer: Buffer): boolean {
   return false;
 }
 
-function parseWorktreeListPorcelain(output: string): ParsedWorktreeEntry[] {
-  const blocks = output
-    .split(/\r?\n\r?\n/u)
-    .map((block) => block.trim())
-    .filter(Boolean);
-  const results: ParsedWorktreeEntry[] = [];
-  let sawFirstNonBare = false;
-
-  for (const block of blocks) {
-    let wtPath = "";
-    let headSha: string | undefined;
-    let branch: string | undefined;
-    let detached = false;
-    let bare = false;
-    let prunable = false;
-
-    for (const line of block.split(/\r?\n/u)) {
-      if (line.startsWith("worktree ")) {
-        wtPath = line.slice("worktree ".length).trim();
-      } else if (line.startsWith("HEAD ")) {
-        const sha = line.slice("HEAD ".length).trim();
-        if (sha && !/^0+$/u.test(sha)) headSha = sha;
-      } else if (line.startsWith("branch ")) {
-        const rawRef = line.slice("branch ".length).trim();
-        branch = rawRef.startsWith("refs/heads/") ? rawRef.slice("refs/heads/".length) : rawRef;
-      } else if (line === "detached") {
-        detached = true;
-      } else if (line === "bare") {
-        bare = true;
-      } else if (line === "prunable" || line.startsWith("prunable ")) {
-        prunable = true;
-      }
-    }
-
-    if (!wtPath) continue;
-    const isMainWorktree = !bare && !sawFirstNonBare;
-    if (!bare) sawFirstNonBare = true;
-
-    results.push({
-      path: wtPath,
-      ...(headSha ? { headSha } : {}),
-      ...(branch ? { branch } : {}),
-      detached,
-      bare,
-      prunable,
-      isMainWorktree,
-    });
-  }
-
-  return results;
-}
-
 function expandUserPath(rawPath: string, baseDir: string): string {
   const trimmed = rawPath.trim();
   if (trimmed === "~") return homedir();
@@ -616,8 +554,14 @@ function formatDisplayPath(
 
 const MAX_ALLOWED_REPOS_CACHE = 128;
 
+export function disabledReadHooksPath(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "NUL" : "/dev/null";
+}
+
 export class WebGit {
   private readonly dataDir: DataDir | undefined;
+  private readonly environment: NodeJS.ProcessEnv;
+  private readonly worktreeStorage: WebGitWorktreeStorageClient | undefined;
   private readonly readTimeoutMs: number;
   private readonly networkTimeoutMs: number;
   private readonly maxDiffLines: number;
@@ -631,6 +575,7 @@ export class WebGit {
     string,
     { readonly expiresAt: number; readonly roots: ReadonlySet<string> }
   >();
+  private hostManagedRootsCache: HostManagedRootsCache | undefined;
   private readonly manualReposMemory = new Map<string, string[]>();
 
   constructor(
@@ -638,6 +583,8 @@ export class WebGit {
     options: WebGitOptions = {},
   ) {
     this.dataDir = options.dataDir;
+    this.environment = options.environment ?? process.env;
+    this.worktreeStorage = options.worktreeStorage;
     this.readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
     this.networkTimeoutMs = options.networkTimeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS;
     this.maxDiffLines = options.maxDiffLines ?? DEFAULT_MAX_DIFF_LINES;
@@ -670,6 +617,9 @@ export class WebGit {
     );
     bind(WEB_GIT_METHODS.removeRepo, webGitRemoveRepoParamsSchema, (p, ctx) =>
       this.removeRepo(p.sessionId, p.repoPath, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.removeWorktree, webGitRemoveWorktreeParamsSchema, (p, ctx) =>
+      this.removeWorktree(p, ctx.signal),
     );
     bind(WEB_GIT_METHODS.status, webGitStatusParamsSchema, (p, ctx) =>
       this.status(p.sessionId, ctx.signal, p.repoPath),
@@ -738,7 +688,7 @@ export class WebGit {
         ? [
             "--no-optional-locks",
             "-c",
-            "core.hooksPath=/dev/null",
+            `core.hooksPath=${disabledReadHooksPath()}`,
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -1192,12 +1142,22 @@ export class WebGit {
       nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
     }
 
+    const hasWorktreeCandidate = preliminary.some(
+      ({ item }) =>
+        item.isMainWorktree !== true && (item.kind === "worktree" || item.kind === "current"),
+    );
+    const hostManagedRoots = hasWorktreeCandidate ? await this.readHostManagedWorktreeRoots() : [];
+
     const repos: GitRepoDescriptor[] = preliminary.map(({ item, name, displayPath }) => {
       let finalName = name;
       if ((nameCounts.get(name) ?? 0) > 1 && !name.includes("/")) {
         const parentName = basename(dirname(item.repoRoot));
         if (parentName) finalName = `${parentName}/${name}`;
       }
+      const managedWorktree =
+        item.isMainWorktree !== true &&
+        (item.kind === "worktree" || item.kind === "current") &&
+        isManagedWorktreeRepoRoot(item.repoRoot, this.environment, hostManagedRoots);
       return {
         repoRoot: item.repoRoot,
         name: finalName,
@@ -1207,6 +1167,7 @@ export class WebGit {
         ...(item.detached === undefined ? {} : { detached: item.detached }),
         ...(item.headSha ? { headSha: item.headSha } : {}),
         ...(item.isMainWorktree === undefined ? {} : { isMainWorktree: item.isMainWorktree }),
+        ...(managedWorktree ? { managedWorktree: true } : {}),
         canWrite: true,
         removable: item.removable,
       };
@@ -1326,6 +1287,39 @@ export class WebGit {
     return this.discoverRepos(sessionId, signal);
   }
 
+  private async readHostManagedWorktreeRoots(): Promise<readonly string[]> {
+    const result = await fetchHostManagedWorktreeRoots(
+      this.worktreeStorage,
+      this.hostManagedRootsCache,
+    );
+    this.hostManagedRootsCache = result.cache;
+    return result.roots;
+  }
+
+  async removeWorktree(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath: string;
+      readonly force?: boolean | undefined;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitReposResult> {
+    return removeManagedWorktree(
+      {
+        worktreeStorage: this.worktreeStorage,
+        resolveWorkspace: () => this.resolveCanonicalWorkspace(params.sessionId, signal),
+        discoverReposRaw: () => this.computeDiscoverRepos(params.sessionId, signal),
+        onRemoved: (workspaceRoot) => {
+          this.allowedReposCache.delete(`${params.sessionId}\0${workspaceRoot}`);
+          this.discoverInFlight.delete(params.sessionId);
+          this.hostManagedRootsCache = undefined;
+          return this.discoverRepos(params.sessionId, signal);
+        },
+      },
+      params,
+    );
+  }
+
   private async resolveRepoRoot(
     sessionId: string,
     repoPath?: string,
@@ -1415,6 +1409,7 @@ export class WebGit {
   private async validateRepoPath(
     repoRoot: string,
     rawPath: string,
+    options?: { readonly allowSymlinkEscape?: boolean },
   ): Promise<{ readonly repoPath: string; readonly absPath: string }> {
     if (
       typeof rawPath !== "string" ||
@@ -1444,20 +1439,22 @@ export class WebGit {
       throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path escapes repository root.");
     }
 
-    // Verify that the nearest existing ancestor's realpath stays inside repoRoot (blocks symlink escapes).
-    let probe = dirname(absPath);
-    for (;;) {
-      try {
-        const canonical = await realpath(probe);
-        if (!isInsideRoot(repoRoot, canonical)) {
-          throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path escapes repository root.");
+    if (!options?.allowSymlinkEscape) {
+      // Verify that the nearest existing ancestor's realpath stays inside repoRoot (blocks symlink escapes).
+      let probe = dirname(absPath);
+      for (;;) {
+        try {
+          const canonical = await realpath(probe);
+          if (!isInsideRoot(repoRoot, canonical)) {
+            throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path escapes repository root.");
+          }
+          break;
+        } catch (error) {
+          if (error instanceof RpcError) throw error;
+          const parent = dirname(probe);
+          if (parent === probe || !isInsideRoot(repoRoot, parent)) break;
+          probe = parent;
         }
-        break;
-      } catch (error) {
-        if (error instanceof RpcError) throw error;
-        const parent = dirname(probe);
-        if (parent === probe || !isInsideRoot(repoRoot, parent)) break;
-        probe = parent;
       }
     }
 
@@ -1532,20 +1529,22 @@ export class WebGit {
     return text;
   }
 
-  private async readBoundedWorktreeFile(
-    repoRoot: string,
-    absPath: string,
-  ): Promise<string | undefined> {
+  private async readBoundedWorktreeFile(absPath: string): Promise<string | undefined> {
     try {
-      const stat = await lstat(absPath);
-      if (stat.isSymbolicLink()) {
+      const fileStat = await lstat(absPath);
+      let readTarget = absPath;
+      let effectiveStat = fileStat;
+      if (fileStat.isSymbolicLink()) {
         const target = await realpath(absPath);
-        if (!isInsideRoot(repoRoot, target)) return undefined;
-      } else if (!stat.isFile()) {
+        const targetStat = await stat(target);
+        if (!targetStat.isFile()) return undefined;
+        readTarget = target;
+        effectiveStat = targetStat;
+      } else if (!fileStat.isFile()) {
         return undefined;
       }
-      if (stat.size > this.maxContentBytes) return undefined;
-      const buf = await readFile(absPath);
+      if (effectiveStat.size > this.maxContentBytes) return undefined;
+      const buf = await readFile(readTarget);
       if (buf.byteLength > this.maxContentBytes || isBinaryBuffer(buf)) return undefined;
       const text = buf.toString("utf8");
       if (countLines(text) > this.maxContentLines) return undefined;
@@ -1671,7 +1670,9 @@ export class WebGit {
     signal?: AbortSignal,
   ): Promise<WebGitDiffResult> {
     const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
-    const { repoPath, absPath } = await this.validateRepoPath(repoRoot, params.path);
+    const { repoPath, absPath } = await this.validateRepoPath(repoRoot, params.path, {
+      allowSymlinkEscape: true,
+    });
     const force = params.force === true;
 
     if (params.scope === "commit") {
@@ -1697,7 +1698,7 @@ export class WebGit {
       );
       const untrackedPaths = untrackedCheck.stdout.toString("utf8").split("\0").filter(Boolean);
       if (untrackedPaths.includes(repoPath)) {
-        return this.computeUntrackedDiff(repoRoot, repoPath, absPath, force, "unstaged");
+        return this.computeUntrackedDiff(repoPath, absPath, force, "unstaged");
       }
       return this.computeWorkingTreeDiff(repoRoot, repoPath, absPath, force, signal);
     }
@@ -1706,15 +1707,14 @@ export class WebGit {
   }
 
   private async computeUntrackedDiff(
-    repoRoot: string,
     repoPath: string,
     absPath: string,
     force: boolean,
     scope: "unstaged" | "head" = "unstaged",
   ): Promise<WebGitDiffResult> {
-    let stat;
+    let fileStat;
     try {
-      stat = await lstat(absPath);
+      fileStat = await lstat(absPath);
     } catch {
       return {
         path: repoPath,
@@ -1731,20 +1731,36 @@ export class WebGit {
       };
     }
 
-    if (stat.isSymbolicLink()) {
+    let readTarget = absPath;
+    let effectiveStat = fileStat;
+    if (fileStat.isSymbolicLink()) {
       const target = await realpath(absPath).catch(() => undefined);
-      if (!target || !isInsideRoot(repoRoot, target)) {
-        throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Symlink escapes repository root.");
+      if (!target) {
+        return {
+          path: repoPath,
+          status: "untracked",
+          scope,
+          binary: false,
+          tooLarge: false,
+          totalLines: 0,
+          additions: 0,
+          deletions: 0,
+          patch: "",
+          oldContent: "",
+          newContent: "",
+        };
       }
-      const targetStat = await lstat(target).catch(() => undefined);
+      const targetStat = await stat(target).catch(() => undefined);
       if (!targetStat?.isFile()) {
         throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path is not a file.");
       }
-    } else if (!stat.isFile()) {
+      readTarget = target;
+      effectiveStat = targetStat;
+    } else if (!fileStat.isFile()) {
       throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path is not a file.");
     }
 
-    if (stat.size > this.maxForceDiffBytes) {
+    if (effectiveStat.size > this.maxForceDiffBytes) {
       return {
         path: repoPath,
         status: "untracked",
@@ -1760,9 +1776,9 @@ export class WebGit {
     }
 
     // Sniff first 8 KiB for binary bytes before reading large files into UTF-8 strings.
-    const handle = await open(absPath, "r");
+    const handle = await open(readTarget, "r");
     try {
-      const probeSize = Math.min(stat.size, BINARY_SNIFF_BYTES);
+      const probeSize = Math.min(effectiveStat.size, BINARY_SNIFF_BYTES);
       const probe = Buffer.alloc(probeSize);
       if (probeSize > 0) await handle.read(probe, 0, probeSize, 0);
       if (isBinaryBuffer(probe)) {
@@ -1782,7 +1798,7 @@ export class WebGit {
       await handle.close();
     }
 
-    const buffer = await readFile(absPath);
+    const buffer = await readFile(readTarget);
     if (isBinaryBuffer(buffer)) {
       return {
         path: repoPath,
@@ -1896,7 +1912,7 @@ export class WebGit {
         existsInHead = headCheck.exitCode === 0;
       }
       if (!existsInHead) {
-        return this.computeUntrackedDiff(repoRoot, repoPath, absPath, force, "head");
+        return this.computeUntrackedDiff(repoPath, absPath, force, "head");
       }
     }
 
@@ -1966,7 +1982,7 @@ export class WebGit {
       !headExists || status === "added"
         ? Promise.resolve("")
         : this.readBoundedGitBlob(repoRoot, `HEAD:${originalPath ?? repoPath}`, signal),
-      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(repoRoot, absPath),
+      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(absPath),
       this.execGit(repoRoot, ["ls-files", "--stage", "-z", "--", repoPath], {
         mode: "read",
         signal,
@@ -2070,7 +2086,7 @@ export class WebGit {
       status === "added"
         ? Promise.resolve("")
         : this.readBoundedGitBlob(repoRoot, `:${repoPath}`, signal),
-      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(repoRoot, absPath),
+      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(absPath),
     ]);
 
     return {

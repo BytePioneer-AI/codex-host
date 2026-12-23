@@ -1,4 +1,6 @@
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
+import { defaultWorkspaceStoredTitle, type WorkspaceRenameTarget } from "./workspace-rename.ts";
+import { WorkspaceRenameDialog } from "./WorkspaceRenameDialog.tsx";
 import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
@@ -66,6 +68,7 @@ import {
   IconQueueOutlineRegular,
   Menu,
   Modal,
+  Skeleton,
   Toast,
   Tooltip,
   usePhoneSidebar,
@@ -99,6 +102,7 @@ import type {
   SessionStatuses,
 } from "../tree.ts";
 import {
+  delegatedChildrenByParent,
   deriveFlat,
   deriveGroups,
   deriveSearchResults,
@@ -143,6 +147,7 @@ import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
   isManageableCustomSection,
+  orderSectionThreadIds,
   type SectionMoveOutcome,
   type SectionMovePayload,
 } from "./section-dnd.ts";
@@ -173,6 +178,8 @@ import {
   collectHiddenGroupMemberIds,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
+  recentExpandCrossesWatermark,
+  recentPaginatedCatalogWatermark,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
   sidebarWindow,
@@ -200,6 +207,8 @@ const EXPAND_SLIDE_MS = 300;
 const SEARCH_DEBOUNCE_MS = 250;
 /** `session.search` wire bound, measured in JavaScript UTF-16 code units. */
 const SEARCH_QUERY_MAX_CODE_UNITS = 500;
+/** Staggered placeholder widths for the initial pending sidebar session list. */
+const PENDING_SKELETON_WIDTHS = ["72%", "58%", "84%", "64%", "76%"] as const;
 /** Keep controlled input and RPC payload inside the session.search wire contract. */
 function sanitizeSearchQuery(value: string): string {
   const withoutNul = value.replaceAll("\0", "");
@@ -699,6 +708,10 @@ type SessionTreeProps = Pick<
     setAllWorkspacesShown: (shown: boolean) => void;
     /** Project order inside each section; `activity` also locks manual project reordering. */
     projectOrderBy: ProjectOrderBy;
+    /** Session order inside workspaces and custom sections (`updated` disables same-section manual reorder). */
+    orderBy: SessionOrderBy;
+    /** Subtree-recency summaries matching workspace ordering when `orderBy === "updated"`. */
+    recencySummaries?: SessionListState["byId"];
     /** Explicit persisted group expansion keyed by Workspace identity. */
     groupExpansion: Readonly<Record<string, boolean>>;
     /** Persist one Workspace group's expansion. */
@@ -853,6 +866,8 @@ function SessionTree({
   insertWorkspaceBefore,
   moveWorkspaceToSection,
   projectOrderBy,
+  orderBy,
+  recencySummaries,
   groupExpansion,
   setGroupExpanded,
   sectionExpansion,
@@ -968,8 +983,19 @@ function SessionTree({
         statuses,
         sectionExpansion,
         visibleForestRoots,
+        orderBy,
+        recencySummaries,
       ),
-    [nativeSections, list, rowState, statuses, sectionExpansion, visibleForestRoots],
+    [
+      nativeSections,
+      list,
+      rowState,
+      statuses,
+      sectionExpansion,
+      visibleForestRoots,
+      orderBy,
+      recencySummaries,
+    ],
   );
   const visibleSectionRows = useMemo(
     () =>
@@ -983,6 +1009,7 @@ function SessionTree({
   );
   const sectionDrag = useSectionDrag({
     enabled: finePointer && moveSessionToSection !== undefined && nativeSections.length > 0,
+    orderBy,
     nativeSections,
     visibleSectionRows,
     nativeThreadIds,
@@ -1370,6 +1397,42 @@ function SessionTree({
     () => new Set(rowState.archivedSessionIds),
     [rowState.archivedSessionIds],
   );
+  const recentCatalogWatermark = useMemo(() => {
+    if (!list.hasMore) return undefined;
+    const excludedIds = new Set<string>([
+      ...rowState.pinnedSessionIds,
+      ...(rowState.sectionedSessionIds ?? []),
+      ...(list.workspaceOnlyIds ?? []),
+      ...(list.summaryOnlyIds ?? []),
+    ]);
+    const parentIds = new Set<string>(delegatedChildrenByParent(list).keys());
+    const catalogSessions = list.ids.flatMap((id) => {
+      const summary = list.byId[id];
+      if (summary === undefined) return [];
+      return [
+        {
+          id: summary.id,
+          updatedAt: summary.updatedAt,
+          blank: summary.blank,
+          origin: summary.origin,
+          remote: summary.projectionValues?.remoteHost,
+          harnessId: summary.projectionValues?.harnessIdentity?.id,
+        },
+      ];
+    });
+    return recentPaginatedCatalogWatermark(catalogSessions, {
+      excludedIds,
+      archivedIds: archivedSessionSet,
+      archivedFilter: rowState.archivedFilter,
+      parentIds,
+    });
+  }, [
+    archivedSessionSet,
+    list,
+    rowState.archivedFilter,
+    rowState.pinnedSessionIds,
+    rowState.sectionedSessionIds,
+  ]);
   const workspaceById = useMemo(
     () => new Map(allWorkspaces.map((item) => [item.workspaceId, item])),
     [allWorkspaces],
@@ -1782,11 +1845,11 @@ function SessionTree({
           <div
             role="group"
             className={css.groupSessions}
-            // A 16px folder slot plus its 6px gap: child glyphs start at the
-            // project's title edge. Keep the same inherited indent for exit clones.
+            // Indent child rows 12px beneath their Workspace folder so leading
+            // icons stay anchored to the folder without double-indenting titles.
             style={
               {
-                "--dsh-workspace-indent": workspaceId === undefined ? "0px" : "22px",
+                "--dsh-workspace-indent": workspaceId === undefined ? "0px" : "12px",
               } as CSSProperties
             }
             onDragOver={
@@ -1895,10 +1958,26 @@ function SessionTree({
                   ordinaryCount < GROUP_INITIAL_ROWS
                 }
                 expand={() => {
+                  const nextLimit =
+                    (sessionLimits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS;
                   setSessionLimits((limits) => ({
                     ...limits,
                     [group.key]: (limits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS,
                   }));
+                  if (
+                    isRecentGroup &&
+                    hiddenCount > 0 &&
+                    hasMore &&
+                    !list.loading &&
+                    recentExpandCrossesWatermark(
+                      group.sessions,
+                      rowState.archivedFilter === "only" ? [] : recentGroupRooms,
+                      nextLimit,
+                      recentCatalogWatermark,
+                    )
+                  ) {
+                    loadMoreSessions();
+                  }
                 }}
                 loadMoreSessions={loadMoreSessions}
                 t={t}
@@ -2348,16 +2427,20 @@ function nativeSectionLayout(
   statuses: SessionStatuses,
   expansion: SessionTreeProps["sectionExpansion"],
   precomputedRoots?: ReadonlyMap<SessionId, SessionNode>,
+  orderBy: SessionOrderBy = "manual",
+  recencySummaries?: SessionListState["byId"],
 ) {
   if (!sections.length) return [];
   const roots =
     precomputedRoots ??
     new Map(deriveThreadForest(list, rowState, statuses).map((node) => [node.id, node]));
   const placed = new Set<SessionId>();
+  const summaries = recencySummaries ?? list.byId;
   return sections.map((section) => {
     const { id, threadIds } = section;
     const key = nativeSectionOrderKey(id);
-    const rows = threadIds.flatMap((threadId) => {
+    const orderedIds = orderSectionThreadIds(threadIds, orderBy, summaries);
+    const rows = orderedIds.flatMap((threadId) => {
       const row = roots.get(threadId);
       if (!row || row.pinned || placed.has(threadId)) return [];
       placed.add(threadId);
@@ -3426,7 +3509,6 @@ function WorkspaceBrowserContent({
     phoneSidebar,
     shortcutState.addRequested,
   ]);
-  const composingRef = useRef(false);
 
   const openSearchResult = (sessionId: SessionId, options?: SessionOpenOptions): void => {
     if (archivedSessionIds.includes(sessionId)) {
@@ -3587,14 +3669,7 @@ function WorkspaceBrowserContent({
   }, [normalizedQuery, searchSessions]);
 
   // Rename dialog (browser-owned so it outlives row unmounts during collapse).
-  // The stored title decides whether confirming is a real rename; the draft is
-  // seeded with the label on screen. They differ for a Workspace still
-  // carrying its automatic title, so confirming the prefill pins that name.
-  const [renameTarget, setRenameTarget] = useState<{
-    workspaceId: WorkspaceId;
-    storedTitle: string;
-  } | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
+  const [renameTarget, setRenameTarget] = useState<WorkspaceRenameTarget | null>(null);
   const [defaultHarnessTarget, setDefaultHarnessTarget] = useState<{
     workspaceId: WorkspaceId;
     title: string;
@@ -3606,41 +3681,6 @@ function WorkspaceBrowserContent({
     defaultHarnessReturnFocusRef.current = null;
     if (returnFocusTo?.isConnected) returnFocusTo.focus();
   }, [defaultHarnessTarget]);
-  const [renaming, setRenaming] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const renameTrimmed = renameDraft.trim();
-  // Self is excluded by identity, not by title: the draft is seeded with the
-  // localized label, which for an automatically titled Workspace equals its
-  // own displayed title without being a conflict with itself.
-  const renameDuplicate =
-    renameTarget !== null &&
-    renameTrimmed !== "" &&
-    workspaces.some((w) => w.workspaceId !== renameTarget.workspaceId && w.title === renameTrimmed);
-  const renameBlocked =
-    renaming ||
-    renameTrimmed === "" ||
-    renameTarget === null ||
-    renameTrimmed === renameTarget.storedTitle ||
-    renameDuplicate;
-  const closeRename = () => {
-    if (renaming) return;
-    setRenameTarget(null);
-    setRenameError(null);
-  };
-  const confirmRename = () => {
-    if (renameBlocked) return;
-    setRenaming(true);
-    setRenameError(null);
-    renameWorkspace(renameTarget.workspaceId, renameTrimmed)
-      .then(() => {
-        setRenaming(false);
-        setRenameTarget(null);
-      })
-      .catch((reason: unknown) => {
-        setRenaming(false);
-        setRenameError(reason instanceof Error ? reason.message : String(reason));
-      });
-  };
 
   // The search results' restore button; the row actions own the rest of the
   // Session verbs as slot entries.
@@ -3959,8 +3999,18 @@ function WorkspaceBrowserContent({
           itself is wide-only. */}
       <div className={css.listArea}>
         {wide && list.phase === "pending" && (
-          <div className={css.empty} role="status">
-            {t("sessions.loading")}
+          <div
+            className={css.pendingSkeleton}
+            role="status"
+            aria-busy="true"
+            aria-label={t("sessions.loading")}
+          >
+            <span className={css.srOnly}>{t("sessions.loading")}</span>
+            {PENDING_SKELETON_WIDTHS.map((barWidth, index) => (
+              <span key={index} className={css.pendingSkeletonRow} aria-hidden="true">
+                <Skeleton width={barWidth} height={11} radius="var(--dsw-radius-xs)" />
+              </span>
+            ))}
           </div>
         )}
         {wide &&
@@ -4029,6 +4079,8 @@ function WorkspaceBrowserContent({
               canStartProjectless={scopedCanStartProjectless}
               workspaceReady={workspaceReady}
               projectOrderBy={projectOrderBy}
+              orderBy={orderBy}
+              recencySummaries={threadOrder.summaries}
               animationResetKey={animationResetKey}
               groupExpansion={groupExpansion}
               setGroupExpanded={actions.setGroupExpanded}
@@ -4074,14 +4126,22 @@ function WorkspaceBrowserContent({
               home={home}
               t={t}
               onRenameRequest={(workspaceId, displayTitle) => {
+                const stored = storedWorkspaces.find((w) => w.workspaceId === workspaceId);
+                const path = stored?.path ?? "";
+                const defaultStoredTitle = defaultWorkspaceStoredTitle(path);
+                const defaultDisplayTitle =
+                  defaultStoredTitle === ""
+                    ? ""
+                    : workspaceDisplayTitle(defaultStoredTitle, defaultWorkspaceName);
                 setRenameTarget({
                   workspaceId,
-                  storedTitle:
-                    storedWorkspaces.find((w) => w.workspaceId === workspaceId)?.title ??
-                    displayTitle,
+                  storedTitle: stored?.title ?? displayTitle,
+                  displayTitle,
+                  path,
+                  remoteHostId: stored?.remote?.hostId,
+                  defaultStoredTitle,
+                  defaultDisplayTitle,
                 });
-                setRenameDraft(displayTitle);
-                setRenameError(null);
               }}
               onDeleteRequest={(workspaceId, title) => {
                 setDeleteTarget({ workspaceId, title });
@@ -4113,59 +4173,14 @@ function WorkspaceBrowserContent({
         />
       )}
 
-      <Modal
-        open={renameTarget !== null}
-        onClose={closeRename}
-        closeLabel={t("close")}
-        title={t("rename.workspace.title")}
-        footer={
-          <>
-            <Button variant="outline" disabled={renaming} onClick={closeRename}>
-              {t("cancel")}
-            </Button>
-            <Button variant="primary" disabled={renameBlocked} onClick={confirmRename}>
-              {t("rename")}
-            </Button>
-          </>
-        }
-      >
-        <input
-          className={css.renameInput}
-          value={renameDraft}
-          aria-label={t("field.workspaceName")}
-          data-modal-autofocus
-          disabled={renaming}
-          onFocus={(e) => {
-            e.target.select();
-          }}
-          onChange={(e) => {
-            setRenameDraft(e.target.value);
-            setRenameError(null);
-          }}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !composingRef.current) {
-              e.preventDefault();
-              confirmRename();
-            }
-          }}
-        />
-        {renameDuplicate && (
-          <div className={css.renameError} role="alert">
-            {t("conflict.named", { name: renameTrimmed })}
-          </div>
-        )}
-        {renameError !== null && (
-          <div className={css.renameError} role="alert">
-            {renameError}
-          </div>
-        )}
-      </Modal>
+      <WorkspaceRenameDialog
+        target={renameTarget}
+        workspaces={workspaces}
+        home={home}
+        renameWorkspace={renameWorkspace}
+        onClose={() => setRenameTarget(null)}
+        t={t}
+      />
 
       <Modal
         open={deleteTarget !== null}
@@ -4189,7 +4204,7 @@ function WorkspaceBrowserContent({
               {t("cancel")}
             </Button>
             <Button
-              variant="outline"
+              variant="primary"
               className={css.deleteAction}
               disabled={deleting}
               onClick={confirmDelete}

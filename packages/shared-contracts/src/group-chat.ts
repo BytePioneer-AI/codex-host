@@ -4,6 +4,7 @@ import { clientInteractionSchema } from "./client-channel.js";
 import {
   BUILTIN_GROUP_AVATAR_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_AVATAR_FILENAME_PATTERN,
   GROUP_ATTACHMENT_ID_MAX_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_MEMORY_HARD_MAX_BYTES,
@@ -41,6 +42,7 @@ export {
   BUILTIN_GROUP_AVATAR_OTTER_IDS,
   BUILTIN_GROUP_AVATAR_STUDIO_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_AVATAR_FILENAME_PATTERN,
   GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_PREFIX,
@@ -108,6 +110,7 @@ export {
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
   isBuiltinGroupAvatarId,
+  isCustomGroupAvatar,
   isGroupNoReply,
   isGroupRoomAvatar,
   maskGroupMentionCode,
@@ -121,6 +124,7 @@ export {
   stripGroupMentionLinks,
   type BuiltinGroupAvatar,
   type BuiltinGroupAvatarId,
+  type CustomGroupAvatar,
   type GroupMentionSegment,
   type GroupRoomAvatar,
   type ParsedGroupContextEntry,
@@ -138,10 +142,15 @@ export const builtinGroupAvatarSchema = z.templateLiteral([
   "builtin:",
   z.enum(BUILTIN_GROUP_AVATAR_IDS),
 ]);
+export const customGroupAvatarSchema = z.templateLiteral([
+  "custom:",
+  z.string().regex(GROUP_AVATAR_FILENAME_PATTERN),
+]);
 export const groupRoomAvatarSchema = z.union([
   z.literal("mosaic"),
   z.literal("stack"),
   builtinGroupAvatarSchema,
+  customGroupAvatarSchema,
 ]);
 
 const nonnegativeInteger = z.int().nonnegative();
@@ -210,7 +219,7 @@ export const groupProjectlessWorkspaceSchema = z.object({
 
 const groupSteerTargetSchema = z.strictObject({
   memberId: groupMemberIdSchema,
-  expectedTurnId: nonblankString,
+  expectedTurnId: nonblankString.optional(),
 });
 
 export const groupPendingWakeSchema = z.object({
@@ -268,9 +277,9 @@ const groupRoomObjectSchema = z
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
     pendingWakes: z.array(groupPendingWakeSchema).optional(),
-    /** Live group-owned Turns only. Never persisted. */
+    /** Active member Turns available for steering or interruption. Never persisted. */
     steerTargets: z
-      .array(groupSteerTargetSchema.extend({ private: z.boolean().optional() }))
+      .array(groupSteerTargetSchema.required().extend({ private: z.boolean().optional() }))
       .optional(),
     remote: groupRoomRemoteHostSchema.optional(),
   })

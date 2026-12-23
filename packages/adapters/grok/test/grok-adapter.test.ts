@@ -526,7 +526,7 @@ describe("Grok Adapter ACP projection", () => {
         update: { type: "text.append", text: first.slice(0, -1) },
       });
       await writeFile(path.join(cwd, "later.png"), "synthetic image");
-      transport.event({ type: "agent.text", messageId: "first", text: "later.png`ã€‚done" });
+      transport.event({ type: "agent.text", messageId: "first", text: "later.png`。done" });
       // A new message gets a fresh file-check cache; the earlier message keeps its decision.
       transport.event({
         type: "agent.text",
@@ -547,7 +547,7 @@ describe("Grok Adapter ACP projection", () => {
           : [],
       );
       expect(completed.map(({ text }) => text)).toEqual([
-        first + "later.png`ã€‚done",
+        first + "later.png`。done",
         `![ready](${path.join(cwd, "later.png").replaceAll("\\", "/")}) \`unfinished`,
       ]);
       for (const item of completed) {
@@ -1016,9 +1016,9 @@ describe("Grok Adapter ACP projection", () => {
     await session.execute({
       type: "turn.start",
       turnId: hostTurnIdSchema.parse("turn-identity"),
-      input: [{ type: "text", text: "ä½ ä¿‚å’©æ¨¡åž‹" }],
+      input: [{ type: "text", text: "你係咩模型" }],
     });
-    expect(transport.lastPromptText).toBe("ä½ ä¿‚å’©æ¨¡åž‹");
+    expect(transport.lastPromptText).toBe("你係咩模型");
     transport.finish();
     await adapter.close();
   });

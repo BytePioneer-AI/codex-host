@@ -159,6 +159,16 @@ describe("delegation CLI", () => {
 
   it.each([
     {
+      arguments: ["thread", "read", "codex://threads/foo%EF%BC%89%25%2E"],
+      route: "/v1/thread/read",
+      body: { threadId: "foo）%.", view: "result" },
+    },
+    {
+      arguments: ["thread", "read", "thread://foo%EF%BC%89%25%2E?hostId=remote-peer%3Ab"],
+      route: "/v1/thread/read",
+      body: { threadId: "foo）%.", hostId: "remote-peer:b", view: "result" },
+    },
+    {
       arguments: ["host", "info", "--refresh", "true"],
       route: "/v1/host/info",
       body: { refresh: true },
@@ -320,9 +330,14 @@ describe("delegation CLI", () => {
     });
   });
 
-  it.each(["claude-code", "codex"])(
-    "normalizes deep links and sends Model selection for %s",
-    async (harnessId) => {
+  it.each([
+    ["claude-code", "effort=high,thinking=true"],
+    ["codex", " 中文 高 "],
+    ["claude-code", "--foo"],
+    ["codex", "high"],
+  ])(
+    "normalizes deep links and sends Model selection for %s with %s",
+    async (harnessId, thinkingOptionId) => {
       const fetchImpl = successfulFetch({ threadId: "child-1" });
       const output = new PassThrough();
       const environment = {
@@ -344,8 +359,9 @@ describe("delegation CLI", () => {
             "/workspace/project",
             "--model",
             "provider/vendor/model: v1~fast",
-            "--thinking",
-            "high",
+            ...(thinkingOptionId === "high"
+              ? ["--thinking", "high"]
+              : ["--thinking=" + thinkingOptionId]),
             "--parent-thread",
             "codex://threads/parent-1",
             "--request-id",
@@ -367,7 +383,7 @@ describe("delegation CLI", () => {
         parentThreadId: "parent-1",
         requestId: "request-1",
         model: "provider/vendor/model: v1~fast",
-        thinkingOptionId: "high",
+        thinkingOptionId,
       });
       expect(JSON.parse(outputText(output))).toEqual({ threadId: "child-1" });
     },

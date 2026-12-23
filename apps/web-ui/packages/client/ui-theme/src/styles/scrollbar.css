@@ -25,6 +25,14 @@ body {
   --dsh-scrollbar-width: 5px;
 }
 
+/* Windows (Chromium / WebView2): use a clean 6px slim bar so thumbs remain easy
+   to grab at 100%–150% DPI without falling back to the coarse native UA bar. */
+html[data-dsh-os="win32"] body,
+html[data-platform="win32"] body,
+html[data-windows-titlebar] body {
+  --dsh-scrollbar-width: 6px;
+}
+
 /* The two paths are mutually exclusive, and the gate is load-bearing rather
    than defensive. A non-`auto` `scrollbar-width` or `scrollbar-color` makes
    Chromium and Safari drop every `::-webkit-scrollbar*` rule for that
@@ -86,6 +94,13 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background-color: var(--dsh-scrollbar-thumb-hover);
+}
+
+/* Suppress Windows Chromium/WebView2 arrow stepper buttons on custom bars. */
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* Both scrollbars meeting in a corner: no separate token, so the corner

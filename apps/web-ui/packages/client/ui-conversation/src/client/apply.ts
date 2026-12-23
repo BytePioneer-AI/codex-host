@@ -63,6 +63,8 @@ import { InputBar } from "./skeleton/InputBar.tsx";
 import { todoDockEntry } from "./skeleton/TodoPanel.tsx";
 import { SplitPaneController } from "./split/controller.ts";
 import { installStopShortcut } from "./stop-shortcut.ts";
+import { installComposerFocusShortcut } from "./composer-focus-shortcut.ts";
+import { focusDraftEditor } from "./input/editor/view-binding.ts";
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from "./view-selection.ts";
 import { en, NS, zh, type ConversationKey } from "./locales.ts";
 import {
@@ -411,6 +413,23 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         dispose();
       };
     }, "ui-conversation: fixed stop reference");
+    scope.effect(
+      () =>
+        installComposerFocusShortcut(scope.shortcuts, {
+          label: () => t("shortcut.composerFocus"),
+          unavailableReason: () => t("shortcut.composerFocusUnavailable"),
+          sessions,
+          focus: (sessionId) => {
+            if (sessions.binding(sessionId) === undefined) return;
+            inputHub.shell(sessionId).focus();
+          },
+          canFocusPendingDraft: () => pendingDraft.editor.getRootElement()?.isConnected === true,
+          focusPendingDraft: () => {
+            focusDraftEditor(pendingDraft.editor, () => {});
+          },
+        }),
+      "ui-conversation: composer focus shortcut",
+    );
   });
 
   const composerBlocks = new ComposerBlockRegistry();
@@ -506,6 +525,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           "conversation.hero.brand.mark": { kind: "single", scope: "root" },
           "conversation.hero.workspace": { kind: "single", scope: "root" },
           "conversation.hero.agentPreset": { kind: "single", scope: "session-maybe" },
+          "conversation.hero.recent": { kind: "single", scope: "root" },
         },
         slots: {
           views: { scope: "session" },
@@ -744,6 +764,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           "conversation.input.model": { kind: "single", scope: "session" },
           "conversation.input.activity": { kind: "single", scope: "session" },
           "conversation.composer.dock": { kind: "list", scope: "session" },
+          "conversation.hero.dock": { kind: "list", scope: "session" },
         },
         inject: (sessionId: SessionId | undefined): ComposerBarInjected => {
           if (sessionId === undefined) {

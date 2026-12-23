@@ -1,5 +1,7 @@
 import {
   HOST_EXTENSIONS_RPC,
+  THREAD_TREE_DETACH_METHOD,
+  clientThreadTreeDetachResultSchema,
   harnessIdSchema,
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
@@ -9,6 +11,7 @@ import {
   THREAD_TREE_SNAPSHOT_METHOD,
 } from "@codexhost/shared-contracts";
 import { limitTreeParents } from "../src/thread-tree-watch.js";
+import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -461,6 +464,18 @@ it.each(["official", "external"])(
     expect(await readTree()).toEqual({
       result: { parents: { [child]: "parent", grandchild: child } },
     });
+    const detachedId = hostThreadIdSchema.parse("independent-delegation");
+    await fixture.mappingStore.createDelegation({
+      delegationId: detachedId,
+      parentHostThreadId: hostThreadIdSchema.parse(child),
+      childHostThreadId: hostThreadIdSchema.parse("independent"),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      requestId: "independent-start",
+      taskDigest: "b".repeat(64),
+    });
+    await fixture.mappingStore.detachDelegation(detachedId);
     const changed = vi.spyOn(fixture.host.clientEvents, "changed");
 
     const request = { id: 921, method: "thread/delete", params: { threadId: child } };
@@ -485,6 +500,12 @@ it.each(["official", "external"])(
     );
     // Its own Delegation and its children's go: the grandchild now stands at the top.
     expect(await fixture.mappingStore.listDelegations()).toEqual([]);
+    await expect(
+      fixture.mappingStore.findDelegationByRequest("independent-start"),
+    ).resolves.toMatchObject({
+      childHostThreadId: "independent",
+      detached: true,
+    });
     expect(await readTree()).toEqual({ result: { parents: {} } });
   },
 );
@@ -757,4 +778,262 @@ it("invalidates ThreadPins and ThreadTreeWatch cached structure on official reco
     "official-child": "parent",
     grandchild: "official-child",
   });
+});
+
+it("detaches a delegated child to top level while keeping its subtree, pushing live snapshots, and protecting peer/subagent boundaries", async () => {
+  let api: DelegationControlRegistration | undefined;
+  const fixture = createFixture({
+    onDelegationApi: (value) => {
+      api = value;
+      return undefined;
+    },
+  });
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  nativePins();
+
+  const start = async () => {
+    const started = await fixture.host.handleClientRequest("thread/start", {
+      model: "codexhost/pi-native",
+      cwd: "/synthetic",
+    });
+    if (!("result" in started)) throw new Error(started.error.message);
+    return String(((started.result as JsonObject).thread as JsonObject).id);
+  };
+  const parent = await start();
+  const child = await start();
+  const grandchild = await start();
+  const sibling = await start();
+  const peerRoot = await start();
+  const peerChild = await start();
+  const clientChild = await start();
+  const creatingChild = await start();
+  const officialChild = "official-codex-child-1";
+
+  // Native read-only subagent thread record (cannot be detached).
+  const subagentId = hostThreadIdSchema.parse("subagent-thread-1");
+  await fixture.mappingStore.createProvisional({
+    hostThreadId: subagentId,
+    createRequestId: "subagent-req-1",
+    harnessId: harnessIdSchema.parse("pi"),
+    cwd: "/synthetic",
+    title: "Native subagent",
+    transportModelId: "codexhost/pi-native",
+    ephemeral: false,
+    historyMode: "paginated",
+    subagent: {
+      parentHostThreadId: hostThreadIdSchema.parse(parent),
+      nativeSubagentId: "native-sub-1",
+    },
+  });
+
+  const link = (
+    delegationId: string,
+    parentId: string,
+    childId: string,
+    status: "creating" | "completed" = "completed",
+  ) =>
+    fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse(delegationId),
+      parentHostThreadId: hostThreadIdSchema.parse(parentId),
+      childHostThreadId: hostThreadIdSchema.parse(childId),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status,
+      taskDigest: "a".repeat(64),
+    });
+  await link("del-child", parent, child);
+  await link("del-grandchild", child, grandchild);
+  await link("del-sibling", parent, sibling);
+  await link("del-peer-root", "peer:remote-host-1", peerRoot);
+  await link("del-peer-child", peerRoot, peerChild);
+  await link("del-client-child", "client:cli", clientChild);
+  await link("del-creating-child", parent, creatingChild, "creating");
+  await link("del-official-child", parent, officialChild);
+
+  writeRequest(fixture.desktopInput, { id: 991, method: THREAD_TREE_WATCH_METHOD, params: {} });
+  const initialReply = threadTreeWatchResultSchema.parse(
+    (await fixture.collector.waitFor((m) => m.id === 991)).result,
+  );
+  expect(initialReply.snapshot.parents).toEqual({
+    [child]: parent,
+    [grandchild]: child,
+    [sibling]: parent,
+    [peerChild]: peerRoot,
+    [creatingChild]: parent,
+    [officialChild]: parent,
+  });
+
+  // 1. Detach `child`: promoted to top-level root, `grandchild` stays under `child`, `sibling` stays under `parent`.
+  const beforeDetachCount = fixture.collector.messages.length;
+  const detachReply = await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, {
+    threadId: child,
+  });
+  expect("result" in detachReply).toBe(true);
+  expect(
+    clientThreadTreeDetachResultSchema.parse((detachReply as { result: unknown }).result),
+  ).toEqual({
+    detached: true,
+    previousParentThreadId: parent,
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: {
+      parents: {
+        [grandchild]: child,
+        [sibling]: parent,
+        [peerChild]: peerRoot,
+        [creatingChild]: parent,
+        [officialChild]: parent,
+      },
+    },
+  });
+  if (!api) throw new Error("Missing delegation API");
+  expect(
+    (await api.list({ parentThreadId: parent, limit: 20, sort: "created-asc" })).threads.map(
+      (t) => t.threadId,
+    ),
+  ).toEqual([sibling, creatingChild, officialChild]);
+  expect(
+    (await api.list({ parentThreadId: child, limit: 20, sort: "created-asc" })).threads.map(
+      (t) => t.threadId,
+    ),
+  ).toEqual([grandchild]);
+  const snapshotPush = await fixture.collector.waitFor(
+    (m) =>
+      fixture.collector.messages.indexOf(m) >= beforeDetachCount &&
+      m.method === THREAD_TREE_SNAPSHOT_METHOD,
+    3000,
+  );
+  expect(
+    threadTreeSnapshotSchema.parse((snapshotPush.params as JsonObject).snapshot).parents,
+  ).toEqual({
+    [grandchild]: child,
+    [sibling]: parent,
+    [peerChild]: peerRoot,
+    [creatingChild]: parent,
+    [officialChild]: parent,
+  });
+
+  // 1b. Detach an official Codex delegated child through ClientChannelHost as well.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, {
+      threadId: officialChild,
+    }),
+  ).toEqual({
+    result: { detached: true, previousParentThreadId: parent },
+  });
+  expect(await fixture.host.handleClientRequest("codexhost/thread/tree/read", {})).toEqual({
+    result: {
+      parents: {
+        [grandchild]: child,
+        [sibling]: parent,
+        [peerChild]: peerRoot,
+        [creatingChild]: parent,
+      },
+    },
+  });
+
+  // 1c. A delegation still in its initial `creating` window cannot be detached yet.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, {
+      threadId: creatingChild,
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+
+  // 2. Repeating detach on an already top-level thread is idempotent.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, { threadId: child }),
+  ).toEqual({
+    result: { detached: false, previousParentThreadId: null },
+  });
+
+  // 3. External client (`client:*`) delegation is already top-level in tree and left untouched.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, { threadId: clientChild }),
+  ).toEqual({
+    result: { detached: false, previousParentThreadId: null },
+  });
+  await expect(
+    fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(clientChild)),
+  ).resolves.toMatchObject({ parentHostThreadId: "client:cli" });
+
+  // 4. Native read-only subagent cannot be detached.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, { threadId: subagentId }),
+  ).toMatchObject({ error: { code: -32078 } });
+
+  // 5. Direct and multi-hop remote peer-originated threads cannot be detached (preserves 1-hop lineage).
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, { threadId: peerRoot }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, { threadId: peerChild }),
+  ).toMatchObject({ error: { code: -32078 } });
+  await expect(
+    fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(peerRoot)),
+  ).resolves.toMatchObject({ parentHostThreadId: "peer:remote-host-1" });
+  await expect(
+    fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(peerChild)),
+  ).resolves.toMatchObject({ parentHostThreadId: peerRoot });
+
+  await link("cycle-a", "cycle-b", "cycle-a");
+  await link("cycle-b", "cycle-a", "cycle-b");
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, { threadId: "cycle-a" }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("lineage") } });
+
+  // 6. Invalid parameters / synthetic threadId rejected.
+  expect(
+    await fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, {
+      threadId: "peer:remote-host-1",
+    }),
+  ).toMatchObject({ error: { code: -32602 } });
+});
+
+it("keeps a running child and its request identity across concurrent detach and completion", async () => {
+  const registry = new DelegationControlRegistry();
+  let api: DelegationControlRegistration | undefined;
+  const fixture = createFixture({
+    onDelegationApi: (value) => {
+      api = value;
+      return registry.register(value);
+    },
+  });
+  cleanup.push(() => stopFixture(fixture));
+  const parentThreadId = await startPiThread(fixture);
+  if (!api) throw new Error("Missing Delegation API");
+  const input = {
+    parentThreadId,
+    harnessId: "pi" as const,
+    task: "continue",
+    cwd: "/synthetic",
+    requestId: "retry-detached",
+  };
+  const { threadId, delegationId } = await api.start(input);
+  await expect(
+    registry.watch({ threadId, notifyThreadId: parentThreadId, timeoutMs: 60_000 }),
+  ).resolves.toMatchObject({ state: "watching", status: "running" });
+  const waiting = api.wait({ threadId, view: "result", timeoutMs: 3000 });
+  const detach = () => fixture.host.handleClientRequest(THREAD_TREE_DETACH_METHOD, { threadId });
+  const replies = await Promise.all([detach(), detach()]);
+  fixture.adapter.sessions[1]!.succeedTurn();
+  await expect(waiting).resolves.toMatchObject({ status: "completed", timedOut: false });
+  expect(replies).toEqual(
+    expect.arrayContaining([
+      { result: { detached: true, previousParentThreadId: parentThreadId } },
+      { result: { detached: false, previousParentThreadId: null } },
+    ]),
+  );
+  await fixture.collector.waitFor((message) => {
+    const params = message.params as JsonObject | undefined;
+    return (
+      message.method === "item/started" &&
+      params?.threadId === parentThreadId &&
+      JSON.stringify(params.item).includes(`(thread://${threadId}): completed`)
+    );
+  });
+  const retry = await api.start(input);
+  expect(retry).toMatchObject({ threadId, delegationId, status: "completed" });
+  expect(retry.parentThreadId).toBeUndefined();
+  expect((await api.list({ parentThreadId, limit: 20, sort: "created-asc" })).threads).toEqual([]);
 });

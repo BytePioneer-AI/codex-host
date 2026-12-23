@@ -1,0 +1,10 @@
+{
+  "identifier": "host-navigation",
+  "description": "Resolve a pending session or room route in the main desktop shell window.",
+  "webviews": ["main"],
+  "local": false,
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*", "http://[\\:\\:1]:*/*"]
+  },
+  "permissions": ["allow-resolve-host-route-dispatch"]
+}

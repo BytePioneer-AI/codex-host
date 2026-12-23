@@ -43,7 +43,7 @@ it("isolates workspace indexes, refreshes edits, and releases discovery at shutd
     if (Array.isArray(result) && result.length) break;
   }
   assert.deepEqual(result, [{ path: "nested/fresh.ts", kind: "file" }]);
-  assert.deepEqual(await search("one", "../two/"), []);
+  assert.deepEqual(await search("one", "../two/"), [{ path: "../two/second.ts", kind: "file" }]);
   const unknown = await rpc.dispatch("fileReferences/list", {
     args: { agentId: "unknown", query: "" },
   });

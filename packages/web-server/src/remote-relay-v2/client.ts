@@ -19,6 +19,7 @@ import {
   fetchRelayV2Info,
   RELAY_V2_NO_CERT_CODE,
   RELAY_V2_PIN_MISMATCH_CODE,
+  type RelayV2TransportMode,
 } from "./links.ts";
 
 const CHALLENGE_TIMEOUT_MS = 10_000;
@@ -34,6 +35,7 @@ const DEFAULT_MAX_ACTIVE_PAIRS = 32;
 const FAILURE_LOG_THROTTLE_MS = 60_000;
 
 const CLOSE_UNAUTHORIZED = 4401;
+const CLOSE_FORBIDDEN = 4403;
 const CLOSE_NOT_FOUND = 4404;
 const CLOSE_REPLACED = 4409;
 
@@ -69,7 +71,7 @@ const TLS_CERT_ERROR_CODES = new Set([
 const SAFE_RAW_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 export type RelayV2ConnectingReason = "unreachable" | "draining";
-export type RelayV2StopReason = "unauthorized" | "replaced" | "unsupported-version";
+export type RelayV2StopReason = "unauthorized" | "banned" | "replaced" | "unsupported-version";
 
 export interface RelayV2ConnectingDetail {
   errorCode?: WebRelayConnectionErrorCode | undefined;
@@ -79,6 +81,8 @@ export interface RelayV2ConnectingDetail {
 export interface RelayV2RegisteredInfo {
   hostId: string;
   heartbeatIntervalMs: number;
+  quotaDraining?: boolean | undefined;
+  quotaExceeded?: boolean | undefined;
 }
 
 export interface ConnectRelayV2Options {
@@ -91,12 +95,18 @@ export interface ConnectRelayV2Options {
   platform?: string | undefined;
   region?: string | undefined;
   peerId?: string | undefined;
+  transport?: RelayV2TransportMode | undefined;
   localPort: () => number | undefined;
   getPskCandidates: () => readonly string[];
   connecting(reason?: RelayV2ConnectingReason, detail?: RelayV2ConnectingDetail): void;
   registered(info: RelayV2RegisteredInfo): void;
   stopped(reason: RelayV2StopReason): void;
   featuresUpdated?: ((features: readonly string[]) => void) | undefined;
+  quotaWarning?:
+    ((info: { retryAfterMs: number; reason?: string | undefined }) => void) | undefined;
+  attemptFailed?:
+    ((info: { consecutiveFailures: number; reason: RelayV2ConnectingReason }) => void) | undefined;
+  onDrained?: (() => void) | undefined;
   handshakeTimeoutMs?: number | undefined;
   heartbeatTimeoutMs?: number | undefined;
   maxActivePairs?: number | undefined;
@@ -107,6 +117,14 @@ export interface ConnectRelayV2Options {
 
 export interface RelayV2ClientHandle {
   close(): void;
+  /**
+   * Stops accepting new client sessions on this node (closes control, standby, and pending
+   * accepts and stops reconnecting) while keeping existing active data bridges alive until they
+   * finish naturally or `close()` is called. `revokeInvalidSessions()` continues to cover them.
+   */
+  drainForCutover?(): void;
+  activeBridgeCount?(): number;
+  hasActiveTunnels?(): boolean;
   revokeInvalidSessions(): void;
 }
 
@@ -200,7 +218,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
   const standbySockets = new Set<WebSocket>();
 
   let closed = false;
+  let drainingForCutover = false;
   let backoff = INITIAL_BACKOFF_MS;
+  let consecutiveFailures = 0;
   let retryTimer: NodeJS.Timeout | undefined;
   let disposeAttempt: (() => void) | undefined;
   let controlGeneration = 0;
@@ -435,6 +455,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           if (bridgesBySessionId.get(tunnelSessionId) === bridge) {
             bridgesBySessionId.delete(tunnelSessionId);
           }
+          if (drainingForCutover && activeBridges.size === 0) {
+            options.onDrained?.();
+          }
         },
       });
       activeBridges.add(bridge);
@@ -476,6 +499,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(standbyUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
     standbySockets.add(ws);
@@ -606,6 +630,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(acceptUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
     attachHandshakeHandler(acceptWs);
@@ -632,6 +657,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(hostWsUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
 
@@ -697,6 +723,10 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         options.stopped(stopReason);
         return;
       }
+      consecutiveFailures += 1;
+      const failReason: RelayV2ConnectingReason = draining ? "draining" : "unreachable";
+      options.attemptFailed?.({ consecutiveFailures, reason: failReason });
+      if (closed) return;
       if (draining) {
         scheduleReconnect("draining", drainDelayMs);
         return;
@@ -810,6 +840,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       if (type === "registered" && challenged && !registered) {
         registered = true;
         backoff = INITIAL_BACKOFF_MS;
+        consecutiveFailures = 0;
         lastLoggedFailure = undefined;
         if (handshakeTimer !== undefined) {
           clearTimeout(handshakeTimer);
@@ -831,14 +862,25 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
           typeof rawStandbyCap === "number" && Number.isInteger(rawStandbyCap) && rawStandbyCap > 0
             ? Math.min(2, rawStandbyCap)
             : undefined;
-        options.registered({ hostId: registeredHostId, heartbeatIntervalMs });
+        const quotaDraining = message.quotaDraining === true;
+        const quotaExceeded = message.quotaExceeded === true;
+        options.registered({
+          hostId: registeredHostId,
+          heartbeatIntervalMs,
+          ...(quotaDraining ? { quotaDraining: true } : {}),
+          ...(quotaExceeded ? { quotaExceeded: true } : {}),
+        });
 
         // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
-        void fetchRelayV2Info(options.relayUrl, { pin: options.pin }).then((info) => {
+        void fetchRelayV2Info(options.relayUrl, {
+          pin: options.pin,
+          transport: options.transport,
+        }).then((info) => {
           if (closed || finished || attemptGeneration !== controlGeneration) return;
           if (info?.features) {
             options.featuresUpdated?.(info.features);
           }
+          if (quotaDraining || quotaExceeded) return;
           if (!info?.features.includes("standby-pool")) return;
           const desired = options.standbyPoolSize ?? serverStandbyCap ?? DEFAULT_STANDBY_POOL_SIZE;
           if (desired <= 0) return;
@@ -864,6 +906,17 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         return;
       }
 
+      if (type === "quota_warning") {
+        const rawRetry = message.retryAfterMs;
+        const retryAfterMs =
+          typeof rawRetry === "number" && Number.isFinite(rawRetry) && rawRetry >= 0
+            ? rawRetry
+            : 60_000;
+        const reason = typeof message.reason === "string" ? message.reason : undefined;
+        options.quotaWarning?.({ retryAfterMs, ...(reason ? { reason } : {}) });
+        return;
+      }
+
       if (type === "drain") {
         const rawRetry = message.retryAfterMs;
         drainDelayMs =
@@ -885,6 +938,10 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         finish("unauthorized");
         return;
       }
+      if (code === CLOSE_FORBIDDEN) {
+        finish("banned");
+        return;
+      }
       if (code === CLOSE_REPLACED) {
         finish("replaced");
         return;
@@ -899,23 +956,42 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
 
   attempt();
 
+  const stopControlAndNewSessions = (): void => {
+    controlGeneration += 1;
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+    clearStandbyPool();
+    disposeAttempt?.();
+    disposeAttempt = undefined;
+    for (const acceptWs of [...pendingAccepts]) acceptWs.terminate();
+    pendingAccepts.clear();
+  };
+
   return {
     close(): void {
-      if (closed) return;
       closed = true;
-      controlGeneration += 1;
-      if (retryTimer !== undefined) {
-        clearTimeout(retryTimer);
-        retryTimer = undefined;
-      }
-      clearStandbyPool();
-      disposeAttempt?.();
-      disposeAttempt = undefined;
-      for (const acceptWs of [...pendingAccepts]) acceptWs.terminate();
-      pendingAccepts.clear();
+      drainingForCutover = false;
+      stopControlAndNewSessions();
       for (const bridge of [...activeBridges]) bridge.close(1001, "host closing");
       activeBridges.clear();
       bridgesBySessionId.clear();
+    },
+    drainForCutover(): void {
+      if (closed) return;
+      closed = true;
+      drainingForCutover = true;
+      stopControlAndNewSessions();
+      if (activeBridges.size === 0) {
+        options.onDrained?.();
+      }
+    },
+    activeBridgeCount(): number {
+      return activeBridges.size;
+    },
+    hasActiveTunnels(): boolean {
+      return activeBridges.size > 0 || pendingAccepts.size > 0;
     },
     revokeInvalidSessions(): void {
       const valid = new Set(options.getPskCandidates().filter((v) => v.length > 0));
@@ -927,6 +1003,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
             bridgesBySessionId.delete(bridge.tunnelSessionId);
           }
         }
+      }
+      if (drainingForCutover && activeBridges.size === 0) {
+        options.onDrained?.();
       }
     },
   };

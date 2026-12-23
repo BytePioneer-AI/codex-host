@@ -12,7 +12,7 @@ import { FakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
-it("buffers a native browser completion until the commentary settles and replays only its title", () => {
+it("hides standalone browser completions during streaming and replay", () => {
   const row = new FakeChHost().add("native-browser", "/demo");
   const turn = row.turns[0]!;
   const marker = '::browser-complete{title="Checked browser host availability"}';
@@ -49,13 +49,14 @@ it("buffers a native browser completion until the commentary settles and replays
     const messages = JSON.stringify(
       result.log.events.filter((e) => e.type === "assistant/message"),
     );
-    assert.match(messages, /Checked browser host availability/);
+    assert.doesNotMatch(messages, /Checked browser host availability/);
+    assert.match(messages, /Done\./);
     assert.doesNotMatch(messages, /browser-complete/);
     assert.equal(result.thread.turns[0]?.items[0]?.text, marker);
   }
 });
 
-it("resumes the latest interrupted Turn using native Codex context or external Harness text", async (t) => {
+it("resumes the latest interrupted Turn with replayable native text or external Harness text", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "web-codex-resume-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const host = nativeCodex(new FakeChHost());
@@ -87,19 +88,26 @@ it("resumes the latest interrupted Turn using native Codex context or external H
   readOnly.canAcceptDirectInput = false;
   readOnly.turns[0]!.status = "interrupted";
   assert.equal((await resume(readOnly.id, readOnly.turns[0]!.id)).ok, false);
+  const instruction =
+    "The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.";
   assert.deepEqual(
     host.requests.filter((entry) => entry.method === "turn/start").map((r) => r.params),
     [
       {
         threadId: thread.id,
-        input: [],
         turnTrigger: "resume_interrupted_task",
-        toolOutput: {
-          namespace: "codexhost",
-          name: "resume_interrupted_task",
-          output:
-            "The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.",
-        },
+        input: [
+          {
+            type: "text",
+            text: instruction,
+            text_elements: [
+              {
+                byteRange: { start: 0, end: Buffer.byteLength(instruction) },
+                placeholder: "codexhost:resume-interrupted-task",
+              },
+            ],
+          },
+        ],
       },
       {
         threadId: external.id,
@@ -107,7 +115,7 @@ it("resumes the latest interrupted Turn using native Codex context or external H
         input: [
           {
             type: "text",
-            text: "[CodexHost Resume] The user selected Resume for the interrupted task. Continue the unfinished request in this conversation from its last confirmed progress, checking pending operations before retrying them.",
+            text: `[CodexHost Resume] ${instruction}`,
             text_elements: [],
           },
         ],

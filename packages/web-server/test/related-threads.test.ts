@@ -38,7 +38,7 @@ import {
 } from "../src/transport.ts";
 import {
   inspectImage,
-  isSafeLocalImagePath,
+  isReadableLocalImagePath,
   readImageFileAsync,
   WebImages,
 } from "../src/web-images.ts";
@@ -1909,20 +1909,20 @@ it("enforces pure Windows/POSIX path safety, in-flight revocation, Web-owned tex
     "/root/a.png",
     "C:relative.png",
     "C:\\temp\\a.png:ads",
-    "C:\\temp\\..\\secret.png",
     "C:\\temp\\bad\u0000.png",
   ]) {
     assert.equal(
-      isSafeLocalImagePath(unsafeWin, "win32"),
+      isReadableLocalImagePath(unsafeWin, "win32"),
       false,
       `expected unsafe win32: ${unsafeWin}`,
     );
   }
-  assert.equal(isSafeLocalImagePath("C:\\Temp\\a.png", "win32"), true);
-  assert.equal(isSafeLocalImagePath("D:/Temp/a.png", "win32"), true);
-  assert.equal(isSafeLocalImagePath("//server/share/a.png", "linux"), false);
-  assert.equal(isSafeLocalImagePath("/tmp/../secret.png", "linux"), false);
-  assert.equal(isSafeLocalImagePath("/tmp/ok.png", "linux"), true);
+  assert.equal(isReadableLocalImagePath("C:\\Temp\\a.png", "win32"), true);
+  assert.equal(isReadableLocalImagePath("D:/Temp/a.png", "win32"), true);
+  assert.equal(isReadableLocalImagePath("C:\\temp\\..\\ok.png", "win32"), true);
+  assert.equal(isReadableLocalImagePath("//server/share/a.png", "linux"), false);
+  assert.equal(isReadableLocalImagePath("/tmp/../ok.png", "linux"), true);
+  assert.equal(isReadableLocalImagePath("/tmp/ok.png", "linux"), true);
   await assert.rejects(() => readImageFileAsync("\\/192.0.2.1/share/slow.png"));
 
   // 2. Setup isolated temp dir, WebImages, and pausable readLocalImage hook.

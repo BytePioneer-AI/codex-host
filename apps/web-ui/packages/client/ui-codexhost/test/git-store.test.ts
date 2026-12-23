@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import type { GitApi } from "../src/client/git/git-api.ts";
+import { ApiError, type GitApi } from "../src/client/git/git-api.ts";
 import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
-import type {
-  GitRepoDescriptor,
-  WebGitDiffResult,
-  WebGitLogResult,
-  WebGitReposResult,
-  WebGitStatusResult,
+import {
+  WEB_GIT_ERROR_CODES,
+  type GitRepoDescriptor,
+  type WebGitDiffResult,
+  type WebGitLogResult,
+  type WebGitReposResult,
+  type WebGitStatusResult,
 } from "../src/client/git/git-workbench-types.ts";
 
 function makeRepo(overrides: Partial<GitRepoDescriptor> = {}): GitRepoDescriptor {
@@ -84,6 +85,11 @@ function createFakeApi(overrides: Partial<GitApi> = {}): GitApi {
       defaultRepoRoot: "/repo",
     })),
     removeRepo: vi.fn(async (): Promise<WebGitReposResult> => ({
+      workspaceRoot: "/repo",
+      repos: [makeRepo()],
+      defaultRepoRoot: "/repo",
+    })),
+    removeWorktree: vi.fn(async (): Promise<WebGitReposResult> => ({
       workspaceRoot: "/repo",
       repos: [makeRepo()],
       defaultRepoRoot: "/repo",

@@ -39,8 +39,11 @@
   color: var(--dsw-alias-label-tertiary);
   transform-origin: center;
   will-change: transform;
-  contain: layout style paint;
   animation: dsh-state-dot-spin 1.15s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.spinner[data-inherit-color] {
+  color: inherit;
 }
 
 .spinnerTrack,

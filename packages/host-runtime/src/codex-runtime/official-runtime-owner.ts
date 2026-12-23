@@ -125,6 +125,8 @@ export class OfficialRuntimeOwner {
   readonly #clientRequestSentListeners = new Set<(method: string, params: JsonObject) => void>();
   /** Observed active official Turns per Thread, keyed by Turn ID -> live observer clients. */
   readonly #activeTurns = new Map<string, Map<string | null, Set<Client>>>();
+  /** Observer sets established by a native start reply or notification, not just a history read. */
+  readonly #nativeStarts = new WeakSet<Set<Client>>();
   /** Start acknowledged but not yet visible in notifications or active history. */
   readonly #startingTurns = new WeakSet<Set<Client>>();
   readonly #executionHosts = new WeakMap<Set<Client>, string>();
@@ -835,6 +837,7 @@ export class OfficialRuntimeOwner {
         active.set(turnId, observers);
         if (source === "reply") this.#startingTurns.add(observers);
       }
+      this.#nativeStarts.add(observers);
       if (source === "turn/started") this.#startingTurns.delete(observers);
       observers.add(client);
     } else if (active.size === 0) {
@@ -864,13 +867,32 @@ export class OfficialRuntimeOwner {
   ): void {
     const active = this.#activeTurns.get(threadId);
     const newerStart = (this.#threadStartOrdinal.get(threadId) ?? 0) > snapshotOrdinal;
+    // A successful resume attaches this client to the active turns in this same snapshot.
+    // An unrelated read from a detached client cannot revive a disconnected observer.
+    const subscribed =
+      method === "thread/resume" || client.threads.get(threadId)?.generation === this.#generation;
     const snapshotActiveIds = new Set<string>();
+    const historyOnly = new Map<string, number>();
+    let confirmedStart = 0;
     const snapshotCompletedIds = new Set<string>();
     if (Array.isArray(thread.turns)) {
       for (const entry of thread.turns) {
         if (!object(entry) || typeof entry.id !== "string") continue;
+        const startedAt =
+          typeof entry.startedAt === "number" &&
+          Number.isFinite(entry.startedAt) &&
+          entry.startedAt > 0
+            ? entry.startedAt
+            : undefined;
         if (entry.status === "inProgress" || entry.status === "running") {
           snapshotActiveIds.add(entry.id);
+          if (startedAt === undefined) continue;
+          const observers = active?.get(entry.id);
+          if (!observers || !this.#nativeStarts.has(observers)) {
+            historyOnly.set(entry.id, startedAt);
+          } else if (subscribed || this.#hasLiveObserver(observers)) {
+            confirmedStart = Math.max(confirmedStart, startedAt);
+          }
         } else if (
           entry.status === "completed" ||
           entry.status === "failed" ||
@@ -884,6 +906,7 @@ export class OfficialRuntimeOwner {
             if (!observers || newerStart || this.#isStarting(observers)) continue;
           }
           snapshotCompletedIds.add(entry.id);
+          if (startedAt !== undefined) confirmedStart = Math.max(confirmedStart, startedAt);
         }
       }
     }
@@ -903,6 +926,12 @@ export class OfficialRuntimeOwner {
       this.#rememberCompletedTurn(threadId, recentId);
     }
     if (newerStart) return;
+    // An interrupted process can leave older inProgress rows behind. Prune them before
+    // checking for idle, keeping ties and independently observed starts ambiguous.
+    const reportedActive = snapshotActiveIds.size > 0;
+    for (const [id, startedAt] of historyOnly) {
+      if (startedAt < confirmedStart) snapshotActiveIds.delete(id);
+    }
     const statusType = object(thread.status) ? thread.status.type : undefined;
     if (
       (statusType === "idle" || statusType === "notLoaded" || statusType === "systemError") &&
@@ -912,9 +941,7 @@ export class OfficialRuntimeOwner {
       this.#clearThreadActiveTurns(threadId, statusType === "idle");
       return;
     }
-    if (statusType === "active" && snapshotActiveIds.size > 0) {
-      const subscribed =
-        method === "thread/resume" || client.threads.get(threadId)?.generation === this.#generation;
+    if (statusType === "active" && reportedActive) {
       let current = this.#activeTurns.get(threadId);
       if (current) {
         for (const existingId of [...current.keys()]) {

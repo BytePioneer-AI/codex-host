@@ -1795,6 +1795,70 @@ describe("single official runtime owner", () => {
     },
   );
 
+  it("ignores older rollout residue beside a live turn without choosing between independent starts", async () => {
+    const f = fixture();
+    const { client } = f.attach();
+    const threadId = "thread-one";
+    const current = { id: "current", startedAt: 200, status: "inProgress" };
+    const older = { id: "previous", startedAt: 100, status: "inProgress" };
+    try {
+      await f.owner.start();
+      await client.initialize(initialization);
+      f.gate.initialized();
+      await client.request("thread/start", {});
+      const connection = f.connection();
+      connection.emit({ method: "turn/started", params: { threadId, turn: current } });
+      await vi.waitFor(() => expect(f.owner.activeTurnId(threadId)).toBe(current.id));
+      const read = (other: JsonObject, latest: JsonObject = current, status = "active") => {
+        connection.setResponse(({ id }) => ({
+          id: id ?? null,
+          result: { thread: { id: threadId, status: { type: status }, turns: [other, latest] } },
+        }));
+        return client.request("thread/read", { threadId, includeTurns: true });
+      };
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBe(current.id);
+      // Equal timestamps give no evidence to discard a candidate.
+      await read({ ...older, startedAt: 200 });
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBe(current.id);
+      connection.emit({ method: "turn/started", params: { threadId, turn: older } });
+      await vi.waitFor(() => expect(f.owner.activeTurnId(threadId)).toBeUndefined());
+      await read(older);
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      for (const turn of [older, current]) {
+        connection.emit({
+          method: "turn/completed",
+          params: { threadId, turn: { ...turn, status: "completed" } },
+        });
+      }
+      await vi.waitFor(() => expect(f.owner.hasActiveTurn(threadId)).toBe(false));
+      // Re-reading the last page after completion must not re-introduce an orphan as active.
+      await read(
+        { ...older, id: "leftover" },
+        { ...current, status: "completed", completedAt: 210 },
+      );
+      expect(f.owner.hasActiveTurn(threadId)).toBe(false);
+      // A completion discovered by this snapshot also supersedes the stale turn.
+      await read(
+        { ...older, id: "previous-process" },
+        { ...current, id: "first-seen-done", status: "completed", completedAt: 210 },
+      );
+      expect(f.owner.hasActiveTurn(threadId)).toBe(false);
+      const stale = { ...older, id: "stale" };
+      const next = { ...current, id: "next" };
+      await read(stale, next);
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      expect(f.owner.hasActiveTurn(threadId)).toBe(true);
+      await read(stale, { ...next, status: "completed", completedAt: 220 }, "idle");
+      expect(f.owner.hasActiveTurn(threadId)).toBe(false);
+    } finally {
+      await f.owner.stop();
+      client.close();
+    }
+  });
+
   it("does not clear a successor Turn when a stale turn/completed arrives on another connection", async () => {
     const f = fixture();
     const a = f.attach();
@@ -1963,6 +2027,39 @@ describe("single official runtime owner", () => {
       expect(f.owner.hasActiveWork).toBe(false);
     } finally {
       await f.owner.stop();
+      b.client.close();
+    }
+  });
+
+  it("trusts a previously observed native start on the first resume but not a detached read", async () => {
+    const f = fixture();
+    const a = f.attach();
+    const b = f.attach();
+    const threadId = "thread-reconnect";
+    const current = { id: "running", startedAt: 200, status: "inProgress" };
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      await b.client.initialize(initialization);
+      f.gate.initialized();
+      f.connection(0, 0).emit({ method: "turn/started", params: { threadId, turn: current } });
+      await vi.waitFor(() => expect(f.owner.activeTurnId(threadId)).toBe(current.id));
+      a.client.close();
+
+      const turns = [{ id: "orphan", startedAt: 100, status: "inProgress" }, current];
+      f.connection(0, 1).setResponse(({ id }) => ({
+        id: id ?? null,
+        result: { thread: { id: threadId, status: { type: "active" }, turns } },
+      }));
+      await b.client.request("thread/read", { threadId, includeTurns: true });
+      expect(f.owner.activeTurnId(threadId)).toBeUndefined();
+      expect(f.owner.hasLiveActiveTurn(threadId)).toBe(false);
+      await b.client.request("thread/resume", { threadId });
+      expect(f.owner.activeTurnId(threadId)).toBe(current.id);
+      expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true);
+    } finally {
+      await f.owner.stop();
+      a.client.close();
       b.client.close();
     }
   });

@@ -120,11 +120,12 @@ mod macos_app_nap {
 }
 
 /// Whether this platform can show an unread count on the application icon.
-pub(crate) const BADGE_SUPPORTED: bool = cfg!(target_os = "macos");
+pub(crate) const BADGE_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 pub(crate) struct NotificationController {
     enabled: bool,
     mode: NotificationMode,
+    badge_count: u64,
     recent_sends: VecDeque<Instant>,
 }
 
@@ -137,6 +138,7 @@ impl NotificationController {
         Self {
             enabled: record.is_some_and(|record| record.enabled),
             mode: record.map_or(NotificationMode::default(), |record| record.mode),
+            badge_count: 0,
             recent_sends: VecDeque::new(),
         }
     }
@@ -166,6 +168,21 @@ impl NotificationController {
         self.enabled && self.mode != NotificationMode::Banner
     }
 
+    /// Updates the tracked unread count and returns the effective count to display.
+    pub(crate) fn set_badge_count(&mut self, count: u64) -> u64 {
+        self.badge_count = count;
+        self.effective_badge_count()
+    }
+
+    /// Returns the count that should currently appear on the application icon.
+    pub(crate) fn effective_badge_count(&self) -> u64 {
+        if self.badge_enabled() {
+            self.badge_count
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn set_enabled(
         &mut self,
         enabled: bool,
@@ -173,6 +190,9 @@ impl NotificationController {
     ) -> bool {
         let changed = self.enabled != enabled;
         self.enabled = enabled;
+        if !enabled {
+            self.badge_count = 0;
+        }
         self.sync_background_activity(permission);
         changed
     }
@@ -180,6 +200,9 @@ impl NotificationController {
     pub(crate) fn set_mode(&mut self, mode: NotificationMode) -> bool {
         let changed = self.mode != mode;
         self.mode = mode;
+        if mode == NotificationMode::Banner {
+            self.badge_count = 0;
+        }
         changed
     }
 
@@ -524,19 +547,150 @@ pub(crate) fn show_native(
     }
 }
 
-/// Shows `count` on the application icon; `0` clears it. Platforms without badge
-/// support ignore the call.
-pub(crate) fn set_badge_count(app: &AppHandle, count: u64) {
+/// Schedules `count` to be shown on the application icon on the main thread; `0` clears it.
+/// Returns `true` when badge support is enabled and the main-thread update was scheduled.
+pub(crate) fn set_badge_count(app: &AppHandle, count: u64) -> bool {
+    if !BADGE_SUPPORTED {
+        return false;
+    }
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        apply_badge_count_on_main_thread(&handle, count);
+    })
+    .is_ok()
+}
+
+/// Publishes the controller's latest effective badge count on the main thread so
+/// concurrent mode/enable/restore updates serialize naturally without holding a
+/// lock across synchronous main-thread Tauri tray/window calls.
+pub(crate) fn sync_badge(app: &AppHandle) {
     if !BADGE_SUPPORTED {
         return;
     }
-    // A window that hosts child webviews is no longer resolved as a single
-    // webview window; the window itself keeps owning the application icon.
-    let Some(window) = app.get_window(crate::MAIN) else {
-        return;
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(shell) = handle.try_state::<crate::Shell>() else {
+            return;
+        };
+        let count = shell.notifications.lock().unwrap().effective_badge_count();
+        apply_badge_count_on_main_thread(&handle, count);
+    });
+}
+
+/// Updates the tracked unread count and schedules a main-thread badge sync.
+/// Returns whether badge display is currently enabled.
+pub(crate) fn update_badge_count(app: &AppHandle, shell: &crate::Shell, count: u64) -> bool {
+    let active = {
+        let mut controller = shell.notifications.lock().unwrap();
+        let active = controller.badge_enabled();
+        controller.set_badge_count(count);
+        active
     };
-    let count = u32::try_from(count).unwrap_or(u32::MAX);
-    let _ = window.set_badge_count((count > 0).then_some(i64::from(count)));
+    sync_badge(app);
+    active
+}
+
+/// Returns the current visibility on Windows so showing from the tray can re-sync
+/// the taskbar overlay icon after Explorer recreates the taskbar button.
+pub(crate) fn is_window_visible_for_badge(window: &tauri::Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        window.is_visible().unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+/// Re-applies the Windows taskbar overlay icon after showing the main window from
+/// the system tray. Explorer recreates the taskbar button asynchronously after
+/// `window.show()`, so re-syncing the overlay icon once more after a short delay
+/// ensures the badge survives taskbar button recreation.
+pub(crate) fn sync_badge_after_window_show(app: &AppHandle, was_visible: bool, shown: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if !shown {
+            return;
+        }
+        sync_badge(app);
+        if was_visible {
+            return;
+        }
+        let should_reapply = app.try_state::<crate::Shell>().is_some_and(|shell| {
+            !shell.launcher.is_stopping()
+                && shell.notifications.lock().unwrap().effective_badge_count() > 0
+        });
+        if !should_reapply {
+            return;
+        }
+        let delayed_app = app.clone();
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            for delay in [Duration::from_millis(150), Duration::from_millis(350)] {
+                std::thread::sleep(delay);
+                let keep_going = delayed_app
+                    .try_state::<crate::Shell>()
+                    .is_some_and(|shell| !shell.launcher.is_stopping());
+                if !keep_going {
+                    return;
+                }
+                let handle = delayed_app.clone();
+                if delayed_app
+                    .run_on_main_thread(move || {
+                        let Some(shell) = handle.try_state::<crate::Shell>() else {
+                            return;
+                        };
+                        if shell.launcher.is_stopping() {
+                            return;
+                        }
+                        let Some(window) = handle.get_window(crate::MAIN) else {
+                            return;
+                        };
+                        if !window.is_visible().unwrap_or(false) {
+                            return;
+                        }
+                        let count = shell.notifications.lock().unwrap().effective_badge_count();
+                        let icon = crate::windows_badge::render_overlay_icon(count);
+                        let _ = window.set_overlay_icon(icon);
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, was_visible, shown);
+}
+
+fn apply_badge_count_on_main_thread(app: &AppHandle, count: u64) {
+    #[cfg(target_os = "macos")]
+    {
+        // A window that hosts child webviews is no longer resolved as a single
+        // webview window; the window itself keeps owning the application icon.
+        let Some(window) = app.get_window(crate::MAIN) else {
+            return;
+        };
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        let badge = (count > 0).then_some(i64::from(count));
+        let _ = window.set_badge_count(badge);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Always update the tray icon + tooltip so badge-only reminders stay visible
+        // even after the main window is closed/hidden to the Windows system tray.
+        crate::windows_badge::apply_tray_badge(app, count);
+        if let Some(window) = app.get_window(crate::MAIN) {
+            let icon = crate::windows_badge::render_overlay_icon(count);
+            let _ = window.set_overlay_icon(icon);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, count);
+    }
 }
 
 pub(crate) fn sanitize_click_session_id(raw: Option<&str>) -> Option<String> {
@@ -761,9 +915,36 @@ mod tests {
         );
         assert!(
             prod_source.contains("app.get_window(crate::MAIN)")
-                && prod_source.contains("window.set_badge_count("),
-            "the Dock badge must be set on the main window"
+                && prod_source.contains("window.set_badge_count(")
+                && prod_source.contains("window.set_overlay_icon("),
+            "the application icon badge must be set on the main window on both macOS and Windows"
         );
+        assert!(
+            !prod_source.contains("BADGE_PUBLISH_LOCK")
+                && prod_source.contains("app.run_on_main_thread("),
+            "badge publishing must serialize on the main thread without holding a mutex across Tauri tray/window calls"
+        );
+    }
+
+    #[test]
+    fn tracks_effective_badge_count_across_mode_and_enabled_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = NotificationController::load(dir.path());
+        assert_eq!(controller.set_badge_count(4), 0);
+        assert_eq!(controller.effective_badge_count(), 0);
+
+        controller.set_enabled(true, NotificationPermission::Granted);
+        controller.set_mode(NotificationMode::Badge);
+        assert_eq!(controller.set_badge_count(4), 4);
+        assert_eq!(controller.effective_badge_count(), 4);
+
+        controller.set_mode(NotificationMode::Banner);
+        assert_eq!(controller.effective_badge_count(), 0);
+
+        controller.set_mode(NotificationMode::Both);
+        assert_eq!(controller.set_badge_count(7), 7);
+        controller.set_enabled(false, NotificationPermission::Granted);
+        assert_eq!(controller.effective_badge_count(), 0);
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { EXTERNAL_SIDE_CHAT_DELETE_METHOD } from "@codexhost/shared-contracts";
 /** Client requests sharing the Desktop Thread's write order. */
 export const serializedThreadMethods = new Set([
   "thread/delete",
+  "thread/inject_items",
   EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   "thread/archive",
   "thread/unarchive",

@@ -53,7 +53,7 @@
     "packages/host-runtime/src/account/codex-auth.ts": 2119,
     "packages/host-runtime/src/app-server-host.ts": 15684,
     "packages/host-runtime/src/delegation-watch.ts": 2201,
-    "packages/host-runtime/src/external-thread-runtime.ts": 3197,
+    "packages/host-runtime/src/external-thread-runtime.ts": 3194,
     "packages/host-runtime/src/group-room-host.ts": 5402,
     "packages/host-runtime/src/native-client-channel.ts": 1957,
     "packages/host-runtime/src/worktree-storage.ts": 1699,

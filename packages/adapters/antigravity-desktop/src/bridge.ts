@@ -24,6 +24,7 @@ export type DesktopTurn = {
   text: string;
   reply: string;
   previousReplies?: string[];
+  restartInputStep?: number;
   status: "succeeded" | "failed" | "cancelled";
   error?: string;
   requests?: HostUsageRequest[];

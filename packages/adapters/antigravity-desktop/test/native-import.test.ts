@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { connect } from "../src/bridge.js";
-import { findSource, visibleHistory } from "../src/native-import.js";
+import { findSource, importedBoundary, visibleHistory } from "../src/native-import.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
 import { DesktopAdapter } from "../src/plugin.js";
 
@@ -606,6 +606,115 @@ it("matches idle summaries to logical steps across streamed updates and numberin
       db.close();
     }
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("keeps a confirmed cancelled retry in one turn across history reads and the next input", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
+  const id = randomUUID(),
+    requestId = randomUUID();
+  const file = transcriptPath(home, id),
+    completed = join(dataRoot(home), "completed");
+  await mkdir(dirname(file), { recursive: true });
+  await mkdir(completed, { recursive: true });
+  const db = new DatabaseSync(join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  try {
+    db.exec(
+      "CREATE TABLE conversation_summaries(conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,parent_conversation_id,killed,step_count)",
+    );
+    db.prepare(
+      "INSERT INTO conversation_summaries VALUES (?, 'test', ?, '[]', 'CASCADE_RUN_STATUS_IDLE', 0, ?, NULL, 0, 4)",
+    ).run(id, Date.now(), randomUUID());
+    const input = { type: "USER_INPUT", source: "USER_EXPLICIT", status: "DONE" };
+    const model = { type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE" };
+    const retry = (stamp: string, text = "ask") => ({
+      ...input,
+      step_index: 2,
+      created_at: stamp,
+      content:
+        "<USER_REQUEST>\n" +
+        text +
+        "\n\n[codexhost:" +
+        requestId +
+        "]\n</USER_REQUEST>\n" +
+        "<ADDITIONAL_METADATA>" +
+        stamp +
+        "</ADDITIONAL_METADATA>",
+    });
+    const error = {
+      ...model,
+      step_index: 3,
+      status: "ERROR",
+      error: "unexpected EOF",
+      input_tokens: 7,
+      output_tokens: 0,
+    };
+    const notices = [4, 5].map((step_index) => ({
+      step_index,
+      type: "ERROR_MESSAGE",
+      source: "SYSTEM",
+      status: "DONE",
+      error: "unexpected EOF",
+    }));
+    const stamp = "2026-01-01T00:01:00Z";
+    const save = async (attempt: object, second: object) => {
+      const rows = [
+        { ...input, step_index: 0, content: "prior" },
+        { ...model, step_index: 1, content: "answer" },
+        retry("2026-01-01T00:00:00Z"),
+        attempt,
+        ...notices,
+        second,
+        {
+          type: "SYSTEM_MESSAGE",
+          source: "SYSTEM",
+          status: "DONE",
+          step_index: 3,
+          content: "notice",
+        },
+      ];
+      await writeFile(file, rows.map((s) => JSON.stringify(s)).join("\n"));
+      return rows.length;
+    };
+    const client = await connect(home, home, id);
+    const path = join(completed, requestId + ".json");
+    const receipt = { requestId, conversationId: id, status: "cancelled", reply: "" };
+    await writeFile(path, JSON.stringify(receipt));
+    await save(error, retry(stamp));
+    await expect(client.history(id, home, "align")).rejects.toMatchObject({ code: "sessionBusy" });
+    await writeFile(path, JSON.stringify({ ...receipt, restartInputStep: 2 }));
+    for (const [attempt, second] of [
+      [error, retry(stamp, "other")],
+      [error, { ...retry(stamp), step_index: 6 }],
+      [{ ...error, tool_calls: [{ name: "search" }] }, retry(stamp)],
+    ] as const) {
+      await save(attempt, second);
+      await expect(client.history(id, home, "align")).rejects.toMatchObject({
+        code: "sessionBusy",
+      });
+    }
+    const afterLines = await save(error, retry(stamp));
+    const expected = [
+      { requestId: "step-0", reply: "answer" },
+      {
+        requestId,
+        text: "ask",
+        status: "cancelled",
+        reply: "",
+        requests: [{ requestId: requestId + "/0", inputTokens: 7 }],
+      },
+    ];
+    expect(await client.history(id, home, "align")).toMatchObject(expected);
+    expect(await visibleHistory(home, id)).toMatchObject(expected);
+    expect(await importedBoundary(home, id)).toEqual({ afterStep: 3, afterLines });
+    await appendFile(file, "\n" + JSON.stringify({ ...input, step_index: 4, content: "later" }));
+    db.exec("UPDATE conversation_summaries SET step_count=5");
+    const later = await client.history(id, home, "align");
+    expect(later).toMatchObject([...expected, { requestId: "step-4", text: "later" }]);
+    expect(later[2]?.requests).toBeUndefined();
+  } finally {
+    db.close();
     await rm(home, { recursive: true, force: true });
   }
 });

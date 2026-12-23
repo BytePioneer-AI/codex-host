@@ -15,6 +15,7 @@ import {
 import { confirmedDaemon } from "./native-tools.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
+import { restartCancellation } from "./restart-cancel.js";
 import { relocatedInput } from "./native-acceptance.js";
 import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
 import { backgroundTask, hasMarker, peerHeader, turnInput } from "./transcript-step.js";
@@ -576,7 +577,7 @@ function plannerTag(turn: VisibleTurn) {
   return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
-// Recheck only a recorded Stop or an outstanding background cancellation.
+// After a server restart the previous invocation may never emit its Stop.
 export async function recheckStop(home: string, receipt: Receipt): Promise<void> {
   const { conversationId, requestId } = receipt;
   if (!isId(conversationId) || !isId(requestId)) return;
@@ -593,9 +594,14 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
   const backgroundStop = await readFile(backgroundStopPath(root, receipt), "utf8").catch(
     () => undefined,
   );
-  if (!notices.some(Boolean) && !backgroundStop) return;
   const pending = await binding(join(dir, requestId + ".json"), requestId);
   if (pending?.conversationId !== conversationId) return;
+  if (!backgroundStop && !notices.some(Boolean)) {
+    const restartInputStep = await restartCancellation(home, pending).catch(() => undefined);
+    if (restartInputStep !== undefined)
+      await publish(root, pending, { status: "cancelled", reply: "", restartInputStep });
+    return;
+  }
   const turn = await readTurn(transcriptPath(home, conversationId), pending, home).catch(
     () => undefined,
   );

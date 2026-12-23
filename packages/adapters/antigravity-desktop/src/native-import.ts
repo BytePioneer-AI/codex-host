@@ -16,6 +16,7 @@ import { metadataFields } from "./desktop-fields.js";
 import { withConversation } from "./native-acceptance.js";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
+import { restartError, restartPrompt } from "./restart-cancel.js";
 import { ReplyTail } from "./full-reply.js";
 import { boundAnswer, recheckStop } from "./stop.js";
 import { storedSession, savedPrompts } from "./submission.js";
@@ -392,6 +393,7 @@ async function readHistory(
     let inputs = 0;
     let segmentStart = 0;
     let stepSpan = 0;
+    let retry: { marker: string; text: string; errors: number; span: number } | undefined;
     const turnSteps = new Set<number>();
     const occurrences = new Map<string, number>();
     let prompts: Awaited<ReturnType<typeof savedPrompts>> | undefined;
@@ -422,6 +424,32 @@ async function readHistory(
         if (!Number.isSafeInteger(s.step_index)) throw new Error("Invalid transcript index");
         const system = s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM";
         const user = s.type === "USER_INPUT" && s.source === "USER_EXPLICIT";
+        if (retry) {
+          if (
+            retry.errors &&
+            s.step_index === inputStep &&
+            restartPrompt(s, retry.marker) === retry.text
+          ) {
+            // Desktop replaced the failed branch but appended its replay to the file.
+            // Keep the request and its usage, count only the surviving native steps.
+            if (snapshot) {
+              afterLines++;
+              afterStep = inputStep;
+              stepSpan = retry.span;
+              turnSteps.clear();
+              turnSteps.add(inputStep);
+            }
+            planner = -1;
+            retry = undefined;
+            continue;
+          }
+          if (
+            s.step_index === inputStep + retry.errors + 1 &&
+            restartError(s) === (retry.errors ? "notice" : "planner")
+          )
+            retry.errors++;
+          else retry = undefined;
+        }
         if (snapshot) {
           if (user) inputs++;
           if (!afterLines) firstStep = s.step_index;
@@ -524,6 +552,15 @@ async function readHistory(
           let text = marker && key ? content.slice(0, marker.index) : content;
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
+          if (
+            hasReceipt &&
+            receipt?.status === "cancelled" &&
+            receipt.restartInputStep === inputStep
+          ) {
+            const token = "[codexhost:" + base + "]";
+            const prompt = restartPrompt(s, token);
+            if (prompt) retry = { marker: token, text: prompt, errors: 0, span: stepSpan };
+          }
           if (hasReceipt && receipt?.status === "succeeded")
             tail = new ReplyTail({ conversationId: id, requestId: base }, s);
           pending = hasReceipt ? undefined : "input";

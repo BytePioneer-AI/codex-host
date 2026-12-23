@@ -39,6 +39,11 @@ export async function result(
     text,
     reply: restored ?? finish.reply,
     status: finish.status,
+    ...(finish.status === "cancelled" &&
+    Number.isSafeInteger(finish.restartInputStep) &&
+    finish.restartInputStep >= 0
+      ? { restartInputStep: finish.restartInputStep as number }
+      : {}),
     ...(finish.status === "failed"
       ? { error: "Antigravity stopped without a final reply. Check the App." }
       : {}),

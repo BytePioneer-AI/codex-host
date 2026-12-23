@@ -93,6 +93,122 @@ function recheck() {
   return recheckStop(home, { requestId, conversationId });
 }
 
+it("recovers only the server restart cancellation of the same failed request without a Stop", async () => {
+  const base = join(home, ".gemini", "antigravity");
+  await mkdir(join(base, "conversations"), { recursive: true });
+  const db = new DatabaseSync(join(base, "conversations", conversationId + ".db"));
+  const index = new DatabaseSync(join(base, "conversation_summaries.db"));
+  const message =
+    "[Message] timestamp=2026-01-01T00:02:00Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.";
+  const first = {
+    ...input,
+    step_index: 3,
+    content: input.content + "\n<ADDITIONAL_METADATA>old</ADDITIONAL_METADATA>",
+  };
+  const replay = { ...first, content: first.content.replace("old", "new") };
+  const failed = {
+    type: "PLANNER_RESPONSE",
+    source: "MODEL",
+    status: "ERROR",
+    error: "unexpected EOF",
+    step_index: 4,
+  };
+  const error = {
+    type: "ERROR_MESSAGE",
+    source: "SYSTEM",
+    error: "API retry failed",
+    step_index: 5,
+  };
+  const notice = {
+    type: "SYSTEM_MESSAGE",
+    source: "SYSTEM",
+    step_index: 4,
+    content: "<SYSTEM_MESSAGE>\n" + message + "\n</SYSTEM_MESSAGE>",
+  };
+  const before = { ...model, step_index: 2 };
+  const field = (n: number, value: Buffer | string) => {
+    const bytes = Buffer.from(value);
+    const encode = (i: number): number[] => (i < 128 ? [i] : [128 | (i & 127), ...encode(i >>> 7)]);
+    return Buffer.concat([Buffer.from([...encode(8 * n + 2), ...encode(bytes.length)]), bytes]);
+  };
+  try {
+    await bind({ afterLines: 1, afterStep: 2, executorBoundary: 1 });
+    db.exec(
+      "CREATE TABLE trajectory_meta(cascade_id);CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY,data);CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type,status,metadata,step_payload); INSERT INTO executor_metadata VALUES (1,X'08041802'), (2,X'08021804')",
+    );
+    db.prepare("INSERT INTO trajectory_meta VALUES (?)").run(conversationId);
+    db.prepare("INSERT INTO steps VALUES(3,14,3,X'1804',?),(4,101,3,X'1805',?)").run(
+      field(19, field(2, "ask\n" + marker)),
+      field(
+        114,
+        Buffer.concat([
+          field(1, message),
+          field(4, Buffer.concat([field(2, conversationId), field(3, "system")])),
+        ]),
+      ),
+    );
+    index.exec(
+      "CREATE TABLE conversation_summaries(conversation_id,status,not_fully_idle,step_count,killed,parent_conversation_id,last_user_input_step_index)",
+    );
+    index
+      .prepare(
+        "INSERT INTO conversation_summaries VALUES (?,'CASCADE_RUN_STATUS_IDLE',1,5,0,NULL,3)",
+      )
+      .run(conversationId);
+    const checkBusy = async () => {
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+    };
+    const original = [before, first, failed, error, replay, notice];
+    await steps(...original);
+    await checkBusy();
+    index.exec("UPDATE conversation_summaries SET not_fully_idle=0");
+    db.exec("UPDATE executor_metadata SET data=X'08041804' WHERE idx=2");
+    await checkBusy();
+    db.exec(
+      "UPDATE executor_metadata SET data=X'08021804' WHERE idx=2; INSERT INTO steps VALUES(2,132,2,NULL,NULL)",
+    );
+    await checkBusy();
+    db.exec("DELETE FROM steps WHERE idx=2");
+    for (const rows of [
+      [...original, { ...input, step_index: 5, content: "another message" }],
+      [
+        before,
+        first,
+        failed,
+        error,
+        { ...replay, content: replay.content.replace("ask", "different") },
+        notice,
+      ],
+      [before, first, failed, { ...error, type: "TOOL_RESULT" }, replay, notice],
+      [
+        before,
+        first,
+        failed,
+        error,
+        replay,
+        { ...notice, content: notice.content.replace("system ", "someone ") },
+      ],
+    ]) {
+      await steps(...rows);
+      await checkBusy();
+    }
+    await steps(...original);
+    await Promise.all([recheck(), recheck()]);
+    expect(await result()).toEqual({
+      conversationId,
+      requestId,
+      status: "cancelled",
+      reply: "",
+      restartInputStep: 3,
+    });
+    expect(await readdir(dirname(pending))).toEqual([]);
+  } finally {
+    db.close();
+    index.close();
+  }
+});
+
 function taskNotice(index: number, done: boolean, id: string = conversationId) {
   const sender = `${id}/task-${index}`;
   const content = done

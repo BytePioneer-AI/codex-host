@@ -110,7 +110,7 @@ CODEXHOST_TEST_SCOPE=platform npm run test:typescript -- \
 
 如需让用户手动获取新版、但不向现有安装推送更新提示，可从默认分支手动运行 `Release packages`，指定原 annotated tag 并启用 `github_prerelease`。此选项只将新建的 GitHub Release 标记为 Prerelease 且不设为 latest；npm dist-tag 仍由版本决定，稳定 SemVer 发布到 `latest`。现有更新检查只读取 GitHub 正式 latest Release，因此不会提示这个预览发行。它不修改已有 Release 的状态，也不移动标签；默认同样按 `skip_ci=true` 执行，需要 CI 校验时显式传 `skip_ci=false`。
 
-npm 发布受阻时，可从默认分支手动运行 `Release packages`，指定原 annotated tag 并启用 `skip_npm`。该模式跳过 npm 发布，仍从标签的固定提交构建安装包，保留全部版本和 Tag 校验，默认按 `skip_ci=true` 执行（需要 CI 校验时显式传 `skip_ci=false`），通过后只发布 GitHub Release。无需移动或重建标签；默认发布仍要求 npm 发布成功。
+安装包发布（`publish-release` 及随后的 R2 / CNB 同步）与 `publish-npm` 并行执行，不再阻塞等待 npm 官方源传播；客户端更新管理器会对 npm 安装用户通过当前配置的 npm registry 实际探测目标版本及对应平台包均已可装后再提示下载。npm 发布受阻时，仍可从默认分支手动运行 `Release packages`，指定原 annotated tag 并启用 `skip_npm`，跳过 npm 发布并保留全部版本、Tag 与构建校验后仅发布 GitHub Release，无需移动或重建标签。
 
 标签推送使用标签提交里的工作流定义，新校验不会追溯改写旧标签的发布逻辑。这不是不可绕过的权限控制；未设置分支、标签或发布环境保护。
 

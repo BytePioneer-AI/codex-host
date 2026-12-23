@@ -655,10 +655,8 @@ jobs:
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.package.result == 'success' &&
       needs.android-apk.result == 'success' && needs.relay-v2-binaries.result == 'success' &&
-      needs.prepare.outputs.npm_tag != 'test' &&
-      (needs.publish-npm.result == 'success' ||
-      (github.event_name == 'workflow_dispatch' && inputs.skip_npm && needs.publish-npm.result == 'skipped'))
-    needs: [prepare, package, android-apk, relay-v2-binaries, publish-npm]
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare, package, android-apk, relay-v2-binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: write

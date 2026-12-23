@@ -37,10 +37,11 @@ codexhost 只对接写 Session Format V4 的 DSH，最低版本为 `0.1.7-rc.1`�
 | `0.3.0-rc.1` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 登录 cookie 带设备信息、`models/catalog`、会话目录记真实路径、`workspace-root/change` 与 `action-cards/decision`、会话来源 `side` 与 `rewind`、授权提问的 `remember` |
 | `0.3.0-rc.2` | `3c8592f5417a5cb74e52832ac656260f3a3b58ee` | |
 | `0.3.0-rc.3` | `181d6850adc0aee018af2e4d66def7f42f23e3be` | Computer use 默认开启，其提问带由 DSH 执行的截止时间 `timeout` |
+| `0.3.0-rc.4` | `22a53e17f6b4c38096bfa655da76c46f2f9887b3` | [#2580](https://github.com/BytePioneer-AI/codex-host/pull/2580) 记录了真实 DSH 委派与适配器回归验证。 |
 
 - 版本门槛只拦低版本，不拦高版本。
-- `dsh --version` 必须输出单行规范 SemVer。低于 `0.1.7-rc.1` 的版本（包括 `0.1.7-alpha.*` 等更早的预发布）在启动托管 Web 前返回 `unsupported`：stage 为 `version`，不可重试。中英双语提示依次说明当前版本低于最低版本、列出上表十七个支持版本、说明高于 `0.3.0-rc.3` 的版本可以尝试连接但适配度可能有限，最后给出升级命令 `npm install -g @deepseek-ai/dsh@latest`。支持版本列表由 `generation-selector.ts` 维护；升级命令与首次安装、连接页的“更新 CLI”保持一致，跟随 npm `latest`，不因验证了 `next` 上的版本而切换安装渠道。
-- 不低于门槛但未验证的版本（例如以后的 `0.3.0` 正式版）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。设置 → 连接只列出十七个支持版本，并提示高于 `0.3.0-rc.3` 的版本可以尝试连接、但适配度可能有限。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*`，以及 `0.2.2-rc.5` 与 `0.3.0-rc.1` 之间的 `0.2.3-alpha.*`、`0.3.0-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
+- `dsh --version` 必须输出单行规范 SemVer。低于 `0.1.7-rc.1` 的版本（包括 `0.1.7-alpha.*` 等更早的预发布）在启动托管 Web 前返回 `unsupported`：stage 为 `version`，不可重试。提示显示当前版本、最低版本及对应安装来源的升级方式。
+- 不低于门槛但未验证的版本（例如以后的 `0.3.0` 正式版）按 V4 尝试。托管 Web、Remote、历史和流式数据仍逐项严格校验，不符合就明确失败。设置 → Agent 与引擎中的版本卡片按探测到的已安装版本精确匹配验证列表。连接状态独立显示。高级设置列出最低版本、最近验证版本和会话格式，并链接到本表。`0.2.0-rc.2` 与 `0.2.1-rc.1` 之间的 `0.2.1-alpha.*`、`0.2.1-rc.5` 与 `0.2.2-rc.1` 之间的 `0.2.2-alpha.*`，以及 `0.2.2-rc.5` 与 `0.3.0-rc.1` 之间的 `0.2.3-alpha.*`、`0.3.0-alpha.*` 不低于门槛，会按 V4 尝试，但未经验证。
 - 首次安装、安装指引及连接页的“更新 CLI”均跟随 npm `latest`；保留既有安装管理策略，不因协议合并重新固定版本。安装最新版不代表已验证兼容，连接仍须通过 V4 协议校验。截至 2026-12-16，`latest` 为 `0.3.0-rc.2`，`next` 为 `0.3.0-rc.3`（当天发布），`alpha` 为 `0.3.0-alpha.1`。
 - 旧 Session Ref 没有 locator（V0 时期）或带任意合法 SemVer locator（V3/V4 时期）时，都可以尝试恢复。Fork checkpoint 必须带 `v4-turn-end:` 前缀，且 locator 与当前 CLI 版本一致。
 

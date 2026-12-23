@@ -1,5 +1,7 @@
 import type { HarnessLaunchSettings } from "@codexhost/shared-contracts";
 import type { ConnectionListItem } from "./connection-row.js";
+import type { RendererConnectionDiagnostics } from "./connections-page.js";
+import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 
 export interface LaunchPathDraft {
@@ -10,7 +12,39 @@ export interface LaunchPathDraft {
 
 export type HarnessLaunchControls = ReturnType<typeof createHarnessLaunchControls>;
 
-export function createHarnessLaunchControls(
+export function appendHarnessLaunchControls(
+  body: HTMLElement,
+  messages: RendererSettingsMessages,
+  item: ConnectionListItem,
+  hostId: string,
+  diagnostics: RendererConnectionDiagnostics | null,
+  existing: HarnessLaunchControls | null,
+  compatibility: HTMLElement | null,
+): HarnessLaunchControls | null {
+  const agent = item.agentSnapshot?.agent;
+  const plugin = item.agentSnapshot?.plugin;
+  if (
+    hostId !== "local" ||
+    !agent ||
+    !plugin?.launchCommand ||
+    !diagnostics?.getLaunchSettings ||
+    !diagnostics.setLaunchSettings
+  )
+    return null;
+  const get = diagnostics.getLaunchSettings.bind(diagnostics);
+  const set = diagnostics.setLaunchSettings.bind(diagnostics);
+  const controls =
+    existing ??
+    createHarnessLaunchControls(body.ownerDocument, messages, agent, {
+      get: (id = agent) => get(hostId, id),
+      set: (path) => set(hostId, agent, path),
+    });
+  controls.showCompatibility(compatibility, plugin.links?.documentation, item);
+  body.append(controls.element);
+  return controls;
+}
+
+function createHarnessLaunchControls(
   document: Document,
   messages: RendererSettingsMessages,
   agent: string,
@@ -19,25 +53,38 @@ export function createHarnessLaunchControls(
     set(path: string | null): Promise<HarnessLaunchSettings>;
   },
 ) {
+  const dsh = agent === "deepseek-harness";
+  const zh = messages.locale === "zh-CN";
+  const advanced = dsh ? document.createElement("details") : null;
   const section = document.createElement("section");
   section.className = "settings-harness-launch";
   section.dataset.harnessLaunch = agent;
   const label = document.createElement("label");
-  label.textContent = messages.launchPathLabel;
+  const pathLabel = dsh ? (zh ? "DSH 启动路径" : "DSH launch path") : messages.launchPathLabel;
+  label.textContent = pathLabel;
   const input = document.createElement("input");
   input.type = "text";
   input.autocomplete = "off";
   input.spellcheck = false;
-  input.placeholder =
-    messages.locale === "zh-CN" ? "应用安装目录的绝对路径" : "Absolute installation directory";
-  input.setAttribute("aria-label", messages.launchPathLabel);
+  input.placeholder = dsh
+    ? zh
+      ? "桌面端安装目录或 dsh 命令的绝对路径"
+      : "Desktop folder or dsh CLI"
+    : zh
+      ? "应用安装目录的绝对路径"
+      : "Absolute installation directory";
+  input.setAttribute("aria-label", pathLabel);
   label.append(input);
   const help = document.createElement("p");
   const defaultHelp =
     messages.locale === "zh-CN"
       ? "填写插件对应应用的安装目录；清除后恢复自动发现。修改后需重启 codexhost。"
       : "Choose the application's installation directory; clear it to restore automatic discovery. Restart codexhost after changing it.";
-  help.textContent = defaultHelp;
+  help.textContent = dsh
+    ? zh
+      ? "自动发现失败或切换安装版本时填写。修改后重启 CodexHost 生效。"
+      : "Use an absolute path to fix detection or switch installations. Restart CodexHost to apply."
+    : defaultHelp;
   const actions = document.createElement("div");
   actions.className = "settings-harness-launch__actions";
   const save = document.createElement("button");
@@ -47,12 +94,18 @@ export function createHarnessLaunchControls(
   const reset = document.createElement("button");
   reset.type = "button";
   reset.className = "settings-command-button settings-command-button--secondary";
-  reset.textContent = messages.launchPathReset;
+  reset.textContent = dsh ? (zh ? "恢复默认路径" : "Reset path") : messages.launchPathReset;
   const status = document.createElement("p");
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
   actions.append(save, reset);
   section.append(label, help, actions, status);
+  const summary = advanced ? document.createElement("summary") : null;
+  if (advanced && summary) {
+    summary.className = "cursor-pointer text-xs font-medium py-1";
+    summary.textContent = zh ? "高级设置" : "Advanced settings";
+    advanced.append(summary, section);
+  }
 
   let draft: LaunchPathDraft | undefined;
   let savedPath: string | null = null;
@@ -66,10 +119,12 @@ export function createHarnessLaunchControls(
   });
   let busy = true;
   let loaded = false;
+  let loadFailed = false;
   const controls = () => {
     input.disabled = busy || !loaded;
     save.disabled = busy || !loaded || !input.value.trim();
-    reset.disabled = busy || !loaded || Boolean(draft);
+    reset.disabled =
+      busy || !loaded || Boolean(draft) || (dsh && savedPath === null && !loadFailed);
     if (agent !== "workbuddy" && agent !== "workbuddy-cn") return;
     if (guide && savedPath && savedPath === input.value && !draft && guide.path === savedPath) {
       help.textContent = messages.launchPathMismatch.replace("{target}", guide.name);
@@ -81,6 +136,18 @@ export function createHarnessLaunchControls(
     }
   };
   const show = (value: HarnessLaunchSettings) => {
+    if (advanced && summary) {
+      const mode = value.path
+        ? zh
+          ? "自定义路径"
+          : "Custom path"
+        : zh
+          ? "未指定路径"
+          : "No override";
+      summary.textContent = (zh ? "高级设置 · " : "Advanced settings · ") + mode;
+      if (value.restartRequired) advanced.open = true;
+    }
+    loadFailed = false;
     savedPath = value.path;
     input.value = value.path ?? "";
     status.textContent = value.restartRequired
@@ -119,6 +186,7 @@ export function createHarnessLaunchControls(
         draft = undefined;
       }
     } catch {
+      if (advanced) advanced.open = true;
       status.textContent = messages.launchPathSaveError;
     } finally {
       busy = false;
@@ -149,6 +217,8 @@ export function createHarnessLaunchControls(
       if (draft) return blockDraft(messages.launchPathCheckFailed);
       // Saving or resetting replaces unreadable settings without reading them first.
       loaded = true;
+      if (advanced) advanced.open = true;
+      loadFailed = true;
       status.textContent = messages.launchPathLoadError;
     })
     .finally(() => {
@@ -160,7 +230,31 @@ export function createHarnessLaunchControls(
       }
     });
   return {
-    element: section,
+    element: advanced ?? section,
+    showCompatibility(
+      notice: HTMLElement | null,
+      documentation: string | undefined,
+      item: ConnectionListItem,
+    ) {
+      if (!advanced || !summary) return;
+      if (item.error || item.availability === "notInstalled") advanced.open = true;
+      advanced.replaceChildren(summary, section);
+      if (!notice) return;
+      notice.className = "mt-3 whitespace-pre-line text-xs text-settings-muted";
+      if (documentation) {
+        const link = document.createElement("a");
+        link.href = documentation;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.className = "mt-2 flex items-center gap-1 text-settings-focus hover:underline";
+        link.append(
+          zh ? "查看完整验证记录" : "View verification history",
+          createRendererSettingsIcon("external-link", 12),
+        );
+        notice.append(link);
+      }
+      advanced.append(notice);
+    },
     updateGuide(
       item: ConnectionListItem,
       items: readonly ConnectionListItem[],

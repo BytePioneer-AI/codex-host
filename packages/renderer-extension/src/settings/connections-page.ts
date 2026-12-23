@@ -51,7 +51,7 @@ import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
 import {
-  createHarnessLaunchControls,
+  appendHarnessLaunchControls,
   type HarnessLaunchControls,
   type LaunchPathDraft,
 } from "./harness-launch-controls.js";
@@ -455,8 +455,8 @@ function renderConnectionInspector(
     body.append(error);
   }
   const notice = item.agentSnapshot?.plugin?.notice;
-  if (notice) {
-    const compatibility = document.createElement("p");
+  const compatibility = notice && document.createElement("p");
+  if (notice && compatibility) {
     compatibility.className = "settings-connection-compatibility";
     compatibility.textContent = notice[messages.locale] ?? notice.en;
     body.append(compatibility);
@@ -592,28 +592,27 @@ function renderConnectionInspector(
           });
       });
       body.append(open);
+      if (item.agentSnapshot?.agent === "deepseek-harness") {
+        const hint = document.createElement("p");
+        hint.className = "settings-connection-compatibility";
+        hint.textContent =
+          messages.locale === "zh-CN"
+            ? "桌面端与 Web 的模型服务配置相互独立。缺少模型时，请在 Web 中配置。"
+            : "Desktop and Web use separate provider settings. If models are missing, configure them in Web.";
+        body.append(hint);
+      }
     }
   }
 
-  let launchControls: HarnessLaunchControls | null = null;
-  const agent = item.agentSnapshot?.agent;
-  const getLaunchSettings = diagnostics?.getLaunchSettings?.bind(diagnostics);
-  const setLaunchSettings = diagnostics?.setLaunchSettings?.bind(diagnostics);
-  if (
-    hostId === "local" &&
-    agent &&
-    item.agentSnapshot?.plugin?.launchCommand &&
-    getLaunchSettings &&
-    setLaunchSettings
-  ) {
-    launchControls =
-      existingLaunchControls ??
-      createHarnessLaunchControls(document, messages, agent, {
-        get: (id = agent) => getLaunchSettings(hostId, id),
-        set: (path) => setLaunchSettings(hostId, agent, path),
-      });
-    body.append(launchControls.element);
-  }
+  const launchControls = appendHarnessLaunchControls(
+    body,
+    messages,
+    item,
+    hostId,
+    diagnostics,
+    existingLaunchControls,
+    compatibility ?? null,
+  );
   inspector.append(body);
   return launchControls;
 }

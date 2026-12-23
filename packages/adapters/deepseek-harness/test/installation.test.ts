@@ -77,6 +77,7 @@ describe("DeepSeek installation", () => {
     mocks.update.mockImplementation(async () => mocks.run.mockResolvedValue("0.2.4"));
     await expect(installation("update", "0.2.4")).resolves.toMatchObject({
       currentVersion: "0.2.4",
+      notice: { en: expect.stringContaining("not verified") },
       updateAvailable: false,
     });
     expect(mocks.update).toHaveBeenCalledExactlyOnceWith("0.2.4");
@@ -261,6 +262,15 @@ describe("DeepSeek installation", () => {
         "zh-CN": expect.stringContaining("DeepSeek Harness"),
       },
       message: expect.stringContaining("DeepSeek Harness desktop app"),
+    });
+    expect((await installation("check")).notice?.["zh-CN"]).toContain("已验证");
+    mocks.run.mockResolvedValue("0.3.0-alpha.1");
+    await expect(installation("check")).resolves.toMatchObject({
+      notice: {
+        en: expect.stringContaining("not verified"),
+        "zh-CN": expect.stringContaining("尚未验证"),
+      },
+      canUpdate: false,
     });
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(mocks.npm).not.toHaveBeenCalled();

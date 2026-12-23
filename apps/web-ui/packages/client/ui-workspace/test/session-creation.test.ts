@@ -240,6 +240,7 @@ function createHarness(options?: {
   ctx.provide(
     "layout" as never,
     {
+      panelInfo: createSnapshotStore({ activePanelId: null }),
       beginNavigation: () => {
         navController.abort();
         navController = new AbortController();

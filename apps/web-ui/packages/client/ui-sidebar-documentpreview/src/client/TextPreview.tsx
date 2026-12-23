@@ -6,10 +6,11 @@
  * through its face. Local text/Markdown/code files up to 2 MiB also support
  * switching between Preview and inline Edit with optimistic-lock saves.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import clsx from "clsx";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
   InjectFace,
   PropsLocale,
@@ -46,7 +47,11 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { pathPartsOf, relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-path";
 import type { TextInjected } from "./face.ts";
-import { deliverPreviewSelection, resolvePreviewSelectionLineRange } from "./preview-selection.ts";
+import {
+  deliverPreviewSelection,
+  resolvePreviewSelectionLineRange,
+  type PreviewPanelComposer,
+} from "./preview-selection.ts";
 import {
   directoryPathFromFailure,
   emptyFailureRecourse,
@@ -142,6 +147,8 @@ function scrollRatioOf(element: HTMLElement | null): number {
 }
 
 const EMPTY_EDIT_SESSION = createEditSession();
+const noPanel = () => null;
+const subscribeNone = () => () => {};
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -269,11 +276,8 @@ function isMacPlatform(): boolean {
 
 /** Private registration inputs; the framework binds the registry source to useDocumentPreviews. */
 export interface TextPreviewInjected extends TextInjected {
-  readonly openExternal: (
-    sessionId: import("@deepseek-ai/dsh-session/types").SessionId,
-    path: string,
-    signal: AbortSignal,
-  ) => Promise<void>;
+  readonly panelComposer?: PreviewPanelComposer | undefined;
+  readonly openExternal: (sessionId: SessionId, path: string, signal: AbortSignal) => Promise<void>;
   readonly writeFile: WriteWorkspaceFile;
   readonly readAllBytes: ReadDocumentBytes;
   readonly hooks: {
@@ -320,7 +324,12 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     writeFile,
     readAllBytes,
     inputActions,
+    panelComposer,
   } = props;
+  const owner = useSyncExternalStore(
+    panelComposer?.subscribe ?? subscribeNone,
+    panelComposer?.getSnapshot ?? noPanel,
+  );
   const { tab } = useTabInfo();
   const { navigation, signal } = tab;
   const meta = useResource<"file">(tab.contentId);
@@ -807,9 +816,10 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
         filePath: previewFilePath,
         range: lineRange,
         inputActions,
+        destination: panelComposer && { composer: panelComposer, owner, sessionId: file.sessionId },
       });
     },
-    [previewFilePath, fullText, inputActions],
+    [previewFilePath, fullText, inputActions, panelComposer, owner, file.sessionId],
   );
   const previewTextBytes = useMemo(
     () => (previewText !== undefined ? utf8ByteLength(previewText) : undefined),
@@ -2009,7 +2019,14 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
       {unsavedModal}
       {selectionEnabled && (
         <SelectionActions
-          key={`${tab.id}:${selected.id}`}
+          key={JSON.stringify({
+            tab: tab.id,
+            content: tab.contentId,
+            renderer: selected.id,
+            owner,
+          })}
+          // Above fullscreen panes (40), floating files (60) and preview chat (80), below menus.
+          portalZIndex={90}
           labels={selectionLabels}
           onAdd={handleSelectionAdd}
           container={bodyRef}

@@ -16,6 +16,7 @@ import {
   IconChevronDownOutlineRegular,
   IconCloseFillRegular,
   Menu,
+  bindCapsLockTextarea,
   observeComposition,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -302,8 +303,10 @@ export function SideChatComposer({
   useEffect(() => {
     if (typeof document === "undefined") return;
     const observer = observeComposition(document);
+    const unbind = textareaRef.current ? bindCapsLockTextarea(textareaRef.current) : undefined;
     compositionRef.current = observer;
     return () => {
+      unbind?.();
       observer.dispose();
       compositionRef.current = null;
     };
@@ -568,12 +571,12 @@ export function SideChatComposer({
         setDragActive(false);
       }}
       onDrop={(event) => {
+        setDragActive(false);
         const files = Array.from(event.dataTransfer.files);
         // Only a file drop is taken over; text dropped into the input keeps the browser's insertion.
         if (files.length === 0) return;
         event.preventDefault();
         event.stopPropagation();
-        setDragActive(false);
         enqueueImages(files);
       }}
     >

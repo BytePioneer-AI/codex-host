@@ -4,27 +4,10 @@
  * and records that it was shown, so it never appears again whatever the user picks.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Star } from "lucide-react";
 import { Button, IconCloseOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./ExtensionStarBackfillCard.module.css";
-
-function StarIcon({ size = 16 }: { readonly size?: number }): ReactNode {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <polygon points="12 2.75 14.95 8.73 21.55 9.69 16.77 14.35 17.9 20.92 12 17.82 6.1 20.92 7.23 14.35 2.45 9.69 9.05 8.73 12 2.75" />
-    </svg>
-  );
-}
 
 type Props = PropsLocale<"codexhostImport"> & {
   /** Installed plugin repositories not starred yet; the card renders only when this is > 0. */
@@ -89,7 +72,7 @@ export function ExtensionStarBackfillCard({
     >
       <div className={css.header}>
         <span className={css.icon} aria-hidden="true">
-          <StarIcon size={18} />
+          <Star size={16} strokeWidth={1.7} />
         </span>
         <h2 id="extension-star-backfill-title" className={css.title}>
           {t("extensions.starBackfill.title")}
@@ -117,18 +100,14 @@ export function ExtensionStarBackfillCard({
           {t("extensions.starBackfill.dismiss")}
         </Button>
         <Button
-          variant="primary"
+          variant="tinted"
           size="sm"
           disabled={starring}
           aria-busy={starring}
+          icon={<Star size={14} strokeWidth={1.7} aria-hidden="true" />}
           onClick={() => void handleStar()}
         >
-          <span className={css.primaryLabel}>
-            <StarIcon size={14} />
-            <span>
-              {t(starring ? "extensions.starBackfill.starring" : "extensions.starBackfill.star")}
-            </span>
-          </span>
+          {t(starring ? "extensions.starBackfill.starring" : "extensions.starBackfill.star")}
         </Button>
       </div>
     </section>

@@ -30,7 +30,12 @@ export { sanitizeDiagnosticTail, filterAmbientNodeWarnings } from "./diagnostics
 export { redactDiagnosticSecrets } from "./diagnostic-redaction.js";
 export { validateHostQuestionResponse } from "./question.js";
 export { unsupportedSteer } from "./steer.js";
-export { hostDerivedUsageFields, parseHostUsage, parseHostUsageRequest } from "./usage.js";
+export {
+  hostDerivedUsageFields,
+  nativeUsageForPublication,
+  parseHostUsage,
+  parseHostUsageRequest,
+} from "./usage.js";
 export type {
   HostUsage,
   HostUsageCostSource,

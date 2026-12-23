@@ -99,7 +99,7 @@ async function writePluginManifestAndIcon(root, manifest, outputRoot) {
   );
 }
 
-function collectReachableInputs(metafile, entryKey) {
+function collectReachableInputs(metafile, entryKey, includeDynamic = true) {
   const outputs = metafile.outputs ?? {};
   const visited = new Set();
   const queue = [entryKey];
@@ -112,6 +112,7 @@ function collectReachableInputs(metafile, entryKey) {
     if (!output) continue;
     for (const input of Object.keys(output.inputs ?? {})) inputs.add(input);
     for (const imported of output.imports ?? []) {
+      if (!includeDynamic && imported.kind === "dynamic-import") continue;
       if (!imported.external && imported.path && Object.hasOwn(outputs, imported.path)) {
         queue.push(imported.path);
       }
@@ -241,7 +242,11 @@ export async function buildSharedHarnessPlugins({
     const inputs = collectReachableInputs(result.metafile, entryKey);
     const runtimePackages = auditMetafileInputs(inputs, allowedRuntimePackages);
     await writePluginManifestAndIcon(root, manifest, path.join(outputRoot, manifest.id));
-    audits.push({ id: manifest.id, inputs, runtimePackages });
+    const eagerRuntimePackages = auditMetafileInputs(
+      collectReachableInputs(result.metafile, entryKey, false),
+      allowedRuntimePackages,
+    );
+    audits.push({ id: manifest.id, inputs, runtimePackages, eagerRuntimePackages });
   }
   return audits;
 }

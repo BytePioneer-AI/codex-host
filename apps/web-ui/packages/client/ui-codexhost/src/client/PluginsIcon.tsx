@@ -12,7 +12,7 @@ export function PluginsIcon({
 }: Pick<SidebarPanelIconOwnerProps, "size"> & { updateAvailable?: boolean }) {
   return (
     <span className={css.icon} data-update-available={updateAvailable || undefined}>
-      <Blocks size={size <= 16 ? 15 : 17} strokeWidth={1.7} aria-hidden="true" />
+      <Blocks size={size <= 16 ? 16 : 17} strokeWidth={1.85} aria-hidden="true" />
       {updateAvailable ? <span className={css.badge} aria-hidden="true" /> : null}
     </span>
   );

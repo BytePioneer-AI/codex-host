@@ -13,6 +13,24 @@ export interface RemoteWorkspaceHost {
 export function remoteWorkspaceId(hostId: string, projectId: string | null): string {
   return remotePeerWorkspaceId(hostId, projectId);
 }
+export function remoteWorkspaceHostId(workspaceId: string): string | undefined {
+  if (!workspaceId.startsWith("remote-workspace:")) return undefined;
+  const payload = workspaceId.slice("remote-workspace:".length);
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      parsed[0]
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    /* Non-base64url remote workspace IDs have no encoded hostId. */
+  }
+  return undefined;
+}
 export function remoteHostDisplayName(
   host: Pick<RemoteWorkspaceHost, "hostId" | "displayName">,
 ): string {

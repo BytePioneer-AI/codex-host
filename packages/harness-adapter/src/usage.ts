@@ -1,6 +1,8 @@
 import { composerIndicatorsSchema, type ThreadUsageSnapshot } from "@codexhost/shared-contracts";
 
 export interface HostUsage {
+  /** Adapter-only: cumulative tokens are authoritatively unknown; do not restore saved totals. */
+  tokenUsageUnknown?: true;
   composerIndicators?: ThreadUsageSnapshot["composerIndicators"];
   inputTokens?: number;
   cachedInputTokens?: number;
@@ -83,6 +85,7 @@ const percentFields = [
 ] as const satisfies ReadonlyArray<keyof HostUsage>;
 
 const usageFields = new Set<keyof HostUsage>([
+  "tokenUsageUnknown",
   ...tokenFields,
   ...safeIntegerFields,
   ...percentFields,
@@ -106,6 +109,22 @@ export function parseHostUsage(value: unknown): HostUsage {
   if (!isRecord(value)) throw new Error("Harness Usage must be an object");
   const keys = Object.keys(value);
   if (keys.length === 0) throw new Error("Harness Usage must contain a reliable field");
+  if (value.tokenUsageUnknown !== undefined && value.tokenUsageUnknown !== true) {
+    throw new Error("Harness Usage 'tokenUsageUnknown' must be true when present");
+  }
+  if (
+    value.tokenUsageUnknown === true &&
+    [
+      "inputTokens",
+      "cachedInputTokens",
+      "cacheWriteInputTokens",
+      "outputTokens",
+      "reasoningOutputTokens",
+      "totalTokens",
+    ].some((field) => value[field] !== undefined)
+  ) {
+    throw new Error("Unknown cumulative token usage cannot contain token totals");
+  }
   for (const key of keys) {
     if (!usageFields.has(key as keyof HostUsage)) {
       throw new Error(`Harness Usage contains unknown field '${key}'`);
@@ -234,6 +253,29 @@ export function parseHostUsage(value: unknown): HostUsage {
     return { ...value, ...indicators, unpricedModels: [...models] } as HostUsage;
   }
   return { ...value, ...indicators } as HostUsage;
+}
+
+/** A validated native fallback for publication, excluding Adapter-only and Host-derived facts. */
+export function nativeUsageForPublication(native: HostUsage | null): HostUsage | null {
+  if (native === null) {
+    return null;
+  }
+  const usage = Object.fromEntries(
+    Object.entries(native).filter(
+      ([field]) =>
+        field !== "tokenUsageUnknown" &&
+        field !== "sessionCacheUsage" &&
+        !(hostDerivedUsageFields as readonly string[]).includes(field),
+    ),
+  );
+  if (Object.keys(usage).length === 0) {
+    return null;
+  }
+  try {
+    return parseHostUsage(usage);
+  } catch {
+    return null;
+  }
 }
 
 /**

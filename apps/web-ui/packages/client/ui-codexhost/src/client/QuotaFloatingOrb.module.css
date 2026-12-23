@@ -110,7 +110,6 @@
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  transition: padding 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dock[data-edge="right"] {
@@ -590,10 +589,6 @@
   overflow: hidden;
   padding: 12px 13px;
   border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 14px;
-  background: var(--dsw-specific-menu);
-  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
-  backdrop-filter: var(--dsw-menu-backdrop-filter);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   box-shadow: var(--dsw-elevation-prominent);
   color: var(--dsw-alias-label-primary);

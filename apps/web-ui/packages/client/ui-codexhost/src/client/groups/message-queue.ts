@@ -71,6 +71,8 @@ export interface GroupQueuedMessage {
   readonly attachments: readonly GroupAttachment[];
   readonly annotations: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number | undefined;
+  readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
   readonly private?: boolean | undefined;
   readonly createdAt: number;
   readonly sending?: boolean | undefined;
@@ -84,6 +86,8 @@ export interface GroupQueuedMessageInput {
   readonly attachments?: readonly GroupAttachment[] | undefined;
   readonly annotations?: readonly GroupDraftAnnotation[] | undefined;
   readonly replyToSeq?: number | undefined;
+  readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
   readonly private?: boolean | undefined;
 }
 
@@ -120,12 +124,22 @@ type WaitRoom = Pick<
 export function evaluateGroupMessageWaitState(input: {
   readonly room: WaitRoom;
   readonly content: string;
+  readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly recentlyAwakenedMemberIds?: ReadonlySet<string> | undefined;
 }): GroupMessageWaitEvaluation {
-  const { room, content, sessionList, sessionStatuses, recentlyAwakenedMemberIds } = input;
-  const target = deriveGroupComposerReplyTarget({ room, content });
+  const {
+    room,
+    content,
+    replyToMemberId,
+    replyWake,
+    sessionList,
+    sessionStatuses,
+    recentlyAwakenedMemberIds,
+  } = input;
+  const target = deriveGroupComposerReplyTarget({ room, content, replyToMemberId, replyWake });
   if (target.members.length === 0) {
     return { target, waitingMembers: [], readyMembers: [], shouldQueue: false };
   }
@@ -400,6 +414,8 @@ export class GroupMessageQueueStore {
       attachments: input.attachments ? [...input.attachments] : [],
       annotations: input.annotations ? [...input.annotations] : [],
       ...(input.replyToSeq === undefined ? {} : { replyToSeq: input.replyToSeq }),
+      ...(input.replyToMemberId === undefined ? {} : { replyToMemberId: input.replyToMemberId }),
+      ...(input.replyWake === false ? { replyWake: false } : {}),
       ...(input.private === true ? { private: true } : {}),
       createdAt: Date.now(),
       sending: false,

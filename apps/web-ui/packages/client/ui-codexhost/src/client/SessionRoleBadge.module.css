@@ -1,20 +1,36 @@
 .roleBadge {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 84px;
-  padding: 0;
-  border-radius: 0;
+  max-width: 76px;
+  padding: 1px 6px;
+  border-radius: var(--dsw-radius-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
   line-height: 15px;
-  font-weight: 400;
-  color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 90%, transparent);
-  background: transparent;
+  font-weight: 500;
+  color: color-mix(
+    in srgb,
+    var(--role-accent, var(--dsw-alias-label-tertiary)) 55%,
+    var(--dsw-alias-label-primary)
+  );
+  background: color-mix(
+    in srgb,
+    var(--role-accent, var(--dsw-alias-label-tertiary)) 12%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent)
+  );
 }
 
 :global(body[data-ds-dark-theme]) .roleBadge {
-  color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 92%, transparent);
-  background: transparent;
+  color: color-mix(
+    in srgb,
+    var(--role-accent, var(--dsw-alias-label-tertiary)) 58%,
+    var(--dsw-alias-label-primary)
+  );
+  background: color-mix(
+    in srgb,
+    var(--role-accent, var(--dsw-alias-label-tertiary)) 18%,
+    color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent)
+  );
 }

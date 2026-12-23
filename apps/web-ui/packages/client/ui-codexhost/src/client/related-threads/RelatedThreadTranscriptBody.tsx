@@ -252,12 +252,14 @@ export function RelatedThreadTranscriptBody({
   target,
   snapshot,
   store,
+  onBringToMain,
   renderSlot,
   t,
 }: {
   readonly target: RelatedThreadTarget;
   readonly snapshot: RelatedViewerSnapshot;
   readonly store: RelatedThreadsStore;
+  readonly onBringToMain?: ((text: string) => boolean) | undefined;
   readonly renderSlot: PropsRenderSlots<"conversation.chat.readonly">["renderSlot"];
   readonly t: PropsLocale<typeof RELATED_THREADS_LOCALE_NS>["t"];
 }): ReactNode {
@@ -488,6 +490,7 @@ export function RelatedThreadTranscriptBody({
         turnTimes: assembled.turnTimes,
         turnChanges: assembled.turnChanges,
         loadTurnDiffs,
+        ...(onBringToMain !== undefined ? { bringToMain: onBringToMain } : {}),
         loadImage,
         topBanner,
         hasOlder: snapshot.hasOlder,

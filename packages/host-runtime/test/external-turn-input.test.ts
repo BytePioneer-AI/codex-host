@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   externalTurnInputText,
   isInputlessInterruptedTaskResume,
+  resolveExternalTurnInput,
 } from "../src/external-turn-input.js";
 
 const path = "C:\\图片\\screen shot.png";
@@ -141,4 +142,63 @@ describe("External Turn input normalization", () => {
       false,
     );
   });
+
+  it("extracts toolOutput as a text input item only when params.input is empty and toolOutput is valid", () => {
+    const xml =
+      "<codex_delegation>\n  <source_thread_id>src-1</source_thread_id>\n  <input>hi &lt;world&gt;</input>\n</codex_delegation>";
+    expect(
+      resolveExternalTurnInput({
+        input: [],
+        toolOutput: {
+          name: "send_message_to_thread",
+          namespace: "codex_app",
+          output: xml,
+          retain: true,
+        },
+      }),
+    ).toEqual([text(xml)]);
+    expect(
+      resolveExternalTurnInput({
+        input: [],
+        toolOutput: { name: "create_thread", output: "plain text message" },
+      }),
+    ).toEqual([text("plain text message")]);
+    expect(
+      resolveExternalTurnInput({
+        input: [text("explicit")],
+        toolOutput: { name: "send_message_to_thread", output: "ignored" },
+      }),
+    ).toEqual([text("explicit")]);
+    expect(
+      resolveExternalTurnInput({
+        input: [text("   ")],
+        toolOutput: { name: "send_message_to_thread", output: "ignored" },
+      }),
+    ).toEqual([text("   ")]);
+  });
+
+  it.each(
+    [
+      undefined,
+      null,
+      "raw string",
+      {},
+      { output: "missing name" },
+      { name: "   ", output: "blank name" },
+      { name: "send_message_to_thread", output: "" },
+      { name: "send_message_to_thread", output: "  \n " },
+      { name: "send_message_to_thread", output: 123 },
+      { name: "send_message_to_thread", namespace: 123, output: "bad namespace" },
+      { name: "send_message_to_thread", retain: "yes", output: "bad retain" },
+    ].map((toolOutput) => ({ toolOutput })),
+  )(
+    "does not accept malformed or empty toolOutput when input is empty: $toolOutput",
+    ({ toolOutput }) => {
+      const resolved = resolveExternalTurnInput({ input: [], toolOutput });
+      expect(resolved).toEqual([]);
+      expect(() => externalTurnInputText(resolved)).toThrow(
+        "External input must be a non-empty array",
+      );
+    },
+  );
 });

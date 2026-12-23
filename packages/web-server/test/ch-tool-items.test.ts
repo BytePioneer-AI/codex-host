@@ -166,6 +166,47 @@ it("shows CH MCP tool calls and web searches as named DSH tool calls", () => {
   assert.equal(results[2]?.isError, false);
 });
 
+it("points to the official Codex Desktop beside the native browser host error", () => {
+  const view = new ChThreadView(thread(), "codex", () => {});
+  view.update(
+    thread([
+      {
+        id: "browser-1",
+        type: "mcpToolCall",
+        server: "cua_repl",
+        tool: "js",
+        status: "failed",
+        arguments: {},
+        result: null,
+        error: { message: "The browser access host is unavailable" },
+      },
+      {
+        id: "browser-2",
+        type: "mcpToolCall",
+        server: "cua_repl",
+        tool: "js",
+        status: "failed",
+        arguments: {},
+        result: null,
+        error: { message: "The browser extension is not connected" },
+      },
+    ]),
+  );
+  const results = view.log.events
+    .filter((entry) => entry.type === "tool/result")
+    .map((entry) => {
+      const message = (entry.data as { message: { content: unknown; isError: boolean } }).message;
+      return { content: JSON.stringify(message.content), isError: message.isError };
+    });
+  assert.match(results[0]?.content ?? "", /The browser access host is unavailable/u);
+  assert.match(results[0]?.content ?? "", /Settings → General → Open official Codex Desktop/u);
+  assert.equal(results[0]?.isError, true);
+  assert.match(results[1]?.content ?? "", /browser extension is not connected/u);
+  assert.doesNotMatch(results[1]?.content ?? "", /Settings → General/u);
+  const original = view.thread.turns[0]?.items[1] as { error?: { message?: string } } | undefined;
+  assert.equal(original?.error?.message, "The browser access host is unavailable");
+});
+
 it("completes a live CH web search row while its Turn is still running", () => {
   const view = new ChThreadView(thread(), "claude-code", () => {});
   view.update(

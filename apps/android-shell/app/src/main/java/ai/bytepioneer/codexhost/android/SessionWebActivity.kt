@@ -8,15 +8,14 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.http.SslCertificate
 import android.net.http.SslError
-import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.DecelerateInterpolator
+import android.webkit.ClientCertRequest
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -41,8 +40,10 @@ import androidx.lifecycle.lifecycleScope
 import ai.bytepioneer.codexhost.android.core.AuthResult
 import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
+import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
 import ai.bytepioneer.codexhost.android.core.NetworkLossAction
 import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.RelayTransportPolicy
 import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
 import ai.bytepioneer.codexhost.android.core.SessionAuthRecovery
@@ -54,9 +55,6 @@ import ai.bytepioneer.codexhost.android.core.WebChromeThemeSessionState
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
-import java.io.ByteArrayInputStream
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -106,6 +104,37 @@ internal class SessionWebActivity : NativeActivity() {
         }
     }
 
+    private inner class AndroidHapticsBridge(
+        private val ownerWebView: WebView,
+    ) {
+        @JavascriptInterface
+        fun impact(style: String?) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && web === ownerWebView) {
+                    MobileHaptics.impact(ownerWebView, style)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun selection() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && web === ownerWebView) {
+                    MobileHaptics.selection(ownerWebView)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun notification(type: String?) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && web === ownerWebView) {
+                    MobileHaptics.notification(ownerWebView, type)
+                }
+            }
+        }
+    }
+
     private val uploads = AttachmentPicker(this) { tell(R.string.picker_error) }
     private val pendingAudioPermissionRequests = mutableListOf<PermissionRequest>()
     private var pendingAudioPermissionWebView: WebView? = null
@@ -136,7 +165,11 @@ internal class SessionWebActivity : NativeActivity() {
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val networkListener = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = runOnUiThread {
-            if (!isFinishing && !isDestroyed) maybeAutoReconnectOnNetwork()
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (origin?.secure == true && sessionState == SessionState.CONNECTED && !failed && !revoked) {
+                followConnectedHost()
+            }
+            maybeAutoReconnectOnNetwork()
         }
 
         override fun onLost(network: Network) = runOnUiThread {
@@ -173,6 +206,7 @@ internal class SessionWebActivity : NativeActivity() {
     private var revoked = false
     private var opened = false
     private var deleting = false
+    private var deferredClick: Intent? = null
     private var checkingUpdate = false
     @Volatile
     private var bridgeMounted = false
@@ -182,6 +216,9 @@ internal class SessionWebActivity : NativeActivity() {
     private var coverActive = true
     private val chromeThemeState = WebChromeThemeSessionState()
     private var themeSyncScriptInstalled = false
+    private var mobileBridgeShimInstalled = false
+    private var relayTransportBridge: NativeRelayTransportBridge? = null
+    private var wentToBackground = false
     private lateinit var id: String
     private lateinit var rootContainer: View
     private lateinit var fallbackPillBar: View
@@ -200,10 +237,12 @@ internal class SessionWebActivity : NativeActivity() {
     private var origin: Origin? = null
     private var activeRelayV2: RelayV2Profile? = null
     private var activeRelayOrigin: Origin? = null
+    private var clientCertJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         id = intent.getStringExtra(EXTRA_ID).orEmpty()
+        if (TaskNotifications.current != null && TaskNotifications.current != id) TaskNotifications.follow(this, null)
         setContentView(R.layout.activity_session_web)
 
         rootContainer = findViewById(R.id.rootContainer)
@@ -263,13 +302,51 @@ internal class SessionWebActivity : NativeActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
+        if (deleting) {
+            if (intent.data?.scheme == "codexhost") deferredClick = intent
+            return
+        }
+        handleHostIntent(intent)
+    }
+
+    private fun handleHostIntent(intent: Intent) {
         val targetId = intent.getStringExtra(EXTRA_ID).orEmpty()
-        if (targetId.isNotBlank()) switchToHost(targetId)
+        if (targetId.isBlank() || runCatching { store.get(targetId) }.getOrNull() == null) return
+        setIntent(intent)
+        switchToHost(targetId)
+    }
+
+    private val notifications = NotificationBridge(this) {
+        !coverActive && !failed && !revoked && web?.isVisible == true
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        notifications.refresh()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (wentToBackground) {
+            wentToBackground = false
+            relayTransportBridge?.onResumeAfterBackground()
+        }
+    }
+
+    override fun onStop() {
+        wentToBackground = true
+        super.onStop()
+    }
+
+    override fun onPause() {
+        notifications.pause()
+        super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        notifications.resume(id)
+        if (sessionState == SessionState.CONNECTED && !failed && !revoked) followConnectedHost()
         refreshHostUi()
         if (reconnectOnResume && !revoked) {
             reconnectOnResume = false
@@ -317,14 +394,34 @@ internal class SessionWebActivity : NativeActivity() {
             }
     }
 
+    private fun followConnectedHost() {
+        if (!notifications.resumed) return
+        val allowed = origin?.let { it.secure || ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy.isPrivateOrLoopback(it) } == true
+        TaskNotifications.follow(this, id.takeIf { activeRelayV2 == null && allowed })
+    }
+
     private fun refreshHostUi() {
         updateHostNameCache()
         if (switcherSheet.isShowing) switcherSheet.refresh()
     }
 
+    private fun clearNotificationTarget() {
+        intent.data = null
+        intent.removeExtra(DirectNotificationService.SESSION)
+        intent.removeExtra(DirectNotificationService.ROOM)
+    }
+
     private fun switchToHost(targetId: String) {
         switcherSheet.dismiss()
-        if (targetId == id && !revoked && !failed) return
+        if (targetId == id && !revoked && !failed) {
+            if (intent.data?.scheme != "codexhost") return
+            if (notifications.open(intent)) {
+                if (!notifications.supportsReceipt) clearNotificationTarget()
+                return
+            }
+        }
+        if (targetId != id && intent.getStringExtra(EXTRA_ID) != targetId) clearNotificationTarget()
+        if (notifications.resumed) notifications.resume(targetId)
         connection?.cancel()
         connection = null
         fallbackJob?.cancel()
@@ -335,6 +432,10 @@ internal class SessionWebActivity : NativeActivity() {
         if (networkConfigured) {
             runCatching { BrowserBoundary.block(proxyOwner, uiExecutor) }
             networkConfigured = false
+        }
+        if (targetId != id) {
+            MobileHaptics.impact(rootContainer, "light")
+            TaskNotifications.follow(this, null)
         }
         id = targetId
         intent.putExtra(EXTRA_ID, targetId)
@@ -380,6 +481,9 @@ internal class SessionWebActivity : NativeActivity() {
                 if (relayV2 != null && relayOrigin == null) {
                     return@launch showError(R.string.storage_error, false)
                 }
+                if (!selected.secure && relayV2 == null) {
+                    TaskNotifications.httpNetworks.remember(id, connectivity?.activeNetwork)
+                }
                 origin = selected
                 activeRelayV2 = relayV2
                 activeRelayOrigin = relayOrigin
@@ -391,7 +495,7 @@ internal class SessionWebActivity : NativeActivity() {
                 if (relayV2 == null) {
                     val cookies = BrowserBoundary.cookiesFor(id)
                     val hasCookie = cookies.getCookie(selected.address).orEmpty().split(';').any { part ->
-                        part.substringBefore('=').trim() == selected.cookieName && part.substringAfter('=', "").isNotEmpty()
+                        selected.matchesCookieName(part.substringBefore('=').trim()) && part.substringAfter('=', "").isNotEmpty()
                     }
                     if (!hasCookie || forceRefresh) {
                         when (val auth = withContext(Dispatchers.IO) { AuthSessionClient().login(selected, token) }) {
@@ -431,7 +535,12 @@ internal class SessionWebActivity : NativeActivity() {
                 if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
                 val browser = web ?: createWebView(selected, relayV2, relayOrigin)
                 val targetUrl = relayV2?.buildUrl(selected, key = token, name = stored.profile.name)
-                    ?: selected.url.toString()
+                    ?: ai.bytepioneer.codexhost.android.core.DirectEvents.destination(
+                        selected,
+                        intent.getStringExtra(DirectNotificationService.SESSION),
+                        intent.getStringExtra(DirectNotificationService.ROOM),
+                        notifications.beginDelivery(intent),
+                    ).toString()
                 browser.loadUrl(targetUrl)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -457,6 +566,7 @@ internal class SessionWebActivity : NativeActivity() {
         BrowserBoundary.attachProfile(view, id)
         BrowserBoundary.installCompatPolyfills(view, selected)
         themeSyncScriptInstalled = BrowserBoundary.installThemeSync(view, selected)
+        mobileBridgeShimInstalled = BrowserBoundary.installMobileBridgeShim(view, selected)
         BrowserBoundary.cookiesFor(id).setAcceptThirdPartyCookies(view, false)
         view.settings.apply {
             javaScriptEnabled = true
@@ -467,7 +577,25 @@ internal class SessionWebActivity : NativeActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
         }
-        view.addJavascriptInterface(AndroidHostSwitcherBridge(view, themeGeneration), BRIDGE_NAME)
+        notifications.install(view, selected, { web === view }, ::clearNotificationTarget)
+        val hostSwitcherBridge = AndroidHostSwitcherBridge(view, themeGeneration)
+        view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.HOST_SWITCHER_BRIDGE_NAME)
+        if (!mobileBridgeShimInstalled) {
+            view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.MOBILE_HOST_SWITCHER_BRIDGE_NAME)
+        }
+        view.addJavascriptInterface(AndroidHapticsBridge(view), NativeBridgeScript.HAPTICS_NATIVE_BRIDGE_NAME)
+        if (RelayTransportPolicy.shouldExposeBridge(selected, relayV2 != null)) {
+            val bridge = NativeRelayTransportBridge(
+                entryOrigin = selected,
+                pairedRelayOrigin = relayOrigin,
+                pairedRelayPin = relayV2?.pin,
+            )
+            if (bridge.install(view) { web === view && !failed }) {
+                relayTransportBridge = bridge
+            } else {
+                bridge.destroy()
+            }
+        }
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
@@ -563,19 +691,31 @@ internal class SessionWebActivity : NativeActivity() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
             blockForeignRequest(request, selected, extraSubresourceOrigins)
 
+        override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+            if (view === web) {
+                notifications.reset()
+            }
+        }
+
         override fun onPageCommitVisible(view: WebView, url: String) {
             if (web !== view || failed || Origin.parse(url) != selected) return
             authRecovery = authRecovery.onPageVisible(SystemClock.elapsedRealtime())
             retryWhenOnline = false
             reconnectOnResume = false
             sessionState = SessionState.CONNECTED
+            followConnectedHost()
             updatePillStatusDot()
             coverActive = false
             view.isVisible = true
+            if (!opened && !switcherSheet.isShowing) view.requestFocus()
+            notifications.refresh()
             revealWebViewOverCover()
             chromeThemeState.onPageCommitVisible(themeGeneration)?.let(::applyWebChromeTheme)
             if (!themeSyncScriptInstalled || !chromeThemeState.hasAppliedTheme) {
                 BrowserBoundary.injectThemeSyncFallback(view)
+            }
+            if (!mobileBridgeShimInstalled) {
+                BrowserBoundary.injectMobileBridgeShimFallback(view)
             }
             refreshHostUi()
             scheduleFallbackPillIfUnmounted()
@@ -596,6 +736,8 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onPageFinished(view: WebView, url: String) {
             if (web !== view || failed || !opened || Origin.parse(url) != selected) return
+            // Legacy pages only acknowledge delivery by finishing the target URL.
+            if (!notifications.supportsReceipt && intent.data?.scheme == "codexhost") clearNotificationTarget()
             if (pageFinishedAtMillis == null) {
                 pageFinishedAtMillis = SystemClock.elapsedRealtime()
             }
@@ -641,22 +783,33 @@ internal class SessionWebActivity : NativeActivity() {
             }
         }
 
-        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-            val errorOrigin = SpkiPinVerifier.parseTlsOrigin(error.url)
-            if (
-                web === view &&
-                !failed &&
-                SpkiPinVerifier.shouldProceedPinnedSslError(
-                    errorUrl = error.url,
-                    certificate = extractX509Certificate(error.certificate),
-                    relayOrigin = relayOrigin,
-                    expectedPin = relayV2?.pin,
-                )
+        override fun onReceivedClientCertRequest(view: WebView, request: ClientCertRequest) {
+            if (web !== view || failed || isFinishing || isDestroyed ||
+                relayOrigin?.matchesClientCertRequest(request.host, request.port) != true ||
+                clientCertJob?.isActive == true
             ) {
-                handler.proceed()
+                request.ignore()
                 return
             }
+            clientCertJob = lifecycleScope.launch {
+                val identity = try {
+                    chooseRelayClientCertificate(this@SessionWebActivity, request)
+                } catch (cancelled: CancellationException) {
+                    request.ignore()
+                    throw cancelled
+                }
+                if (identity == null || web !== view || failed || isFinishing || isDestroyed) {
+                    // Unlike cancel(), ignore() lets the user retry without restarting the app.
+                    request.ignore()
+                } else {
+                    request.proceed(identity.privateKey, identity.chain)
+                }
+            }
+        }
+
+        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
+            val errorOrigin = SpkiPinVerifier.parseTlsOrigin(error.url)
             if (web === view && !failed && (errorOrigin == selected || errorOrigin == relayOrigin)) {
                 showError(R.string.untrusted_tls)
             }
@@ -692,19 +845,6 @@ internal class SessionWebActivity : NativeActivity() {
             }
             return true
         }
-    }
-
-    private fun extractX509Certificate(certificate: SslCertificate?): X509Certificate? {
-        if (certificate == null) return null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            certificate.x509Certificate?.let { return it }
-        }
-        val state = SslCertificate.saveState(certificate) ?: return null
-        val derBytes = state.getByteArray("x509-certificate") ?: return null
-        return runCatching {
-            CertificateFactory.getInstance("X.509")
-                .generateCertificate(ByteArrayInputStream(derBytes)) as? X509Certificate
-        }.getOrNull()
     }
 
     private fun blockForeignRequest(
@@ -797,6 +937,7 @@ internal class SessionWebActivity : NativeActivity() {
 
     private fun showCoverImmediately() {
         coverActive = true
+        notifications.refresh()
         cover.animate().cancel()
         cover.alpha = 1f
         cover.isVisible = true
@@ -849,6 +990,7 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun showRevoked() {
+        DirectNotificationService.stop(this, id)
         revoked = true
         retry.setText(R.string.scan_again)
         showError(R.string.token_invalid)
@@ -920,6 +1062,9 @@ internal class SessionWebActivity : NativeActivity() {
                         tell(R.string.storage_error)
                     } finally {
                         deleting = false
+                        val pending = deferredClick
+                        deferredClick = null
+                        if (pending != null && !isFinishing && !isDestroyed) handleHostIntent(pending)
                     }
                 }
             }
@@ -946,10 +1091,16 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun closeWebView() {
+        clientCertJob?.cancel()
+        clientCertJob = null
+        relayTransportBridge?.destroy()
+        relayTransportBridge = null
+        notifications.reset()
         opened = false
         pageFinishedAtMillis = null
         chromeThemeState.invalidateSession()
         themeSyncScriptInstalled = false
+        mobileBridgeShimInstalled = false
         clearPendingAudioPermissionRequests()
         closePopup()
         uploads.close()
@@ -972,7 +1123,6 @@ internal class SessionWebActivity : NativeActivity() {
 
     companion object {
         private const val EXTRA_ID = "hostId"
-        private const val BRIDGE_NAME = "__codexhostAndroidHostSwitcher"
         private const val FALLBACK_WAIT_MS = 1800L
         private const val COVER_FADE_DURATION_MS = 160L
         fun intent(context: Context, id: String) = Intent(context, SessionWebActivity::class.java).putExtra(EXTRA_ID, id)

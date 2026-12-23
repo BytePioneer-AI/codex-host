@@ -60,8 +60,8 @@ describe("Copilot derived resource failures", () => {
       forceStop: vi.fn(async () => {}),
     };
     vi.mocked(createCopilotClient)
-      .mockReturnValueOnce(inspect as unknown as CopilotClient)
-      .mockReturnValueOnce(child as unknown as CopilotClient);
+      .mockResolvedValueOnce(inspect as unknown as CopilotClient)
+      .mockResolvedValueOnce(child as unknown as CopilotClient);
     const adapter = new CopilotAdapter({ CODEXHOST_COPILOT_COMMAND: process.execPath });
     try {
       const result = await adapter.open({

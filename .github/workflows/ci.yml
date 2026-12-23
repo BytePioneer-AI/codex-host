@@ -116,7 +116,7 @@ jobs:
             echo "ts=false" >> "$GITHUB_OUTPUT"
           fi
 
-          WEB_INPUTS='^(apps/web-ui/|packages/(web-server|renderer-extension|shared-contracts|desktop-control|remote-relay|session-runtime|harness-discovery|harness-adapter|harness-plugin-files|host-runtime|protocol-core|mapping-store)/|scripts/|tests/(run-web-tests|platform-tests)\.mjs|package(-lock)?\.json|\.node-version|tsconfig|\.github/workflows/ci\.yml)'
+          WEB_INPUTS='^(apps/web-ui/|packages/(web-server|renderer-extension|shared-contracts|desktop-control|remote-relay|session-runtime|harness-discovery|harness-adapter|harness-plugin-files|host-runtime|protocol-core|mapping-store)/|tools/(web-gui-smoke|fake-harness)/|scripts/|tests/(run-web-tests|platform-tests)\.mjs|package(-lock)?\.json|\.node-version|tsconfig|\.github/workflows/ci\.yml)'
           if echo "$NON_DOCS" | grep -qE "$WEB_INPUTS"; then
             echo "web=true" >> "$GITHUB_OUTPUT"
           else
@@ -257,6 +257,19 @@ jobs:
 
       - name: Verify Web UI bundle distribution
         run: npm run test:web:bundle
+
+      - name: Run Web GUI smoke
+        timeout-minutes: 5
+        if: needs.changes.outputs.web == 'true'
+        run: npm run smoke:web-ui -- --out "$RUNNER_TEMP/web-gui-smoke"
+
+      - name: Upload Web GUI smoke artifacts on failure
+        if: failure() && needs.changes.outputs.web == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-gui-smoke-artifacts
+          path: ${{ runner.temp }}/web-gui-smoke
+          if-no-files-found: ignore
 
   # Release and repository maintenance require these existing Check job names.
   # Native Rust checks and packaging smoke tests run on main, manual dispatch, or

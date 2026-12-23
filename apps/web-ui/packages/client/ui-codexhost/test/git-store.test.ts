@@ -326,6 +326,28 @@ describe("GitWorkbenchStore", () => {
     expect(stashDropSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("limits concurrent status reads and keeps discovery order across a failed repository", async () => {
+    const repos = ["a", "b", "c", "d"].map((name) => makeRepo({ name, repoRoot: `/ws/${name}` }));
+    let active = 0;
+    let peak = 0;
+    const api = createFakeApi({
+      repos: async () => ({ workspaceRoot: "/ws", repos, defaultRepoRoot: "/ws/a" }),
+      status: async ({ repoPath }) => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        if (repoPath === "/ws/b") throw new Error("unavailable");
+        return makeStatus({ repoRoot: repoPath });
+      },
+    });
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("s1");
+    expect(peak).toBe(2);
+    const snapshot = store.getSnapshot("s1");
+    expect(snapshot.repos.map((repo) => repo.name)).toEqual(["a", "b", "c", "d"]);
+    expect(Object.keys(snapshot.statusByRepo)).toEqual(["/ws/a", "/ws/c", "/ws/d"]);
+  });
+
   it("discovers multiple repositories, aggregates change counts, and routes stage/commit by repoRoot", async () => {
     const repoA = makeRepo({ repoRoot: "/ws/a", name: "a", kind: "subrepo" });
     const repoB = makeRepo({ repoRoot: "/ws/b", name: "b", kind: "subrepo", branch: "feat/b" });

@@ -164,9 +164,10 @@ export interface TreeView {
    */
   excludePinned?: boolean;
   /**
-   * Omit non-pinned hidden group member sessions from Workspace groups while
-   * keeping Recents unfiltered so `recentSidebarWindow` can derive group order
-   * and activity from all members.
+   * Omit hidden group member sessions (including pinned ones, which remain in
+   * the top Pinned section) from Workspace groups while keeping Recents
+   * unfiltered so `recentSidebarWindow` can derive group order and activity
+   * from all members.
    */
   hiddenSessionIds?: ReadonlySet<string>;
 }
@@ -858,10 +859,9 @@ export function deriveGroups(
   const workspaceRoots =
     view.hiddenSessionIds && view.hiddenSessionIds.size > 0
       ? new Map(
-          pruneThreadTree(
-            [...roots.values()],
-            (node) => !node.pinned && view.hiddenSessionIds!.has(node.id),
-          ).map((node) => [node.id, node]),
+          pruneThreadTree([...roots.values()], (node) => view.hiddenSessionIds!.has(node.id)).map(
+            (node) => [node.id, node],
+          ),
         )
       : roots;
   const groups: GroupNode[] = [];
@@ -1113,31 +1113,4 @@ export function deriveSearchResults(
     }),
     hasMore: content.hasMore || ordered.length > limit,
   };
-}
-
-/** Normalize separators for comparison without interpreting POSIX backslashes as separators. */
-function folderPath(path: string): string {
-  const windows = /^[A-Za-z]:[/\\]/.test(path) || path.startsWith("\\\\");
-  return (windows ? path.replaceAll("\\", "/") : path).replace(/\/+$/, "");
-}
-
-/**
- * Find the nearest registered ancestor, excluding the Workspace directory itself.
- * Paths use Host spelling; matching is case-sensitive, like Workspace identity.
- * @param path - Workspace directory.
- * @param parents - registered Workspace directory paths.
- * @returns the owning parent path, or undefined when no parent contains the Workspace.
- */
-export function owningParentFolder(path: string, parents: readonly string[]): string | undefined {
-  const child = folderPath(path);
-  let owner: string | undefined;
-  let length = -1;
-  for (const parent of parents) {
-    const root = folderPath(parent);
-    if (root.length > length && child !== root && child.startsWith(`${root}/`)) {
-      owner = parent;
-      length = root.length;
-    }
-  }
-  return owner;
 }

@@ -28,7 +28,7 @@ import type {
   WorkspaceView,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { DraftInitializationOptions } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { RowToast, SidebarGroupListStatus, SidebarGroupRoomItem } from "./contract/slots.ts";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
@@ -36,6 +36,8 @@ import { pinOrderAccounts, pinOrderSource } from "./pin-order.ts";
 import type { WorkspaceViewStoreActions } from "./stores.ts";
 import { SessionKeepalive } from "./session-keepalive.ts";
 import { RecentVisits } from "./recent-visits.ts";
+import { NavigationHistoryController, type PanelSubView } from "./navigation-history-controller.ts";
+import type { NavigationHistoryState } from "./navigation-history.ts";
 
 type HiddenRelatedThread =
   | {
@@ -255,6 +257,18 @@ export interface UiWorkspace {
    * (falls back to inline sidebar search when unregistered). Returns a disposer.
    */
   setGlobalSearchHandler?(handler: () => void): () => void;
+  /** Whether global Back and Forward have a target. */
+  readonly navigationHistory?: ObservableSnapshot<NavigationHistoryState>;
+  /** Show the previous main-view location (Thread, draft, or global panel). */
+  goBack?(): void;
+  /** Show the next main-view location after a Back. */
+  goForward?(): void;
+  /**
+   * Make Back/Forward revisit locations inside a main panel, such as the page
+   * selected in the Plugins workspace.
+   * @returns a disposer for the registration.
+   */
+  registerPanelSubView?(panelId: MainPanelId, view: PanelSubView): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -299,6 +313,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private readonly keepalive: SessionKeepalive;
   /** Stable browser tab order; does not own Session references. */
   readonly recentVisits: RecentVisits;
+  private readonly history: NavigationHistoryController;
+  /** Sessions the Host reported removed during this page's lifetime. */
+  private readonly removedSessionIds = new Set<SessionId>();
+  /** Whether startup restoration may still change the selection. */
+  private startupSettling: () => boolean = () => true;
   /** Group Chat rooms projected into Pinned and Recent sidebar sections. */
   readonly groupRooms = createSnapshotStore<readonly SidebarGroupRoomItem[]>([]);
   /** Group Chat list loading, error, and remote peer failure status. */
@@ -342,6 +361,29 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       remote === undefined ? undefined : (listener) => remote.$on("api-session/removed", listener),
       () => notify({ kind: "recentVisitsStorageFailed" }),
     );
+    this.history = new NavigationHistoryController({
+      panelInfo: ctx.layout.panelInfo,
+      selection: this.selection,
+      opening: this.opening,
+      creating: this.creating,
+      isReconciling: () => this.startupSettling() || ctx.layout.reconciling === true,
+      hasMainPanel: (panelId) =>
+        ctx
+          .get("slots")
+          ?.entries("main")
+          .some((entry) => entry.options.key === panelId) ?? true,
+      isSessionAvailable: (sessionId) =>
+        !this.removedSessionIds.has(sessionId) &&
+        !this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
+      selectPanel: (panelId) => {
+        ctx.layout.selectPanel(panelId);
+      },
+      openSession: (target, cancelSignal) => this.startOpen(target, undefined, cancelSignal),
+      showHome: () => {
+        this.ctx.layout.beginNavigation();
+        this.clearMain();
+      },
+    });
     ctx.effect(() => {
       const saved = this.selection.getSnapshot();
       const stopVisits = this.recentVisits.start(
@@ -349,7 +391,29 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       );
       const stopKeepalive = this.keepalive.start();
       const stop = this.watchNavigation();
+      const stopHistory = this.history.start();
+      const prune = (): void => {
+        this.history.prune();
+      };
+      const stopHistoryPruning = [
+        this.workspaces.list.subscribe(prune),
+        ctx.get("slots")?.subscribe("main", prune),
+        remote?.$on("api-session/removed", (sessionId: SessionId) => {
+          // Withdrawing a subagent's live Agent is not deleting its readable
+          // history (SessionManager.handleSessionRemoved, RecentVisits).
+          if (
+            this.sessions.subagentAddress(sessionId) !== undefined ||
+            this.sessions.list.getSnapshot().byId[sessionId]?.origin === "subagent" ||
+            this.history.holdsSubagent(sessionId)
+          )
+            return;
+          this.removedSessionIds.add(sessionId);
+          prune();
+        }),
+      ];
       return () => {
+        for (const dispose of stopHistoryPruning) dispose?.();
+        stopHistory();
         stop();
         this.lifetime.abort();
         stopKeepalive();
@@ -654,6 +718,22 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     };
   }
 
+  get navigationHistory(): ObservableSnapshot<NavigationHistoryState> {
+    return this.history.state;
+  }
+
+  goBack(): void {
+    this.history.goBack();
+  }
+
+  goForward(): void {
+    this.history.goForward();
+  }
+
+  registerPanelSubView(panelId: MainPanelId, view: PanelSubView): () => void {
+    return this.history.registerSubView(panelId, view);
+  }
+
   openGlobalSearch(): boolean {
     if (this.globalSearchHandler === undefined) return false;
     this.globalSearchHandler();
@@ -661,18 +741,32 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   openSession(target: SessionTarget, continuation?: AbortSignal): void {
-    if (continuation?.aborted) return;
+    this.startOpen(target, continuation);
+  }
+
+  /**
+   * Open a Session in the main view.
+   * @returns the open's navigation signal, which aborts when a later navigation
+   * supersedes it; undefined when nothing was started.
+   */
+  private startOpen(
+    target: SessionTarget,
+    continuation?: AbortSignal,
+    cancelSignal?: AbortSignal,
+  ): AbortSignal | undefined {
+    if (continuation?.aborted || cancelSignal?.aborted) return undefined;
     if (
       typeof target === "string" &&
       this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)
     ) {
       this.notify({ kind: "archivedNotOpenable" });
-      return;
+      return undefined;
     }
-    const navigation = AbortSignal.any([
-      continuation ?? this.ctx.layout.beginNavigation(),
-      this.lifetime.signal,
-    ]);
+    const navigation = AbortSignal.any(
+      cancelSignal === undefined
+        ? [continuation ?? this.ctx.layout.beginNavigation(), this.lifetime.signal]
+        : [continuation ?? this.ctx.layout.beginNavigation(), this.lifetime.signal, cancelSignal],
+    );
     const openInMain = (): void => {
       this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
       if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
@@ -702,11 +796,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
               navigation,
             );
           }
-          return;
+          return navigation;
         }
       }
       openInMain();
-      return;
+      return navigation;
     }
     void this.resolveSession(
       target,
@@ -720,6 +814,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       },
       () => this.openSession(target),
     );
+    return navigation;
   }
 
   async continueSession(sourceId: SessionId, targetId: SessionId): Promise<void> {
@@ -734,7 +829,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         this.notify({ kind: "archivedNotOpenable" });
         return;
       }
-      this.replaceMain(targetId, navigation, "preserve", undefined, false, sourceId);
+      // The successor stands in for the source's history entry, as it does for its tab.
+      this.history.replacing(() => {
+        this.replaceMain(targetId, navigation, "preserve", undefined, false, sourceId);
+      });
     };
     if (
       this.sessions.list.getSnapshot().byId[targetId] !== undefined ||
@@ -768,6 +866,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   retryOpening(): void {
+    // A failed Back/Forward retries as that traversal, keeping Forward entries.
+    if (this.retryOpen !== undefined && this.history.retryFailedTraversal()) return;
     this.retryOpen?.();
   }
 
@@ -1196,6 +1296,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   private watchNavigation(): () => void {
     let initial: "waiting" | "connecting" | "done" = "waiting";
+    this.startupSettling = () => initial !== "done";
     let savedRemoteOffline:
       | { readonly sessionId: SessionId; readonly message: string; readonly retry: () => void }
       | undefined;
@@ -1412,7 +1513,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       !this.workspaces.list.getSnapshot().archivedSessionIds.includes(current)
     )
       return false;
-    this.clearMain();
+    this.history.replacing(() => {
+      this.clearMain();
+    });
     return true;
   }
 
@@ -1478,7 +1581,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       (explicitRemovedId !== undefined && this.isRemoteSession(explicitRemovedId));
     if (!isRemote) return false;
 
-    this.clearMain();
+    this.history.replacing(() => {
+      this.clearMain();
+    });
     return true;
   }
 
@@ -1545,7 +1650,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.recentVisits.visit(reference.sessionId, target);
     }
     previous?.release();
-    if (panel === "reveal") this.ctx.layout.selectPanel(null);
+    // Pass the open's own signal: revealing its result must not abort it as if superseded.
+    if (panel === "reveal") this.ctx.layout.selectPanel(null, signal);
   }
 }
 

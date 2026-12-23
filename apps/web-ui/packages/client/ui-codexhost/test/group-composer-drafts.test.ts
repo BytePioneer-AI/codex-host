@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -134,6 +136,49 @@ describe("GroupComposerDraftStore", () => {
     setGroupRpcTransport(undefined);
     localStorage.clear();
     document.body.replaceChildren();
+  });
+
+  it("keeps the shell awake until every conversation and group draft source clears", () => {
+    const script = readFileSync(
+      `${import.meta.dirname}/../../../../../desktop-shell/src-tauri/src/init_script.js`,
+      "utf8",
+    );
+    const updates: boolean[] = [];
+    const report = runInNewContext(`${script}\ncreateMemoryDraftReporter(invoke)`, {
+      invoke: async (command: string, { active }: { active: boolean }) => {
+        if (command === "window_set_memory_draft") updates.push(active);
+      },
+    });
+    vi.stubGlobal("__codexhostSetDraftInMemory", report);
+    const store = new GroupComposerDraftStore({
+      persist: false,
+      uploadAttachment: async () => makeUploadedAttachment("1", "file", "a.txt"),
+    });
+    const other = new GroupComposerDraftStore({ persist: false });
+    try {
+      store.updateDraft("a", { text: "persisted", spans: [] });
+      expect(updates).toEqual([]);
+      report("conversation", true);
+      store.enqueueFiles("a", [new File(["a"], "a.txt")]);
+      report("conversation", false);
+      expect(updates).toEqual([true]);
+      store.addAnnotation("b", { text: "quote" });
+      store.clearRoom("a");
+      expect(updates).toEqual([true]);
+      store.clearAnnotations("b");
+      expect(updates).toEqual([true, false]);
+      store.setReplyTarget("a", makeMessage("a", 1));
+      expect(updates).toEqual([true, false, true]);
+      other.beginSend("a");
+      store.dispose();
+      expect(updates).toEqual([true, false, true]);
+      other.finishSendSuccess("a");
+      expect(updates).toEqual([true, false, true, false]);
+    } finally {
+      store.dispose();
+      other.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("isolates drafts per roomId, finishes background uploads, and prunes empty entries", async () => {

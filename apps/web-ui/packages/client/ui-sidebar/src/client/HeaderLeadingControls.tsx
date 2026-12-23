@@ -8,6 +8,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SidebarRootInjected } from "./contract/slots.ts";
+import { HistoryNavigation } from "./HistoryNavigation.tsx";
 import css from "./HeaderLeadingControls.module.css";
 
 /** Full props of the shell.leading occupant. */
@@ -16,17 +17,21 @@ export type HeaderLeadingControlsProps = PropsRuntime<"shell.leading"> &
   PropsLocale<"sidebar">;
 
 /**
- * Sidebar-open and New Session controls in the frame's window-chrome seat.
- * On macOS desktop a collapsed sidebar hides entirely (no rail), taking both
- * controls off screen; this occupant puts them back beside the traffic
- * lights. The frame mounts the seat only in that state and owns its
+ * Sidebar-open, New Session, and Back/Forward controls in the frame's
+ * window-chrome seat. On macOS desktop a collapsed sidebar hides entirely
+ * (no rail), taking these controls off screen; this occupant puts them back
+ * beside the traffic lights. The frame mounts the seat only in that state
+ * (and on phones, where only the sidebar control shows) and owns its
  * placement, so the occupant renders unconditionally.
  * @param props - Injected sidebar actions plus the sidebar locale seat.
- * @returns the two window-chrome controls.
+ * @returns the window-chrome controls.
  */
 export function HeaderLeadingControls({
   toggleSidebar,
   startSession,
+  goBack,
+  goForward,
+  useNavigationHistory,
   useShortcuts,
   useSessions,
   useSessionStatus,
@@ -81,6 +86,13 @@ export function HeaderLeadingControls({
           <SquarePen size={15} strokeWidth={1.7} aria-hidden="true" />
         </button>
       </Tooltip>
+      <HistoryNavigation
+        goBack={goBack}
+        goForward={goForward}
+        useNavigationHistory={useNavigationHistory}
+        useShortcuts={useShortcuts}
+        t={t}
+      />
     </div>
   );
 }

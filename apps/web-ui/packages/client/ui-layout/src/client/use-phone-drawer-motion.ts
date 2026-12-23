@@ -64,7 +64,7 @@ export function usePhoneDrawerMotion(
     const DRAWER_CLOSED_SCALE = 0.965;
     let gesture: {
       id: number;
-      kind: "touch" | "pointer";
+      pointerType: string;
       x: number;
       y: number;
       base: number;
@@ -73,6 +73,10 @@ export function usePhoneDrawerMotion(
       claimed: boolean;
       samples: { x: number; time: number }[];
     } | null = null;
+    const activeTouchPointers = new Set<number>();
+    let capturedElement: HTMLElement | null = null;
+    let moveListening = false;
+    let touchMoveLocked = false;
     let lastDrawerTransform = "";
     let lastDrawerOpacity = "";
     let lastStageTransform: string | null = null;
@@ -377,14 +381,59 @@ export function usePhoneDrawerMotion(
       layersDirty = false;
       return !hasBlockingLayer();
     };
+    const capturePointer = (target: HTMLElement, id: number) => {
+      if (typeof target.setPointerCapture !== "function") return;
+      try {
+        target.setPointerCapture(id);
+        capturedElement = target;
+      } catch {
+        // Ignore synthetic or already-canceled pointers.
+      }
+    };
+    const releasePointer = (id: number) => {
+      const target = capturedElement;
+      capturedElement = null;
+      if (target === null) return;
+      try {
+        if (
+          typeof target.hasPointerCapture === "function" &&
+          typeof target.releasePointerCapture === "function" &&
+          target.hasPointerCapture(id)
+        ) {
+          target.releasePointerCapture(id);
+        }
+      } catch {
+        // Ignore if capture was already released by the UA.
+      }
+    };
+    const preventClaimedTouchMove = (event: TouchEvent) => {
+      if (gesture?.claimed && gesture.pointerType === "touch" && event.cancelable) {
+        event.preventDefault();
+      }
+    };
+    const lockTouchMove = () => {
+      if (touchMoveLocked) return;
+      touchMoveLocked = true;
+      root.addEventListener("touchmove", preventClaimedTouchMove, {
+        passive: false,
+        capture: true,
+      });
+    };
+    const unlockTouchMove = () => {
+      if (!touchMoveLocked) return;
+      touchMoveLocked = false;
+      root.removeEventListener("touchmove", preventClaimedTouchMove, true);
+    };
+    let detachMove = () => {};
     const release = () => {
       const active = gesture;
       gesture = null;
       layersDirty = false;
       layersObserver.disconnect();
+      detachMove();
+      unlockTouchMove();
       if (active?.claimed) suppressClick = true;
-      if (active?.kind === "pointer" && edge.hasPointerCapture(active.id))
-        edge.releasePointerCapture(active.id);
+      if (active !== null) releasePointer(active.id);
     };
     releaseGesture = release;
     const cancel = () => {
@@ -403,9 +452,10 @@ export function usePhoneDrawerMotion(
       velocity = 0;
       animate(requested.current);
     };
+    let attachMove = () => {};
     const begin = (
       id: number,
-      kind: "touch" | "pointer",
+      pointerType: string,
       clientX: number,
       clientY: number,
       time: number,
@@ -424,7 +474,7 @@ export function usePhoneDrawerMotion(
       layersDirty = false;
       gesture = {
         id,
-        kind,
+        pointerType,
         x: clientX,
         y: clientY,
         base: x,
@@ -433,6 +483,7 @@ export function usePhoneDrawerMotion(
         claimed: false,
         samples: [{ x, time }],
       };
+      attachMove();
       layersObserver.observe(document.body, {
         subtree: true,
         childList: true,
@@ -456,35 +507,49 @@ export function usePhoneDrawerMotion(
         scheduleDragPaint();
       }
     };
-    const move = (clientX: number, clientY: number, event: TouchEvent | PointerEvent) => {
+    const move = (event: PointerEvent) => {
       const active = gesture;
       if (active === null) return;
-      if (!activeAvailable()) return cancel();
-      const dx = clientX - active.x;
-      const dy = Math.abs(clientY - active.y);
+      if (
+        event.defaultPrevented ||
+        (active.pointerType === "touch" && activeTouchPointers.size !== 1) ||
+        !activeAvailable()
+      )
+        return cancel();
+      const dx = event.clientX - active.x;
+      const dy = Math.abs(event.clientY - active.y);
       if (!active.claimed) {
         if ((dy > 8 && dy >= Math.abs(dx) / 1.5) || (active.opening && dx < -8)) return cancel();
         if ((active.opening ? dx : Math.abs(dx)) < 8 || Math.abs(dx) < dy * 1.5) return;
-        if (!event.cancelable) return cancel();
         if (stageAnim !== null || drawerAnim !== null) {
           stopMotion(true);
           active.base = x;
-          active.x = clientX;
+          active.x = event.clientX;
           active.samples = [{ x, time: event.timeStamp }];
         }
         active.claimed = true;
-        if (active.kind === "pointer") edge.setPointerCapture(active.id);
+        if (active.pointerType === "touch") {
+          capturePointer(root, active.id);
+          lockTouchMove();
+        } else {
+          capturePointer(edge, active.id);
+        }
       }
-      if (!event.cancelable) return cancel();
-      event.preventDefault();
-      dragTo(clientX, event.timeStamp);
+      if (active.pointerType !== "touch" && event.cancelable) event.preventDefault();
+      dragTo(event.clientX, event.timeStamp);
     };
-    const finish = (clientX: number, event: TouchEvent | PointerEvent) => {
+    const finish = (event: PointerEvent) => {
       const active = gesture;
       if (active === null) return;
-      if (!active.claimed || !activeAvailable()) return cancel();
-      if (event.cancelable) event.preventDefault();
-      dragTo(clientX, event.timeStamp, true);
+      if (
+        !active.claimed ||
+        event.defaultPrevented ||
+        (active.pointerType === "touch" && activeTouchPointers.size !== 0) ||
+        !activeAvailable()
+      )
+        return cancel();
+      if (active.pointerType !== "touch" && event.cancelable) event.preventDefault();
+      dragTo(event.clientX, event.timeStamp, true);
       const first = active.samples[0];
       velocity =
         first && event.timeStamp > first.time
@@ -496,48 +561,40 @@ export function usePhoneDrawerMotion(
       animate(nextOpen);
     };
 
-    // Touch Events let opening gestures yield to native scrolling without
-    // changing touch-action on the conversation or covering it with a hit layer.
-    const touchStart = (event: TouchEvent) => {
-      if (event.touches.length !== 1) return cancel();
-      suppressClick = false;
-      if (gesture !== null || !available()) return;
-      const origin = event.target;
-      if (!(origin instanceof Element) || !root.contains(origin)) return;
-      const touch = event.touches[0]!;
-      const maskOwnedByLeft =
-        origin === mask && stageEl.getAttribute("data-phone-stage-active") === "left";
-      const closing = edge.contains(origin) || maskOwnedByLeft;
-      if (!closing) {
-        if (
-          origin === mask ||
-          otherOwnsStage() ||
-          !root.hasAttribute("data-sidebar-collapsed") ||
-          !isPhoneSidebarGestureTarget(root, origin) ||
-          origin.closest('[role="button"], label, [data-sidebar-right-panel]')
-        )
-          return;
-      }
-      begin(touch.identifier, "touch", touch.clientX, touch.clientY, event.timeStamp, !closing);
-    };
-    const touchMove = (event: TouchEvent) => {
-      if (gesture?.kind !== "touch") return;
-      const touch = event.touches[0];
-      if (event.touches.length !== 1 || touch?.identifier !== gesture.id) return cancel();
-      move(touch.clientX, touch.clientY, event);
-    };
-    const touchEnd = (event: TouchEvent) => {
-      if (gesture?.kind !== "touch") return;
-      const touch = [...event.changedTouches].find((touch) => touch.identifier === gesture?.id);
-      if (event.touches.length !== 0 || touch === undefined) return cancel();
-      finish(touch.clientX, event);
-    };
+    // Pointer Events keep resting vertical scroll on the browser compositor without
+    // registering a permanent non-passive touchmove listener on conversation ancestors.
     const pointerDown = (event: PointerEvent) => {
       if (event.pointerType === "touch") {
-        if (gesture?.kind === "pointer") cancel();
+        if (gesture !== null && gesture.pointerType !== "touch") cancel();
+        if (gesture === null && event.isPrimary) activeTouchPointers.clear();
+        activeTouchPointers.add(event.pointerId);
+        if (activeTouchPointers.size !== 1 || !event.isPrimary) {
+          cancel();
+          return;
+        }
+        suppressClick = false;
+        if (gesture !== null || !available()) return;
+        const origin = event.target;
+        if (!(origin instanceof Element) || !root.contains(origin)) return;
+        const maskOwnedByLeft =
+          (origin === mask || mask.contains(origin)) &&
+          stageEl.getAttribute("data-phone-stage-active") === "left";
+        const closing = edge.contains(origin) || maskOwnedByLeft;
+        if (!closing) {
+          if (
+            origin === mask ||
+            mask.contains(origin) ||
+            otherOwnsStage() ||
+            !root.hasAttribute("data-sidebar-collapsed") ||
+            !isPhoneSidebarGestureTarget(root, origin) ||
+            origin.closest('[role="button"], label, [data-sidebar-right-panel]')
+          )
+            return;
+        }
+        begin(event.pointerId, "touch", event.clientX, event.clientY, event.timeStamp, !closing);
         return;
       }
-      if (gesture !== null && (gesture.kind !== "pointer" || gesture.id !== event.pointerId))
+      if (gesture !== null && (gesture.pointerType === "touch" || gesture.id !== event.pointerId))
         cancel();
       suppressClick = false;
       if (
@@ -549,26 +606,52 @@ export function usePhoneDrawerMotion(
         !available()
       )
         return;
-      begin(event.pointerId, "pointer", event.clientX, event.clientY, event.timeStamp, false);
-      edge.setPointerCapture(event.pointerId);
+      begin(
+        event.pointerId,
+        event.pointerType,
+        event.clientX,
+        event.clientY,
+        event.timeStamp,
+        false,
+      );
+      capturePointer(edge, event.pointerId);
     };
     const pointerMove = (event: PointerEvent) => {
-      if (gesture?.kind === "pointer" && gesture.id === event.pointerId)
-        move(event.clientX, event.clientY, event);
+      if (gesture !== null && gesture.id === event.pointerId) move(event);
+    };
+    attachMove = () => {
+      if (moveListening) return;
+      moveListening = true;
+      document.addEventListener("pointermove", pointerMove, true);
+    };
+    detachMove = () => {
+      if (!moveListening) return;
+      moveListening = false;
+      document.removeEventListener("pointermove", pointerMove, true);
     };
     const pointerUp = (event: PointerEvent) => {
-      if (gesture?.kind === "pointer" && gesture.id === event.pointerId)
-        finish(event.clientX, event);
+      if (event.pointerType === "touch") activeTouchPointers.delete(event.pointerId);
+      if (gesture !== null && gesture.id === event.pointerId) finish(event);
     };
     const pointerCancel = (event: PointerEvent) => {
+      if (event.pointerType === "touch") activeTouchPointers.delete(event.pointerId);
       if (
-        (gesture?.kind === "pointer" && gesture.id === event.pointerId) ||
-        (gesture?.kind === "touch" && event.pointerType === "touch")
+        gesture !== null &&
+        (gesture.id === event.pointerId ||
+          (gesture.pointerType === "touch" && event.pointerType === "touch"))
       )
         cancel();
     };
     const lostCapture = (event: PointerEvent) => {
-      if (gesture?.kind === "pointer" && gesture.id === event.pointerId) cancel();
+      if (event.target !== event.currentTarget) return;
+      if (gesture !== null && gesture.id === event.pointerId) cancel();
+    };
+    const resetPointers = () => {
+      activeTouchPointers.clear();
+      cancel();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") resetPointers();
     };
     const click = (event: MouseEvent) => {
       if (gesture?.claimed || (suppressClick && event.detail !== 0)) {
@@ -593,20 +676,21 @@ export function usePhoneDrawerMotion(
     };
     paint();
     setPresent(requested.current);
-    // Document starts also detect a second contact outside the frame; no default is blocked.
-    document.addEventListener("touchstart", touchStart, { passive: true, capture: true });
+    const win = document.defaultView;
+    // Document pointer listeners also detect a second contact outside the frame without
+    // blocking compositor vertical scroll on the conversation.
     document.addEventListener("pointerdown", pointerDown, true);
-    root.addEventListener("touchmove", touchMove, { passive: false, capture: true });
-    root.addEventListener("touchend", touchEnd, { passive: false, capture: true });
-    root.addEventListener("touchcancel", cancel, true);
+    document.addEventListener("pointerup", pointerUp, true);
+    document.addEventListener("pointercancel", pointerCancel, true);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    win?.addEventListener("blur", resetPointers);
     root.addEventListener("click", click, true);
-    edge.addEventListener("pointermove", pointerMove);
-    edge.addEventListener("pointerup", pointerUp);
-    root.addEventListener("pointercancel", pointerCancel, true);
+    root.addEventListener("lostpointercapture", lostCapture);
     edge.addEventListener("lostpointercapture", lostCapture);
     reduced.addEventListener("change", preference);
     return () => {
       controls.current = null;
+      activeTouchPointers.clear();
       release();
       stopMotion(false);
       if (stageEl.getAttribute("data-phone-stage-active") === "left") {
@@ -623,15 +707,13 @@ export function usePhoneDrawerMotion(
       element.inert = false;
       resize.disconnect();
       reduced.removeEventListener("change", preference);
-      document.removeEventListener("touchstart", touchStart, true);
       document.removeEventListener("pointerdown", pointerDown, true);
-      root.removeEventListener("touchmove", touchMove, true);
-      root.removeEventListener("touchend", touchEnd, true);
-      root.removeEventListener("touchcancel", cancel, true);
+      document.removeEventListener("pointerup", pointerUp, true);
+      document.removeEventListener("pointercancel", pointerCancel, true);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      win?.removeEventListener("blur", resetPointers);
       root.removeEventListener("click", click, true);
-      edge.removeEventListener("pointermove", pointerMove);
-      edge.removeEventListener("pointerup", pointerUp);
-      root.removeEventListener("pointercancel", pointerCancel, true);
+      root.removeEventListener("lostpointercapture", lostCapture);
       edge.removeEventListener("lostpointercapture", lostCapture);
     };
   }, [enabled, frame, drawer, stage, backdrop, coordinator]);

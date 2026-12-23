@@ -273,6 +273,36 @@ export const IconBranchOutlineMedium = (props: IconProps) => (
   <IconBranchOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
 );
 
+const IconSwapOutlineArtwork = ({ size = 16, className, strokeWidth }: WeightedIconProps) => (
+  <svg
+    width={size}
+    height={size}
+    className={className}
+    viewBox="0 0 16 16"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    strokeWidth={strokeWidth}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M5 2L2.5 4.5L5 7" stroke="currentColor" />
+    <path d="M2.5 4.5H13.5" stroke="currentColor" />
+    <path d="M11 9L13.5 11.5L11 14" stroke="currentColor" />
+    <path d="M13.5 11.5H2.5" stroke="currentColor" />
+  </svg>
+);
+
+/** Regular IconSwapOutline artwork for horizontal context handoff controls. */
+export const IconSwapOutlineRegular = (props: IconProps) => (
+  <IconSwapOutlineArtwork {...props} strokeWidth={ICON_REGULAR_STROKE} />
+);
+
+/** Medium IconSwapOutline artwork for horizontal context handoff controls. */
+export const IconSwapOutlineMedium = (props: IconProps) => (
+  <IconSwapOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
+);
+
 const IconChevronDownOutlineArtwork = ({
   size = 14,
   className,
@@ -3089,4 +3119,37 @@ export const IconMicrophoneOutlineRegular = (props: IconProps) => (
 /** Microphone with uniform 1.3px strokes. */
 export const IconMicrophoneOutlineMedium = (props: IconProps) => (
   <IconMicrophoneOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
+);
+
+const IconCornerDownLeftOutlineArtwork = ({
+  size = 16,
+  className,
+  strokeWidth,
+}: WeightedIconProps) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 16 16"
+    className={className}
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    stroke="currentColor"
+    strokeWidth={strokeWidth}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M13.5 2.75v5.5a2 2 0 0 1-2 2h-9" />
+    <path d="M6 6.75l-3.5 3.5 3.5 3.5" />
+  </svg>
+);
+
+/** Return-arrow glyph used to bring a reply back into the main conversation. */
+export const IconCornerDownLeftOutlineRegular = (props: IconProps) => (
+  <IconCornerDownLeftOutlineArtwork {...props} strokeWidth={ICON_REGULAR_STROKE} />
+);
+
+/** Medium return-arrow glyph with uniform 1.4px strokes. */
+export const IconCornerDownLeftOutlineMedium = (props: IconProps) => (
+  <IconCornerDownLeftOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
 );

@@ -54,14 +54,15 @@ describe("response annotation block", () => {
     );
   });
 
-  it("serializes and round-trips optional Group Chat source metadata while keeping plain annotations unchanged", () => {
+  it("serializes and round-trips optional source metadata while keeping plain annotations unchanged", () => {
     const withSource = [
       { text: "quoted line", annotation: "check edge case", from: "Codex1", seq: 12 },
       { text: "plain quote", from: "Reviewer" },
+      { text: "side chat reply", from: "Side Chat · Token Check", sourceId: "sc-thread-1" },
     ];
     const composed = composeAnnotatedMessage(withSource, "please verify");
     expect(composed).toContain(
-      `${RESPONSE_ANNOTATIONS_OPEN}\n[{"text":"quoted line","annotation":"check edge case","from":"Codex1","seq":12},{"text":"plain quote","from":"Reviewer"}]\n${RESPONSE_ANNOTATIONS_CLOSE}`,
+      `${RESPONSE_ANNOTATIONS_OPEN}\n[{"text":"quoted line","annotation":"check edge case","from":"Codex1","seq":12},{"text":"plain quote","from":"Reviewer"},{"text":"side chat reply","from":"Side Chat · Token Check","sourceId":"sc-thread-1"}]\n${RESPONSE_ANNOTATIONS_CLOSE}`,
     );
     expect(parseAnnotatedMessage(composed)).toEqual({
       annotations: withSource,
@@ -76,6 +77,8 @@ describe("response annotation block", () => {
     for (const json of [
       '[{"text":"ok","from":""}]',
       '[{"text":"ok","from":123}]',
+      '[{"text":"ok","sourceId":""}]',
+      '[{"text":"ok","sourceId":123}]',
       '[{"text":"ok","seq":0}]',
       '[{"text":"ok","seq":-1}]',
       '[{"text":"ok","seq":1.5}]',

@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 void codexhost_install_file_drop(void *webview, const char *stage);
+void codexhost_sync_home_origin(void *webview, const char *home_origin, const char *sync_script);
 
 // Simulate a filesystem without cloning while keeping the real file and
 // WebKit data paths. Pause the first read until the main loop can advance.
@@ -268,6 +269,7 @@ static int verifyDrop(BOOL mixedOnly, BOOL copyOnly) {
         window.contentView = view;
         Class observedClass = object_getClass(view);
         codexhost_install_file_drop((__bridge void *)view, stage.fileSystemRepresentation);
+        codexhost_sync_home_origin((__bridge void *)view, "http://127.0.0.1", NULL);
         NSCAssert(object_getClass(view) == observedClass, @"preserve AppKit's KVO subclass");
         NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"http://127.0.0.1/"]];
         [view loadSimulatedRequest:request responseHTMLString:
@@ -585,6 +587,13 @@ static int verifyDrop(BOOL mixedOnly, BOOL copyOnly) {
         readDrop(view,
                 @"takeDrop().then(async d=>report([d.paths,await Promise.all(d.files.map(f=>f.text()))])).catch(e=>report(String(e)))");
         expect(messages, (@[@[outside.path], @[@"original file"]]));
+
+        // A mismatched loopback port (such as an SSH tunnel) must never receive local paths.
+        codexhost_sync_home_origin((__bridge void *)view, "http://127.0.0.1:4400", NULL);
+        performDrop(view, beginDrop(view, ordinary));
+        readDrop(view,
+                @"takeDrop().then(async d=>report([d.paths,await Promise.all(d.files.map(f=>f.text()))])).catch(e=>report(String(e)))");
+        expect(messages, (@[@[], @[@"original file"]]));
         [ordinary releaseGlobally];
         window.contentView = nil;
         [window close];

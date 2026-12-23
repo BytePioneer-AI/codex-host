@@ -22,6 +22,7 @@ import {
   deriveRoomDelegatedThreads,
   deriveRoomFormerSeatThreadActivity,
   findRoomForThreadOrDescendant,
+  remoteSessionHostIdOf,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
@@ -36,6 +37,7 @@ export {
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
   findRoomForThreadOrDescendant,
+  remoteSessionHostIdOf,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
@@ -202,6 +204,11 @@ export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): bo
 /** Whether per-room shared memory max size configuration is supported for this room. */
 export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
+}
+
+/** Whether per-room avatar customization (`mosaic`, `stack`, or built-in preset) is supported for this room. */
+export function canConfigureGroupRoomAvatar(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.roomAvatar === true;
 }
 
 /** Lightweight remote peer summary accepted by cross-host member derivations. */
@@ -380,36 +387,6 @@ export function isRemoteGroupPeerOffline(
   return false;
 }
 
-/** Decode the owning `hostId` from a projected `web-remote:` session ID (excluding remote drafts). */
-export function remoteSessionHostIdOf(sessionId: string): string | undefined {
-  if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
-    return undefined;
-  }
-  const encoded = sessionId.slice("web-remote:".length);
-  try {
-    const base64 = encoded.replace(/-/gu, "+").replace(/_/gu, "/");
-    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-    const binary = atob(padded);
-    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      typeof parsed[0] === "string" &&
-      parsed[0].length > 0 &&
-      parsed[0] !== "local" &&
-      parsed[0] !== "durable" &&
-      typeof parsed[1] === "string" &&
-      parsed[1].length > 0
-    ) {
-      return parsed[0];
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 interface FormerGroupSeat {
   readonly roomId: string;
   readonly memberId: string;
@@ -505,18 +482,29 @@ export function deriveSidebarGroupRooms(
           };
         }
         const resolvedHost = resolveMemberHost(member, room);
+        const isTransitiveRemote =
+          room.remote !== undefined &&
+          member.hostId !== undefined &&
+          member.hostId !== room.remote.hostId;
+        const memberHostId = isTransitiveRemote ? member.hostId! : remoteHostId;
+        const memberHostDisplayName = isTransitiveRemote
+          ? (member.remote?.displayName ?? remotePeerIdFromHostId(memberHostId) ?? memberHostId)
+          : resolvedHost.displayName;
+        const memberHostColor = isTransitiveRemote ? member.remote?.color : resolvedHost.color;
+        const memberHostState = isTransitiveRemote ? member.remote?.state : resolvedHost.state;
+        const memberOnline = isTransitiveRemote ? false : resolvedHost.online;
         return {
           memberId: member.memberId,
           threadId: member.threadId as SessionId,
           ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
           displayName: member.displayName,
-          openable: false,
+          openable: !isTransitiveRemote && resolvedHost.online,
           remote: {
-            hostId: remoteHostId,
-            displayName: resolvedHost.displayName,
-            ...(resolvedHost.state !== undefined ? { state: resolvedHost.state } : {}),
-            ...(resolvedHost.color !== undefined ? { color: resolvedHost.color } : {}),
-            online: resolvedHost.online,
+            hostId: memberHostId,
+            displayName: memberHostDisplayName,
+            ...(memberHostState !== undefined ? { state: memberHostState } : {}),
+            ...(memberHostColor !== undefined ? { color: memberHostColor } : {}),
+            online: memberOnline,
           },
         };
       }),

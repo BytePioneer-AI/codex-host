@@ -26,8 +26,7 @@ mod windows_command_line;
 mod windows_file_applications;
 pub use desktop_screenshot::{
     DesktopDisplay, DesktopScreenshotCommand, DesktopScreenshotError, LimitedDesktopImage,
-    MAX_DESKTOP_SCREENSHOT_BYTES, capture_desktop, capture_primary_desktop,
-    check_desktop_screenshot_dimensions, list_desktop_displays, normalize_display_name,
+    MAX_DESKTOP_SCREENSHOT_BYTES, check_desktop_screenshot_dimensions, normalize_display_name,
     parse_desktop_display_id, parse_desktop_screenshot_args, select_desktop_index,
     select_primary_desktop_index, serialize_desktop_displays, sort_desktop_displays,
 };
@@ -44,8 +43,10 @@ mod linux_process_stat;
 #[cfg(target_os = "macos")]
 mod macos_aqua_process;
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_disclaim;
+#[cfg(target_os = "macos")]
 mod macos_launchd_process;
-mod macos_local_signing;
 mod macos_native_harness_broker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod unix_process_observation;
@@ -54,9 +55,11 @@ pub use macos_aqua_process::{
     AQUA_SPAWN_ARGUMENT, run_aqua_spawn_helper, spawn_in_desktop_session,
 };
 #[cfg(target_os = "macos")]
+pub use macos_disclaim::{exec_disclaimed_absolute, responsible_pid};
+#[cfg(target_os = "macos")]
 pub use macos_launchd_process::{
-    DetachedLaunchdProcess, DetachedLaunchdSpawn, format_launchd_exit,
-    spawn_detached_in_gui_session,
+    DETACHED_GUI_SPAWN_ARGUMENT, DetachedLaunchdProcess, DetachedLaunchdSpawn, format_launchd_exit,
+    run_detached_gui_spawn_helper, spawn_detached_in_gui_session,
 };
 #[cfg(target_os = "macos")]
 mod macos_process_events;
@@ -105,8 +108,9 @@ mod windows_ui;
 
 pub use background::{configure_detached_service_command, detach_from_terminal};
 pub use desktop_launch::{
-    DesktopProcess, launch_desktop, launch_desktop_with_removed_environment, launch_stock_desktop,
-    open_external_url, open_latest_codexhost_release, reveal_file,
+    DesktopProcess, allow_set_foreground_any, launch_desktop,
+    launch_desktop_with_removed_environment, launch_stock_desktop, open_external_url,
+    open_latest_codexhost_release, reveal_file,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use desktop_launch::{
@@ -122,15 +126,7 @@ pub use installation::discover_desktop_managed_codex_cli;
 #[cfg(target_os = "windows")]
 pub use installation::discover_registered_codex_desktop;
 #[cfg(target_os = "linux")]
-pub use linux_installation::discover_codex_desktop;
-pub use macos_local_signing::{
-    DEFAULT_LOCAL_SIGNING_CERT_NAME, MACOS_LOCAL_SIGNING_FILE, MacOsLocalSigningConfig,
-    MacOsLocalSigningStatus, inspect_macos_local_signing, read_macos_local_signing_config,
-    remove_macos_local_signing, remove_macos_local_signing_config, setup_macos_local_signing,
-    write_macos_local_signing_config,
-};
-#[cfg(target_os = "macos")]
-pub use macos_local_signing::{resign_staged_macos_app_if_enabled, sign_macos_app_bundle};
+pub use linux_installation::{discover_codex_desktop, discover_desktop_managed_codex_cli};
 pub use macos_native_harness_broker::{
     NATIVE_HARNESS_BROKER_LABEL, NativeHarnessBrokerCommand, NativeHarnessBrokerInstallStep,
     NativeHarnessBrokerLaunchAgentPlan, NativeHarnessBrokerLaunchctlPlan,

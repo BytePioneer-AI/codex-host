@@ -11,11 +11,13 @@ import {
   remotePeerEnableRelayResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
+  remotePeerSetLocalNameResultSchema,
   remotePeerTestResultSchema,
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
   webAutostartStateSchema,
   webRelayStateSchema,
+  webRelayV2NodeSchema,
   webServeResultSchema,
   type RelayMigrateToV2Params,
   type RelayMigrateToV2Result,
@@ -24,6 +26,7 @@ import {
   type RemotePeerEnableRelayResult,
   type RemotePeerPairingReport,
   type RemotePeerRemoveResult,
+  type RemotePeerSetLocalNameResult,
   type RemotePeerSyncLinksParams,
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
@@ -36,6 +39,7 @@ import {
   type WebConnectDevicesAllowedMethod,
   type WebConnectDevicesRequestResult,
   type WebRelayState,
+  type WebRelayV2Node,
   type WebServeResult,
 } from "@codexhost/shared-contracts";
 import { accessTokenApi, ApiError, copyText, readWebAccessAuth, remotePeersApi } from "./api.ts";
@@ -83,11 +87,13 @@ export interface ConnectDevicesAccessTokenApi {
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
   relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
+  probeRelayNodes?(): Promise<WebRelayV2Node[]>;
   migrateToV2?(params?: RelayMigrateToV2Params): Promise<RelayMigrateToV2Result>;
 }
 
 export interface ConnectDevicesRemotePeersApi {
   list(options?: { refreshLatest?: boolean }): Promise<RemotePeerListResultWithSsh>;
+  setLocalName(name: string | null): Promise<RemotePeerSetLocalNameResult>;
   upgrade(input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult>;
   add(input: RemotePeerAddParams): Promise<{
     peer: RemotePeerSummaryWithSsh;
@@ -207,6 +213,10 @@ export function createDesktopConnectDevicesHostAdapter(
         webRelayStateSchema.parse(
           await call("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
         ),
+      probeRelayNodes: async () => {
+        const raw = await call<unknown>("codexhost/relayProbeV2Nodes", {});
+        return Array.isArray(raw) ? raw.map((item) => webRelayV2NodeSchema.parse(item)) : [];
+      },
     },
     remotePeers: {
       list: async (options) =>
@@ -215,6 +225,10 @@ export function createDesktopConnectDevicesHostAdapter(
             REMOTE_PEERS_METHODS.list,
             options?.refreshLatest ? { refreshLatest: true } : {},
           ),
+        ),
+      setLocalName: async (name) =>
+        remotePeerSetLocalNameResultSchema.parse(
+          await call(REMOTE_PEERS_METHODS.setLocalName, { name }),
         ),
       upgrade: async (input) =>
         remotePeerUpgradeResultSchema.parse(

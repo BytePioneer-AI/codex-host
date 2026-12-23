@@ -217,7 +217,7 @@ describe("Cursor native configuration", () => {
     },
   );
   it.each(["model[effort=high]", "系列/模型.v1~高[effort=high]"])(
-    "preserves the complete parameterized native model behind an opaque Host ref: %s",
+    "preserves the complete parameterized native model verbatim in Host refs: %s",
     (value) => {
       const selected = structuredClone(info);
       const model = selected.configOptions?.find((option) => option.id === "model");
@@ -225,13 +225,30 @@ describe("Cursor native configuration", () => {
       model.currentValue = value;
       model.options = [{ value, name: "Model" }];
       const catalog = cursorCatalog(selected);
-      if (!catalog.defaultModel) throw new Error("Expected a Cursor Model Ref");
-      expect(catalog.defaultModel.id).toMatch(/^[A-Za-z0-9._~-]+$/u);
-      expect(cursorNativeModel(selected, catalog.defaultModel.id)).toBe(value);
+      expect(catalog.defaultModel).toEqual({ id: value });
+      expect(catalog.models[0]?.ref).toEqual({ id: value });
+      expect(cursorNativeModel(selected, catalog.defaultModel!.id)).toBe(value);
       expect(() => cursorNativeModel(selected, "unknown")).toThrow();
       expect(catalog.thinkingOptions).toEqual([]);
     },
   );
+  it.each([
+    ["foo~fast", "cursor-native:foo%7Efast"],
+    ["foo~ultrafast", "cursor-native:foo%7Eultrafast"],
+    ["cursor.YWxwaGE", "cursor-native:cursor.YWxwaGE"],
+    ["cursor-native:foo", "cursor-native:cursor-native%3Afoo"],
+    ["模型~fast", "cursor-native:%E6%A8%A1%E5%9E%8B%7Efast"],
+  ])("escapes reserved Cursor native model %s reversibly as %s", (nativeValue, expectedRefId) => {
+    const selected = structuredClone(info);
+    const model = selected.configOptions?.find((option) => option.id === "model");
+    if (model?.type !== "select") throw new Error("Expected a Cursor Model selector");
+    model.currentValue = nativeValue;
+    model.options = [{ value: nativeValue, name: "Reserved" }];
+    const catalog = cursorCatalog(selected);
+    expect(catalog.defaultModel).toEqual({ id: expectedRefId });
+    expect(cursorModelRef(nativeValue)).toEqual({ id: expectedRefId });
+    expect(cursorNativeModel(selected, expectedRefId)).toBe(nativeValue);
+  });
   it("caches failed inspection without expiry and retries only on explicit refresh", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(0);
     const open = vi

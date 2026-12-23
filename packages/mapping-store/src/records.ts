@@ -333,6 +333,7 @@ export const storedDelegationRecordV1Schema = z
     sourceHarnessId: harnessIdSchema,
     targetHarnessId: harnessIdSchema,
     status: delegationStatusSchema,
+    detached: z.literal(true).optional(),
     requestId: nonBlankTextSchema.max(1_024).optional(),
     taskDigest: z.string().regex(/^[a-f0-9]{64}$/u),
     createdAt: isoDateSchema,

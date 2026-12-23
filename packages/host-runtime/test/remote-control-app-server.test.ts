@@ -24,6 +24,8 @@ it("keeps explicit proxy settings but strips Windows system fallbacks from offic
   const url = "http://127.0.0.1:3128";
   const digest = createHash("sha256").update(url).digest("hex");
   const source = {
+    CODEXHOST_LAUNCHER_EXECUTABLE: "/Applications/codexhost.app/Contents/MacOS/codexhost",
+    CODEXHOST_LAUNCHER_EXEC_DISCLAIMED: "1",
     CODEXHOST_SYSTEM_HTTP_PROXY: digest,
     CODEXHOST_SYSTEM_ALL_PROXY: digest,
     HTTP_PROXY: url,

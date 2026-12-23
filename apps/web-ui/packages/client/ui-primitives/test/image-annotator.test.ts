@@ -7,6 +7,7 @@ import {
   ANNOTATED_IMAGE_INSERT_EVENT,
   DEFAULT_IMAGE_ANNOTATOR_LABELS,
   ImageLightbox,
+  PortalContainerProvider,
   buildAnnotatedFilename,
   constrainDragPoint,
   interpolateMosaicPoints,
@@ -18,6 +19,7 @@ import {
   type AnnotatedImageInsertDetail,
 } from "../src/index.ts";
 import { layoutTextAnnotation } from "../src/image-annotator-core.ts";
+import { resolveAnnotatorExportDimensions } from "../src/image-annotator-export.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,6 +30,29 @@ class MockResizeObserver {
 }
 
 describe("image-annotator core helpers", () => {
+  it("preserves native resolution for tall screenshots within the pixel budget and caps oversized photos", () => {
+    expect(resolveAnnotatorExportDimensions(1200, 9600)).toEqual({
+      width: 1200,
+      height: 9600,
+      scale: 1,
+    });
+    expect(resolveAnnotatorExportDimensions(6000, 4000)).toEqual({
+      width: 4096,
+      height: 2731,
+      scale: 4096 / 6000,
+    });
+    expect(resolveAnnotatorExportDimensions(500, 20000)).toEqual({
+      width: 102,
+      height: 4096,
+      scale: 4096 / 20000,
+    });
+    expect(resolveAnnotatorExportDimensions(1200, 9600, 2048)).toEqual({
+      width: 256,
+      height: 2048,
+      scale: 2048 / 9600,
+    });
+  });
+
   it("scales stroke widths with image natural dimensions and enforces a 2px floor", () => {
     expect(scaleStrokeWidth(4.0, 1000, 800)).toBe(4);
     expect(scaleStrokeWidth(4.0, 2000, 1200)).toBe(8);
@@ -236,6 +261,95 @@ describe("ImageLightbox inline annotation integration", () => {
     expect(document.querySelector('[role="toolbar"]')).toBeNull();
   });
 
+  it("supports controlled open exit retention, gallery navigation, and explicit returnFocusTarget", async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+
+    const opener = document.createElement("button");
+    opener.textContent = "Opener";
+    document.body.appendChild(opener);
+
+    try {
+      const onClose = vi.fn();
+      const onPrevious = vi.fn();
+      const onNext = vi.fn();
+
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: true,
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "slide-1.png",
+            labels: { dialog: "Gallery", close: "Close" },
+            navigation: {
+              previousLabel: "Previous",
+              nextLabel: "Next",
+              counter: "1 / 3",
+              onPrevious,
+              onNext,
+            },
+            returnFocusTarget: opener,
+            onClose,
+          }),
+        );
+      });
+
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      expect(dialog?.getAttribute("data-leaving")).toBeNull();
+      expect(dialog?.textContent).toContain("1 / 3");
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      });
+      expect(onNext).toHaveBeenCalledTimes(1);
+      expect(onPrevious).toHaveBeenCalledTimes(1);
+
+      // Closing keeps the cached last frame mounted with data-leaving="true" for 160ms
+      // and restores focus to returnFocusTarget immediately.
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: false,
+            src: "",
+            alt: "",
+            labels: { dialog: "Gallery", close: "Close" },
+            returnFocusTarget: opener,
+            onClose,
+          }),
+        );
+      });
+
+      const leavingDialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(leavingDialog).not.toBeNull();
+      expect(leavingDialog?.getAttribute("data-leaving")).toBe("true");
+      expect(leavingDialog?.querySelector("img")?.getAttribute("src")).toBe(
+        "data:image/png;base64,iVBORw0KGgo=",
+      );
+      expect(document.activeElement).toBe(opener);
+
+      await act(async () => {
+        vi.advanceTimersByTime(170);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      opener.remove();
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
+  });
+
   it("mounts the lazy annotator dock, handles tool shortcuts, and scopes Escape to popovers first", async () => {
     const onClose = vi.fn();
     const onInsert = vi.fn(() => true);
@@ -266,10 +380,10 @@ describe("ImageLightbox inline annotation integration", () => {
     const toolbar = document.querySelector<HTMLElement>('[role="toolbar"]');
     expect(toolbar).not.toBeNull();
 
-    // Default tool is rect; pressing "a" switches to arrow via shortcut.
-    const rectBtn = document.querySelector<HTMLButtonElement>('[data-tool-btn="rect"]');
+    // Default tool is view (Pan & Read); pressing "a" switches to arrow via shortcut.
+    const viewBtn = document.querySelector<HTMLButtonElement>('[data-tool-btn="view"]');
     const arrowBtn = document.querySelector<HTMLButtonElement>('[data-tool-btn="arrow"]');
-    expect(rectBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(viewBtn?.getAttribute("aria-pressed")).toBe("true");
     expect(arrowBtn?.getAttribute("aria-pressed")).toBe("false");
 
     await act(async () => {
@@ -278,7 +392,7 @@ describe("ImageLightbox inline annotation integration", () => {
       );
     });
     expect(arrowBtn?.getAttribute("aria-pressed")).toBe("true");
-    expect(rectBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(viewBtn?.getAttribute("aria-pressed")).toBe("false");
 
     // Opening the style popover and pressing Escape closes the popover without closing the lightbox.
     const styleTrigger = document.querySelector<HTMLButtonElement>("[data-style-trigger]");
@@ -381,6 +495,425 @@ describe("ImageLightbox inline annotation integration", () => {
     } finally {
       content.remove();
       fakeDialog.remove();
+    }
+  });
+
+  it("handles Shadow DOM Tab trapping, blurs active text editor on mask mousedown without closing, and wraps fallback above mask", async () => {
+    const shadowHost = document.createElement("div");
+    const shadowRoot = shadowHost.attachShadow({ mode: "open" });
+    const portalTarget = document.createElement("div");
+    shadowRoot.appendChild(portalTarget);
+    document.body.appendChild(shadowHost);
+
+    try {
+      const onClose = vi.fn();
+      const onPrev = vi.fn();
+      const onNext = vi.fn();
+
+      await act(async () => {
+        root.render(
+          createElement(
+            PortalContainerProvider,
+            { container: portalTarget },
+            createElement(ImageLightbox, {
+              open: true,
+              src: "data:image/png;base64,iVBORw0KGgo=",
+              alt: "shadow.png",
+              labels: { dialog: "Shadow preview", close: "Close" },
+              navigation: {
+                previousLabel: "Previous",
+                nextLabel: "Next",
+                onPrevious: onPrev,
+                onNext,
+              },
+              onClose,
+            }),
+          ),
+        );
+      });
+
+      const dialog = shadowRoot.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      const buttons = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button"));
+      expect(buttons.length).toBe(3);
+      // Focus the middle button inside Shadow DOM: Tab must NOT wrap back to first button.
+      buttons[1]!.focus();
+      expect(shadowRoot.activeElement).toBe(buttons[1]);
+      const tabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(tabEvent);
+      });
+      expect(tabEvent.defaultPrevented).toBe(false);
+      // Shift+Tab from first button wraps to last button inside Shadow DOM.
+      buttons[0]!.focus();
+      const shiftTabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(shiftTabEvent);
+      });
+      expect(shiftTabEvent.defaultPrevented).toBe(true);
+      expect(shadowRoot.activeElement).toBe(buttons[2]);
+
+      // Focusing a text annotator editor inside Shadow DOM prevents mask mousedown from closing.
+      const editor = document.createElement("textarea");
+      editor.setAttribute("data-image-annotator-text-editor", "");
+      dialog!.appendChild(editor);
+      editor.focus();
+      expect(shadowRoot.activeElement).toBe(editor);
+      const mask = dialog!.querySelector<HTMLElement>('[aria-hidden="true"]');
+      expect(mask).not.toBeNull();
+      await act(async () => {
+        mask!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(shadowRoot.activeElement).not.toBe(editor);
+
+      // Arrow keys while editing text inside Shadow DOM must not trigger navigation.
+      editor.focus();
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      });
+      expect(onNext).not.toHaveBeenCalled();
+
+      // Fallback card is wrapped inside its own container element above the mask.
+      await act(async () => {
+        root.render(
+          createElement(
+            PortalContainerProvider,
+            { container: portalTarget },
+            createElement(ImageLightbox, {
+              open: true,
+              src: "",
+              alt: "pending.png",
+              labels: { dialog: "Pending preview", close: "Close" },
+              fallback: createElement("div", { role: "status" }, "Loading..."),
+              onClose,
+            }),
+          ),
+        );
+      });
+      const fallbackStatus = shadowRoot.querySelector<HTMLElement>('[role="status"]');
+      expect(fallbackStatus).not.toBeNull();
+      expect(fallbackStatus!.parentElement).not.toBe(dialog);
+      expect(fallbackStatus!.parentElement?.className).toContain("fallback");
+    } finally {
+      shadowHost.remove();
+    }
+  });
+
+  it("does not steal focus on close when another control already claimed focus", async () => {
+    const opener = document.createElement("button");
+    const other = document.createElement("button");
+    document.body.append(opener, other);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: true,
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "sample.png",
+            labels: { dialog: "Preview", close: "Close" },
+            returnFocusTarget: opener,
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      other.focus();
+      expect(document.activeElement).toBe(other);
+
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: false,
+            src: "",
+            alt: "",
+            labels: { dialog: "Preview", close: "Close" },
+            returnFocusTarget: opener,
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      expect(document.activeElement).toBe(other);
+    } finally {
+      opener.remove();
+      other.remove();
+    }
+  });
+
+  it("isolates annotator sessions when closed and reopened within the exit window", async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+
+    try {
+      const onClose = vi.fn();
+      await import("../src/ImageAnnotator.tsx");
+      const renderLightbox = (open: boolean) =>
+        createElement(ImageLightbox, {
+          open,
+          src: open ? "data:image/png;base64,iVBORw0KGgo=" : "",
+          alt: "ui-shot.png",
+          labels: { dialog: "Image preview", close: "Close preview" },
+          onClose,
+          annotate: {
+            fileName: "ui-shot.png",
+            onInsert: () => true,
+          },
+        });
+
+      await act(async () => {
+        root.render(renderLightbox(true));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Switch tool to arrow in session 1.
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.querySelector('[data-tool-btn="arrow"]')?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+
+      // Close and reopen before the 160ms exit timer expires: annotator must remount cleanly.
+      await act(async () => {
+        root.render(renderLightbox(false));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+        root.render(renderLightbox(true));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(document.querySelector('[data-tool-btn="view"]')?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+      expect(document.querySelector('[data-tool-btn="arrow"]')?.getAttribute("aria-pressed")).toBe(
+        "false",
+      );
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
+  });
+
+  it("mounts the reader Zoom HUD, stretches small images, handles hotkeys/wheel/Space-pan, and cleans up multi-touch pinch safely", async () => {
+    const onClose = vi.fn();
+    await import("../src/ImageAnnotator.tsx");
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "small-shot.png",
+            labels: { dialog: "Image preview", close: "Close preview" },
+            onClose,
+            annotate: {
+              fileName: "small-shot.png",
+              onInsert: () => true,
+            },
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      const img = dialog.querySelector<HTMLImageElement>("img")!;
+      const canvas = dialog.querySelector<HTMLCanvasElement>("[data-image-annotator-canvas]")!;
+      const zoomHud = dialog.querySelector<HTMLElement>("[data-image-reader-zoom-hud]");
+      expect(zoomHud).not.toBeNull();
+
+      // Simulate a loaded small 300x180 screenshot: auto-stretches to 300% and marks data-reader-stage.
+      Object.defineProperty(img, "naturalWidth", { configurable: true, value: 300 });
+      Object.defineProperty(img, "naturalHeight", { configurable: true, value: 180 });
+      Object.defineProperty(img, "complete", { configurable: true, value: true });
+      await act(async () => {
+        img.dispatchEvent(new Event("load"));
+      });
+
+      expect(img.dataset.readerStage).toBe("true");
+      expect(zoomHud?.querySelector("[data-zoom-action='readout']")?.textContent).toBe("300%");
+      expect(zoomHud?.querySelector("[data-zoom-dimensions]")?.textContent).toBe("300×180");
+
+      // Pressing "1" snaps to 1:1 (100%); pressing "f" fits stage (>300%).
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+      });
+      expect(zoomHud?.querySelector("[data-zoom-action='readout']")?.textContent).toBe("100%");
+      expect(
+        zoomHud?.querySelector("[data-zoom-preset='actual']")?.getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true }));
+      });
+      expect(zoomHud?.querySelector("[data-zoom-preset='fit']")?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+
+      // Wheel zoom changes zoom cleanly without closing the dialog.
+      const beforeWheel = zoomHud?.querySelector("[data-zoom-action='readout']")?.textContent;
+      await act(async () => {
+        dialog.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: -120,
+            clientX: 720,
+            clientY: 450,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(zoomHud?.querySelector("[data-zoom-action='readout']")?.textContent).not.toBe(
+        beforeWheel,
+      );
+
+      // Switching to rect tool and holding Space toggles grab cursor; blur clears it.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+      });
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }),
+        );
+      });
+      expect(canvas.dataset.cursor).toBe("grab");
+      await act(async () => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      expect(canvas.dataset.cursor).not.toBe("grab");
+
+      // Multi-touch pinch captures every touch pointer (including 2nd finger) and recovers when
+      // a finger lifts on window instead of the canvas.
+      const capturedIds: number[] = [];
+      canvas.setPointerCapture = vi.fn((id: number) => {
+        capturedIds.push(id);
+      });
+      canvas.hasPointerCapture = vi.fn(() => false);
+      canvas.releasePointerCapture = vi.fn();
+
+      const PointerEventCtor = window.PointerEvent ?? MouseEvent;
+      await act(async () => {
+        canvas.dispatchEvent(
+          new PointerEventCtor("pointerdown", {
+            pointerId: 11,
+            pointerType: "touch",
+            button: 0,
+            clientX: 680,
+            clientY: 450,
+            bubbles: true,
+          } as PointerEventInit),
+        );
+        canvas.dispatchEvent(
+          new PointerEventCtor("pointerdown", {
+            pointerId: 12,
+            pointerType: "touch",
+            button: 0,
+            clientX: 760,
+            clientY: 450,
+            bubbles: true,
+          } as PointerEventInit),
+        );
+      });
+      expect(Array.from(new Set(capturedIds))).toEqual([11, 12]);
+
+      // Lift 2nd finger on window (simulating release over toolbar/outside canvas).
+      await act(async () => {
+        window.dispatchEvent(
+          new PointerEventCtor("pointerup", {
+            pointerId: 12,
+            pointerType: "touch",
+            bubbles: true,
+          } as PointerEventInit),
+        );
+        window.dispatchEvent(
+          new PointerEventCtor("pointerup", {
+            pointerId: 11,
+            pointerType: "touch",
+            bubbles: true,
+          } as PointerEventInit),
+        );
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Reset to 1:1 (300x180 centered in 1440x900) so (5, 5) is clearly on the dimmed backdrop.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true }));
+      });
+      await act(async () => {
+        canvas.dispatchEvent(
+          new PointerEventCtor("pointerdown", {
+            pointerId: 21,
+            pointerType: "mouse",
+            button: 0,
+            clientX: 5,
+            clientY: 5,
+            bubbles: true,
+          } as PointerEventInit),
+        );
+        canvas.dispatchEvent(
+          new PointerEventCtor("pointerup", {
+            pointerId: 21,
+            pointerType: "mouse",
+            button: 0,
+            clientX: 5,
+            clientY: 5,
+            bubbles: true,
+          } as PointerEventInit),
+        );
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: originalInnerHeight,
+      });
     }
   });
 });

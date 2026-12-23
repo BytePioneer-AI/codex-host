@@ -1,0 +1,41 @@
+/* Accent-color preference row: compact swatch trigger with anchored ColorPickerPanel popover. */
+
+.trigger {
+  min-width: 96px;
+  max-width: 176px;
+}
+
+.triggerOpen {
+  box-shadow: var(--dsw-elevation-settings-control-hover);
+}
+
+.triggerLabelHex {
+  font-family: var(--ds-font-family-code);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+}
+
+.swatch {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent);
+}
+
+.popover {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  padding: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+}

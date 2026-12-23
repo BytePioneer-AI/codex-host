@@ -2,12 +2,13 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
+import { STORAGE_RPC_METHODS } from "./worktree-storage.js";
 import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
-import { harnessIdSchema } from "./ids.js";
+import { harnessIdSchema, hostThreadIdSchema } from "./ids.js";
 import {
   HOST_EXTENSION_MANAGEMENT_METHODS,
   hostExtensionRevisionSchema,
@@ -50,7 +51,10 @@ import {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
-} from "./group-chat.js";
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
+} from "./group-chat-pure.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
 import {
@@ -89,6 +93,17 @@ import {
 } from "./codex-engine.js";
 import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
 import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
+
+export const HARNESS_NORMALIZE_SELECTION_METHOD = "codexhost/harness/selection/normalize";
+export const harnessStoredSelectionSchema = z.object({
+  model: harnessModelRefSchema.optional(),
+  thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+});
+export const harnessNormalizeSelectionParamsSchema = harnessStoredSelectionSchema.extend({
+  harnessId: harnessIdSchema,
+  threadId: hostThreadIdSchema.optional(),
+  cwd: z.string().min(1).optional(),
+});
 
 /** Authenticated local owner channel. Notifications invalidate state; they are
  * NOT appendable transcript deltas. Clients reconcile absolute snapshots. */
@@ -152,6 +167,13 @@ export type ClientThreadSectionMutationResult = z.infer<
   typeof clientThreadSectionMutationResultSchema
 >;
 
+/**
+ * Catalog invalidation for a delegated child Thread whose live activity was observed by
+ * another Host connection in the same process. Readers should refresh the list row; the
+ * Thread itself is not resynchronized by this notification.
+ */
+export const DELEGATED_THREAD_ACTIVITY_METHOD = "codexhost/thread/delegation/activity";
+
 export const CLIENT_CHANNEL_METHODS = [
   "codexhost/skills/list",
   ROLES_LIST_METHOD,
@@ -188,6 +210,9 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
@@ -195,6 +220,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   "experimentalFeature/list",
@@ -235,6 +261,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "project/delete",
   "project/move",
   "codexhost/thread/tree/read",
+  "codexhost/thread/tree/detach",
   "codexhost/thread/pins/list",
   "codexhost/thread/sections/list",
   "codexhost/thread/sections/move",
@@ -302,15 +329,13 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/update/check",
   "codexhost/update/start",
   "codexhost/update/status",
-  "codexhost/update/macos-signing/status",
-  "codexhost/update/macos-signing/setup",
-  "codexhost/update/macos-signing/remove",
   "codexhost/announcement/get",
   "codexhost/announcement/acknowledge",
   PRODUCT_TELEMETRY_GET_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   "codexhost/sessions/loaded/list",
+  ...STORAGE_RPC_METHODS,
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
 export const clientThreadSectionsSchema = z.object({
@@ -372,6 +397,19 @@ export const clientThreadTreeSchema = z
   })
   .strict();
 export type ClientThreadTree = z.infer<typeof clientThreadTreeSchema>;
+
+export const THREAD_TREE_DETACH_METHOD = "codexhost/thread/tree/detach";
+
+export const clientThreadTreeDetachParamsSchema = z.strictObject({
+  threadId: hostThreadIdSchema,
+});
+export type ClientThreadTreeDetachParams = z.infer<typeof clientThreadTreeDetachParamsSchema>;
+
+export const clientThreadTreeDetachResultSchema = z.strictObject({
+  detached: z.boolean(),
+  previousParentThreadId: hostThreadIdSchema.nullable(),
+});
+export type ClientThreadTreeDetachResult = z.infer<typeof clientThreadTreeDetachResultSchema>;
 
 /** Explicit no-project creation; naming input is not a cwd or a project ID. */
 export const clientProjectlessWorkspaceSchema = z
@@ -750,6 +788,33 @@ export const clientThreadImportSourceSchema = z.object({
   nativeSessionId: z.string().min(1),
 });
 export type ClientThreadImportSource = z.infer<typeof clientThreadImportSourceSchema>;
+/** Last confirmed progress of a running native Codex Turn; volatile, never persisted. */
+export const nativeThreadProgressStageSchema = z.enum([
+  "replyStarted",
+  "replyReceived",
+  "toolStarted",
+  "toolCompleted",
+  "commandCompleted",
+  "awaitingInput",
+  "sleeping",
+]);
+export type NativeThreadProgressStage = z.infer<typeof nativeThreadProgressStageSchema>;
+export const nativeThreadProgressSchema = z.object({
+  turnId: z.string().min(1).optional(),
+  stage: nativeThreadProgressStageSchema.optional(),
+  /** Unix epoch milliseconds of the native event that established the stage. */
+  atMs: z.number().nonnegative().optional(),
+  sleep: z
+    .object({
+      itemId: z.string().min(1).optional(),
+      startedAtMs: z.number().nonnegative(),
+      durationMs: z.number().nonnegative().optional(),
+      /** Present only when both start time and duration were reported by the native event. */
+      expectedWakeAtMs: z.number().nonnegative().optional(),
+    })
+    .optional(),
+});
+export type NativeThreadProgress = z.infer<typeof nativeThreadProgressSchema>;
 export const clientThreadSnapshotSchema = z.object({
   cursor: clientChannelCursorSchema,
   /** Current interruptible Host Turn, including command Turns omitted from client history. */
@@ -806,6 +871,7 @@ export const clientThreadSnapshotSchema = z.object({
     .optional(),
   interactions: z.array(clientInteractionSchema),
   handoff: threadHandoffMetadataSchema.optional(),
+  threadProgress: nativeThreadProgressSchema.optional(),
 });
 export type ClientThreadSnapshot = z.infer<typeof clientThreadSnapshotSchema>;
 export type ClientFileOperation = NonNullable<

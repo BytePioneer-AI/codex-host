@@ -203,7 +203,8 @@ RPC 的 `action: "install"` 调用可选 `HarnessAdapter.install()`，不会把 
 | Claude Code | `--version` 和官方 stable/latest 版本源；读取用户及本机文件型受管设置，使用原生 `claude update` 保留策略执行。识别的全局 npm 安装固定 npm prefix，标准原生 launcher 允许更新；版本限制、其他安装渠道及 macOS 受管远程 Broker 保留手动更新。 |
 | CodeBuddy | `--version`；识别的 npm 安装查询 `@tencent-ai/codebuddy-code`，只有全局安装允许在原 prefix 更新。原生安装只显示已安装版本，最新版本和更新交给原安装器；macOS 受管远程 Broker 尚不转发该能力。 |
 | Doubao | 原生 `--version`；识别的 npm 安装查询 `@bytedance/doubao-cli`，只有全局安装允许在原 prefix 更新，并允许其下载原生运行时的安装脚本。其他安装只显示已安装版本，提示使用 `doubao update` 或原包管理器。 |
-| Kiro CLI | 只通过 `--version` 显示当前版本；最新版本未知，不检查更新源、不执行更新。Kiro 的更新策略与发布源选择交给原生安装器，设置页提示使用原生更新器或安装方式。 |
+| Command Code | 原生 `--version`；识别的全局 npm 安装查询 `command-code` 并更新原 prefix。其他安装只显示已安装版本，提示使用 `command-code update` 或原包管理器。 |
+| Kiro CLI | 原生 `--version`、`update --check` / `update`；可写独立安装支持直接更新并回读版本，包管理器或只读路径回退手动更新指引，检查失败返回 `latestVersionKind: "unknown"`。 |
 | DeepSeek Harness | 原生 `--version`，独立查询 npm `@deepseek-ai/dsh` 的 `latest`，不受安装渠道限制。识别的全局安装更新原 prefix；npx 安装下载明确的版本，验证离线启动后才保存该版本供后续进程使用。复用常驻进程的新会话可能继续使用旧版本，直到该进程重建。Python wheel、桌面载体及项目安装仍使用原安装方式更新，不创建或更新另一份全局安装。 |
 | Hermes | 原生 `--version`、`update --plan`、`update --check`；使用原生渠道判定和提交标识而非普通 SemVer 比较。仅可原地更新且能报告提交标识、支持非交互与 Gateway 重启延后的干净 Git 安装执行 `update --yes --no-gateway-restart`；桌面包、Docker、Nix 等仍由原生安装所有者更新。 |
 
@@ -273,6 +274,8 @@ Qoder 以两个独立预装插件展示：`qoder`（海外版，保留原 ID）�
 
 Qoder 的启动认证失败或消息流意外结束会终结活动 Turn、发布 `session.faulted` 并关闭 Session，后续请求返回 `invalidState`。取消回执只表示受理；收到原生 Turn 结果前仍保持忙碌，迟到输出归属原 Turn。无人值守创建策略 `unattended-full-access` 映射为原生 `bypassPermissions`，与显式非 bypass 权限冲突时拒绝创建。
 
+Qoder 动态切换模型和 Thinking 要求 SDK 支持 `request`，设置前读取原生配置，设置后通过 `get_settings` 确认；快照缺少模型名时，通过 `getContextUsage()` 获取模型。模型选择未发送思考强度时不比较该值；单独切换 Thinking 时保持读回的原生模型，并按原生模型校验可用选项、同步会话和用量状态。配置切换期间新 Turn 等待切换结束，取消等待中的 Turn 或关闭 Session 会立即结束等待；其他模型、Thinking 切换返回繁忙。请求或确认失败时回滚并读回旧配置；回滚无法确认时清除有效配置、发布 `session.faulted` 并关闭 Session，避免继续使用未知配置。失败恢复保留用户选择的思考偏好，后续切换到兼容模型时继续使用该偏好。
+
 Qoder 沿用现有公共 Model Catalog 和工具投影契约，不增加专用分组、禁用状态或文件全文字段。模型目录保留 SDK 返回的模型及顺序，不因 `isEnabled` 字段过滤模型；模型选择是否成功由原生接口决定。两版 Adapter 均按工作目录缓存成功目录，不设时间有效期，显式 `refresh` 清除对应缓存；被替代的旧检查不能覆盖新缓存。未指定 `cwd` 的检查使用 Host 当前目录启动探测，但其缓存与显式项目目录分开；`open()` 始终读取或检查 `input.cwd` 对应的目录，不借用 Host 或其他项目的结果。首次检查和显式刷新均先等待 SDK Query 初始化完成，再通过一次 `fetchStrategy: "live"` 获取原生模型目录，不轮询或重试。初始化与模型查询共用 30 秒预算。超时返回可重试的不可用状态，不缓存失败结果，取消并释放探测资源。Qoder 向 Host 声明 60 秒的可用性检查预算，为冷启动和连接中断后的原生登录诊断留出时间。关闭 Adapter 会取消并等待全部在途检查（包括被刷新替代的旧检查），随后不会发布或缓存迟到结果。普通读取命中 Adapter 缓存时不启动 SDK 查询。不显式选择 Model 时，Session 的 `effectiveModel` 取项目目录的原生默认 Model，目录无默认值时才回落到 `auto`；启动 CLI 时仍省略 `model`，由 CLI 自己决定实际默认配置。Write/Edit 沿用 Pi/OMP 已使用的公共工具投影兼容路径，不增加 namespace 开关或原生 patch 门槛，也不改变其他 Harness 的历史状态投影。
 
 WorkBuddy 以两个独立预装插件接入应用随附的 CLI：`workbuddy`（国际版 WorkBuddy AI，保留原 ID 与设置含义）和 `workbuddy-cn`（国内版 WorkBuddy）。两者共用 `packages/adapters/workbuddy` 的 Adapter，国内版包只提供 Manifest 与工厂入口；发现、显式路径校验、数据根、产品快照、模型目录、历史与 Native Ref 均按发行区分，跨发行 Resume/Fork/Rollback 被拒绝。普通 Session 使用该 CLI 公开的标准 `--acp` stdio 接口；精确 Fork 与修订组合公开 CLI 管理参数、原生命令和公开 rollback 扩展，跨目录时使用受来源与目标校验的临时历史桥接。它可以复用 CodeBuddy ACP 的协议实现，但拥有独立的 Harness ID 和固定安全命令目录；数据根覆盖分别为 `WORKBUDDY_CONFIG_DIR` / `WORKBUDDYCN_CONFIG_DIR`，未配置时在各平台分别注入 `~/.workbuddy-ai` / `~/.workbuddy`，启动时再映射为原生单产品变量；声明另一发行的继承产品配置在启动前被拒绝，避免内置 CLI 回退到 `~/.codebuddy`。插件不会自动改用 PATH 中的独立 CodeBuddy。它不连接 WorkBuddy Desktop 私有 owner runtime，不调用私有激活、admission 或 grant 接口，也不能接管 Desktop 已有任务、连接器或登录态。macOS App 已包含所需 CLI；首次 ACP 认证仍按需在 Host 外通过该内置 CLI 完成。详细能力和验证边界见 [WorkBuddy Harness 集成](../harnesses/workbuddy/workbuddy-harness-integration.md)。
@@ -304,9 +307,17 @@ Composer 配置按动态插件 ID 存储，不再为每个 Harness 增加字段�
 - Model Ref 的 `id` 接受任何非空、无控制字符、最长 512 个 UTF-16 单元的字符串。原生用一个值标识 Model 的 Harness，`id` 直接等于原生 Model ID，不裁剪、不编码。Pi、OMP、OpenCode、DeepSeek、ZCode 由 Provider 和 Model 两部分确定身份，`id` 是 `<provider>/<model>`；两部分都可能含 `/`，所以 Adapter 用 `harness-adapter` 的 `compositeModelRefIds` 按原生模型列表整串查找，不切分字符串。两个身份拼出同一字符串时，只有这几个条目改用 Adapter 的编码 ID。
 - 同一 Model 的速度档位放在可选的 `serviceTier` 字段，`fastModel` 与普通条目共用 `id`。目录匹配、收藏、偏好和委派去重比较完整的 Ref（`sameHarnessModelRef`、`catalogModelForRef`），不只比较 `id`。
 - 旧版本保存的编码 Ref 不在当前目录时，Host 调用该 Adapter 的 `normalizeStoredModelRef(ref, catalog)`（Codex 用内置转换）。
-  - 对支持旧 Model Ref 转换的 Harness，偏好文件（收藏、新会话默认值、委派默认值）只迁移一次。拿到目录后把转换结果写回 `harness-preferences-v1.json`，并在 `model-ref-migration-v1` 条目记下该 Harness，后续读取直接使用已保存的偏好。目录暂时读不到时保留原值，下次读取时重试。
-  - 恢复 Thread 时，如果旧 Model Ref 已迁移且没有单独保存 Thinking，Adapter 可以从旧 Ref 恢复目标模型仍支持的档位。
+  - 偏好文件 `harness-preferences-v1.json` 在 `model-ref-migration-v1` 中分开记录 `<harnessId>:model:<版本>` 和 `<harnessId>:thinking:<版本>`，旧的裸 Harness ID 仅代表 Model v1。Host 的 `stored-harness-preferences.ts` 默认启用 Model v1，Thinking 默认关闭。Adapter 切换输出时，在对应版本表登记版本号。导入旧偏好会清除该 Harness 的迁移标记。
+  - 先核对收藏及新会话、委派默认值的完整 Model Ref，再用目标模型验证 Thinking。只有该类别全部匹配时才记录完成。目录不可用、无法匹配或仅观测到其他模型的 Thinking 时保留原值，下次读取重试。
   - 转换后仍不能唯一对应目录中 Model 的值保留在文件里，使用方按 Harness 默认 Model 处理。前缀加 base64url 的旧编码共用 `harness-adapter` 的 `normalizeLegacyBase64ModelRef`。
+
+### Thinking ID
+
+Thinking ID 最长 128 个 UTF-16 单元，须含非空白字符，禁止控制字符与孤立代理项。保留空格、大小写和 Unicode 原文。新路由使用通用插件载体，旧的分隔符载体仅供读取。
+
+Host 优先采用目标 Model 目录中的原值，再调用 Adapter 的 `normalizeStoredThinkingOptionId(id, catalog, model)`，包括通过 Broker 运行的 Adapter。只有缺少独立 Thinking 时才从已迁移的历史 Model 通过 `recoverStoredThinkingOption` 恢复。Thread 迁移分别跟踪尚未确认的 Model 和 Thinking。仅保存 Thinking 的 Thread 在恢复前无法确定实际 Model，保留档位并交给原生 Session 确认。只修改权限时保留未确认的选择。只读历史投影仅使用缓存目录。Role 在使用时解析，Web 草稿通过 `codexhost/harness/selection/normalize` 向目标 Host 查询，远端选择遵循 Peer 目录。Group 切换 Model 后由所属 Session 校验显式 Thinking，不支持时返回错误。
+
+多机环境先升级读取端再切换输出。新 ID 写入后，降级版本也须支持这些值。
 
 ### 只读账号额度
 
@@ -356,6 +367,8 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 
 `HarnessAdapter.readSnapshot?(input)` 是可选的无状态只读入口，允许支持本地历史解析的 Adapter（当前包括 Pi、OMP、Antigravity、Claude Code）直接从原生历史文件/数据库投影 `HostThreadSnapshot`，无需 `open({ kind: "resume" })` 或拉起 Harness 子进程；Broker 通过 `adapter.readSnapshot` 转发该方法，未实现时返回 `unsupported`。Host 在 `thread/read`、`thread/turns/list`、`thread/items/list`、`ClientChannelHost.clientSnapshot` 以及委派 `/v1/thread/read`、`exportThread` 中对未加载（或已故障空闲）的外部 Thread 优先走冷读（未运行的 Subagent Thread 同样优先走 `adapter.subagents.readSnapshot` 无状态冷读，不常驻 `ReadonlySnapshotSession`），且只读路径不重置已加载会话的 `idleRelease` 空闲计时器、不因补齐历史 Turn 映射或迁移 `transportModelId` 而改写 `updatedAt`。当 Adapter 返回 `unsupported` 时：委派 `/v1/thread/read` 与 `exportThread` 走受并发上限约束的临时恢复-读取-释放回退（经 `ExternalThreadLifecycle.release()` 确认关闭，不注册进常驻 `#threads`）；Desktop/Web 交互式读取（`thread/read`、`thread/turns/list`、`clientSnapshot`）则回退到热恢复以便复用会话。父会话空闲释放时同步回收其已加载的子 Agent 会话。冷读返回 `persistentPlan: true` 的快照在 `thread/read` 时同样重放 `turn/plan/updated`，挂靠 Side Chat 仍按 `ownTurns` 裁剪父会话历史。
 
+Broker 打开会话时通过 `supportsIndependentSnapshotRead` 报告独立读取能力。底层 Adapter 提供独立读取方法且 Session 未显式禁用时，此字段为 `true`。旧 Broker 省略此字段时，Host 在启动新 Turn 前通过已打开的 Session 恢复历史。
+
 Web 右栏读取未加载的原生 Subagent 时，只有声明 `subagents.supportsAvailableOnly: true` 的 Adapter 才会收到 `readSnapshot({ ..., availableOnly: true })`。无论子任务是否仍在运行，Adapter 都只能读取已有的父进程或持久化记录；若需新建、恢复进程或写入状态，必须返回 `unsupported`，右栏仅显示摘要。旧版插件和未声明此能力的 Broker 不会被调用。子任务尚未映射的尾部 Turn 按子 Thread 和 Native Turn 身份在内存中生成稳定 ID；后续常规读取沿用相同 ID，已有 Host ID 不变。此规则不适用于 Side Chat 的继承边界。
 
 
@@ -375,7 +388,7 @@ Web 右栏读取未加载的原生 Subagent 时，只有声明 `subagents.suppor
 
 DeepSeek 插件通过自身的 HTTP/WebSocket 实现连接受支持的本机 DSH，不打包 DSH CLI。Legacy 专用的 `@deepseek-ai/dsh-apiproxy`、`@deepseek-ai/dsh-session` SDK 及其打包项已移除；只有 V0/V3 `settings/describe` 权限解析使用的 `schemastery` 也随这两个 profile 移除，插件运行依赖只剩 `diff`、`ws` 和 `zod`。V4 profile 和 Assistant 流解析属于插件，不进入 Host 或 Renderer；V4 的 `developer/message`、surface 引用和 Fork closer 也不会泄漏到公共契约。
 
-普通 Host、Remote Control 和 SSH listener 的每个连接都从该连接实际使用的 Runtime 旁查找插件。SSH 安装继续引用远端包中的 Host Runtime，不需要回退本机目录。手动复制 Runtime 时必须同时携带相邻 `plugins/`；仅复制 `host-runtime.mjs` 将得到没有预装 Harness 的核心，而不是隐式加载本机源码。macOS Aqua Broker 也经同一个 Loader 只创建其需要的插件，并使用直接模式和冷实例，避免递归创建 Broker 客户端。
+普通 Host、Remote Control 和 SSH listener 的每个连接都从该连接实际使用的 Runtime 旁查找插件。SSH 安装继续引用远端包中的 Host Runtime，不需要回退本机目录。手动复制 Runtime 时必须同时携带同目录的 `host-chunk-*.mjs` 及相邻 `plugins/`；仅复制 `host-runtime.mjs` 与同目录 `host-chunk-*.mjs` 将得到没有预装 Harness 的核心，而不是隐式加载本机源码。macOS Aqua Broker 也经同一个 Loader 只创建其需要的插件，并使用直接模式和冷实例，避免递归创建 Broker 客户端。
 
 ## 已执行验证与剩余验收
 

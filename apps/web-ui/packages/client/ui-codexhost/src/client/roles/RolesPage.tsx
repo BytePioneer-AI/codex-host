@@ -27,7 +27,9 @@ import {
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
   Modal,
+  SlidingTabs,
   StateDot,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { PanelCloseButton } from "../PanelCloseButton.tsx";
@@ -297,8 +299,7 @@ export function RolesPage({
     modelId: string | undefined,
     thinkingOptionId: string | undefined,
   ): string | undefined => {
-    const trimmed = thinkingOptionId?.trim();
-    if (!trimmed) return undefined;
+    if (!thinkingOptionId?.trim()) return undefined;
     const group = harnesses.find((item) => item.id === harnessId);
     let key = "";
     if (modelId !== undefined && modelId.length > 0) {
@@ -309,8 +310,8 @@ export function RolesPage({
       }
     }
     const efforts = resolveRoleThinkingEfforts(group?.models ?? [], key, group?.defaultModelId);
-    const matched = efforts.find((effort) => effort.id === trimmed);
-    return formatRoleThinkingEffortLabel(trimmed, matched?.name, t);
+    const matched = efforts.find((effort) => effort.id === thinkingOptionId);
+    return formatRoleThinkingEffortLabel(thinkingOptionId, matched?.name, t);
   };
 
   const handleStartChat = async (role: AgentRole) => {
@@ -552,6 +553,28 @@ export function RolesPage({
   const catalogError = curatedCatalog.status === "error" && curatedCatalog.roles.length === 0;
   const catalogEmpty = curatedCatalog.status === "ready" && curatedCatalog.roles.length === 0;
 
+  const rolesTabOptions = useMemo<SlidingTabOption<RolesTab>[]>(
+    () => [
+      {
+        value: "mine",
+        label: <span data-roles-tab="mine">{t("tabs.mine")}</span>,
+        count: roleState.status === "ready" ? roleState.roles.length : undefined,
+      },
+      {
+        value: "discover",
+        label: <span data-roles-tab="discover">{t("tabs.discover")}</span>,
+        count: curatedCatalog.status === "ready" ? curatedCatalog.roles.length : undefined,
+      },
+    ],
+    [
+      t,
+      roleState.status,
+      roleState.roles.length,
+      curatedCatalog.status,
+      curatedCatalog.roles.length,
+    ],
+  );
+
   return (
     <div className={css.page} data-roles-page="">
       <div className={css.inner}>
@@ -607,40 +630,19 @@ export function RolesPage({
         </header>
 
         <div className={css.toolbar}>
-          <div className={css.tabs} role="tablist" aria-label={t("tabs.label")}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "mine"}
-              className={clsx(css.tabButton, activeTab === "mine" && css.tabButtonActive)}
-              data-roles-tab="mine"
-              onClick={() => {
-                setActionError(null);
-                setActiveTab("mine");
-              }}
-            >
-              <span>{t("tabs.mine")}</span>
-              {roleState.status === "ready" && (
-                <span className={css.tabCount}>{roleState.roles.length}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "discover"}
-              className={clsx(css.tabButton, activeTab === "discover" && css.tabButtonActive)}
-              data-roles-tab="discover"
-              onClick={() => {
-                setActionError(null);
-                setActiveTab("discover");
-              }}
-            >
-              <span>{t("tabs.discover")}</span>
-              {curatedCatalog.status === "ready" && (
-                <span className={css.tabCount}>{curatedCatalog.roles.length}</span>
-              )}
-            </button>
-          </div>
+          <SlidingTabs
+            className={css.tabs}
+            variant="tray"
+            size="lg"
+            kind="tabs"
+            aria-label={t("tabs.label")}
+            value={activeTab}
+            options={rolesTabOptions}
+            onChange={(nextTab) => {
+              setActionError(null);
+              setActiveTab(nextTab);
+            }}
+          />
 
           {activeTab === "discover" && (
             <div className={css.toolbarActions}>
@@ -978,17 +980,11 @@ export function RolesPage({
         description={t("delete.body")}
         footer={
           <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={deleting}
-              onClick={() => setDeleteTarget(null)}
-            >
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>
               {t("cancel")}
             </Button>
             <Button
               variant="primary"
-              size="sm"
               className={css.deleteConfirmButton}
               disabled={deleting}
               onClick={() => void handleConfirmDelete()}

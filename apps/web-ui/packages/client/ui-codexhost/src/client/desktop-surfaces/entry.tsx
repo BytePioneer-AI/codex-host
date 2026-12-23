@@ -273,6 +273,7 @@ function DesktopGroupsSidebarApp({
           aria-label={t("section.title")}
           className={clsx(css.sidebarHost, sidebarCss.section)}
           data-sidebar-group-chats=""
+          data-uncoordinated-hover="true"
         >
           <div
             role="treeitem"
@@ -442,8 +443,8 @@ function DesktopGroupsMainApp({
             harnessCatalog={stores.harnessCatalog}
             loadModelCatalog={stores.loadModelCatalog}
             handoffMember={stores.handoffMember}
+            openFile={stores.openFile}
             supportsMemberSidebarVisibility
-            hideLocalFileActions
             t={t}
           />
         </main>

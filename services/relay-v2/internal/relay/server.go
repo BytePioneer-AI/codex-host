@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -65,6 +66,7 @@ type Server struct {
 
 	stats      *StatsLedger
 	policy     *PolicyManager
+	nodes      *NodeCatalog
 	statusPath string
 	stopFlush  chan struct{}
 	flushDone  chan struct{}
@@ -106,6 +108,12 @@ type cachedEmbeddedAsset struct {
 // NewServer creates a Relay v2 Server from cfg.
 // If cfg.Open is false and cfg.AccessKey is empty, the key is loaded from or created in cfg.DataDir.
 func NewServer(cfg Config) (*Server, error) {
+	if cfg.SoftMaxConns < 0 {
+		return nil, fmt.Errorf("soft max conns must be non-negative")
+	}
+	if cfg.SoftBandwidthBps < 0 {
+		return nil, fmt.Errorf("soft bandwidth must be non-negative")
+	}
 	cfg.normalize()
 	if err := ValidateBillingDay(cfg.BillingDay); err != nil {
 		return nil, err
@@ -149,6 +157,12 @@ func NewServer(cfg Config) (*Server, error) {
 		statusPath:     statusPath,
 		embeddedCache:  preloadEmbeddedAssets(cfg.EmbeddedWebFS),
 	}
+
+	nodesCatalog, err := NewNodeCatalog(cfg.NodesFile, cfg.Now, s.logOperationalError)
+	if err != nil {
+		return nil, err
+	}
+	s.nodes = nodesCatalog
 
 	if cfg.DataDir != "" {
 		s.stopFlush = make(chan struct{})
@@ -550,6 +564,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v2/info":
 		s.handleInfo(w, r)
 		return
+	case p == "/v2/nodes.json":
+		s.handleNodes(w, r)
+		return
 	case p == "/v2/host":
 		s.handleHost(w, r)
 		return
@@ -595,6 +612,109 @@ func setCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Headers", "*")
 }
 
+func wantsJSONHealthz(r *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "json") {
+		return true
+	}
+	accept := r.Header.Get("Accept")
+	if accept == "" {
+		return false
+	}
+	for _, part := range strings.Split(accept, ",") {
+		fields := strings.Split(part, ";")
+		mediaType := strings.ToLower(strings.TrimSpace(fields[0]))
+		if mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {
+			continue
+		}
+		rejected := false
+		for _, param := range fields[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.ToLower(strings.TrimSpace(kv[0])) == "q" {
+				if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
+					rejected = true
+				}
+			}
+		}
+		if !rejected {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) effectiveSoftMaxConns() int64 {
+	if s.cfg.SoftMaxConns > 0 {
+		return int64(s.cfg.SoftMaxConns)
+	}
+	if s.cfg.MaxConns > 0 {
+		return int64(math.Ceil(float64(s.cfg.MaxConns) * 0.85))
+	}
+	return 0
+}
+
+func (s *Server) healthStatus() HealthzResponse {
+	activeConns := s.activeConns.Load()
+	draining := s.isDraining()
+	quotaDraining := s.isMonthlyQuotaDraining()
+	quotaExceeded := s.isMonthlyQuotaExceeded()
+
+	capacity := s.effectiveSoftMaxConns()
+	var connsRatio float64
+	if capacity > 0 {
+		connsRatio = float64(activeConns) / float64(capacity)
+	}
+
+	var bwRatio float64
+	var curBps int64
+	if s.cfg.SoftBandwidthBps > 0 {
+		curBps = s.stats.CurrentTotalBps()
+		bwRatio = float64(curBps) / float64(s.cfg.SoftBandwidthBps)
+	}
+
+	load := connsRatio
+	if bwRatio > load {
+		load = bwRatio
+	}
+	if load < 0 {
+		load = 0
+	} else if load > 1 {
+		load = 1
+	}
+	load = math.Round(load*1000) / 1000
+
+	accepting := true
+	reason := ""
+	switch {
+	case draining:
+		accepting = false
+		reason = "draining"
+	case quotaExceeded:
+		accepting = false
+		reason = "quota_exceeded"
+	case quotaDraining:
+		accepting = false
+		reason = "quota_draining"
+	case s.cfg.MaxConns > 0 && activeConns >= int64(s.cfg.MaxConns):
+		accepting = false
+		reason = "soft_full"
+	case capacity > 0 && activeConns >= capacity:
+		accepting = false
+		reason = "soft_full"
+	case s.cfg.SoftBandwidthBps > 0 && curBps >= s.cfg.SoftBandwidthBps:
+		accepting = false
+		reason = "soft_full"
+	}
+
+	return HealthzResponse{
+		OK:          true,
+		Accepting:   accepting,
+		Load:        load,
+		ActiveConns: activeConns,
+		Capacity:    capacity,
+		Reason:      reason,
+	}
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	setCORSHeaders(w)
 	if r.Method == http.MethodOptions {
@@ -605,7 +725,19 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if wantsJSONHealthz(r) {
+		resp := s.healthStatus()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Accept")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(resp)
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Add("Vary", "Accept")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write([]byte("ok"))
@@ -625,10 +757,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	resp := InfoResponse{
 		Protocol:          ProtocolVersion,
 		Version:           Version,
-		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link"},
+		Features:          []string{"e2ee", "drain", "web-shell", "standby-pool", "compact-link", "multi-node"},
 		AccessKeyRequired: s.accessKeyRequired,
 		CDNBaseURL:        s.cfg.CDNBaseURL,
-		Regions:           []string{},
+		Regions:           s.nodes.Regions(),
 		QuotaDraining:     s.isMonthlyQuotaDraining(),
 		QuotaExceeded:     s.isMonthlyQuotaExceeded(),
 	}
@@ -637,6 +769,30 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_ = json.NewEncoder(w).Encode(resp)
+	}
+}
+
+func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
+	setCORSHeaders(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	payload, etag, _ := s.nodes.Snapshot()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=30")
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(payload)
 	}
 }
 

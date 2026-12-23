@@ -28,6 +28,7 @@ import {
   type PeerOutboundFetchInit,
 } from "./peer-outbound-proxy.ts";
 import { peerRequestError, peerRequestFailureMessage, readPeerJson } from "./peer-request-error.ts";
+import { startSelectedRemoteThread } from "./remote-projectless.ts";
 import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
@@ -38,14 +39,15 @@ export const DEFAULT_RECONNECT_GRACE_MS = 4_500;
 export const DEFAULT_FAST_RECONNECT_DELAY_MS = 200;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
-/** Only retry thread creation after a native rejection that confirms the start was never accepted. */
+/**
+ * Detects a legacy Peer rejecting a projectless thread start, confirming no Thread was created.
+ * Classification relies on the error text: other `-32602` failures (for example an unsupported
+ * `permissions`, `model`, or `config` field) keep their original error.
+ */
 export function peerRejectedProjectlessStart(error: unknown): boolean {
   if (!(error instanceof RpcError)) return false;
   const hostCode = "hostCode" in error.details ? error.details.hostCode : undefined;
-  return (
-    hostCode === -32602 &&
-    /\bcwd\b|projectless|invalid params|working directory/iu.test(error.message)
-  );
+  return hostCode === -32602 && /\bcwd\b|projectless|working directory/iu.test(error.message);
 }
 
 export type PeerFetchPath =
@@ -1487,50 +1489,12 @@ export class PeerHostClient {
         return rpc("codexhost/thread/usage/inspect", base);
       case "create":
         return rpc("thread/start", { cwd: op.cwd, historyMode: "paginated" });
-      case "startSelected": {
-        if ((op.cwd === undefined) === (op.projectlessWorkspace === undefined))
-          throw new RpcError("remote/invalid-request", "Choose a remote project or no project.");
-        if (op.projectlessWorkspace && this.manifest?.capabilities?.projectlessWorkspaces !== 1)
-          throw new RpcError(
-            "remote/unsupported",
-            "Update CodexHost on the remote peer to start without a project.",
-          );
-        const result = (await rpc("thread/start", {
-          ...(op.cwd !== undefined
-            ? { cwd: op.cwd }
-            : { projectlessWorkspace: op.projectlessWorkspace }),
-          historyMode: "paginated",
-          model: op.model,
-          ...(op.roleSlug ? { roleSlug: op.roleSlug } : {}),
-          ...(op.thinkingOptionId === null ? { thinkingOptionId: null } : {}),
-          ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
-          ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
-          ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
-        }).catch((error: unknown) => {
-          // The Host rejects a failed directory allocation before it creates the Thread.
-          if (
-            op.projectlessWorkspace &&
-            error instanceof RpcError &&
-            error.code === "remote/request-failed" &&
-            "hostCode" in error.details &&
-            error.details.hostCode === c.PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE &&
-            error.message.startsWith(c.PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX)
-          )
-            throw new RpcError(error.code, error.message, {
-              ...error.details,
-              threadNotCreated: true,
-            });
-          throw error;
-        })) as { thread: { id: string } };
-        const owner = await rpc("codexhost/thread/inspect", { threadId: result.thread.id });
-        if ((owner.owner === "codex" ? "codex" : owner.harnessId) !== op.harnessId) {
-          await rpc("thread/archive", { threadId: result.thread.id }).catch(() => undefined);
-          throw Error("Selected Harness not confirmed");
-        }
-        return owner.owner === "external" && owner.nativeAutoTitle === true
-          ? { ...result, nativeAutoTitle: true }
-          : result;
-      }
+      case "startSelected":
+        return startSelectedRemoteThread(
+          rpc,
+          op,
+          this.manifest?.capabilities?.projectlessWorkspaces === 1,
+        );
       case "configure":
         return op.modelId
           ? rpc("codexhost/thread/model/select", {

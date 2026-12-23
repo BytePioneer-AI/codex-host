@@ -17,6 +17,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
+  THREAD_TREE_DETACH_METHOD,
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
   CODEX_INSTALLATION_STATUS_METHOD,
@@ -121,6 +123,7 @@ const exec = promisify(execFile);
 const METHODS = new Set([
   THREAD_ARCHIVE_CONFIRM_METHOD,
   "codexhost/thread/tree/read",
+  THREAD_TREE_DETACH_METHOD,
   "codexhost/thread/pins/list",
   "codexhost/thread/sections/list",
   "codexhost/thread/sections/move",
@@ -132,6 +135,7 @@ const METHODS = new Set([
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   PROJECTLESS_WORKSPACE_GET_METHOD,

@@ -16,6 +16,10 @@ import type { RendererSettingsMessages } from "./localization.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
 import { mountLoadedSessionsTable, type LoadedSessionsClient } from "./loaded-sessions-table.js";
 import {
+  mountStorageWorktreesControls,
+  type StorageWorktreesClient,
+} from "./storage-worktrees-controls.js";
+import {
   createNumberField,
   createPreferenceGroup,
   createPreferenceItem,
@@ -33,7 +37,7 @@ export interface MountIdleReleaseControlsOptions {
 export function mountIdleReleaseControls(
   context: RendererSettingsPageMountContext,
   messages: RendererSettingsMessages,
-  getLoadedSessionsClient: () => LoadedSessionsClient | null,
+  getLoadedSessionsClient: () => (LoadedSessionsClient & StorageWorktreesClient) | null,
   options?: MountIdleReleaseControlsOptions,
 ): () => void {
   const { content } = context;
@@ -48,7 +52,7 @@ export function mountIdleReleaseControls(
     group.setAttribute("aria-labelledby", options.headingTarget.headingId);
     header = options.headingTarget.header;
     card = document.createElement("div");
-    card.className = "rounded-[12px] border border-settings-border bg-settings-panel";
+    card.className = "rounded-[12px] border-0 bg-settings-panel shadow-settings-card";
     group.append(card);
   } else {
     ({ group, header, card } = createPreferenceGroup(document, messages.idleReleaseSection));
@@ -90,15 +94,27 @@ export function mountIdleReleaseControls(
     max: IDLE_RELEASE_TIMEOUT_MINUTES_MAX,
   });
   timeout.item.append(field);
-  timeout.item.id = preferenceId("idle-release-timeout");
-  enabled.setAttribute("aria-controls", timeout.item.id);
-  card.append(toggle.item, timeout.item);
+  const timeoutCollapse = document.createElement("div");
+  timeoutCollapse.id = preferenceId("idle-release-timeout");
+  timeoutCollapse.className =
+    "settings-idle-timeout-row relative before:pointer-events-none before:absolute before:top-0 before:right-4 before:left-4 before:h-px before:bg-settings-divider";
+  const timeoutInner = document.createElement("div");
+  timeoutInner.className = "settings-idle-timeout-row__inner";
+  timeout.item.className = timeout.item.className.replace(
+    " before:pointer-events-none before:absolute before:top-0 before:right-4 before:left-4 before:h-px before:bg-settings-divider first:before:hidden",
+    "",
+  );
+  timeoutInner.append(timeout.item);
+  timeoutCollapse.append(timeoutInner);
+  enabled.setAttribute("aria-controls", timeoutCollapse.id);
+  card.append(toggle.item, timeoutCollapse);
   content.append(group);
   const disposeTable = mountLoadedSessionsTable(
     { ...context, content: card },
     messages,
     getLoadedSessionsClient,
   );
+  const disposeStorage = mountStorageWorktreesControls(context, messages, getLoadedSessionsClient);
 
   const statusMessages: Record<Exclude<IdleReleaseSyncStatus, "applied">, string> = {
     pending: messages.idleReleasePending,
@@ -123,8 +139,10 @@ export function mountIdleReleaseControls(
   const sync = (): void => {
     const settings = readIdleReleasePreference(owner);
     enabled.checked = settings.enabled;
-    // The timeout only matters while release is enabled; hiding it discards an invalid draft.
-    timeout.item.hidden = !settings.enabled;
+    // The timeout only matters while release is enabled; collapsing it discards an invalid draft.
+    timeoutCollapse.dataset.open = String(settings.enabled);
+    timeoutCollapse.setAttribute("aria-hidden", String(!settings.enabled));
+    timeoutCollapse.inert = !settings.enabled;
     if (!settings.enabled && minutes.getAttribute("aria-invalid") === "true") setInvalid(false);
     // Otherwise keep an invalid draft visible until the user corrects it.
     if (minutes.getAttribute("aria-invalid") !== "true") {
@@ -159,6 +177,7 @@ export function mountIdleReleaseControls(
   showStatus(rendererHarnessPreferenceStatus());
   return () => {
     disposeTable();
+    disposeStorage();
     owner.removeEventListener(IDLE_RELEASE_CHANGE_EVENT, sync);
     owner.removeEventListener(IDLE_RELEASE_STATUS_EVENT, onStatus);
   };

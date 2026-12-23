@@ -6,6 +6,12 @@ import {
   type RemoteDraftCatalog,
   type RemoteDraftPermissionLoader,
 } from "./remote-project-draft.ts";
+import {
+  firstTurnText,
+  isThreadNotCreatedError,
+  resolveRemoteProjectId,
+  resolveRemoteProjectTarget,
+} from "./remote-projectless.ts";
 import { remoteApprovalPresentation } from "./remote-approval.ts";
 import { requestRemoteSession, RemoteSessionError } from "@codexhost/desktop-control";
 import { z } from "zod";
@@ -44,7 +50,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { permissionCommand } from "./ch-harness-commands.ts";
 import type { ModelSelection } from "./ch-harness-catalog.ts";
-import { ChInteractions } from "./ch-interactions.ts";
+import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
@@ -225,17 +231,6 @@ function hasNonTextContentPart(content: unknown): boolean {
   );
 }
 
-/** The text a first send carries, for the Thread title and the projectless directory name. */
-function firstTurnText(
-  peerContent: RemotePeerPromptParams["content"] | undefined,
-  legacy: { text: string } | undefined,
-): string {
-  if (peerContent === undefined) return legacy?.text ?? "";
-  return peerContent
-    .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
-    .map((part) => part.text)
-    .join("\n");
-}
 /** A Peer rejected the write because another edit advanced the revision read for it. */
 function isPreferenceRevisionConflict(error: unknown): boolean {
   return (
@@ -278,6 +273,8 @@ interface Entry {
   historyReadAt?: number;
   reading?: Promise<ChThreadView>;
   peerReadingKey?: { source: PeerThreadSource; resetRevision: number };
+  /** True when a forced Peer reread arrived while `reading` was already in flight. */
+  peerReadDirty?: boolean;
   /** True once `followPeer` has warmed this live Peer view. */
   peerFollowedOnce?: boolean;
   /** True while `reading` is a background SWR reconciliation for an already-loaded Peer view. */
@@ -371,6 +368,11 @@ export class RemoteSessions {
   private discoveryUnavailable = false;
   private closed = false;
   private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
+  private peerQuestionAnsweredHandler?:
+    | ((
+        event: ChInteractionsQuestionAnsweredEvent & { readonly hostId: string },
+      ) => void | Promise<void>)
+    | undefined;
   private readonly timer: NodeJS.Timeout;
   private readonly idleViewTimer: NodeJS.Timeout;
   private readonly peerHandlers: {
@@ -467,6 +469,19 @@ export class RemoteSessions {
       throw error;
     }
   }
+  setPeerQuestionAnsweredHandler(
+    handler?:
+      | ((
+          event: ChInteractionsQuestionAnsweredEvent & { readonly hostId: string },
+        ) => void | Promise<void>)
+      | undefined,
+  ): void {
+    this.peerQuestionAnsweredHandler = handler;
+  }
+  /** Reconcile pending interactions for a remote Peer group member without opening a 1:1 view. */
+  reconcilePeerThreadInteractions(hostId: string, threadId: string): void {
+    void this.handlePeerInteractionChanged(hostId, threadId);
+  }
   /** Reconcile pending interactions for an unwatched Peer Thread via a bounded snapshot without reading full history. */
   private handlePeerInteractionChanged(hostId: string, threadId: string): Promise<void> {
     if (this.closed) return Promise.resolve();
@@ -544,6 +559,29 @@ export class RemoteSessions {
       (groupMembers.hiddenIds.has(id) || groupMembers.visibleIds.has(id))
     );
   }
+  private isRegisteredGroupMemberOrChild(id: string): boolean {
+    const groupMembers = this.hiddenGroupVisibilityProvider?.();
+    if (!groupMembers) return false;
+    const isMember = (candidateId: string) =>
+      groupMembers.hiddenIds.has(candidateId) || groupMembers.visibleIds.has(candidateId);
+    if (isMember(id)) return true;
+    const seen = new Set<string>([id]);
+    let current = this.entries.get(id);
+    while (current) {
+      const parentId =
+        current.peerTreeParent ??
+        (current.row.parentThreadId
+          ? remoteSessionId(current.identity.hostId, current.row.parentThreadId)
+          : undefined);
+      if (!parentId || seen.has(parentId)) return false;
+      if (isMember(parentId)) return true;
+      seen.add(parentId);
+      const parentEntry = this.entries.get(parentId);
+      if (!parentEntry || parentEntry.identity.hostId !== current.identity.hostId) return false;
+      current = parentEntry;
+    }
+    return false;
+  }
   private snapshotThreadRow(snapshot: ClientThreadSnapshot): ChThread {
     return {
       ...(snapshot.thread as ChThread),
@@ -581,13 +619,13 @@ export class RemoteSessions {
     this.entries.set(id, unlisted);
     return unlisted;
   }
-  /** Reconcile live running status for an unwatched registered remote group member without full catalog paging. */
+  /** Reconcile live running status for an unwatched registered remote group member or its known child without full catalog paging. */
   private handlePeerThreadStatusChanged(hostId: string, threadId: string): Promise<void> {
     if (this.closed) return Promise.resolve();
     const source = this.peers?.source(hostId);
     if (!source) return Promise.resolve();
     const id = remoteSessionId(hostId, threadId);
-    if (!this.isRegisteredGroupMember(id)) return Promise.resolve();
+    if (!this.isRegisteredGroupMemberOrChild(id)) return Promise.resolve();
     const active = this.peerGroupStatusReads.get(id);
     if (active) {
       active.dirty = true;
@@ -602,7 +640,7 @@ export class RemoteSessions {
         await Promise.resolve();
         while (state.dirty && !state.cancelled && !this.closed) {
           state.dirty = false;
-          if (!this.isRegisteredGroupMember(id)) return;
+          if (!this.isRegisteredGroupMemberOrChild(id)) return;
           const currentSource = this.peers?.source(hostId);
           if (!currentSource) return;
           const peer = this.peerEndpoint(hostId);
@@ -639,7 +677,7 @@ export class RemoteSessions {
           ) {
             continue;
           }
-          if (!this.isRegisteredGroupMember(id)) return;
+          if (!this.isRegisteredGroupMemberOrChild(id)) return;
           const latestEntry = this.entries.get(id);
           if (latestEntry) {
             if (!latestEntry.online || latestEntry.archived) return;
@@ -824,6 +862,7 @@ export class RemoteSessions {
         if (entry.identity.hostId === hostId) {
           delete entry.reading;
           delete entry.peerReadingKey;
+          delete entry.peerReadDirty;
           delete entry.swrReading;
           delete entry.publishedRunning;
           this.cancelPeerInteractionRead(id);
@@ -1817,6 +1856,7 @@ export class RemoteSessions {
           );
           let beforeCounts: ReadonlyMap<string, number> | undefined;
           const beforeById = new Map<string, string | undefined>();
+          const previousRunningById = new Map<string, boolean | undefined>();
           const updatedEntries: Array<[string, Entry]> = [];
           let treeEdgesChanged = false;
           for (const row of partial.rows) {
@@ -1834,8 +1874,16 @@ export class RemoteSessions {
                 beforeCounts = this.computeDescendantCounts();
               }
               beforeById.set(id, JSON.stringify(this.summary(id, previous, beforeCounts)));
+              previousRunningById.set(
+                id,
+                previous.archived
+                  ? undefined
+                  : (previous.publishedRunning ??
+                      (previous.online && previous.row.status.type === "active")),
+              );
             } else {
               beforeById.set(id, undefined);
+              previousRunningById.set(id, undefined);
             }
             const previousParent = previous?.peerTreeParent;
             const previousArchived = previous?.archived;
@@ -1894,6 +1942,16 @@ export class RemoteSessions {
               this.syncPeerCatalogProjections(id, current, nextSummary);
               this.events.emit("api-session/added", nextSummary);
               published = true;
+            }
+            const previousRunning = previousRunningById.get(id);
+            if (
+              !this.closed &&
+              !current.archived &&
+              previousRunning !== undefined &&
+              previousRunning !== nextSummary.running
+            ) {
+              current.publishedRunning = nextSummary.running;
+              this.events.emit("api-session/status", id, nextSummary.running);
             }
           }
           if (published) this.syncGroups();
@@ -2010,12 +2068,20 @@ export class RemoteSessions {
         }
       }
       const beforeSummaries = new Map<string, string | undefined>();
+      const previousRunningById = new Map<string, boolean | undefined>();
       const updatedFound: Array<[string, Entry]> = [];
       for (const [id, entry] of found) {
         const previous = this.entries.get(id);
         beforeSummaries.set(
           id,
           previous ? JSON.stringify(this.summary(id, previous, beforeCounts)) : undefined,
+        );
+        previousRunningById.set(
+          id,
+          previous && !previous.archived
+            ? (previous.publishedRunning ??
+                (previous.online && previous.row.status.type === "active"))
+            : undefined,
         );
         if (previous && host.epoch && previous.epoch && previous.epoch !== host.epoch) {
           this.clearPending(id);
@@ -2078,6 +2144,16 @@ export class RemoteSessions {
         if (summaryChanged) {
           this.events.emit("api-session/added", nextSummary);
         }
+        const previousRunning = previousRunningById.get(id);
+        if (
+          !this.closed &&
+          !current.archived &&
+          previousRunning !== undefined &&
+          previousRunning !== nextSummary.running
+        ) {
+          current.publishedRunning = nextSummary.running;
+          this.events.emit("api-session/status", id, nextSummary.running);
+        }
       }
       this.drainPeerInteractionBootstrap();
       if (listed.treeStale) {
@@ -2137,42 +2213,10 @@ export class RemoteSessions {
   }
   private async projectTarget(workspaceId: string) {
     const hosts = hostsSchema.parse(await this.invoke({ kind: "hosts" }));
-    for (const host of hosts) {
-      // The host's ungrouped workspace targets no project when the Peer can start one.
-      const projectless = workspaceId === remoteWorkspaceId(host.hostId, null);
-      const project = projectless
-        ? undefined
-        : host.projects?.find((p) => remoteWorkspaceId(host.hostId, p.id) === workspaceId);
-      if (!projectless && !project?.path) continue;
-      if (!host.online)
-        throw new RpcError(
-          "remote/offline",
-          host.hostId.startsWith("remote-peer:")
-            ? "Reconnect this remote peer."
-            : "Reconnect this project in Codex Desktop.",
-        );
-      if (!host.epoch)
-        throw new RpcError(
-          "remote/unsupported",
-          "Update CodexHost Desktop to create remote Threads.",
-        );
-      if (!project) {
-        if (this.peerEndpoint(host.hostId)?.manifest?.capabilities?.projectlessWorkspaces !== 1)
-          throw new RpcError(
-            "remote/unsupported",
-            "Update CodexHost on the remote peer to start without a project.",
-          );
-        return { host, project, target: { hostId: host.hostId, epoch: host.epoch, cwd: "" } };
-      }
-      return {
-        host,
-        project,
-        target: { hostId: host.hostId, epoch: host.epoch, cwd: project.path },
-      };
-    }
-    throw new RpcError(
-      "workspace/not-found",
-      "Select a registered remote project in Codex Desktop.",
+    return resolveRemoteProjectTarget(
+      hosts,
+      workspaceId,
+      (hostId) => this.peerEndpoint(hostId)?.manifest?.capabilities?.projectlessWorkspaces === 1,
     );
   }
   private async createInProject(
@@ -2417,13 +2461,7 @@ export class RemoteSessions {
     })().catch((error: unknown) => {
       // Keep the dedupe fence while the outcome is unknown; release it once the Host confirms
       // it created no Thread, so the same submission can be retried.
-      if (
-        !dispatched ||
-        (error instanceof RpcError &&
-          "threadNotCreated" in error.details &&
-          error.details.threadNotCreated === true)
-      )
-        delete draft.submission;
+      if (!dispatched || isThreadNotCreatedError(error)) delete draft.submission;
       throw error;
     });
     draft.sending = true;
@@ -2441,12 +2479,7 @@ export class RemoteSessions {
         sessionId,
         ...entry.identity,
         cwd: entry.row.cwd,
-        projectId:
-          this.workspaces?.remoteProjectId(sessionId) !== undefined
-            ? this.workspaces.remoteProjectId(sessionId)
-            : entry.row.workspaceKind === "projectless" && !entry.row.projectId
-              ? null
-              : undefined,
+        projectId: resolveRemoteProjectId(this.workspaces?.remoteProjectId(sessionId), entry.row),
       })),
       ...[...this.drafts.values()]
         .filter((d) => !d.canonicalId)
@@ -3083,6 +3116,7 @@ export class RemoteSessions {
     if (entry.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
       delete entry.reading;
       delete entry.peerReadingKey;
+      delete entry.peerReadDirty;
       delete entry.swrReading;
     }
     delete entry.publishedRunning;
@@ -3113,9 +3147,16 @@ export class RemoteSessions {
     const existing = this.peerInteractions.get(hostId);
     if (existing && existing.realtime === realtime) return existing.interactions;
     existing?.interactions.clear();
-    const interactions = new ChInteractions(realtime, this.events, (sessionId, message) => {
-      this.entries.get(sessionId)?.view?.log.setProjection("nativeInteractionError", message);
-    });
+    const interactions = new ChInteractions(
+      realtime,
+      this.events,
+      (sessionId, message) => {
+        this.entries.get(sessionId)?.view?.log.setProjection("nativeInteractionError", message);
+      },
+      {
+        onQuestionAnswered: (event) => this.peerQuestionAnsweredHandler?.({ ...event, hostId }),
+      },
+    );
     this.peerInteractions.set(hostId, { realtime, interactions });
     return interactions;
   }
@@ -3347,7 +3388,6 @@ export class RemoteSessions {
   ): Promise<ChThreadView> {
     const swr = options?.swr === true;
     const expectedView = options?.expectedView;
-    const configurationRevision = current.configurationRevision;
     const startResetRevision = this.peerResetRevisions.get(current.identity.hostId) ?? 0;
     if (
       current.reading &&
@@ -3363,282 +3403,322 @@ export class RemoteSessions {
           return this.read(id, false, options);
         });
       }
+      if (force && !swr) {
+        current.peerReadDirty = true;
+      }
       return current.reading;
     }
     const readingKey = { source, resetRevision: startResetRevision };
     current.peerReadingKey = readingKey;
+    delete current.peerReadDirty;
     if (swr) current.swrReading = true;
     else delete current.swrReading;
+    const MAX_PEER_DIRTY_REREADS = 4;
+    let passForce = force;
+    let passSwr = swr;
+    let dirtyRereads = 0;
+    const shouldDirtyReread = () =>
+      current.peerReadDirty === true &&
+      dirtyRereads < MAX_PEER_DIRTY_REREADS &&
+      !this.closed &&
+      this.entries.get(id) === current &&
+      current.online &&
+      current.peerReadingKey === readingKey &&
+      this.peers?.source(current.identity.hostId) === source &&
+      (this.peerResetRevisions.get(current.identity.hostId) ?? 0) === startResetRevision;
     const peerReading: Promise<ChThreadView> = (async () => {
       try {
-        const before = JSON.stringify(this.summary(id, current));
-        const MAX_VIEW_REBUILDS = 4;
-        let history: ChThreadHistory;
-        let refreshForce = force;
-        let rebuilds = 0;
-        let originAdvancedDuringRead = false;
         for (;;) {
-          const startOrigin = current.viewOrigin;
-          history = source.history(current.identity.threadId, id, startOrigin, {
-            row: current.row,
-            harnessId: viewHarnessId(current),
-            onProjection: this.controlProjectionListener,
-          });
-          try {
-            await history.refresh(refreshForce);
-          } catch (error) {
-            if (
-              !(error instanceof RpcError) ||
-              !["host/history-changed", "host/items-replaced"].includes(error.code)
-            ) {
-              if (!current.view) {
+          const passConfigurationRevision = current.configurationRevision;
+          const before = JSON.stringify(this.summary(id, current));
+          const MAX_VIEW_REBUILDS = 4;
+          let history: ChThreadHistory;
+          let refreshForce = passForce;
+          let rebuilds = 0;
+          let originAdvancedDuringRead = false;
+          for (;;) {
+            const startOrigin = current.viewOrigin;
+            history = source.history(current.identity.threadId, id, startOrigin, {
+              row: current.row,
+              harnessId: viewHarnessId(current),
+              onProjection: this.controlProjectionListener,
+            });
+            try {
+              await history.refresh(refreshForce);
+            } catch (error) {
+              if (
+                !(error instanceof RpcError) ||
+                !["host/history-changed", "host/items-replaced"].includes(error.code)
+              ) {
+                if (!current.view) {
+                  source.discard(current.identity.threadId);
+                  history.retire();
+                }
+                throw error;
+              }
+              if (current.view) {
+                this.retireView(current, source);
+              } else {
+                current.viewOrigin = Math.max(current.viewOrigin ?? 0, history.log.lastSeq + 2);
                 source.discard(current.identity.threadId);
                 history.retire();
               }
-              throw error;
+              if (++rebuilds > MAX_VIEW_REBUILDS) {
+                throw new RpcError(
+                  "remote/connection-changed",
+                  "Remote Thread history changed repeatedly during read",
+                );
+              }
+              refreshForce = true;
+              continue;
             }
-            if (current.view) {
-              this.retireView(current, source);
-            } else {
-              current.viewOrigin = Math.max(current.viewOrigin ?? 0, history.log.lastSeq + 2);
+            requireCurrent();
+            if (
+              current.peerReadingKey !== readingKey ||
+              this.peers?.source(current.identity.hostId) !== source ||
+              (this.peerResetRevisions.get(current.identity.hostId) ?? 0) !== startResetRevision
+            ) {
+              throw new RpcError(
+                "remote/connection-changed",
+                "Remote Peer changed during history read",
+              );
+            }
+            if (!history.isLoaded) {
+              if (++rebuilds > MAX_VIEW_REBUILDS) {
+                throw new RpcError(
+                  "remote/connection-changed",
+                  "Remote Thread history was invalidated repeatedly during read",
+                );
+              }
+              refreshForce = true;
+              continue;
+            }
+            // Retired catalog projections or control reconnect replays may advance `viewOrigin`
+            // while this snapshot is in flight. Rebuild only when the loaded history tail falls
+            // below the reserved floor (`viewOrigin - 1`); if the loaded turns already reached
+            // or exceeded that floor, reuse this snapshot and rebroadcast catalog projections at
+            // `history.log.lastSeq` below.
+            if (
+              current.view !== history &&
+              current.viewOrigin !== undefined &&
+              history.log.lastSeq < current.viewOrigin - 1
+            ) {
               source.discard(current.identity.threadId);
               history.retire();
+              if (++rebuilds > MAX_VIEW_REBUILDS) {
+                throw new RpcError(
+                  "remote/connection-changed",
+                  "Remote Thread sequence watermark advanced repeatedly during history read",
+                );
+              }
+              refreshForce = true;
+              continue;
             }
-            if (++rebuilds > MAX_VIEW_REBUILDS) {
-              throw new RpcError(
-                "remote/connection-changed",
-                "Remote Thread history changed repeatedly during read",
-              );
-            }
-            refreshForce = true;
-            continue;
+            originAdvancedDuringRead =
+              current.view !== history &&
+              current.viewOrigin !== undefined &&
+              current.viewOrigin !== startOrigin;
+            break;
           }
-          requireCurrent();
-          if (
-            current.peerReadingKey !== readingKey ||
-            this.peers?.source(current.identity.hostId) !== source ||
-            (this.peerResetRevisions.get(current.identity.hostId) ?? 0) !== startResetRevision
-          ) {
-            throw new RpcError(
-              "remote/connection-changed",
-              "Remote Peer changed during history read",
+          const hadPermissionCommand = selectableRemotePermissionModes(current) !== undefined;
+          const snapshot = history.ownerSnapshot;
+          const snapshotEpoch =
+            snapshot?.cursor.epoch ??
+            this.hosts.get(current.identity.hostId)?.epoch ??
+            current.epoch;
+          const sameEpoch = !current.epoch || !snapshotEpoch || current.epoch === snapshotEpoch;
+          if (current.epoch && snapshotEpoch && current.epoch !== snapshotEpoch) {
+            this.clearPending(id);
+            delete current.controls;
+            delete current.peerInspected;
+          }
+          if (snapshotEpoch) current.epoch = snapshotEpoch;
+          current.online = true;
+          delete current.historyError;
+          if (snapshot) {
+            current.row = peerThreadRow({ ...snapshot.thread, turns: [] }, current);
+            current.peerDetailRevision = ++this.peerDetailRevision;
+            if (current.row.roleSnapshot) current.peerRoleRevision = current.peerDetailRevision;
+            if (current.row.status.type !== "active") delete current.peerInteractionsBootstrapped;
+          }
+          current.view = history;
+          if (!passSwr || history.log.hasFollowers) current.historyReadAt = Date.now();
+          delete current.retiredCatalogProjections;
+          current.viewHarnessId = viewHarnessId(current);
+
+          const startInspectRevision = current.peerInspectRevision ?? 0;
+          const cachedConfiguration = current.controls?.configuration;
+          const snapshotConfiguration = snapshot?.configuration;
+          const snapshotConfigChanged =
+            cachedConfiguration !== undefined &&
+            snapshotConfiguration !== undefined &&
+            ((snapshotConfiguration.effectiveModel !== undefined &&
+              !sameHarnessModelRef(
+                snapshotConfiguration.effectiveModel,
+                cachedConfiguration.effectiveModel,
+              )) ||
+              (snapshotConfiguration.effectiveThinkingOptionId !== undefined &&
+                snapshotConfiguration.effectiveThinkingOptionId !==
+                  cachedConfiguration.effectiveThinkingOptionId) ||
+              (snapshotConfiguration.effectivePermissionModeId !== undefined &&
+                snapshotConfiguration.effectivePermissionModeId !==
+                  cachedConfiguration.effectivePermissionModeId));
+          const needsInspect =
+            !current.peerInspected ||
+            current.peerInspected.view !== history ||
+            current.peerInspected.epoch !== current.epoch ||
+            current.peerInspected.revision !== passConfigurationRevision ||
+            snapshotConfigChanged;
+
+          if (needsInspect) {
+            const configuration = await source.host
+              .request("codexhost/thread/inspect", { threadId: current.identity.threadId })
+              .catch(() => undefined);
+            const parsedConfig = threadInspectionSchema.safeParse(configuration);
+            const harnessId = parsedConfig.success
+              ? parsedConfig.data.owner === "codex"
+                ? "codex"
+                : parsedConfig.data.harnessId
+              : (current.peerHarnessIdentity?.id ??
+                (current.row.modelProvider !== "codexhost" ? "codex" : undefined));
+            const [inspection, plugins] = harnessId
+              ? await Promise.all([
+                  source.catalog.inspect(harnessId, current.row.cwd).catch(() => undefined),
+                  harnessId === "codex"
+                    ? Promise.resolve(undefined)
+                    : source.catalog.list().catch(() => undefined),
+                ])
+              : [undefined, undefined];
+            requireCurrent();
+            if (
+              current.peerReadingKey !== readingKey ||
+              current.view !== history ||
+              !current.online ||
+              this.peers?.source(current.identity.hostId) !== source ||
+              (this.peerResetRevisions.get(current.identity.hostId) ?? 0) !== startResetRevision
+            ) {
+              return current.view ?? history;
+            }
+            if (passConfigurationRevision !== current.configurationRevision) {
+              if (shouldDirtyReread()) {
+                delete current.peerReadDirty;
+                delete current.swrReading;
+                dirtyRereads++;
+                passForce = true;
+                passSwr = false;
+                continue;
+              }
+              return current.view ?? history;
+            }
+            if (
+              !current.row.roleSnapshot &&
+              parsedConfig.success &&
+              parsedConfig.data.roleSnapshot &&
+              (current.peerInspectRevision ?? 0) === startInspectRevision
+            ) {
+              current.row.roleSnapshot = parsedConfig.data.roleSnapshot;
+              current.peerRoleRevision = ++this.peerDetailRevision;
+            }
+            const plugin = plugins?.find((p) => p.id === harnessId);
+            const harness = plugin ? { id: plugin.id, name: plugin.name } : undefined;
+            current.controls = mergeRemoteControls(
+              current.controls,
+              parseRemoteControls({
+                configuration: parsedConfig.success
+                  ? parsedConfig.data
+                  : cachedConfiguration?.owner === "codex"
+                    ? cachedConfiguration
+                    : undefined,
+                snapshotConfiguration,
+                nativeSettings: snapshotConfiguration?.native,
+                inspection,
+                harness,
+              }),
+              sameEpoch,
+            );
+            if (current.epoch && (current.peerInspectRevision ?? 0) === startInspectRevision) {
+              current.peerInspected = {
+                view: history,
+                epoch: current.epoch,
+                revision: passConfigurationRevision,
+              };
+            }
+            current.viewHarnessId = viewHarnessId(current);
+          } else if (snapshotConfiguration?.native && cachedConfiguration?.owner === "codex") {
+            current.controls = mergeRemoteControls(
+              current.controls,
+              parseRemoteControls({
+                configuration: cachedConfiguration,
+                snapshotConfiguration,
+                nativeSettings: snapshotConfiguration.native,
+              }),
+              true,
             );
           }
-          if (!history.isLoaded) {
-            if (++rebuilds > MAX_VIEW_REBUILDS) {
-              throw new RpcError(
-                "remote/connection-changed",
-                "Remote Thread history was invalidated repeatedly during read",
-              );
+
+          const summary = this.summary(id, current);
+          for (const [key, value] of Object.entries(summary.projections.values)) {
+            if (
+              [
+                "threadReference",
+                "threadTreeParent",
+                "threadTreeDescendantCount",
+                "title",
+                "nativeConnection",
+                "nativeDiscovery",
+                "attachmentInput",
+                "imageLimits",
+                "remoteHost",
+                "harnessIdentity",
+                "roleSnapshot",
+                "remoteHistoryError",
+              ].includes(key)
+            ) {
+              history.log.setProjection(key, value);
             }
-            refreshForce = true;
+          }
+          history.log.setProjection("harnessIdentity", remoteHarnessIdentity(current) ?? null);
+          if (originAdvancedDuringRead && this.controls.size > 0) {
+            const tailSeq = Math.max(history.log.lastSeq, 0);
+            for (const [key, value] of this.peerCatalogProjectionEntries(current, summary)) {
+              for (const sink of this.controls) {
+                sink.push({ type: "projection", sessionId: id, key, value, seq: tailSeq });
+              }
+            }
+          }
+          applyRemoteControls(current, history);
+          if (hadPermissionCommand !== (selectableRemotePermissionModes(current) !== undefined))
+            this.events.emit("commands/change", id);
+          if (current.epoch) this.loadUsage(id, current, history, current.epoch);
+          if (
+            snapshot &&
+            !this.closed &&
+            current.peerReadingKey === readingKey &&
+            current.online &&
+            current.view === history &&
+            this.peers?.source(current.identity.hostId) === source &&
+            (!current.epoch || current.epoch === snapshot.cursor.epoch) &&
+            (this.peerResetRevisions.get(current.identity.hostId) ?? 0) === startResetRevision
+          ) {
+            this.interactionsForPeer(current.identity.hostId, source).update(snapshot, id);
+            if (current.row.status.type === "active") current.peerInteractionsBootstrapped = true;
+          }
+          if (JSON.stringify(summary) !== before) this.events.emit("api-session/added", summary);
+          if (!this.closed && current.publishedRunning !== summary.running) {
+            current.publishedRunning = summary.running;
+            this.events.emit("api-session/status", id, summary.running);
+          }
+          if (!passSwr || history.log.hasFollowers) current.historyReadAt = Date.now();
+          if (shouldDirtyReread()) {
+            delete current.peerReadDirty;
+            delete current.swrReading;
+            dirtyRereads++;
+            passForce = true;
+            passSwr = false;
             continue;
           }
-          // Retired catalog projections or control reconnect replays may advance `viewOrigin`
-          // while this snapshot is in flight. Rebuild only when the loaded history tail falls
-          // below the reserved floor (`viewOrigin - 1`); if the loaded turns already reached
-          // or exceeded that floor, reuse this snapshot and rebroadcast catalog projections at
-          // `history.log.lastSeq` below.
-          if (
-            current.view !== history &&
-            current.viewOrigin !== undefined &&
-            history.log.lastSeq < current.viewOrigin - 1
-          ) {
-            source.discard(current.identity.threadId);
-            history.retire();
-            if (++rebuilds > MAX_VIEW_REBUILDS) {
-              throw new RpcError(
-                "remote/connection-changed",
-                "Remote Thread sequence watermark advanced repeatedly during history read",
-              );
-            }
-            refreshForce = true;
-            continue;
-          }
-          originAdvancedDuringRead =
-            current.view !== history &&
-            current.viewOrigin !== undefined &&
-            current.viewOrigin !== startOrigin;
-          break;
+          return history;
         }
-        const hadPermissionCommand = selectableRemotePermissionModes(current) !== undefined;
-        const snapshot = history.ownerSnapshot;
-        const snapshotEpoch =
-          snapshot?.cursor.epoch ?? this.hosts.get(current.identity.hostId)?.epoch ?? current.epoch;
-        const sameEpoch = !current.epoch || !snapshotEpoch || current.epoch === snapshotEpoch;
-        if (current.epoch && snapshotEpoch && current.epoch !== snapshotEpoch) {
-          this.clearPending(id);
-          delete current.controls;
-          delete current.peerInspected;
-        }
-        if (snapshotEpoch) current.epoch = snapshotEpoch;
-        current.online = true;
-        delete current.historyError;
-        if (snapshot) {
-          current.row = peerThreadRow({ ...snapshot.thread, turns: [] }, current);
-          current.peerDetailRevision = ++this.peerDetailRevision;
-          if (current.row.roleSnapshot) current.peerRoleRevision = current.peerDetailRevision;
-          if (current.row.status.type !== "active") delete current.peerInteractionsBootstrapped;
-        }
-        current.view = history;
-        if (!swr || history.log.hasFollowers) current.historyReadAt = Date.now();
-        delete current.retiredCatalogProjections;
-        current.viewHarnessId = viewHarnessId(current);
-
-        const startInspectRevision = current.peerInspectRevision ?? 0;
-        const cachedConfiguration = current.controls?.configuration;
-        const snapshotConfiguration = snapshot?.configuration;
-        const snapshotConfigChanged =
-          cachedConfiguration !== undefined &&
-          snapshotConfiguration !== undefined &&
-          ((snapshotConfiguration.effectiveModel !== undefined &&
-            !sameHarnessModelRef(
-              snapshotConfiguration.effectiveModel,
-              cachedConfiguration.effectiveModel,
-            )) ||
-            (snapshotConfiguration.effectiveThinkingOptionId !== undefined &&
-              snapshotConfiguration.effectiveThinkingOptionId !==
-                cachedConfiguration.effectiveThinkingOptionId) ||
-            (snapshotConfiguration.effectivePermissionModeId !== undefined &&
-              snapshotConfiguration.effectivePermissionModeId !==
-                cachedConfiguration.effectivePermissionModeId));
-        const needsInspect =
-          !current.peerInspected ||
-          current.peerInspected.view !== history ||
-          current.peerInspected.epoch !== current.epoch ||
-          current.peerInspected.revision !== configurationRevision ||
-          snapshotConfigChanged;
-
-        if (needsInspect) {
-          const configuration = await source.host
-            .request("codexhost/thread/inspect", { threadId: current.identity.threadId })
-            .catch(() => undefined);
-          const parsedConfig = threadInspectionSchema.safeParse(configuration);
-          const harnessId = parsedConfig.success
-            ? parsedConfig.data.owner === "codex"
-              ? "codex"
-              : parsedConfig.data.harnessId
-            : (current.peerHarnessIdentity?.id ??
-              (current.row.modelProvider !== "codexhost" ? "codex" : undefined));
-          const [inspection, plugins] = harnessId
-            ? await Promise.all([
-                source.catalog.inspect(harnessId, current.row.cwd).catch(() => undefined),
-                harnessId === "codex"
-                  ? Promise.resolve(undefined)
-                  : source.catalog.list().catch(() => undefined),
-              ])
-            : [undefined, undefined];
-          requireCurrent();
-          if (
-            current.peerReadingKey !== readingKey ||
-            configurationRevision !== current.configurationRevision ||
-            current.view !== history ||
-            !current.online ||
-            this.peers?.source(current.identity.hostId) !== source ||
-            (this.peerResetRevisions.get(current.identity.hostId) ?? 0) !== startResetRevision
-          ) {
-            return current.view ?? history;
-          }
-          if (
-            !current.row.roleSnapshot &&
-            parsedConfig.success &&
-            parsedConfig.data.roleSnapshot &&
-            (current.peerInspectRevision ?? 0) === startInspectRevision
-          ) {
-            current.row.roleSnapshot = parsedConfig.data.roleSnapshot;
-            current.peerRoleRevision = ++this.peerDetailRevision;
-          }
-          const plugin = plugins?.find((p) => p.id === harnessId);
-          const harness = plugin ? { id: plugin.id, name: plugin.name } : undefined;
-          current.controls = mergeRemoteControls(
-            current.controls,
-            parseRemoteControls({
-              configuration: parsedConfig.success
-                ? parsedConfig.data
-                : cachedConfiguration?.owner === "codex"
-                  ? cachedConfiguration
-                  : undefined,
-              snapshotConfiguration,
-              nativeSettings: snapshotConfiguration?.native,
-              inspection,
-              harness,
-            }),
-            sameEpoch,
-          );
-          if (current.epoch && (current.peerInspectRevision ?? 0) === startInspectRevision) {
-            current.peerInspected = {
-              view: history,
-              epoch: current.epoch,
-              revision: configurationRevision,
-            };
-          }
-          current.viewHarnessId = viewHarnessId(current);
-        } else if (snapshotConfiguration?.native && cachedConfiguration?.owner === "codex") {
-          current.controls = mergeRemoteControls(
-            current.controls,
-            parseRemoteControls({
-              configuration: cachedConfiguration,
-              snapshotConfiguration,
-              nativeSettings: snapshotConfiguration.native,
-            }),
-            true,
-          );
-        }
-
-        const summary = this.summary(id, current);
-        for (const [key, value] of Object.entries(summary.projections.values)) {
-          if (
-            [
-              "threadReference",
-              "threadTreeParent",
-              "threadTreeDescendantCount",
-              "title",
-              "nativeConnection",
-              "nativeDiscovery",
-              "attachmentInput",
-              "imageLimits",
-              "remoteHost",
-              "harnessIdentity",
-              "roleSnapshot",
-              "remoteHistoryError",
-            ].includes(key)
-          ) {
-            history.log.setProjection(key, value);
-          }
-        }
-        history.log.setProjection("harnessIdentity", remoteHarnessIdentity(current) ?? null);
-        if (originAdvancedDuringRead && this.controls.size > 0) {
-          const tailSeq = Math.max(history.log.lastSeq, 0);
-          for (const [key, value] of this.peerCatalogProjectionEntries(current, summary)) {
-            for (const sink of this.controls) {
-              sink.push({ type: "projection", sessionId: id, key, value, seq: tailSeq });
-            }
-          }
-        }
-        applyRemoteControls(current, history);
-        if (hadPermissionCommand !== (selectableRemotePermissionModes(current) !== undefined))
-          this.events.emit("commands/change", id);
-        if (current.epoch) this.loadUsage(id, current, history, current.epoch);
-        if (
-          snapshot &&
-          !this.closed &&
-          current.peerReadingKey === readingKey &&
-          current.online &&
-          current.view === history &&
-          this.peers?.source(current.identity.hostId) === source &&
-          (!current.epoch || current.epoch === snapshot.cursor.epoch) &&
-          (this.peerResetRevisions.get(current.identity.hostId) ?? 0) === startResetRevision
-        ) {
-          this.interactionsForPeer(current.identity.hostId, source).update(snapshot, id);
-          if (current.row.status.type === "active") current.peerInteractionsBootstrapped = true;
-        }
-        if (JSON.stringify(summary) !== before) this.events.emit("api-session/added", summary);
-        if (!this.closed && current.publishedRunning !== summary.running) {
-          current.publishedRunning = summary.running;
-          this.events.emit("api-session/status", id, summary.running);
-        }
-        if (!swr || history.log.hasFollowers) current.historyReadAt = Date.now();
-        return history;
       } catch (error) {
         requireCurrent();
         // The Peer event stream owns connection state; history uses a separate HTTP request.
@@ -3667,6 +3747,7 @@ export class RemoteSessions {
       if (current.peerReadingKey === readingKey) {
         delete current.reading;
         delete current.peerReadingKey;
+        delete current.peerReadDirty;
         delete current.swrReading;
       }
     });

@@ -66,6 +66,7 @@ function setupCodexDesktopDom() {
 describe("Desktop Group Chats & Roles lifecycle", () => {
   afterEach(() => {
     delete window.__codexhostDesktopSurfacesV1;
+    document.documentElement.removeAttribute("data-platform");
     document.body.innerHTML = "";
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -434,7 +435,8 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(move).not.toHaveBeenCalled();
     move.mockRestore();
 
-    // Clicking Roles opens strictly over Main pane (left=334, top=46, width=1122, height=903).
+    // Clicking Roles opens full-height over Main pane (left=334, top=0, width=1122, height=949).
+    const setPropertySpy = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
     rolesTrigger?.querySelector("button")?.click();
     expect(onBeforeOpen).toHaveBeenCalledTimes(1);
     expect(lifecycle.activeKind).toBe("roles");
@@ -442,9 +444,12 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
     );
     expect(rolesHost?.style.left).toBe("334px");
-    expect(rolesHost?.style.top).toBe("46px");
+    expect(rolesHost?.style.top).toBe("0px");
     expect(rolesHost?.style.width).toBe("1122px");
-    expect(rolesHost?.style.height).toBe("903px");
+    expect(rolesHost?.style.height).toBe("949px");
+    expect(rolesHost?.style.borderTopLeftRadius).toBe("0px");
+    expect(setPropertySpy).toHaveBeenCalledWith("-webkit-app-region", "no-drag");
+    setPropertySpy.mockRestore();
     expect(Number(rolesHost?.style.zIndex)).toBeLessThan(60);
 
     const roleButton = rolesTrigger!.querySelector("button")!;
@@ -909,7 +914,8 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     }
   });
 
-  it("skips inactive cached pages, keeps titlebar clear when main starts at y=0, and respects docked sidebar in fallback mode", () => {
+  it("skips inactive cached pages, covers the right-pane titlebar full-height when expanded, and preserves leading cutout when collapsed on macOS", () => {
+    document.documentElement.setAttribute("data-platform", "darwin");
     document.body.innerHTML = "";
     const resizeCallbacks: Array<() => void> = [];
     const observedElements = new Set<Element>();
@@ -997,21 +1003,30 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       const host = document.querySelector<HTMLElement>(
         `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="groups"]`,
       );
-      // Picks activeMain (ignoring inactiveMain), stays beside expanded sidebar, and leaves 46px titlebar clear.
+      // Picks activeMain (ignoring inactiveMain), covers full height from top=0 beside expanded sidebar.
       expect(host?.style.left).toBe("442px");
-      expect(host?.style.top).toBe("46px");
+      expect(host?.style.top).toBe("0px");
       expect(host?.style.width).toBe("1070px");
-      expect(host?.style.height).toBe("848px");
+      expect(host?.style.height).toBe("894px");
+      expect(host?.style.borderTopLeftRadius).toBe("0px");
+      expect(host?.style.clipPath).toBe("");
+      expect(host?.style.getPropertyValue("--codexhost-surface-leading-clearance")).toBe("0px");
+      expect(host?.style.getPropertyValue("--codexhost-surface-titlebar-height")).toBe("0px");
       expect(observedElements.has(dockedAside)).toBe(true);
       expect(observedElements.has(floatingAside)).toBe(false);
 
-      // Collapsing the sidebar updates bounds cleanly to rail width (52px) while keeping titlebar clear.
+      // Collapsing the sidebar to the 52px rail keeps full height while cutting out top-left traffic lights + toggle.
       sidebarWidth = 52;
       resizeCallbacks.at(-1)?.();
       expect(host?.style.left).toBe("52px");
-      expect(host?.style.top).toBe("46px");
+      expect(host?.style.top).toBe("0px");
       expect(host?.style.width).toBe("1460px");
-      expect(host?.style.height).toBe("848px");
+      expect(host?.style.height).toBe("894px");
+      expect(host?.style.clipPath).toBe(
+        "polygon(96px 0px, 100% 0px, 100% 100%, 0px 100%, 0px 46px, 96px 46px)",
+      );
+      expect(host?.style.getPropertyValue("--codexhost-surface-leading-clearance")).toBe("104px");
+      expect(host?.style.getPropertyValue("--codexhost-surface-titlebar-height")).toBe("46px");
 
       // Even if no visible <main> is mounted, fallback uses docked sidebar/backing rather than covering expanded sidebar,
       // and ignores floatingAside when collapsed.
@@ -1019,13 +1034,17 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       sidebarWidth = 442;
       resizeCallbacks.at(-1)?.();
       expect(host?.style.left).toBe("442px");
-      expect(host?.style.top).toBe("46px");
+      expect(host?.style.top).toBe("0px");
+      expect(host?.style.clipPath).toBe("");
       expect(observedElements.has(dockedAside)).toBe(true);
 
       sidebarWidth = 52;
       resizeCallbacks.at(-1)?.();
       expect(host?.style.left).toBe("52px");
-      expect(host?.style.top).toBe("46px");
+      expect(host?.style.top).toBe("0px");
+      expect(host?.style.clipPath).toBe(
+        "polygon(96px 0px, 100% 0px, 100% 100%, 0px 100%, 0px 46px, 96px 46px)",
+      );
     } finally {
       lifecycle.dispose();
     }
@@ -1108,7 +1127,8 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
         `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
       );
       expect(rolesHost?.style.left).toBe("290px");
-      expect(rolesHost?.style.top).toBe("44px");
+      expect(rolesHost?.style.top).toBe("0px");
+      expect(rolesHost?.style.height).toBe("900px");
     } finally {
       lifecycle.dispose();
     }
@@ -2018,9 +2038,270 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       );
       expect(observedElements.has(dockedAside)).toBe(true);
       expect(host?.style.left).toBe("271px");
-      expect(host?.style.top).toBe("46px");
+      expect(host?.style.top).toBe("0px");
     } finally {
       lifecycle.dispose();
+    }
+  });
+
+  it("raises right-pane z-index strictly above Codex native titlebar while keeping group-modal and overlays on top", () => {
+    document.documentElement.setAttribute("data-platform", "darwin");
+    const { aside } = setupCodexDesktopDom();
+    const titlebar = document.createElement("header");
+    titlebar.setAttribute("data-app-shell-titlebar", "true");
+    titlebar.style.zIndex = "50";
+    titlebar.getBoundingClientRect = () => rect(0, 0, 1456, 46);
+    document.body.prepend(titlebar);
+    expect(aside.isConnected).toBe(true);
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+
+    try {
+      expect(lifecycle.open("groups", "room-1")).toBe(true);
+      const groupHost = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="groups"]`,
+      );
+      expect(Number(groupHost?.style.zIndex)).toBe(51);
+      expect(Number(groupHost?.style.zIndex)).toBeLessThan(60);
+
+      // Even if a future Desktop release elevates the titlebar further, the surface stays above it
+      // while remaining strictly below modals, settings, and banners.
+      titlebar.style.zIndex = "80";
+      lifecycle.refresh();
+      expect(Number(groupHost?.style.zIndex)).toBe(81);
+      expect(Number(groupHost?.style.zIndex)).toBeLessThan(2147482800);
+
+      // group-modal keeps its full modal layer without a titlebar clip cutout.
+      expect(lifecycle.open("group-modal")).toBe(true);
+      const modalHost = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="group-modal"]`,
+      );
+      expect(Number(modalHost?.style.zIndex)).toBe(2147482900);
+      expect(modalHost?.style.clipPath).toBe("");
+      expect(modalHost?.style.getPropertyValue("--codexhost-surface-titlebar-height")).toBe("0px");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("exposes macOS traffic lights and native expand-sidebar button when left sidebar is collapsed and does not dismiss on expand clicks", () => {
+    document.documentElement.setAttribute("data-platform", "darwin");
+    document.body.innerHTML = "";
+
+    const titlebar = document.createElement("header");
+    titlebar.setAttribute("data-app-shell-titlebar", "true");
+    titlebar.getBoundingClientRect = () => rect(0, 0, 1440, 44);
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.setAttribute("aria-label", "Expand sidebar");
+    expandBtn.getBoundingClientRect = () => rect(84, 8, 32, 28);
+    const newThreadBtn = document.createElement("button");
+    newThreadBtn.type = "button";
+    newThreadBtn.setAttribute("aria-label", "New thread");
+    newThreadBtn.getBoundingClientRect = () => rect(120, 8, 32, 28);
+    titlebar.append(expandBtn, newThreadBtn);
+
+    const main = document.createElement("main");
+    main.setAttribute("data-app-shell-main-surface", "default");
+    main.getBoundingClientRect = () => rect(0, 0, 1440, 900);
+    document.body.append(titlebar, main);
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+
+    try {
+      expect(lifecycle.open("groups", "room-1")).toBe(true);
+      const host = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="groups"]`,
+      );
+      // Native leading buttons end at 152px (+8px gap = 160px cutout, +8px inner clearance = 168px).
+      expect(host?.style.left).toBe("0px");
+      expect(host?.style.top).toBe("0px");
+      expect(host?.style.height).toBe("900px");
+      expect(host?.style.clipPath).toBe(
+        "polygon(160px 0px, 100% 0px, 100% 100%, 0px 100%, 0px 44px, 160px 44px)",
+      );
+      expect(host?.style.getPropertyValue("--codexhost-surface-leading-clearance")).toBe("168px");
+      expect(host?.style.getPropertyValue("--codexhost-surface-trailing-clearance")).toBe("0px");
+      expect(host?.style.getPropertyValue("--codexhost-surface-titlebar-height")).toBe("44px");
+
+      // Clicking the exposed native expand-sidebar button in the titlebar must not dismiss the surface.
+      expandBtn.click();
+      expect(lifecycle.activeKind).toBe("groups");
+
+      // Once the sidebar expands to 290px, the cutout clears and full right-pane coverage resumes.
+      const aside = document.createElement("aside");
+      aside.setAttribute("data-app-shell-left-panel-appearance", "default");
+      aside.getBoundingClientRect = () => rect(0, 0, 290, 900);
+      document.body.insertBefore(aside, main);
+      main.getBoundingClientRect = () => rect(290, 0, 1150, 900);
+      lifecycle.refresh();
+      expect(host?.style.left).toBe("290px");
+      expect(host?.style.clipPath).toBe("");
+      expect(host?.style.getPropertyValue("--codexhost-surface-leading-clearance")).toBe("0px");
+      expect(host?.style.getPropertyValue("--codexhost-surface-titlebar-height")).toBe("0px");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("reserves top-right window control buttons on Windows via WindowControlsOverlay, DOM buttons, and platform fallback, including collapsed dual cutouts", () => {
+    document.documentElement.setAttribute("data-platform", "win32");
+    document.body.innerHTML = "";
+
+    const titlebar = document.createElement("header");
+    titlebar.setAttribute("data-app-shell-titlebar", "true");
+    titlebar.getBoundingClientRect = () => rect(0, 0, 1440, 40);
+
+    const aside = document.createElement("aside");
+    aside.setAttribute("data-app-shell-left-panel-appearance", "default");
+    let sidebarExpanded = true;
+    aside.getBoundingClientRect = () => (sidebarExpanded ? rect(0, 0, 280, 900) : rect(0, 0, 0, 0));
+
+    const main = document.createElement("main");
+    main.setAttribute("data-app-shell-main-surface", "default");
+    let mainWidth = 1160;
+    main.getBoundingClientRect = () =>
+      sidebarExpanded ? rect(280, 0, mainWidth, 900) : rect(0, 0, 1440, 900);
+
+    document.body.append(titlebar, aside, main);
+
+    let wcoVisible = true;
+    let wcoRect = rect(0, 0, 1300, 40);
+    const wcoListeners = new Set<EventListener>();
+    const wcoMock = {
+      get visible() {
+        return wcoVisible;
+      },
+      getTitlebarAreaRect: () => wcoRect,
+      addEventListener: vi.fn((type: string, listener: EventListener) => {
+        if (type === "geometrychange") wcoListeners.add(listener);
+      }),
+      removeEventListener: vi.fn((type: string, listener: EventListener) => {
+        if (type === "geometrychange") wcoListeners.delete(listener);
+      }),
+    };
+    const originalWcoDesc = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      "windowControlsOverlay",
+    );
+    Object.defineProperty(window.navigator, "windowControlsOverlay", {
+      configurable: true,
+      value: wcoMock,
+    });
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+
+    try {
+      // 1. WCO visible (right inset = 1440 - 1300 = 140px).
+      expect(lifecycle.open("groups", "room-1")).toBe(true);
+      const host = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="groups"]`,
+      );
+      expect(host?.style.top).toBe("0px");
+      expect(host?.style.clipPath).toBe(
+        "polygon(0px 0px, calc(100% - 140px) 0px, calc(100% - 140px) 40px, 100% 40px, 100% 100%, 0px 100%)",
+      );
+      expect(host?.style.getPropertyValue("--codexhost-surface-trailing-clearance")).toBe("148px");
+      expect(host?.style.getPropertyValue("--codexhost-surface-leading-clearance")).toBe("0px");
+
+      // WCO geometrychange updates trailing cutout dynamically (e.g. DPI / maximize change -> 152px).
+      wcoRect = rect(0, 0, 1288, 42);
+      for (const listener of wcoListeners) listener(new Event("geometrychange"));
+      expect(host?.style.clipPath).toBe(
+        "polygon(0px 0px, calc(100% - 152px) 0px, calc(100% - 152px) 42px, 100% 42px, 100% 100%, 0px 100%)",
+      );
+      expect(host?.style.getPropertyValue("--codexhost-surface-trailing-clearance")).toBe("160px");
+
+      // 2. WCO unavailable -> detects explicit DOM window-control buttons in titlebar.
+      wcoVisible = false;
+      const minBtn = document.createElement("button");
+      minBtn.setAttribute("aria-label", "Minimize");
+      minBtn.getBoundingClientRect = () => rect(1308, 0, 44, 40);
+      const closeBtn = document.createElement("button");
+      closeBtn.setAttribute("aria-label", "Close window");
+      closeBtn.getBoundingClientRect = () => rect(1396, 0, 44, 40);
+      titlebar.append(minBtn, closeBtn);
+      lifecycle.refresh();
+      expect(host?.style.clipPath).toBe(
+        "polygon(0px 0px, calc(100% - 132px) 0px, calc(100% - 132px) 40px, 100% 40px, 100% 100%, 0px 100%)",
+      );
+      expect(host?.style.getPropertyValue("--codexhost-surface-trailing-clearance")).toBe("140px");
+
+      // 3. Neither WCO nor DOM controls -> falls back to standard 138px Windows caption strip.
+      minBtn.remove();
+      closeBtn.remove();
+      lifecycle.refresh();
+      expect(host?.style.clipPath).toBe(
+        "polygon(0px 0px, calc(100% - 138px) 0px, calc(100% - 138px) 40px, 100% 40px, 100% 100%, 0px 100%)",
+      );
+      expect(host?.style.getPropertyValue("--codexhost-surface-trailing-clearance")).toBe("146px");
+
+      // 4. Collapsing sidebar on Windows creates dual top-left + top-right cutouts.
+      sidebarExpanded = false;
+      const expandBtn = document.createElement("button");
+      expandBtn.setAttribute("aria-label", "Expand sidebar");
+      expandBtn.getBoundingClientRect = () => rect(12, 6, 32, 28);
+      titlebar.append(expandBtn);
+      lifecycle.refresh();
+      expect(host?.style.clipPath).toBe(
+        "polygon(52px 0px, calc(100% - 138px) 0px, calc(100% - 138px) 40px, 100% 40px, 100% 100%, 0px 100%, 0px 40px, 52px 40px)",
+      );
+      expect(host?.style.getPropertyValue("--codexhost-surface-leading-clearance")).toBe("60px");
+      expect(host?.style.getPropertyValue("--codexhost-surface-trailing-clearance")).toBe("146px");
+
+      // 5. Linux without WCO/DOM controls leaves no top-right cutout when expanded.
+      sidebarExpanded = true;
+      mainWidth = 1160;
+      expandBtn.remove();
+      document.documentElement.setAttribute("data-platform", "linux");
+      lifecycle.refresh();
+      expect(host?.style.clipPath).toBe("");
+      expect(host?.style.getPropertyValue("--codexhost-surface-trailing-clearance")).toBe("0px");
+    } finally {
+      lifecycle.dispose();
+      expect(wcoMock.removeEventListener).toHaveBeenCalledWith(
+        "geometrychange",
+        expect.any(Function),
+      );
+      if (originalWcoDesc) {
+        Object.defineProperty(window.navigator, "windowControlsOverlay", originalWcoDesc);
+      } else {
+        delete (window.navigator as Navigator & { windowControlsOverlay?: unknown })
+          .windowControlsOverlay;
+      }
     }
   });
 });

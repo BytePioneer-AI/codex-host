@@ -115,7 +115,7 @@ export class QoderAdapter implements HarnessAdapter {
   readonly #commandOverride: string | undefined;
   readonly #environment: Record<string, string | undefined>;
   readonly #platform: NodeJS.Platform;
-  readonly #queryFactory: QoderQueryFactory;
+  readonly #queryFactory: QoderQueryFactory | undefined;
   readonly #forkSession: (
     sessionId: string,
     options?: ForkSessionOptions,
@@ -157,18 +157,24 @@ export class QoderAdapter implements HarnessAdapter {
     this.#platform = options.platform ?? process.platform;
     const startDaemon =
       options.startDaemon ??
-      (options.queryFactory === undefined && typeof runtime.sdk.startDaemon === "function"
-        ? (config: Parameters<QoderStartDaemon>[0]) => runtime.sdk.startDaemon(config)
+      (options.queryFactory === undefined
+        ? async (config: Parameters<QoderStartDaemon>[0]) =>
+            (await runtime.loadSdk()).startDaemon(config)
         : undefined);
     this.#daemons = startDaemon ? new QoderDaemonPool(startDaemon) : undefined;
-    this.#queryFactory = options.queryFactory ?? ((input) => runtime.sdk.query(input));
-    this.#forkSession = options.forkSession ?? runtime.sdk.forkSession;
-    this.#getSessionMessages = options.getSessionMessages ?? runtime.sdk.getSessionMessages;
-    this.#getSessionInfo = options.getSessionInfo ?? runtime.sdk.getSessionInfo;
+    this.#queryFactory = options.queryFactory;
+    this.#forkSession =
+      options.forkSession ?? (async (...args) => (await runtime.loadSdk()).forkSession(...args));
+    this.#getSessionMessages =
+      options.getSessionMessages ??
+      (async (...args) => (await runtime.loadSdk()).getSessionMessages(...args));
+    this.#getSessionInfo =
+      options.getSessionInfo ??
+      (async (...args) => (await runtime.loadSdk()).getSessionInfo(...args));
     this.sessionImport = new QoderSessionImport({
       harnessId: this.harnessId,
       displayName: this.#variant === "cn" ? "Qoder CN" : "Qoder",
-      listSessions: options.listSessions ?? (() => runtime.sdk.listSessions()),
+      listSessions: options.listSessions ?? (async () => (await runtime.loadSdk()).listSessions()),
       getSessionInfo: this.#getSessionInfo,
     });
     this.#getAvailableModels = options.getAvailableModels;
@@ -240,11 +246,12 @@ export class QoderAdapter implements HarnessAdapter {
         environment: environment as NodeJS.ProcessEnv,
         platform: this.#platform,
       });
+      const query = this.#queryFactory ?? (await QODER_RUNTIMES[this.#variant].loadSdk()).query;
       lease = await this.#leaseDaemon({
         environment,
         pathToQoderCLIExecutable: executable,
       });
-      probe = this.#queryFactory({
+      probe = query({
         prompt: "",
         options: {
           cwd: process.cwd(),
@@ -388,12 +395,14 @@ export class QoderAdapter implements HarnessAdapter {
           let stderr = "";
           let lease: QoderDaemonLease | undefined;
           try {
+            const query =
+              this.#queryFactory ?? (await QODER_RUNTIMES[this.#variant].loadSdk()).query;
             lease = await this.#leaseDaemon({
               environment,
               pathToQoderCLIExecutable: executable,
             });
             const controller = new AbortController();
-            const probeQuery = this.#queryFactory({
+            const probeQuery = query({
               prompt: "",
               options: {
                 cwd: input?.cwd ?? process.cwd(),
@@ -739,6 +748,7 @@ export class QoderAdapter implements HarnessAdapter {
     let lease: QoderDaemonLease | undefined;
     try {
       // Each distinct launch config (including CODEXHOST_THREAD_ID) gets its own daemon.
+      const query = this.#queryFactory ?? (await QODER_RUNTIMES[this.#variant].loadSdk()).query;
       lease = await this.#leaseDaemon({
         environment,
         ...(pathToQoderCLIExecutable ? { pathToQoderCLIExecutable } : {}),
@@ -760,7 +770,7 @@ export class QoderAdapter implements HarnessAdapter {
           ? { catalogContextWindows }
           : {}),
         ...(openResumeId ? { resume: openResumeId } : {}),
-        queryFactory: this.#queryFactory,
+        queryFactory: query,
         getSessionMessages: this.#getSessionMessages,
         ...(pathToQoderCLIExecutable ? { pathToQoderCLIExecutable } : {}),
         ...(sessionLease ? { daemon: sessionLease.daemon } : {}),

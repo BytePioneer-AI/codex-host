@@ -1,90 +1,42 @@
-.section {
-  padding: 16px 0;
+.guideWrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 24px;
+.guideWrap[data-phase="entering"],
+.guideWrap[data-phase="closing"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
 }
 
-.text {
-  flex: 1 1 180px;
+.guideWrap[data-phase="closing"] {
+  pointer-events: none;
+}
+
+.guideInner {
+  min-height: 0;
   min-width: 0;
+  overflow: hidden;
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
-.title {
-  color: var(--dsw-alias-label-primary);
-  font-size: 14px;
-  line-height: 22px;
-}
-
-.description,
-.guide {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 19px;
-}
-
-.description {
-  margin-top: 4px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex: none;
-  min-height: 44px;
-  padding: 0 14px;
-  border: none;
-  border-radius: var(--dsw-radius-md, 10px);
-  background: var(--dsw-alias-bg-module-platform);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-  touch-action: manipulation;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.button:active:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-active);
-}
-
-.button:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-
-.button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.chevron,
-.chevronOpen {
-  flex: none;
-  transition: transform 0.16s ease;
-}
-
-.chevronOpen {
-  transform: rotate(180deg);
+.guideWrap[data-phase="entering"] .guideInner,
+.guideWrap[data-phase="closing"] .guideInner {
+  transform: translateY(-4px);
 }
 
 .guide {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md, 10px);
-  background: var(--dsw-alias-bg-layer-2);
+  padding: 14px 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
 .guideLead,
@@ -120,28 +72,28 @@
 
 .note {
   padding-top: 8px;
-  border-top: 1px solid var(--dsw-alias-border-l2);
+  border-top: 1px solid var(--dsw-alias-border-l1);
   color: var(--dsw-alias-label-tertiary);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .button:hover:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-hover);
+@media (max-width: 640px) {
+  .controlSlot {
+    flex: 1 0 100%;
+    justify-content: stretch;
+  }
+
+  .controlSlot > button {
+    width: 100%;
+  }
+
+  .guide {
+    padding: 12px 14px;
   }
 }
 
-@media (max-width: 640px) {
-  .section {
-    padding: 12px 0;
-  }
-
-  .row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-  }
-
-  .text {
-    flex: auto;
+@media (prefers-reduced-motion: reduce) {
+  .guideWrap,
+  .guideInner {
+    transition: none;
   }
 }

@@ -20,6 +20,9 @@ import {
   RELATED_THREADS_TURN_DIFFS_METHOD,
   RELATED_THREAD_IMAGE_PATH,
   THREAD_CATALOG_READ_METHOD,
+  agentPathLeaf,
+  isGenericSubagentToolName,
+  resolveSubagentIdentityTitle,
   relatedSideChatCreateRequestSchema,
   relatedSideChatInterruptRequestSchema,
   relatedSideChatSendRequestSchema,
@@ -85,7 +88,7 @@ import {
 import {
   WEB_IMAGE_LIMITS,
   inspectImage,
-  isSafeLocalImagePath,
+  isReadableLocalImagePath,
   normalizeLocalImagePath,
   readImageFileAsync,
   type ReadImageFileOptions,
@@ -141,40 +144,6 @@ function isUrgentChangeMethod(method: string | undefined): boolean {
     method === "thread/status/changed" ||
     method === "thread/deleted"
   );
-}
-
-function agentPathLeaf(rawPath: unknown): string | undefined {
-  const text = nonEmptyString(rawPath);
-  if (!text) return undefined;
-  const segments = text.split(/[\\/]+/u).filter(Boolean);
-  const leaf = segments.at(-1)?.trim();
-  if (!leaf || leaf.toLowerCase() === "root") return undefined;
-  return leaf;
-}
-
-function resolveSubagentIdentityTitle(
-  nickname: string | undefined,
-  pathLabel: string | undefined,
-  role: string | undefined,
-): string | undefined {
-  if (nickname && pathLabel && nickname.toLowerCase() !== pathLabel.toLowerCase()) {
-    return `${nickname} · ${pathLabel}`;
-  }
-  if (
-    nickname &&
-    role &&
-    role.toLowerCase() !== "default" &&
-    nickname.toLowerCase() !== role.toLowerCase()
-  ) {
-    return `${nickname} · ${role}`;
-  }
-  return nickname ?? pathLabel ?? role;
-}
-
-const GENERIC_SUBAGENT_TOOL_NAMES = new Set(["invoke_subagent", "send_message"]);
-
-function isGenericSubagentToolName(value: string | undefined): boolean {
-  return value !== undefined && GENERIC_SUBAGENT_TOOL_NAMES.has(value.trim().toLowerCase());
 }
 
 function resolveRelatedThreadTitle(
@@ -504,8 +473,8 @@ export class RelatedThreadsService {
     }
     const normalized = normalizeLocalImagePath(rawPath);
     const label = name ?? (basename(normalized.replaceAll("\\", "/")) || "image");
-    // Reject UNC (including mixed separators), device paths, relative, traversal, and control chars BEFORE any syscall.
-    if (!isSafeLocalImagePath(normalized)) {
+    // Reject UNC (including mixed separators), device paths, relative paths, ADS, and control chars BEFORE any syscall.
+    if (!isReadableLocalImagePath(normalized)) {
       return { name: label, available: false };
     }
     // Plain-text envelopes without structured localImage/image parts may ONLY resolve verifiable Web-owned images.
@@ -666,7 +635,7 @@ export class RelatedThreadsService {
         return;
       }
       const entry = this.imageTokensById.get(id);
-      if (!entry || entry.epoch !== this.epoch || !isSafeLocalImagePath(entry.path)) {
+      if (!entry || entry.epoch !== this.epoch || !isReadableLocalImagePath(entry.path)) {
         if (entry && entry.epoch !== this.epoch) this.imageTokensById.delete(id);
         notFound();
         return;
@@ -1587,6 +1556,7 @@ export class RelatedThreadsService {
 
     const sent = await sendAttachedSideChatMessage({
       host: this.host,
+      owner: verified.owner.owner,
       thread: verified.thread,
       text: parsed.data.text,
       ...(parsed.data.quotes !== undefined ? { quotes: parsed.data.quotes } : {}),

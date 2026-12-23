@@ -5,6 +5,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   hostDerivedUsageFields,
+  nativeUsageForPublication,
   parseHostUsage,
   parseHostUsageRequest,
   type HostUsage,
@@ -430,6 +431,7 @@ export class UsageMeter {
       ),
     ) as HostUsage;
     const sessionCacheUsage = usage.sessionCacheUsage;
+    delete usage.tokenUsageUnknown;
     delete usage.sessionCacheUsage;
     if (!this.#metered && sessionCacheUsage) {
       try {
@@ -475,7 +477,7 @@ export class UsageMeter {
     try {
       return parseHostUsage(usage);
     } catch {
-      return native;
+      return nativeUsageForPublication(native);
     }
   }
 

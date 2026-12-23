@@ -622,6 +622,7 @@ export class SlotRegistry extends Service {
       },
       specOf: (key) => this._core.specDynamic(key),
       isLive: (entry) => this._core.isLive(entry),
+      isAbdicated: (entry) => this._core.isAbdicated(entry),
       storeOf: (entry, scopeBinding) =>
         entry.store === undefined
           ? undefined

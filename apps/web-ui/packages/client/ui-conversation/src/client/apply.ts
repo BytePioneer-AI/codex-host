@@ -33,7 +33,11 @@ import type {
 } from "./contract/slots.ts";
 import type { InputNotice } from "./contract/input.ts";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
-import { createConversationStore, readConversationViewPreference } from "./stores.ts";
+import {
+  createConversationStore,
+  readConversationViewPreference,
+  writeConversationViewPreference,
+} from "./stores.ts";
 import { describeDroppedFolder, hostPathReferenceInsert } from "./host-path-reference.ts";
 import { imageSizeText } from "./image-labels.ts";
 import { ConversationController, isImageMediaType } from "./service.ts";
@@ -59,6 +63,8 @@ import { InputBar } from "./skeleton/InputBar.tsx";
 import { todoDockEntry } from "./skeleton/TodoPanel.tsx";
 import { SplitPaneController } from "./split/controller.ts";
 import { installStopShortcut } from "./stop-shortcut.ts";
+import { installComposerFocusShortcut } from "./composer-focus-shortcut.ts";
+import { focusDraftEditor } from "./input/editor/view-binding.ts";
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from "./view-selection.ts";
 import { en, NS, zh, type ConversationKey } from "./locales.ts";
 import {
@@ -205,6 +211,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-conversation: dictionaries");
   const t = ctx.locale.bind(NS);
   const conversationStore = createConversationStore();
+  const viewSetters = new Map<SessionId, (view: string) => void>();
   const registerFileIntake = createComposerFileIntake();
   const submissionPolicy = new ComposerSubmissionPolicy(
     ctx.configForms.get<ConversationSettings>(CONVERSATION_SETTINGS_NAMESPACE),
@@ -406,6 +413,23 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         dispose();
       };
     }, "ui-conversation: fixed stop reference");
+    scope.effect(
+      () =>
+        installComposerFocusShortcut(scope.shortcuts, {
+          label: () => t("shortcut.composerFocus"),
+          unavailableReason: () => t("shortcut.composerFocusUnavailable"),
+          sessions,
+          focus: (sessionId) => {
+            if (sessions.binding(sessionId) === undefined) return;
+            inputHub.shell(sessionId).focus();
+          },
+          canFocusPendingDraft: () => pendingDraft.editor.getRootElement()?.isConnected === true,
+          focusPendingDraft: () => {
+            focusDraftEditor(pendingDraft.editor, () => {});
+          },
+        }),
+      "ui-conversation: composer focus shortcut",
+    );
   });
 
   const composerBlocks = new ComposerBlockRegistry();
@@ -501,6 +525,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           "conversation.hero.brand.mark": { kind: "single", scope: "root" },
           "conversation.hero.workspace": { kind: "single", scope: "root" },
           "conversation.hero.agentPreset": { kind: "single", scope: "session-maybe" },
+          "conversation.hero.recent": { kind: "single", scope: "root" },
         },
         slots: {
           views: { scope: "session" },
@@ -555,6 +580,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           sessionId: SessionId,
           actions: BoundActions<typeof conversationStore>,
         ): ConversationSessionInjected => {
+          viewSetters.set(sessionId, actions.setView);
           const openView = (view: string, focus: string): void => {
             if (!viewTabs().some((tab) => tab.id === view)) return;
             activateView(sessionId, view);
@@ -1032,6 +1058,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     splitWorkspace: splitController.visibleWorkspaceSnapshot,
     focusSplitSession: (sessionId) => {
       splitController.focusSession(sessionId);
+    },
+    activateChatView: (sessionId) => {
+      const active = resolveActiveView(viewTabs(), "chat");
+      if (active === undefined) return;
+      activateView(sessionId, active.id);
+      const setView = viewSetters.get(sessionId);
+      if (setView !== undefined) setView(active.id);
+      else writeConversationViewPreference(sessionId, active.id);
     },
   });
   ctx.plugin(todoDockEntry);

@@ -1,5 +1,9 @@
 import {
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_RPC_METHODS,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
   HARNESS_INSTALLATION_START_METHOD,
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
@@ -684,6 +688,8 @@ describe("Renderer fixed Model request client", () => {
     expect(Object.keys(client).sort()).toEqual([
       "acknowledgeReleaseAnnouncement",
       "checkUpdate",
+      "cleanManagedWorktrees",
+      "cleanStorageCache",
       "codexInstallation",
       "consumeCodexResetCredit",
       "credentialImports",
@@ -701,8 +707,9 @@ describe("Renderer fixed Model request client", () => {
       "getHarnessLaunchSettings",
       "getHarnessPreferences",
       "getHostExtensionSettings",
-      "getMacOsSigningStatus",
       "getReleaseAnnouncement",
+      "getStorageSummary",
+      "getWorktreeStorageSettings",
       "handoffCapabilities",
       "handoffThread",
       "harnessAuth",
@@ -728,12 +735,14 @@ describe("Renderer fixed Model request client", () => {
       "listHostExtensionCatalog",
       "listHostExtensions",
       "listLoadedSessions",
+      "listManagedWorktrees",
       "listSessionImportSources",
       "listSkills",
       "listThreadOwnership",
       "openConsole",
       "openDesktopShell",
       "openHarnessWebUi",
+      "openStorageFolder",
       "openWeb",
       "patchHarnessPreferences",
       "readDelegationThread",
@@ -741,10 +750,10 @@ describe("Renderer fixed Model request client", () => {
       "readHostExtensionAsset",
       "readHostExtensionCatalogIcon",
       "readHostExtensionCatalogScreenshot",
+      "readThreadCwd",
       "readUpdateStatus",
       "recoverHostExtensions",
       "refreshCodexAccounts",
-      "removeMacOsSigning",
       "requestWebConnectDevices",
       "runtimeStatus",
       "selectThreadModel",
@@ -759,7 +768,7 @@ describe("Renderer fixed Model request client", () => {
       "setHarnessLaunchSettings",
       "setHostExtensionSettings",
       "setIdleReleaseSettings",
-      "setupMacOsSigning",
+      "setWorktreeStorageSettings",
       "setupSsh",
       "snapshotHostExtensions",
       "starGitHubRepository",
@@ -771,6 +780,7 @@ describe("Renderer fixed Model request client", () => {
       "subscribeHarnessInspectionChanged",
       "subscribeHarnessPreferences",
       "subscribeHostExtensionsChanged",
+      "subscribeInteractionsChanged",
       "subscribeRolesChanged",
       "subscribeSkillsChanged",
       "subscribeThreadTreeChanged",
@@ -1555,6 +1565,23 @@ describe("Renderer fixed Model request client", () => {
     ).resolves.toEqual({
       parents: { "t-2": "t-1" },
     });
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/groups/interactions/list", {
+        roomId: "11111111-1111-4111-8111-111111111111",
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/groups/interactions/respond", {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        memberId: "22222222-2222-4222-8222-222222222222",
+        requestId: "req-1",
+        epoch: "epoch-1",
+        result: { answers: {} },
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/groups/interactions/record-answer", {}),
+    ).rejects.toThrow(/Unsupported Desktop surface method/u);
     await expect(client.sendDesktopSurfaceRequest?.("arbitrary/evil/method", {})).rejects.toThrow(
       /Unsupported Desktop surface method/u,
     );
@@ -1573,6 +1600,17 @@ describe("Renderer fixed Model request client", () => {
         },
       ],
       ["codexhost/thread/tree/read", {}],
+      ["codexhost/groups/interactions/list", { roomId: "11111111-1111-4111-8111-111111111111" }],
+      [
+        "codexhost/groups/interactions/respond",
+        {
+          roomId: "11111111-1111-4111-8111-111111111111",
+          memberId: "22222222-2222-4222-8222-222222222222",
+          requestId: "req-1",
+          epoch: "epoch-1",
+          result: { answers: {} },
+        },
+      ],
     ]);
 
     const received: { roomId?: string }[] = [];
@@ -1581,6 +1619,42 @@ describe("Renderer fixed Model request client", () => {
     capturedHandler?.({ method: "codexhost/groups/changed", params: {} });
     expect(received).toEqual([{ roomId: "room-7" }, {}]);
     unsubscribe?.();
+
+    const interactionEvents: { threadId?: string }[] = [];
+    const handlersByMethod = new Map<string, (notification: unknown) => void>();
+    const multiAddNotification = vi.fn(
+      (method: string, handler: (notification: unknown) => void) => {
+        handlersByMethod.set(method, handler);
+        return () => {
+          handlersByMethod.delete(method);
+        };
+      },
+    );
+    const interactionClient = createRendererModelClient([
+      { sendRequest, addNotificationCallback: multiAddNotification },
+    ]);
+    const unsubInteractions = interactionClient?.subscribeInteractionsChanged?.((event) =>
+      interactionEvents.push(event),
+    );
+    handlersByMethod.get("codexhost/thread/questions/updated")?.({
+      method: "codexhost/thread/questions/updated",
+      params: { threadId: "t-q1" },
+    });
+    handlersByMethod.get("item/tool/requestUserInput")?.({
+      method: "item/tool/requestUserInput",
+      params: { threadId: "t-q2" },
+    });
+    handlersByMethod.get("serverRequest/resolved")?.({
+      method: "serverRequest/resolved",
+      params: { threadId: "t-q1" },
+    });
+    expect(interactionEvents).toEqual([
+      { threadId: "t-q1" },
+      { threadId: "t-q2" },
+      { threadId: "t-q1" },
+    ]);
+    unsubInteractions?.();
+    expect(handlersByMethod.size).toBe(0);
 
     let treeChanged = 0;
     const unsubscribeTree = client.subscribeThreadTreeChanged?.(() => {
@@ -1692,5 +1766,92 @@ describe("Renderer fixed Model request client", () => {
     for (const method of ["thread/read", "thread/turns/list", "turn/interrupt"]) {
       await expect(client.sendDesktopSurfaceRequest?.(method, {})).resolves.toEqual({ ok: true });
     }
+  });
+
+  it("allows Desktop group attachment/file RPCs up to 10 MiB base64 and guards oversized uploads", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({
+        attachment: {
+          kind: "file",
+          attachmentId: "web-file:abc/demo.bin",
+          name: "demo.bin",
+          path: "/tmp/demo.bin",
+          bytes: 10 * 1024 * 1024,
+        },
+      })
+      .mockResolvedValueOnce({
+        mediaType: "image/png",
+        dataBase64: "AAAA",
+        bytes: 3,
+      })
+      .mockResolvedValueOnce({ opened: true })
+      .mockRejectedValueOnce(Object.assign(new Error("Method not found"), { code: -32601 }));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic Desktop surface client was not created");
+
+    const maxBase64 = "A".repeat(GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH);
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        name: "demo.bin",
+        dataBase64: maxBase64,
+      }),
+    ).resolves.toMatchObject({ attachment: { name: "demo.bin" } });
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        name: "too-big.bin",
+        dataBase64: `${maxBase64}AAAA`,
+      }),
+    ).rejects.toThrow(/10 MiB/u);
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        attachmentId: "web-image:deadbeef.png",
+      }),
+    ).resolves.toMatchObject({ mediaType: "image/png" });
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        path: "/workspace/demo.txt",
+        mode: "reveal",
+      }),
+    ).resolves.toEqual({ opened: true });
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        path: "/workspace/demo.txt",
+        mode: "open",
+      }),
+    ).rejects.toMatchObject({
+      name: "RendererMethodUnavailableError",
+      code: -32601,
+    });
+  });
+
+  it("reads an existing thread's cwd via metadata-only thread/read", async () => {
+    const threadId = hostThreadIdSchema.parse("thread-cwd-1");
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ thread: { id: threadId, cwd: "/repo/project-a" } })
+      .mockResolvedValueOnce({ thread: { id: "other-thread", cwd: "/repo/wrong" } })
+      .mockResolvedValueOnce({ thread: { id: threadId, cwd: "   " } });
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client?.readThreadCwd) throw new Error("Missing readThreadCwd");
+
+    await expect(client.readThreadCwd(threadId)).resolves.toBe("/repo/project-a");
+    await expect(client.readThreadCwd(threadId)).resolves.toBeNull();
+    await expect(client.readThreadCwd(threadId)).resolves.toBeNull();
+    expect(sendRequest.mock.calls).toEqual([
+      ["thread/read", { threadId, includeTurns: false }],
+      ["thread/read", { threadId, includeTurns: false }],
+      ["thread/read", { threadId, includeTurns: false }],
+    ]);
   });
 });

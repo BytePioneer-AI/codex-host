@@ -85,14 +85,18 @@ function isImageFile(file: File): boolean {
   return file.type.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|heic|heif)$/iu.test(file.name);
 }
 
+function hasMemoryDraft(snapshot: GroupComposerDraftSnapshot): boolean {
+  return (
+    snapshot.attachments.length > 0 ||
+    snapshot.annotations.length > 0 ||
+    snapshot.replyTarget !== null ||
+    snapshot.sending
+  );
+}
+
 function isSnapshotEmpty(snapshot: GroupComposerDraftSnapshot): boolean {
   return (
-    snapshot.draft.text === "" &&
-    snapshot.draft.spans.length === 0 &&
-    snapshot.attachments.length === 0 &&
-    snapshot.annotations.length === 0 &&
-    snapshot.replyTarget === null &&
-    !snapshot.sending
+    snapshot.draft.text === "" && snapshot.draft.spans.length === 0 && !hasMemoryDraft(snapshot)
   );
 }
 
@@ -196,6 +200,9 @@ function writePersistedGroupDrafts(map: Readonly<Record<string, MentionDraft>>):
 }
 
 export class GroupComposerDraftStore {
+  private static nextSource = 0;
+  private readonly draftSource = `group:${++GroupComposerDraftStore.nextSource}`;
+  private readonly memoryRooms = new Set<string>();
   private readonly entries = new Map<string, GroupComposerDraftSnapshot>();
   private readonly listenersByRoom = new Map<string, Set<() => void>>();
   private readonly ownedPreviewUrls = new Set<string>();
@@ -711,6 +718,8 @@ export class GroupComposerDraftStore {
     this.sendErrorSourceAttachmentId.clear();
     this.entries.clear();
     this.listenersByRoom.clear();
+    this.memoryRooms.clear();
+    this.reportMemoryDraft();
   }
 
   private commitRoom(roomId: string, next: GroupComposerDraftSnapshot): void {
@@ -722,7 +731,18 @@ export class GroupComposerDraftStore {
     this.notify(roomId);
   }
 
+  private reportMemoryDraft(): void {
+    const bridge = globalThis as typeof globalThis & {
+      __codexhostSetDraftInMemory?: (source: string, active: boolean) => void;
+    };
+    bridge.__codexhostSetDraftInMemory?.(this.draftSource, this.memoryRooms.size > 0);
+  }
+
   private notify(roomId: string): void {
+    const wasActive = this.memoryRooms.size > 0;
+    if (hasMemoryDraft(this.getSnapshot(roomId))) this.memoryRooms.add(roomId);
+    else this.memoryRooms.delete(roomId);
+    if (wasActive !== this.memoryRooms.size > 0) this.reportMemoryDraft();
     const listeners = this.listenersByRoom.get(roomId);
     if (listeners === undefined) return;
     for (const listener of [...listeners]) listener();

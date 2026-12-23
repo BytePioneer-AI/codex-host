@@ -34,7 +34,9 @@ import {
   parseHostScopeFilter,
   pruneUnavailableHostScopeFilter,
   reconcileHostScopeFilter,
+  reorderHostScopeHosts,
   resetHostScopeFilter,
+  resetHostWorkspaceFilters,
   saveHostScopeFilter,
   setHostSelectedWorkspaceIds,
   setHostWorkspaceScopeMode,
@@ -161,6 +163,54 @@ describe("deriveAvailableHosts", () => {
     assert.equal(hosts[1]?.key, "ssh:dev");
     assert.equal(hasRemoteWorkspaces(remoteOnly), true);
     assert.equal(hasRemotePeerWorkspaces(remoteOnly), false);
+  });
+
+  it("orders hosts by hostOrder, appends unseen hosts, and tolerates disconnected keys", () => {
+    const workspaces = sampleWorkspaces();
+    const ordered = deriveAvailableHosts(workspaces, [
+      "remote-peer:jp-box",
+      "remote-peer:offline-gone",
+      "local",
+    ]);
+    assert.deepEqual(
+      ordered.map((host) => host.key),
+      ["remote-peer:jp-box", "local", "remote-peer:us-vps"],
+    );
+  });
+
+  it("sinks offline remote hosts below online/connecting hosts by default while honoring explicit hostOrder", () => {
+    const mixed = [
+      makeWorkspace({ id: "ws-local", title: "local" }),
+      makeWorkspace({
+        id: "ws-off-1",
+        remote: { hostId: "remote-peer:off-a", displayName: "Off A", state: "disconnected" },
+      }),
+      makeWorkspace({
+        id: "ws-conn-1",
+        remote: { hostId: "remote-peer:on-a", displayName: "On A", state: "connected" },
+      }),
+      makeWorkspace({
+        id: "ws-off-2",
+        remote: { hostId: "remote-peer:off-b", displayName: "Off B", state: "offline" },
+      }),
+      makeWorkspace({
+        id: "ws-connecting",
+        remote: { hostId: "remote-peer:mid", displayName: "Mid", state: "connecting" },
+      }),
+    ];
+
+    // Default order: local first, online/connecting next (stable), offline sunk to bottom (stable).
+    assert.deepEqual(
+      deriveAvailableHosts(mixed).map((host) => host.key),
+      ["local", "remote-peer:on-a", "remote-peer:mid", "remote-peer:off-a", "remote-peer:off-b"],
+    );
+
+    // Explicit hostOrder strictly overrides offline sinking for ordered keys,
+    // while unseen hosts still append online-first, offline-last.
+    assert.deepEqual(
+      deriveAvailableHosts(mixed, ["remote-peer:off-b", "local"]).map((host) => host.key),
+      ["remote-peer:off-b", "local", "remote-peer:on-a", "remote-peer:mid", "remote-peer:off-a"],
+    );
   });
 });
 
@@ -614,6 +664,61 @@ describe("persistence & state mutation helpers", () => {
 
     // Already visible workspace returns the same reference.
     assert.strictEqual(ensureWorkspaceVisibleInHostScope(widened, target, workspaces), widened);
+  });
+
+  it("reorders hosts, preserves temporarily disconnected hosts, parses hostOrder, and keeps hostOrder on reset", () => {
+    const initial: HostScopeFilterState = {
+      selectedHost: "remote-peer:us-vps",
+      perHost: { local: { mode: "selected", workspaceIds: ["ws-local-1"] } },
+      hostOrder: ["local", "remote-peer:jp-box", "remote-peer:offline-temp", "remote-peer:us-vps"],
+    };
+
+    const reordered = reorderHostScopeHosts(initial, [
+      "remote-peer:us-vps",
+      "local",
+      "remote-peer:jp-box",
+    ]);
+    assert.deepEqual(reordered.hostOrder, [
+      "remote-peer:us-vps",
+      "local",
+      "remote-peer:jp-box",
+      "remote-peer:offline-temp",
+    ]);
+
+    // Resetting workspace filters clears perHost while keeping selectedHost and hostOrder.
+    const clearedWorkspaces = resetHostWorkspaceFilters(reordered);
+    assert.deepEqual(clearedWorkspaces, {
+      selectedHost: "remote-peer:us-vps",
+      perHost: {},
+      hostOrder: ["remote-peer:us-vps", "local", "remote-peer:jp-box", "remote-peer:offline-temp"],
+    });
+    assert.strictEqual(resetHostWorkspaceFilters(clearedWorkspaces), clearedWorkspaces);
+
+    // Full reset clears selectedHost & perHost while keeping the user's hostOrder.
+    const reset = resetHostScopeFilter(reordered);
+    assert.deepEqual(reset, {
+      selectedHost: "all",
+      perHost: {},
+      hostOrder: ["remote-peer:us-vps", "local", "remote-peer:jp-box", "remote-peer:offline-temp"],
+    });
+
+    // Pruning unavailable workspaces also preserves hostOrder.
+    const pruned = pruneUnavailableHostScopeFilter(reordered, sampleWorkspaces());
+    assert.deepEqual(pruned.hostOrder, reordered.hostOrder);
+
+    // Persisted hostOrder round-trips and filters invalid/"all" entries.
+    const parsed = parseHostScopeFilter(
+      JSON.stringify({
+        selectedHost: "all",
+        perHost: {},
+        hostOrder: ["all", "remote-peer:jp-box", "local", "local", "", 123],
+      }),
+    );
+    assert.deepEqual(parsed, {
+      selectedHost: "all",
+      perHost: {},
+      hostOrder: ["remote-peer:jp-box", "local"],
+    });
   });
 });
 

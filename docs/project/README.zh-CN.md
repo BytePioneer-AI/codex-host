@@ -351,7 +351,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
       </picture>
     </td>
     <td width="50%" valign="top">
-      <p><strong>多 Agent 统一用量与费用</strong><br /><sub>跨各家 Harness 统计费用、Token、缓存命中率与日趋势，支持导出 CSV</sub></p>
+      <p><strong>多 Agent 统一用量与费用</strong><br /><sub>跨各家 Harness 统计费用、Token、缓存命中率与日趋势，支持热敏小票查看与 PNG 导出</sub></p>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-usage-zh-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-usage-zh-light.png" />
@@ -390,6 +390,7 @@ codexhost stop     # 停止后台服务（npm 重装前先执行）
   <a href="https://zcode.z.ai/"><img alt="ZCode" src="../imgs/badge-zcode.svg" /></a>
   <a href="../harnesses/copilot/copilot-harness-integration.md"><img alt="GitHub Copilot" src="https://img.shields.io/badge/Copilot-181717?logo=githubcopilot&logoColor=white" /></a>
   <a href="../harnesses/doubao/doubao-harness-integration.md"><img alt="Doubao" src="https://img.shields.io/badge/Doubao-3C6CF0" /></a>
+  <a href="../harnesses/command-code/command-code-harness-integration.md"><img alt="Command Code" src="https://img.shields.io/badge/Command_Code-111111" /></a>
 </p>
 
 <p align="center">
@@ -495,7 +496,7 @@ npm run start:app   # 启动独立桌面端
 
 ## 鸣谢与贡献者
 
-感谢 [LINUX DO](https://linux.do/) 社区、[Paseo](https://github.com/getpaseo/paseo)（多 Harness 架构启发）、[DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness)（Web 端基础）以及所有为 CodexHost 做出贡献的开发者。
+感谢 [LINUX DO](https://linux.do/) 社区、[DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness)（Web 端基础）以及所有为 CodexHost 做出贡献的开发者。
 
 <a href="https://github.com/BytePioneer-AI/codex-host/graphs/contributors">
   <img alt="CodexHost 贡献者" src="https://contrib.rocks/image?repo=BytePioneer-AI/codex-host" />

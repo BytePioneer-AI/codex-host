@@ -1,7 +1,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 1020;
   display: grid;
   place-items: center;
   padding: 40px;
@@ -9,8 +9,13 @@
   touch-action: none;
 }
 
+.backdrop[data-leaving="true"] {
+  pointer-events: none;
+}
+
 .backdropAnnotatable {
   padding-bottom: var(--dsh-annotator-clearance, 92px);
+  overscroll-behavior: contain;
 }
 
 .backdropAnnotatable .image {
@@ -19,13 +24,52 @@
   -webkit-user-drag: none;
 }
 
+.backdropAnnotatable .image[data-reader-stage="true"] {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  max-width: none;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  transform-origin: 0 0;
+  animation: none;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.backdropAnnotatable[data-leaving="true"] .image[data-reader-stage="true"] {
+  animation: lightbox-fade-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.backdropAnnotatable .counter {
+  top: max(20px, env(safe-area-inset-top, 20px));
+  left: 20px;
+  bottom: auto;
+  transform: none;
+}
+
+@media (max-width: 640px) {
+  .backdropAnnotatable .counter {
+    top: calc(max(16px, env(safe-area-inset-top, 16px)) + 48px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+}
+
 /* Shared dimming mask below the preview and its controls. */
 .mask {
   position: absolute;
   inset: 0;
-  background: var(--dsw-alias-bg-mask-1);
+  background: var(--dsw-alias-bg-mask-photo);
   backdrop-filter: var(--dsw-mask-blur);
-  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out);
+  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.backdrop[data-leaving="true"] .mask {
+  animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
 }
 
 .image {
@@ -37,20 +81,49 @@
   background: var(--dsw-specific-input-major);
   border: 0;
   box-shadow: var(--dsw-elevation-prominent);
-  animation: lightbox-zoom 220ms var(--dsw-ease-out);
+  animation: lightbox-zoom 220ms var(--dsw-ease-out) backwards;
 }
 
-.close {
+.fallback {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+}
+
+.fallbackCard {
+  max-width: min(420px, calc(100vw - 96px));
+  padding: 12px 18px;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  text-align: center;
+  overflow-wrap: break-word;
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+.backdrop[data-leaving="true"] .fallback {
+  animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
+}
+
+.backdrop[data-leaving="true"] .image {
+  animation: lightbox-zoom-out 160ms var(--dsw-ease-in) both;
+}
+
+.close,
+.navButton {
   position: fixed;
-  top: 20px;
-  right: 20px;
   z-index: 6;
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
+  padding: 0;
   border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
-  border-radius: 999px;
+  border-radius: var(--dsw-radius-pill);
   corner-shape: round;
   background: var(--dsw-specific-input-major);
   color: var(--dsw-alias-label-primary);
@@ -62,15 +135,61 @@
     transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
+.close {
+  top: max(20px, env(safe-area-inset-top, 20px));
+  right: 20px;
+}
+
+.navButton {
+  top: 50%;
+  width: 38px;
+  height: 38px;
+  transform: translateY(-50%);
+}
+
+.navPrev {
+  left: 20px;
+}
+
+.navNext {
+  right: 20px;
+}
+
+.counter {
+  position: fixed;
+  bottom: max(20px, env(safe-area-inset-bottom, 20px));
+  left: 50%;
+  z-index: 6;
+  padding: 5px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--dsw-elevation-panel);
+  transform: translateX(-50%);
+}
+
+.backdrop[data-leaving="true"] .close,
+.backdrop[data-leaving="true"] .navButton,
+.backdrop[data-leaving="true"] .counter {
+  animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
+}
+
 @media (pointer: coarse) {
-  .close {
+  .close,
+  .navButton {
     width: 44px;
     height: 44px;
   }
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .close:hover {
+  .close:hover,
+  .navButton:hover {
     background: var(--dsw-alias-interactive-bg-hover-solid);
   }
 }
@@ -79,7 +198,12 @@
   transform: scale(var(--dsw-press-scale-sm));
 }
 
-.close:focus-visible {
+.navButton:active {
+  transform: translateY(-50%) scale(var(--dsw-press-scale-sm));
+}
+
+.close:focus-visible,
+.navButton:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 3px;
@@ -94,6 +218,12 @@
   }
 }
 
+@keyframes lightbox-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes lightbox-zoom {
   from {
     opacity: 0;
@@ -105,13 +235,29 @@
   }
 }
 
+@keyframes lightbox-zoom-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mask,
-  .image {
+  .image,
+  .fallback,
+  .backdrop[data-leaving="true"] .mask,
+  .backdrop[data-leaving="true"] .image,
+  .backdropAnnotatable[data-leaving="true"] .image[data-reader-stage="true"],
+  .backdrop[data-leaving="true"] .fallback,
+  .backdrop[data-leaving="true"] .close,
+  .backdrop[data-leaving="true"] .navButton,
+  .backdrop[data-leaving="true"] .counter {
     animation: none;
   }
 
-  .close {
+  .close,
+  .navButton {
     transition: none;
   }
 }

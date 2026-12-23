@@ -510,6 +510,17 @@ export async function routeDelegationRequest(
       if (typeof normalized.notifyThreadId === "string") {
         normalized.notifyThreadId = normalizeLocalNotifyTarget(normalized.notifyThreadId);
       }
+      const { skipQuestions } = normalized;
+      if (
+        skipQuestions !== undefined &&
+        (!Array.isArray(skipQuestions) ||
+          skipQuestions.some((id) => typeof id !== "string" || !id.trim()))
+      ) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "skipQuestions must be an array of non-empty interaction IDs",
+        );
+      }
       return watchApi(handlers.watchApi).watch(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadWatchInput,
       );

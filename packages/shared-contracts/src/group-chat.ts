@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
+import { clientInteractionSchema } from "./client-channel.js";
 import {
+  BUILTIN_GROUP_AVATAR_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   GROUP_ATTACHMENT_ID_MAX_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
@@ -12,6 +14,7 @@ import {
   groupUtf8ByteLength,
   normalizeGroupFormerThreadIds,
   resolveGroupMaxAgentHops,
+  resolveGroupRoomAvatar,
 } from "./group-chat-pure.js";
 import {
   harnessConfigurationStateSchema,
@@ -34,6 +37,9 @@ import {
 import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
+  BUILTIN_GROUP_AVATAR_IDS,
+  BUILTIN_GROUP_AVATAR_OTTER_IDS,
+  BUILTIN_GROUP_AVATAR_STUDIO_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
@@ -85,6 +91,9 @@ export {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   type GroupsRpcMethod,
   groupMemberThreadKey,
   hasPrivateGroupInput,
@@ -98,16 +107,22 @@ export {
   formerThreadIdsAfterRebind,
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
+  isBuiltinGroupAvatarId,
   isGroupNoReply,
+  isGroupRoomAvatar,
   maskGroupMentionCode,
   normalizeGroupFormerThreadIds,
   parseGroupContextMessage,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
+  resolveGroupRoomAvatar,
   sanitizeGroupAttachmentFilename,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
+  type BuiltinGroupAvatar,
+  type BuiltinGroupAvatarId,
   type GroupMentionSegment,
+  type GroupRoomAvatar,
   type ParsedGroupContextEntry,
   type ParsedGroupContextMessage,
   type SanitizeGroupAttachmentFilenameOptions,
@@ -119,6 +134,15 @@ export const groupMemberIdSchema = z.uuidv4();
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
 export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
 export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
+export const builtinGroupAvatarSchema = z.templateLiteral([
+  "builtin:",
+  z.enum(BUILTIN_GROUP_AVATAR_IDS),
+]);
+export const groupRoomAvatarSchema = z.union([
+  z.literal("mosaic"),
+  z.literal("stack"),
+  builtinGroupAvatarSchema,
+]);
 
 const nonnegativeInteger = z.int().nonnegative();
 const positiveInteger = z.int().positive();
@@ -186,7 +210,7 @@ export const groupProjectlessWorkspaceSchema = z.object({
 
 const groupSteerTargetSchema = z.strictObject({
   memberId: groupMemberIdSchema,
-  expectedTurnId: nonblankString,
+  expectedTurnId: nonblankString.optional(),
 });
 
 export const groupPendingWakeSchema = z.object({
@@ -206,12 +230,17 @@ export const groupRoomRemoteHostSchema = z.object({
   sharedMemory: z.boolean().optional(),
   leaderMode: z.boolean().optional(),
   sharedMemoryMaxBytes: z.boolean().optional(),
+  roomAvatar: z.boolean().optional(),
 });
 
 const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
     title: nonblankString,
+    avatar: z
+      .string()
+      .transform((value) => resolveGroupRoomAvatar(value))
+      .optional(),
     defaultCwd: nonblankString,
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
@@ -239,9 +268,9 @@ const groupRoomObjectSchema = z
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
     pendingWakes: z.array(groupPendingWakeSchema).optional(),
-    /** Live group-owned Turns only. Never persisted. */
+    /** Active member Turns available for steering or interruption. Never persisted. */
     steerTargets: z
-      .array(groupSteerTargetSchema.extend({ private: z.boolean().optional() }))
+      .array(groupSteerTargetSchema.required().extend({ private: z.boolean().optional() }))
       .optional(),
     remote: groupRoomRemoteHostSchema.optional(),
   })
@@ -290,6 +319,18 @@ export const groupAttachmentSchema = z.object({
   height: positiveInteger.optional(),
 });
 
+export const groupInteractionAnswerItemSchema = z.object({
+  prompt: nonblankString.max(1000),
+  answers: z.array(nonblankString.max(2000)).max(64),
+  skipped: z.boolean().optional(),
+});
+
+export const groupInteractionAnswerSchema = z.object({
+  memberId: groupMemberIdSchema.optional(),
+  memberName: nonblankString.max(128),
+  items: z.array(groupInteractionAnswerItemSchema).min(1).max(32),
+});
+
 export const groupMessageSchema = z.object({
   roomId: groupRoomIdSchema,
   seq: positiveInteger,
@@ -304,6 +345,7 @@ export const groupMessageSchema = z.object({
   replyToSeq: positiveInteger.optional(),
   triggerSeq: positiveInteger.optional(),
   content: z.string(),
+  interactionAnswer: groupInteractionAnswerSchema.optional(),
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
@@ -363,6 +405,7 @@ export const groupsGetResultSchema = z.object({
 export const groupsCreateParamsSchema = z
   .strictObject({
     ...roomEdits,
+    avatar: groupRoomAvatarSchema.optional(),
     defaultCwd: nonblankString.optional(),
     leaderMemberIndex: nonnegativeInteger.optional(),
     members: z.array(groupCreateMemberInputSchema),
@@ -381,6 +424,7 @@ export const groupsUpdateParamsSchema = z
   .strictObject({
     ...roomIdentity,
     ...roomEdits,
+    avatar: groupRoomAvatarSchema.nullable().optional(),
     unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
     leaderMemberId: groupMemberIdSchema.nullable().optional(),
     pinned: z.boolean().optional(),
@@ -541,6 +585,7 @@ export const groupsPostMessageParamsSchema = z
     content: z.string().max(64_000),
     attachments: z.array(groupAttachmentSchema).max(12).optional(),
     replyToSeq: positiveInteger.optional(),
+    replyWake: z.boolean().optional(),
     targetMemberIds: z.array(groupMemberIdSchema).optional(),
     steer: groupSteerTargetSchema.optional(),
     mentionAll: z.boolean().optional(),
@@ -800,6 +845,47 @@ export const groupsOpenLocalFileResultSchema = z.object({
   opened: z.literal(true),
 });
 
+export const groupMemberInteractionEntrySchema = z.object({
+  memberId: groupMemberIdSchema,
+  threadId: hostThreadIdSchema,
+  epoch: nonblankString,
+  interaction: clientInteractionSchema,
+});
+export const groupsListInteractionsParamsSchema = z.strictObject({
+  ...roomIdentity,
+});
+export const groupsListInteractionsResultSchema = z.object({
+  roomId: groupRoomIdSchema,
+  interactions: z.array(groupMemberInteractionEntrySchema),
+});
+
+export const groupsRespondInteractionParamsSchema = z.strictObject({
+  ...roomIdentity,
+  memberId: groupMemberIdSchema,
+  requestId: z.union([nonblankString, z.number().int()]),
+  epoch: nonblankString,
+  result: z.unknown(),
+});
+export const groupsRespondInteractionResultSchema = z.object({
+  resolved: z.boolean(),
+});
+
+export const groupInteractionQuestionAnswerSchema = z.strictObject({
+  prompt: nonblankString.max(1000),
+  answers: z.array(nonblankString.max(2000)).max(64),
+  skipped: z.boolean().optional(),
+});
+export const groupsRecordInteractionAnswerParamsSchema = z.strictObject({
+  hostId: remotePeerHostIdSchema,
+  threadId: hostThreadIdSchema,
+  requestId: z.union([nonblankString, z.number().int()]),
+  turnId: nonblankString.optional(),
+  items: z.array(groupInteractionQuestionAnswerSchema).min(1).max(32),
+});
+export const groupsRecordInteractionAnswerResultSchema = z.object({
+  recorded: z.boolean(),
+});
+
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
 export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
 export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
@@ -839,6 +925,7 @@ export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
   };
 }
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
+export type GroupInteractionAnswer = z.infer<typeof groupInteractionAnswerSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
 export type GroupsListParams = z.infer<typeof groupsListParamsSchema>;
@@ -908,3 +995,15 @@ export type GroupsReadAttachmentImageParams = z.infer<typeof groupsReadAttachmen
 export type GroupsReadAttachmentImageResult = z.infer<typeof groupsReadAttachmentImageResultSchema>;
 export type GroupsOpenLocalFileParams = z.infer<typeof groupsOpenLocalFileParamsSchema>;
 export type GroupsOpenLocalFileResult = z.infer<typeof groupsOpenLocalFileResultSchema>;
+export type GroupMemberInteractionEntry = z.infer<typeof groupMemberInteractionEntrySchema>;
+export type GroupsListInteractionsParams = z.infer<typeof groupsListInteractionsParamsSchema>;
+export type GroupsListInteractionsResult = z.infer<typeof groupsListInteractionsResultSchema>;
+export type GroupsRespondInteractionParams = z.infer<typeof groupsRespondInteractionParamsSchema>;
+export type GroupsRespondInteractionResult = z.infer<typeof groupsRespondInteractionResultSchema>;
+export type GroupInteractionQuestionAnswer = z.infer<typeof groupInteractionQuestionAnswerSchema>;
+export type GroupsRecordInteractionAnswerParams = z.infer<
+  typeof groupsRecordInteractionAnswerParamsSchema
+>;
+export type GroupsRecordInteractionAnswerResult = z.infer<
+  typeof groupsRecordInteractionAnswerResultSchema
+>;

@@ -6,6 +6,7 @@ import type { ComposerPrimaryAction } from "../../contract/input.ts";
 import type { ComposerBarProps, DroppedDirectories } from "../../contract/slots.ts";
 import type { BusyEnterBehavior } from "../../contract/composer-submission.ts";
 import { shouldAutoFocusTextInput } from "@deepseek-ai/dsh-client-ui-primitives";
+import { forwardConversationWheel } from "../../skeleton/conversation-scrollport.ts";
 import { resolveSubmitMode } from "../submission-policy.ts";
 import { registerComposerKeymap } from "./keymap.ts";
 
@@ -106,13 +107,13 @@ export function installDraftWheel(
   const el = scrollRef.current;
   if (el === null) return;
   const onWheel = (e: WheelEvent): void => {
-    const host = el.closest("[data-conversation-scroll]");
-    if (!(host instanceof HTMLElement) || e.deltaY === 0) return;
+    if (e.ctrlKey || e.deltaY === 0) return;
     const atTop = el.scrollTop <= 0;
     const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
     if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atEnd)) return;
-    e.preventDefault();
-    host.scrollTop += e.deltaY;
+    if (forwardConversationWheel(el, e)) {
+      e.preventDefault();
+    }
   };
   el.addEventListener("wheel", onWheel, { passive: false });
   return () => {

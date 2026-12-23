@@ -41,12 +41,25 @@ export interface ShellNotificationBridge {
   openSystemSettings?: () => Promise<void>;
 }
 
+interface AndroidNotificationPort {
+  postMessage(message: string): void;
+  onmessage: ((event: MessageEvent<string>) => void) | null;
+}
+
 type NativeShellWindow = Window & {
+  __codexhostAndroidNotifications?: AndroidNotificationPort;
   __codexhostNotifications?: Partial<ShellNotificationBridge>;
   __CODEXHOST_DESKTOP_SHELL__?: boolean;
   __CODEXHOST_NATIVE_SHELL__?: boolean;
+  __codexhostMobileHostSwitcher?: unknown;
   __codexhostAndroidHostSwitcher?: unknown;
 };
+
+export function getAndroidNotificationPort(): AndroidNotificationPort | undefined {
+  if (typeof window === "undefined") return undefined;
+  const port = (window as NativeShellWindow).__codexhostAndroidNotifications;
+  return typeof port?.postMessage === "function" ? port : undefined;
+}
 
 export function getShellNotificationBridge(
   targetWindow: Window | undefined = typeof window === "undefined" ? undefined : window,
@@ -74,6 +87,7 @@ export function isNativeShell(
   return (
     candidate.__CODEXHOST_DESKTOP_SHELL__ === true ||
     candidate.__CODEXHOST_NATIVE_SHELL__ === true ||
+    candidate.__codexhostMobileHostSwitcher != null ||
     candidate.__codexhostAndroidHostSwitcher != null
   );
 }

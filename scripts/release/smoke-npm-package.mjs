@@ -34,7 +34,30 @@ function requireArgument(arguments_, name) {
   return arguments_[index + 1];
 }
 
-export async function smokeNpmPackage({ targetName, version, workDirectory, skipJsBuild = false }) {
+function optionalArgument(arguments_, name) {
+  for (let index = 0; index < arguments_.length; index += 1) {
+    const argument = arguments_[index];
+    if (argument === name) {
+      const value = arguments_[index + 1];
+      if (!value) throw new Error(`${name} requires a value`);
+      return value;
+    }
+    if (argument.startsWith(`${name}=`)) {
+      const value = argument.slice(name.length + 1);
+      if (!value) throw new Error(`${name} requires a value`);
+      return value;
+    }
+  }
+  return undefined;
+}
+
+export async function smokeNpmPackage({
+  targetName,
+  version,
+  workDirectory,
+  skipJsBuild = false,
+  reuseSharedJs,
+}) {
   const target = releaseTarget(targetName);
   if (target.hostPlatform !== process.platform) {
     throw new Error(`${targetName} package smoke requires ${target.hostPlatform}`);
@@ -45,6 +68,7 @@ export async function smokeNpmPackage({ targetName, version, workDirectory, skip
     version,
     skipBuild: false,
     skipJsBuild,
+    reuseSharedJs,
   });
   if (target.hostPlatform === "linux") {
     for (const result of verifyLinuxGlibcBaseline({ packageRoot: platform.packageRoot })) {
@@ -134,6 +158,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     targetName: requireArgument(arguments_, "--target"),
     version: requireArgument(arguments_, "--version"),
     skipJsBuild: arguments_.includes("--skip-js-build"),
+    reuseSharedJs: optionalArgument(arguments_, "--reuse-shared-js"),
   });
   console.log(`package=${result.packageName}`);
   console.log(`platform_tarball=${result.platformTarball}`);

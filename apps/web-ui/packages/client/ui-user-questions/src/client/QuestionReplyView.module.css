@@ -12,7 +12,7 @@
   padding: 10px 16px;
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-specific-bubble);
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-specific-bubble-text, var(--dsw-alias-label-primary));
   cursor: pointer;
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));

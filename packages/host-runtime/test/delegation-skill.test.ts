@@ -64,6 +64,7 @@ describe("delegation Skill installation", () => {
   });
 
   it.each([
+    ["v17 Skill before the pending-question relay guidance", "codexhost-delegation-v17.md"],
     [
       "v16 Skill before default delegate watch and watch-all guidance",
       "codexhost-delegation-v16.md",
@@ -126,7 +127,7 @@ describe("delegation Skill installation", () => {
   });
 
   it("scopes delegation requests to CodexHost and points execution to the authoritative help", () => {
-    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 17");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 18");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("Use in a CodexHost-managed session");
     expect(CODEXHOST_DELEGATION_SKILL).toContain(
       "when the user explicitly requests\n  delegation or Thread operations through the codexhost CLI bridge",
@@ -148,6 +149,8 @@ describe("delegation Skill installation", () => {
     expect(CODEXHOST_DELEGATION_SKILL).toContain("answer a pending question");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("stops or needs input");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("follow the answer command's help");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("do not ask the user the same Question again");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("past that Question");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("After answering, read or watch again");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("additional authorization belong to");
     expect(CODEXHOST_DELEGATION_SKILL).not.toContain("--answers-file");

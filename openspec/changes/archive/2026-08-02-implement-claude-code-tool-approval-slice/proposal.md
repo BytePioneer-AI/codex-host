@@ -15,7 +15,7 @@ On external Turn cancellation, this Desktop may retain the native card after `se
 - Convert validated Claude Code `canUseTool` callbacks other than `AskUserQuestion` into pending Host Approvals instead of denying them immediately.
 - Project pending Host Approvals through one reviewed native Codex app-server Approval server-request path and route the Desktop decision back to the exact Claude SDK callback.
 - Keep Claude Tool input, Tool Use ID, control Request ID, SDK permission suggestions, and `PermissionResult` private to `packages/adapters/claude-code`; a broader accepted action returns the exact original suggestion set as `updatedPermissions`.
-- Follow the proven Paseo deferred-callback pattern through an independent implementation; do not copy Paseo's AGPL code, shared Permission protocol, or custom UI.
+- Use a deferred-callback pattern through an independent implementation; do not copy third-party AGPL code, adopt an external shared Permission protocol, or add custom UI.
 - Keep `AskUserQuestion` on the existing Question path. Do not add Permission Mode controls, codexhost-owned permission rules, automatic approval, ordinary Claude Tool/File Change projection, custom Renderer UI, codexhost persistence, or release-scope changes.
 
 ## Capabilities

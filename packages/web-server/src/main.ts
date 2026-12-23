@@ -14,7 +14,12 @@ import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
-import { PeerEndpointError, peerEndpoint, resolveServerVersion } from "./peer-manifest.ts";
+import {
+  DEFAULT_PEER_CAPABILITIES,
+  PeerEndpointError,
+  peerEndpoint,
+  resolveServerVersion,
+} from "./peer-manifest.ts";
 import { servePeerAttachments } from "./peer-attachments-http.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
@@ -40,6 +45,12 @@ import qrcode from "qrcode-terminal";
 import { serveWorkspaceMedia } from "./workspace-video.ts";
 import { createBrowserWebSocketServer } from "./browser-websocket.ts";
 import { HotSwapListener, isBindConflictError } from "./hot-swap-listener.ts";
+import {
+  formatPortFallbackNotice,
+  formatWebListenError,
+  listenWithPortFallback,
+  type ListenWithPortFallbackResult,
+} from "./listen-port.ts";
 import { createWebServer } from "./http-server.ts";
 import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
@@ -77,6 +88,7 @@ import {
   tailscaleStatus,
 } from "./tailscale-serve.ts";
 import {
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
@@ -165,13 +177,21 @@ import {
 } from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
 import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-paths.ts";
-import { snapshotPackagedHost } from "./packaged-host.ts";
+import { readRunningHostRuntime, snapshotPackagedHost } from "./packaged-host.ts";
 import {
+  hasExplicitServicePort,
   publicAccessUrl,
+  readLocalComputerName,
   readServiceOptions,
+  saveLocalComputerName,
   saveServiceOptions,
   SETTINGS_CHANGED_EXIT_CODE,
 } from "./background-service.ts";
+import {
+  resolveDefaultLocalComputerName,
+  resolveLocalComputerNameState,
+  type LocalComputerNameStore,
+} from "./local-computer-name.ts";
 
 declare const CODEXHOST_RELEASE_WEB: boolean;
 declare const CODEXHOST_SERVER_VERSION: string;
@@ -327,6 +347,9 @@ if (!values.background && values.relay !== undefined)
   saveServiceOptions(data, { relay: values.relay });
 const serviceOptions = readServiceOptions(data);
 const background = values.background ? serviceOptions : undefined;
+const explicitPort = background
+  ? hasExplicitServicePort(data)
+  : values.port !== undefined || process.env.CODEXHOST_WEB_PORT !== undefined;
 if (background) {
   values.host = background.host;
   values.port = String(background.port);
@@ -387,7 +410,14 @@ const enabledHarnesses =
 const workspaces = new Workspaces(data, resolve(values.workspace as string), true);
 const packagedHost =
   PACKED && !values["ch-cdp"] && !values["ch-host-runtime"]
-    ? await snapshotPackagedHost(DISTRIBUTION_ROOT, displayDirectory)
+    ? await (async () => {
+        const runningRuntime = await readRunningHostRuntime(displayDirectory).catch(() => null);
+        return snapshotPackagedHost(
+          DISTRIBUTION_ROOT,
+          displayDirectory,
+          runningRuntime ? { activeBuildDirs: [runningRuntime] } : undefined,
+        );
+      })()
     : DISTRIBUTION_ROOT;
 const pluginSource = resolveWebBundledPluginSource(values, defaultAdapterRoots());
 const launcher = resolve(
@@ -566,10 +596,12 @@ if (!values["safe-mode"]) {
       diskBackedBuiltins: devWebUi === undefined,
       address: () => ({ host: listenHost, port: listeningPort }),
       reserved: [
-        ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars"].map((path) => ({
-          kind: "prefix" as const,
-          path,
-        })),
+        ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars", "/group-avatars"].map(
+          (path) => ({
+            kind: "prefix" as const,
+            path,
+          }),
+        ),
         ...[
           "/",
           "/index.html",
@@ -752,8 +784,14 @@ const peerManager = new PeerHostManager(
     },
   },
 );
+const defaultLocalComputerName = resolveDefaultLocalComputerName();
+const localComputerNameStore: LocalComputerNameStore = {
+  get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
+  set: (name) =>
+    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
+};
 peerManager.register(rpc, {
-  localHostname: hostname(),
+  localNameStore: localComputerNameStore,
   localDelegationAvailable: () =>
     process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" &&
     chHost.realtime?.peerDelegationSupported?.() === true,
@@ -867,11 +905,35 @@ const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   serveGroupDownload: (peer, attachmentId, name, request, response) =>
     peerAttachments.serveGroupDownload(peer, attachmentId, name, request, response),
 };
-const groups = new WebGroups(chHost, events, {
-  peers: () => peerManager.groupPeers(),
-  peer: (hostId) => peerManager.groupPeer(hostId),
-  memberHost: (hostId) => peerManager.memberHostMeta(hostId),
-  subscribe: (listener) => peerManager.onGroupChange(listener),
+const groups = new WebGroups(
+  chHost,
+  events,
+  {
+    peers: () => peerManager.groupPeers(),
+    peer: (hostId) => peerManager.groupPeer(hostId),
+    memberHost: (hostId) => peerManager.memberHostMeta(hostId),
+    subscribe: (listener) => peerManager.onGroupChange(listener),
+  },
+  {
+    reconcileMemberInteractions: ({ hostId, threadId }) => {
+      if (hostId !== undefined) {
+        remoteSessions.reconcilePeerThreadInteractions(hostId, threadId);
+      } else {
+        sessions.reconcileSideChatInteractions(threadId);
+      }
+    },
+  },
+);
+remoteSessions.setPeerQuestionAnsweredHandler(({ hostId, threadId, requestId, turnId, items }) => {
+  void chHost
+    .request(GROUP_RECORD_INTERACTION_ANSWER_METHOD, {
+      hostId,
+      threadId,
+      requestId,
+      ...(turnId !== undefined ? { turnId } : {}),
+      items,
+    })
+    .catch(() => undefined);
 });
 sessions.setHiddenGroupVisibilityProvider(
   () => groups.sidebarVisibility(),
@@ -897,6 +959,9 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
       kind: tailscale.funnel ? "tailscale-funnel" : "tailscale-https",
       url: tailscale.url,
     });
+  }
+  if (relay.isOfficialV2DirectoryAllowed()) {
+    void relay.refreshV2Nodes(options?.forceRefresh === true);
   }
   return {
     host,
@@ -1243,13 +1308,8 @@ const server = createWebServer((request, response) => {
             officePreview: peerWorkspaceFilesAvailable,
             delegation: peerDelegationAvailable,
             peerPairing: peerPairingEnabled(),
-            extensionUpdateTracking: true,
-            groupMemberSidebarVisibility: true,
-            groupSharedMemory: true,
-            groupLeaderMode: true,
-            groupSharedMemoryMaxBytes: true,
+            ...DEFAULT_PEER_CAPABILITIES,
             selfUpdate: Boolean(chHost.realtime),
-            projectlessWorkspaces: true,
             portForward: auth !== undefined,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
@@ -1506,6 +1566,19 @@ const server = createWebServer((request, response) => {
       response.writeHead(404, { "cache-control": "no-store" }).end();
       return;
     }
+    if (pathname.startsWith("/group-avatars/")) {
+      if (pathname.startsWith("/group-avatars/builtin/")) {
+        await send(
+          request,
+          response,
+          assets.dist(pathname),
+          url.includes("v=") ? IMMUTABLE_CACHE : undefined,
+        );
+        return;
+      }
+      response.writeHead(404, { "cache-control": "no-store" }).end();
+      return;
+    }
     if (pathname.startsWith("/harness-icons/peer/")) {
       const asset = await resolvePeerHarnessIcon(peerManager, pathname);
       if (!asset) {
@@ -1747,20 +1820,42 @@ function shutdown(exitCode = 0): Promise<void> {
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
-let bound: { host: string; port: number };
+let bound: ListenWithPortFallbackResult;
+const requestedPort = Number(values.port);
+const serviceConfigPath = data.path("service.json");
+const listenMode = background ? "background" : "foreground";
 try {
-  bound = await listener.listen(Number(values.port), listenHost);
+  bound = await listenWithPortFallback(listener, {
+    port: requestedPort,
+    host: listenHost,
+    explicitPort,
+  });
 } catch (error) {
-  if (background) {
-    const errno = error as NodeJS.ErrnoException;
+  const errno = error as NodeJS.ErrnoException;
+  if (background || errno?.code === "EACCES") {
     console.error(
-      errno.code === "EADDRINUSE"
-        ? `Web port ${values.port} is in use; use --port to select another port`
-        : errno.message,
+      formatWebListenError(error, {
+        port: requestedPort,
+        host: listenHost,
+        mode: listenMode,
+        serviceConfigPath,
+      }),
     );
     process.exit(1);
   }
   throw error;
+}
+if (bound.fallbackFrom !== undefined) {
+  console.warn(
+    formatPortFallbackNotice({
+      requestedPort: bound.fallbackFrom.port,
+      boundPort: bound.port,
+      host: bound.host,
+      code: bound.fallbackFrom.code,
+      mode: listenMode,
+      serviceConfigPath,
+    }),
+  );
 }
 const { port, host } = bound;
 listeningPort = port;

@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -594,6 +595,7 @@ function SideChatDetailView({
   target,
   store,
   useSessionStatus,
+  onBringToMain,
   renderSlot,
   onBack,
   onSelect,
@@ -603,6 +605,11 @@ function SideChatDetailView({
   readonly target: RelatedThreadTarget;
   readonly store: RelatedThreadsStore;
   readonly useSessionStatus: SideChatViewerProps["useSessionStatus"];
+  readonly onBringToMain: (payload: {
+    readonly text: string;
+    readonly title?: string | undefined;
+    readonly childId: string;
+  }) => boolean;
   readonly renderSlot: SideChatViewerProps["renderSlot"];
   readonly onBack: () => void;
   readonly onSelect: (target: RelatedThreadTarget) => void;
@@ -687,6 +694,12 @@ function SideChatDetailView({
     }
   }, [store, t, target.childId, target.hostId, target.parentId]);
 
+  const handleDetailBringToMain = useCallback(
+    (text: string): boolean =>
+      onBringToMain({ text, title: summary?.title, childId: target.childId }),
+    [onBringToMain, summary?.title, target.childId],
+  );
+
   return (
     <>
       <div className={css.detailHeader} data-related-detail-header="">
@@ -762,6 +775,7 @@ function SideChatDetailView({
         target={target}
         snapshot={snapshot}
         store={store}
+        onBringToMain={handleDetailBringToMain}
         renderSlot={(_slotName, props) => renderSlot("conversation.chat.readonly.sidechat", props)}
         t={t}
       />
@@ -797,11 +811,42 @@ export function SideChatViewer({
   useTabInfo,
   useProjection,
   useSessionStatus,
+  useInput,
+  inputActions,
   renderSlot,
   store,
   getLocale,
   t,
 }: SideChatViewerProps): ReactNode {
+  const existingAnnotations = useInput((state) => state.responseAnnotations);
+  const annotationsRef = useRef(existingAnnotations);
+  annotationsRef.current = existingAnnotations;
+  const handleBringToMain = useCallback(
+    (payload: {
+      readonly text: string;
+      readonly title?: string | undefined;
+      readonly childId: string;
+    }): boolean => {
+      const trimmed = payload.text.trim();
+      if (trimmed.length === 0) return false;
+      const cleanTitle = payload.title?.trim();
+      const from =
+        cleanTitle && cleanTitle !== payload.childId
+          ? `${t("sidechat.tab.title")} · ${cleanTitle}`
+          : t("sidechat.tab.title");
+      const sourceId = payload.childId;
+      if (
+        annotationsRef.current.some((item) => item.text === trimmed && item.sourceId === sourceId)
+      ) {
+        return true;
+      }
+      const id = inputActions.addResponseAnnotation({ text: trimmed, from, sourceId });
+      if (id === undefined) return false;
+      annotationsRef.current = [...annotationsRef.current, { id, text: trimmed, from, sourceId }];
+      return true;
+    },
+    [inputActions, t],
+  );
   const { tab } = useTabInfo();
   const parentHarnessId = useProjection("harnessIdentity")?.id;
   const navParams = tab.navigation.params;
@@ -914,6 +959,7 @@ export function SideChatViewer({
           target={activeTarget}
           store={store}
           useSessionStatus={useSessionStatus}
+          onBringToMain={handleBringToMain}
           renderSlot={renderSlot}
           onBack={() => navigate({ mode: "list" })}
           onSelect={(target) => navigate({ mode: "detail", target })}

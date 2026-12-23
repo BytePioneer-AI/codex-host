@@ -188,3 +188,14 @@
     transform: rotate(360deg);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .chip,
+  .reconnectBtn {
+    transition: none;
+  }
+
+  .spinner {
+    animation: none;
+  }
+}

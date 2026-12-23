@@ -355,6 +355,10 @@ export function registerCommandPalette(
       onNavigated?.();
     };
 
+    const revealMessage: NonNullable<CommandPaletteFace["revealMessage"]> = (request) => {
+      scope.get("conversation")?.revealMessage?.(request);
+    };
+
     const openWorkspaceFile = (
       sessionId: SessionId,
       path: string,
@@ -434,6 +438,7 @@ export function registerCommandPalette(
             searchMessages,
             searchWorkspaceFiles,
             openSession,
+            revealMessage,
             openWorkspaceFile,
             startSessionInWorkspace,
             openSettingsSection,

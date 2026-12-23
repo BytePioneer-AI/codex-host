@@ -116,7 +116,10 @@ export class HarnessPreferencesStore {
         // Edit canonical favorites; legacy initialize-only imports are migrated after insertion.
         if (!request.initializeOnly) await migrateModels?.(values, migrated);
         const importModel = (id: string) => {
-          if (request.initializeOnly) migrated.delete(id);
+          if (!request.initializeOnly) return;
+          for (const key of migrated) {
+            if (key === id || key.startsWith(id + ":")) migrated.delete(key);
+          }
         };
         for (const operation of request.operations) {
           if (operation.kind === "idleRelease") {
@@ -129,8 +132,10 @@ export class HarnessPreferencesStore {
             }
           } else if (operation.kind === "favorite") {
             const favorites = new Set(values.favorites[operation.harnessId] ?? []);
-            if (operation.enabled) favorites.add(operation.modelId);
-            else favorites.delete(operation.modelId);
+            if (operation.enabled) {
+              favorites.add(operation.modelId);
+              importModel(operation.harnessId);
+            } else favorites.delete(operation.modelId);
             values.favorites[operation.harnessId] = [...favorites];
           } else if (operation.kind === "delegation") {
             const { harnessId, configuration } = operation;
@@ -146,7 +151,7 @@ export class HarnessPreferencesStore {
               else values.delegation = { byHarness: remaining };
             } else {
               values.delegation = { byHarness: { ...byHarness, [harnessId]: configuration } };
-              if (configuration.model) importModel(harnessId);
+              if (configuration.model || configuration.thinkingOptionId) importModel(harnessId);
             }
           } else if (operation.kind === "groupChatsSidebar") {
             if (!request.initializeOnly || values.showGroupChatsInSidebar === undefined) {
@@ -165,7 +170,8 @@ export class HarnessPreferencesStore {
               (!request.initializeOnly || defaults.byHarness[operation.harnessId] === undefined)
             ) {
               defaults.byHarness[operation.harnessId] = operation.configuration;
-              if (operation.configuration.model) importModel(operation.harnessId);
+              if (operation.configuration.model || operation.configuration.thinkingOptionId)
+                importModel(operation.harnessId);
             }
             values.newThread = defaults;
           }

@@ -16,6 +16,8 @@ import type { ConfigForm } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 // Type-only: pulls the SlotRegistry service merge (ctx.slots).
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
+import type { AccentColorRowInjected } from "./AccentColorRow.tsx";
+import { AccentColorRow } from "./AccentColorRow.tsx";
 import type { AppearanceRowInjected } from "./AppearanceRow.tsx";
 import { AppearanceRow } from "./AppearanceRow.tsx";
 import type { FontFamilyRowInjected } from "./FontFamilyRow.tsx";
@@ -23,6 +25,7 @@ import { FontFamilyRow } from "./FontFamilyRow.tsx";
 import type { FontSizeRowInjected } from "./FontSizeRow.tsx";
 import { FontSizeRow } from "./FontSizeRow.tsx";
 import {
+  createAccentColorRowStore,
   createAppearanceRowStore,
   createFontFamilyRowStore,
   createFontSizeRowStore,
@@ -30,9 +33,11 @@ import {
 import { installThemeStyles } from "./styles.ts";
 import { en, zh, type ThemeKey } from "./locales.ts";
 import {
+  ACCENT_COLOR_FIELD,
   buildCodeFontFamilyStack,
   buildUiFontFamilyStack,
   CODE_FONT_FIELD,
+  DEFAULT_ACCENT_COLOR,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
@@ -41,21 +46,36 @@ import {
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   isThemePreference,
+  normalizeAccentColor,
   normalizeFontName,
+  parseAccentColorInput,
   parseFontNameInput,
+  resolveAccentColorTokens,
   THEME_PREFERENCE_FIELD,
   THEME_SETTINGS_NAMESPACE,
   UI_FONT_FIELD,
+  type AccentColorPreference,
   type ThemePreference,
   type ThemeSettings,
 } from "../theme-settings.ts";
 
+export type { AccentColorRowComponentProps, AccentColorRowInjected } from "./AccentColorRow.tsx";
 export type { AppearanceRowComponentProps, AppearanceRowInjected } from "./AppearanceRow.tsx";
 export type { FontFamilyRowComponentProps, FontFamilyRowInjected } from "./FontFamilyRow.tsx";
 export type { FontSizeRowComponentProps, FontSizeRowInjected } from "./FontSizeRow.tsx";
-export type { AppearanceRowState, FontFamilyRowState, FontSizeRowState } from "./settings-store.ts";
+export type {
+  AccentColorRowState,
+  AppearanceRowState,
+  FontFamilyRowState,
+  FontSizeRowState,
+} from "./settings-store.ts";
 export type { ThemeKey } from "./locales.ts";
-export type { ThemePreference, ThemeSettings } from "../theme-settings.ts";
+export type {
+  AccentColorPreference,
+  AccentColorPreset,
+  ThemePreference,
+  ThemeSettings,
+} from "../theme-settings.ts";
 
 /** Namespace owning this feature's settings-row copy. */
 export const SETTINGS_NS = "settings.theme";
@@ -108,6 +128,8 @@ export interface ThemeSnapshot {
   uiFont: string;
   /** Persisted local code font name (`""` = built-in stack). */
   codeFont: string;
+  /** Persisted accent color preset id or custom `#rrggbb` hex. */
+  accentColor: AccentColorPreference;
   /** Resolved CSS value for `--dsw-font-family`, or `undefined` for base default. */
   uiFontFamily: string | undefined;
   /** Resolved CSS value for `--ds-font-family-code`, or `undefined` for base default. */
@@ -278,6 +300,7 @@ export class ThemeRuntime {
   private fontSize: number = bootstrapFontSize();
   private uiFont: string = bootstrapFont("dshUiFont", DEFAULT_UI_FONT);
   private codeFont: string = bootstrapFont("dshCodeFont", DEFAULT_CODE_FONT);
+  private accentColor: AccentColorPreference = bootstrapAccentColor();
   private revision = 0;
   private snapshot: ThemeSnapshot;
   private readonly media: MediaQueryList | undefined;
@@ -408,17 +431,32 @@ export class ThemeRuntime {
     this.publish();
   }
 
+  /**
+   * Change the accent color preset or custom `#rrggbb` hex color.
+   * @param accentColor - preset id or `#rrggbb` string.
+   */
+  setAccentColor(accentColor: string): void {
+    const parsed = parseAccentColorInput(accentColor);
+    if (!parsed.ok) throw new Error(`invalid accent color: ${JSON.stringify(accentColor)}`);
+    if (this.accentColor === parsed.value) return;
+    this.accentColor = parsed.value;
+    void this.host.set(ACCENT_COLOR_FIELD, parsed.value);
+    this.publish();
+  }
+
   /** Adopt the scope's accepted durable preference without writing it back. */
   private adopt(): void {
     const section = this.host.getSnapshot().value;
     if (section === undefined) return;
     const nextUiFont = normalizeFontName(section.uiFont);
     const nextCodeFont = normalizeFontName(section.codeFont);
+    const nextAccentColor = normalizeAccentColor(section.accentColor);
     if (
       this.preference === section.preference &&
       this.fontSize === section.fontSize &&
       this.uiFont === nextUiFont &&
-      this.codeFont === nextCodeFont
+      this.codeFont === nextCodeFont &&
+      this.accentColor === nextAccentColor
     ) {
       return;
     }
@@ -426,6 +464,7 @@ export class ThemeRuntime {
     this.fontSize = section.fontSize;
     this.uiFont = nextUiFont;
     this.codeFont = nextCodeFont;
+    this.accentColor = nextAccentColor;
     this.publish();
   }
 
@@ -499,6 +538,7 @@ export class ThemeRuntime {
       fontSize: this.fontSize,
       uiFont: this.uiFont,
       codeFont: this.codeFont,
+      accentColor: this.accentColor,
       uiFontFamily: buildUiFontFamilyStack(this.uiFont),
       codeFontFamily: buildCodeFontFamilyStack(this.codeFont),
       active: this.composeActive(active),
@@ -508,14 +548,13 @@ export class ThemeRuntime {
   }
 
   /**
-   * Fold the override layers into the active definition: seq order, later
-   * layers win per-token, each value picked for the active color scheme (the
-   * presenter consumes the composed snapshot and needs no override awareness).
-   * Without layers the registered definition passes through by identity.
+   * Fold the accent palette and override layers into the active definition:
+   * accent tokens sit beneath registered override layers (seq order, later
+   * layers win per-token; each value picked for the active color scheme).
    */
   private composeActive(active: ThemeDefinition): ThemeDefinition {
-    if (this.overrides.size === 0) return active;
-    const tokens: ThemeTokens = { ...active.tokens };
+    const accentTokens = resolveAccentColorTokens(this.accentColor, active.colorScheme);
+    const tokens: ThemeTokens = { ...accentTokens, ...active.tokens };
     for (const layer of [...this.overrides.values()].sort((a, b) => a.seq - b.seq)) {
       for (const [name, modes] of Object.entries(layer.tokens)) {
         tokens[name] = modes[active.colorScheme];
@@ -556,6 +595,16 @@ function bootstrapFont(key: "dshUiFont" | "dshCodeFont", fallback: string): stri
   /* v8 ignore next -- needs a documentless run */
   if (typeof document === "undefined") return fallback;
   return normalizeFontName(document.documentElement.dataset[key]) || fallback;
+}
+
+/**
+ * Read the accent color stamped onto `documentElement.dataset` by the boot
+ * script before any plugin ran so initial snapshots match first paint.
+ */
+function bootstrapAccentColor(): AccentColorPreference {
+  /* v8 ignore next -- needs a documentless run */
+  if (typeof document === "undefined") return DEFAULT_ACCENT_COLOR;
+  return normalizeAccentColor(document.documentElement.dataset.dshAccentColor);
 }
 
 /**
@@ -624,12 +673,15 @@ export function apply(ctx: ClientContext): void {
 
   const store = createAppearanceRowStore();
   let bound: BoundActions<typeof store> | undefined;
+  const accentStore = createAccentColorRowStore();
+  let accentBound: BoundActions<typeof accentStore> | undefined;
   const fontSizeStore = createFontSizeRowStore();
   let fontSizeBound: BoundActions<typeof fontSizeStore> | undefined;
   const fontsStore = createFontFamilyRowStore();
   let fontsBound: BoundActions<typeof fontsStore> | undefined;
   const sync = (snapshot: ThemeSnapshot): void => {
     bound?.sync(snapshot.preference, snapshot.revision);
+    accentBound?.sync(snapshot.accentColor, snapshot.revision);
     fontSizeBound?.sync(snapshot.fontSize, snapshot.revision);
     fontsBound?.sync(snapshot.uiFont, snapshot.codeFont, snapshot.revision);
   };
@@ -656,6 +708,29 @@ export function apply(ctx: ClientContext): void {
         inject: injected,
       },
       AppearanceRow,
+    ),
+  );
+
+  const accentInjected = (actions: BoundActions<typeof accentStore>): AccentColorRowInjected => {
+    accentBound = actions;
+    sync(theme.getTheme());
+    return {
+      setAccentColor: (value) => {
+        theme.setAccentColor(value);
+      },
+    };
+  };
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "accent-color",
+        order: 10.5,
+        store: accentStore,
+        locale: SETTINGS_NS,
+        inject: accentInjected,
+      },
+      AccentColorRow,
     ),
   );
 

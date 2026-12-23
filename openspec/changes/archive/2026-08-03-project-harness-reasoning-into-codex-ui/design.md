@@ -4,7 +4,7 @@ The formal architecture already includes Reasoning in the finite Host Item set a
 
 The installed Pi RPC protocol provides structured thinking start/delta/end events and persisted Assistant thinking blocks. The Claude Agent SDK can provide `thinking_delta` stream blocks and complete Assistant `thinking` blocks; redacted or signature-bearing forms do not provide displayable text. The current Codex app-server schema exposes a `reasoning` Thread Item with `summary` and `content` arrays plus summary and content delta notifications, but static schema presence does not prove the current Desktop's visible ordering and rendering behavior.
 
-Paseo is useful comparative evidence: each provider independently converts native thinking to a provider-neutral append-only Reasoning timeline entry, reconciles streamed and complete content, and renders it separately from the final answer. Paseo is AGPL reference material and persists a normalized Timeline, so codexhost will independently implement only the compatible behavioral pattern and will not copy code or persistence semantics.
+Each adapter independently converts native thinking to a provider-neutral append-only Reasoning item, reconciles streamed and complete content, and renders it separately from the final answer. codexhost implements this behavior independently without copying third-party AGPL code or persisting a normalized Timeline.
 
 This Change overlaps source ownership with the active Pi Slash Command work and possible Claude interaction work. Its artifacts can be reviewed independently, but production implementation must begin from the then-current mainline and re-evaluate those Changes rather than merging their functionality into Reasoning.
 
@@ -144,7 +144,7 @@ Implementation must rebase after source-overlapping active Changes and run their
 - [Reasoning contains sensitive project information] -> Display only explicit native text in the owning Thread and exclude it from Mapping Store, diagnostics, cross-Harness context, and committed evidence.
 - [High-frequency deltas increase event volume] -> Reuse the existing text path initially; add measured bounded coalescing only in a separate Change.
 - [Pi Slash or Claude interaction work changes the same modules] -> Rebase and reread active artifacts before implementation, preserving this Change's narrow ownership.
-- [Paseo code is tempting to reuse directly] -> Use it only as behavioral evidence and independently implement due to AGPL and incompatible Timeline ownership.
+- [Third-party code is tempting to reuse directly] -> Independently implement due to license boundaries and incompatible Timeline ownership.
 
 ## Migration Plan
 

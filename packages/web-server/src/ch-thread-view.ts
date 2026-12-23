@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
+  WEB_THREAD_PROGRESS_PROJECTION,
   clientItemTruncationSchema,
   measureTruncatedDiffStats,
   webToolOutputPreviews,
@@ -14,12 +15,14 @@ import {
   type ClientThreadImportSource,
   type ThreadRoleSnapshot,
   type ClientThreadSnapshot,
+  type NativeThreadProgress,
   type WebFileDiff,
   type WebToolOutputPreview,
   type WebToolOutputReference,
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
+import { isNativeResumeMessage } from "./ch-resume.ts";
 import { projectGeneratedImage } from "./generated-images.ts";
 import { nativeBrowserCommentary } from "./native-browser-commentary.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
@@ -82,7 +85,7 @@ export interface ChThread {
   createdAt: number;
   updatedAt: number;
   recencyAt?: number | null | undefined;
-  status: { type: string };
+  status: { type: string; activeFlags?: readonly string[] };
   turns: ChTurn[];
   historyMode?: "legacy" | "paginated";
   parentThreadId?: string | null;
@@ -99,6 +102,8 @@ export interface ChThread {
   canAcceptDirectInput?: boolean;
   [THREAD_STEER_STRICT_TARGET_FIELD]?: boolean;
   codexhostImportSource?: ClientThreadImportSource | undefined;
+  /** Volatile progress of the active native Turn; never persisted with history. */
+  codexhostProgress?: NativeThreadProgress | undefined;
   /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
   roleSnapshot?: ThreadRoleSnapshot | undefined;
 }
@@ -173,6 +178,21 @@ function mcpResultText(item: ChItem): string {
         : JSON.stringify(block),
     )
     .join("\n");
+}
+
+const BROWSER_ACCESS_HOST_UNAVAILABLE = "The browser access host is unavailable";
+const BROWSER_ACCESS_DESKTOP_HINT =
+  "Browser tools require the official Codex Desktop. In the standalone desktop app, open CodexHost Settings → General → Open official Codex Desktop (or run `codexhost launch` on the host machine to attach the official Desktop), then retry.";
+
+/** Native browser tools need an attached Codex Desktop; show that dependency beside the raw error. */
+export function withBrowserAccessHint(text: string): string {
+  if (
+    !text.includes(BROWSER_ACCESS_HOST_UNAVAILABLE) ||
+    text.includes(BROWSER_ACCESS_DESKTOP_HINT)
+  ) {
+    return text;
+  }
+  return `${text}\n\n${BROWSER_ACCESS_DESKTOP_HINT}`;
 }
 
 /** Stable identity for one native imageView observation within a Thread. */
@@ -325,7 +345,7 @@ function itemOf(
         toolName: String(item.tool ?? ""),
         namespace: String(item.server ?? ""),
         arguments: item.arguments ?? {},
-        output: { content: [{ type: "text", text: mcpResultText(item) }] },
+        output: { content: [{ type: "text", text: withBrowserAccessHint(mcpResultText(item)) }] },
       };
     case "webSearch":
       return {
@@ -1224,6 +1244,7 @@ export class ChThreadView {
         throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
     }
     Object.assign(this.thread, thread);
+    this.log.setProjection(WEB_THREAD_PROGRESS_PROJECTION, this.thread.codexhostProgress ?? null);
     this.log.setProjection("title", threadListTitle(thread));
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);
     this.log.setProjection("sessionListMetadata", {
@@ -1378,7 +1399,10 @@ export class ChThreadView {
   private displayItems(turn: ChTurn): ChItem[] {
     const items = conversationItems(turn);
     if (this.harnessId !== "codex") return items;
-    return externalImportHistoryItems(turn, items).map((item, index, visible) => {
+    const visible = externalImportHistoryItems(turn, items).filter(
+      (item) => !isNativeResumeMessage(item),
+    );
+    return visible.map((item, index) => {
       if (item.type !== "agentMessage") return item;
       const original = String(item.codexhostNativeText ?? item.text ?? "");
       let text: string;

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -156,9 +157,18 @@ async function populateFakeRustOutputs(root, target) {
       ? ["codexhost-start.exe", "codexhost-node-repl.exe", "codexhost-screenshot.exe"]
       : []),
   ];
+  const linuxStubBinary =
+    target.hostPlatform === "linux"
+      ? (["/usr/bin/true", "/bin/true"].find((candidate) => existsSync(candidate)) ??
+        process.execPath)
+      : null;
   for (const name of binaries) {
     const filePath = path.join(rustDir, name);
-    await writeFile(filePath, `binary:${name}\n`);
+    if (linuxStubBinary) {
+      await copyFile(linuxStubBinary, filePath);
+    } else {
+      await writeFile(filePath, `binary:${name}\n`);
+    }
     if (process.platform !== "win32") await chmod(filePath, 0o755);
   }
   if (target.hostPlatform !== "linux") {

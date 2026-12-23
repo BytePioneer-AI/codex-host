@@ -450,6 +450,8 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
     }
     if (
       route === "POST /api/update/check" ||
+      route === "POST /api/update/releases" ||
+      route === "GET /api/update/releases" ||
       route === "GET /api/update/status" ||
       route === "POST /api/update/start"
     ) {
@@ -458,11 +460,27 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
         const method =
           route === "POST /api/update/check"
             ? "codexhost/update/check"
-            : route === "POST /api/update/start"
-              ? "codexhost/update/start"
-              : "codexhost/update/status";
-        const reply = await options.host.request(method, {}).catch((error: unknown) => ({
-          error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+            : route === "POST /api/update/releases" || route === "GET /api/update/releases"
+              ? "codexhost/update/releases"
+              : route === "POST /api/update/start"
+                ? "codexhost/update/start"
+                : "codexhost/update/status";
+        const hostParams =
+          method === "codexhost/update/check"
+            ? body.force === true
+              ? { force: true }
+              : {}
+            : method === "codexhost/update/releases"
+              ? {
+                  ...(body.force === true ? { force: true } : {}),
+                  ...(typeof body.limit === "number" ? { limit: body.limit } : {}),
+                }
+              : {};
+        const reply = await options.host.request(method, hostParams).catch((error: unknown) => ({
+          error: {
+            code: -32603,
+            message: error instanceof Error ? error.message : String(error),
+          },
         }));
         if ("error" in reply) sendJson(response, 500, { error: reply.error.message });
         else sendJson(response, 200, reply.result);
@@ -470,7 +488,21 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
       }
     }
     if (route === "POST /api/update/check") {
-      sendJson(response, 200, await options.updates.check(await updateTarget()));
+      sendJson(
+        response,
+        200,
+        await options.updates.check(await updateTarget(), { force: body.force === true }),
+      );
+      return;
+    }
+    if (route === "POST /api/update/releases" || route === "GET /api/update/releases") {
+      const releases = options.updates.releases
+        ? await options.updates.releases({
+            ...(body.force === true ? { force: true } : {}),
+            ...(typeof body.limit === "number" ? { limit: body.limit } : {}),
+          })
+        : { releases: [], fetchedAt: null, degraded: true };
+      sendJson(response, 200, releases);
       return;
     }
     if (route === "GET /api/update/status") {

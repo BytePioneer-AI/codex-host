@@ -3568,26 +3568,17 @@ describe("Renderer Updates page", () => {
     scope.dispose();
   });
 
-  it("renders custom progressbar for background byte downloads and keeps release announcement in resources group", async () => {
+  it("renders custom progressbar for background byte downloads without duplicating release announcement row", async () => {
     const client = {
       checkUpdate: vi.fn(async () => ({
         ...updateCheck(),
         installation: "macos-dmg" as const,
         backgroundPhase: "downloading" as const,
         backgroundDownload: { downloadedBytes: 25 * 1024 * 1024, totalBytes: 50 * 1024 * 1024 },
+        checkedAt: Date.now() - 2 * 60_000,
       })),
       startUpdate: vi.fn(),
       readUpdateStatus: vi.fn(async () => ({ status: null })),
-      getReleaseAnnouncement: vi.fn(async () => ({
-        announcement: {
-          version: "1.2.2",
-          publishedAt: "2026-06-01T00:00:00Z",
-          url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.2",
-          zh: { summary: "版本亮点", themes: [] },
-          en: { summary: "Highlights", themes: [] },
-        },
-        unread: false,
-      })),
     };
     const page = createDefaultRendererSettingsPages(
       rendererSettingsMessages("zh-CN"),
@@ -3611,13 +3602,9 @@ describe("Renderer Updates page", () => {
 
     // Header has no announcement button colliding with Web modal close button.
     expect(descendants(header).some(({ tagName }) => tagName === "button")).toBe(false);
-    // Announcement entry lives in the grouped Releases & manual install card.
-    const announcementRow = descendants(controls).find((el) =>
-      el.className.includes("settings-update-announcement-row"),
-    );
-    await vi.waitFor(() => expect(announcementRow?.hidden).toBe(false));
-    expect(visibleText(announcementRow!)).toContain("本版更新公告");
-    expect(visibleText(announcementRow!)).toContain("v1.2.2");
+    // Healthy macOS DMG install hides the redundant middle manual/resources card.
+    expect(controls.hidden).toBe(true);
+    expect(visibleText(panel)).toContain("上次检查：2 分钟前");
 
     // Custom progressbar replaces native <progress>.
     expect(descendants(panel).some(({ tagName }) => tagName === "progress")).toBe(false);
@@ -3628,6 +3615,120 @@ describe("Renderer Updates page", () => {
 
     cleanup?.();
     scope.dispose();
+  });
+
+  it("renders multi-version changelog timeline, opens instantly from cache, and forces refresh on button click", async () => {
+    const { createRendererUpdatePageCache } = await import("../../src/settings/update-cache.js");
+    const sharedCache = createRendererUpdatePageCache();
+    const history = {
+      releases: [
+        {
+          version: "1.2.3",
+          publishedAt: "2026-12-23T12:00:00Z",
+          releaseNotes: "中文最新版亮点。\n\n---\n\nLatest English highlights.",
+          releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        },
+        {
+          version: "1.2.2",
+          publishedAt: "2026-12-20T12:00:00Z",
+          releaseNotes: "中文历史版本说明。\n\n---\n\nOlder English notes.",
+          releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.2",
+        },
+      ],
+      fetchedAt: Date.now(),
+    };
+    const client = {
+      checkUpdate: vi.fn(async () => ({
+        ...updateCheck(),
+        currentVersion: "1.2.2",
+        installation: "macos-dmg" as const,
+        checkedAt: Date.now(),
+      })),
+      listReleaseHistory: vi.fn(async () => history),
+      startUpdate: vi.fn(),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+    };
+
+    const mountPage = () => {
+      const page = createDefaultRendererSettingsPages(
+        rendererSettingsMessages("zh-CN"),
+        () => client,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        sharedCache,
+      ).find(({ id }) => id === "updates");
+      if (!page) throw new Error("Updates page is not registered");
+      const document = new FakeDocument();
+      const content = document.createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+      return { content, cleanup, scope };
+    };
+
+    const firstMount = mountPage();
+    const timeline = () =>
+      descendants(firstMount.content).filter((el) => el.className === "settings-update-release");
+    await vi.waitFor(() => expect(timeline()).toHaveLength(2));
+    // First version expanded with localized Chinese notes; second collapsed with summary preview.
+    expect(timeline()[0]?.dataset.expanded).toBe("true");
+    expect(timeline()[1]?.dataset.expanded).toBe("false");
+    expect(visibleText(timeline()[0]!)).toContain("中文最新版亮点");
+    expect(visibleText(timeline()[0]!)).not.toContain("Latest English highlights");
+    expect(visibleText(timeline()[1]!)).toContain("中文历史版本说明");
+
+    // Clicking the collapsed older release expands its body.
+    const secondTrigger = descendants(timeline()[1]!).find((el) =>
+      el.className.includes("settings-update-release__trigger"),
+    );
+    secondTrigger?.dispatch("click");
+    expect(timeline()[1]?.dataset.expanded).toBe("true");
+
+    // Clicking explicit "检查更新" button passes { force: true }.
+    const checkBtn = descendants(firstMount.content).find((el) =>
+      el.className.includes("settings-update-check-button"),
+    );
+    checkBtn?.dispatch("click");
+    await vi.waitFor(() => expect(client.checkUpdate).toHaveBeenCalledWith({ force: true }));
+    expect(client.listReleaseHistory).toHaveBeenCalledWith({ limit: 8, force: true });
+
+    firstMount.cleanup?.();
+    firstMount.scope.dispose();
+
+    // Remounting paints cached version & timeline synchronously before the silent check resolves.
+    const deferredCheck = deferred<UpdateCheckResult>();
+    client.checkUpdate.mockImplementationOnce(() => deferredCheck.promise);
+    const secondMount = mountPage();
+    const panel2 = elementWithClass(secondMount.content, "settings-update-panel");
+    expect(panel2.dataset.updateState).toBe("available");
+    expect(visibleText(secondMount.content)).toContain("v1.2.2");
+    expect(
+      descendants(secondMount.content).filter((el) => el.className === "settings-update-release"),
+    ).toHaveLength(2);
+    deferredCheck.resolve({
+      ...updateCheck(),
+      currentVersion: "1.2.2",
+      installation: "macos-dmg",
+      checkedAt: Date.now(),
+    });
+    await vi.waitFor(() => expect(panel2.dataset.updateState).toBe("available"));
+    secondMount.cleanup?.();
+    secondMount.scope.dispose();
   });
 });
 

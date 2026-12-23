@@ -59,6 +59,7 @@ export const DEFAULT_PEER_CAPABILITIES = {
   groupLeaderMode: true,
   groupSharedMemoryMaxBytes: true,
   groupRoomAvatar: true,
+  schedules: true,
   projectlessWorkspaces: true,
 } satisfies Partial<PeerEndpointOptions>;
 
@@ -76,6 +77,7 @@ export interface PeerEndpointOptions {
   groupLeaderMode?: boolean;
   groupSharedMemoryMaxBytes?: boolean;
   groupRoomAvatar?: boolean;
+  schedules?: boolean;
   selfUpdate?: boolean;
   projectlessWorkspaces?: boolean;
   portForward?: boolean;
@@ -115,6 +117,7 @@ export async function peerEndpoint(
       ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
       ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
       ...(options?.groupRoomAvatar ? { groupRoomAvatar: 1 } : {}),
+      ...(options?.schedules ? { schedules: 1 } : {}),
       ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
       ...(options?.projectlessWorkspaces ? { projectlessWorkspaces: 1 } : {}),
       ...(options?.portForward ? { portForward: 1 } : {}),

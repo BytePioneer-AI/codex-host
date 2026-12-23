@@ -316,6 +316,8 @@ export {
 export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export { RoleAvatar } from "./RoleAvatar.tsx";
 export type { RoleAvatarProps } from "./RoleAvatar.tsx";
+export { EmptyCalendarIllustration } from "./EmptyCalendarIllustration.tsx";
+export type { EmptyCalendarIllustrationProps } from "./EmptyCalendarIllustration.tsx";
 export {
   ROLE_ACCENT_SWATCHES,
   knownRoleAvatar,

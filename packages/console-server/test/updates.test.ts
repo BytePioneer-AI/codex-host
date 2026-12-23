@@ -356,12 +356,12 @@ describe("console updates", () => {
     });
     expect(npmRegistry.latest).not.toHaveBeenCalled();
 
-    // When BOTH GitHub and CNB fail, npm fallback still resolves the release.
+    // When BOTH GitHub and CNB fail on a forced check, npm fallback still resolves the release.
     discovery.http.mockRejectedValueOnce(
       new Error("GitHub latest Release request failed with HTTP 403"),
     );
     discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
-    const fallbackResult = await updates.check(target);
+    const fallbackResult = await updates.check(target, { force: true });
     expect(updateCheckResultSchema.parse(fallbackResult)).toMatchObject({
       currentVersion: "1.0.0",
       installation: "npm",

@@ -5,6 +5,7 @@ internal object NativeBridgeScript {
     const val MOBILE_HOST_SWITCHER_BRIDGE_NAME: String = "__codexhostMobileHostSwitcher"
     const val HAPTICS_NATIVE_BRIDGE_NAME: String = "__codexhostAndroidHapticsNative"
     const val RELAY_CHANNEL_NAME: String = "__codexhostAndroidRelayChannel"
+    const val VOICE_RECORDER_CHANNEL_NAME: String = "__codexhostAndroidVoiceRecorderChannel"
 
     // Main-frame read-only bridge exposing window.__codexhostMobileHostSwitcher (alias of
     // __codexhostAndroidHostSwitcher) and window.__codexhostMobileHaptics v1.
@@ -406,6 +407,212 @@ internal object NativeBridgeScript {
 
           try {
             Object.defineProperty(window, "__codexhostNativeRelayTransport", {
+              value: bridge,
+              writable: false,
+              configurable: false,
+              enumerable: true
+            });
+          } catch (_e) {}
+        })();
+    """.trimIndent()
+
+    // Main-frame read-only bridge exposing window.__codexhostMobileVoiceRecorder v1 over
+    // AndroidX WebKit WebMessageListener.
+    val VOICE_RECORDER_SCRIPT: String = """
+        (function () {
+          if (window.top !== window) return;
+          if (Object.prototype.hasOwnProperty.call(window, "__codexhostMobileVoiceRecorder")) return;
+
+          var channel = window.$VOICE_RECORDER_CHANNEL_NAME;
+          if (!channel || typeof channel.postMessage !== "function") return;
+
+          var nextSeq = 0;
+          var pendingStarts = new Map();
+          var pendingStops = new Map();
+          var pendingCancels = new Map();
+          var levelListeners = [];
+          var errorListeners = [];
+
+          function createBridgeError(code, message) {
+            var safeCode = typeof code === "string" && code.length > 0 ? code : "record_failed";
+            var safeMessage = typeof message === "string" && message.length > 0 ? message : undefined;
+            var err = new Error(safeMessage || safeCode);
+            err.code = safeCode;
+            return err;
+          }
+
+          function emitLevel(rawLevel) {
+            if (typeof rawLevel !== "number" || !isFinite(rawLevel)) return;
+            var level = rawLevel < 0 ? 0 : rawLevel > 1 ? 1 : rawLevel;
+            var snapshot = levelListeners.slice();
+            for (var i = 0; i < snapshot.length; i++) {
+              try {
+                snapshot[i](level);
+              } catch (_e) {}
+            }
+          }
+
+          function emitError(rawCode, rawMessage) {
+            var payload = {
+              code: typeof rawCode === "string" && rawCode.length > 0 ? rawCode : "record_failed"
+            };
+            if (typeof rawMessage === "string" && rawMessage.length > 0) {
+              payload.message = rawMessage;
+            }
+            var snapshot = errorListeners.slice();
+            for (var i = 0; i < snapshot.length; i++) {
+              try {
+                snapshot[i](payload);
+              } catch (_e) {}
+            }
+          }
+
+          function handleNativeMessage(event) {
+            var raw = event && event.data;
+            if (typeof raw !== "string") return;
+            var msg;
+            try {
+              msg = JSON.parse(raw);
+            } catch (_e) {
+              return;
+            }
+            if (!msg || typeof msg !== "object") return;
+
+            if (msg.type === "startResult") {
+              var pendingStart = pendingStarts.get(msg.requestId);
+              if (!pendingStart) return;
+              pendingStarts.delete(msg.requestId);
+              if (msg.ok) {
+                pendingStart.resolve();
+              } else {
+                pendingStart.reject(createBridgeError(msg.code, msg.message));
+              }
+              return;
+            }
+
+            if (msg.type === "stopResult") {
+              var pendingStop = pendingStops.get(msg.requestId);
+              if (!pendingStop) return;
+              pendingStops.delete(msg.requestId);
+              if (msg.ok) {
+                pendingStop.resolve({
+                  audioBase64: typeof msg.audioBase64 === "string" ? msg.audioBase64 : "",
+                  mimeType: typeof msg.mimeType === "string" ? msg.mimeType : "audio/mp4"
+                });
+              } else {
+                pendingStop.reject(createBridgeError(msg.code, msg.message));
+              }
+              return;
+            }
+
+            if (msg.type === "cancelResult") {
+              var pendingCancel = pendingCancels.get(msg.requestId);
+              if (!pendingCancel) return;
+              pendingCancels.delete(msg.requestId);
+              pendingCancel.resolve();
+              return;
+            }
+
+            if (msg.type === "level") {
+              emitLevel(msg.level);
+              return;
+            }
+
+            if (msg.type === "error") {
+              emitError(msg.code, msg.message);
+            }
+          }
+
+          if (typeof channel.addEventListener === "function") {
+            channel.addEventListener("message", handleNativeMessage);
+          } else {
+            channel.onmessage = handleNativeMessage;
+          }
+
+          function postCommand(cmd) {
+            channel.postMessage(JSON.stringify(cmd));
+          }
+
+          function addListener(list, listener) {
+            if (typeof listener !== "function") {
+              return function () {};
+            }
+            list.push(listener);
+            var unsubscribed = false;
+            return function unsubscribe() {
+              if (unsubscribed) return;
+              unsubscribed = true;
+              var idx = list.indexOf(listener);
+              if (idx >= 0) {
+                list.splice(idx, 1);
+              }
+            };
+          }
+
+          var bridge = Object.freeze({
+            version: 1,
+
+            start: function start(options) {
+              var requestId = "vr_start_" + (++nextSeq);
+              var audioFormat = options && options.audioFormat === "wav" ? "wav" : "native";
+              return new Promise(function (resolve, reject) {
+                pendingStarts.set(requestId, { resolve: resolve, reject: reject });
+                try {
+                  postCommand({
+                    type: "start",
+                    requestId: requestId,
+                    audioFormat: audioFormat
+                  });
+                } catch (err) {
+                  pendingStarts.delete(requestId);
+                  reject(createBridgeError("record_failed", err instanceof Error ? err.message : String(err)));
+                }
+              });
+            },
+
+            stop: function stop() {
+              var requestId = "vr_stop_" + (++nextSeq);
+              return new Promise(function (resolve, reject) {
+                pendingStops.set(requestId, { resolve: resolve, reject: reject });
+                try {
+                  postCommand({
+                    type: "stop",
+                    requestId: requestId
+                  });
+                } catch (err) {
+                  pendingStops.delete(requestId);
+                  reject(createBridgeError("record_failed", err instanceof Error ? err.message : String(err)));
+                }
+              });
+            },
+
+            cancel: function cancel() {
+              var requestId = "vr_cancel_" + (++nextSeq);
+              return new Promise(function (resolve) {
+                pendingCancels.set(requestId, { resolve: resolve });
+                try {
+                  postCommand({
+                    type: "cancel",
+                    requestId: requestId
+                  });
+                } catch (_e) {
+                  pendingCancels.delete(requestId);
+                  resolve();
+                }
+              });
+            },
+
+            onLevel: function onLevel(listener) {
+              return addListener(levelListeners, listener);
+            },
+
+            onError: function onError(listener) {
+              return addListener(errorListeners, listener);
+            }
+          });
+
+          try {
+            Object.defineProperty(window, "__codexhostMobileVoiceRecorder", {
               value: bridge,
               writable: false,
               configurable: false,

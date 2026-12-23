@@ -696,4 +696,50 @@ describe("Antigravity live command skill filtering and readiness", () => {
     });
     expect(discovered.size).toBe(2);
   });
+
+  it("expands Windows home-relative paths, falls back for ~prefix relative paths, and never falls back for ~/ or ~\\", async () => {
+    const { home, cwd } = await makeWorkspace();
+    const repoRoot = path.resolve(cwd, "..", "..");
+    await writeSkill(
+      path.join(home, "win", "skills"),
+      "win-tilde-skill",
+      "name: win-tilde-skill\ndescription: Expanded from ~\\win\\skills.",
+    );
+    await writeSkill(
+      path.join(repoRoot, "~local", "skills"),
+      "tilde-prefix-skill",
+      "name: tilde-prefix-skill\ndescription: Repo fallback for ~local/skills.",
+    );
+    await writeSkill(
+      path.resolve(repoRoot, "~/missing-slash"),
+      "trap-slash-skill",
+      "name: trap-slash-skill\ndescription: Must not fall back from ~/missing-slash.",
+    );
+    await writeSkill(
+      path.resolve(repoRoot, "~\\missing-backslash"),
+      "trap-backslash-skill",
+      "name: trap-backslash-skill\ndescription: Must not fall back from ~\\missing-backslash.",
+    );
+
+    const configDir = path.join(cwd, ".agents");
+    await mkdir(configDir, { recursive: true });
+    await writeFile(
+      path.join(configDir, "skills.json"),
+      JSON.stringify({
+        entries: [
+          { path: "~\\win\\skills" },
+          { path: "~local/skills" },
+          { path: "~/missing-slash" },
+          { path: "~\\missing-backslash" },
+        ],
+      }),
+      "utf8",
+    );
+
+    const discovered = await skillDiscovery.discoverAntigravitySkills({ cwd, home });
+    expect(discovered.has("win-tilde-skill")).toBe(true);
+    expect(discovered.has("tilde-prefix-skill")).toBe(true);
+    expect(discovered.has("trap-slash-skill")).toBe(false);
+    expect(discovered.has("trap-backslash-skill")).toBe(false);
+  });
 });

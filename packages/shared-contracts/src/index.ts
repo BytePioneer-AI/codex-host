@@ -185,6 +185,8 @@ export {
   type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 export * from "./group-chat.js";
+export * from "./schedules-pure.js";
+export * from "./schedules.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -559,10 +561,14 @@ export {
   UPDATE_SEMVER_PATTERN,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
+  updateCheckParamsSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
   updateInstallationSchema,
   updatePhaseSchema,
+  updateReleaseHistoryEntrySchema,
+  updateReleaseHistoryParamsSchema,
+  updateReleaseHistoryResultSchema,
   updateSemanticVersionSchema,
   updateStartResultSchema,
   npmDownloadProgressSchema,
@@ -574,9 +580,13 @@ export {
 export type {
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
+  UpdateCheckParams,
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
+  UpdateReleaseHistoryEntry,
+  UpdateReleaseHistoryParams,
+  UpdateReleaseHistoryResult,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,

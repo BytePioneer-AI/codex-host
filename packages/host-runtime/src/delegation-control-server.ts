@@ -42,6 +42,19 @@ import {
   GROUP_CLI_RESET,
   routeGroupCliRequest,
 } from "./group-cli.js";
+import {
+  SCHEDULE_CLI_CREATE,
+  SCHEDULE_CLI_DELETE,
+  SCHEDULE_CLI_GET,
+  SCHEDULE_CLI_LIST,
+  SCHEDULE_CLI_PAUSE,
+  SCHEDULE_CLI_RESET_BINDING,
+  SCHEDULE_CLI_RESUME,
+  SCHEDULE_CLI_RUN,
+  SCHEDULE_CLI_RUNS,
+  SCHEDULE_CLI_UPDATE,
+  routeScheduleCliRequest,
+} from "./schedule-cli.js";
 import { readThreadResultFile } from "./thread-result-file.js";
 import { validateReadOptions } from "./delegation-snapshot.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
@@ -295,6 +308,17 @@ export async function routeDelegationRequest(
     case GROUP_CLI_MEMORY_READ:
     case GROUP_CLI_MEMORY_UPDATE:
       return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);
+    case SCHEDULE_CLI_LIST:
+    case SCHEDULE_CLI_GET:
+    case SCHEDULE_CLI_RUNS:
+    case SCHEDULE_CLI_CREATE:
+    case SCHEDULE_CLI_UPDATE:
+    case SCHEDULE_CLI_PAUSE:
+    case SCHEDULE_CLI_RESUME:
+    case SCHEDULE_CLI_DELETE:
+    case SCHEDULE_CLI_RUN:
+    case SCHEDULE_CLI_RESET_BINDING:
+      return routeScheduleCliRequest(handlers.api.schedules, route, body, callerAuth);
     case "/v1/host/list":
       return handlers.api.listHosts ? handlers.api.listHosts() : { hosts: [] };
     case "/v1/host/info":

@@ -142,15 +142,18 @@ internal class SessionWebActivity : NativeActivity() {
 
     private val uploads = AttachmentPicker(this) { tell(R.string.picker_error) }
     private val pendingAudioPermissionRequests = mutableListOf<PermissionRequest>()
+    private val pendingNativeAudioPermissionCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var pendingAudioPermissionWebView: WebView? = null
     private var audioPermissionInFlight = false
     private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         audioPermissionInFlight = false
         val requests = pendingAudioPermissionRequests.toList()
+        val nativeCallbacks = pendingNativeAudioPermissionCallbacks.toList()
         val owner = pendingAudioPermissionWebView
         pendingAudioPermissionRequests.clear()
+        pendingNativeAudioPermissionCallbacks.clear()
         pendingAudioPermissionWebView = null
-        if (requests.isEmpty()) return@registerForActivityResult
+        if (requests.isEmpty() && nativeCallbacks.isEmpty()) return@registerForActivityResult
         val canGrant =
             granted &&
             !isFinishing &&
@@ -165,6 +168,9 @@ internal class SessionWebActivity : NativeActivity() {
             } else {
                 runCatching { request.deny() }
             }
+        }
+        for (callback in nativeCallbacks) {
+            runCatching { callback(canGrant) }
         }
     }
     private var notificationOnboardingInFlight = false
@@ -255,6 +261,7 @@ internal class SessionWebActivity : NativeActivity() {
     private var themeSyncScriptInstalled = false
     private var mobileBridgeShimInstalled = false
     private var relayTransportBridge: NativeRelayTransportBridge? = null
+    private var voiceRecorderBridge: NativeVoiceRecorderBridge? = null
     private var wentToBackground = false
     private lateinit var id: String
     private lateinit var rootContainer: View
@@ -379,6 +386,7 @@ internal class SessionWebActivity : NativeActivity() {
 
     override fun onStop() {
         wentToBackground = true
+        voiceRecorderBridge?.onBackground()
         super.onStop()
     }
 
@@ -735,6 +743,21 @@ internal class SessionWebActivity : NativeActivity() {
                 bridge.destroy()
             }
         }
+        val voiceBridge = NativeVoiceRecorderBridge(
+            context = applicationContext,
+            entryOrigin = selected,
+            hasAudioPermission = {
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            },
+            requestAudioPermission = { callback ->
+                requestNativeAudioPermission(view, callback)
+            },
+        )
+        if (voiceBridge.install(view) { web === view && !failed && !isFinishing && !isDestroyed }) {
+            voiceRecorderBridge = voiceBridge
+        } else {
+            voiceBridge.destroy()
+        }
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
@@ -786,7 +809,7 @@ internal class SessionWebActivity : NativeActivity() {
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
                 runOnUiThread {
                     pendingAudioPermissionRequests.removeAll { it === request }
-                    if (pendingAudioPermissionRequests.isEmpty()) {
+                    if (pendingAudioPermissionRequests.isEmpty() && pendingNativeAudioPermissionCallbacks.isEmpty()) {
                         pendingAudioPermissionWebView = null
                     }
                 }
@@ -837,6 +860,7 @@ internal class SessionWebActivity : NativeActivity() {
                     url.toHttpUrlOrNull()?.queryParameter("notificationClick")
                 } else null
                 notifications.reset(navigationId)
+                voiceRecorderBridge?.onPageReset()
             }
         }
 
@@ -1131,6 +1155,7 @@ internal class SessionWebActivity : NativeActivity() {
         fallbackJob = null
         fallbackPillBar.isVisible = false
         clearPendingAudioPermissionRequests()
+        voiceRecorderBridge?.onPageReset()
         closePopup()
         web?.stopLoading()
         web?.isVisible = false
@@ -1233,16 +1258,46 @@ internal class SessionWebActivity : NativeActivity() {
         child.destroy()
     }
 
+    private fun requestNativeAudioPermission(ownerView: WebView, callback: (Boolean) -> Unit) {
+        runOnUiThread {
+            if (web !== ownerView || failed || coverActive || isFinishing || isDestroyed) {
+                callback(false)
+                return@runOnUiThread
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                callback(true)
+                return@runOnUiThread
+            }
+            if (pendingAudioPermissionWebView != null && pendingAudioPermissionWebView !== ownerView) {
+                clearPendingAudioPermissionRequests()
+            }
+            pendingNativeAudioPermissionCallbacks.add(callback)
+            pendingAudioPermissionWebView = ownerView
+            if (!audioPermissionInFlight) {
+                audioPermissionInFlight = true
+                if (runCatching { audioPermission.launch(Manifest.permission.RECORD_AUDIO) }.isFailure) {
+                    audioPermissionInFlight = false
+                    clearPendingAudioPermissionRequests()
+                }
+            }
+        }
+    }
+
     private fun clearPendingAudioPermissionRequests() {
-        if (pendingAudioPermissionRequests.isEmpty()) {
+        if (pendingAudioPermissionRequests.isEmpty() && pendingNativeAudioPermissionCallbacks.isEmpty()) {
             pendingAudioPermissionWebView = null
             return
         }
         val requests = pendingAudioPermissionRequests.toList()
+        val nativeCallbacks = pendingNativeAudioPermissionCallbacks.toList()
         pendingAudioPermissionRequests.clear()
+        pendingNativeAudioPermissionCallbacks.clear()
         pendingAudioPermissionWebView = null
         for (request in requests) {
             runCatching { request.deny() }
+        }
+        for (callback in nativeCallbacks) {
+            runCatching { callback(false) }
         }
     }
 
@@ -1252,6 +1307,8 @@ internal class SessionWebActivity : NativeActivity() {
         committedRelayPath = null
         relayTransportBridge?.destroy()
         relayTransportBridge = null
+        voiceRecorderBridge?.destroy()
+        voiceRecorderBridge = null
         notifications.reset()
         opened = false
         pageFinishedAtMillis = null

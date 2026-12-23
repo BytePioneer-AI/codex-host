@@ -30,13 +30,33 @@ public struct WebChromeColor: Equatable, Sendable {
     }
 }
 
+public enum WebChromeThemeSource: String, Equatable, Sendable {
+    case system
+    case light
+    case dark
+
+    public static func parse(_ raw: String?) -> WebChromeThemeSource? {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else {
+            return nil
+        }
+        return WebChromeThemeSource(rawValue: normalized)
+    }
+}
+
 public struct WebChromeTheme: Equatable, Sendable {
     public let backgroundColor: WebChromeColor
     public let lightSystemBars: Bool
+    public let themeSource: WebChromeThemeSource
 
-    public init(backgroundColor: WebChromeColor, lightSystemBars: Bool) {
+    public init(
+        backgroundColor: WebChromeColor,
+        lightSystemBars: Bool,
+        themeSource: WebChromeThemeSource? = nil
+    ) {
         self.backgroundColor = backgroundColor
         self.lightSystemBars = lightSystemBars
+        self.themeSource = themeSource ?? (lightSystemBars ? .light : .dark)
     }
 }
 
@@ -55,7 +75,11 @@ public enum WebChromeThemeParser {
         options: .caseInsensitive
     )
 
-    public static func parse(rawColor: String?, darkHint: Bool? = nil) -> WebChromeTheme? {
+    public static func parse(
+        rawColor: String?,
+        darkHint: Bool? = nil,
+        themeSource: String? = nil
+    ) -> WebChromeTheme? {
         let fallback: WebChromeColor?
         switch darkHint {
         case true?: fallback = .defaultDark
@@ -66,9 +90,12 @@ public enum WebChromeThemeParser {
         let trimmed = rawColor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let parsed = trimmed.isEmpty ? nil : parseCssColor(trimmed, fallback: fallback)
         guard let opaque = parsed ?? fallback else { return nil }
+        let lightBars = opaque.relativeLuminance > lightLuminanceThreshold
+        let resolvedSource = WebChromeThemeSource.parse(themeSource) ?? (lightBars ? .light : .dark)
         return WebChromeTheme(
             backgroundColor: opaque,
-            lightSystemBars: opaque.relativeLuminance > lightLuminanceThreshold
+            lightSystemBars: lightBars,
+            themeSource: resolvedSource
         )
     }
 

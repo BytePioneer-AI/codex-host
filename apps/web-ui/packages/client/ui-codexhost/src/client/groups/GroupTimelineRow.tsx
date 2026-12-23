@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ListChecks } from "lucide-react";
+import { CalendarClock, ListChecks } from "lucide-react";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
@@ -538,6 +538,18 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         data-group-msg-seq={msg.seq}
         data-group-msg-private={isPrivate ? "true" : undefined}
       >
+        {msg.schedule !== undefined && (
+          <div
+            className={clsx(css.scheduleBadge, css.scheduleBadgeUser)}
+            title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
+            data-group-msg-schedule={msg.schedule.id}
+          >
+            <CalendarClock size={11} strokeWidth={1.7} aria-hidden="true" />
+            <span className={css.scheduleBadgeText}>
+              {t("timeline.scheduleBadge", { name: msg.schedule.name })}
+            </span>
+          </div>
+        )}
         {isPrivate && (
           <div
             className={clsx(css.privateBadge, css.privateBadgeUser)}
@@ -762,6 +774,18 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             >
               <span className={css.remoteHostPillDot} aria-hidden="true" />
               <span className={css.remoteHostPillName}>{memberVisual?.hostDisplayName}</span>
+            </span>
+          )}
+          {msg.schedule !== undefined && (
+            <span
+              className={css.scheduleBadge}
+              title={t("timeline.scheduleBadge", { name: msg.schedule.name })}
+              data-group-msg-schedule={msg.schedule.id}
+            >
+              <CalendarClock size={11} strokeWidth={1.7} aria-hidden="true" />
+              <span className={css.scheduleBadgeText}>
+                {t("timeline.scheduleBadge", { name: msg.schedule.name })}
+              </span>
             </span>
           )}
           {isPrivate && (

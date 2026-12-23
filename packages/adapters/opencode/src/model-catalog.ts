@@ -182,6 +182,16 @@ export function encodeOpenCodeVariant(variant: string | undefined): HarnessThink
   return harnessThinkingOptionIdSchema.parse(id);
 }
 
+export function tryEncodeOpenCodeVariant(
+  variant: string | undefined,
+): HarnessThinkingOptionId | undefined {
+  try {
+    return encodeOpenCodeVariant(variant);
+  } catch {
+    return undefined;
+  }
+}
+
 export function decodeOpenCodeVariant(id: HarnessThinkingOptionId): string | undefined {
   const parsed = harnessThinkingOptionIdSchema.parse(id);
   if (parsed === DEFAULT_VARIANT_ID) return undefined;
@@ -324,7 +334,10 @@ export function normalizeOpenCodeModelCatalog(
   }
   const thinkingOptions = [
     variantOption(undefined),
-    ...[...variants].sort(compareText).map((variant) => variantOption(variant)),
+    ...[...variants].sort(compareText).flatMap((variant) => {
+      const id = tryEncodeOpenCodeVariant(variant);
+      return id ? [harnessThinkingOptionSchema.parse({ id, label: variant })] : [];
+    }),
   ];
   const models = nativeModels
     .map(({ provider, model }) => ({
@@ -335,7 +348,10 @@ export function normalizeOpenCodeModelCatalog(
         DEFAULT_VARIANT_ID,
         ...Object.keys(model.variants ?? {})
           .sort(compareText)
-          .map(encodeOpenCodeVariant),
+          .flatMap((variant) => {
+            const id = tryEncodeOpenCodeVariant(variant);
+            return id ? [id] : [];
+          }),
       ],
     }))
     .sort(

@@ -23,6 +23,7 @@ import {
   encodeOpenCodeModelRef,
   encodeOpenCodeVariant,
   openCodeModelIndex,
+  tryEncodeOpenCodeVariant,
 } from "../model-catalog.js";
 
 export const harnessId = harnessIdSchema.parse("opencode");
@@ -108,6 +109,7 @@ export function v2Catalog(
   const identity = (model: ModelInfo) => ({ providerID: model.providerID, modelID: model.id });
   const index = openCodeModelIndex(enabled.map(identity));
   const ref = (model: ModelInfo) => index.encode(identity(model));
+  const defaultVariantId = encodeOpenCodeVariant(undefined);
   return {
     catalog: harnessModelCatalogSchema.parse({
       models: enabled.map((model) => ({
@@ -115,18 +117,24 @@ export function v2Catalog(
         label: `${model.providerID} / ${model.name}`,
         resolvedModelLabel: `${model.providerID}/${model.id}`,
         supportedThinkingOptionIds: [
-          encodeOpenCodeVariant(undefined),
-          ...[...new Set(model.variants.map((v) => v.id))].map(encodeOpenCodeVariant),
+          defaultVariantId,
+          ...[...new Set(model.variants.map((v) => v.id))].flatMap((v) => {
+            const id = tryEncodeOpenCodeVariant(v);
+            return id ? [id] : [];
+          }),
         ],
       })),
       ...(defaultModel && enabled.some((m) => ref(m).id === ref(defaultModel).id)
         ? { defaultModel: ref(defaultModel) }
         : {}),
-      thinkingOptions: [undefined, ...variants].map((v) => ({
-        id: encodeOpenCodeVariant(v),
-        label: v ?? "Default",
-      })),
-      defaultThinkingOptionId: encodeOpenCodeVariant(undefined),
+      thinkingOptions: [
+        { id: defaultVariantId, label: "Default" },
+        ...variants.flatMap((v) => {
+          const id = tryEncodeOpenCodeVariant(v);
+          return id ? [{ id, label: v }] : [];
+        }),
+      ],
+      defaultThinkingOptionId: defaultVariantId,
     }),
     index,
   };

@@ -298,7 +298,13 @@ export function normalizeStoredCursorModelRef(
   if (fastValue !== undefined && fastValue !== "true" && fastValue !== "false") return undefined;
   const entry = findUniqueCatalogEntryByNativeId(catalog, bracketed.baseModel);
   if (!entry) return undefined;
-  return fastValue === "true" && entry.fastModel ? entry.fastModel : entry.ref;
+  const targetRef = fastValue === "true" ? entry.fastModel : entry.ref;
+  if (!targetRef) return undefined;
+  const thinkingEntries = bracketed.parameters.filter(([id]) => id !== "fast" && id !== "context");
+  if (thinkingEntries.length && !recoverStoredCursorThinkingOption(ref, entry)) {
+    return undefined;
+  }
+  return targetRef;
 }
 
 /**

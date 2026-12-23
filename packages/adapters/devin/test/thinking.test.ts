@@ -312,6 +312,15 @@ describe("Devin native Thinking discovery", () => {
       await adapter.close();
     }
   });
+
+  it("skips thought_level values whose escaped devin.raw: ID exceeds 128 characters without failing the catalog", () => {
+    const overlong = `devin.${"高".repeat(14)}`;
+    expect(() => devinThinkingOptionId(overlong)).toThrow();
+    const catalog = devinCatalog(info(thinking(["low", overlong], overlong)));
+    expect(catalog.thinkingOptions.map(({ id }) => id)).toEqual(["low"]);
+    expect(catalog.models[0]?.supportedThinkingOptionIds).toEqual(["low"]);
+    expect(catalog.defaultThinkingOptionId).toBeUndefined();
+  });
 });
 
 describe("Devin legacy Thinking normalization and activeModel deferral", () => {

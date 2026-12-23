@@ -1142,12 +1142,13 @@ describe("Cursor catalog parameter defaults", () => {
     expect(
       adapter.normalizeStoredModelRef(legacyCursorModelRef("grok-4.7[context=256k]"), catalog),
     ).toEqual({ id: "grok-4.7" });
+    // Without fastModel metadata, fast=true must not silently downgrade to the normal tier.
     expect(
       adapter.normalizeStoredModelRef(
         legacyCursorModelRef("grok-4.7[context=256k,fast=true]"),
         catalog,
       ),
-    ).toEqual({ id: "grok-4.7" });
+    ).toBeUndefined();
     expect(
       adapter.normalizeStoredModelRef(
         legacyCursorModelRef("grok[context=256k,fast=false]"),
@@ -1575,6 +1576,39 @@ describe("Cursor canonical Thinking combinations and migration", () => {
     expect(
       recoverStoredCursorThinkingOption(legacyCursorModelRef("model[effort=high]"), literalEntry),
     ).toBeUndefined();
+
+    // Unvalidated embedded Thinking params keep the legacy Model Ref instead of dropping Thinking.
+    expect(
+      adapter.normalizeStoredModelRef(
+        legacyCursorModelRef("alpha[thinking=true,context=1m,effort=low]"),
+        catalog,
+      ),
+    ).toEqual({ id: "alpha" });
+    expect(
+      adapter.normalizeStoredModelRef(legacyCursorModelRef("alpha[effort=low]"), catalog),
+    ).toBeUndefined();
+    const noThinkingMetadataCatalog = cursorCatalog({
+      sessionId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      configOptions: [select("model", "auto-smart", ["auto-smart", "alpha"], "model")],
+    });
+    expect(
+      adapter.normalizeStoredModelRef(
+        legacyCursorModelRef("alpha[thinking=true,context=1m,effort=low]"),
+        noThinkingMetadataCatalog,
+      ),
+    ).toBeUndefined();
+    expect(
+      adapter.normalizeStoredModelRef(
+        legacyCursorModelRef("alpha[context=1m,fast=true]"),
+        noThinkingMetadataCatalog,
+      ),
+    ).toBeUndefined();
+    expect(
+      adapter.normalizeStoredModelRef(
+        legacyCursorModelRef("alpha[context=1m,fast=false]"),
+        noThinkingMetadataCatalog,
+      ),
+    ).toEqual({ id: "alpha" });
   });
 
   it("enforces the 64-combination and 128-length limits without truncation or misprojecting active state", () => {

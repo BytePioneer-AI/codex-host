@@ -244,6 +244,28 @@ describe("OpenCode v2 Thinking state", () => {
       "high",
     ]);
   });
+
+  it("skips v2 variants whose escaped ocv.esc: ID exceeds 128 characters without failing v2Catalog", () => {
+    const overlong = `ocv.${"高".repeat(14)}`;
+    const snapshot = v2Catalog([model("model", ["high", overlong, "ocv.default"])], null);
+    expect(snapshot.catalog.thinkingOptions.map((option) => option.id)).toEqual([
+      "ocv.default",
+      "high",
+      "ocv.esc:ocv.default",
+    ]);
+    expect(snapshot.catalog.models[0]?.supportedThinkingOptionIds).toEqual([
+      "ocv.default",
+      "high",
+      "ocv.esc:ocv.default",
+    ]);
+    expect(
+      v2State(
+        { ...info, model: { providerID: "test", id: "model", variant: overlong } },
+        snapshot,
+        "default",
+      ).effectiveThinkingOptionId,
+    ).toBeUndefined();
+  });
 });
 
 describe("OpenCode v2 native history", () => {

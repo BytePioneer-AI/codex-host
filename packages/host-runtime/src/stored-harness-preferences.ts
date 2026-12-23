@@ -108,6 +108,8 @@ export function storedPreferenceModelMigration(input: {
             !((migrateModels && saved.model) || (migrateThinking && saved.thinkingOptionId))
           )
             continue;
+          const hasExplicitThinking = Boolean(saved.thinkingOptionId);
+          const recoverThinking = Boolean(migrateModels && !hasExplicitThinking);
           const normalized = await normalizeStoredSelection(
             {
               model: saved.model,
@@ -116,11 +118,20 @@ export function storedPreferenceModelMigration(input: {
             catalog,
             id,
             adapter,
-            false,
+            recoverThinking,
           );
           if (normalized.unmatchedStoredModel) modelsVerified = false;
-          if (migrateModels && normalized.model) saved.model = normalized.model;
-          if (migrateThinking && saved.thinkingOptionId) {
+          if (migrateModels && normalized.model) {
+            if (recoverThinking && normalized.thinkingOptionId && !normalized.thinkingVerified) {
+              modelsVerified = false;
+            } else {
+              saved.model = normalized.model;
+              if (recoverThinking && normalized.thinkingOptionId && normalized.thinkingVerified) {
+                saved.thinkingOptionId = normalized.thinkingOptionId;
+              }
+            }
+          }
+          if (migrateThinking && hasExplicitThinking) {
             if (normalized.thinkingVerified && normalized.thinkingOptionId)
               saved.thinkingOptionId = normalized.thinkingOptionId;
             else thinkingVerified = false;

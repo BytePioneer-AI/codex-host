@@ -153,6 +153,26 @@ describe("OpenCode Model catalog", () => {
     }
   });
 
+  it("skips variants whose escaped ocv.esc: ID exceeds 128 characters without failing the catalog", () => {
+    const overlong = `ocv.${"高".repeat(14)}`;
+    expect(() => encodeOpenCodeVariant(overlong)).toThrow();
+    const { catalog } = normalizeOpenCodeModelCatalog({
+      all: [provider("alpha", [model("reasoner", ["high", overlong, "ocv.default"])])],
+      connected: ["alpha"],
+      default: { alpha: "reasoner" },
+    });
+    expect(catalog.thinkingOptions.map((option) => option.id)).toEqual([
+      "ocv.default",
+      "high",
+      "ocv.esc:ocv.default",
+    ]);
+    expect(catalog.models[0]?.supportedThinkingOptionIds).toEqual([
+      "ocv.default",
+      "high",
+      "ocv.esc:ocv.default",
+    ]);
+  });
+
   it("strictly distinguishes unspecified, clear (ocv.default), and literal default selections", () => {
     expect(resolveOpenCodeVariantSelection(undefined)).toEqual({ kind: "unspecified" });
     expect(resolveOpenCodeVariantSelection(OPENCODE_DEFAULT_VARIANT_ID)).toEqual({

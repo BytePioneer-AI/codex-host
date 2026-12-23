@@ -181,19 +181,19 @@ export function devinThinking(info: DevinSessionInfo) {
   );
   const values =
     selector?.options.flatMap((entry) => ("value" in entry ? [entry] : entry.options)) ?? [];
-  const options = values.map(({ value, name }) => ({
-    id: devinThinkingOptionId(value),
-    label: name,
-  }));
-  if (options.length && !values.some(({ value }) => value === selector?.currentValue))
+  const options = values.flatMap(({ value, name }) => {
+    const id = tryDevinThinkingOptionId(value);
+    return id ? [{ id, label: name }] : [];
+  });
+  if (values.length && !values.some(({ value }) => value === selector?.currentValue))
     throw new Error("Devin Thinking current value is absent from its native options");
+  const current =
+    options.length && selector ? tryDevinThinkingOptionId(selector.currentValue) : undefined;
   return {
     selector,
     values,
     options,
-    ...(options.length && selector
-      ? { current: devinThinkingOptionId(selector.currentValue) }
-      : {}),
+    ...(current ? { current } : {}),
   };
 }
 

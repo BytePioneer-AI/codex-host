@@ -3555,6 +3555,7 @@ export class AppServerHost {
       this.#externalRuntime.idleRelease.cancelArchivedRelease(requestThreadId);
     }
     const queuedThreadId =
+      method === "thread/delete" ||
       method === "thread/archive" ||
       method === "thread/unarchive" ||
       method === "codexhost/thread/model/select" ||
@@ -3573,7 +3574,7 @@ export class AppServerHost {
       this.#guardReply(request, () =>
         this.#handleDesktopRequest(request, Buffer.from(JSON.stringify(request)), origin),
       );
-    // Keep configuration and archive state writes in the same per-Thread queue as Desktop.
+    // Serialize deletion with Turn admission and configuration writes from either client.
     this.#dispatchDesktopRequest(() =>
       queuedThreadId
         ? this.#desktopRequests.run(queuedThreadId, () =>
@@ -5510,7 +5511,7 @@ export class AppServerHost {
       return false;
     if (this.#externalQueue.has(threadId)) return false;
     try {
-      await this.#externalRuntime.deleteThread(threadId);
+      if (!(await this.#externalRuntime.deleteThread(threadId))) return false;
     } catch (error) {
       this.#diagnose(error);
       return false;
@@ -12421,23 +12422,21 @@ export class AppServerHost {
     request: JsonRpcRequest,
     location: Extract<ExternalThreadLocation, { kind: "external" }>,
   ): Promise<void> {
+    const { hostThreadId: threadId } = location.record;
     // Only a ready Side Chat is listed, so only it can block: Desktop deletes those first.
     const attached = (await this.#repository.listSummaries()).find(
-      ({ attachedToThreadId, state }) =>
-        attachedToThreadId === location.record.hostThreadId && state === "ready",
+      ({ attachedToThreadId, state }) => attachedToThreadId === threadId && state === "ready",
     );
     if (attached) {
-      await this.#writer.json(
-        rpcError(
-          request,
-          -32602,
-          `Cannot delete a Thread while attached Thread ${attached.hostThreadId} exists`,
-        ),
-      );
+      const message = `Cannot delete a Thread while attached Thread ${attached.hostThreadId} exists`;
+      await this.#writer.json(rpcError(request, -32602, message));
       return;
     }
     try {
-      await this.#externalRuntime.deleteThread(location.record.hostThreadId);
+      if (!(await this.#externalRuntime.deleteThread(threadId))) {
+        await this.#writer.json(rpcError(request, -32072, "Stop the Side Chat before deleting it"));
+        return;
+      }
     } catch (error) {
       if (!(error instanceof ExternalSessionReleaseError) && location.thread)
         await this.#resolveThreadInteractions(location.thread);
@@ -12448,20 +12447,18 @@ export class AppServerHost {
       );
       return;
     }
-    this.#externalPrewarms.forget(location.record.hostThreadId);
-    this.#announcedExternalThreadIds.delete(location.record.hostThreadId);
+    this.#externalPrewarms.forget(threadId);
+    this.#announcedExternalThreadIds.delete(threadId);
     if (location.thread) await this.#resolveThreadInteractions(location.thread);
-    this.#routeObservationTracker.forgetThread(location.record.hostThreadId);
-    this.#externalQueue.clear(location.record.hostThreadId);
-    this.#queuedTurnStarts.delete(location.record.hostThreadId);
+    this.#routeObservationTracker.forgetThread(threadId);
+    this.#externalQueue.clear(threadId);
+    this.#queuedTurnStarts.delete(threadId);
     await this.#writer.json(rpcEnvelope(request, { result: {} }));
     await this.#writer.json({
       method: "thread/deleted",
-      params: { threadId: location.record.hostThreadId },
+      params: { threadId },
     });
-    await this.#forgetDeletedThread(location.record.hostThreadId).catch((error: unknown) =>
-      this.#diagnose(error),
-    );
+    await this.#forgetDeletedThread(threadId).catch((error: unknown) => this.#diagnose(error));
   }
 
   async #readExternalThreadMetadata(

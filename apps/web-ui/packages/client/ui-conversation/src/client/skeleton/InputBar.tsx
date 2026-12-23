@@ -1109,19 +1109,14 @@ export const InputBar = memo(function InputBar({
     collapsedExpandRef.current?.focus({ preventScroll: true });
   }, [isCollapsed]);
 
-  const onCollapseComposer = useCallback(
-    (event: MouseEvent<HTMLButtonElement>): void => {
-      focusAfterExpandRef.current = false;
-      pendingExpandFocusPlacementRef.current = undefined;
-      focusExpandAfterCollapseRef.current =
-        event.detail === 0 ||
-        event.currentTarget === event.currentTarget.ownerDocument.activeElement;
-      keyboard?.dismissPopup();
-      blurDraftEditor(editor);
-      setCollapsed(true);
-    },
-    [editor, keyboard],
-  );
+  const onCollapseComposer = useCallback((): void => {
+    focusAfterExpandRef.current = false;
+    pendingExpandFocusPlacementRef.current = undefined;
+    focusExpandAfterCollapseRef.current = true;
+    keyboard?.dismissPopup();
+    blurDraftEditor(editor);
+    setCollapsed(true);
+  }, [editor, keyboard]);
 
   const onExpandComposer = useCallback((): void => {
     focusExpandAfterCollapseRef.current = false;

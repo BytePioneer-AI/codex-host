@@ -738,6 +738,12 @@ export interface HarnessSession {
   readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>>;
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>;
   execute(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>>;
+  /** Queued transports check room admission after waiting, immediately before the request
+   * leaves the Host. The callback stays local and may throw to veto the write. */
+  executeQueuedSteer?(
+    command: TurnSteerCommand,
+    beforeSend: () => void,
+  ): Promise<HarnessResult<TurnSteerAccepted>>;
   execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>;
   execute(command: InteractionRespondCommand): Promise<HarnessResult<InteractionRespondAccepted>>;
   execute(command: ModelSelectCommand): Promise<HarnessResult<ModelSelectCompleted>>;

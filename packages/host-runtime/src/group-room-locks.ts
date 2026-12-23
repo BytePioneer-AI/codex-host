@@ -2,7 +2,7 @@ import { GroupWakeSuperseded } from "./group-native-turns.js";
 
 interface RoomControl {
   controls: number;
-  interrupt?: () => void;
+  interrupt?: (control: Promise<unknown>) => void;
 }
 
 type SteerResult = boolean | "unconfirmed";
@@ -29,7 +29,7 @@ export class GroupRoomLocks {
     if (mode === "control") {
       // Only preempt the wait. Stop/pause, like every other write, still owns its turn in the lock.
       room.controls++;
-      room.interrupt?.();
+      room.interrupt?.(result);
     }
     const clean = () => {
       if (mode === "control") room.controls--;
@@ -42,26 +42,45 @@ export class GroupRoomLocks {
     return result;
   }
 
-  /** Called under the room lock, after reserving the sequence and checking Turn ownership. */
+  /** The in-lock caller can return early, but Turn completion still needs the native receipt. */
   async steer(
     roomId: string,
     submit: (beforeSend: () => void) => Promise<SteerResult>,
+    releaseWait: () => void,
+    recoverRefusal: () => Promise<void>,
   ): Promise<SteerResult> {
     const room = this.#rooms.get(roomId);
     if (!room || room.controls > 0) return false;
-    const interrupted = Promise.withResolvers<SteerResult>();
+    const interrupted = Promise.withResolvers<{ control: Promise<unknown> }>();
     let sent = false;
-    const interrupt = () => interrupted.resolve(sent ? "unconfirmed" : false);
+    const interrupt = (control: Promise<unknown>) => interrupted.resolve({ control });
     room.interrupt = interrupt;
+    let receipt: Promise<SteerResult>;
+    let control: Promise<unknown>;
     try {
-      const receipt = submit(() => {
-        // An async capability check can outlive the lock. Never send a released reservation.
+      receipt = submit(() => {
+        // Capability checks and transport queues can outlive the lock.
         if (room.interrupt !== interrupt || room.controls > 0) throw new GroupWakeSuperseded();
         sent = true;
       });
-      return await Promise.race([receipt, interrupted.promise]);
+      const first = await Promise.race([receipt, interrupted.promise]);
+      if (typeof first !== "object") return first;
+      if (!sent) return false;
+      control = first.control;
     } finally {
       delete room.interrupt;
     }
+
+    releaseWait();
+    const result = await receipt;
+    if (result === false) {
+      // A failed control left the queue intact. Restore only an explicitly refused input.
+      try {
+        await control;
+      } catch {
+        await recoverRefusal();
+      }
+    }
+    return result;
   }
 }

@@ -445,6 +445,7 @@ class BrokerConnection {
     method: HarnessBrokerMethod,
     params: unknown,
     timeoutMs = HARNESS_BROKER_REQUEST_TIMEOUT_MS,
+    beforeSend?: () => void,
   ): Promise<unknown> {
     if (this.#closed) throw new Error("Aqua Harness broker connection is closed");
     const order = brokerRequestOrder(method, params);
@@ -458,9 +459,10 @@ class BrokerConnection {
     this.#requestCount += 1;
     try {
       // Queue time must not consume the request's timeout.
-      return await this.#requestQueue.run(order, () =>
-        this.#sendRequest(method, params, timeoutMs),
-      );
+      return await this.#requestQueue.run(order, () => {
+        beforeSend?.();
+        return this.#sendRequest(method, params, timeoutMs);
+      });
     } finally {
       this.#requestCount -= 1;
     }
@@ -741,6 +743,7 @@ class BrokeredHarnessSession implements HarnessSession {
       | PermissionModeSelectCompleted
     >
   > {
+    if (command.type === "turn.steer") return this.executeQueuedSteer(command);
     if (this.#closed)
       return { ok: false, error: unavailable("Aqua Harness broker Session is closed", false) };
     if (this.#faulted && command.type === "turn.start") {
@@ -748,31 +751,35 @@ class BrokeredHarnessSession implements HarnessSession {
       if (!recovered.ok) return recovered;
     }
     try {
-      // Older brokers validate strict command shapes. Their confirmed adapters always wait for
-      // admission and the Host still requires their live confirmedSteer capability.
-      if (
-        command.type === "turn.steer" &&
-        command.requireConfirmation &&
-        !this.#metadata.acceptsSteerConfirmation
-      ) {
-        const { requireConfirmation: _flag, ...legacy } = command;
-        command = legacy;
-      }
-      return parseHarnessResult(
-        await this.#request(
-          "session.execute",
-          { command },
-          command.type === "turn.steer" ? HARNESS_BROKER_STEER_TIMEOUT_MS : undefined,
-        ),
-      );
+      return parseHarnessResult(await this.#request("session.execute", { command }));
     } catch (error) {
-      // A missing reply does not prove native input was rejected. Do not invite stop-and-resend.
-      if (command.type === "turn.steer") throw error;
       return {
         ok: false,
         error: unavailable(error instanceof Error ? error.message : String(error)),
       };
     }
+  }
+
+  async executeQueuedSteer(
+    command: TurnSteerCommand,
+    beforeSend?: () => void,
+  ): Promise<HarnessResult<TurnSteerAccepted>> {
+    if (this.#closed)
+      return { ok: false, error: unavailable("Aqua Harness broker Session is closed", false) };
+    // Older brokers enforce strict command shapes and already wait for native admission.
+    if (command.requireConfirmation && !this.#metadata.acceptsSteerConfirmation) {
+      const { requireConfirmation: _flag, ...legacy } = command;
+      command = legacy;
+    }
+    // A missing reply after writing cannot be reported as a refusal or retried.
+    return parseHarnessResult(
+      await this.#request(
+        "session.execute",
+        { command },
+        HARNESS_BROKER_STEER_TIMEOUT_MS,
+        beforeSend,
+      ),
+    );
   }
 
   async close(): Promise<void> {
@@ -868,6 +875,7 @@ class BrokeredHarnessSession implements HarnessSession {
     method: HarnessBrokerMethod,
     extra: Record<string, unknown>,
     timeoutMs?: number,
+    beforeSend?: () => void,
   ): Promise<unknown> {
     return this.#connection.request(
       method,
@@ -877,6 +885,7 @@ class BrokeredHarnessSession implements HarnessSession {
         ...extra,
       },
       timeoutMs,
+      beforeSend,
     );
   }
 }

@@ -2381,6 +2381,74 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   ]);
 });
 
+it.each(["late acceptance", "refusal after failed stop"] as const)(
+  "reconciles an interrupted group steer (%s)",
+  async (scenario) => {
+    const { fixture, create, post, call, started, answer, read } = await setup();
+    fixture.adapter.supportsSteer = true;
+    const {
+      roomId,
+      members: [member],
+    } = await create([{ kind: "harness", harnessId: "pi", handle: "target" }]);
+    await post(roomId, "start", { mentionAll: true });
+    const turnId = await started(member!.threadId);
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<void>();
+    const rejected = scenario === "refusal after failed stop";
+    const session = fixture.adapter.sessions[0]!;
+    vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+      submitted.resolve();
+      await receipt.promise;
+      return rejected
+        ? {
+            ok: false as const,
+            error: { code: "unsupported" as const, message: "not taken", retryable: false },
+          }
+        : { ok: true as const, value: { accepted: true as const } };
+    });
+    try {
+      const pending = post(roomId, "@!target correction");
+      await submitted.promise;
+      if (rejected) {
+        const save = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+        vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementation(async (room) => {
+          if (room.relayPaused) throw new Error("failed to save stop");
+          return save(room);
+        });
+        await expect(call(GROUPS_STOP_METHOD, { roomId })).rejects.toThrow();
+      } else {
+        await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
+      }
+      const result = await pending;
+      expect(result.steerResults?.[0]?.status).toBe("unconfirmed");
+      receipt.resolve();
+      if (rejected) {
+        await vi.waitFor(async () => {
+          const { room } = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId }));
+          expect(room?.pendingWakes).toMatchObject([
+            { memberId: member!.memberId, triggerSeq: result.message.seq },
+          ]);
+          expect(room?.members[0]?.steeredSeqs ?? []).not.toContain(result.message.seq);
+        });
+        await answer(turnId, 0, GROUP_NO_REPLY_MARKER);
+        const next = await started(member!.threadId, turnId);
+        await answer(next, 0, GROUP_NO_REPLY_MARKER);
+        const snapshot = await session.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.turns[1]?.input[0]?.text).toContain("correction");
+      } else {
+        await answer(turnId, 0, "accepted correction");
+        await vi.waitFor(async () => {
+          const replies = (await read(roomId)).filter((m) => m.senderType === "agent");
+          expect(replies).toMatchObject([{ content: "accepted correction", sourceTurnId: turnId }]);
+        });
+      }
+    } finally {
+      receipt.resolve();
+    }
+  },
+);
+
 it("keeps image and submission-only corrections queued for a text-only external member", async () => {
   const { fixture, create, post, started, answer } = await setup();
   fixture.adapter.supportsSteer = true;

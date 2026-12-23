@@ -137,9 +137,9 @@ async function workingGroup(
   const turnId = activeTurns.get(threadId)!;
   const steer = (triggerSeq: number) =>
     host.steerWake({ roomId, memberId, triggerSeq, expectedTurnId: turnId });
-  const finish = () => {
+  const finish = (final: (inputs?: readonly string[]) => string = () => GROUP_NO_REPLY_MARKER) => {
     activeTurns.delete(threadId);
-    host.turnCompleted(threadId, turnId, () => GROUP_NO_REPLY_MARKER, { status: "completed" });
+    host.turnCompleted(threadId, turnId, final, { status: "completed" });
   };
   return {
     host,
@@ -268,9 +268,12 @@ it.each(["stop", "pause"] as const)(
   async (action) => {
     const submitted = Promise.withResolvers<void>();
     const receipt = Promise.withResolvers<boolean>();
+    let first = true;
     const { host, store, roomId, fromUser, steer, finish, delivered } = await workingGroup(
       (beforeSend) => {
         beforeSend();
+        if (!first) return Promise.resolve(true);
+        first = false;
         submitted.resolve();
         return receipt.promise;
       },
@@ -289,9 +292,19 @@ it.each(["stop", "pause"] as const)(
       expect((await control).room.pendingWakes ?? []).toEqual([]);
       expect(await pending).toBe("unconfirmed");
       expect((await store.getGroupRoom(roomId))?.members[1]?.steeredSeqs).toContain(2);
-      receipt.resolve(true);
+      if (action === "pause") await fromUser("@!target newer");
       await fromUser("next");
-      finish();
+      const recorded = Promise.withResolvers<readonly string[] | undefined>();
+      finish((inputs) => {
+        recorded.resolve(inputs);
+        return GROUP_NO_REPLY_MARKER;
+      });
+      receipt.resolve(true);
+      if (action === "pause")
+        expect(await recorded.promise).toEqual([
+          expect.stringContaining("correction"),
+          expect.stringContaining("newer"),
+        ]);
       await vi.waitFor(() => expect(delivered[1]?.context).toContain("next"));
       expect(delivered[1]?.context).not.toContain("correction");
     } finally {

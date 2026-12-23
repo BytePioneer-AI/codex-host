@@ -48,6 +48,7 @@ export interface NativeSteeringThread {
   pendingSteerProjections: Set<Promise<void>>;
   steeredTurnIds: Set<HostTurnId>;
   session: {
+    executeQueuedSteer?: HarnessSession["executeQueuedSteer"];
     execute(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>>;
   };
 }
@@ -199,20 +200,26 @@ export async function insertNativeSteer(
     },
   ];
   host.beforeExecute?.();
-  input.group?.beforeSend?.();
+  const beforeSend = input.group?.beforeSend;
+  const { session } = thread;
+  if (!session.executeQueuedSteer) beforeSend?.();
   const displayed: HostTextInput[] = [{ type: "text", text: restored }];
   const projectionDone = Promise.withResolvers<undefined>();
   thread.pendingSteerProjections.add(projectionDone.promise);
   try {
     let result: HarnessResult<TurnSteerAccepted>;
     try {
-      result = await thread.session.execute({
+      const command: TurnSteerCommand = {
         type: "turn.steer",
         turnId: input.turnId,
         input: steered,
         ...(input.group ? { requireConfirmation: true } : {}),
         ...(input.group?.imagePaths?.length ? { imagePaths: input.group.imagePaths } : {}),
-      });
+      };
+      result =
+        beforeSend && session.executeQueuedSteer
+          ? await session.executeQueuedSteer(command, beforeSend)
+          : await session.execute(command);
     } catch (error) {
       throw new ExternalSteerOutcomeUnknownError(error);
     }

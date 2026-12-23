@@ -98,6 +98,12 @@ import {
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { GroupRoomLocks } from "./group-room-locks.js";
+import {
+  GroupSteerReceipts,
+  reserveGroupSteer,
+  releaseGroupSteer,
+  unconfirmedSteerNotice,
+} from "./group-steer.js";
 import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
 import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
 import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
@@ -248,8 +254,7 @@ interface Flight {
   interrupted?: boolean;
   /** Direct 1:1 steering detaches a Turn. Confirmed in-room inputs keep its replies in the room. */
   steered?: boolean;
-  groupSteers?: string[];
-  steering?: Promise<boolean | "unconfirmed">;
+  steering?: GroupSteerReceipts;
   pendingSteerTurnIds?: Set<string>;
   early: Map<string, EarlyTurnCompletion>;
   completing?: boolean;
@@ -2098,72 +2103,63 @@ export class GroupRoomHost {
     }
   }
 
+  #restoreRefusedSteer(threadId: string, flight: Flight, wake: Wake, seq: number) {
+    const { roomId, memberId } = wake;
+    return this.#lock(roomId, async () => {
+      if (
+        this.#closed ||
+        flight.stopGeneration !== this.#stopGeneration(roomId) ||
+        flight.bindingGeneration !== this.#memberBindingGeneration(roomId, memberId)
+      )
+        return;
+      const target = await this.#eligible(threadId, wake);
+      if (
+        !target ||
+        target.member.lastDeliveredSeq >= seq ||
+        !releaseGroupSteer(target.member, seq)
+      )
+        return;
+      await this.#save(target.room);
+      // Older triggers, if any, were kept independently when the selected one was removed.
+      const { previous: _previous, ...trigger } = wake;
+      this.#enqueue(threadId, trigger);
+    });
+  }
+
   /** Called under the room lock. Only the selected message may skip the unread cursor. */
   async #trySteer(
     room: GroupRoom,
     member: GroupMember,
     message: GroupMessage,
+    wake: Wake,
     expectedTurnId?: string,
   ): Promise<GroupSteerStatus> {
     const flight = this.#steerableFlight(room.roomId, member);
-    const turnId = flight?.turnId;
     const { steerTurn } = this.options;
-    if (
-      !turnId ||
-      !steerTurn ||
-      (expectedTurnId !== undefined && expectedTurnId !== turnId) ||
-      Boolean(flight.isPrivate) !== (message.visibleToMemberIds !== undefined) ||
-      member.steeredSeqs?.includes(message.seq)
-    )
-      return "queued";
-    const { context, imagePaths, packedMessageCount } = packGroupContextWithImages(room, member, [
-      message,
-    ]);
-    if (packedMessageCount !== 1) return "queued";
-
-    // Reserve the sequence durably before handing input to a process that may execute it.
-    // A crash or a failed notice write after that point cannot replay it on the next wake.
-    const previous = member.steeredSeqs;
-    member.steeredSeqs = [...(previous ?? []), message.seq];
+    if (!flight || !steerTurn) return "queued";
+    const reserved = reserveGroupSteer(room, member, message, flight, expectedTurnId);
+    if (!reserved) return "queued";
+    const { turnId, context, imagePaths } = reserved;
     try {
       await this.#save(room);
     } catch (error) {
-      if (previous) member.steeredSeqs = previous;
-      else delete member.steeredSeqs;
+      releaseGroupSteer(member, message.seq);
       this.options.diagnose(error);
       return "queued";
     }
     if (this.#steerableFlight(room.roomId, member) === flight) {
-      // Completion can race the acknowledgement. Classify follow-ups only after it settles.
-      flight.steering = this.#locks
-        .steer(room.roomId, (beforeSend) =>
-          steerTurn(member, turnId, context, imagePaths, beforeSend),
-        )
-        .then((result) => {
-          if (result === true) (flight.groupSteers ??= []).push(context);
-          return result;
-        })
-        .catch((error: unknown) => {
-          this.options.diagnose(error);
-          return false;
-        });
-      const result = await flight.steering;
-      delete flight.steering;
+      const result = await (flight.steering ??= new GroupSteerReceipts()).send(
+        this.#locks,
+        room.roomId,
+        context,
+        (beforeSend) => steerTurn(member, turnId, context, imagePaths, beforeSend),
+        () => this.#restoreRefusedSteer(memberThreadKey(member), flight, wake, message.seq),
+        this.options.diagnose,
+      );
       if (result === true) return "inserted";
       if (result === "unconfirmed") {
         try {
-          await this.#append(room, {
-            senderType: "system",
-            content:
-              "Could not confirm delivery of #" +
-              message.seq +
-              " to " +
-              member.displayName +
-              ". Check the member's Turn before resending.",
-            mentionedMemberIds: [],
-            visibleToMemberIds: [member.memberId],
-            hopCount: 0,
-          });
+          await this.#append(room, unconfirmedSteerNotice(member, message.seq));
           await this.#save(room);
         } catch (error) {
           this.options.diagnose(error);
@@ -2172,8 +2168,7 @@ export class GroupRoomHost {
       }
     }
     // Only a proven non-delivery releases the reservation.
-    if (previous) member.steeredSeqs = previous;
-    else delete member.steeredSeqs;
+    releaseGroupSteer(member, message.seq);
     await this.#savePostedRoom(room);
     return "queued";
   }
@@ -2200,7 +2195,7 @@ export class GroupRoomHost {
       });
       const message = messages.find((m) => m.seq === triggerSeq);
       if (!message) return { room: this.#withRuntimeState(room), steered: false };
-      const status = await this.#trySteer(room, member, message, expectedTurnId);
+      const status = await this.#trySteer(room, member, message, wake, expectedTurnId);
       if (status !== "queued") {
         this.#clearPending(roomId, (current) => current === wake);
         if (wake.previous) this.#keepWake(threadId, wake.previous);
@@ -4081,22 +4076,7 @@ export class GroupRoomHost {
     }
     const steerResults: Array<{ memberId: string; status: GroupSteerStatus }> = [];
     for (const member of targets) {
-      if (steerIds.has(member.memberId)) {
-        // If a wake already exists, a failed steer merely merges with it. Only an
-        // additional delivery costs another slot. With no spare slot, keep the wake.
-        const extra = sender && maxAgentHops > 0 && !needsWake(member);
-        const used = this.#relayBudgets.get(budgetKey) ?? 0;
-        const status =
-          extra && used >= maxAgentHops
-            ? "queued"
-            : await this.#trySteer(room, member, message, input.steer?.expectedTurnId);
-        steerResults.push({ memberId: member.memberId, status });
-        if (status !== "queued") {
-          if (extra) this.#recordRelayBudget(budgetKey, used + 1);
-          continue;
-        }
-      }
-      this.#enqueue(memberThreadKey(member), {
+      const wake: Wake = {
         roomId: room.roomId,
         memberId: member.memberId,
         ...(sender ? { senderMemberId: sender.memberId } : {}),
@@ -4105,7 +4085,23 @@ export class GroupRoomHost {
         relayGeneration,
         triggerSeq: message.seq,
         ...(isPrivateUserMessage ? { private: true } : {}),
-      });
+      };
+      if (steerIds.has(member.memberId)) {
+        // If a wake already exists, a failed steer merely merges with it. Only an
+        // additional delivery costs another slot. With no spare slot, keep the wake.
+        const extra = sender && maxAgentHops > 0 && !needsWake(member);
+        const used = this.#relayBudgets.get(budgetKey) ?? 0;
+        const status =
+          extra && used >= maxAgentHops
+            ? "queued"
+            : await this.#trySteer(room, member, message, wake, input.steer?.expectedTurnId);
+        steerResults.push({ memberId: member.memberId, status });
+        if (status !== "queued") {
+          if (extra) this.#recordRelayBudget(budgetKey, used + 1);
+          continue;
+        }
+      }
+      this.#enqueue(memberThreadKey(member), wake);
     }
     return {
       room: this.#withRuntimeState(steerResults.length ? room : saved),
@@ -5321,8 +5317,7 @@ export class GroupRoomHost {
       emit(!hasCliPost);
       return;
     }
-    if (flight.steering) await flight.steering;
-    const raw = await finalText(flight.groupSteers);
+    const raw = await finalText(await flight.steering?.confirmed());
     const primary = typeof raw === "string" ? raw : raw?.text;
     const commentaryFallback = typeof raw === "string" ? undefined : raw?.commentaryFallback;
     const trailingNoReply = typeof raw === "string" ? false : raw?.trailingNoReply === true;

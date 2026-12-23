@@ -1380,7 +1380,7 @@ describe("local Codex read-only identity startup", () => {
       expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
         expect.objectContaining({
           stockCodexPath: newFiles.executable,
-          arguments: ["-c", "features.code_mode_host=true", "app-server"],
+          arguments: ["app-server"],
           environment: expect.objectContaining({ BROWSER_USE_ACCESS_PIPE_PATH: "upgraded-pipe" }),
         }),
       );

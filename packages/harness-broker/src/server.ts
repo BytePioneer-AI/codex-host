@@ -56,6 +56,7 @@ import {
   sessionCommandExecuteParamsSchema,
   sessionExecuteParamsSchema,
   sessionParamsSchema,
+  sessionReadCapabilitiesParamsSchema,
   subagentReadSnapshotSchema,
 } from "./validation.js";
 
@@ -1177,8 +1178,13 @@ export async function startHarnessBrokerServer(input: {
         return result;
       }
       if (request.method === "session.readCapabilities") {
-        const session = requireSession(request.params).session;
-        return session.readCapabilities ? session.readCapabilities() : session.capabilities;
+        const params = sessionReadCapabilitiesParamsSchema.parse(request.params);
+        const { session } = requireSession(params);
+        return session.readCapabilities
+          ? session.readCapabilities(
+              params.requireConfirmation ? { requireConfirmation: true } : undefined,
+            )
+          : session.capabilities;
       }
       if (request.method === "session.readBackgroundWork") {
         return requireSession(request.params).session.hasBackgroundWork?.() ?? false;

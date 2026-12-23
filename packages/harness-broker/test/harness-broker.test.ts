@@ -1409,6 +1409,21 @@ describe("macOS Aqua Harness broker", () => {
         steer: true,
         confirmedSteer: "textAndImages",
       });
+      // A legacy capability read must stay distinct from one advertising receipt support.
+      delete session.capabilities.confirmedSteer;
+      Object.assign(session, {
+        readCapabilities: async (options?: { requireConfirmation?: true }) => ({
+          ...session.capabilities,
+          ...(options?.requireConfirmation ? { confirmedSteer: "textAndImages" } : {}),
+        }),
+      });
+      expect((await opened.value.readCapabilities?.())?.confirmedSteer).toBeUndefined();
+      await expect(
+        opened.value.readCapabilities?.({ requireConfirmation: true }),
+      ).resolves.toMatchObject({
+        confirmedSteer: "textAndImages",
+      });
+      expect((await opened.value.readCapabilities?.())?.confirmedSteer).toBeUndefined();
       const turnId = hostTurnIdSchema.parse("broker-steer-turn");
       await expect(
         opened.value.execute({

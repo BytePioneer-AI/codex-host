@@ -709,11 +709,18 @@ class BrokeredHarnessSession implements HarnessSession {
     });
   }
 
-  async readCapabilities(): Promise<HarnessSessionCapabilities> {
+  async readCapabilities(
+    options?: Pick<TurnSteerCommand, "requireConfirmation">,
+  ): Promise<HarnessSessionCapabilities> {
     // Older brokers cannot revalidate a live steer capability; keep stop-then-start there.
     if (!this.#metadata.readCapabilities) return { ...this.capabilities, steer: false };
     return harnessSessionCapabilitiesSchema.parse(
-      await this.#request("session.readCapabilities", {}),
+      await this.#request(
+        "session.readCapabilities",
+        this.#metadata.acceptsSteerConfirmation && options?.requireConfirmation === true
+          ? { requireConfirmation: true }
+          : {},
+      ),
     );
   }
 

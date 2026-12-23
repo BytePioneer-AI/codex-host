@@ -83,7 +83,7 @@ export async function canConfirmGroupSteer(
   hasImages: boolean,
 ): Promise<boolean> {
   const capabilities = thread.session.readCapabilities
-    ? await thread.session.readCapabilities()
+    ? await thread.session.readCapabilities({ requireConfirmation: true })
     : thread.session.capabilities;
   return (
     capabilities.steer === true &&

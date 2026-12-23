@@ -34,7 +34,7 @@
     "crates/platform/src/installation.rs": 1998,
     "crates/platform/src/process.rs": 2153,
     "crates/shim/src/lib.rs": 1744,
-    "packages/adapters/antigravity/src/antigravity-adapter.ts": 3492,
+    "packages/adapters/antigravity/src/antigravity-adapter.ts": 3486,
     "packages/adapters/claude-code/src/claude-code-adapter.ts": 4500,
     "packages/adapters/claude-code/src/sdk-transport.ts": 1859,
     "packages/adapters/deepseek-harness/src/modern/deepseek-harness-adapter.ts": 1688,

@@ -5272,6 +5272,16 @@ describe("Antigravity idle wake Turns", () => {
   it("requires a fresh native user step for a confirmed steer, even for repeated text", async () => {
     const { session, transport, outputs, db } = await setup();
     try {
+      // Legacy Hosts read the cached property or query without requesting a receipt.
+      expect(session.capabilities.confirmedSteer).toBeUndefined();
+      expect((await session.readCapabilities?.())?.confirmedSteer).toBeUndefined();
+      await expect(
+        session.readCapabilities?.({ requireConfirmation: true }),
+      ).resolves.toMatchObject({
+        steer: true,
+        confirmedSteer: "text",
+      });
+      expect((await session.readCapabilities?.())?.confirmedSteer).toBeUndefined();
       const steer = session.execute({
         type: "turn.steer",
         turnId: turnId("t1"),
@@ -5281,7 +5291,6 @@ describe("Antigravity idle wake Turns", () => {
       transport.result.resolve({ stopReason: "end_turn" });
       // Neither the pre-existing "hello" nor the end of the superseded prompt is a receipt.
       expect(await Promise.race([steer, setImmediate("pending")])).toBe("pending");
-      expect(session.capabilities.confirmedSteer).toBe("text");
       userStep(db, 2, "hello", "steered");
       await expect(steer).resolves.toEqual({ ok: true, value: { accepted: true } });
       required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });

@@ -715,9 +715,12 @@ export interface HarnessSession {
   /**
    * Fresh capabilities for transports whose synchronous property is only an open-time snapshot.
    * Direct Adapters may omit this and expose live capabilities through the property instead.
+   * Only offer opt-in steer receipts if the caller will set requireConfirmation on the command.
    * A read is advisory: turn.steer must recheck admission before handing input to the Harness.
    */
-  readCapabilities?(): Promise<HarnessSessionCapabilities>;
+  readCapabilities?(
+    options?: Pick<TurnSteerCommand, "requireConfirmation">,
+  ): Promise<HarnessSessionCapabilities>;
   /**
    * Catalog that contains this Session's effective Model. Thread inspection uses it
    * when that Model is more specific than the Adapter's separate inspection catalog.

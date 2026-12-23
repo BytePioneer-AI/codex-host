@@ -221,6 +221,10 @@ export const sessionParamsSchema = z
   .object({ sessionId: z.string().uuid(), sessionGeneration: z.number().int().positive() })
   .strict();
 
+export const sessionReadCapabilitiesParamsSchema = sessionParamsSchema.extend({
+  requireConfirmation: z.literal(true).optional(),
+});
+
 export const sessionExecuteParamsSchema = sessionParamsSchema.extend({
   command: brokerHostCommandSchema,
 });

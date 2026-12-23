@@ -454,11 +454,10 @@ export class AntigravitySession implements HarnessSession {
   readonly capabilities: HarnessSessionCapabilities = ((session: AntigravitySession) => ({
     ...antigravitySessionCapabilities,
     nativeAutoTitle: true,
-    confirmedSteer: "text" as const,
     // Read live: agy acp (>= 1.5.0) accepts concurrent session/prompt steering only while
     // a prompt is submitted and not yet cancelled or responded.
     get steer(): boolean {
-      return session.#canSteer();
+      return session.#steerTarget() !== undefined;
     },
   }))(this);
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
@@ -1575,19 +1574,20 @@ export class AntigravitySession implements HarnessSession {
       return { ok: false, error: normalizeAntigravityError(error) };
     }
   }
-  #canSteer(): boolean {
+  async readCapabilities(
+    options?: Pick<TurnSteerCommand, "requireConfirmation">,
+  ): Promise<HarnessSessionCapabilities> {
+    // Older Hosts never request a receipt on turn.steer. Do not promise one on a plain read.
+    if (options?.requireConfirmation !== true) return this.capabilities;
+    return { ...this.capabilities, confirmedSteer: "text" };
+  }
+  #steerTarget() {
     const turn = this.#active;
-    return (
-      !this.#closed &&
-      !this.#faulted &&
-      !!this.#transport &&
-      !this.#transport.isClosed &&
-      !!turn &&
-      !turn.ended &&
-      !turn.cancelled &&
-      turn.promptPhase === "submitted" &&
-      !!turn.promptChain
-    );
+    const transport = this.#transport;
+    if (this.#closed || this.#faulted || !transport || transport.isClosed) return undefined;
+    if (!turn?.promptChain || turn.ended || turn.cancelled || turn.promptPhase !== "submitted")
+      return undefined;
+    return { turn, transport, chain: turn.promptChain };
   }
   async #steerTurn(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>> {
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
@@ -1597,16 +1597,10 @@ export class AntigravitySession implements HarnessSession {
       !command.input.some((part) => typeof part.text === "string" && part.text.trim())
     )
       return err("invalidRequest", "Prompt and Turn ID must not be empty");
-    const turn = this.#active;
-    const transport = this.#transport;
-    if (
-      !this.#canSteer() ||
-      !turn ||
-      !transport ||
-      !turn.promptChain ||
-      turn.turnId !== command.turnId
-    )
+    const target = this.#steerTarget();
+    if (!target || target.turn.turnId !== command.turnId)
       return err("invalidState", "Antigravity steer target is not accepting input");
+    const { turn, transport, chain } = target;
     const parts = promptParts(command);
     const receipt =
       command.requireConfirmation &&
@@ -1623,7 +1617,7 @@ export class AntigravitySession implements HarnessSession {
     // Only a synchronous refusal is safe to replay. After handoff an unknown receipt must
     // reject rather than returning a Harness failure (which means the input was not taken).
     void steered.catch(() => undefined);
-    turn.promptChain.push(steered);
+    chain.push(steered);
     turn.steered = true;
     turn.lastSubmittedAtMs = submittedAtMs;
     turn.expectedInputs = (turn.expectedInputs ?? 0) + 1;

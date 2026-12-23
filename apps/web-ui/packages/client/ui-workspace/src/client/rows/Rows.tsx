@@ -46,6 +46,8 @@ import type { GroupNode, SearchResultNode, SessionNode } from "../tree.ts";
 import { effectiveThreadDescendantCount } from "../thread-tree.ts";
 import {
   THREAD_REFERENCE_MIME,
+  beginThreadReferenceDrag,
+  clearThreadReferenceDrag,
   threadReferenceInsert,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
@@ -1039,12 +1041,23 @@ export const SessionNodeItem = memo(
                     ? node.id
                     : threadReferenceInsert(reference).clipboardText,
                 );
-                if (reference !== undefined)
+                if (reference !== undefined) {
                   e.dataTransfer.setData(THREAD_REFERENCE_MIME, JSON.stringify(reference));
+                  beginThreadReferenceDrag(reference, e.currentTarget);
+                } else {
+                  clearThreadReferenceDrag();
+                }
                 if (reorderable) drag?.start();
               }
         }
-        onDragEnd={!draggable ? undefined : (e) => drag?.end(e.dataTransfer.dropEffect === "copy")}
+        onDragEnd={
+          !draggable
+            ? undefined
+            : (e) => {
+                clearThreadReferenceDrag();
+                drag?.end(e.dataTransfer.dropEffect === "copy");
+              }
+        }
         onDragOver={
           drag === undefined
             ? undefined
@@ -1064,6 +1077,7 @@ export const SessionNodeItem = memo(
                 if (e.dataTransfer.dropEffect === "copy") return;
                 e.preventDefault();
                 e.stopPropagation();
+                clearThreadReferenceDrag();
                 drag.drop(rowHalf(e), e.dataTransfer.dropEffect);
               }
         }

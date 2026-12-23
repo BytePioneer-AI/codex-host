@@ -227,18 +227,18 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .hoverHostDot {
-  --ch-peer-dot-color: #7bb0f8;
+  --ch-peer-dot-color: var(--dsw-alias-state-business-primary);
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #94a3b8;
+  background: var(--dsw-alias-label-tertiary);
   opacity: 0.55;
 }
 
@@ -248,7 +248,7 @@
 }
 
 .hoverHostDot[data-state="connecting"] {
-  background: #e0ae58;
+  background: var(--dsw-alias-state-warn-primary);
   opacity: 0.9;
 }
 
@@ -792,16 +792,13 @@
 
 .time {
   flex: none;
-  font-size: 11px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
   font-weight: 400;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--dsw-alias-label-tertiary);
-  transition:
-    opacity 140ms ease,
-    max-width 140ms ease,
-    margin 140ms ease;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .timeStatus {
@@ -943,36 +940,16 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  /* Keep desktop row trailing edges airy at rest: hide pure timestamps until hover/focus-within,
-     while preserving compact status/unread dots (.timeStatus). */
-  .sessionRow:not([data-hovered="true"]):not(:focus-within):not(.menuOpen)
-    .time:not(.timeStatus):not(:has([data-host-id])) {
-    max-width: 0;
-    opacity: 0;
-    overflow: hidden;
-    margin: 0;
-    pointer-events: none;
-  }
-
-  .sessionRow:is([data-hovered="true"], :focus-within, .menuOpen)
-    .time:not(.timeStatus):not(:has([data-host-id])) {
-    max-width: 56px;
-    opacity: 0.78;
-    pointer-events: none;
-  }
-
-  .sessionRow:not(.disabledMember):is([data-hovered="true"], :focus-within, .menuOpen)
-    .time:not(.timeStatus) {
-    margin-inline-end: 54px;
-  }
-
+  /* Hide trailing timestamps, status dots, and host badges whenever hover/focus/menu
+     actions take the trailing edge, so timestamps stay crisp at rest and yield completely
+     to the action strip without colliding. */
   .sessionRow:not(.disabledMember):is(
       [data-hovered="true"],
       :focus-visible,
       :has(:focus-visible),
       .menuOpen
     )
-    :is(.timeStatus, .hostBadge) {
+    :is(.time, .hostBadge) {
     opacity: 0;
     pointer-events: none;
   }
@@ -1145,7 +1122,7 @@
   bottom: -7px;
 }
 
-/* Hover-card body (figma 169:16903): dark surface, fixed colors both themes. */
+/* Hover-card body: follows active Light/Dark theme tokens. */
 .hoverContent {
   display: flex;
   flex-direction: column;
@@ -1153,32 +1130,34 @@
 }
 
 .hoverTitle {
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: 500;
   line-height: 20px;
-  color: #ffffff;
+  color: var(--dsw-alias-label-primary);
   overflow-wrap: break-word;
 }
 
 .hoverPath {
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--dsw-alias-label-secondary);
   word-break: break-all;
 }
 
 .hoverTime {
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
-  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .hoverStatus {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 20px;
-  color: rgba(255, 255, 255, 0.58);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* Archive glyph rides the status row's text color; slight inset aligns it with the 6px status dots. */

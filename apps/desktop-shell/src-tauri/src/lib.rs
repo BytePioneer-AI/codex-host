@@ -257,7 +257,7 @@ impl View {
 }
 
 #[cfg(target_os = "macos")]
-struct TrafficLightGuard(*mut std::ffi::c_void);
+pub(crate) struct TrafficLightGuard(*mut std::ffi::c_void);
 
 #[cfg(target_os = "macos")]
 unsafe impl Send for TrafficLightGuard {}
@@ -276,7 +276,9 @@ impl Drop for TrafficLightGuard {
 }
 
 #[cfg(target_os = "macos")]
-fn install_macos_traffic_lights(window: &tauri::WebviewWindow) -> Option<TrafficLightGuard> {
+pub(crate) fn install_macos_traffic_lights(
+    window: &tauri::WebviewWindow,
+) -> Option<TrafficLightGuard> {
     unsafe extern "C" {
         fn codexhost_macos_install_traffic_lights(
             ns_window_ptr: *mut std::ffi::c_void,
@@ -476,6 +478,8 @@ struct Shell {
     occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
     #[cfg(target_os = "macos")]
     traffic_lights_guard: Mutex<Option<TrafficLightGuard>>,
+    #[cfg(target_os = "macos")]
+    session_traffic_lights_guards: Mutex<HashMap<String, TrafficLightGuard>>,
     #[cfg(target_os = "macos")]
     navigation_failure_guard: Mutex<Option<NavigationFailureGuard>>,
     theme: Mutex<Option<Theme>>,
@@ -1259,6 +1263,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         view.installed_home_origin = origin.clone();
         origin
     };
+    let initial_theme = *shell.theme.lock().unwrap();
     #[cfg(target_os = "macos")]
     let drop_path = shell.drop_path.clone();
 
@@ -1266,7 +1271,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     let navigation_app = app.clone();
     let page_load_app = app.clone();
     let permission_app = app.clone();
-    let builder = WebviewWindowBuilder::new(
+    let mut builder = WebviewWindowBuilder::new(
         app,
         MAIN,
         WebviewUrl::App(initial_path.trim_start_matches('/').into()),
@@ -1284,12 +1289,19 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         initial_home_origin.as_deref(),
         &home_origin_nonce,
     ));
+    if let Some(theme) = initial_theme {
+        builder = builder.theme(Some(theme));
+    }
     #[cfg(target_os = "windows")]
-    let builder = builder.decorations(false).shadow(true);
+    {
+        builder = builder.decorations(false).shadow(true);
+    }
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
     let window = builder
         .on_permission_request(move |_, kind| {
             let shell = permission_app.state::<Shell>();
@@ -1794,6 +1806,15 @@ fn window_toggle_maximize(
 fn window_close(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<(), String> {
     require_window_chrome_window(&webview, &shell)?;
     webview.window().close().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn window_allow_foreground(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    require_live_web_window(&webview, &shell)?;
+    Ok(codexhost_platform::allow_set_foreground_any())
 }
 
 fn parse_window_theme(theme: &str) -> Result<Option<Theme>, String> {
@@ -2512,6 +2533,7 @@ async fn open_codex_desktop(
     shell: State<'_, Shell>,
 ) -> Result<(), String> {
     require_live_web_window(&webview, &shell)?;
+    let _ = codexhost_platform::allow_set_foreground_any();
     launcher_action(shell.launcher.clone(), Launcher::open_codex).await
 }
 
@@ -2767,6 +2789,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             traffic_lights_guard: Mutex::new(None),
             #[cfg(target_os = "macos")]
+            session_traffic_lights_guards: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "macos")]
             navigation_failure_guard: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
@@ -2792,6 +2816,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_toggle_maximize,
             window_close,
             window_open_session,
+            window_allow_foreground,
             window_set_theme,
             window_chrome_state,
             context_menu::show_page_menu,
@@ -2836,12 +2861,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if matches!(event, WindowEvent::Destroyed) {
                     let app = window.app_handle();
                     if session_window::is_session_window_label(window.label()) {
-                        app.state::<Shell>()
+                        let shell = app.state::<Shell>();
+                        shell
                             .view
                             .lock()
                             .unwrap()
                             .session_origins
                             .remove(window.label());
+                        #[cfg(target_os = "macos")]
+                        {
+                            shell
+                                .session_traffic_lights_guards
+                                .lock()
+                                .unwrap()
+                                .remove(window.label());
+                        }
                         context_menu::remove(app, window.label());
                         release_shortcut_recording_for_window(app, window.label());
                     }
@@ -3018,6 +3052,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     *shell.occlusion_observer.lock().unwrap() = None;
                     *shell.traffic_lights_guard.lock().unwrap() = None;
+                    shell.session_traffic_lights_guards.lock().unwrap().clear();
                     *shell.navigation_failure_guard.lock().unwrap() = None;
                 }
                 shell.view.lock().unwrap().idle.cancel();
@@ -3304,6 +3339,74 @@ mod tests {
         assert!(ua.contains("Windows NT"));
         #[cfg(target_os = "linux")]
         assert!(ua.contains("Linux"));
+    }
+
+    #[test]
+    fn declares_windows_foreground_handoff_only_for_local_loopback_web_ui() {
+        use std::str::FromStr;
+        use tauri::utils::acl::RemoteUrlPattern;
+
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/window-foreground.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-window-allow-foreground"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        let patterns: Vec<RemoteUrlPattern> = capabilities["remote"]["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| RemoteUrlPattern::from_str(url.as_str().unwrap()).unwrap())
+            .collect();
+        for allowed in [
+            "http://127.0.0.1:4400/",
+            "http://localhost:4400/",
+            "http://[::1]:4400/",
+        ] {
+            let url = Url::parse(allowed).unwrap();
+            assert!(
+                patterns.iter().any(|pattern| pattern.test(&url)),
+                "window-foreground must authorize {allowed}"
+            );
+        }
+        for denied in [
+            "https://peer.example/",
+            "http://peer.example:4400/",
+            "http://evil.example:4400/",
+        ] {
+            let url = Url::parse(denied).unwrap();
+            assert!(
+                !patterns.iter().any(|pattern| pattern.test(&url)),
+                "window-foreground must not authorize {denied}"
+            );
+        }
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "window-foreground"),
+            "tauri.conf.json must enable the window-foreground capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"window_allow_foreground\""),
+            "window_allow_foreground must be listed for the generated permission"
+        );
+        let init_script = include_str!("init_script.js");
+        assert!(
+            init_script.contains("allowForeground: () => invoke(\"window_allow_foreground\")")
+                && init_script.contains("setWindowsBridge(true);"),
+            "init_script.js must expose allowForeground on window.__codexhostWindows for local Web UI"
+        );
+        assert!(
+            init_script.contains("setWindowsBridge(false);"),
+            "init_script.js must strip allowForeground from window.__codexhostWindows on remote origin transitions"
+        );
     }
 
     #[test]

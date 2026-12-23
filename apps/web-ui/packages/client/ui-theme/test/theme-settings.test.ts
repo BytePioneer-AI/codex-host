@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import Schema from "@deepseek-ai/schemastery";
 
 import { bootThemeInjections } from "../src/boot-theme.ts";
+import { installThemeStyles } from "../src/client/styles.ts";
 import {
   ACCENT_COLOR_PRESETS,
   buildCodeFontFamilyStack,
@@ -70,9 +71,16 @@ describe("ui-theme font settings", () => {
     );
     expect(buildUiFontFamilyStack("")).toBeUndefined();
     expect(buildCodeFontFamilyStack("   ")).toBeUndefined();
+    expect(DEFAULT_UI_FONT_STACK).toContain('"Segoe UI Variable"');
+    expect(DEFAULT_UI_FONT_STACK).toContain('"Segoe UI"');
     expect(DEFAULT_UI_FONT_STACK).toContain('"PingFang SC"');
+    expect(DEFAULT_UI_FONT_STACK).toContain('"Microsoft YaHei UI"');
     expect(DEFAULT_UI_FONT_STACK).toContain('"Microsoft YaHei"');
+    expect(DEFAULT_CODE_FONT_STACK.startsWith('"JetBrains Mono",')).toBe(true);
+    expect(DEFAULT_CODE_FONT_STACK).toContain('"Cascadia Mono"');
+    expect(DEFAULT_CODE_FONT_STACK).toContain("Consolas");
     expect(DEFAULT_CODE_FONT_STACK).toContain('"PingFang SC"');
+    expect(DEFAULT_CODE_FONT_STACK).toContain('"Microsoft YaHei UI"');
     expect(DEFAULT_CODE_FONT_STACK).toContain('"Microsoft YaHei"');
   });
 
@@ -215,6 +223,7 @@ describe("ui-theme font settings", () => {
     const defaultScript = bootThemeInjections("dark", 15)[1]?.text ?? "";
     expect(defaultScript).not.toContain("--dsw-font-family");
     expect(defaultScript).not.toContain("--dsh-ui-font-family");
+    expect(defaultScript).not.toContain("--dsw-font-mono");
     expect(defaultScript).not.toContain("--ds-font-family-code");
     expect(defaultScript).not.toContain("dshAccentColor");
 
@@ -223,6 +232,7 @@ describe("ui-theme font settings", () => {
     expect(customScript).toContain("--dsw-font-family");
     expect(customScript).toContain("--dsh-ui-font-family");
     expect(customScript).toContain('\\"Maple Mono\\"');
+    expect(customScript).toContain("--dsw-font-mono");
     expect(customScript).toContain("--ds-font-family-code");
     expect(customScript).toContain('\\"JetBrains Mono\\"');
     expect(customScript).toContain("dshAccentColor");
@@ -236,5 +246,27 @@ describe("ui-theme font settings", () => {
     expect(unsafeScript).not.toContain("--dsh-ui-font-family");
     expect(unsafeScript).not.toContain("--ds-font-family-code");
     expect(unsafeScript.toLowerCase()).not.toContain("</script");
+  });
+
+  it("does not stamp darwin as win32 when installing theme styles", () => {
+    const attrs = new Map<string, string>();
+    vi.stubGlobal("document", {
+      documentElement: {
+        hasAttribute: (name: string) => attrs.has(name),
+        setAttribute: (name: string, value: string) => {
+          attrs.set(name, value);
+        },
+      },
+    });
+    vi.stubGlobal("navigator", {
+      platform: "darwin",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    });
+    try {
+      installThemeStyles({} as never);
+      expect(attrs.has("data-platform")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

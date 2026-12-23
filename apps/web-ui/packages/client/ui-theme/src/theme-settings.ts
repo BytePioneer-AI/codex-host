@@ -399,6 +399,9 @@ export const UI_FONT_VARIABLE = "--dsw-font-family";
  */
 export const UI_FONT_OVERRIDE_VARIABLE = "--dsh-ui-font-family";
 
+/** CSS custom property carrying the canonical monospace / code font stack. */
+export const MONO_FONT_VARIABLE = "--dsw-font-mono";
+
 /** CSS custom property carrying the code font stack. */
 export const CODE_FONT_VARIABLE = "--ds-font-family-code";
 
@@ -436,11 +439,11 @@ export const FONT_NAME_PATTERN = /^[^\u0000-\u001f\u007f;{},\\"'><]*$/u;
 
 /** Built-in interface font fallback stack (mirrors styles/base.css). */
 export const DEFAULT_UI_FONT_STACK =
-  '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif';
+  '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif';
 
 /** Built-in code font fallback stack (mirrors styles/base.css, preserves CJK fallback). */
 export const DEFAULT_CODE_FONT_STACK =
-  '"SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei"';
+  '"JetBrains Mono", "Cascadia Mono", Consolas, "SF Mono", "SFMono-Regular", Menlo, "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei"';
 
 /** Durable theme section shared by the Host schema and the browser scope. */
 export interface ThemeSettings {

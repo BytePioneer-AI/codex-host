@@ -81,7 +81,13 @@ import type { RoleStore } from "./role-store.js";
 type ResolvedStart = DelegationStartInput & { harnessId: RoutedHarnessId };
 
 const IMPLICIT_DEDUPLICATION_MS = 30_000;
-const NATIVE_REF_TIMEOUT_MS = 10_000;
+/**
+ * Wait budget for a deferred-identity external Harness to persist its native
+ * Session reference after cold-starting (process spawn + ACP initialize +
+ * session/new + model/thinking/mode configuration). Aligns with ACP adapters'
+ * 30 s command timeout so cold starts do not abort prematurely at 10 s.
+ */
+export const DEFAULT_NATIVE_REF_TIMEOUT_MS = 30_000;
 
 type ParentMetadata = {
   cwd?: string;
@@ -327,6 +333,7 @@ export class HarnessDelegationCoordinator {
   readonly #externalQueueWaiting: (thread: ExternalThread) => boolean;
   readonly #externalThreadActive: (thread: ExternalThread) => boolean;
   readonly #pendingQuestions: (threadId: string) => DelegationPendingQuestion[];
+  readonly #nativeRefTimeoutMs: number;
   readonly #requestDigests = new Map<
     string,
     { targetHarnessId: ExternalHarnessId; digests: Set<string> }
@@ -401,6 +408,7 @@ export class HarnessDelegationCoordinator {
     externalQueueWaiting(thread: ExternalThread): boolean;
     externalThreadActive?: (thread: ExternalThread) => boolean;
     pendingQuestions(threadId: string): DelegationPendingQuestion[];
+    nativeRefTimeoutMs?: number;
   }) {
     this.#adapters = input.adapters;
     this.#environment = input.environment;
@@ -432,6 +440,7 @@ export class HarnessDelegationCoordinator {
     this.#externalQueueWaiting = input.externalQueueWaiting;
     this.#externalThreadActive = input.externalThreadActive ?? input.externalThreadBusy;
     this.#pendingQuestions = input.pendingQuestions;
+    this.#nativeRefTimeoutMs = input.nativeRefTimeoutMs ?? DEFAULT_NATIVE_REF_TIMEOUT_MS;
   }
 
   async listHarnesses(): Promise<HarnessListResult> {
@@ -755,7 +764,7 @@ export class HarnessDelegationCoordinator {
         const beforeRevision = thread.stateObserver.revision;
         await this.#startExternalTurn(thread, input.task, turnId, input.sourceHostId);
         if (!thread.record.nativeSessionRef) {
-          const deadline = Date.now() + NATIVE_REF_TIMEOUT_MS;
+          const deadline = Date.now() + this.#nativeRefTimeoutMs;
           let revision = beforeRevision;
           while (!thread.record.nativeSessionRef) {
             const remaining = deadline - Date.now();

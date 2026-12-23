@@ -500,8 +500,6 @@ export function createCodexEngineVersions(
           statusText.textContent = session.actionError ?? messages.harnessVersionFailed;
         } else if (kind === "updated") {
           statusText.textContent = messages.codexEngine.updated;
-        } else if (isDesktop) {
-          statusText.textContent = messages.codexEngine.desktopManagedNote;
         } else if (isHomebrew) {
           statusText.textContent = messages.codexEngine.homebrewManualNote;
         } else if (state && !state.canUpdate) {
@@ -509,6 +507,7 @@ export function createCodexEngineVersions(
         } else {
           statusText.textContent = "";
         }
+        statusText.hidden = statusText.textContent.length === 0;
 
         const nextActions: HTMLElement[] = [];
         if (isNpmCli && state?.canUpdate) {

@@ -2777,7 +2777,7 @@
   padding: 8px 0 0;
   border: 0;
   --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke);
-  border-radius: var(--dsw-radius-panel);
+  border-radius: var(--radius-composer, var(--dsw-radius-composer));
   corner-shape: round;
   background: var(--dsw-specific-input-major);
   box-shadow: var(--dsw-elevation-composer);

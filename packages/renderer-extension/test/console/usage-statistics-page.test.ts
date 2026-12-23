@@ -766,6 +766,51 @@ describe("usage statistics page performance & lifecycle", () => {
     }
   });
 
+  it("closes only the receipt dialog on Escape without closing an outer settings modal listener", async () => {
+    const outerEscape = vi.fn();
+    // Simulate Web SettingsRoot/useModalLayer, which registers a bubble listener before the page mounts.
+    document.addEventListener("keydown", outerEscape);
+    const request: RendererUsageStatisticsRequest = async (method) => {
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+      return makeResult({ totals: totals(2, 4) });
+    };
+
+    const { content, dispose } = mountPage(request);
+    try {
+      await flushMicrotasks();
+      const receiptBtn = content.querySelector<HTMLButtonElement>(
+        '[data-usage-receipt-trigger="period"]',
+      )!;
+      const dialog = content.querySelector<HTMLDialogElement>("dialog.console-receipt-dialog")!;
+      receiptBtn.click();
+      expect(dialog.hasAttribute("open")).toBe(true);
+
+      const firstEscape = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      });
+      dialog.dispatchEvent(firstEscape);
+      expect(firstEscape.defaultPrevented).toBe(true);
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(outerEscape).not.toHaveBeenCalled();
+
+      // Once the receipt is closed, a subsequent Escape reaches the outer settings modal.
+      const secondEscape = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      });
+      dialog.dispatchEvent(secondEscape);
+      expect(outerEscape).toHaveBeenCalledTimes(1);
+    } finally {
+      document.removeEventListener("keydown", outerEscape);
+      dispose();
+    }
+  });
+
   it("keeps the query and progress when an older Host rejects waiting for a refresh", async () => {
     vi.useFakeTimers();
     let initial: UsageStatisticsParams | undefined;

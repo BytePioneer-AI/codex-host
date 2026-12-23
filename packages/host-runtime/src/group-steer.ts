@@ -24,7 +24,13 @@ export function reserveGroupSteer(
   ]);
   if (packedMessageCount !== 1) return;
   member.steeredSeqs = [...(member.steeredSeqs ?? []), message.seq];
-  return { turnId, context, imagePaths, viaPeer: member.hostId !== undefined };
+  return {
+    turnId,
+    context,
+    imagePaths,
+    memberId: member.memberId,
+    viaPeer: member.hostId !== undefined,
+  };
 }
 
 export function releaseGroupSteer(member: GroupMember, seq: number): boolean {
@@ -73,6 +79,7 @@ export class GroupSteerReceipts {
     const receipt = locks
       .steer(
         roomId,
+        reservation.memberId,
         (beforeSend) =>
           submit(() => {
             if (!current()) throw new GroupWakeSuperseded();

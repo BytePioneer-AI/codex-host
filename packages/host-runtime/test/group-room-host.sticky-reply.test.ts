@@ -314,6 +314,58 @@ it.each(["stop", "pause"] as const)(
   },
 );
 
+it.each(["member", "subset", "room", "other member"] as const)(
+  "respects queue cancellation before a late steer refusal (%s)",
+  async (scope) => {
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<boolean>();
+    const { host, roomId, memberId, fromUser, steer, finish, delivered } = await workingGroup(
+      (beforeSend) => {
+        beforeSend();
+        submitted.resolve();
+        return receipt.promise;
+      },
+    );
+    try {
+      await fromUser("earlier");
+      const correction = await fromUser("correction");
+      const pending = steer(correction.message.seq);
+      await submitted.promise;
+      const { room } = await host.update({ roomId, relayPaused: true });
+      expect((await pending).status).toBe("unconfirmed");
+      const cancel = host.cancelWake({
+        roomId,
+        ...(scope === "member"
+          ? { memberId }
+          : scope === "room"
+            ? {}
+            : { memberIds: [scope === "subset" ? memberId : room.members[0]!.memberId] }),
+      });
+      receipt.resolve(false);
+      const cleared = await cancel;
+      const other = scope === "other member";
+      expect(cleared.clearedPendingMemberIds).toEqual(other ? [] : [memberId]);
+      const settled = Promise.withResolvers<void>();
+      finish(() => {
+        settled.resolve();
+        return GROUP_NO_REPLY_MARKER;
+      });
+      await settled.promise;
+      if (other) {
+        await vi.waitFor(() => expect(delivered[1]?.context).toContain("correction"));
+      } else {
+        expect((await host.get({ roomId })).room?.pendingWakes ?? []).toEqual([]);
+        await fromUser("new work");
+        await vi.waitFor(() => expect(delivered[1]?.context).toContain("new work"));
+        expect(delivered[1]?.context).not.toContain("correction");
+      }
+    } finally {
+      receipt.resolve(false);
+      host.close();
+    }
+  },
+);
+
 it.each(["post", "pending", "lost receipt"] as const)(
   "does not replay a steer when storage fails after dispatch (%s)",
   async (mode) => {

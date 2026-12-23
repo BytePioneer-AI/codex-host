@@ -1,16 +1,22 @@
 import { HARNESS_BROKER_MAX_PENDING_REQUESTS, type HarnessBrokerMethod } from "./protocol.js";
 import { sessionExecuteParamsSchema } from "./validation.js";
 
-type Order = "urgent" | "serial" | { sessionId: string; confirmation: boolean };
+type Order =
+  | "auth"
+  | "turn.cancel"
+  | "interaction.respond"
+  | "serial"
+  | { sessionId: string; confirmation: boolean };
 
 export function brokerRequestOrder(method: HarnessBrokerMethod, params: unknown): Order {
   if (method === "adapter.auth.handle" || method === "adapter.auth.preflightMutation")
-    return "urgent";
+    return "auth";
   if (method === "session.execute") {
     const parsed = sessionExecuteParamsSchema.safeParse(params);
     if (!parsed.success) return "serial";
     const { command, sessionId } = parsed.data;
-    if (command.type === "turn.cancel" || command.type === "interaction.respond") return "urgent";
+    if (command.type === "turn.cancel" || command.type === "interaction.respond")
+      return command.type;
     return {
       sessionId,
       confirmation: command.type === "turn.steer" && command.requireConfirmation === true,
@@ -34,16 +40,28 @@ export class BrokerRequestQueue {
   #tail: Promise<void> = Promise.resolve();
   readonly #receipts = new Map<string, Promise<void>>();
 
+  readonly #active = { "turn.cancel": 0, "interaction.respond": 0 };
+
   clientLimit(order: Order): number {
-    // Leave room for Stop or an interaction answer even if reads pile up behind a receipt.
-    const reserve =
-      order !== "urgent" &&
-      (this.#receipts.size > 0 || (typeof order === "object" && order.confirmation));
-    return HARNESS_BROKER_MAX_PENDING_REQUESTS - (reserve ? 1 : 0);
+    if (!this.#receipts.size && !(typeof order === "object" && order.confirmation))
+      return HARNESS_BROKER_MAX_PENDING_REQUESTS;
+    // Keep one slot per missing control kind. A pending answer must not consume
+    // the cancellation slot, or vice versa. The wire cap remains unchanged.
+    const reserveCancel = order !== "turn.cancel" && !this.#active["turn.cancel"];
+    const reserveAnswer = order !== "interaction.respond" && !this.#active["interaction.respond"];
+    return HARNESS_BROKER_MAX_PENDING_REQUESTS - Number(reserveCancel) - Number(reserveAnswer);
   }
 
   async run<T>(order: Order, work: () => Promise<T>): Promise<T> {
-    if (order === "urgent") return work();
+    if (order === "auth") return work();
+    if (order === "turn.cancel" || order === "interaction.respond") {
+      this.#active[order]++;
+      try {
+        return await work();
+      } finally {
+        this.#active[order]--;
+      }
+    }
     const sessionId =
       order !== "serial" && (order.confirmation || this.#receipts.has(order.sessionId))
         ? order.sessionId

@@ -4,7 +4,7 @@ import type { JsonRpcRequest } from "@codexhost/protocol-core";
 export class DesktopRequestQueue {
   readonly #threads = new Map<string, Promise<void>>();
   readonly #pending = new Set<Promise<void>>();
-  readonly #groupSteers = new Map<string, string>();
+  readonly #groupSteers = new Map<string, { turnId: string }>();
 
   /** An interrupt for the exact Turn must reach the Adapter while it is still
    * confirming an input. Other Desktop mutations retain their usual order. */
@@ -18,21 +18,21 @@ export class DesktopRequestQueue {
       typeof params === "object" &&
       "turnId" in params &&
       typeof params.turnId === "string" &&
-      this.#groupSteers.get(threadId) === params.turnId
+      this.#groupSteers.get(threadId)?.turnId === params.turnId
     )
       return undefined;
     return threadId;
   }
 
-  groupSteer<T>(threadId: string, turnId: string, operation: () => Promise<T>): Promise<T> {
-    return this.run(threadId, async () => {
-      this.#groupSteers.set(threadId, turnId);
-      try {
-        return await operation();
-      } finally {
-        this.#groupSteers.delete(threadId);
-      }
-    });
+  async groupSteer<T>(threadId: string, turnId: string, operation: () => Promise<T>): Promise<T> {
+    // Resolve routing when the interrupt arrives, even if earlier Thread work is still running.
+    const queued = { turnId };
+    this.#groupSteers.set(threadId, queued);
+    try {
+      return await this.run(threadId, operation);
+    } finally {
+      if (this.#groupSteers.get(threadId) === queued) this.#groupSteers.delete(threadId);
+    }
   }
 
   run<T>(threadId: string | undefined, operation: () => Promise<T>): Promise<T> {

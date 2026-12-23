@@ -23,6 +23,7 @@ import {
   harnessPermissionModeIdSchema,
   harnessPermissionModeCatalogSchema,
   hostTurnIdSchema,
+  hostInteractionIdSchema,
 } from "@codexhost/shared-contracts";
 import {
   BrokeredHarnessAdapter,
@@ -1518,6 +1519,7 @@ describe("macOS Aqua Harness broker", () => {
       await vi.waitFor(() => expect(session.execute).toHaveBeenCalledTimes(1));
 
       let queued: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      let answer: Promise<unknown> | undefined;
       if (mode === "confirmed") {
         // Reads on this Session must wait, without blocking another Session sharing the socket.
         let firstSettled = false;
@@ -1537,6 +1539,22 @@ describe("macOS Aqua Harness broker", () => {
             opened.value.readCapabilities!(),
           ),
         ]);
+
+        const answering = deferred();
+        vi.spyOn(native.sessions[1]!, "execute").mockImplementationOnce(
+          async (command: HostCommand) => {
+            if (command.type !== "interaction.respond") throw new Error("expected answer");
+            answering.resolve();
+            await gate.promise;
+            return { ok: true as const, value: { accepted: true as const } };
+          },
+        );
+        answer = other.value.execute({
+          type: "interaction.respond",
+          interactionId: hostInteractionIdSchema.parse("question"),
+          response: { type: "question", answers: {} },
+        });
+        await answering.promise;
 
         // Admission failed locally. No frame was sent, so the Host can safely keep this queued.
         await expect(
@@ -1561,7 +1579,8 @@ describe("macOS Aqua Harness broker", () => {
       if (queued) {
         const results = await queued;
         expect(results[0]?.status).toBe("fulfilled");
-        expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+        expect(results.filter((result) => result.status === "rejected")).toHaveLength(2);
+        await expect(answer).resolves.toMatchObject({ ok: true, value: { accepted: true } });
       }
       await other.value.close();
       await opened.value.close();

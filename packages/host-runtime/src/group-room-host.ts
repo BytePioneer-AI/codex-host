@@ -2103,24 +2103,22 @@ export class GroupRoomHost {
     }
   }
 
-  #restoreRefusedSteer(threadId: string, flight: Flight, wake: Wake, seq: number) {
+  async #restoreRefusedSteer(threadId: string, flight: Flight, wake: Wake, seq: number) {
     const { roomId, memberId } = wake;
-    return this.#lock(roomId, async () => {
-      if (
-        this.#closed ||
-        flight.stopGeneration !== this.#stopGeneration(roomId) ||
-        flight.bindingGeneration !== this.#memberBindingGeneration(roomId, memberId)
-      )
-        return;
-      const target = await this.#eligible(threadId, wake);
-      if (!target || target.member.lastDeliveredSeq >= seq) return;
-      if (!releaseGroupSteer(target.member, seq)) return;
-      // The pending trigger overrides an unsaved reservation when draining the next wake.
-      await this.#savePostedRoom(target.room);
-      // Older triggers, if any, were kept independently when the selected one was removed.
-      const { previous: _previous, ...trigger } = wake;
-      this.#enqueue(threadId, trigger);
-    });
+    if (
+      this.#closed ||
+      flight.stopGeneration !== this.#stopGeneration(roomId) ||
+      flight.bindingGeneration !== this.#memberBindingGeneration(roomId, memberId)
+    )
+      return;
+    const target = await this.#eligible(threadId, wake);
+    if (!target || target.member.lastDeliveredSeq >= seq) return;
+    if (!releaseGroupSteer(target.member, seq)) return;
+    // The pending trigger overrides an unsaved reservation when draining the next wake.
+    await this.#savePostedRoom(target.room);
+    // Older triggers, if any, were kept independently when the selected one was removed.
+    const { previous: _previous, ...trigger } = wake;
+    this.#enqueue(threadId, trigger);
   }
 
   /** Called under the room lock. Only the selected message may skip the unread cursor. */
@@ -2216,6 +2214,7 @@ export class GroupRoomHost {
         : null;
       const clearedMemberIds = new Set<string>();
       if (!filterByMembers || (targetMemberIds !== null && targetMemberIds.size > 0)) {
+        this.#locks.cancelRecoveries(roomId, targetMemberIds);
         this.#clearPending(roomId, (wake) => {
           if (targetMemberIds !== null && !targetMemberIds.has(wake.memberId)) return false;
           clearedMemberIds.add(wake.memberId);
@@ -2236,6 +2235,7 @@ export class GroupRoomHost {
   delete({ roomId }: { roomId: string }) {
     return this.#lock(roomId, async () => {
       const deleted = await this.options.store.deleteGroupRoom(roomId);
+      this.#locks.cancelRecoveries(roomId, null);
       this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);

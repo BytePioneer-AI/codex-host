@@ -46,6 +46,7 @@ import { permissionCommand } from "./ch-harness-commands.ts";
 import type { ModelSelection } from "./ch-harness-catalog.ts";
 import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
+import { handleRemoteSessionHistoryRpc, isSessionHistoryRpcMethod } from "./ch-history-search.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
@@ -59,7 +60,6 @@ import { DesktopSshUploads } from "./desktop-ssh-uploads.ts";
 import type { WebFileRef } from "./web-files.ts";
 import { WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { IDLE_VIEW_MS } from "./web-thread-state.ts";
-import type { WireEvent } from "./session-log.ts";
 import {
   applyRemoteControls,
   executeRemoteCommand,
@@ -99,7 +99,7 @@ import {
   type StreamRegistry,
   type StreamSink,
 } from "./transport.ts";
-import { toolOutputRecords, toolOutputSink } from "./tool-output.ts";
+import { toolOutputSink } from "./tool-output.ts";
 import { followRemoteHistory } from "./remote-history-follow.ts";
 import type { Workspaces } from "./workspaces.ts";
 import { applyUsageProjections } from "./usage-projection.ts";
@@ -5150,12 +5150,9 @@ export class RemoteSessions {
     if (parsedToolOutput && !parsedToolOutput.success) {
       throw new RpcError("gateway/invalid", "Invalid tool output reference.");
     }
-    const readOnly = [
-      "session/projections",
-      "session/page",
-      "session/toolOutput",
-      "session/modelCatalog",
-    ].includes(method);
+    const readOnly =
+      isSessionHistoryRpcMethod(method) ||
+      ["session/projections", "session/toolOutput", "session/modelCatalog"].includes(method);
     const existingEntry = this.entries.get(id);
     if (method === "session/prompt") {
       const identity = remoteSessionIdentity(id);
@@ -5193,22 +5190,10 @@ export class RemoteSessions {
     const cached = readOnly && !needsPeerCatalogRefresh ? existingEntry?.view : undefined;
     const view = cached ?? (await this.read(id));
     if (method === "session/projections") return view.log.projectionBaseline();
-    if (method === "session/page") {
-      const throughSeq = Number(request.throughSeq);
-      const beforeSeq = typeof request.beforeSeq === "number" ? request.beforeSeq : undefined;
-      const maxMessages = typeof request.maxMessages === "number" ? request.maxMessages : 20;
-      const page = await this.trackPageRead(id, view, () =>
-        view instanceof ChThreadHistory
-          ? view.olderPage(throughSeq, beforeSeq, maxMessages)
-          : view.log.page(throughSeq, beforeSeq, { maxMessages }),
+    if (isSessionHistoryRpcMethod(method)) {
+      return handleRemoteSessionHistoryRpc(method, view, request, (work) =>
+        this.trackPageRead(id, view, work),
       );
-      return {
-        ...page,
-        records: toolOutputRecords(
-          view.log,
-          page.records as Array<{ type: "event"; event: WireEvent }>,
-        ),
-      };
     }
     if (parsedToolOutput?.success) {
       return this.trackPageRead(id, view, () => view.readToolOutput(parsedToolOutput.data));

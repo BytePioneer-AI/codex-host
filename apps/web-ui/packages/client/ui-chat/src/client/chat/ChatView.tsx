@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
   DraftResponseAnnotationInput,
   NodeKey,
@@ -72,6 +73,8 @@ import { collectChatLightboxEntries, resolveChatGalleryFileEntry } from "./chat-
 import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffHistory } from "./HandoffHistory.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
+import { ChatFindBar } from "./ChatFindBar.tsx";
+import { useChatFind } from "./use-chat-find.ts";
 import { useNearViewport } from "./near-viewport.ts";
 import css from "./ChatView.module.css";
 
@@ -588,6 +591,12 @@ export function ChatView({
   const showRewindError = messageRewind.error !== null || messageRewind.sessionError !== null;
   const showSyncing = openState === "loading" && order.length > 0;
 
+  const searchRevealedTurn = useSyncExternalStore(
+    useCallback((listener) => virtualUiState.subscribeSearchReveal(listener), [virtualUiState]),
+    useCallback(() => virtualUiState.getSearchReveal()?.turn ?? null, [virtualUiState]),
+    () => null,
+  );
+
   const rows = useMemo(
     () =>
       buildVirtualRows({
@@ -605,7 +614,8 @@ export function ChatView({
         showRunningStatus,
         showSyncing,
         hasTopChrome,
-        isGroupOpen: (groupKey) => virtualUiState.isGroupOpen(groupKey),
+        isGroupOpen: (groupKey) => virtualUiState.isGroupEffectivelyOpen(groupKey),
+        searchRevealedTurn,
       }),
     [
       sessionId,
@@ -623,6 +633,7 @@ export function ChatView({
       showSyncing,
       hasTopChrome,
       virtualUiState,
+      searchRevealedTurn,
     ],
   );
 
@@ -818,6 +829,25 @@ export function ChatView({
   const virtualItems = scroll.virtualizer.getVirtualItems();
   const totalSize = scroll.virtualizer.getTotalSize();
 
+  const visibleRangeSignature = `${String(virtualItems[0]?.key ?? "")}|${String(virtualItems.at(-1)?.key ?? "")}|${String(virtualItems.length)}|${String(rows.length)}|${String(searchRevealedTurn ?? "")}`;
+  const chatFind = useChatFind({
+    sessionId,
+    entries,
+    groupedView,
+    nodeStore,
+    pendingInputs,
+    visibleRangeSignature,
+    headerInset: scroll.headerInset,
+    hasMore,
+    firstSeq,
+    loadThrough,
+    virtualUiState,
+    frameRef,
+    scrollRef: scroll.listRef,
+    columnRef: scroll.columnRef,
+    revealRowByKey: scroll.revealRowByKey,
+  });
+
   useAssistantReplyHoverReveal(scroll.columnRef, sessionId);
 
   const renderVirtualRowContent = (row: ChatVirtualRow): ReactNode => {
@@ -993,6 +1023,38 @@ export function ChatView({
     >
       <ChatVirtualStateContext.Provider value={virtualUiState}>
         <div ref={frameRef} className={css.frame} data-chat-virtualized="">
+          {chatFind.open &&
+            (() => {
+              const findBar = (
+                <ChatFindBar
+                  query={chatFind.query}
+                  matchCase={chatFind.matchCase}
+                  localMatchCount={chatFind.localMatchCount}
+                  matchCount={chatFind.matchCount}
+                  activeIndex={chatFind.activeIndex}
+                  truncated={chatFind.truncated}
+                  hasOlder={hasMore}
+                  loadingOlder={loadingOlder}
+                  olderMatchCount={chatFind.olderMatchCount}
+                  searchingOlder={chatFind.searchingOlder}
+                  olderSearchFailed={chatFind.olderSearchFailed}
+                  jumpingOlder={chatFind.jumpingOlder}
+                  topOffset={scroll.headerInset}
+                  inputRef={chatFind.inputRef}
+                  onQueryChange={chatFind.setQuery}
+                  onComposingChange={chatFind.setComposing}
+                  onToggleMatchCase={chatFind.toggleMatchCase}
+                  onNext={chatFind.nextMatch}
+                  onPrev={chatFind.prevMatch}
+                  onClose={chatFind.closeFind}
+                  onJumpOlder={chatFind.jumpToOlderMatch}
+                  onLoadOlder={scroll.loadEarlier}
+                  t={t}
+                />
+              );
+              const portalHost = frameRef.current?.closest("[data-conversation-content]") ?? null;
+              return portalHost !== null ? createPortal(findBar, portalHost) : findBar;
+            })()}
           {scroll.initialized && (
             <TurnNavigator
               variant="primary"
@@ -1101,6 +1163,7 @@ export function ChatView({
                         )}
                         <div
                           data-index={vItem.index}
+                          data-chat-row-key={row.key}
                           ref={scroll.virtualizer.measureElement}
                           className={css.virtualRow}
                           style={

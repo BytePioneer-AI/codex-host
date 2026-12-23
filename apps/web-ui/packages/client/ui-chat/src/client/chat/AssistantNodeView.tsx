@@ -101,6 +101,7 @@ export const AssistantNodeView = memo(function AssistantNodeView({
       onClick={onAnswerClick}
     >
       <AssistantMarkdown
+        nodeKey={node.key}
         blocks={data.blocks}
         groupPart={groupPart}
         useDisclosure={useDisclosure}

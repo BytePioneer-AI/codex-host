@@ -6,6 +6,29 @@ import {
   type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
 import { ChThreadView, type ChThread, type ChTurn } from "./ch-thread-view.ts";
+
+/**
+ * Resolve a projected completed native Turn ID to its rendering turn number and earliest durable seq
+ * using public `ChThreadView.forkTurnId` + `log.events`.
+ */
+export function resolveProjectedTurnAnchor(
+  view: ChThreadView,
+  turnId: string,
+): { readonly renderTurn: number; readonly seq: number } | undefined {
+  const startSeqByRenderTurn = new Map<number, number>();
+  for (const event of view.log.events) {
+    const data = event.data as { turn?: unknown } | undefined;
+    if (typeof data?.turn !== "number") continue;
+    const renderTurn = data.turn;
+    if (event.type === "turn/start" || !startSeqByRenderTurn.has(renderTurn)) {
+      startSeqByRenderTurn.set(renderTurn, event.seq);
+    }
+    if (event.type === "turn/end" && view.forkTurnId(event.seq) === turnId) {
+      return { renderTurn, seq: startSeqByRenderTurn.get(renderTurn) ?? event.seq };
+    }
+  }
+  return undefined;
+}
 import { threadListTitle } from "./ch-thread-title.ts";
 import { ChCommandPresentation } from "./ch-command-presentation.ts";
 import { ChQueueProjectionCache, type QueueEditEvaluator } from "./ch-queue-edit.ts";
@@ -81,6 +104,8 @@ export class ChThreadHistory extends ChThreadView {
   private readonly viewId: string;
   private readonly viewCwd: string;
   private readonly turnPageCursors = new Map<string, string | null>();
+  /** Read-only page cache used by in-thread history search to avoid re-fetching identical older pages across keystrokes. */
+  private readonly searchPageCache = new Map<string, TurnsPage>();
 
   constructor(
     private readonly host: ChHostClient,
@@ -204,6 +229,7 @@ export class ChThreadHistory extends ChThreadView {
     this.refreshGeneration += 1;
     this.refreshing = undefined;
     this.loadingOlder = undefined;
+    this.searchPageCache.clear();
     if (this.prefetchState === "pending") this.prefetchState = "idle";
   }
 
@@ -484,8 +510,10 @@ export class ChThreadHistory extends ChThreadView {
     const run = (async () => {
       const cursor = this.pagination.cursor;
       if (!cursor) return;
-      const page = await this.page(cursor);
+      const cachedPage = this.searchPageCache.get(cursor);
+      const page = cachedPage ?? (await this.page(cursor));
       if (generation !== this.refreshGeneration) return;
+      if (cachedPage !== undefined) this.searchPageCache.delete(cursor);
       if (page.nextCursor && this.seenCursors.has(page.nextCursor))
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
       const olderTurns = [...page.data].reverse();
@@ -501,6 +529,87 @@ export class ChThreadHistory extends ChThreadView {
     });
     this.loadingOlder = run;
     return run;
+  }
+
+  /**
+   * Walk older native history pages strictly read-only (without projecting or prewarming images)
+   * and return unloaded Turns in chronological order (oldest first).
+   */
+  async scanUnloadedOlderTurns(options?: {
+    readonly maxPages?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<{ readonly turns: readonly ChTurn[]; readonly truncated: boolean }> {
+    const maxPages = options?.maxPages ?? 60;
+    const signal = options?.signal;
+    const generation = this.refreshGeneration;
+    let cursor = this.pagination.cursor;
+    if (cursor === null) return { turns: [], truncated: false };
+
+    const visitedCursors = new Set<string>(this.seenCursors);
+    const seenTurnIds = new Set<string>(this.thread.turns.map((turn) => turn.id));
+    const descending: ChTurn[] = [];
+    let pagesRead = 0;
+    let truncated = false;
+
+    while (cursor !== null) {
+      if (signal?.aborted || generation !== this.refreshGeneration) {
+        return { turns: [], truncated: false };
+      }
+      if (pagesRead >= maxPages) {
+        truncated = true;
+        break;
+      }
+      if (visitedCursors.has(cursor)) break;
+      visitedCursors.add(cursor);
+
+      let page = this.searchPageCache.get(cursor);
+      if (page === undefined) {
+        page = await this.page(cursor);
+        if (signal?.aborted || generation !== this.refreshGeneration) {
+          return { turns: [], truncated: false };
+        }
+        this.rememberPageCursors(page.data, cursor);
+        this.searchPageCache.set(cursor, page);
+      }
+      pagesRead += 1;
+      for (const turn of page.data) {
+        if (seenTurnIds.has(turn.id)) continue;
+        seenTurnIds.add(turn.id);
+        descending.push(turn);
+      }
+      cursor = page.nextCursor;
+    }
+
+    return { turns: descending.reverse(), truncated };
+  }
+
+  /** Whether a completed native Turn ID is currently projected in this view's in-memory log. */
+  hasTurn(turnId: string): boolean {
+    return resolveProjectedTurnAnchor(this, turnId) !== undefined;
+  }
+
+  /**
+   * Advance `loadOlder()` until the requested native `turnId` is projected into `this.log`
+   * (or history is exhausted), returning its rendering turn and anchor seq for `loadThrough`.
+   */
+  async ensureTurnLoaded(
+    turnId: string,
+    maxPages = 60,
+  ): Promise<{ readonly renderTurn: number; readonly seq: number } | undefined> {
+    const already = resolveProjectedTurnAnchor(this, turnId);
+    if (already !== undefined) return already;
+    const generation = this.refreshGeneration;
+    let pages = 0;
+    while (this.pagination.cursor !== null && pages < maxPages) {
+      await this.loadOlder();
+      if (generation !== this.refreshGeneration) {
+        throw new RpcError("host/resync", "Host history page was superseded by a new generation");
+      }
+      pages += 1;
+      const anchor = resolveProjectedTurnAnchor(this, turnId);
+      if (anchor !== undefined) return anchor;
+    }
+    return resolveProjectedTurnAnchor(this, turnId);
   }
 
   /** Extend only when the requested backwards boundary reaches native history. */

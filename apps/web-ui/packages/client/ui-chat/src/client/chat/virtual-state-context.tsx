@@ -3,6 +3,8 @@
  * - User-expanded process groups (`ChatGroupSeat` open state keyed by `groupKey`)
  * - User-expanded long user bubbles (`useUserBubbleCollapse` keyed by `bubbleKey`)
  * - Loaded `HandoffHistory` pages keyed by `targetId`
+ * - Transient in-thread search reveal overrides (`setSearchReveal`), kept separate
+ *   from manual user expansion so closing search cleanly restores the original fold state.
  */
 import { createContext, useContext } from "react";
 import type { ThreadHandoffHistoryPage } from "@codexhost/shared-contracts";
@@ -13,25 +15,62 @@ export interface HandoffHistoryCacheEntry {
   readonly beforeTurn?: number | undefined;
 }
 
+export interface ChatSearchRevealTarget {
+  readonly turn?: number | undefined;
+  readonly groupKey?: string | undefined;
+  readonly nodeKey?: string | undefined;
+  readonly reasoningBlockIndex?: number | undefined;
+  readonly bubbleKey?: string | undefined;
+}
+
+function sameSearchReveal(
+  a: ChatSearchRevealTarget | null,
+  b: ChatSearchRevealTarget | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.turn === b.turn &&
+    a.groupKey === b.groupKey &&
+    a.nodeKey === b.nodeKey &&
+    a.reasoningBlockIndex === b.reasoningBlockIndex &&
+    a.bubbleKey === b.bubbleKey
+  );
+}
+
 export class ChatVirtualUiState {
   private readonly groupOpen = new Map<string, boolean>();
   private readonly bubbleExpanded = new Map<string, boolean>();
   private readonly handoffPages = new Map<string, HandoffHistoryCacheEntry>();
   private readonly groupListeners = new Map<string, Set<() => void>>();
+  private readonly turnSearchListeners = new Map<number, Set<() => void>>();
+  private readonly nodeSearchListeners = new Map<string, Set<() => void>>();
+  private readonly searchRevealListeners = new Set<() => void>();
+  private searchReveal: ChatSearchRevealTarget | null = null;
 
   isGroupOpen(groupKey: string): boolean {
     return this.groupOpen.get(groupKey) === true;
   }
 
+  isGroupSearchRevealed(groupKey: string): boolean {
+    return this.searchReveal?.groupKey === groupKey;
+  }
+
+  isGroupEffectivelyOpen(groupKey: string): boolean {
+    return this.isGroupOpen(groupKey) || this.isGroupSearchRevealed(groupKey);
+  }
+
   setGroupOpen(groupKey: string, open: boolean): void {
     const prev = this.isGroupOpen(groupKey);
-    if (prev === open) return;
+    const clearedSearch = !open && this.searchReveal?.groupKey === groupKey;
+    if (prev === open && !clearedSearch) return;
     if (open) this.groupOpen.set(groupKey, true);
     else this.groupOpen.delete(groupKey);
-    const listeners = this.groupListeners.get(groupKey);
-    if (listeners !== undefined) {
-      for (const listener of listeners) listener();
+    if (clearedSearch && this.searchReveal !== null) {
+      this.searchReveal = { ...this.searchReveal, groupKey: undefined };
+      this.notifySearchReveal();
     }
+    this.notifyGroup(groupKey);
   }
 
   subscribeGroupOpen(groupKey: string, listener: () => void): () => void {
@@ -46,6 +85,92 @@ export class ChatVirtualUiState {
       if (current === undefined) return;
       current.delete(listener);
       if (current.size === 0) this.groupListeners.delete(groupKey);
+    };
+  }
+
+  getSearchReveal(): ChatSearchRevealTarget | null {
+    return this.searchReveal;
+  }
+
+  setSearchReveal(next: ChatSearchRevealTarget | null): void {
+    const prev = this.searchReveal;
+    if (sameSearchReveal(prev, next)) return;
+    this.searchReveal = next;
+
+    if (prev?.turn !== next?.turn) {
+      if (prev?.turn !== undefined) this.notifyTurnSearch(prev.turn);
+      if (next?.turn !== undefined) this.notifyTurnSearch(next.turn);
+    }
+    if (prev?.groupKey !== next?.groupKey) {
+      if (prev?.groupKey !== undefined) this.notifyGroup(prev.groupKey);
+      if (next?.groupKey !== undefined) this.notifyGroup(next.groupKey);
+    }
+    const prevNodeKeys = new Set<string>();
+    if (prev?.nodeKey !== undefined) prevNodeKeys.add(prev.nodeKey);
+    if (prev?.bubbleKey !== undefined) prevNodeKeys.add(prev.bubbleKey);
+    const nextNodeKeys = new Set<string>();
+    if (next?.nodeKey !== undefined) nextNodeKeys.add(next.nodeKey);
+    if (next?.bubbleKey !== undefined) nextNodeKeys.add(next.bubbleKey);
+    const affectedNodes = new Set<string>([...prevNodeKeys, ...nextNodeKeys]);
+    for (const key of affectedNodes) {
+      this.notifyNodeSearch(key);
+    }
+    this.notifySearchReveal();
+  }
+
+  clearSearchRevealTurn(turn: number): void {
+    if (this.searchReveal?.turn !== turn) return;
+    this.setSearchReveal(null);
+  }
+
+  isTurnSearchRevealed(turn: number | undefined): boolean {
+    return turn !== undefined && this.searchReveal?.turn === turn;
+  }
+
+  subscribeTurnSearchReveal(turn: number, listener: () => void): () => void {
+    let listeners = this.turnSearchListeners.get(turn);
+    if (listeners === undefined) {
+      listeners = new Set();
+      this.turnSearchListeners.set(turn, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.turnSearchListeners.get(turn);
+      if (current === undefined) return;
+      current.delete(listener);
+      if (current.size === 0) this.turnSearchListeners.delete(turn);
+    };
+  }
+
+  isReasoningSearchRevealed(nodeKey: string, blockIndex: number): boolean {
+    return (
+      this.searchReveal?.nodeKey === nodeKey && this.searchReveal.reasoningBlockIndex === blockIndex
+    );
+  }
+
+  isBubbleSearchRevealed(bubbleKey: string): boolean {
+    return this.searchReveal?.bubbleKey === bubbleKey;
+  }
+
+  subscribeNodeSearchReveal(nodeKey: string, listener: () => void): () => void {
+    let listeners = this.nodeSearchListeners.get(nodeKey);
+    if (listeners === undefined) {
+      listeners = new Set();
+      this.nodeSearchListeners.set(nodeKey, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.nodeSearchListeners.get(nodeKey);
+      if (current === undefined) return;
+      current.delete(listener);
+      if (current.size === 0) this.nodeSearchListeners.delete(nodeKey);
+    };
+  }
+
+  subscribeSearchReveal(listener: () => void): () => void {
+    this.searchRevealListeners.add(listener);
+    return () => {
+      this.searchRevealListeners.delete(listener);
     };
   }
 
@@ -64,6 +189,31 @@ export class ChatVirtualUiState {
 
   setHandoffHistory(targetId: string, entry: HandoffHistoryCacheEntry): void {
     this.handoffPages.set(targetId, entry);
+  }
+
+  private notifyGroup(groupKey: string): void {
+    const listeners = this.groupListeners.get(groupKey);
+    if (listeners !== undefined) {
+      for (const listener of [...listeners]) listener();
+    }
+  }
+
+  private notifyTurnSearch(turn: number): void {
+    const listeners = this.turnSearchListeners.get(turn);
+    if (listeners !== undefined) {
+      for (const listener of [...listeners]) listener();
+    }
+  }
+
+  private notifyNodeSearch(nodeKey: string): void {
+    const listeners = this.nodeSearchListeners.get(nodeKey);
+    if (listeners !== undefined) {
+      for (const listener of [...listeners]) listener();
+    }
+  }
+
+  private notifySearchReveal(): void {
+    for (const listener of [...this.searchRevealListeners]) listener();
   }
 }
 

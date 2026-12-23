@@ -70,7 +70,7 @@
     "packages/renderer-extension/src/settings/contributors-pool.ts": 1705,
     "packages/renderer-extension/src/settings/harness-auth.ts": 2190,
     "packages/renderer-extension/src/settings/storage-worktrees-controls.ts": 1503,
-    "packages/web-server/src/ch-sessions.ts": 5282,
+    "packages/web-server/src/ch-sessions.ts": 5271,
     "packages/web-server/src/ch-thread-view.ts": 1739,
     "packages/web-server/src/groups.ts": 1916,
     "packages/web-server/src/main.ts": 1927,
@@ -79,7 +79,7 @@
     "packages/web-server/src/peer-relay-v2-tunnel.ts": 1587,
     "packages/web-server/src/related-threads.ts": 1932,
     "packages/web-server/src/remote-relay/state.ts": 2170,
-    "packages/web-server/src/remote-sessions.ts": 5430,
+    "packages/web-server/src/remote-sessions.ts": 5415,
     "packages/web-server/src/web-git.ts": 3245,
     "packages/web-server/src/workspaces.ts": 2104
   }

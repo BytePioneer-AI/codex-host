@@ -1,0 +1,240 @@
+/* 会话内搜索浮动栏：锚定在主聊天视图右上角，遵循 DESIGN.md 的克制桌面视觉规范。 */
+.bar {
+  position: absolute;
+  top: calc(var(--chat-find-top-offset, 0px) + 6px);
+  right: 14px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  max-width: calc(100% - 24px);
+  background: var(--dsw-alias-bg-layer-2);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  box-shadow: var(--dsw-elevation-prominent);
+  animation: chatFindBarEnter var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.inputRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 10px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  min-width: 0;
+}
+
+.searchIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 24px;
+  padding: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xs-13-font-size);
+  font-family: var(--dsw-font-family);
+  line-height: var(--dsw-font-xs-13-line-height);
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.navRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 5px 7px;
+  min-height: 28px;
+}
+
+.navControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.count {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.countEmpty {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.caseButton,
+.iconButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: var(--dsw-hairline-width) solid transparent;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out),
+    border-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.iconButton {
+  width: 24px;
+}
+
+.caseButton {
+  width: 26px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 600;
+  font-family: var(--dsw-font-family);
+  letter-spacing: -0.02em;
+}
+
+.caseButton:hover:not(:disabled),
+.iconButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.caseButton[aria-pressed="true"] {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 36%, transparent);
+}
+
+.iconButton:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.caseButton:focus-visible,
+.iconButton:focus-visible,
+.loadOlderAction:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.partialNote {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 6px;
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+}
+
+.loadOlderAction {
+  flex: none;
+  padding: 0 2px;
+  color: var(--dsw-alias-brand-primary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  background: transparent;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  cursor: pointer;
+}
+
+.loadOlderAction:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.loadOlderAction:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (max-width: 600px) {
+  .bar {
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .input {
+    height: 32px;
+    font-size: var(--dsw-font-base-16-font-size);
+  }
+
+  .caseButton,
+  .iconButton {
+    height: 36px;
+    width: 36px;
+  }
+}
+
+@keyframes chatFindBarEnter {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-1 * var(--dsw-enter-offset))) scale(var(--dsw-enter-scale));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+  }
+}
+
+/* CSS Custom Highlight 双级语义高亮（亮/暗主题适配，当前命中附带轻微伪加粗阴影，零布局重排）。 */
+:global(::highlight(codexhost-chat-find)) {
+  /* ui-style-allow: CSS Custom Highlight search match wash */
+  background-color: rgb(245 196 54 / 0.34);
+  color: inherit;
+}
+
+:global(::highlight(codexhost-chat-find-active)) {
+  /* ui-style-allow: CSS Custom Highlight active search match */
+  background-color: rgb(245 158 11 / 0.78);
+  /* ui-style-allow: high-contrast ink over warm amber active highlight */
+  color: #111318;
+  /* ui-style-allow: optical bold emphasis without causing layout reflow */
+  text-shadow: 0 0 0.35px currentColor;
+}
+
+:global(body[data-ds-dark-theme]) :global(::highlight(codexhost-chat-find)) {
+  /* ui-style-allow: CSS Custom Highlight search match wash in dark theme */
+  background-color: rgb(250 204 21 / 0.28);
+  color: inherit;
+}
+
+:global(body[data-ds-dark-theme]) :global(::highlight(codexhost-chat-find-active)) {
+  /* ui-style-allow: CSS Custom Highlight active search match in dark theme */
+  background-color: rgb(251 146 60 / 0.85);
+  /* ui-style-allow: high-contrast ink over warm orange active highlight */
+  color: #111318;
+  /* ui-style-allow: optical bold emphasis without causing layout reflow */
+  text-shadow: 0 0 0.35px currentColor;
+}

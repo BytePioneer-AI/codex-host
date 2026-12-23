@@ -73,6 +73,7 @@ import { threadListTitle } from "./ch-thread-title.ts";
 import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { ChThreadHistory, isInitialHistoryUnavailable } from "./ch-thread-history.ts";
+import { registerSessionHistoryRpcs } from "./ch-history-search.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
 import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-harness-commands.ts";
 import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
@@ -118,8 +119,7 @@ import {
 import type { ThreadSectionView, Workspaces } from "./workspaces.ts";
 import { defaultProjections } from "./session-log.ts";
 import { applyUsageProjections } from "./usage-projection.ts";
-import { toolOutputRecords, toolOutputSink } from "./tool-output.ts";
-import type { WireEvent } from "./session-log.ts";
+import { toolOutputSink } from "./tool-output.ts";
 import { SessionListTiming } from "./session-list-timing.ts";
 import { readSessionPage, nextCatalogCursor, type CatalogPage } from "./ch-session-page.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
@@ -4536,28 +4536,17 @@ export class ChSessions {
         ? (await this.draftSummary(draft)).projections
         : (await this.view(sessionId, true)).log.projectionBaseline();
     });
-    rpc.register("session/page", async (args) => {
-      const req = requestOf<{
-        address: { sessionId: string };
-        throughSeq: number;
-        beforeSeq?: number;
-        maxMessages?: number;
-      }>(args);
-      const existingView = this.threads.view(this.id(req.address.sessionId));
-      const view = existingView?.isLoaded
-        ? existingView
-        : await this.view(req.address.sessionId, true);
-      const page = await this.threads.trackPageRead(view.thread.id, view, () =>
-        view.olderPage(req.throughSeq, req.beforeSeq, req.maxMessages),
-      );
-      this.syncMessageSearch(view);
-      return {
-        ...page,
-        records: toolOutputRecords(
-          view.log,
-          page.records as Array<{ type: "event"; event: WireEvent }>,
-        ),
-      };
+    registerSessionHistoryRpcs(rpc, {
+      isUnboundDraft: (sessionId) => {
+        const canonical = this.id(sessionId);
+        return this.drafts.has(canonical) && !this.drafts.get(canonical)?.canonicalId;
+      },
+      loadView: async (sessionId) => {
+        const existingView = this.threads.view(this.id(sessionId));
+        return existingView?.isLoaded ? existingView : this.view(sessionId, true);
+      },
+      trackPageRead: (view, work) => this.threads.trackPageRead(view.thread.id, view, work),
+      syncMessageSearch: (view) => this.syncMessageSearch(view),
     });
     const isRemoteHostCaller = (context: {
       relay: boolean;

@@ -89,6 +89,8 @@ export interface BuildVirtualRowsInput {
   readonly hasTopChrome: boolean;
   /** Optional lookup for user-expanded process group height estimation. */
   readonly isGroupOpen?: ((groupKey: string) => boolean) | undefined;
+  /** Transient Turn number force-expanded by in-thread search without mutating persisted open state. */
+  readonly searchRevealedTurn?: number | null | undefined;
 }
 
 function turnOfNode(node: ChatNode | undefined): number | null {
@@ -329,12 +331,18 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       const specTurn = processPresentation?.spec.turn;
       const storedEntry =
         specTurn === undefined ? undefined : storedTurnProcessEntry(input.chatStoreState, specTurn);
+      const forceOpen =
+        specTurn !== undefined &&
+        input.searchRevealedTurn !== undefined &&
+        input.searchRevealedTurn !== null &&
+        specTurn === input.searchRevealedTurn;
       const processState = computeNodeProcessState(
         node,
         processPresentation,
         storedEntry,
         input.foldCompleted,
         entry.groupPart,
+        forceOpen,
       );
       if (processState.processHidden) continue;
 
@@ -380,7 +388,12 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
         groupTurn === undefined
           ? undefined
           : storedTurnProcessEntry(input.chatStoreState, groupTurn);
-      if (computeGroupOuterHidden(firstProcess, storedEntry, input.foldCompleted)) {
+      const forceOpen =
+        groupTurn !== undefined &&
+        input.searchRevealedTurn !== undefined &&
+        input.searchRevealedTurn !== null &&
+        groupTurn === input.searchRevealedTurn;
+      if (computeGroupOuterHidden(firstProcess, storedEntry, input.foldCompleted, forceOpen)) {
         continue;
       }
 

@@ -958,7 +958,7 @@ export async function runGroupCli(input: {
           parsedPermissionMode = check.data;
         }
         const isRemoteMember = "hostId" in baseMember && baseMember.hostId !== undefined;
-        const effectiveCwd = rawCwd !== undefined ? rawCwd.trim() : baseMember.cwd;
+        const effectiveCwd = rawCwd !== undefined ? rawCwd : baseMember.cwd;
         baseMember = {
           ...baseMember,
           ...(rawHandle !== undefined

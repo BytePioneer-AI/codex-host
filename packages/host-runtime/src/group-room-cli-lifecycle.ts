@@ -292,10 +292,14 @@ export async function createGroupRoomFromCli(
     } catch (error) {
       const code = error instanceof DelegationControlError ? error.code : "INTERNAL_ERROR";
       const message = nonBlankGroupErrorMessage(error, "Failed to save initial shared room memory");
-      throw new DelegationControlError(code, message, {
-        ...(error instanceof DelegationControlError ? error.details : undefined),
-        roomId: created.room.roomId,
-      });
+      throw new DelegationControlError(
+        code,
+        `Room ${created.room.roomId} was created, but initial shared room memory failed: ${message}. Retry with group memory update instead of group create.`,
+        {
+          ...(error instanceof DelegationControlError ? error.details : undefined),
+          roomId: created.room.roomId,
+        },
+      );
     }
   }
   return created;

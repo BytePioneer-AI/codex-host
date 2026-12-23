@@ -5436,6 +5436,9 @@ export class AppServerHost {
       getLive: (id: HostThreadId) => this.#externalRuntime.get(id),
       isExternalBusy: (live: NonNullable<ReturnType<ExternalThreadRuntime["get"]>>) =>
         this.#externalThreadBusy(live),
+      hasOpenDetachedCommands: (live: NonNullable<ReturnType<ExternalThreadRuntime["get"]>>) =>
+        hasOpenDetachedCommands(live),
+      hasRunningSubagents: (id: HostThreadId) => this.#hasRunningSubagents(id),
       isExternalQueued: (id: HostThreadId) => this.#externalQueue.has(id),
       deleteExternalThread: (id: HostThreadId) => this.#externalRuntime.deleteThread(id),
       diagnose: (error: unknown) => this.#diagnose(error),
@@ -5463,6 +5466,7 @@ export class AppServerHost {
         this.handleClientRequest("thread/archive", { threadId: id }),
       requestOfficial: (method: string, params: JsonObject, waitForReady?: boolean) =>
         this.#requestOfficial(method, params, waitForReady),
+      noteExternalThread: (id: HostThreadId) => this.#client.noteExternalThread(id),
       emitThreadArchived: (id: HostThreadId) =>
         this.#writer
           .json({ method: "thread/archived", params: { threadId: id } })
@@ -6028,8 +6032,15 @@ export class AppServerHost {
           );
         }
         const live = this.#externalRuntime.get(threadId);
-        if (live) {
-          return this.#externalThreadBusy(live) || live.session.hasBackgroundWork?.() === true;
+        if (
+          (live &&
+            (this.#externalThreadBusy(live) ||
+              live.session.hasBackgroundWork?.() === true ||
+              hasOpenDetachedCommands(live))) ||
+          this.#hasRunningSubagents(threadId) ||
+          this.#externalQueue.has(threadId)
+        ) {
+          return true;
         }
         return this.#liveActiveOfficialTurnId(threadId) !== undefined;
       },

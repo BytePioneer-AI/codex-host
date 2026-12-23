@@ -4801,6 +4801,7 @@ export class GroupRoomHost {
           : await this.options.store.listGroupRooms();
     } catch (error) {
       this.options.diagnose(error);
+      if (strict) throw error;
       return true;
     }
     return rooms.some((room) =>

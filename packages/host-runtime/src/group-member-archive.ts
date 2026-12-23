@@ -25,9 +25,28 @@ export interface ExternalDraftRecordLike {
   readonly subagent?: unknown;
   readonly ephemeral?: unknown;
   readonly archived?: boolean | undefined;
+  readonly roleSnapshot?: { readonly slug: string; readonly name: string } | undefined;
   readonly pendingInjectedText?: readonly unknown[] | undefined;
   readonly failedTurns?: readonly unknown[] | undefined;
   readonly turnMappings: readonly unknown[];
+}
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function hasOnlyRoleStartupInstruction(record: ExternalDraftRecordLike): boolean {
+  const pending = record.pendingInjectedText;
+  if (!pending || pending.length === 0) return true;
+  if (pending.length !== 1 || !record.roleSnapshot) return false;
+  const entry = pending[0];
+  if (typeof entry !== "string") return false;
+  const prefix = `<codexhost_role slug="${record.roleSnapshot.slug}" name="${escapeXmlAttr(record.roleSnapshot.name)}">\n`;
+  return entry.startsWith(prefix) && entry.endsWith("\n</codexhost_role>");
 }
 
 export interface ExternalLiveThreadLike<
@@ -50,6 +69,8 @@ export interface DiscardExternalDraftContext<
   readonly findRecord: (threadId: HostThreadId) => Promise<TRecord | null | undefined>;
   readonly getLive: (threadId: HostThreadId) => TLive | undefined;
   readonly isExternalBusy: (live: TLive) => boolean;
+  readonly hasOpenDetachedCommands?: (live: TLive) => boolean;
+  readonly hasRunningSubagents?: (threadId: HostThreadId) => boolean;
   readonly isExternalQueued: (threadId: HostThreadId) => boolean;
   readonly deleteExternalThread: (threadId: HostThreadId) => Promise<boolean>;
   readonly diagnose: (error: unknown) => void;
@@ -60,7 +81,11 @@ export interface DiscardExternalDraftContext<
 export async function discardUnstartedExternalDraft<
   TRecord extends ExternalDraftRecordLike,
   TLive extends ExternalLiveThreadLike<TRecord>,
->(ctx: DiscardExternalDraftContext<TRecord, TLive>, threadId: HostThreadId): Promise<boolean> {
+>(
+  ctx: DiscardExternalDraftContext<TRecord, TLive>,
+  threadId: HostThreadId,
+  options?: { readonly throwOnDeleteError?: boolean },
+): Promise<boolean> {
   const record = await ctx.findRecord(threadId);
   if (
     !record ||
@@ -70,7 +95,7 @@ export async function discardUnstartedExternalDraft<
     record.subagent ||
     record.ephemeral ||
     record.archived ||
-    (record.pendingInjectedText?.length ?? 0) > 0 ||
+    !hasOnlyRoleStartupInstruction(record) ||
     (record.failedTurns?.length ?? 0) > 0 ||
     record.turnMappings.length > 0
   )
@@ -80,15 +105,17 @@ export async function discardUnstartedExternalDraft<
     live &&
     (ctx.isExternalBusy(live) ||
       live.session.hasBackgroundWork?.() === true ||
+      ctx.hasOpenDetachedCommands?.(live) === true ||
       live.turns.length > 0 ||
       (live.pendingIdentityTurns?.length ?? 0) > 0)
   )
     return false;
-  if (ctx.isExternalQueued(threadId)) return false;
+  if (ctx.hasRunningSubagents?.(threadId) === true || ctx.isExternalQueued(threadId)) return false;
   try {
     if (!(await ctx.deleteExternalThread(threadId))) return false;
   } catch (error) {
     ctx.diagnose(error);
+    if (options?.throwOnDeleteError) throw error;
     return false;
   }
   ctx.forgetExternalState(threadId);
@@ -118,6 +145,7 @@ export interface GroupMemberArchiveContext<
     params: JsonObject,
     waitForReady?: boolean,
   ) => Promise<JsonObject>;
+  readonly noteExternalThread?: (threadId: HostThreadId) => void;
   readonly emitThreadArchived: (threadId: HostThreadId) => Promise<void>;
   readonly confirmNativeThreadArchivedState: (
     threadId: HostThreadId,
@@ -140,12 +168,16 @@ export async function archiveGroupMemberThread<
         if (!existing || existing.archived) return { archived: false, alreadyArchived: true };
         const live = ctx.getLive(threadId);
         if (
-          (live && (ctx.isExternalBusy(live) || live.session.hasBackgroundWork?.() === true)) ||
+          (live &&
+            (ctx.isExternalBusy(live) ||
+              live.session.hasBackgroundWork?.() === true ||
+              ctx.hasOpenDetachedCommands?.(live) === true)) ||
+          ctx.hasRunningSubagents?.(threadId) === true ||
           ctx.isExternalQueued(threadId)
         ) {
           return { archived: false, busy: true };
         }
-        if (await discardUnstartedExternalDraft(ctx, threadId)) {
+        if (await discardUnstartedExternalDraft(ctx, threadId, { throwOnDeleteError: true })) {
           return { archived: true, discarded: true };
         }
         const saved = await ctx.setExternalArchived(threadId, true);
@@ -153,6 +185,7 @@ export async function archiveGroupMemberThread<
           live.record = saved;
           live.thread = ctx.buildExternalThread(live, saved);
         }
+        ctx.noteExternalThread?.(saved.hostThreadId);
         await ctx.emitThreadArchived(saved.hostThreadId);
         if (live) ctx.releaseArchivedLive(live);
         return { archived: true };

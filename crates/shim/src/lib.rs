@@ -1739,6 +1739,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn enables_desktop_cli_fallback_on_linux() {
-        assert!(DESKTOP_CLI_FALLBACK_SUPPORTED);
+        const { assert!(DESKTOP_CLI_FALLBACK_SUPPORTED) };
     }
 }

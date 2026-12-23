@@ -93,4 +93,55 @@ describe("HoverCard drag dismissal", () => {
     });
     expect(document.body.querySelector('[data-testid="card-body"]')).toBeNull();
   });
+
+  it("resumes the hover timer when the last mouse button is released inside the anchor", () => {
+    const anchor = mountHoverCard(500);
+
+    // Entering with multiple buttons held stays closed while any button remains pressed.
+    act(() => {
+      dispatchPointerEnter(anchor, 3);
+      vi.advanceTimersByTime(600);
+    });
+    expect(document.body.querySelector('[data-testid="card-body"]')).toBeNull();
+
+    act(() => {
+      anchor.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, buttons: 2 }));
+      vi.advanceTimersByTime(600);
+    });
+    expect(document.body.querySelector('[data-testid="card-body"]')).toBeNull();
+
+    // Releasing the final button over the anchor resumes the hover dwell timer.
+    act(() => {
+      anchor.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, buttons: 0 }));
+      vi.advanceTimersByTime(499);
+    });
+    expect(document.body.querySelector('[data-testid="card-body"]')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(document.body.querySelector('[data-testid="card-body"]')).not.toBeNull();
+  });
+
+  it("does not resume the hover timer after leaving or clicking the anchor", () => {
+    const anchor = mountHoverCard(500);
+
+    // Leaving before releasing clears the deferred enter state.
+    act(() => {
+      dispatchPointerEnter(anchor, 1);
+      anchor.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, buttons: 1 }));
+      anchor.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, buttons: 0 }));
+      vi.advanceTimersByTime(600);
+    });
+    expect(document.body.querySelector('[data-testid="card-body"]')).toBeNull();
+
+    // A normal press-and-release inside the anchor does not arm a deferred hover timer.
+    act(() => {
+      dispatchPointerEnter(anchor, 0);
+      anchor.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, buttons: 1 }));
+      anchor.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, buttons: 0 }));
+      vi.advanceTimersByTime(600);
+    });
+    expect(document.body.querySelector('[data-testid="card-body"]')).toBeNull();
+  });
 });

@@ -6,6 +6,7 @@ import {
   CLIENT_REQUEST_LIMIT_BYTES,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
+  SCHEDULES_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   RELATED_THREADS_CHANGED_CAPABILITY,
@@ -97,6 +98,7 @@ export async function serveChClientGateway(
         : undefined;
       const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
       const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+      const supportsSchedules = url.searchParams.get(SCHEDULES_CAPABILITY) === "1";
       const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
       const supportsGroupTurnNotifications =
         url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
@@ -132,6 +134,7 @@ export async function serveChClientGateway(
         const hidden =
           (event.type === "sections-changed" && !supportsSections) ||
           (event.type === "groups-changed" && !supportsGroups) ||
+          (event.type === "schedules-changed" && !supportsSchedules) ||
           (event.type === "roles-changed" && !supportsRoles) ||
           (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
           (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged) ||

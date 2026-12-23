@@ -9,6 +9,7 @@ import {
   hostExtensionRequestTimeoutMs,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
+  SCHEDULES_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   LIVE_DELTA_CAPABILITY,
@@ -162,6 +163,7 @@ export class HostClientChannel {
       const url = new URL(`http://127.0.0.1:${descriptor.port}/v1/events`);
       url.searchParams.set(THREAD_SECTION_CAPABILITY, "1");
       url.searchParams.set(GROUP_ROOMS_CAPABILITY, "1");
+      url.searchParams.set(SCHEDULES_CAPABILITY, "1");
       url.searchParams.set(AGENT_ROLES_CAPABILITY, "1");
       url.searchParams.set(GROUP_TURN_NOTIFICATIONS_CAPABILITY, "1");
       url.searchParams.set(HARNESS_ACCOUNTS_CHANGED_CAPABILITY, "1");

@@ -35,6 +35,9 @@ export interface SelectFieldProps<T extends string = string> {
   readonly align?: "start" | "end";
   readonly side?: "bottom" | "top" | "right";
   readonly portal?: boolean;
+  readonly searchable?: boolean;
+  readonly searchPlaceholder?: string;
+  readonly searchEmptyMessage?: string;
   readonly className?: string;
   readonly menuClassName?: string;
 }
@@ -56,18 +59,38 @@ export function SelectField<T extends string = string>({
   align = "start",
   side = "bottom",
   portal = true,
+  searchable = false,
+  searchPlaceholder,
+  searchEmptyMessage,
   className,
   menuClassName,
 }: SelectFieldProps<T>): ReactNode {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const handleClose = (): void => {
+    setOpen(false);
+    if (query !== "") setQuery("");
+  };
 
   const selected = useMemo(
     () => options.find((option) => option.value === value),
     [options, value],
   );
 
+  const visibleOptions = useMemo(() => {
+    const trimmed = searchable ? query.trim().toLowerCase() : "";
+    if (!trimmed) return options;
+    return options.filter(
+      (option) =>
+        option.label.toLowerCase().includes(trimmed) ||
+        (option.description?.toLowerCase().includes(trimmed) ?? false) ||
+        option.value.toLowerCase().includes(trimmed),
+    );
+  }, [options, query, searchable]);
+
   const menuItems = useMemo<MenuEntry[]>(() => {
-    const entries: MenuEntry[] = options.map((option) => ({
+    const entries: MenuEntry[] = visibleOptions.map((option) => ({
       id: toMenuId(option.value),
       label: option.description ? (
         <span className={css.optionStack} title={`${option.label} — ${option.description}`}>
@@ -88,7 +111,7 @@ export function SelectField<T extends string = string>({
       });
     }
     return entries;
-  }, [menuLabel, options]);
+  }, [menuLabel, visibleOptions]);
 
   const displayLabel = selected?.label ?? placeholder ?? value;
   const displayDesc = selected?.description;
@@ -98,11 +121,22 @@ export function SelectField<T extends string = string>({
   return (
     <Menu
       open={open && !disabled}
-      onClose={() => setOpen(false)}
+      onClose={handleClose}
       items={menuItems}
+      search={
+        searchable
+          ? {
+              label: searchPlaceholder ?? placeholder ?? ariaLabel ?? "",
+              value: query,
+              onChange: setQuery,
+              ...(searchEmptyMessage !== undefined ? { emptyMessage: searchEmptyMessage } : {}),
+              skipAutoFocusOnTouch: true,
+            }
+          : undefined
+      }
       selectedId={toMenuId(value)}
       onSelect={(selectedId) => {
-        setOpen(false);
+        handleClose();
         const next = fromMenuId(selectedId) as T;
         if (next !== value) onChange(next);
       }}

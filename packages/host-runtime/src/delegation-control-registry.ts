@@ -582,6 +582,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     );
   }
 
+  get schedules() {
+    return (
+      this.#harnessCatalog?.schedules ??
+      [...this.#registrations].find((registration) => registration.schedules)?.schedules
+    );
+  }
+
   get size(): number {
     return this.#registrations.size;
   }
@@ -1147,6 +1154,16 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
           ? authContext.boundThreadId
           : callerThreadId;
     return this.#watchService.mail({ ...local, ...(from ? { from } : {}) });
+  }
+
+  /** True while a schedule-originated mailbox delivery Turn is active on `threadId`. */
+  isScheduleOriginatedTurn(threadId: string): boolean {
+    return this.#watchService.isScheduleOriginatedTurn(threadId);
+  }
+
+  /** Clear tracked schedule-originated mailbox Turn state once a Turn finishes. */
+  noteThreadTurnCompleted(threadId: string, turnId?: string): void {
+    this.#watchService.noteThreadTurnCompleted(threadId, turnId);
   }
 
   /** Stops watching in this process; stored watches resume in the next Runtime. */

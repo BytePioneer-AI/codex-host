@@ -79,6 +79,7 @@ import {
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
+import { isScheduleMethod } from "./schedule-requests.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
@@ -474,7 +475,8 @@ export class ClientChannelHost {
     if (
       typeof params.threadId === "string" &&
       method !== "codexhost/thread/sections/move" &&
-      !isGroupMethod(method)
+      !isGroupMethod(method) &&
+      !isScheduleMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")

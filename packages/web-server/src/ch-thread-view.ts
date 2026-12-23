@@ -15,6 +15,7 @@ import {
   type ClientTruncatedDiffStats,
   type ClientThreadImportSource,
   type ThreadRoleSnapshot,
+  type ThreadScheduleRef,
   type ClientThreadSnapshot,
   type NativeThreadProgress,
   type WebFileDiff,
@@ -34,7 +35,7 @@ import {
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
-import { threadRecencyMs } from "./ch-thread-time.ts";
+import { isRecord, threadListMeta } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
 import { localImagePath, nativeUserInput, type NativeUserPart } from "./native-user-input.ts";
@@ -107,10 +108,8 @@ export interface ChThread {
   codexhostProgress?: NativeThreadProgress | undefined;
   /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
   roleSnapshot?: ThreadRoleSnapshot | undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  showInSidebar?: boolean | undefined;
+  scheduleRef?: ThreadScheduleRef | undefined;
 }
 
 function fileChangeKind(value: unknown): HostFileChange["kind"] {
@@ -656,6 +655,7 @@ export interface ChThreadViewOptions {
   loadTurn?: (turnId: string) => Promise<ChTurn | undefined>;
   /** Rewrite projected text fields (for example translating peer thread links). */
   projectText?: ((text: string) => string) | undefined;
+  remoteHostId?: string | undefined;
   /** Micro-batch interval for rapid live `item-delta` bursts after 0 ms first-token flush (defaults to 16 ms). */
   deltaCoalesceMs?: number;
 }
@@ -714,7 +714,7 @@ export class ChThreadView {
     protected readonly projectInput: (content: unknown[]) => unknown[] = (content) => content,
     private readonly projectImage: (path: string, projectionKey: string) => unknown = () =>
       undefined,
-    options?: ChThreadViewOptions,
+    private readonly options?: ChThreadViewOptions,
   ) {
     this.compactToolOutputs = options?.compactToolOutputs === true;
     this.generatedImages = options?.generatedImages === true;
@@ -1239,10 +1239,10 @@ export class ChThreadView {
     this.log.setProjection(WEB_THREAD_PROGRESS_PROJECTION, this.thread.codexhostProgress ?? null);
     this.log.setProjection("title", threadListTitle(thread));
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);
-    this.log.setProjection("sessionListMetadata", {
-      blank: thread.turns.length === 0,
-      lastPromptAt: threadRecencyMs(thread),
-    });
+    this.log.setProjection(
+      "sessionListMetadata",
+      threadListMeta(thread, thread.turns.length === 0, this.options?.remoteHostId),
+    );
     let newlyCompleted: Set<string>;
     try {
       newlyCompleted = this.projectTurns(thread, projectionsByTurn);

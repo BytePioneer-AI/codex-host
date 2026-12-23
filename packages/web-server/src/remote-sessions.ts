@@ -56,7 +56,7 @@ import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-i
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
-import { threadRecencyMs } from "./ch-thread-time.ts";
+import { threadListMeta, threadRecencyMs } from "./ch-thread-time.ts";
 import { findInRemoteSession, searchRemoteSessions } from "./session-find-in.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
@@ -3036,7 +3036,7 @@ export class RemoteSessions {
           remoteHistoryError: entry.historyError ?? null,
           attachmentInput: { enabled: attachmentsSupported },
           ...(attachmentsSupported ? { imageLimits: WEB_IMAGE_LIMITS } : {}),
-          sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(entry.row) },
+          sessionListMetadata: threadListMeta(entry.row, false, entry.identity.hostId),
         },
       },
     };

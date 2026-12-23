@@ -37,6 +37,7 @@ import {
 import { startSelectedRemoteThread } from "./remote-projectless.ts";
 import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
+import { buildPeerEventStreamQuery } from "./peer-host-views.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 300_000;
@@ -128,7 +129,8 @@ function peerChRpcTimeoutMs(
   }
   const method = "method" in body && typeof body.method === "string" ? body.method : undefined;
   if (!method) return undefined;
-  if (method === c.GROUPS_LIST_METHOD) return REMOTE_GROUPS_LIST_TIMEOUT_MS;
+  if (method === c.GROUPS_LIST_METHOD || method === c.SCHEDULES_LIST_METHOD)
+    return REMOTE_GROUPS_LIST_TIMEOUT_MS;
   const params = "params" in body ? body.params : undefined;
   return (
     c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)
@@ -965,18 +967,7 @@ export class PeerHostClient {
           this.changed(this.hostId);
         }
         if (this.life.signal.aborted) return;
-        const query = new URLSearchParams({
-          [c.THREAD_SECTION_CAPABILITY]: "1",
-          [c.GROUP_ROOMS_CAPABILITY]: "1",
-          [c.AGENT_ROLES_CAPABILITY]: "1",
-          [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
-          [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",
-          [c.RELATED_THREADS_CHANGED_CAPABILITY]: "1",
-        });
-        if (this.cursor) {
-          query.set("epoch", this.cursor.epoch);
-          query.set("after", String(this.cursor.sequence));
-        }
+        const query = buildPeerEventStreamQuery(this.cursor);
         const response = await this.fetch(
           `/api/ch/v1/events?${query}`,
           "GET",

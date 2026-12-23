@@ -404,6 +404,60 @@ describe("ScheduleEngine & delivery integration", () => {
     }
   });
 
+  it.each(["resume", "update"] as const)(
+    "grants maxRuns again when a schedule that used them up is re-enabled (%s)",
+    async (method) => {
+      const store = await createStore();
+      let nowMs = Date.parse("2026-06-15T10:00:00Z");
+      const engine = new ScheduleEngine({
+        store,
+        now: () => nowMs,
+        pollTurnIntervalMs: 10,
+        sendDirectThread: async ({ threadId }) => ({
+          threadId,
+          turnId: "turn-1",
+          harnessId: "codex",
+          status: "running",
+          next: { read: "", wait: "" },
+        }),
+        startNewThread: async () => {
+          throw new Error("unused");
+        },
+        readThread: async ({ threadId }) => completedSnapshot(threadId, "turn-1"),
+        postGroupMessage: async () => {
+          throw new Error("unused");
+        },
+      });
+      try {
+        await engine.start();
+        const { schedule } = await engine.create({
+          name: "Twice",
+          prompt: "check",
+          trigger: { kind: "every", intervalMinutes: 5, anchorAt: nowMs, timezone: "UTC" },
+          target: { kind: "thread", threadId: "t-twice" },
+          maxRuns: 2,
+        });
+        const runOnce = async () => {
+          nowMs += 5 * 60_000;
+          await engine.tickNow();
+          await engine.waitForIdle();
+          return (await engine.get({ id: schedule.id })).schedule;
+        };
+        await runOnce();
+        expect(await runOnce()).toMatchObject({ status: "completed", completedRuns: 2 });
+
+        if (method === "resume") await engine.resume({ id: schedule.id });
+        else await engine.update({ id: schedule.id, enabled: true });
+
+        expect(await runOnce()).toMatchObject({ status: "active", completedRuns: 1 });
+        expect(await runOnce()).toMatchObject({ status: "completed", completedRuns: 2 });
+      } finally {
+        engine.close();
+        await store.close();
+      }
+    },
+  );
+
   it("handles new_thread reuse binding, target-gone auto-pause, resetBinding, and per_run fresh threads", async () => {
     const store = await createStore();
     let nowMs = Date.parse("2026-06-15T10:00:00Z");

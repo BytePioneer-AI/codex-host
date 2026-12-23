@@ -908,7 +908,7 @@ describe("group attachments and controlled local file open", () => {
           platform: "linux",
         });
       try {
-        writeFileSync(script, "#!/bin/sh\nexec sleep 4\n", { mode: 0o755 });
+        writeFileSync(script, "#!/bin/sh\nsleep 4\nexit 4\n", { mode: 0o755 });
         await expect(open()).resolves.toBeUndefined();
 
         writeFileSync(script, "#!/bin/sh\nexit 3\n", { mode: 0o755 });

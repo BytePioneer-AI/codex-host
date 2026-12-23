@@ -149,7 +149,7 @@ export class ChThreadTree {
     );
   }
 
-  /** Complete Host archived-ID set across every archived catalog cursor page. */
+  /** Complete Host archived-ID set: first page complete external metadata plus archived pages. */
   async readArchivedIds(): Promise<ReadonlySet<string>> {
     const ids = new Set<string>();
     const seen = new Set<string>();
@@ -157,7 +157,8 @@ export class ChThreadTree {
     for (;;) {
       const page = await this.host.request<ThreadCatalogReadResult>(THREAD_CATALOG_READ_METHOD, {
         includeArchived: true,
-        officialCursor: { live: null, ...(archived === undefined ? {} : { archived }) },
+        // Only the first page reads local/external metadata; continuations read official branches.
+        ...(archived === undefined ? {} : { officialCursor: { live: null, archived } }),
       });
       for (const id of page.archivedThreadIds) ids.add(id);
       const next = page.officialCursor?.archived;

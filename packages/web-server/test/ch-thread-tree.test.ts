@@ -70,15 +70,26 @@ class TreeHost extends FakeChChannel {
       } as T;
     }
     const result = await super.request<T>(method, params);
-    if (method === "codexhost/thread/catalog/read" && this.pageIds) {
+    if (method === "codexhost/thread/catalog/read") {
       const page = result as CatalogPage;
-      const pageIds = this.pageIds;
-      page.threads = page.threads.filter((row) => pageIds.has(row.id));
-      page.ownership = page.ownership.filter((owner) => pageIds.has(owner.threadId));
-      page.officialCursor = {
-        live: "older",
-        ...(params.includeArchived === true ? { archived: null } : {}),
-      };
+      if (params.officialCursor !== undefined) {
+        // A cursor continuation reads official branches only; external metadata is complete on page one.
+        const nativeIds = new Set(
+          page.ownership.filter((owner) => owner.owner === "codex").map((owner) => owner.threadId),
+        );
+        page.threads = page.threads.filter((row) => nativeIds.has(String(row.id)));
+        page.ownership = page.ownership.filter((owner) => nativeIds.has(owner.threadId));
+        page.archivedThreadIds = page.archivedThreadIds.filter((id) => nativeIds.has(id));
+      }
+      if (this.pageIds) {
+        const pageIds = this.pageIds;
+        page.threads = page.threads.filter((row) => pageIds.has(row.id));
+        page.ownership = page.ownership.filter((owner) => pageIds.has(owner.threadId));
+        page.officialCursor = {
+          live: "older",
+          ...(params.includeArchived === true ? { archived: null } : {}),
+        };
+      }
     }
     if (method === "thread/read") {
       const value = result as { thread: { archived?: boolean } };
@@ -834,6 +845,38 @@ it("keeps a restored descendant restored when an older archive snapshot syncs du
   );
   assert.equal(
     (addedRoot.at(-1)?.arguments[1] as Summary | undefined)?.projections.values
+      .threadTreeArchiveDescendantCount,
+    1,
+  );
+});
+
+it("confirms archived External descendants without miscounting live ones on a cold direct lookup", async (t) => {
+  const archived = fixture(t);
+  archived.add("root");
+  archived.add("child");
+  archived.host.parents = { child: "root" };
+  archived.host.archivedIds.add("child");
+  const direct = await archived.list({ sessionId: "root" });
+  assert.equal(
+    direct.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    0,
+  );
+  assert.ok(
+    archived.host.requests.some(
+      (request) =>
+        request.method === "codexhost/thread/catalog/read" &&
+        request.params.includeArchived === true &&
+        request.params.officialCursor === undefined,
+    ),
+  );
+  const live = fixture(t);
+  live.add("root");
+  live.add("child");
+  live.host.parents = { child: "root" };
+  const liveDirect = await live.list({ sessionId: "root" });
+  assert.equal(
+    liveDirect.items.find((row) => row.sessionId === "root")?.projections.values
       .threadTreeArchiveDescendantCount,
     1,
   );

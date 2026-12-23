@@ -109,7 +109,7 @@ for (const method of ["workspace/unarchiveSession", "session/unarchive"]) {
     assert.deepEqual(
       f.confirmations().map((entry) => entry.params),
       [
-        { includeArchived: true, officialCursor: { live: null } },
+        { includeArchived: true },
         { includeArchived: true, officialCursor: { live: null, archived: "1" } },
       ],
     );

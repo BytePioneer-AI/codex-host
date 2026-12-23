@@ -135,8 +135,10 @@ export class SkillLibrary {
 
   #warnings(index: Index): string[] {
     return [
-      ...index.warnings,
-      ...[...index.roots.values()].flatMap((root) => root.warnings),
+      ...new Set([
+        ...index.warnings,
+        ...[...index.roots.values()].flatMap((root) => root.warnings),
+      ]),
     ].sort();
   }
 
@@ -218,7 +220,7 @@ export class SkillLibrary {
         seen.add(skill.path);
         return true;
       });
-    const warnings = indexes.flatMap((index) => this.#warnings(index));
+    const warnings = [...new Set(indexes.flatMap((index) => this.#warnings(index)))];
     return {
       revision: this.#revision,
       complete: indexes.every((index) => index.complete),

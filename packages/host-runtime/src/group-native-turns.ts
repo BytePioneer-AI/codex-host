@@ -294,3 +294,35 @@ export async function readOfficialGroupFinal(
 ) {
   return (await readOfficialGroupFinalResult(request, threadId, turn, retryDelaysMs)).text;
 }
+
+export async function steerOfficialGroupTurn(
+  request: Request,
+  threadId: string,
+  turnId: string,
+  context: string,
+  imagePaths: readonly string[],
+  beforeSend: () => void,
+  diagnose: (error: unknown) => void,
+): Promise<boolean | "unconfirmed"> {
+  let sent = false;
+  try {
+    const input = [
+      { type: "text", text: context },
+      ...imagePaths.map((path) => ({ type: "localImage", path })),
+    ];
+    const { error, result } = await request(
+      "turn/steer",
+      { threadId, expectedTurnId: turnId, input },
+      () => {
+        beforeSend();
+        sent = true;
+      },
+    );
+    if (error) return false;
+    return object(result) && result.turnId === turnId ? true : "unconfirmed";
+  } catch (error) {
+    if (!sent) throw error;
+    diagnose(error);
+    return "unconfirmed";
+  }
+}

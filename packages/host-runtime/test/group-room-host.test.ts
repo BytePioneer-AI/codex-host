@@ -2329,23 +2329,22 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   const sessionA = fixture.adapter.sessions[0]!;
   const sessionB = fixture.adapter.sessions[1]!;
   expect(sessionA.steers).toHaveLength(0);
-  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB });
+  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB, requireConfirmation: true });
   expect(sessionB.steers[0]?.input[0]?.text).toContain("skip migrations");
   expect(sessionB.steers[0]?.input[0]?.text).not.toContain("keep this queued");
 
   // Already posted: steer only the latest waiting trigger. Stale clicks cannot take its place.
   const extra = await post(roomId, "check index", { targetMemberIds: [b!.memberId] });
-  const steer = async (triggerSeq: number, expectedTurnId = turnB) =>
+  const steer = async (triggerSeq: number) =>
     groupsSteerWakeResultSchema.parse(
       await call(GROUPS_STEER_WAKE_METHOD, {
         roomId,
         memberId: b!.memberId,
-        expectedTurnId,
+        expectedTurnId: turnB,
         triggerSeq,
       }),
     );
   expect((await steer(prior.message.seq)).steered).toBe(false);
-  expect((await steer(extra.message.seq, turnA)).steered).toBe(false);
   expect((await steer(extra.message.seq)).steered).toBe(true);
   expect((await steer(extra.message.seq)).steered).toBe(false);
   expect(sessionB.steers.map((s) => s.turnId)).toEqual([turnB, turnB]);
@@ -2381,7 +2380,175 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   ]);
 });
 
-it("keeps image and submission-only corrections queued for a text-only external member", async () => {
+it("allows a Desktop interrupt through a pending external group steer", async () => {
+  const { fixture, create, post, started } = await setup();
+  fixture.adapter.supportsSteer = true;
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "target" }]);
+  const threadId = member!.threadId;
+  await post(roomId, "start", { mentionAll: true });
+  const turnId = await started(threadId);
+  const submitted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const session = fixture.adapter.sessions[0]!;
+  vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+    submitted.resolve();
+    await release.promise;
+    return {
+      ok: false as const,
+      error: { code: "unsupported" as const, message: "not taken", retryable: false },
+    };
+  });
+  const pending = post(roomId, "@!target correction");
+  try {
+    await submitted.promise;
+    writeRequest(fixture.desktopInput, {
+      id: 811,
+      method: "turn/interrupt",
+      params: { threadId, turnId },
+    });
+    await vi.waitFor(() =>
+      expect(fixture.collector.messages.find((m) => requestId(m, 811))).toMatchObject({
+        result: {},
+      }),
+    );
+    session.completeCancellation();
+  } finally {
+    release.resolve();
+    await pending;
+  }
+});
+
+const interruptedSteerCases = [
+  "late acceptance",
+  "refusal after failed stop",
+  "refusal after pause",
+  "storage unavailable",
+] as const;
+it.each(interruptedSteerCases)(
+  "reconciles the selected message after an interrupted group steer (%s)",
+  async (scenario) => {
+    const { fixture, create, post, call, started, answer, read } = await setup();
+    fixture.adapter.supportsSteer = true;
+    const {
+      roomId,
+      members: [member],
+    } = await create([{ kind: "harness", harnessId: "pi", handle: "target" }]);
+    await post(roomId, "start", { mentionAll: true });
+    const turnId = await started(member!.threadId);
+    const submitted = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<void>();
+    const rejected = scenario !== "late acceptance";
+    const session = fixture.adapter.sessions[0]!;
+    vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+      submitted.resolve();
+      await receipt.promise;
+      return rejected
+        ? {
+            ok: false as const,
+            error: { code: "unsupported" as const, message: "not taken", retryable: false },
+          }
+        : { ok: true as const, value: { accepted: true as const } };
+    });
+    try {
+      const pending = post(roomId, "@!target correction");
+      await submitted.promise;
+      let failedRollback = false;
+      if (scenario === "refusal after failed stop" || scenario === "storage unavailable") {
+        const save = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+        vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementation(async (room) => {
+          if (room.relayPaused) throw new Error("failed to save stop");
+          if (
+            scenario === "storage unavailable" &&
+            !failedRollback &&
+            !room.members[0]?.steeredSeqs?.length
+          ) {
+            failedRollback = true;
+            throw new Error("failed to roll back reservation");
+          }
+          return save(room);
+        });
+        await expect(call(GROUPS_STOP_METHOD, { roomId })).rejects.toThrow();
+      } else {
+        await call(GROUPS_UPDATE_METHOD, { roomId, relayPaused: true });
+      }
+      const result = await pending;
+      expect(result.steerResults?.[0]?.status).toBe("unconfirmed");
+      receipt.resolve();
+      if (rejected) {
+        await vi.waitFor(async () => {
+          const { room } = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId }));
+          expect(room?.pendingWakes).toMatchObject([
+            { memberId: member!.memberId, triggerSeq: result.message.seq },
+          ]);
+          if (scenario === "storage unavailable") expect(failedRollback).toBe(true);
+          else expect(room?.members[0]?.steeredSeqs ?? []).not.toContain(result.message.seq);
+        });
+        await answer(turnId, 0, GROUP_NO_REPLY_MARKER);
+        const next = await started(member!.threadId, turnId);
+        await answer(next, 0, GROUP_NO_REPLY_MARKER);
+        const snapshot = await session.readSnapshot();
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.turns[1]?.input[0]?.text).toContain("correction");
+      } else {
+        await answer(turnId, 0, "accepted correction");
+        await vi.waitFor(async () => {
+          const replies = (await read(roomId)).filter((m) => m.senderType === "agent");
+          expect(replies).toMatchObject([{ content: "accepted correction", sourceTurnId: turnId }]);
+        });
+      }
+    } finally {
+      receipt.resolve();
+    }
+  },
+);
+
+it.each(["unsupported", "changed Turn", "direct chat"])(
+  "interrupts before sending only the selected wake, then delivers earlier work once (%s)",
+  async (scenario) => {
+    const { fixture, create, post, call, started, answer, read } = await setup();
+    fixture.adapter.supportsSteer = scenario !== "unsupported";
+    const { roomId, members } = await create([
+      { kind: "harness", harnessId: "pi", handle: "target" },
+    ]);
+    const { threadId, memberId } = members[0]!;
+    if (scenario === "direct chat") {
+      await call("turn/start", { threadId, input: [{ type: "text", text: "private history" }] });
+    } else await post(roomId, "start", { targetMemberIds: [memberId] });
+    const expectedTurnId = await started(threadId);
+    const session = fixture.adapter.sessions[0]!;
+    session.appendText("partial reply");
+    await post(roomId, "ordinary-A", { targetMemberIds: [memberId] });
+    await post(roomId, "ordinary-B", { targetMemberIds: [memberId] });
+    const selected = await post(roomId, "urgent-C", { targetMemberIds: [memberId] });
+    await call(GROUPS_STEER_WAKE_METHOD, {
+      roomId,
+      memberId,
+      expectedTurnId: scenario === "changed Turn" ? "earlier-turn" : expectedTurnId,
+      triggerSeq: selected.message.seq,
+    });
+    await vi.waitFor(() => session.completeCancellation());
+    expect(session.steers).toHaveLength(0);
+    const replacement = await started(threadId);
+    await answer(replacement, 0, GROUP_NO_REPLY_MARKER);
+    await answer(await started(threadId), 0, GROUP_NO_REPLY_MARKER);
+    const snapshot = await session.readSnapshot();
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    const inputs = snapshot.value.turns.map((t) => t.input[0]?.text);
+    expect(inputs).toHaveLength(3);
+    expect(inputs.slice(1).join(" ")).not.toMatch(/private history|partial reply/u);
+    expect(inputs[1]).toContain("urgent-C");
+    expect(inputs[1]).not.toContain("ordinary-");
+    expect(inputs[2]).toContain("ordinary-A");
+    expect(inputs[2]).toContain("ordinary-B");
+    expect(inputs[2]).not.toContain("urgent-C");
+    expect((await read(roomId)).filter((m) => m.senderType === "agent")).toEqual([]);
+  },
+);
+
+it("restarts for images and submission-only corrections even with synchronous cancellation", async () => {
   const { fixture, create, post, started, answer } = await setup();
   fixture.adapter.supportsSteer = true;
   const {
@@ -2391,7 +2558,8 @@ it("keeps image and submission-only corrections queued for a text-only external 
   await post(roomId, "work", { mentionAll: true });
   const running = await started(member!.threadId);
   const session = fixture.adapter.sessions[0]!;
-  const photo = await post(roomId, "@!b see image", {
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b see image", {
     attachments: [
       {
         kind: "image",
@@ -2402,21 +2570,20 @@ it("keeps image and submission-only corrections queued for a text-only external 
       },
     ],
   });
-  expect(photo.room.pendingWakes?.[0]?.triggerSeq).toBe(photo.message.seq);
-  delete session.capabilities.confirmedSteer;
-  const text = await post(roomId, "@!b keep queued");
-  expect(text.room.pendingWakes?.[0]?.triggerSeq).toBe(text.message.seq);
-  expect(session.steers).toHaveLength(0);
-  await answer(running, 0, "done");
   const next = await started(member!.threadId, running);
-  await answer(next, 0, GROUP_NO_REPLY_MARKER);
+  delete session.capabilities.confirmedSteer;
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b new direction");
+  await answer(await started(member!.threadId, next), 0, GROUP_NO_REPLY_MARKER);
+  expect(session.steers).toHaveLength(0);
   const snapshot = await session.readSnapshot();
   if (!snapshot.ok) throw new Error(snapshot.error.message);
   expect(snapshot.value.turns[1]?.input[0]?.text).toContain("demo.png");
-  expect(snapshot.value.turns[1]?.input[0]?.text).toContain("keep queued");
+  expect(snapshot.value.turns[2]?.input[0]?.text).toContain("new direction");
+  expect(snapshot.value.turns[2]?.input[0]?.text).not.toContain("demo.png");
 });
 
-it("routes urgent teammate mentions through native insertion and queues refusals without interruption", async () => {
+it("routes urgent teammate mentions through native insertion and interrupts on refusal", async () => {
   const { fixture, create, post, read, started, answer } = await setup();
   fixture.adapter.supportsSteer = true;
   const {
@@ -2436,23 +2603,19 @@ it("routes urgent teammate mentions through native insertion and queues refusals
   expect(session.steers[0]?.turnId).toBe(turnB);
   expect(session.steers[0]?.input[0]?.text).toContain(roleLink);
   session.refuseNextSteer();
-  const queued = await post(roomId, "@!b normal fallback");
-  expect(queued.room.pendingWakes).toMatchObject([
-    { memberId: b!.memberId, triggerSeq: queued.message.seq },
-  ]);
-  const whisper = await post(roomId, "@!b confidential", { private: true });
-  expect(whisper.room.pendingWakes).toMatchObject([
-    { memberId: b!.memberId, triggerSeq: whisper.message.seq },
-  ]);
-  expect(session.steers).toHaveLength(1);
-  await answer(turnB, 1, "accepted new API");
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b normal fallback");
   const next = await started(b!.threadId, turnB);
-  await answer(next, 1, "private result");
+  session.completeCancellationOnRequest();
+  await post(roomId, "@!b confidential", { private: true });
+  expect(session.steers).toHaveLength(1);
+  await answer(await started(b!.threadId, next), 1, "private result");
   const snapshot = await session.readSnapshot();
   if (!snapshot.ok) throw new Error(snapshot.error.message);
   const context = snapshot.value.turns[1]?.input[0]?.text;
   expect(context).toContain("normal fallback");
-  expect(context).toContain("confidential");
+  expect(context).not.toContain("confidential");
+  expect(snapshot.value.turns[2]?.input[0]?.text).toContain("confidential");
   expect(context).not.toContain("use the new API");
   await vi.waitFor(async () =>
     expect((await read(roomId)).at(-1)).toMatchObject({
@@ -8907,6 +9070,103 @@ it("falls back to thread/items/list when official turn/completed carries non-fin
   );
   expect(fallbackText).toBe("legacy read ok");
   expect(fallbackCalls).toEqual(["thread/items/list", "thread/read"]);
+});
+
+it("interrupts the local official Turn when Codex refuses a group steer", async () => {
+  const { fixture, create, post, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const threadId = "codex-refused-steer";
+  const creating = create([
+    { kind: "existing", threadId, handle: "reviewer", displayName: "Reviewer" },
+  ]);
+  const thread = { id: threadId, cwd: "/synthetic", status: { type: "idle" }, turns: [] };
+  await nativeReply("thread/read", { thread });
+  const { roomId, members } = await creating;
+  const memberId = members[0]!.memberId;
+  const first = post(roomId, "check", { targetMemberIds: [memberId] });
+  await nativeReply("thread/resume", { thread });
+  const turnId = "local-group-turn";
+  await nativeReply("turn/start", { turn: { id: turnId, status: "inProgress", items: [] } });
+  await first;
+  const urgent = post(roomId, formatGroupMemberMentionLink("!Reviewer", memberId) + " revise");
+  const steer = await readJsonLine(fixture.official.stdin);
+  expect(steer.method).toBe("turn/steer");
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(steer),
+    error: { code: -32601, message: "Unsupported" },
+  });
+  await urgent;
+  expect(await nativeReply("turn/interrupt", {})).toEqual({ threadId, turnId });
+});
+
+it("retains the Codex group steer target when history still lists an older unfinished turn", async () => {
+  const { fixture, create, post, call, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const threadId = "codex-group-steer";
+  const creating = create([
+    { kind: "existing", threadId, handle: "reviewer", displayName: "Reviewer" },
+  ]);
+  const thread = { id: threadId, cwd: "/synthetic", status: { type: "idle" }, turns: [] };
+  await nativeReply("thread/read", { thread });
+  const {
+    roomId,
+    members: [member],
+  } = await creating;
+  const memberId = member!.memberId;
+  const turn = { id: "live-group", status: "inProgress", startedAt: 200, completedAt: null };
+  const target = { memberId, expectedTurnId: turn.id };
+  const first = post(roomId, "check", { targetMemberIds: [memberId] });
+  await nativeReply("thread/resume", { thread });
+  await nativeReply("turn/start", { turn });
+  await first;
+  const targets = async () =>
+    groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room?.steerTargets;
+  await vi.waitFor(async () => expect(await targets()).toContainEqual(target));
+  const queued = await post(roomId, "please revise", { targetMemberIds: [memberId] });
+  // A process restart left the old rollout without a terminal event. The live turn is still running.
+  writeRequest(fixture.desktopInput, {
+    id: 501,
+    method: "thread/turns/list",
+    params: { threadId, sortDirection: "desc", limit: 4, itemsView: "notLoaded" },
+  });
+  await nativeReply("thread/turns/list", {
+    data: [turn, { ...turn, id: "previous-run", startedAt: 100 }],
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 501));
+  expect(await targets()).toContainEqual(target);
+
+  const button = call(GROUPS_STEER_WAKE_METHOD, {
+    roomId,
+    ...target,
+    triggerSeq: queued.message.seq,
+  });
+  const sent = await nativeReply("turn/steer", { turnId: turn.id });
+  expect(sent).toMatchObject({
+    threadId,
+    expectedTurnId: turn.id,
+    input: [{ text: expect.stringContaining("please revise") }],
+  });
+  expect(await button).toMatchObject({ steered: true, status: "inserted" });
+
+  const urgent = post(
+    roomId,
+    formatGroupMemberMentionLink("!Reviewer", memberId) + " latest change",
+  );
+  const follow = await nativeReply("turn/steer", { turnId: turn.id });
+  expect(follow).toMatchObject({
+    threadId,
+    expectedTurnId: turn.id,
+    input: [{ text: expect.stringContaining("latest change") }],
+  });
+  expect((await urgent).steerResults).toEqual([{ memberId, status: "inserted" }]);
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId,
+      turn: { ...turn, status: "completed", items: [{ type: "agentMessage", text: "done" }] },
+    },
+  });
+  await vi.waitFor(async () => expect(await targets()).toBeUndefined());
 });
 
 it("releases official Codex group flights on thread/closed so subsequent group relays are not permanently blocked", async () => {

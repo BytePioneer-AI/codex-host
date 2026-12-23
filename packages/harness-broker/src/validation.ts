@@ -157,6 +157,7 @@ const turnStartSchema = z
 const turnSteerSchema = z
   .object({
     type: z.literal("turn.steer"),
+    requireConfirmation: z.literal(true).optional(),
     turnId: hostTurnIdSchema,
     input: z.array(textInputSchema),
     imagePaths: z.array(z.string().min(1)).optional(),
@@ -219,6 +220,10 @@ export const brokerCommandInvocationSchema = z
 export const sessionParamsSchema = z
   .object({ sessionId: z.string().uuid(), sessionGeneration: z.number().int().positive() })
   .strict();
+
+export const sessionReadCapabilitiesParamsSchema = sessionParamsSchema.extend({
+  requireConfirmation: z.literal(true).optional(),
+});
 
 export const sessionExecuteParamsSchema = sessionParamsSchema.extend({
   command: brokerHostCommandSchema,

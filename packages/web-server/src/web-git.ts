@@ -59,7 +59,12 @@ import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
 import { extractPatchHeaderPaths, parseStashListOutput } from "./web-git-patch.ts";
-import { collectExtraWorkspaceGitRepos, formatDiscoveredGitRepos } from "./workspace-roots.ts";
+import {
+  clearSessionPrefixedCaches,
+  collectExtraWorkspaceGitRepos,
+  formatDiscoveredGitRepos,
+  putBoundedTtlCache,
+} from "./workspace-roots.ts";
 
 export interface WebGitWorkspaceResolver {
   fileWorkspaceRoot(sessionId: string): string | undefined;
@@ -1068,45 +1073,36 @@ export class WebGit {
   }
 
   async discoverRepos(sessionId: string, _signal?: AbortSignal): Promise<WebGitReposResult> {
-    const existing = this.discoverInFlight.get(sessionId);
+    const initialRoots = this.workspaces.fileWorkspaceRoots?.(sessionId) ?? [];
+    const rootsKey = initialRoots.join("\0");
+    const flightKey = `${sessionId}\0${rootsKey}`;
+    const existing = this.discoverInFlight.get(flightKey);
     if (existing) return existing;
-
-    const task = this.computeDiscoverRepos(sessionId)
+    const task = this.computeDiscoverRepos(sessionId, undefined, initialRoots)
       .then((result) => {
-        if (result.workspaceRoot && result.repos.length > 0) {
-          this.setAllowedReposCache(
-            `${sessionId}\0${result.workspaceRoot}`,
-            new Set(result.repos.map((entry) => entry.repoRoot)),
+        const currentKey = (this.workspaces.fileWorkspaceRoots?.(sessionId) ?? []).join("\0");
+        if (result.workspaceRoot && result.repos.length > 0 && currentKey === rootsKey) {
+          putBoundedTtlCache(
+            this.allowedReposCache,
+            `${sessionId}\0${result.workspaceRoot}\0${rootsKey}`,
+            new Set(result.repos.map((e) => e.repoRoot)),
+            MAX_ALLOWED_REPOS_CACHE,
+            3_000,
           );
         }
         return result;
       })
       .finally(() => {
-        if (this.discoverInFlight.get(sessionId) === task) {
-          this.discoverInFlight.delete(sessionId);
-        }
+        if (this.discoverInFlight.get(flightKey) === task) this.discoverInFlight.delete(flightKey);
       });
-    this.discoverInFlight.set(sessionId, task);
+    this.discoverInFlight.set(flightKey, task);
     return task;
-  }
-
-  private setAllowedReposCache(key: string, roots: ReadonlySet<string>): void {
-    const now = Date.now();
-    this.allowedReposCache.delete(key);
-    for (const [entryKey, entry] of this.allowedReposCache) {
-      if (entry.expiresAt <= now) this.allowedReposCache.delete(entryKey);
-    }
-    while (this.allowedReposCache.size >= MAX_ALLOWED_REPOS_CACHE) {
-      const oldestKey = this.allowedReposCache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.allowedReposCache.delete(oldestKey);
-    }
-    this.allowedReposCache.set(key, { expiresAt: now + 3_000, roots });
   }
 
   private async computeDiscoverRepos(
     sessionId: string,
     signal?: AbortSignal,
+    extraRoots?: readonly string[],
   ): Promise<WebGitReposResult> {
     const ws = await this.resolveCanonicalWorkspace(sessionId, signal);
     if (ws.kind === "remote") {
@@ -1135,7 +1131,7 @@ export class WebGit {
 
     await collectExtraWorkspaceGitRepos({
       workspaceRoot,
-      extraRoots: this.workspaces.fileWorkspaceRoots?.(sessionId) ?? [],
+      extraRoots: extraRoots ?? this.workspaces.fileWorkspaceRoots?.(sessionId) ?? [],
       candidates,
       maxRepos: MAX_DISCOVERED_REPOS,
       signal,
@@ -1248,8 +1244,7 @@ export class WebGit {
       this.writeManualReposMap(map);
     }
 
-    this.allowedReposCache.delete(`${sessionId}\0${ws.workspaceRoot}`);
-    this.discoverInFlight.delete(sessionId);
+    clearSessionPrefixedCaches(sessionId, this.allowedReposCache, this.discoverInFlight);
     return this.discoverRepos(sessionId, signal);
   }
 
@@ -1293,8 +1288,7 @@ export class WebGit {
       this.writeManualReposMap(map);
     }
 
-    this.allowedReposCache.delete(`${sessionId}\0${ws.workspaceRoot}`);
-    this.discoverInFlight.delete(sessionId);
+    clearSessionPrefixedCaches(sessionId, this.allowedReposCache, this.discoverInFlight);
     return this.discoverRepos(sessionId, signal);
   }
 
@@ -1343,7 +1337,7 @@ export class WebGit {
       return { kind: "invalid-repo" };
     }
 
-    const cacheKey = `${sessionId}\0${ws.workspaceRoot}`;
+    const cacheKey = `${sessionId}\0${ws.workspaceRoot}\0${(this.workspaces.fileWorkspaceRoots?.(sessionId) ?? []).join("\0")}`;
     const cached = this.allowedReposCache.get(cacheKey);
     if (cached) {
       if (cached.expiresAt <= Date.now()) {

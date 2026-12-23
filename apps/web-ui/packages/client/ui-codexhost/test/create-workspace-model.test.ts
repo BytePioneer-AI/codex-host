@@ -12,6 +12,7 @@ import {
   normalizeLocalDirectoryListing,
   normalizeRemoteDirectoryListing,
   resolveInitialHostTarget,
+  sameRootPaths,
   splitDirectoryPathSegments,
 } from "../src/client/create-workspace-model.ts";
 
@@ -343,5 +344,18 @@ describe("local custom title creation and conflict detection", () => {
     expect(outcome.workspace.workspaceId).toBe("ws-sec");
     expect(outcome.renameError).toBeUndefined();
     expect(outcome.sectionMoveError).toBe("Section removed");
+  });
+
+  it("compares ordered roots with POSIX case-sensitivity and excludes self in edit name conflict checks", () => {
+    expect(sameRootPaths(["/work/API", "/work/web"], ["/work/API", "/work/web"])).toBe(true);
+    expect(sameRootPaths(["/work/API"], ["/work/api"])).toBe(false);
+    expect(sameRootPaths(["C:\\Work\\API"], ["c:/work/api"])).toBe(true);
+
+    const list = [
+      makeWorkspace({ id: "ws-1", title: "Alpha", path: "/work/a" }),
+      makeWorkspace({ id: "ws-2", title: "Beta", path: "/work/b" }),
+    ];
+    expect(hasLocalWorkspaceNameConflict(list, "Alpha", undefined, "ws-1")).toBe(false);
+    expect(hasLocalWorkspaceNameConflict(list, "Beta", undefined, "ws-1")).toBe(true);
   });
 });

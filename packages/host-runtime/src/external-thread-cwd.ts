@@ -3,7 +3,8 @@ import path from "node:path";
 import type { HarnessAdapter, HarnessResult, HarnessSession } from "@codexhost/harness-adapter";
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
 import {
-  desktopProjectPathKey,
+  MAX_WORKSPACE_ROOT_PATHS,
+  workspaceRootPathKey,
   type HarnessModelRef,
   type HarnessPermissionModeId,
   type HarnessThinkingOptionId,
@@ -49,9 +50,18 @@ export function parseOfficialProjectReadResponse(
   return { exists: true, rootPaths };
 }
 
+/** Parse a raw JSON-RPC `runtimeWorkspaceRoots` parameter into non-empty string entries. */
+export function parseRuntimeWorkspaceRoots(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const roots = raw.filter(
+    (value): value is string => typeof value === "string" && value.trim().length > 0,
+  );
+  return roots.length > 0 ? roots : undefined;
+}
+
 /**
  * Filter and deduplicate project/runtime workspace roots into additional absolute directories
- * beyond `cwd`, using platform-consistent path keys so `cwd` and duplicates are never repeated.
+ * beyond `cwd`, preserving case on POSIX volumes so distinct directories are never merged.
  */
 export function additionalDirectoriesForRoots(
   cwd: string,
@@ -59,17 +69,136 @@ export function additionalDirectoriesForRoots(
 ): string[] {
   if (!roots || roots.length === 0) return [];
   const seen = new Set<string>();
-  if (cwd) seen.add(desktopProjectPathKey(path.resolve(cwd)));
+  if (cwd) seen.add(workspaceRootPathKey(path.resolve(cwd)));
   const extras: string[] = [];
   for (const raw of roots) {
     if (typeof raw !== "string" || !raw.trim() || !path.isAbsolute(raw)) continue;
     const resolved = path.resolve(raw);
-    const key = desktopProjectPathKey(resolved);
+    const key = workspaceRootPathKey(resolved);
     if (seen.has(key)) continue;
     seen.add(key);
     extras.push(resolved);
   }
   return extras;
+}
+
+/**
+ * Normalize multi-root folders to persist on non-project External Threads so prewarm restores,
+ * in-place revives, and cold resumes recover the same additional directories without a `projectId`.
+ */
+export function storedRuntimeWorkspaceRoots(
+  cwd: string,
+  projectId: string | undefined,
+  rawRoots: unknown,
+): string[] | undefined {
+  if (projectId !== undefined) return undefined;
+  const parsed = parseRuntimeWorkspaceRoots(rawRoots);
+  if (!parsed) return undefined;
+  const extras = additionalDirectoriesForRoots(cwd, parsed);
+  if (extras.length === 0) return undefined;
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of parsed) {
+    if (!path.isAbsolute(raw)) continue;
+    const resolved = path.resolve(raw);
+    const key = workspaceRootPathKey(resolved);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(resolved);
+    if (normalized.length >= MAX_WORKSPACE_ROOT_PATHS) break;
+  }
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+/** Persist updated non-project `runtimeWorkspaceRoots` metadata when explicit roots change. */
+export async function syncStoredRuntimeWorkspaceRoots(options: {
+  record: StoredThreadRecordV1;
+  requestedRoots: readonly string[] | undefined;
+  persist: (
+    hostThreadId: StoredThreadRecordV1["hostThreadId"],
+    runtimeWorkspaceRoots: readonly string[] | null,
+  ) => Promise<StoredThreadRecordV1>;
+}): Promise<StoredThreadRecordV1> {
+  const { record, requestedRoots, persist } = options;
+  if (record.projectId !== undefined || !requestedRoots?.length) return record;
+  const next = storedRuntimeWorkspaceRoots(record.cwd, undefined, requestedRoots);
+  const current = record.runtimeWorkspaceRoots;
+  const same =
+    (next?.length ?? 0) === (current?.length ?? 0) &&
+    (next ?? []).every(
+      (root, index) => workspaceRootPathKey(root) === workspaceRootPathKey(current?.[index] ?? ""),
+    );
+  if (same) return record;
+  return persist(record.hostThreadId, next ?? null).catch(() => record);
+}
+
+/** Build provisional record fields to recreate a suspended prewarm draft with preserved multi-root folders. */
+export function prewarmRestoreRecordFields(
+  previous: StoredThreadRecordV1,
+  requestedRoots: readonly string[] | undefined,
+) {
+  const runtimeWorkspaceRoots = storedRuntimeWorkspaceRoots(
+    previous.cwd,
+    previous.projectId,
+    requestedRoots?.length ? requestedRoots : previous.runtimeWorkspaceRoots,
+  );
+  return {
+    hostThreadId: previous.hostThreadId,
+    harnessId: previous.harnessId,
+    cwd: previous.cwd,
+    ...(previous.title ? { title: previous.title } : {}),
+    transportModelId: previous.transportModelId,
+    ephemeral: previous.ephemeral,
+    historyMode: previous.historyMode,
+    ...(previous.projectId === undefined ? {} : { projectId: previous.projectId }),
+    ...(runtimeWorkspaceRoots ? { runtimeWorkspaceRoots } : {}),
+    ...(previous.projectlessWorkspace
+      ? { projectlessWorkspace: previous.projectlessWorkspace }
+      : {}),
+    ...(previous.roleSnapshot ? { roleSnapshot: previous.roleSnapshot } : {}),
+  };
+}
+
+/** Spread optional requested Model/Thinking/Permission fields for prewarm restore & registration. */
+export function prewarmRequestedSelectionFields(draft: {
+  readonly requestedModel?: HarnessModelRef | undefined;
+  readonly requestedThinkingOptionId?: HarnessThinkingOptionId | undefined;
+  readonly requestedPermissionModeId?: HarnessPermissionModeId | undefined;
+}): {
+  requestedModel?: HarnessModelRef;
+  requestedThinkingOptionId?: HarnessThinkingOptionId;
+  requestedPermissionModeId?: HarnessPermissionModeId;
+} {
+  return {
+    ...(draft.requestedModel ? { requestedModel: draft.requestedModel } : {}),
+    ...(draft.requestedThinkingOptionId
+      ? { requestedThinkingOptionId: draft.requestedThinkingOptionId }
+      : {}),
+    ...(draft.requestedPermissionModeId
+      ? { requestedPermissionModeId: draft.requestedPermissionModeId }
+      : {}),
+  };
+}
+
+/** Spread optional adapter.open Model/Thinking/Permission fields for a suspended prewarm draft. */
+export function prewarmOpenSelectionFields(draft: {
+  readonly requestedModel?: HarnessModelRef | undefined;
+  readonly requestedThinkingOptionId?: HarnessThinkingOptionId | undefined;
+  readonly requestedPermissionModeId?: HarnessPermissionModeId | undefined;
+}): {
+  model?: HarnessModelRef;
+  thinkingOptionId?: HarnessThinkingOptionId;
+  permissionModeId?: HarnessPermissionModeId;
+} {
+  return {
+    ...(draft.requestedModel ? { model: draft.requestedModel } : {}),
+    ...(draft.requestedThinkingOptionId
+      ? { thinkingOptionId: draft.requestedThinkingOptionId }
+      : {}),
+    ...(draft.requestedPermissionModeId
+      ? { permissionModeId: draft.requestedPermissionModeId }
+      : {}),
+  };
 }
 
 /** Build optional `{ additionalDirectories }` spread for adapters that natively support multi-root sessions. */
@@ -80,31 +209,25 @@ export function additionalDirectoriesParam(
   fallbackRoots?: readonly string[],
 ): { additionalDirectories?: string[] } {
   if (adapter.supportsAdditionalDirectories !== true) return {};
-  const requested = Array.isArray(rawRequestedRoots)
-    ? rawRequestedRoots.filter(
-        (value): value is string => typeof value === "string" && value.length > 0,
-      )
-    : undefined;
-  const dirs = additionalDirectoriesForRoots(
-    cwd,
-    requested && requested.length > 0 ? requested : fallbackRoots,
-  );
+  const requested = parseRuntimeWorkspaceRoots(rawRequestedRoots);
+  const dirs = additionalDirectoriesForRoots(cwd, requested ?? fallbackRoots);
   return dirs.length > 0 ? { additionalDirectories: dirs } : {};
 }
 
 /** Resolve runtime workspace roots for reopening/resuming an External Thread on a multi-root adapter. */
 export async function resolveExternalRuntimeRoots(
   adapter: Pick<HarnessAdapter, "supportsAdditionalDirectories">,
-  record: Pick<StoredThreadRecordV1, "projectId">,
+  record: Pick<StoredThreadRecordV1, "projectId" | "runtimeWorkspaceRoots">,
   requestedRoots: readonly string[] | undefined,
   resolveProjectRoots: ProjectRootsResolver | undefined,
 ): Promise<readonly string[] | undefined> {
   if (adapter.supportsAdditionalDirectories !== true) return undefined;
   if (requestedRoots?.length) return requestedRoots;
   if (record.projectId && resolveProjectRoots) {
-    return resolveProjectRoots(record.projectId).catch(() => undefined);
+    const projectRoots = await resolveProjectRoots(record.projectId).catch(() => undefined);
+    if (projectRoots?.length) return projectRoots;
   }
-  return undefined;
+  return record.runtimeWorkspaceRoots?.length ? record.runtimeWorkspaceRoots : undefined;
 }
 
 /** Build create/resume `adapter.open` inputs with restored selection and multi-root directories. */

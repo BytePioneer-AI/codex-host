@@ -197,9 +197,7 @@ import {
 } from "./RemoteSessionBanner.tsx";
 import {
   dispatchRemotePeersServerChanged,
-  OPEN_ADD_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
-  type OpenAddRemoteWorkspaceDetail,
 } from "./remote-peers-events.ts";
 import type { PluginsSectionFace } from "./PluginsSection.tsx";
 import { LazyPluginsSection } from "./LazyPluginsSection.tsx";
@@ -1964,21 +1962,10 @@ export function apply(ctx: ClientContext): void {
     }, "ui-codexhost: open remote peers settings event");
   });
   const remoteWorkspaceDialog = new RemoteWorkspaceDialogController();
-  ctx.effect(() => {
-    const onOpenAddRemoteWorkspace = (event: Event): void => {
-      event.preventDefault();
-      const detail = (event as CustomEvent<OpenAddRemoteWorkspaceDetail | undefined>).detail;
-      remoteWorkspaceDialog.open({
-        ...(detail?.hostId === undefined ? {} : { hostId: detail.hostId }),
-        ...(detail?.preferRemote === undefined ? {} : { preferRemote: detail.preferRemote }),
-        ...(detail?.sectionId === undefined ? {} : { sectionId: detail.sectionId }),
-      });
-    };
-    window.addEventListener(OPEN_ADD_REMOTE_WORKSPACE_EVENT, onOpenAddRemoteWorkspace);
-    return () => {
-      window.removeEventListener(OPEN_ADD_REMOTE_WORKSPACE_EVENT, onOpenAddRemoteWorkspace);
-    };
-  }, "ui-codexhost: open remote workspace dialog event");
+  ctx.effect(
+    () => remoteWorkspaceDialog.bindWindowEvents(),
+    "ui-codexhost: open workspace create and settings dialog events",
+  );
   ctx.slots.inject("shell.overlay", () =>
     ctx.slots.register(
       {

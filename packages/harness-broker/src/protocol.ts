@@ -57,6 +57,7 @@ export const harnessBrokerHelloSchema = z
 export const harnessBrokerHelloValueSchema = z.object({
   ready: z.literal(true),
   supportsRestoreSelection: z.boolean().optional(),
+  supportsAdditionalDirectories: z.boolean().optional(),
 });
 export type HarnessBrokerHelloValue = z.infer<typeof harnessBrokerHelloValueSchema>;
 

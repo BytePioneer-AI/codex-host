@@ -353,6 +353,7 @@ class BrokerConnection {
   #inputSequence = 1;
   #outputSequence = 0;
   #supportsRestoreSelection = false;
+  #supportsAdditionalDirectories = false;
   #closed = false;
   #failed = false;
 
@@ -412,6 +413,8 @@ class BrokerConnection {
       const parsedHello = harnessBrokerHelloValueSchema.safeParse(helloValue);
       connection.#supportsRestoreSelection =
         parsedHello.success && parsedHello.data.supportsRestoreSelection === true;
+      connection.#supportsAdditionalDirectories =
+        parsedHello.success && parsedHello.data.supportsAdditionalDirectories === true;
     } catch (error) {
       connection.close();
       throw error;
@@ -432,6 +435,10 @@ class BrokerConnection {
 
   get supportsRestoreSelection(): boolean {
     return this.#supportsRestoreSelection;
+  }
+
+  get supportsAdditionalDirectories(): boolean {
+    return this.#supportsAdditionalDirectories;
   }
 
   register(session: BrokeredHarnessSession): void {
@@ -821,7 +828,8 @@ class BrokeredHarnessSession implements HarnessSession {
             kind: "resume",
             ...(connection.supportsRestoreSelection ? { restoreSelection: true } : {}),
             cwd: this.openInput.cwd,
-            ...((this.openInput.kind === "create" || this.openInput.kind === "resume") &&
+            ...(connection.supportsAdditionalDirectories &&
+            (this.openInput.kind === "create" || this.openInput.kind === "resume") &&
             this.openInput.additionalDirectories?.length
               ? { additionalDirectories: this.openInput.additionalDirectories }
               : {}),
@@ -1186,7 +1194,18 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       for (let attempt = 0; ; attempt += 1) {
         connection = await this.#connect();
         try {
-          value = await connection.request("adapter.open", safeInput);
+          const wireInput = (() => {
+            if (
+              connection.supportsAdditionalDirectories ||
+              !("additionalDirectories" in safeInput)
+            ) {
+              return safeInput;
+            }
+            const { additionalDirectories: _ignored, ...rest } = safeInput;
+            void _ignored;
+            return rest;
+          })();
+          value = await connection.request("adapter.open", wireInput);
           break;
         } catch (error) {
           // Only a refusal or an undelivered frame proves the open never ran; a plain

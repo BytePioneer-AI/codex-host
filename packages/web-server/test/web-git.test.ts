@@ -1512,10 +1512,21 @@ test("discovers Git repositories across multiple workspace source folders", asyn
     await runGit(repoB, ["commit", "-m", "init b"]);
     await writeFile(join(repoB, "api.ts"), "export const b = 2;\n", "utf8");
 
+    // Nested subrepo inside secondary root B must also be discovered.
+    const nestedC = join(repoB, "nested-sub");
+    await mkdir(nestedC, { recursive: true });
+    await runGit(nestedC, ["init", "-b", "main"]);
+    await runGit(nestedC, ["config", "user.name", "Test Author"]);
+    await runGit(nestedC, ["config", "user.email", "test@example.com"]);
+    await writeFile(join(nestedC, "c.ts"), "export const c = 1;\n", "utf8");
+    await runGit(nestedC, ["add", "-A"]);
+    await runGit(nestedC, ["commit", "-m", "init c"]);
+
+    let currentRoots = [repoA, repoB];
     const rpc = new RpcRegistry();
     const git = new WebGit({
       fileWorkspaceRoot: (id) => (id === "multi" ? repoA : undefined),
-      fileWorkspaceRoots: (id) => (id === "multi" ? [repoA, repoB] : []),
+      fileWorkspaceRoots: (id) => (id === "multi" ? currentRoots : []),
       ensureLocalWorkspaceRoot: async (id) => (id === "multi" ? repoA : undefined),
     });
     git.register(rpc);
@@ -1528,6 +1539,7 @@ test("discovers Git repositories across multiple workspace source folders", asyn
     );
     assert.ok(discovered.has(await realpath(repoA)));
     assert.ok(discovered.has(await realpath(repoB)));
+    assert.ok(discovered.has(await realpath(nestedC)));
 
     const statusB = await rpc.dispatch(WEB_GIT_METHODS.status, {
       args: { sessionId: "multi", repoPath: repoB },
@@ -1535,8 +1547,15 @@ test("discovers Git repositories across multiple workspace source folders", asyn
     assert.equal(statusB.ok, true);
     const parsedB = webGitStatusResultSchema.parse(statusB.value);
     assert.equal(parsedB.isGitRepo, true);
-    assert.equal(parsedB.unstaged.length, 1);
-    assert.equal(parsedB.unstaged[0]?.path, "api.ts");
+    assert.ok(parsedB.unstaged.some((entry) => entry.path === "api.ts"));
+
+    // Removing repoB from workspace roots immediately invalidates the 3s allowed-repo cache.
+    currentRoots = [repoA];
+    const revokedStatus = await rpc.dispatch(WEB_GIT_METHODS.status, {
+      args: { sessionId: "multi", repoPath: repoB },
+    });
+    assert.equal(revokedStatus.ok, false);
+    assert.equal(revokedStatus.error.code, WEB_GIT_ERROR_CODES.invalidPath);
   } finally {
     await rm(repoA, { recursive: true, force: true });
     await rm(repoB, { recursive: true, force: true });

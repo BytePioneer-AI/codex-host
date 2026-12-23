@@ -747,9 +747,17 @@ export class DesktopThreadRouting {
       ) {
         return true;
       }
+      const requestedRoots = Array.isArray(params.runtimeWorkspaceRoots)
+        ? params.runtimeWorkspaceRoots.filter(
+            (value): value is string => typeof value === "string" && value.trim().length > 0,
+          )
+        : undefined;
       const resolution =
         typeof threadId === "string"
-          ? await this.#host.resolveExternalThread(threadId, { skipInitialSnapshot: true })
+          ? await this.#host.resolveExternalThread(threadId, {
+              skipInitialSnapshot: true,
+              ...(requestedRoots?.length ? { runtimeWorkspaceRoots: requestedRoots } : {}),
+            })
           : ({ kind: "official" } as const);
       if (typeof threadId === "string") {
         this.#host.routeCallbacks.onRequestRoute?.(

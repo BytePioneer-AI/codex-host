@@ -1,9 +1,11 @@
 import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   extractStartedTurnId,
+  matchesLocalWorkspaceCatalogMember,
   rememberAcceptedTurnHarness,
   resolveSessionWorkspaceRoots,
   runtimeWorkspaceRootsSpread,
+  turnStartWorkspaceRootsSpread,
 } from "./workspace-roots.ts";
 import {
   projectHarnessId as resolveProjectHarnessId,
@@ -838,6 +840,8 @@ export class ChSessions {
     ]);
     const target = this.workspaces.get(workspaceId);
     if (this.closed || !target) return;
+    const scopeRoots =
+      "projectId" in scope ? undefined : scope.rootPaths?.length ? scope.rootPaths : [scope.cwd];
     const candidates = page.threads.filter((row) =>
       "projectId" in scope
         ? row.projectId === scope.projectId ||
@@ -847,7 +851,7 @@ export class ChSessions {
               (root) => desktopProjectPathKey(root) === desktopProjectPathKey(row.cwd),
             ))
         : row.cwd &&
-          insideProjectFolder(scope.cwd, row.cwd) &&
+          scopeRoots!.some((root) => insideProjectFolder(root, row.cwd)) &&
           !scope.excludeCwds.some((root) => insideProjectFolder(root, row.cwd)),
     );
     if (candidates.length === 0) return { ...page, workspaceItems: [] };
@@ -857,6 +861,7 @@ export class ChSessions {
     const projectFor = this.nativeProjectResolver(projects);
     const indexed = new Map(page.threads.map((row) => [row.id, row]));
     const ownership = catalogOwnership(page, indexed);
+    const targetRoots = target.projectId ? [] : this.workspaces.rootPathsOf(target.workspaceId);
     const members = new Map<string, ChThread>();
     for (const row of candidates) {
       if (!ownership.has(row.id)) continue;
@@ -866,15 +871,8 @@ export class ChSessions {
         if (!projects.nativeProjects) continue;
         const projectId = projectFor(row);
         if (projectId !== target.projectId) continue;
-      } else {
-        if (
-          !row.cwd ||
-          (row.workspaceKind === "projectless" &&
-            !row.projectId &&
-            !projects.assignments[row.id]) ||
-          projectGroupRoot(projects, row.id, row.cwd) !== target.path
-        )
-          continue;
+      } else if (!matchesLocalWorkspaceCatalogMember({ row, target, projects, targetRoots })) {
+        continue;
       }
       members.set(row.id, row);
     }
@@ -4170,9 +4168,7 @@ export class ChSessions {
         const startedRaw = await this.host.request("turn/start", {
           threadId,
           input,
-          ...(owner.owner === "codex"
-            ? runtimeWorkspaceRootsSpread(this.fileWorkspaceRoots(threadId))
-            : {}),
+          ...turnStartWorkspaceRootsSpread(owner.owner, this.fileWorkspaceRoots(threadId)),
           ...(request.mode === "queue"
             ? { delivery: "queue", presentationInput: presentation }
             : {}),

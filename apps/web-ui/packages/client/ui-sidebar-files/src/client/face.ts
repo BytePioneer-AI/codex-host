@@ -293,6 +293,7 @@ export function filesFace(
           if (existingPath === primary || desired.has(existingPath)) continue;
           void node.close();
           tabNodes.delete(existingPath);
+          actions.pruneRoot(tabId, existingPath);
         }
         for (const extraPath of desired) {
           if (tabNodes.has(extraPath)) continue;

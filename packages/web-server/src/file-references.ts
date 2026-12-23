@@ -2,8 +2,8 @@
 import { basename, isAbsolute, join } from "node:path";
 import {
   WORKSPACE_CONTENT_SEARCH_METHOD,
-  desktopProjectPathKey,
   workspaceContentSearchParamsSchema,
+  workspaceRootPathKey,
 } from "@codexhost/shared-contracts";
 import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
 import {
@@ -30,7 +30,7 @@ function normalizeSearchRoots(raw: string | readonly string[] | undefined): stri
   const seen = new Set<string>();
   for (const item of items) {
     if (!item) continue;
-    const key = desktopProjectPathKey(item);
+    const key = workspaceRootPathKey(item);
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(item);

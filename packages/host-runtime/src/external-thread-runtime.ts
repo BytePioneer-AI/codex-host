@@ -46,6 +46,7 @@ import {
   buildExternalSessionOpeners,
   openWithMissingCwdRecovery,
   resolveExternalRuntimeRoots,
+  syncStoredRuntimeWorkspaceRoots,
   type ProjectRootsResolver,
 } from "./external-thread-cwd.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
@@ -1302,6 +1303,14 @@ export class ExternalThreadRuntime {
             const current = this.#threads.get(threadId);
             if (current) return { kind: "external", thread: current, historyFresh: false };
           } else {
+            if (options?.runtimeWorkspaceRoots?.length) {
+              location.thread.record = await syncStoredRuntimeWorkspaceRoots({
+                record: location.thread.record,
+                requestedRoots: options.runtimeWorkspaceRoots,
+                persist: (id, runtimeWorkspaceRoots) =>
+                  this.#repository.updateMetadata(id, { runtimeWorkspaceRoots }),
+              });
+            }
             if (options?.touch !== false) this.idleRelease.touch(location.thread);
             return { kind: "external", thread: location.thread, historyFresh: false };
           }
@@ -2215,37 +2224,23 @@ export class ExternalThreadRuntime {
     }
     const restore = await this.#storedSelection(adapter, thread.record);
     const restoredSelection = restore.selection;
+    const runtimeRoots = await resolveExternalRuntimeRoots(
+      adapter,
+      thread.record,
+      undefined,
+      this.#resolveProjectRoots,
+    );
+    const { openCreate, openResume } = buildExternalSessionOpeners({
+      adapter,
+      environment: this.#environment,
+      runtimeRoots,
+      ...(restoredSelection ? { restoredSelection } : {}),
+      threadEnvironment: threadDelegationEnvironment,
+    });
     const opened = await openWithMissingCwdRecovery({
       record: thread.record,
       operation: isDeferredCreate ? "create" : "resume",
-      open: (target) =>
-        isDeferredCreate
-          ? adapter.open({
-              kind: "create",
-              cwd: target.cwd,
-              environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
-              ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-              ...(restoredSelection?.thinkingOptionId
-                ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-                : {}),
-              ...(restoredSelection?.permissionModeId
-                ? { permissionModeId: restoredSelection.permissionModeId }
-                : {}),
-            })
-          : adapter.open({
-              kind: "resume",
-              cwd: target.cwd,
-              environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
-              nativeRef: target.nativeSessionRef as NativeSessionRef,
-              knownTurnRefs: target.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
-              ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-              ...(restoredSelection?.thinkingOptionId
-                ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-                : {}),
-              ...(restoredSelection?.permissionModeId
-                ? { permissionModeId: restoredSelection.permissionModeId }
-                : {}),
-            }),
+      open: isDeferredCreate ? openCreate : openResume,
       persistCwd: (hostThreadId, cwd, conditions) =>
         this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
       releaseSession: (session) => this.#lifecycle.release(thread.id, session, Promise.resolve()),
@@ -3067,7 +3062,12 @@ export class ExternalThreadRuntime {
     }
     const session = opened.session;
     try {
-      let currentRecord = opened.record;
+      let currentRecord = await syncStoredRuntimeWorkspaceRoots({
+        record: opened.record,
+        requestedRoots: options?.runtimeWorkspaceRoots,
+        persist: (id, nextRoots) =>
+          this.#repository.updateMetadata(id, { runtimeWorkspaceRoots: nextRoots }),
+      });
       const createdNewSession = isDeferredCreate || recreatedEmpty;
       if (createdNewSession && session.initialState.nativeRef) {
         currentRecord = await this.#repository.commitNative(

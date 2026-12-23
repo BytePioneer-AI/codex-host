@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
-import { desktopProjectPathKey, type ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
+import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
-import { expandHomePath } from "./data-paths.ts";
 import { RpcError } from "./transport.ts";
+import { normalizeAsyncLocalRootPaths } from "./workspace-roots.ts";
 import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
 
 /** Project mutations share the native catalog and never edit the Web workspace file. */
@@ -42,30 +41,37 @@ export function nativeProjectCommands(
     }
   };
   return {
-    create: (path) =>
+    create: (path, options) =>
       mutate(async () => {
-        const expanded = expandHomePath(path);
-        if (!isAbsolute(expanded) || !(await stat(expanded).catch(() => undefined))?.isDirectory())
-          throw new RpcError("workspace/invalid-path", "Choose an existing absolute folder.", {
-            path,
-          });
-        const absolute = resolve(expanded);
-        const existing = workspaces.byExactPath(absolute);
-        if (existing) return { workspace: existing, created: false };
-        const legacy = await host.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {});
-        if (
-          legacy.projects.some(({ rootPaths }) =>
-            rootPaths.some((root) => isAbsolute(root) && resolve(root) === absolute),
-          )
-        )
-          throw new RpcError(
-            "workspace/legacy-project-conflict",
-            "This folder is already registered in Codex Desktop but has not synced to the native project list. Check the project in Codex Desktop, then refresh the Web project list.",
-            { path: absolute },
+        const normalized = options?.rootPaths?.length
+          ? await normalizeAsyncLocalRootPaths(options.rootPaths)
+          : await normalizeAsyncLocalRootPaths([path]);
+        const absolute = normalized[0]!;
+        const customTitle = options?.title?.trim();
+        if (options?.title !== undefined && !customTitle) {
+          throw new RpcError("workspace/invalid-request", "Workspace name cannot be empty.");
+        }
+        if (normalized.length === 1) {
+          const existing = workspaces.byExactPath(absolute);
+          if (existing) return { workspace: existing, created: false };
+          const legacy = await host.request<ClientWorkspaceSnapshot>(
+            "codexhost/workspace/read",
+            {},
           );
+          if (
+            legacy.projects.some(({ rootPaths }) =>
+              rootPaths.some((root) => isAbsolute(root) && resolve(root) === absolute),
+            )
+          )
+            throw new RpcError(
+              "workspace/legacy-project-conflict",
+              "This folder is already registered in Codex Desktop but has not synced to the native project list. Check the project in Codex Desktop, then refresh the Web project list.",
+              { path: absolute },
+            );
+        }
         const { project } = await host.request<{ project: { id: string } }>("project/create", {
-          name: basename(absolute) || absolute,
-          roots: [{ path: absolute }],
+          name: customTitle || basename(absolute) || absolute,
+          roots: normalized.map((rootPath) => ({ path: rootPath })),
           idempotencyKey: randomUUID(),
         });
         await refreshCommitted();
@@ -93,40 +99,10 @@ export function nativeProjectCommands(
         if (name !== undefined && !name) {
           throw new RpcError("workspace/invalid-request", "Workspace name cannot be empty.");
         }
-        let roots: { path: string }[] | undefined;
-        if (patch.rootPaths !== undefined) {
-          const normalized: string[] = [];
-          const seen = new Set<string>();
-          for (const raw of patch.rootPaths) {
-            if (typeof raw !== "string" || !raw.trim()) {
-              throw new RpcError("workspace/invalid-path", "Choose an existing absolute folder.", {
-                path: String(raw ?? ""),
-              });
-            }
-            const expanded = expandHomePath(raw.trim());
-            if (
-              !isAbsolute(expanded) ||
-              !(await stat(expanded).catch(() => undefined))?.isDirectory()
-            ) {
-              throw new RpcError("workspace/invalid-path", "Choose an existing absolute folder.", {
-                path: raw,
-              });
-            }
-            const absolute = resolve(expanded);
-            const key = desktopProjectPathKey(absolute);
-            if (seen.has(key)) continue;
-            seen.add(key);
-            normalized.push(absolute);
-          }
-          if (normalized.length === 0) {
-            throw new RpcError(
-              "workspace/invalid-path",
-              "A workspace requires at least one folder.",
-              { path: "" },
-            );
-          }
-          roots = normalized.map((path) => ({ path }));
-        }
+        const roots =
+          patch.rootPaths !== undefined
+            ? (await normalizeAsyncLocalRootPaths(patch.rootPaths)).map((path) => ({ path }))
+            : undefined;
         if (name !== undefined || roots !== undefined) {
           await host.request("project/update", {
             projectId: projectId(workspaceId),

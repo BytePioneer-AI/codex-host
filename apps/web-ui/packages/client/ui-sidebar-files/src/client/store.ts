@@ -180,6 +180,19 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
           state.expanded.push(path);
         }
       },
+      pruneRoot: (d, tabId: TabId, rootPath: string) => {
+        const state = d.byTab[tabId];
+        if (state === undefined) return;
+        const prefix = `${rootPath.replace(/[/\\]+$/u, "")}/`;
+        state.expanded = state.expanded.filter(
+          (value) => value !== rootPath && !value.startsWith(prefix),
+        );
+        state.levels = Object.fromEntries(
+          Object.entries(state.levels).filter(
+            ([key]) => key !== rootPath && !key.startsWith(prefix),
+          ),
+        );
+      },
       /**
        * Record where one tab's body is scrolled to.
        * @param d - draft state.

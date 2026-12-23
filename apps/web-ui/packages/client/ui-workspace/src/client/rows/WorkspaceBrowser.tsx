@@ -118,7 +118,6 @@ import { threadTreeOrderSource, workspaceTreeMembers } from "../thread-tree-orde
 import { ActivityFilterIcon, ActivityViewList } from "./ActivityViewList.tsx";
 import { ThreadTreeViewProvider, useThreadTreeView } from "./ThreadTreeView.tsx";
 import { ProjectRowItem, type RowDragProps, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
-import { WorkspaceSettingsDialog } from "./WorkspaceSettingsDialog.tsx";
 import { indexThreadForest } from "../thread-tree.ts";
 import {
   collectGroupShownMemberIds,
@@ -3661,19 +3660,22 @@ function WorkspaceBrowserContent({
     };
   }, [normalizedQuery, searchSessions]);
 
-  // Unified Workspace Settings dialog (browser-owned so it outlives row unmounts during collapse).
-  const [settingsTarget, setSettingsTarget] = useState<{
-    workspaceId: WorkspaceId;
-    title: string;
-    rootPaths: readonly string[];
-  } | null>(null);
-  const settingsReturnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (settingsTarget !== null) return;
-    const returnFocusTo = settingsReturnFocusRef.current;
-    settingsReturnFocusRef.current = null;
-    if (returnFocusTo?.isConnected) returnFocusTo.focus();
-  }, [settingsTarget]);
+    const onRequestDelete = (event: Event): void => {
+      const detail = (event as CustomEvent<{ workspaceId?: string; title?: string } | undefined>)
+        .detail;
+      if (!detail?.workspaceId) return;
+      setDeleteTarget({
+        workspaceId: detail.workspaceId as WorkspaceId,
+        title: detail.title ?? "",
+      });
+      setDeleteError(null);
+    };
+    window.addEventListener("codexhost:request-delete-workspace", onRequestDelete);
+    return () => {
+      window.removeEventListener("codexhost:request-delete-workspace", onRequestDelete);
+    };
+  }, []);
 
   // The search results' restore button; the row actions own the rest of the
   // Session verbs as slot entries.
@@ -4118,8 +4120,7 @@ function WorkspaceBrowserContent({
               addWorkspaceButtonRef={wsPlusRef}
               home={home}
               t={t}
-              onSettingsRequest={(workspaceId, displayTitle, returnFocusTo) => {
-                settingsReturnFocusRef.current = returnFocusTo;
+              onSettingsRequest={(workspaceId, displayTitle) => {
                 const matched = storedWorkspaces.find((w) => w.workspaceId === workspaceId);
                 const rootPaths =
                   matched?.rootPaths && matched.rootPaths.length > 0
@@ -4127,11 +4128,17 @@ function WorkspaceBrowserContent({
                     : matched?.path
                       ? [matched.path]
                       : [];
-                setSettingsTarget({
-                  workspaceId,
-                  title: matched?.title ?? displayTitle,
-                  rootPaths,
+                const event = new CustomEvent("codexhost:open-workspace-settings", {
+                  cancelable: true,
+                  detail: {
+                    workspaceId,
+                    title: matched?.title ?? displayTitle,
+                    rootPaths,
+                  },
                 });
+                if (!window.dispatchEvent(event)) {
+                  phoneSidebar?.close();
+                }
               }}
               onDeleteRequest={(workspaceId, title) => {
                 setDeleteTarget({ workspaceId, title });
@@ -4147,28 +4154,6 @@ function WorkspaceBrowserContent({
           refreshSessions={refreshSessions}
           loadMoreSessions={loadMoreSessions}
           t={t}
-        />
-      )}
-
-      {settingsTarget && (
-        <WorkspaceSettingsDialog
-          key={settingsTarget.workspaceId}
-          workspaceId={settingsTarget.workspaceId}
-          initialTitle={settingsTarget.title}
-          initialRootPaths={settingsTarget.rootPaths}
-          workspaces={workspaces}
-          home={home}
-          directoryFlowAvailable={directoryFlowAvailable}
-          renderDirectoryFlow={(owner) => renderSlot("sidebar.workspaces.directoryFlow", owner)}
-          onDeleteRequest={() => {
-            setDeleteTarget({
-              workspaceId: settingsTarget.workspaceId,
-              title: settingsTarget.title,
-            });
-            setDeleteError(null);
-          }}
-          t={t}
-          onClose={() => setSettingsTarget(null)}
         />
       )}
 

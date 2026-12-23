@@ -600,8 +600,14 @@ export function FilesBody({
       const seenPaths = new Set<string>();
       const entries: ResolvedGitChangedEntry[] = [];
       let anyRepo = false;
+      let firstError: string | undefined;
       for (const outcome of settled) {
-        if (outcome.status !== "fulfilled" || !outcome.value.status.isGitRepo) continue;
+        if (outcome.status === "rejected") {
+          firstError ??=
+            outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+          continue;
+        }
+        if (!outcome.value.status.isGitRepo) continue;
         anyRepo = true;
         for (const item of normalizeGitChangedFiles(outcome.value.status)) {
           const resolved = resolveGitChangedEntry(outcome.value.repoRoot, workspaceRoot, item.path);
@@ -610,6 +616,10 @@ export function FilesBody({
           seenPaths.add(key);
           entries.push({ item, ...resolved });
         }
+      }
+      if (firstError !== undefined && entries.length === 0) {
+        setGitState({ kind: "error", message: firstError });
+        return;
       }
       if (!anyRepo) {
         setGitState({ kind: "not-repo" });
@@ -757,6 +767,7 @@ export function FilesBody({
     };
   }, [
     root,
+    sessionRootsKey,
     isOutsideWorkspace,
     sessionId,
     remoteHost,
@@ -815,7 +826,15 @@ export function FilesBody({
       signal.removeEventListener("abort", onAbort);
       controller.abort();
     };
-  }, [sessionId, root, remoteHost, parsedSearch.mode, parsedSearch.needle, signal]);
+  }, [
+    sessionId,
+    root,
+    sessionRootsKey,
+    remoteHost,
+    parsedSearch.mode,
+    parsedSearch.needle,
+    signal,
+  ]);
 
   const refreshAll = useCallback(() => {
     remoteSearchSupportRef.current.clear();

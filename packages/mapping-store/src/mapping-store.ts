@@ -314,25 +314,10 @@ function threadMetadataOf(
 
 /** The record as written to the Thread file, which older releases must still accept. */
 function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThreadRecordV1 {
-  const {
-    usageSnapshot,
-    turnTimes,
-    preview,
-    projectId,
-    projectlessWorkspace,
-    daybreakEnabled,
-    gitInfo,
-    ...core
-  } = record;
-  void [
-    usageSnapshot,
-    turnTimes,
-    preview,
-    projectId,
-    projectlessWorkspace,
-    daybreakEnabled,
-    gitInfo,
-  ];
+  const core = { ...record };
+  for (const name of THREAD_METADATA_FIELDS) {
+    if (name !== "usageMeasurements") delete core[name];
+  }
   return core;
 }
 
@@ -400,6 +385,13 @@ function applyThreadMetadataPatch(
   if (patch.projectId !== undefined) {
     if (patch.projectId === null) delete next.projectId;
     else next.projectId = patch.projectId;
+  }
+  if (patch.runtimeWorkspaceRoots !== undefined) {
+    if (patch.runtimeWorkspaceRoots === null || patch.runtimeWorkspaceRoots.length === 0) {
+      delete next.runtimeWorkspaceRoots;
+    } else {
+      next.runtimeWorkspaceRoots = [...patch.runtimeWorkspaceRoots];
+    }
   }
   if (patch.projectlessWorkspace !== undefined) {
     if (patch.projectlessWorkspace === null) delete next.projectlessWorkspace;
@@ -966,6 +958,9 @@ export class MappingStore {
           ephemeral: input.ephemeral,
           historyMode: input.historyMode,
           ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+          ...(input.runtimeWorkspaceRoots?.length
+            ? { runtimeWorkspaceRoots: [...input.runtimeWorkspaceRoots] }
+            : {}),
           ...(input.projectlessWorkspace
             ? { projectlessWorkspace: input.projectlessWorkspace }
             : {}),

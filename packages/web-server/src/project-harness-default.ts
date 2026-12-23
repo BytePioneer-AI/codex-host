@@ -1,5 +1,5 @@
 /** Web local-project Harness defaults and the unified Workspace Settings RPC. */
-import { desktopProjectPathKey, projectHarnessSelectionSchema } from "@codexhost/shared-contracts";
+import { projectHarnessSelectionSchema, workspaceRootPathKey } from "@codexhost/shared-contracts";
 import type { ChHarnessCatalog } from "./ch-harness-catalog.ts";
 import { requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry } from "./transport.ts";
@@ -28,7 +28,7 @@ async function listAvailableHarnesses(
 function sameRootOrder(left: readonly string[], right: readonly string[]): boolean {
   if (left.length !== right.length) return false;
   return left.every(
-    (path, index) => desktopProjectPathKey(path) === desktopProjectPathKey(right[index]!),
+    (path, index) => workspaceRootPathKey(path) === workspaceRootPathKey(right[index]!),
   );
 }
 
@@ -62,6 +62,7 @@ export function registerProjectHarnessDefault(
       workspaceId?: unknown;
       title?: unknown;
       rootPaths?: unknown;
+      expectedRootPaths?: unknown;
       selection?: unknown;
     }>(args);
     if (typeof request?.workspaceId !== "string" || !request.workspaceId) {
@@ -123,6 +124,23 @@ export function registerProjectHarnessDefault(
 
     let nextRoots: string[] | undefined;
     if (request.rootPaths !== undefined) {
+      if (request.expectedRootPaths !== undefined) {
+        if (
+          !Array.isArray(request.expectedRootPaths) ||
+          !request.expectedRootPaths.every(
+            (entry) => typeof entry === "string" && entry.trim().length > 0,
+          )
+        ) {
+          throw new RpcError("workspace/invalid-request", "Invalid expected workspace folders.");
+        }
+        const expectedRoots = request.expectedRootPaths.map((entry) => entry.trim());
+        if (!sameRootOrder(expectedRoots, currentRoots)) {
+          throw new RpcError(
+            "workspace/conflict",
+            "Workspace folders changed in another window. Reopen workspace settings to review the latest folders.",
+          );
+        }
+      }
       if (
         !Array.isArray(request.rootPaths) ||
         request.rootPaths.length === 0 ||
@@ -151,16 +169,28 @@ export function registerProjectHarnessDefault(
       nextSelection = selection;
     }
 
-    let updatedWorkspace = existing;
-    if (nextTitle !== undefined || nextRoots !== undefined) {
-      const updated = await workspaces.updateWorkspace(workspaceId, {
-        ...(nextTitle !== undefined ? { title: nextTitle } : {}),
-        ...(nextRoots !== undefined ? { rootPaths: nextRoots } : {}),
-      });
-      updatedWorkspace = updated.workspace;
-    }
+    const previousSelection = workspaces.harnessPreference(workspaceId).selection;
     if (nextSelection !== undefined) {
       workspaces.setHarnessSelection(workspaceId, nextSelection);
+    }
+    let updatedWorkspace = existing;
+    if (nextTitle !== undefined || nextRoots !== undefined) {
+      try {
+        const updated = await workspaces.updateWorkspace(workspaceId, {
+          ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+          ...(nextRoots !== undefined ? { rootPaths: nextRoots } : {}),
+        });
+        updatedWorkspace = updated.workspace;
+      } catch (error) {
+        if (nextSelection !== undefined) {
+          try {
+            workspaces.setHarnessSelection(workspaceId, previousSelection);
+          } catch {
+            // Preserve the primary failure when rollback also cannot write.
+          }
+        }
+        throw error;
+      }
     }
 
     return {

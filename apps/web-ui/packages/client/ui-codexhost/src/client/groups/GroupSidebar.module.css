@@ -503,7 +503,7 @@
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
-    transform: translateY(-50%) translateX(4px);
+    transform: translateY(-50%);
     background: var(--dsh-row-surface);
     border-radius: var(--dsw-radius-sm);
     transition: none;
@@ -521,7 +521,9 @@
 
   .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
     .metaCluster,
-  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
     .metaCluster {
     opacity: 0;
     pointer-events: none;
@@ -529,15 +531,13 @@
 
   .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
     .rowActions,
-  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions {
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
-    transform: translateY(-50%) translateX(0);
-    transition:
-      opacity var(--dsw-duration-fast) ease,
-      transform var(--dsw-duration-fast) var(--dsw-ease-out),
-      visibility 0s linear 0s;
   }
 
   :global(body[data-codexhost-wallpaper]) .rowActions {
@@ -549,6 +549,10 @@
     .rowActions,
   :global(body[data-codexhost-wallpaper])
     .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  :global(body[data-codexhost-wallpaper])
+    [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
     .rowActions {
     -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
@@ -556,6 +560,25 @@
 
   :global(body[data-codexhost-wallpaper]) .rowActions::before {
     display: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .rowActions {
+    transform: translateY(-50%) translateX(4px);
+  }
+
+  .row[data-row-key]:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions,
+  .row:not([data-row-key]):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+  [data-uncoordinated-hover="true"]
+    .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
+    transform: translateY(-50%) translateX(0);
+    transition:
+      opacity var(--dsw-duration-fast) ease,
+      transform var(--dsw-duration-fast) var(--dsw-ease-out),
+      visibility 0s linear 0s;
   }
 }
 

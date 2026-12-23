@@ -273,6 +273,7 @@ function DesktopGroupsSidebarApp({
           aria-label={t("section.title")}
           className={clsx(css.sidebarHost, sidebarCss.section)}
           data-sidebar-group-chats=""
+          data-uncoordinated-hover="true"
         >
           <div
             role="treeitem"

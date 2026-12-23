@@ -465,7 +465,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   private scheduleGraceHide(): void {
-    this.cancelGraceHide();
+    if (this.graceHideTimer !== null) return;
     this.graceHideTimer = setTimeout(() => {
       this.graceHideTimer = null;
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
@@ -486,7 +486,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     resetChanged = false,
   ): void {
     if (this.lastPointer !== null) {
-      this.syncHoverAtLastPointer(blockedRows, false, resetChanged);
+      this.syncHoverAtLastPointer(blockedRows, !resetChanged, resetChanged);
       return;
     }
     if (this.glideSource === "focus") {

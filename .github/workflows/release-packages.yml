@@ -217,10 +217,19 @@ jobs:
           install -m 0600 /dev/null "$P12_PATH"
           printf '%s' "$MACOS_SIGN_P12_BASE64" | base64 --decode > "$P12_PATH"
 
+          CA_PEM="${RUNNER_TEMP}/codexhost-signing-ca.pem"
+          if ! openssl pkcs12 -legacy -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null; then
+            openssl pkcs12 -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null || true
+          fi
+          if [[ -s "$CA_PEM" ]] && grep -Fq "BEGIN CERTIFICATE" "$CA_PEM"; then
+            sudo security add-certificates -k /Library/Keychains/System.keychain "$CA_PEM"
+          fi
+          rm -f "$CA_PEM"
+
           security create-keychain -p "$KC_PASS" "$KC_PATH"
           security set-keychain-settings -lut 21600 "$KC_PATH"
           security unlock-keychain -p "$KC_PASS" "$KC_PATH"
-          security import "$P12_PATH" -P "$MACOS_SIGN_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC_PATH"
+          security import "$P12_PATH" -P "$MACOS_SIGN_P12_PASSWORD" -A -f pkcs12 -k "$KC_PATH"
           rm -f "$P12_PATH"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH"
 
@@ -308,7 +317,7 @@ jobs:
             --key-id "$APPLE_API_KEY_ID" \
             --issuer "$APPLE_API_ISSUER_ID" \
             --wait \
-            --timeout 20m \
+            --timeout 30m \
             --output-format json > "$NOTARY_OUTPUT"
           NOTARY_EXIT=$?
           set -e

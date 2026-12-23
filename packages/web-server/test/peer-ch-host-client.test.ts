@@ -682,3 +682,172 @@ it("preserves grace on transient manifest 503 during epoch change and skips grac
     "PeerHostPolicyError must bypass reconnectGraceMs immediately",
   );
 });
+
+it("retries transient 502/503/504 on idempotent reads, exhausts bounded retries on persistent 502, and never retries write RPCs or respond", async (t) => {
+  const token = "peer-retry-secret";
+  const epoch = randomUUID();
+  let snapshotMode: "transient-502" | "persistent-502" | "ok" = "transient-502";
+  let snapshotAttempts = 0;
+  let turnsListAttempts = 0;
+  let turnStartAttempts = 0;
+  let respondAttempts = 0;
+
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/api/peer/v1/manifest") {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          version: "1.0.0",
+          platform: "darwin",
+          hostname: "remote-mac",
+          epoch,
+          projects: [],
+        }),
+      );
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<
+      string,
+      unknown
+    >;
+
+    if (url.pathname === "/api/ch/v1/snapshot") {
+      snapshotAttempts += 1;
+      if (
+        snapshotMode === "persistent-502" ||
+        (snapshotMode === "transient-502" && snapshotAttempts === 1)
+      ) {
+        res.writeHead(502, { "content-type": "text/plain" }).end("Relay v2 session unavailable");
+        return;
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          result: {
+            cursor: { epoch, sequence: 7 },
+            thread: {
+              id: String(body.threadId),
+              cwd: "/remote/app",
+              modelProvider: "codexhost",
+              createdAt: 100,
+              updatedAt: 200,
+              status: { type: "idle" },
+              turns: [],
+            },
+            turnsPage: { data: [], nextCursor: null },
+            configuration: {},
+            interactions: [],
+          },
+        }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/ch/v1/rpc") {
+      if (body.method === "thread/turns/list") {
+        turnsListAttempts += 1;
+        if (turnsListAttempts === 1) {
+          res.writeHead(503, { "content-type": "text/plain" }).end("temporary 503");
+          return;
+        }
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ result: { data: [], nextCursor: null } }));
+        return;
+      }
+      if (body.method === "turn/start") {
+        turnStartAttempts += 1;
+        res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway");
+        return;
+      }
+    }
+    if (url.pathname === "/api/ch/v1/respond") {
+      respondAttempts += 1;
+      res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway");
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  const peer = new PeerHostClient(
+    {
+      peerId: "retry-peer",
+      name: "Retry Peer",
+      origin,
+      token,
+      enabled: true,
+      createdAt: "now",
+      updatedAt: "now",
+    },
+    () => {},
+    { allowLoopback: true },
+  );
+  const host = new PeerChHostClient(peer.chTransport());
+  t.after(() => {
+    host.close();
+    peer.close();
+    server.closeAllConnections();
+    server.close();
+  });
+
+  await peer.probe();
+
+  // 1) Transient 502 on snapshot retries and succeeds without surfacing an error.
+  const snap = await host.realtime.snapshot("t-1");
+  assert.equal(snap.thread.id, "t-1");
+  assert.equal(snapshotAttempts, 2);
+
+  // 2) Transient 503 on idempotent history page read retries and succeeds.
+  const page = await host.request<{ data: unknown[]; nextCursor: string | null }>(
+    "thread/turns/list",
+    { threadId: "t-1", cursor: null, limit: 5 },
+  );
+  assert.deepEqual(page, { data: [], nextCursor: null });
+  assert.equal(turnsListAttempts, 2);
+
+  // 3) Persistent 502 exhausts bounded retries (initial + 2 retries = 3 attempts) and throws HTTP 502.
+  snapshotAttempts = 0;
+  snapshotMode = "persistent-502";
+  await assert.rejects(
+    () => host.realtime.snapshot("t-1"),
+    (err: unknown) =>
+      err instanceof RpcError &&
+      err.code === "remote/request-failed" &&
+      err.message === "Remote peer returned HTTP 502" &&
+      (err.details as { httpStatus?: unknown }).httpStatus === 502,
+  );
+  assert.equal(snapshotAttempts, 3);
+
+  // 4) Write RPC (turn/start) and respond NEVER retry on 502.
+  await assert.rejects(
+    () => host.request("turn/start", { threadId: "t-1", input: [] }),
+    (err: unknown) =>
+      err instanceof RpcError &&
+      err.code === "remote/request-failed" &&
+      (err.details as { httpStatus?: unknown }).httpStatus === 502,
+  );
+  assert.equal(turnStartAttempts, 1);
+
+  await assert.rejects(
+    () =>
+      host.realtime.respond({
+        epoch,
+        threadId: "t-1",
+        requestId: 1,
+        result: { decision: "accept" },
+      }),
+    (err: unknown) =>
+      err instanceof RpcError &&
+      err.code === "remote/request-failed" &&
+      (err.details as { httpStatus?: unknown }).httpStatus === 502,
+  );
+  assert.equal(respondAttempts, 1);
+});

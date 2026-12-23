@@ -1,4 +1,9 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { RpcError } from "./transport.ts";
+
+const TRANSIENT_GATEWAY_HTTP_STATUSES = new Set([502, 503, 504]);
+const RETRYABLE_PEER_READ_RPC_METHODS = new Set(["thread/turns/list", "thread/read"]);
+const DEFAULT_TRANSIENT_READ_RETRY_DELAYS_MS: readonly number[] = [300, 800];
 
 const TIMEOUT_CODES = new Set([
   "ETIMEDOUT",
@@ -148,4 +153,74 @@ export function uploadErrorDetails(error: unknown) {
       ? { httpStatus }
       : {}),
   };
+}
+
+/** Parse an optional `{ error: string | { message: string; code?: number } }` JSON error body. */
+export function parsePeerErrorPayload(
+  payload: unknown,
+): { message: string; code?: number } | undefined {
+  if (!payload || typeof payload !== "object" || !("error" in payload)) return undefined;
+  const err = payload.error;
+  if (typeof err === "string") return { message: err };
+  if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
+    const code = "code" in err && typeof err.code === "number" ? err.code : undefined;
+    return {
+      message: err.message,
+      ...(code === undefined ? {} : { code }),
+    };
+  }
+  return undefined;
+}
+
+/** True only for strictly idempotent Peer history reads; write RPCs and responds are never retried. */
+export function isRetryablePeerRead(route: "rpc" | "snapshot" | "respond", body: object): boolean {
+  if (route === "snapshot") return true;
+  if (route !== "rpc") return false;
+  const method = (body as { method?: unknown }).method;
+  return typeof method === "string" && RETRYABLE_PEER_READ_RPC_METHODS.has(method);
+}
+
+/** True when a Peer HTTP call failed with a transient gateway 502/503/504 response. */
+export function isTransientPeerGatewayError(error: unknown): boolean {
+  if (!(error instanceof RpcError) || error.code !== "remote/request-failed") return false;
+  const status = (error.details as { httpStatus?: unknown } | undefined)?.httpStatus;
+  return typeof status === "number" && TRANSIENT_GATEWAY_HTTP_STATUSES.has(status);
+}
+
+/**
+ * Retry strictly idempotent Peer read calls across brief 502/503/504 gateway glitches while the
+ * Peer remains HTTP-ready (connected or inside its reconnect grace window).
+ */
+export async function retryTransientPeerRead<T>(
+  route: "rpc" | "snapshot" | "respond",
+  body: object,
+  canRetry: () => boolean,
+  signal: AbortSignal,
+  attempt: () => Promise<T>,
+  delaysMs: readonly number[] = DEFAULT_TRANSIENT_READ_RETRY_DELAYS_MS,
+): Promise<T> {
+  const retryable = isRetryablePeerRead(route, body);
+  for (let index = 0; ; index += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      const delayMs = retryable ? delaysMs[index] : undefined;
+      if (
+        delayMs === undefined ||
+        signal.aborted ||
+        !canRetry() ||
+        !isTransientPeerGatewayError(error)
+      ) {
+        throw error;
+      }
+      try {
+        await sleep(delayMs, undefined, { signal });
+      } catch {
+        throw error;
+      }
+      if (signal.aborted || !canRetry()) {
+        throw error;
+      }
+    }
+  }
 }

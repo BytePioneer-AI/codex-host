@@ -8,9 +8,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.http.SslCertificate
 import android.net.http.SslError
-import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
@@ -42,8 +40,10 @@ import androidx.lifecycle.lifecycleScope
 import ai.bytepioneer.codexhost.android.core.AuthResult
 import ai.bytepioneer.codexhost.android.core.AuthSessionClient
 import ai.bytepioneer.codexhost.android.core.HostProfile
+import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
 import ai.bytepioneer.codexhost.android.core.NetworkLossAction
 import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.RelayTransportPolicy
 import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.RenderProcessRecovery
 import ai.bytepioneer.codexhost.android.core.SessionAuthRecovery
@@ -55,9 +55,6 @@ import ai.bytepioneer.codexhost.android.core.WebChromeThemeSessionState
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.CircularProgressIndicator
-import java.io.ByteArrayInputStream
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -103,6 +100,37 @@ internal class SessionWebActivity : NativeActivity() {
                     theme = parsed,
                     coverVisible = coverActive,
                 )?.let(::applyWebChromeTheme)
+            }
+        }
+    }
+
+    private inner class AndroidHapticsBridge(
+        private val ownerWebView: WebView,
+    ) {
+        @JavascriptInterface
+        fun impact(style: String?) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && web === ownerWebView) {
+                    MobileHaptics.impact(ownerWebView, style)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun selection() {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && web === ownerWebView) {
+                    MobileHaptics.selection(ownerWebView)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun notification(type: String?) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && web === ownerWebView) {
+                    MobileHaptics.notification(ownerWebView, type)
+                }
             }
         }
     }
@@ -188,6 +216,9 @@ internal class SessionWebActivity : NativeActivity() {
     private var coverActive = true
     private val chromeThemeState = WebChromeThemeSessionState()
     private var themeSyncScriptInstalled = false
+    private var mobileBridgeShimInstalled = false
+    private var relayTransportBridge: NativeRelayTransportBridge? = null
+    private var wentToBackground = false
     private lateinit var id: String
     private lateinit var rootContainer: View
     private lateinit var fallbackPillBar: View
@@ -294,6 +325,19 @@ internal class SessionWebActivity : NativeActivity() {
         notifications.refresh()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (wentToBackground) {
+            wentToBackground = false
+            relayTransportBridge?.onResumeAfterBackground()
+        }
+    }
+
+    override fun onStop() {
+        wentToBackground = true
+        super.onStop()
+    }
+
     override fun onPause() {
         notifications.pause()
         super.onPause()
@@ -389,7 +433,10 @@ internal class SessionWebActivity : NativeActivity() {
             runCatching { BrowserBoundary.block(proxyOwner, uiExecutor) }
             networkConfigured = false
         }
-        if (targetId != id) TaskNotifications.follow(this, null)
+        if (targetId != id) {
+            MobileHaptics.impact(rootContainer, "light")
+            TaskNotifications.follow(this, null)
+        }
         id = targetId
         intent.putExtra(EXTRA_ID, targetId)
         origin = null
@@ -519,6 +566,7 @@ internal class SessionWebActivity : NativeActivity() {
         BrowserBoundary.attachProfile(view, id)
         BrowserBoundary.installCompatPolyfills(view, selected)
         themeSyncScriptInstalled = BrowserBoundary.installThemeSync(view, selected)
+        mobileBridgeShimInstalled = BrowserBoundary.installMobileBridgeShim(view, selected)
         BrowserBoundary.cookiesFor(id).setAcceptThirdPartyCookies(view, false)
         view.settings.apply {
             javaScriptEnabled = true
@@ -530,7 +578,24 @@ internal class SessionWebActivity : NativeActivity() {
             setSupportMultipleWindows(true)
         }
         notifications.install(view, selected, { web === view }, ::clearNotificationTarget)
-        view.addJavascriptInterface(AndroidHostSwitcherBridge(view, themeGeneration), BRIDGE_NAME)
+        val hostSwitcherBridge = AndroidHostSwitcherBridge(view, themeGeneration)
+        view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.HOST_SWITCHER_BRIDGE_NAME)
+        if (!mobileBridgeShimInstalled) {
+            view.addJavascriptInterface(hostSwitcherBridge, NativeBridgeScript.MOBILE_HOST_SWITCHER_BRIDGE_NAME)
+        }
+        view.addJavascriptInterface(AndroidHapticsBridge(view), NativeBridgeScript.HAPTICS_NATIVE_BRIDGE_NAME)
+        if (RelayTransportPolicy.shouldExposeBridge(selected, relayV2 != null)) {
+            val bridge = NativeRelayTransportBridge(
+                entryOrigin = selected,
+                pairedRelayOrigin = relayOrigin,
+                pairedRelayPin = relayV2?.pin,
+            )
+            if (bridge.install(view) { web === view && !failed }) {
+                relayTransportBridge = bridge
+            } else {
+                bridge.destroy()
+            }
+        }
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
@@ -649,6 +714,9 @@ internal class SessionWebActivity : NativeActivity() {
             if (!themeSyncScriptInstalled || !chromeThemeState.hasAppliedTheme) {
                 BrowserBoundary.injectThemeSyncFallback(view)
             }
+            if (!mobileBridgeShimInstalled) {
+                BrowserBoundary.injectMobileBridgeShimFallback(view)
+            }
             refreshHostUi()
             scheduleFallbackPillIfUnmounted()
             if (!opened) {
@@ -740,21 +808,8 @@ internal class SessionWebActivity : NativeActivity() {
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-            val errorOrigin = SpkiPinVerifier.parseTlsOrigin(error.url)
-            if (
-                web === view &&
-                !failed &&
-                SpkiPinVerifier.shouldProceedPinnedSslError(
-                    errorUrl = error.url,
-                    certificate = extractX509Certificate(error.certificate),
-                    relayOrigin = relayOrigin,
-                    expectedPin = relayV2?.pin,
-                )
-            ) {
-                handler.proceed()
-                return
-            }
             handler.cancel()
+            val errorOrigin = SpkiPinVerifier.parseTlsOrigin(error.url)
             if (web === view && !failed && (errorOrigin == selected || errorOrigin == relayOrigin)) {
                 showError(R.string.untrusted_tls)
             }
@@ -790,19 +845,6 @@ internal class SessionWebActivity : NativeActivity() {
             }
             return true
         }
-    }
-
-    private fun extractX509Certificate(certificate: SslCertificate?): X509Certificate? {
-        if (certificate == null) return null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            certificate.x509Certificate?.let { return it }
-        }
-        val state = SslCertificate.saveState(certificate) ?: return null
-        val derBytes = state.getByteArray("x509-certificate") ?: return null
-        return runCatching {
-            CertificateFactory.getInstance("X.509")
-                .generateCertificate(ByteArrayInputStream(derBytes)) as? X509Certificate
-        }.getOrNull()
     }
 
     private fun blockForeignRequest(
@@ -1051,11 +1093,14 @@ internal class SessionWebActivity : NativeActivity() {
     private fun closeWebView() {
         clientCertJob?.cancel()
         clientCertJob = null
+        relayTransportBridge?.destroy()
+        relayTransportBridge = null
         notifications.reset()
         opened = false
         pageFinishedAtMillis = null
         chromeThemeState.invalidateSession()
         themeSyncScriptInstalled = false
+        mobileBridgeShimInstalled = false
         clearPendingAudioPermissionRequests()
         closePopup()
         uploads.close()
@@ -1078,7 +1123,6 @@ internal class SessionWebActivity : NativeActivity() {
 
     companion object {
         private const val EXTRA_ID = "hostId"
-        private const val BRIDGE_NAME = "__codexhostAndroidHostSwitcher"
         private const val FALLBACK_WAIT_MS = 1800L
         private const val COVER_FADE_DURATION_MS = 160L
         fun intent(context: Context, id: String) = Intent(context, SessionWebActivity::class.java).putExtra(EXTRA_ID, id)

@@ -1092,10 +1092,10 @@ this._sendChain = Promise.resolve();
 this._recvChain = Promise.resolve();
 this._readyWaiters = [];
 }
-start() {
+start({ prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
 this._closedByUser = false;
 this._clearTimers();
-this._openSocket();
+this._openSocket({ prePairedWs, pairedCdnBaseUrl });
 }
 retryNow() {
 if (this._closedByUser) return;
@@ -1111,7 +1111,10 @@ this._failAllStreams(new Error("Reconnecting tunnel"));
 }
 this._openSocket();
 }
-switchRelayUrl(nextRelayUrl, { prePairedWs = null, pairedCdnBaseUrl = "" } = {}) {
+switchRelayUrl(
+nextRelayUrl,
+{ prePairedWs = null, pairedCdnBaseUrl = "", WebSocketImpl = null, pin = undefined } = {},
+) {
 if (this._closedByUser || !nextRelayUrl) {
 if (prePairedWs) {
 try {
@@ -1121,8 +1124,17 @@ prePairedWs.close(1000, "cancelled");
 }
 return;
 }
-if (nextRelayUrl === this.relayUrl && !prePairedWs) return;
+if (
+nextRelayUrl === this.relayUrl &&
+!prePairedWs &&
+(!WebSocketImpl || WebSocketImpl === this._WebSocket) &&
+(pin === undefined || pin === this.pin)
+) {
+return;
+}
 this.relayUrl = nextRelayUrl;
+if (WebSocketImpl) this._WebSocket = WebSocketImpl;
+if (pin !== undefined) this.pin = pin;
 this._reconnectAttempt = 0;
 this._clearTimers();
 this._clearResumeState();
@@ -3702,8 +3714,481 @@ return await decodeQrFromSource(img, { multiScale: true });
 URL.revokeObjectURL(url);
 }
 }
+const PINNED_NODE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const PINNED_SPKI_PIN_RE = /^[A-Za-z0-9_-]{43}$/;
+const STD_BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const STD_BASE64_DECODE = (() => {
+const table = new Int16Array(128).fill(-1);
+for (let i = 0; i < STD_BASE64_ALPHABET.length; i += 1) {
+table[STD_BASE64_ALPHABET.charCodeAt(i)] = i;
+}
+return table;
+})();
+function getNativeRelayTransport(win = globalThis) {
+const bridge = win && typeof win === "object" ? win.__codexhostNativeRelayTransport : null;
+if (!bridge || typeof bridge !== "object") return null;
+if (bridge.version !== 1 || bridge.supportsPinnedIp !== true) return null;
+if (
+typeof bridge.fetchJson !== "function" ||
+typeof bridge.openWebSocket !== "function" ||
+typeof bridge.sendWebSocketText !== "function" ||
+typeof bridge.sendWebSocketBinary !== "function" ||
+typeof bridge.closeWebSocket !== "function"
+) {
+return null;
+}
+return bridge;
+}
+function encodeNativeBridgeBase64(input) {
+const bytes =
+input instanceof Uint8Array
+? input
+: input instanceof ArrayBuffer
+? new Uint8Array(input)
+: ArrayBuffer.isView(input)
+? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+: new Uint8Array(0);
+if (bytes.byteLength === 0) return "";
+let out = "";
+for (let i = 0; i < bytes.byteLength; i += 3) {
+const b0 = bytes[i];
+const has1 = i + 1 < bytes.byteLength;
+const has2 = i + 2 < bytes.byteLength;
+const b1 = has1 ? bytes[i + 1] : 0;
+const b2 = has2 ? bytes[i + 2] : 0;
+out += STD_BASE64_ALPHABET[b0 >>> 2];
+out += STD_BASE64_ALPHABET[((b0 & 0x03) << 4) | (b1 >>> 4)];
+out += has1 ? STD_BASE64_ALPHABET[((b1 & 0x0f) << 2) | (b2 >>> 6)] : "=";
+out += has2 ? STD_BASE64_ALPHABET[b2 & 0x3f] : "=";
+}
+return out;
+}
+function decodeNativeBridgeBase64(raw) {
+if (typeof raw !== "string" || raw.length === 0) return new Uint8Array(0);
+const cleaned = raw.replace(/\s+/g, "");
+if (cleaned.length === 0) return new Uint8Array(0);
+const padLen = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+const effectiveLen = cleaned.length - padLen;
+const byteLen = Math.floor((effectiveLen * 3) / 4);
+const out = new Uint8Array(byteLen);
+let offset = 0;
+for (let i = 0; i < effectiveLen; i += 4) {
+const code0 = cleaned.charCodeAt(i);
+const code1 = cleaned.charCodeAt(i + 1);
+const c0 = code0 < 128 ? STD_BASE64_DECODE[code0] : -1;
+const c1 = code1 < 128 ? STD_BASE64_DECODE[code1] : -1;
+const has2 = i + 2 < effectiveLen;
+const has3 = i + 3 < effectiveLen;
+const code2 = has2 ? cleaned.charCodeAt(i + 2) : -1;
+const code3 = has3 ? cleaned.charCodeAt(i + 3) : -1;
+const c2 = has2 ? (code2 < 128 ? STD_BASE64_DECODE[code2] : -1) : -2;
+const c3 = has3 ? (code3 < 128 ? STD_BASE64_DECODE[code3] : -1) : -2;
+if (c0 < 0 || c1 < 0 || c2 === -1 || c3 === -1) {
+throw new Error("Invalid base64 payload from native relay bridge");
+}
+if (offset < byteLen) out[offset++] = (c0 << 2) | (c1 >>> 4);
+if (c2 >= 0 && offset < byteLen) out[offset++] = ((c1 & 0x0f) << 4) | (c2 >>> 2);
+if (c3 >= 0 && offset < byteLen) out[offset++] = ((c2 & 0x03) << 6) | c3;
+}
+return out;
+}
+function parseIpv4Octets(ip) {
+if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return null;
+const parts = ip.split(".").map((n) => Number(n));
+if (parts.join(".") !== ip) return null;
+if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+return null;
+}
+return parts;
+}
+function parseIpv6Groups(rawIp) {
+if (!rawIp || rawIp.includes("%")) return null;
+const halves = rawIp.split("::");
+if (halves.length > 2) return null;
+const parsePart = (part) => {
+if (!part) return [];
+const tokens = part.split(":");
+const groups = [];
+for (let i = 0; i < tokens.length; i += 1) {
+const tok = tokens[i];
+if (tok.includes(".")) {
+if (i !== tokens.length - 1) return null;
+const octets = parseIpv4Octets(tok);
+if (!octets) return null;
+groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+} else {
+if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
+groups.push(Number.parseInt(tok, 16));
+}
+}
+return groups;
+};
+const left = parsePart(halves[0]);
+if (!left) return null;
+if (halves.length === 1) return left.length === 8 ? left : null;
+const right = parsePart(halves[1]);
+if (!right) return null;
+const missing = 8 - left.length - right.length;
+if (missing < 1) return null;
+return [...left, ...new Array(missing).fill(0), ...right];
+}
+function isValidPinnedNodeIp(rawIp) {
+if (!rawIp || typeof rawIp !== "string") return false;
+const ip = rawIp.startsWith("[") && rawIp.endsWith("]") ? rawIp.slice(1, -1) : rawIp;
+const v4 = parseIpv4Octets(ip);
+if (v4) {
+const [a, b, c] = v4;
+if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64.0.0/10
+if (a === 169 && b === 254) return false; // Link-local
+if (a === 172 && b >= 16 && b <= 31) return false; // RFC1918
+if (a === 192 && b === 0 && c === 0) return false; // IETF protocol
+if (a === 192 && ((b === 0 && c === 2) || (b === 88 && c === 99))) return false;
+if (a === 198 && b === 51 && c === 100) return false;
+if (a === 203 && b === 0 && c === 113) return false;
+if (a === 192 && b === 168) return false; // RFC1918
+if (a === 198 && (b === 18 || b === 19)) return false; // Benchmarking
+return true;
+}
+if (ip.includes(":")) {
+const groups = parseIpv6Groups(ip);
+if (!groups || groups.length !== 8) return false;
+if (
+groups[0] === 0 &&
+groups[1] === 0 &&
+groups[2] === 0 &&
+groups[3] === 0 &&
+groups[4] === 0 &&
+groups[5] === 0xffff
+) {
+return false;
+}
+if (groups[0] === 0x2001 && (groups[1] === 0xdb8 || (groups[1] === 2 && groups[2] === 0)))
+return false;
+if (groups[0] === 0x2002 || (groups[0] === 0x3fff && groups[1] < 0x1000)) return false;
+return (groups[0] & 0xe000) === 0x2000;
+}
+return false;
+}
+function normalizePinnedCatalogNodeUrl(rawUrl) {
+if (!rawUrl || typeof rawUrl !== "string") return "";
+const literal = /^https:\/\/(\[[0-9a-f:.]+\]|[0-9.]+):[1-9]\d{3,4}\/*$/i.exec(rawUrl.trim());
+if (!literal || (!literal[1].startsWith("[") && !parseIpv4Octets(literal[1]))) return "";
+try {
+const parsed = new URL(rawUrl.trim());
+if (parsed.protocol !== "https:") return "";
+if (parsed.username || parsed.password || parsed.search || parsed.hash) return "";
+if (parsed.pathname.replace(/\/+$/, "") !== "") return "";
+if (!parsed.port || !/^\d+$/.test(parsed.port)) return "";
+const port = Number(parsed.port);
+if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 80 || port === 443) {
+return "";
+}
+if (!isValidPinnedNodeIp(parsed.hostname)) return "";
+return `https://${parsed.hostname}:${port}`;
+} catch {
+return "";
+}
+}
+function parsePinnedNodesCatalog(raw) {
+if (!raw || typeof raw !== "object" || !Array.isArray(raw.pinnedNodes)) return [];
+const out = [];
+const seen = new Set();
+for (const item of raw.pinnedNodes) {
+if (!item || typeof item !== "object") continue;
+const id = typeof item.id === "string" ? item.id.trim().toLowerCase() : "";
+if (!PINNED_NODE_ID_RE.test(id) || seen.has(id)) continue;
+const normalizedUrl = normalizePinnedCatalogNodeUrl(item.url);
+if (!normalizedUrl) continue;
+const pin = typeof item.pin === "string" ? item.pin.trim() : "";
+if (!PINNED_SPKI_PIN_RE.test(pin)) continue;
+const rawTier =
+typeof item.tier === "string" && item.tier.trim().length > 0
+? item.tier.trim().toLowerCase()
+: "official";
+if (rawTier !== "official") continue;
+const healthy = typeof item.healthy === "boolean" ? item.healthy : true;
+const weight =
+typeof item.weight === "number" && Number.isFinite(item.weight) && item.weight >= 0
+? Math.floor(item.weight)
+: 100;
+seen.add(id);
+out.push({
+id,
+url: normalizedUrl,
+pin,
+region: typeof item.region === "string" ? item.region.trim() : "",
+label: typeof item.label === "string" ? item.label.trim() : "",
+tier: "official",
+weight,
+healthy,
+});
+}
+return out;
+}
+function validateNativeTarget(url, protocol, pin) {
+const target = new URL(url);
+if (target.protocol !== protocol || target.username || target.password) {
+throw new Error("Native relay requires TLS without URL credentials");
+}
+if (pin && !PINNED_SPKI_PIN_RE.test(pin)) throw new Error("Invalid relay SPKI pin");
+}
+async function fetchJsonViaNativeBridge(bridge, { url, pin = "", timeoutMs = 4000 }) {
+if (!bridge || !url) return { ok: false, status: 0, data: null };
+try {
+validateNativeTarget(url, "https:", pin);
+const req = {
+url,
+...(pin ? { pin } : {}),
+timeoutMs,
+headers: { Accept: "application/json" },
+};
+const res = await bridge.fetchJson(req);
+const status = typeof res?.status === "number" ? res.status : 0;
+if (status < 200 || status >= 300 || typeof res?.bodyText !== "string") {
+return { ok: false, status, data: null };
+}
+return { ok: true, status, data: JSON.parse(res.bodyText) };
+} catch {
+return { ok: false, status: 0, data: null };
+}
+}
+function makeCloseEvent(code, reason, wasClean) {
+if (typeof CloseEvent === "function") {
+return new CloseEvent("close", { code, reason, wasClean });
+}
+const ev = new Event("close");
+ev.code = code;
+ev.reason = reason;
+ev.wasClean = wasClean;
+return ev;
+}
+function createNativeRelayWebSocketClass(bridge, { pin = "" } = {}) {
+const cleanPin = typeof pin === "string" ? pin.trim() : "";
+class NativeBridgeWebSocket extends EventTarget {
+static CONNECTING = 0;
+static OPEN = 1;
+static CLOSING = 2;
+static CLOSED = 3;
+constructor(url, protocols) {
+super();
+this._url = String(url);
+this._readyState = 0;
+this._bufferedAmount = 0;
+this._extensions = "";
+this._protocol = "";
+this._binaryType = "blob";
+this._onopen = null;
+this._onmessage = null;
+this._onerror = null;
+this._onclose = null;
+this._socketId = "";
+this._unsubscribe = null;
+const protoList = Array.isArray(protocols)
+? protocols.map(String)
+: protocols
+? [String(protocols)]
+: undefined;
+const handlers = {
+onOpen: (ev) => {
+if (this._readyState !== 0) return;
+this._protocol = typeof ev?.protocol === "string" ? ev.protocol : "";
+this._readyState = 1;
+this._emit("open", new Event("open"));
+},
+onMessage: (ev) => {
+if (this._readyState !== 1 || !ev) return;
+if (ev.kind === "text") {
+this._emit("message", new MessageEvent("message", { data: String(ev.data ?? "") }));
+return;
+}
+if (ev.kind === "binary") {
+let bytes;
+try {
+bytes = decodeNativeBridgeBase64(
+typeof ev.base64Data === "string" ? ev.base64Data : "",
+);
+} catch (err) {
+this._emitError(err?.message || "Invalid base64 binary frame");
+return;
+}
+let payload;
+if (this._binaryType === "arraybuffer") {
+payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+} else if (typeof Blob !== "undefined") {
+payload = new Blob([bytes]);
+} else {
+payload = bytes;
+}
+this._emit("message", new MessageEvent("message", { data: payload }));
+}
+},
+onError: (ev) => {
+this._emitError(typeof ev?.message === "string" ? ev.message : "Native WebSocket error");
+},
+onClose: (ev) => {
+if (this._readyState === 3) return;
+this._readyState = 3;
+this._cleanupSubscription();
+const code = typeof ev?.code === "number" ? ev.code : 1006;
+const reason = typeof ev?.reason === "string" ? ev.reason : "";
+const wasClean = typeof ev?.wasClean === "boolean" ? ev.wasClean : code === 1000;
+this._emit("close", makeCloseEvent(code, reason, wasClean));
+},
+};
+const req = {
+url: this._url,
+...(cleanPin ? { pin: cleanPin } : {}),
+...(protoList && protoList.length > 0 ? { protocols: protoList } : {}),
+};
+try {
+validateNativeTarget(this._url, "wss:", pin);
+if (typeof bridge.subscribeWebSocket === "function") {
+this._socketId = bridge.openWebSocket(req);
+this._unsubscribe = bridge.subscribeWebSocket(this._socketId, handlers);
+} else {
+this._socketId = bridge.openWebSocket(req, handlers);
+}
+} catch (err) {
+if (this._socketId) {
+try {
+bridge.closeWebSocket(this._socketId, 1000, "subscription failed");
+} catch {
+}
+}
+const message = err?.message || String(err);
+queueMicrotask(() => {
+if (this._readyState === 3) return;
+this._readyState = 3;
+this._emitError(message);
+this._emit("close", makeCloseEvent(1006, message, false));
+});
+}
+}
+get CONNECTING() {
+return 0;
+}
+get OPEN() {
+return 1;
+}
+get CLOSING() {
+return 2;
+}
+get CLOSED() {
+return 3;
+}
+get url() {
+return this._url;
+}
+get readyState() {
+return this._readyState;
+}
+get bufferedAmount() {
+return this._bufferedAmount;
+}
+get extensions() {
+return this._extensions;
+}
+get protocol() {
+return this._protocol;
+}
+get binaryType() {
+return this._binaryType;
+}
+set binaryType(val) {
+if (val === "blob" || val === "arraybuffer") {
+this._binaryType = val;
+}
+}
+get onopen() {
+return this._onopen;
+}
+set onopen(fn) {
+this._onopen = typeof fn === "function" ? fn : null;
+}
+get onmessage() {
+return this._onmessage;
+}
+set onmessage(fn) {
+this._onmessage = typeof fn === "function" ? fn : null;
+}
+get onerror() {
+return this._onerror;
+}
+set onerror(fn) {
+this._onerror = typeof fn === "function" ? fn : null;
+}
+get onclose() {
+return this._onclose;
+}
+set onclose(fn) {
+this._onclose = typeof fn === "function" ? fn : null;
+}
+_cleanupSubscription() {
+const unsub = this._unsubscribe;
+this._unsubscribe = null;
+if (typeof unsub === "function") {
+try {
+unsub();
+} catch {
+}
+}
+}
+_emitError(message) {
+const ev = new Event("error");
+if (message) ev.message = message;
+this._emit("error", ev);
+}
+_emit(type, event) {
+const handler = this[`_on${type}`];
+if (typeof handler === "function") {
+try {
+handler.call(this, event);
+} catch (err) {
+console.error(err);
+}
+}
+this.dispatchEvent(event);
+}
+send(data) {
+if (this._readyState !== 1 || !this._socketId) {
+throw new DOMException("WebSocket is not open", "InvalidStateError");
+}
+if (typeof data === "string") {
+bridge.sendWebSocketText(this._socketId, data);
+} else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+bridge.sendWebSocketBinary(this._socketId, encodeNativeBridgeBase64(data));
+} else if (typeof Blob !== "undefined" && data instanceof Blob) {
+void data
+.arrayBuffer()
+.then((buf) => {
+if (this._readyState === 1 && this._socketId) {
+bridge.sendWebSocketBinary(this._socketId, encodeNativeBridgeBase64(buf));
+}
+})
+.catch(() => {});
+} else {
+bridge.sendWebSocketText(this._socketId, String(data));
+}
+}
+close(code = 1000, reason = "") {
+if (this._readyState === 2 || this._readyState === 3) return;
+this._readyState = 2;
+if (this._socketId) {
+try {
+bridge.closeWebSocket(this._socketId, code, reason);
+} catch {
+this._readyState = 3;
+this._cleanupSubscription();
+}
+}
+}
+}
+return NativeBridgeWebSocket;
+}
 const STORAGE_KEY = "codexhost.relayV2.hosts.v1";
 const ACTIVE_HOST_KEY = "codexhost.relayV2.activeHost.v1";
+const LAST_PINNED_NODE_KEY = "codexhost.relayV2.lastPinnedNode.v1";
 const LANG_STORAGE_KEY = "codexhost.relayV2.lang";
 const OFFICIAL_RELAY_URL = "https://ws.chost.dev";
 const OFFICIAL_RELAY_HOST = "ws.chost.dev";
@@ -4300,12 +4785,74 @@ const NODE_CATALOG_STALE_FALLBACK_MS = 120_000;
 const NODE_CATALOG_FETCH_TIMEOUT_MS = 3_000;
 const NODE_PROBE_TIMEOUT_MS = 3_500;
 const NODE_PROBE_TOTAL_BUDGET_MS = 8_000;
+const PINNED_CONNECT_TIMEOUT_MS = 2_500;
+const PINNED_TOTAL_BUDGET_MS = 3_500;
 const NODE_PROBE_CONCURRENCY = 4;
 const OFFICIAL_WEB_ENTRY_URL = "https://app.chost.dev";
 const OFFICIAL_RELAY_DIRECTORY_SUFFIX = ".n.chost.dev";
-let cachedNodesCatalog = { fetchedAt: 0, hasSuccess: false, nodes: [] };
+let cachedNodesCatalog = {
+fetchedAt: 0,
+hasSuccess: false,
+nodes: [],
+pinnedNodes: [],
+fetchedViaBridge: false,
+};
 function resetNodesCatalogCacheForTests() {
-cachedNodesCatalog = { fetchedAt: 0, hasSuccess: false, nodes: [] };
+cachedNodesCatalog = {
+fetchedAt: 0,
+hasSuccess: false,
+nodes: [],
+pinnedNodes: [],
+fetchedViaBridge: false,
+};
+}
+function loadLastPinnedNode(hostId) {
+if (!hostId) return null;
+try {
+const raw = localStorage.getItem(LAST_PINNED_NODE_KEY);
+if (!raw) return null;
+const parsed = JSON.parse(raw);
+const entry = parsed && typeof parsed === "object" ? parsed[hostId] : null;
+if (entry && typeof entry.url === "string" && typeof entry.pin === "string") {
+return { url: entry.url, pin: entry.pin };
+}
+} catch {
+}
+return null;
+}
+function saveLastPinnedNode(hostId, entry) {
+if (!hostId) return;
+try {
+const raw = localStorage.getItem(LAST_PINNED_NODE_KEY);
+const map = raw ? JSON.parse(raw) : {};
+const next = map && typeof map === "object" && !Array.isArray(map) ? { ...map } : {};
+if (entry && entry.url && entry.pin) {
+delete next[hostId];
+next[hostId] = { url: entry.url, pin: entry.pin };
+const keys = Object.keys(next);
+while (keys.length > 20) {
+delete next[keys.shift()];
+}
+} else {
+delete next[hostId];
+}
+localStorage.setItem(LAST_PINNED_NODE_KEY, JSON.stringify(next));
+} catch {
+}
+}
+function orderPinnedCandidatesForHost(pinnedNodes, hostId) {
+const healthy = (Array.isArray(pinnedNodes) ? pinnedNodes : []).filter(
+(node) => node && node.tier === "official" && node.healthy && node.url && node.pin,
+);
+if (healthy.length <= 1 || !hostId) return healthy;
+const remembered = loadLastPinnedNode(hostId);
+if (!remembered) return healthy;
+const matchIdx = healthy.findIndex(
+(node) =>
+node.url.toLowerCase() === remembered.url.toLowerCase() && node.pin === remembered.pin,
+);
+if (matchIdx <= 0) return healthy;
+return [healthy[matchIdx], ...healthy.slice(0, matchIdx), ...healthy.slice(matchIdx + 1)];
 }
 function normalizeCatalogRelayUrl(rawUrl, { allowInsecureHttp = false } = {}) {
 if (!rawUrl || typeof rawUrl !== "string") return "";
@@ -4398,22 +4945,34 @@ return candidates;
 }
 async function probeHostOnCandidateNodes({
 candidateUrls,
+candidates,
 hostId,
 WebSocketImpl = NativeWebSocket,
+createWebSocketImpl = null,
 timeoutMs = NODE_PROBE_TIMEOUT_MS,
 totalBudgetMs = NODE_PROBE_TOTAL_BUDGET_MS,
 concurrency = NODE_PROBE_CONCURRENCY,
 keepWinnerSocket = false,
 }) {
-if (!Array.isArray(candidateUrls) || candidateUrls.length === 0 || !hostId || !WebSocketImpl) {
+const normalizedCandidates =
+Array.isArray(candidates) && candidates.length > 0
+? candidates
+: Array.isArray(candidateUrls)
+? candidateUrls.map((url) => ({ url, pin: "" }))
+: [];
+if (
+normalizedCandidates.length === 0 ||
+!hostId ||
+(!WebSocketImpl && typeof createWebSocketImpl !== "function")
+) {
 return null;
 }
 const deadline = Date.now() + Math.max(100, totalBudgetMs);
-for (let start = 0; start < candidateUrls.length; start += concurrency) {
+for (let start = 0; start < normalizedCandidates.length; start += concurrency) {
 const remainingBudget = deadline - Date.now();
 if (remainingBudget <= 50) return null;
 const batchTimeout = Math.max(50, Math.min(timeoutMs, remainingBudget));
-const batch = candidateUrls.slice(start, start + concurrency);
+const batch = normalizedCandidates.slice(start, start + concurrency);
 const winner = await new Promise((resolve) => {
 let settled = false;
 let remaining = batch.length;
@@ -4440,10 +4999,20 @@ remaining -= 1;
 if (remaining <= 0) finish(null);
 };
 const timer = setTimeout(() => finish(null), batchTimeout);
-for (const candidateUrl of batch) {
+for (const candidate of batch) {
+const candidateUrl = typeof candidate === "string" ? candidate : candidate?.url;
+const candidatePin = typeof candidate === "string" ? "" : candidate?.pin || "";
+const WsCtor =
+typeof createWebSocketImpl === "function"
+? createWebSocketImpl({ url: candidateUrl, pin: candidatePin })
+: WebSocketImpl;
+if (!candidateUrl || !WsCtor) {
+oneDone();
+continue;
+}
 let ws;
 try {
-ws = new WebSocketImpl(buildRelayConnectWsUrl(candidateUrl, hostId));
+ws = new WsCtor(buildRelayConnectWsUrl(candidateUrl, hostId));
 } catch {
 oneDone();
 continue;
@@ -4463,7 +5032,16 @@ if (msg?.type === "paired") {
 handled = true;
 const pairedCdnBaseUrl =
 typeof msg.cdnBaseUrl === "string" ? msg.cdnBaseUrl.trim() : "";
-finish(keepWinnerSocket ? { url: candidateUrl, ws, pairedCdnBaseUrl } : candidateUrl);
+finish(
+keepWinnerSocket
+? {
+url: candidateUrl,
+...(candidatePin ? { pin: candidatePin } : {}),
+ws,
+pairedCdnBaseUrl,
+}
+: candidateUrl,
+);
 }
 } catch {
 }
@@ -4479,25 +5057,66 @@ return null;
 async function fetchNodesCatalog({
 force = false,
 timeoutMs = NODE_CATALOG_FETCH_TIMEOUT_MS,
+includePinned = false,
 } = {}) {
-const fetchImpl = globalThis.fetch || NativeFetch;
-if (!fetchImpl) return cachedNodesCatalog.nodes;
+const bridge = getNativeRelayTransport();
+const formatResult = (nodes, pinnedNodes) => (includePinned ? { nodes, pinnedNodes } : nodes);
 const now = Date.now();
+if (bridge) {
+if (
+!force &&
+cachedNodesCatalog.hasSuccess &&
+cachedNodesCatalog.fetchedViaBridge &&
+now - cachedNodesCatalog.fetchedAt < NODE_CATALOG_TTL_MS
+) {
+return formatResult(cachedNodesCatalog.nodes, cachedNodesCatalog.pinnedNodes);
+}
+const fallbackOnError = () => {
+if (
+cachedNodesCatalog.hasSuccess &&
+cachedNodesCatalog.fetchedViaBridge &&
+Date.now() - cachedNodesCatalog.fetchedAt <= NODE_CATALOG_STALE_FALLBACK_MS
+) {
+return formatResult(cachedNodesCatalog.nodes, cachedNodesCatalog.pinnedNodes);
+}
+return formatResult([], []);
+};
+const res = await fetchJsonViaNativeBridge(bridge, {
+url: buildRelayNodesUrl(OFFICIAL_WEB_ENTRY_URL),
+timeoutMs: Math.max(50, timeoutMs),
+});
+if (!res.ok) return fallbackOnError();
+const json = res.data;
+const isValidContainer = Array.isArray(json) || (json && Array.isArray(json.nodes));
+if (!isValidContainer) return fallbackOnError();
+const nodes = parseNodesCatalog(json);
+const pinnedNodes = parsePinnedNodesCatalog(json);
+cachedNodesCatalog = {
+fetchedAt: Date.now(),
+hasSuccess: true,
+nodes,
+pinnedNodes,
+fetchedViaBridge: true,
+};
+return formatResult(nodes, pinnedNodes);
+}
+const fetchImpl = globalThis.fetch || NativeFetch;
+if (!fetchImpl) return formatResult(cachedNodesCatalog.nodes, []);
 if (
 !force &&
 cachedNodesCatalog.hasSuccess &&
 now - cachedNodesCatalog.fetchedAt < NODE_CATALOG_TTL_MS
 ) {
-return cachedNodesCatalog.nodes;
+return formatResult(cachedNodesCatalog.nodes, []);
 }
 const fallbackOnError = () => {
 if (
 cachedNodesCatalog.hasSuccess &&
 Date.now() - cachedNodesCatalog.fetchedAt <= NODE_CATALOG_STALE_FALLBACK_MS
 ) {
-return cachedNodesCatalog.nodes;
+return formatResult(cachedNodesCatalog.nodes, []);
 }
-return [];
+return formatResult([], []);
 };
 const controller = typeof AbortController === "function" ? new AbortController() : null;
 let timer = null;
@@ -4525,8 +5144,14 @@ const json = await res.json();
 const isValidContainer = Array.isArray(json) || (json && Array.isArray(json.nodes));
 if (!isValidContainer) return fallbackOnError();
 const parsed = parseNodesCatalog(json);
-cachedNodesCatalog = { fetchedAt: Date.now(), hasSuccess: true, nodes: parsed };
-return parsed;
+cachedNodesCatalog = {
+fetchedAt: Date.now(),
+hasSuccess: true,
+nodes: parsed,
+pinnedNodes: [],
+fetchedViaBridge: false,
+};
+return formatResult(parsed, []);
 } catch {
 return fallbackOnError();
 } finally {
@@ -4966,9 +5591,22 @@ if (globalThis.__CODEXHOST_WS_PROXY_INSTALLED__) return;
 globalThis.__CODEXHOST_WS_PROXY_INSTALLED__ = true;
 globalThis.WebSocket = createProxiedWebSocketClass(getSession, NativeWebSocket);
 }
-async function fetchRelayInfo(relayUrl) {
+async function fetchRelayInfo(relayUrl, { pin = "" } = {}) {
 try {
 const infoUrl = buildRelayInfoUrl(relayUrl);
+const bridge = getNativeRelayTransport();
+if (bridge && (pin || isOfficialRelayUrl(relayUrl))) {
+const res = await fetchJsonViaNativeBridge(bridge, {
+url: infoUrl,
+pin,
+timeoutMs: 4000,
+});
+if (!res.ok || !res.data || typeof res.data !== "object") return { cdnBaseUrl: "" };
+return {
+cdnBaseUrl: typeof res.data.cdnBaseUrl === "string" ? res.data.cdnBaseUrl.trim() : "",
+version: typeof res.data.version === "string" ? res.data.version : "",
+};
+}
 const controller = new AbortController();
 const timer = setTimeout(() => controller.abort(), 4000);
 try {
@@ -8954,6 +9592,8 @@ this.cdnBaseUrl = "";
 this.assetSource = "";
 this.assetIntegrity = {};
 this._wsImpl = options.WebSocketImpl || NativeWebSocket;
+this._hasCustomWsImpl = Boolean(options.WebSocketImpl);
+this._connectSeq = 0;
 this._infoFallbackStarted = false;
 this.retryCountdownTimer = null;
 this.retryRemainingSec = 0;
@@ -9225,6 +9865,7 @@ this.showManualForm = false;
 this._resetForm();
 }
 signOut() {
+this._connectSeq += 1;
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -9257,6 +9898,7 @@ this.view = { kind: "hosts" };
 this.render();
 }
 switchHost() {
+this._connectSeq += 1;
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -9281,7 +9923,14 @@ this.confirmClearAll = false;
 this.view = { kind: "hosts" };
 this.render();
 }
+_resolvePublicWebSocketImpl(bridge) {
+if (bridge && !this._hasCustomWsImpl) {
+return createNativeRelayWebSocketClass(bridge, { pin: "" });
+}
+return this._wsImpl;
+}
 connect(profile) {
+const connectSeq = ++this._connectSeq;
 this._stopQrScanner();
 this._stopCountdown();
 this._stopBeams();
@@ -9306,12 +9955,92 @@ this.confirmDeleteKey = null;
 this.confirmClearAll = false;
 this.view = { kind: "connecting", step: "relay", version: profile.lastAppVersion || "" };
 this.render();
+const bridge = getNativeRelayTransport();
+if (bridge) {
+if (profile.pin) {
+const wsImpl = createNativeRelayWebSocketClass(bridge, { pin: profile.pin });
+const session = new RelayV2MuxSession({
+relayUrl: profile.relayUrl,
+hostId: profile.hostId,
+key: profile.key,
+pin: profile.pin,
+WebSocketImpl: wsImpl,
+onStateChange: (ev) => this._onSessionState(session, ev),
+});
+this.session = session;
+session.start();
+return;
+}
+const isOfficialProfile =
+profile.trustDomain !== "self-hosted" &&
+(profile.trustDomain === "official" || isOfficialRelayUrl(profile.relayUrl));
+if (isOfficialProfile) {
+void this._connectOfficialWithNativeBridge(profile, bridge, connectSeq);
+return;
+}
+}
 const session = new RelayV2MuxSession({
 relayUrl: profile.relayUrl,
 hostId: profile.hostId,
 key: profile.key,
 pin: profile.pin || "",
 WebSocketImpl: this._wsImpl,
+onStateChange: (ev) => this._onSessionState(session, ev),
+});
+this.session = session;
+session.start();
+}
+async _connectOfficialWithNativeBridge(profile, bridge, connectSeq) {
+const catalogResult = await fetchNodesCatalog({
+force: !cachedNodesCatalog.fetchedViaBridge,
+includePinned: true,
+});
+if (connectSeq !== this._connectSeq) return;
+const orderedPinned = orderPinnedCandidatesForHost(catalogResult.pinnedNodes, profile.hostId);
+if (orderedPinned.length > 0) {
+const winner = await probeHostOnCandidateNodes({
+candidates: orderedPinned,
+hostId: profile.hostId,
+createWebSocketImpl: (cand) => createNativeRelayWebSocketClass(bridge, { pin: cand.pin }),
+timeoutMs: PINNED_CONNECT_TIMEOUT_MS,
+totalBudgetMs: PINNED_TOTAL_BUDGET_MS,
+keepWinnerSocket: true,
+});
+if (connectSeq !== this._connectSeq) {
+if (winner?.ws) {
+try {
+winner.ws.close(1000, "cancelled");
+} catch {
+}
+}
+return;
+}
+if (winner) {
+saveLastPinnedNode(profile.hostId, { url: winner.url, pin: winner.pin });
+const pinnedWsImpl = createNativeRelayWebSocketClass(bridge, { pin: winner.pin });
+const session = new RelayV2MuxSession({
+relayUrl: winner.url,
+hostId: profile.hostId,
+key: this.activeProfile.key,
+pin: winner.pin,
+WebSocketImpl: pinnedWsImpl,
+onStateChange: (ev) => this._onSessionState(session, ev),
+});
+this.session = session;
+session.start({
+prePairedWs: winner.ws,
+pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+});
+return;
+}
+}
+if (connectSeq !== this._connectSeq) return;
+const session = new RelayV2MuxSession({
+relayUrl: profile.relayUrl,
+hostId: profile.hostId,
+key: this.activeProfile.key,
+pin: "",
+WebSocketImpl: this._resolvePublicWebSocketImpl(bridge),
 onStateChange: (ev) => this._onSessionState(session, ev),
 });
 this.session = session;
@@ -9333,10 +10062,19 @@ if (ev.state === "handshaking") {
 this._stopCountdown();
 if (typeof ev.pairedCdnBaseUrl === "string" && ev.pairedCdnBaseUrl) {
 this.cdnBaseUrl = ev.pairedCdnBaseUrl;
-} else if (!this._infoFallbackStarted && this.activeProfile?.relayUrl) {
+} else if (!this._infoFallbackStarted && (session.relayUrl || this.activeProfile?.relayUrl)) {
 this._infoFallbackStarted = true;
-void fetchRelayInfo(this.activeProfile.relayUrl).then((info) => {
-if (this.session !== session || this.cdnBaseUrl || !info.cdnBaseUrl) return;
+const infoTargetUrl = session.relayUrl || this.activeProfile.relayUrl;
+const infoPin = session.pin || "";
+void fetchRelayInfo(infoTargetUrl, { pin: infoPin }).then((info) => {
+if (
+this.session !== session ||
+session.relayUrl !== infoTargetUrl ||
+session.pin !== infoPin ||
+this.cdnBaseUrl ||
+!info.cdnBaseUrl
+)
+return;
 this.cdnBaseUrl = info.cdnBaseUrl;
 this.swBridge?.setCdnBaseUrl(info.cdnBaseUrl);
 });
@@ -9356,11 +10094,20 @@ this._pendingRelayMigration.session === session &&
 session.relayUrl === this._pendingRelayMigration.toRelayUrl &&
 this.activeProfile
 ) {
-const { fromRelayUrl, toRelayUrl } = this._pendingRelayMigration;
+const { toRelayUrl, isPinned, toPin } = this._pendingRelayMigration;
 this._pendingRelayMigration = null;
+if (isPinned) {
+saveLastPinnedNode(this.activeProfile.hostId, { url: toRelayUrl, pin: toPin || "" });
+} else {
+const previousProfileRelayUrl = this.activeProfile.relayUrl;
 this.activeProfile = { ...this.activeProfile, relayUrl: toRelayUrl };
 if (!this.activeProfile.ephemeral) {
-migrateSavedHostRelayUrl(this.activeProfile.hostId, fromRelayUrl, toRelayUrl);
+migrateSavedHostRelayUrl(
+this.activeProfile.hostId,
+previousProfileRelayUrl,
+toRelayUrl,
+);
+}
 }
 } else if (this._pendingRelayMigration?.session === session) {
 this._pendingRelayMigration = null;
@@ -9432,8 +10179,10 @@ swUnavailable = true;
 if (this.session !== session) return;
 if (swUnavailable) {
 this.noSw = true;
-if (!this.cdnBaseUrl && this.activeProfile?.relayUrl) {
-const info = await fetchRelayInfo(this.activeProfile.relayUrl);
+if (!this.cdnBaseUrl && (session.relayUrl || this.activeProfile?.relayUrl)) {
+const info = await fetchRelayInfo(session.relayUrl || this.activeProfile.relayUrl, {
+pin: session.pin || "",
+});
 if (this.session !== session) return;
 if (info.cdnBaseUrl) this.cdnBaseUrl = info.cdnBaseUrl;
 }
@@ -9497,9 +10246,11 @@ this._pendingRelayMigration &&
 this._pendingRelayMigration.session === session &&
 session.relayUrl === this._pendingRelayMigration.toRelayUrl
 ) {
-const revertUrl = this._pendingRelayMigration.fromRelayUrl;
+const { fromRelayUrl, fromPin, fromWebSocketImpl } = this._pendingRelayMigration;
 this._pendingRelayMigration = null;
-session.relayUrl = revertUrl;
+session.relayUrl = fromRelayUrl;
+if (fromPin !== undefined) session.pin = fromPin;
+if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
 }
 if (ev.nodeFailoverEligible === true) {
 void this._maybeDiscoverHostNode(session);
@@ -9528,9 +10279,11 @@ this._pendingRelayMigration &&
 this._pendingRelayMigration.session === session &&
 session.relayUrl === this._pendingRelayMigration.toRelayUrl
 ) {
-const revertUrl = this._pendingRelayMigration.fromRelayUrl;
+const { fromRelayUrl, fromPin, fromWebSocketImpl } = this._pendingRelayMigration;
 this._pendingRelayMigration = null;
-session.relayUrl = revertUrl;
+session.relayUrl = fromRelayUrl;
+if (fromPin !== undefined) session.pin = fromPin;
+if (fromWebSocketImpl) session._WebSocket = fromWebSocketImpl;
 }
 this._stopCountdown();
 if (this.appMounted) {
@@ -9559,17 +10312,78 @@ return;
 this._nodeDiscoveryInFlight = true;
 this._lastNodeDiscoveryAt = now;
 try {
-const catalog = await fetchNodesCatalog({ force: true });
+const bridge = getNativeRelayTransport();
+const catalogResult = await fetchNodesCatalog({ force: true, includePinned: true });
+const catalog = catalogResult.nodes;
 if (this.session !== session || session.state === "ready") return;
-const candidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
+const currentSessionUrl = session.relayUrl || profile.relayUrl;
+const currentSessionPin = session.pin || "";
+const currentSessionWsImpl = session._WebSocket;
+if (bridge) {
+const pinnedCandidates = orderPinnedCandidatesForHost(
+catalogResult.pinnedNodes,
+profile.hostId,
+).filter(
+(node) =>
+node.url.toLowerCase() !== currentSessionUrl.toLowerCase() ||
+node.pin !== currentSessionPin,
+);
+if (pinnedCandidates.length > 0) {
+const pinnedWinner = await probeHostOnCandidateNodes({
+candidates: pinnedCandidates,
+hostId: profile.hostId,
+createWebSocketImpl: (cand) =>
+createNativeRelayWebSocketClass(bridge, { pin: cand.pin }),
+timeoutMs: PINNED_CONNECT_TIMEOUT_MS,
+totalBudgetMs: PINNED_TOTAL_BUDGET_MS,
+keepWinnerSocket: true,
+});
+if (pinnedWinner) {
+if (this.session !== session || session.state === "ready") {
+try {
+pinnedWinner.ws.close(1000, "cancelled");
+} catch {
+}
+return;
+}
+const nextWsImpl = createNativeRelayWebSocketClass(bridge, { pin: pinnedWinner.pin });
+this._pendingRelayMigration = {
+session,
+fromRelayUrl: currentSessionUrl,
+fromPin: currentSessionPin,
+fromWebSocketImpl: currentSessionWsImpl,
+toRelayUrl: pinnedWinner.url,
+toPin: pinnedWinner.pin,
+isPinned: true,
+};
+session.switchRelayUrl(pinnedWinner.url, {
+prePairedWs: pinnedWinner.ws,
+pairedCdnBaseUrl: pinnedWinner.pairedCdnBaseUrl,
+WebSocketImpl: nextWsImpl,
+pin: pinnedWinner.pin,
+});
+return;
+}
+}
+}
+if (this.session !== session || session.state === "ready") return;
+const publicCandidates = resolveFailoverCandidateUrls(profile.relayUrl, catalog, {
 pin: profile.pin || "",
 trustDomain: profile.trustDomain || "",
 });
+const candidates =
+currentSessionPin && profile.relayUrl
+? [
+profile.relayUrl,
+...publicCandidates.filter((u) => u.toLowerCase() !== profile.relayUrl.toLowerCase()),
+]
+: publicCandidates;
 if (candidates.length === 0) return;
+const publicWsImpl = this._resolvePublicWebSocketImpl(bridge);
 const winner = await probeHostOnCandidateNodes({
 candidateUrls: candidates,
 hostId: profile.hostId,
-WebSocketImpl: this._wsImpl,
+WebSocketImpl: publicWsImpl,
 keepWinnerSocket: true,
 });
 if (!winner || this.session !== session || session.state === "ready") {
@@ -9582,7 +10396,7 @@ winner.ws.close(1000, "cancelled");
 return;
 }
 const previousUrl = this.activeProfile?.relayUrl || profile.relayUrl;
-if (winner.url === previousUrl) {
+if (!currentSessionPin && winner.url === previousUrl) {
 try {
 winner.ws.close(1000, "same node");
 } catch {
@@ -9591,15 +10405,21 @@ return;
 }
 this._pendingRelayMigration = {
 session,
-fromRelayUrl: previousUrl,
+fromRelayUrl: currentSessionUrl,
+fromPin: currentSessionPin,
+fromWebSocketImpl: currentSessionWsImpl,
 toRelayUrl: winner.url,
+toPin: "",
+isPinned: false,
 };
 session.switchRelayUrl(winner.url, {
 prePairedWs: winner.ws,
 pairedCdnBaseUrl: winner.pairedCdnBaseUrl,
+WebSocketImpl: publicWsImpl,
+pin: "",
 });
 } finally {
-this._nodeDiscoveryInFlight = false;
+if (this.session === session) this._nodeDiscoveryInFlight = false;
 }
 }
 _startCountdown(ms) {

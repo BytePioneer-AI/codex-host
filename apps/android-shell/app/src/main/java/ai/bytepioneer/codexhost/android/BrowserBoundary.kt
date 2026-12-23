@@ -9,6 +9,7 @@ import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import ai.bytepioneer.codexhost.android.core.NativeBridgeScript
 import ai.bytepioneer.codexhost.android.core.Origin
 import ai.bytepioneer.codexhost.android.core.SingleProfileIsolation
 import ai.bytepioneer.codexhost.android.core.SingleProfileOwnerStore
@@ -47,6 +48,16 @@ internal object BrowserBoundary {
 
     fun injectThemeSyncFallback(view: WebView) {
         view.evaluateJavascript(WebChromeThemeSyncScript.SCRIPT, null)
+    }
+
+    fun installMobileBridgeShim(view: WebView, origin: Origin): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return false
+        WebViewCompat.addDocumentStartJavaScript(view, NativeBridgeScript.MOBILE_SHIM_SCRIPT, setOf(origin.address))
+        return true
+    }
+
+    fun injectMobileBridgeShimFallback(view: WebView) {
+        view.evaluateJavascript(NativeBridgeScript.MOBILE_SHIM_SCRIPT, null)
     }
 
     fun cookiesFor(id: String): CookieManager =

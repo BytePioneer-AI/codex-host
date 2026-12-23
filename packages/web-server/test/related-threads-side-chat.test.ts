@@ -642,6 +642,45 @@ it("degrades gracefully to a summary-seeded attached external Side Chat on cross
   }
 });
 
+it("deletes only an idle persistent Side Chat owned by this parent", async () => {
+  const mock = createInteractiveMockHost();
+  mock.add("parent");
+  mock.add("other");
+  mock.add("ordinary");
+  mock.add("sub", { parentThreadId: "parent", threadSource: "subAgentThreadSpawn" });
+  mock.add("temp", { attachedToThreadId: "parent", ephemeral: true });
+  mock.add("wrong", { attachedToThreadId: "other" });
+  mock.add("busy", { attachedToThreadId: "parent", status: { type: "active" } });
+  mock.add("uncertain", { attachedToThreadId: "parent", status: { type: "unknown" } });
+  const rpc = new RpcRegistry();
+  const service = new RelatedThreadsService({ host: mock.host });
+  service.register(rpc, new CapturingStreams());
+  const remove = (childId: string) =>
+    callRpc(rpc, "codexhost/relatedThreads/sideChat/delete", {
+      hostId: "local",
+      parentId: "parent",
+      childId,
+    });
+  try {
+    for (const id of ["parent", "ordinary", "sub", "temp", "wrong", "busy", "uncertain"]) {
+      await assert.rejects(
+        () => remove(id),
+        (error: unknown) => error instanceof RpcError && error.code.startsWith("related-thread/"),
+      );
+    }
+    for (const owner of ["external", "codex"] as const) {
+      mock.add(owner, { owner, attachedToThreadId: "parent" });
+      await remove(owner);
+    }
+    assert.deepEqual(
+      mock.requests.filter((r) => r.method === "thread/delete").map((r) => r.params),
+      [{ threadId: "external" }, { threadId: "codex" }],
+    );
+  } finally {
+    service.close();
+  }
+});
+
 it("strictly rejects sending or interrupting subagents, wrong parents, ordinary threads, or archived sidechats", async () => {
   const mock = createInteractiveMockHost();
   mock.add("parent-a", { owner: "codex" });

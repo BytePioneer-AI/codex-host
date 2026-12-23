@@ -15,6 +15,7 @@ import {
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
   RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+  RELATED_THREADS_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
   RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
   RELATED_THREADS_TURN_DIFFS_METHOD,
@@ -24,7 +25,8 @@ import {
   isGenericSubagentToolName,
   resolveSubagentIdentityTitle,
   relatedSideChatCreateRequestSchema,
-  relatedSideChatInterruptRequestSchema,
+  relatedSideChatTargetSchema,
+  type RelatedSideChatTarget,
   relatedSideChatSendRequestSchema,
   relatedThreadFollowRequestSchema,
   relatedThreadHostReadResultSchema,
@@ -34,7 +36,7 @@ import {
   threadCatalogReadResultSchema,
   threadOwnershipListResultSchema,
   type RelatedSideChatCreateResponse,
-  type RelatedSideChatInterruptResponse,
+  type RelatedSideChatActionResponse,
   type RelatedSideChatSendResponse,
   type RelatedThreadFollowFrame,
   type RelatedThreadImage,
@@ -307,8 +309,11 @@ export class RelatedThreadsService {
     rpc.register(RELATED_THREADS_SIDE_CHAT_SEND_METHOD, (args) =>
       this.handleSendSideChat(relatedThreadRequestOf(args)),
     );
+    rpc.register(RELATED_THREADS_SIDE_CHAT_DELETE_METHOD, (args) =>
+      this.handleSideChatAction(relatedThreadRequestOf(args), "delete"),
+    );
     rpc.register(RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD, (args) =>
-      this.handleInterruptSideChat(relatedThreadRequestOf(args)),
+      this.handleSideChatAction(relatedThreadRequestOf(args), "interrupt"),
     );
     streams.register(RELATED_THREADS_FOLLOW_METHOD, (args, sink) =>
       this.handleFollow(relatedThreadRequestOf(args), sink),
@@ -1544,15 +1549,7 @@ export class RelatedThreadsService {
         "Invalid relatedThreads/sideChat/send request.",
       );
     }
-    const { hostId } = parsed.data;
-    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
-    const parentId = this.resolveAlias(parsed.data.parentId);
-    const childId = this.resolveAlias(parsed.data.childId);
-    const requestEpoch = this.epoch;
-
-    // Strictly verify that target is a persistent Side Chat directly attached to parentId.
-    const verified = await this.verifyDirectRelation(parentId, childId, "sidechat");
-    this.assertEpochUnchanged(requestEpoch, "verifying Side Chat relation");
+    const { hostId, parentId, childId, verified } = await this.verifySideChatTarget(parsed.data);
 
     const sent = await sendAttachedSideChatMessage({
       host: this.host,
@@ -1582,41 +1579,44 @@ export class RelatedThreadsService {
     };
   }
 
-  async handleInterruptSideChat(
+  private async verifySideChatTarget(target: RelatedSideChatTarget) {
+    this.assertLocalHost(target.hostId, target.parentId, target.childId);
+    const parentId = this.resolveAlias(target.parentId);
+    const childId = this.resolveAlias(target.childId);
+    const requestEpoch = this.epoch;
+    const verified = await this.verifyDirectRelation(parentId, childId, "sidechat");
+    this.assertEpochUnchanged(requestEpoch, "verifying Side Chat relation");
+    return { hostId: target.hostId, parentId, childId, verified };
+  }
+
+  private async handleSideChatAction(
     raw: Record<string, unknown>,
-  ): Promise<RelatedSideChatInterruptResponse> {
+    action: "interrupt" | "delete",
+  ): Promise<RelatedSideChatActionResponse> {
     this.assertOnline();
-    const parsed = relatedSideChatInterruptRequestSchema.safeParse(raw);
+    const parsed = relatedSideChatTargetSchema.safeParse(raw);
     if (!parsed.success) {
       throw new RpcError(
         "related-thread/invalid-request",
-        "Invalid relatedThreads/sideChat/interrupt request.",
+        `Invalid relatedThreads/sideChat/${action} request.`,
       );
     }
-    const { hostId } = parsed.data;
-    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
-    const parentId = this.resolveAlias(parsed.data.parentId);
-    const childId = this.resolveAlias(parsed.data.childId);
-    const requestEpoch = this.epoch;
-
-    const verified = await this.verifyDirectRelation(parentId, childId, "sidechat");
-    this.assertEpochUnchanged(requestEpoch, "verifying Side Chat relation");
-
-    await interruptAttachedSideChat({
-      host: this.host,
-      parentId,
-      thread: verified.thread,
-      owner: verified.owner,
-      harnessId: verified.harnessId,
-    });
-    this.scheduleRefresh(childId, 0);
-
-    return {
-      hostId,
-      parentId,
-      childId,
-      accepted: true,
-    };
+    const { hostId, parentId, childId, verified } = await this.verifySideChatTarget(parsed.data);
+    if (action === "delete") {
+      const status = mapThreadStatus(verified.thread.status);
+      if (status === "running" || status === "unknown") {
+        throw new RpcError(
+          "related-thread/not-idle",
+          "Confirm that the Side Chat has stopped before deleting it.",
+        );
+      }
+      await this.host.request("thread/delete", { threadId: childId });
+      this.scheduleCatalogChanged(parentId, "sidechat", childId);
+    } else {
+      await interruptAttachedSideChat({ host: this.host, parentId, ...verified });
+      this.scheduleRefresh(childId, 0);
+    }
+    return { hostId, parentId, childId, accepted: true };
   }
 
   private async handleFollow(raw: Record<string, unknown>, sink: StreamSink): Promise<void> {

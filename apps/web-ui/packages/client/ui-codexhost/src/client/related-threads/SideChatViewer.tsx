@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import clsx from "clsx";
+import { SideChatActions } from "./SideChatActions.tsx";
 import type { RelatedThreadSummary, RelatedThreadTarget } from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
@@ -306,38 +306,40 @@ function SideChatListView({
                   : t("list.status.working")
                 : formatRelatedRelativeTime(item.updatedAt, nowMs, locale);
               return (
-                <button
-                  key={`sidechat:${item.childId}`}
-                  type="button"
-                  className={clsx(css.listRow)}
-                  data-related-list-item={item.childId}
-                  data-related-kind="sidechat"
-                  onClick={() =>
-                    onSelect({
-                      hostId: item.hostId,
-                      parentId: item.parentId,
-                      childId: item.childId,
-                      kind: "sidechat",
-                    })
-                  }
-                >
-                  <span className={css.rowAvatar} aria-hidden="true">
-                    <span className={css.sidechatIconBox}>
-                      <SideChatBranchIcon size={15} />
+                <div className={css.sideChatRow} key={item.childId}>
+                  <button
+                    type="button"
+                    className={css.listRow}
+                    data-related-list-item={item.childId}
+                    data-related-kind="sidechat"
+                    onClick={() =>
+                      onSelect({
+                        hostId: item.hostId,
+                        parentId: item.parentId,
+                        childId: item.childId,
+                        kind: "sidechat",
+                      })
+                    }
+                  >
+                    <span className={css.rowAvatar} aria-hidden="true">
+                      <span className={css.sidechatIconBox}>
+                        <SideChatBranchIcon size={15} />
+                      </span>
                     </span>
-                  </span>
-                  <span className={css.rowText}>
-                    <span className={css.rowTitle} title={item.title}>
-                      {item.title}
+                    <span className={css.rowText}>
+                      <span className={css.rowTitle} title={item.title}>
+                        {item.title}
+                      </span>
                     </span>
-                  </span>
-                  <span className={css.rowTrailing}>
-                    {item.status === "failed" ? (
-                      <span className={css.rowFailedTag}>{t("list.status.failed")}</span>
-                    ) : null}
-                    <span>{trailingTime}</span>
-                  </span>
-                </button>
+                    <span className={css.rowTrailing}>
+                      {item.status === "failed" ? (
+                        <span className={css.rowFailedTag}>{t("list.status.failed")}</span>
+                      ) : null}
+                      <span>{trailingTime}</span>
+                    </span>
+                  </button>
+                  <SideChatActions item={item} store={store} t={t} />
+                </div>
               );
             })}
           </div>
@@ -983,6 +985,7 @@ export function SideChatViewer({
         </div>
       ) : showList ? (
         <SideChatListView
+          key={sessionId}
           sessionId={sessionId}
           items={sidechats.items}
           status={sidechats.status}

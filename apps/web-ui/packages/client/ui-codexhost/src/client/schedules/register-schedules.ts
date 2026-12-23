@@ -9,7 +9,10 @@ import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { SCHEDULES_CHANGED_EVENT } from "@codexhost/shared-contracts/schedules";
 import type { GroupStore } from "../groups/store.ts";
-import type { GroupSchedulesBinding } from "./GroupScheduleButton.tsx";
+import {
+  setActiveGroupSchedulesBinding,
+  type GroupSchedulesBinding,
+} from "./GroupScheduleButton.tsx";
 import { LazySchedulesPage } from "./LazySchedulesPage.tsx";
 import { en as schedulesEn, SCHEDULES_NS, zh as schedulesZh } from "./locales.ts";
 import { ScheduleOverlays, type ScheduleOverlaysFace } from "./ScheduleOverlays.tsx";
@@ -164,9 +167,17 @@ export function registerSchedules(ctx: ClientContext): SchedulesRegistration {
     );
   };
 
+  const binding: GroupSchedulesBinding = { store, t: schedulesT, locale, openPanel };
+  ctx.effect(() => {
+    setActiveGroupSchedulesBinding(binding);
+    return () => {
+      setActiveGroupSchedulesBinding(undefined);
+    };
+  }, "ui-codexhost: group schedules binding");
+
   return {
     store,
-    binding: { store, t: schedulesT, locale, openPanel },
+    binding,
     registerSurfaces,
   };
 }

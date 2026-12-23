@@ -1685,7 +1685,6 @@ export function apply(ctx: ClientContext): void {
             openSharedMemory: openGroupSharedMemory,
             voice,
             voiceT: t,
-            schedules: schedules.binding,
           }),
         },
         LazyGroupChatPage,

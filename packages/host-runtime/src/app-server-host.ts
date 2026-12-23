@@ -200,7 +200,7 @@ import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
 import type { ScheduleEngine } from "./schedule-engine.js";
 import {
-  createHostScheduleCliApi,
+  createHostGroupAndScheduleCliApis,
   createHostScheduleEngine,
   dispatchProxiedOrLocalControlRequest,
   officialDelegationPermissionSettings,
@@ -2394,37 +2394,16 @@ export class AppServerHost {
         exportThread: (input: ThreadExportInput) =>
           this.#waitForPlugins().then(() => this.#delegationCoordinator.exportThread(input)),
         ...(!groupProxy
-          ? {
-              groups: {
-                listForThread: (threadId, callerThreadId) =>
-                  this.#groups.listForThread(threadId, callerThreadId),
-                read: (input, callerThreadId) => this.#groups.read(input, callerThreadId),
-                readMemoryFromCli: (input, callerThreadId) =>
-                  this.#groups.readMemoryFromCli(input, callerThreadId),
-                updateMemoryFromCli: (input, callerThreadId) =>
-                  this.#groups.updateMemoryFromCli(input, callerThreadId),
-                postFromCli: (input, handles, threadId) =>
-                  this.#groups.postFromCli(input, handles, threadId),
-                rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
-                resetMemberFromCli: (input, callerThreadId) =>
-                  this.#groups.resetMemberFromCli(input, callerThreadId),
-                resetMembers: (input) => this.#groups.resetMembers(input),
-                activeNativeThreadIds: () =>
-                  [...this.#activeOfficialTurns.keys()].filter((id) =>
-                    this.#hasLiveActiveOfficialTurn(id),
-                  ),
-              },
-              schedules: createHostScheduleCliApi({
-                schedules: this.#schedules,
-                groups: this.#groups,
-                repository: this.#repository,
-                delegationCoordinator: this.#delegationCoordinator,
-                activeNativeThreadIds: () =>
-                  [...this.#activeOfficialTurns.keys()].filter((id) =>
-                    this.#hasLiveActiveOfficialTurn(id),
-                  ),
-              }),
-            }
+          ? createHostGroupAndScheduleCliApis({
+              schedules: this.#schedules,
+              groups: this.#groups,
+              repository: this.#repository,
+              delegationCoordinator: this.#delegationCoordinator,
+              activeNativeThreadIds: () =>
+                [...this.#activeOfficialTurns.keys()].filter((id) =>
+                  this.#hasLiveActiveOfficialTurn(id),
+                ),
+            })
           : {}),
         wait: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.wait(input)),
         answer: (input) => this.#waitForPlugins().then(() => this.#answerDelegationQuestion(input)),

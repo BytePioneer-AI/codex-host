@@ -1,0 +1,37 @@
+# Host Scheduled Tasks (`Schedules`)
+
+CodexHost provides an independent, Host-owned scheduler running inside the shared Host Runtime for direct 1:1 Threads, newly created Threads, and Multi-Harness Group Chat rooms. It does not read or modify official Codex Desktop `localAutomations` storage.
+
+## Core Model and Triggers
+
+- **Shared pure contracts (`@codexhost/shared-contracts/schedules`)**: Browser-safe types, RPC/event constants, direct-Thread delivery envelope formatting/parsing (`[codexhost schedule id=<id> run=#<n> name="<name>"]`), `[[NO_REPLY]]` detection, and a pure `Intl.DateTimeFormat`-based IANA timezone / DST / 5-field Cron scheduler (`validateScheduleTrigger`, `computeNextScheduleRunAt`, `previewScheduleRuns`) shared by Host and Web UI.
+- **Trigger kinds**:
+  - `once`: absolute epoch timestamp in an explicit IANA timezone; transitions to `completed` after firing or missing its window.
+  - `every`: fixed interval in integer minutes (`>= 5` minutes).
+  - `daily` / `weekly`: wall-clock time in the schedule's IANA timezone (DST fall-back overlaps fire once at the earliest instant; spring-forward gaps advance cleanly without skipping).
+  - `cron`: standard 5-field Cron expressions and `@hourly`/`@daily`/`@weekly` macros, validated over the next 5 years (up to 200 pairs) to enforce a minimum 5-minute interval.
+- **Polymorphic delivery targets (`ScheduleTarget`)**:
+  - `thread`: delivers to an existing direct Thread via `HarnessDelegationCoordinator.send()` (cold-resuming Official Codex or External Harness Threads on demand without pinning them in memory). Busy targets default to `busyPolicy: "queue"` via `DelegationWatchService.mail()` with per-schedule `dedupeKey` coalescing so triggers are delivered after the current Turn or approval finishes without flooding the inbox; `busyPolicy: "skip"` records coalesced `skipped_busy` entries. Direct scheduled deliveries omit `AUTOMATIC_THREAD_DELIVERY` so a direct schedule targeting a Thread that is also a Group member never leaks its 1:1 reply into a group room.
+  - `new_thread`: starts a Thread via `HarnessDelegationCoordinator.start()` with Harness/Role, Model, Thinking, optional `permissionModeId`, explicit `cwd`, and optional `worktree`.
+    - `sessionMode: "reuse"`: creates the dedicated Thread on first trigger (or manual `run-now`), atomically writes `boundThreadId` back to the schedule, defaults `showInSidebar: true`, and routes subsequent triggers through the `thread` path. If the bound Thread disappears, the schedule auto-pauses with `skipped_target_gone` and supports `codexhost/schedules/reset-binding` to clear the binding and create a fresh Thread on the next run.
+    - `sessionMode: "per_run"`: creates a fresh Thread per run (appending `-r<runNumber>` to `worktree` branch prefixes to avoid collisions) and defaults `showInSidebar: false` with `scheduleRef` metadata so runs stay grouped under Run History rather than flooding the sidebar.
+  - `group`: posts through `GroupRoomHost.postScheduledMessage()` using `senderType: "user"` with optional `GroupMessage.schedule` metadata (preserving backward compatibility with older Peers) and explicit `mentionMode` (`room_default` | `members` | `all`). Scheduled group posts always start a fresh `humanEpoch` and clear `relayPaused`; busy or approval-blocked members queue through the room's pending wake coalescing. The group context packer annotates scheduled messages with `scheduled="true"` and `schedule_name`.
+
+## Persistence, Execution, and Reliability
+
+- **File-backed storage (`packages/mapping-store/src/schedules.ts`)**: Stored under `<mapping-store>/schedules/` with single-writer `store.lock`, per-schedule Promise chains, and atomic `wx/fsync/rename` writes:
+  - `<scheduleId>.json` — `ScheduleRecord` (`formatVersion: 1`, UUIDv4 filename).
+  - `<scheduleId>.runs.jsonl` — append-only `ScheduleRunRecord` log with malformed-line tolerance, consecutive identical `skipped_*` coalescing (`occurrenceCount`), and 100-entry retention for non-active runs while preserving actively executing runs.
+- **Zero-idle single-timer engine (`packages/host-runtime/src/schedule-engine.ts`)**:
+  - When zero `active` schedules exist, no timer is armed and an absent `schedules/` directory is never created.
+  - Active schedules share one `.unref()` `setTimeout` capped at 30 seconds, driven by persisted `checkedThrough` and `nextRunAt`.
+  - **Misfire policy (`skip`)**: Offline or sleep gaps beyond the 60-second grace window are never retroactively replayed; recurring schedules jump directly via `computeNextScheduleRunAt(trigger, now)` and record a coalesced `skipped_missed` entry, while expired `once` schedules complete with `skipped_missed` (manual `run-now` remains available).
+  - **Restart, concurrency, silence, and circuit breaking**: Startup transitions leftover `running` runs to `interrupted`. Per-schedule runs do not overlap; the global concurrency pool (default 4) releases its slot whenever a Thread waits for human approval or question input (`isThreadWaiting` / `pendingQuestions`). Replies containing only `[[NO_REPLY]]` record `completed_silent` when `silentNoReply` is enabled. Consecutive hard failures reaching 5 auto-pause the schedule (`auto_paused`) without consuming `maxRuns`; deleted/unrecoverable targets auto-pause immediately with `skipped_target_gone`.
+
+## CLI, Guardrails, Peer Hub, and CH Web UI
+
+- **CLI (`codexhost schedule ...`, `crates/launcher` + `packages/host-runtime/src/schedule-cli.ts`)**: Exposes `list`, `get`, `runs`, `create`, `update`, `pause`, `resume`, `delete`, `run`, and `reset-binding`, including relative `--in <duration>` reminders and `--replace` idempotent upsert by `(name, targetKey)`.
+  - Managed Agent calls apply immediately without confirmation prompts, subject to guardrails: active schedules capped at 100 per Host, minimum 5-minute recurring cadence, non-group direct Threads default to `--target current`, active Group Chat members are rejected if they omit `--target` (returning their active `groupRooms` to prevent accidental hidden private schedules), schedule-originated Turns are blocked from all schedule write routes, and managed Agents may mutate only schedules they created or that target their own Thread or active Group Room.
+  - External clients require `read` scope for `list`/`get`/`runs` and `dispatch` scope for write routes.
+- **Host RPC & Peer Hub (`packages/web-server/src/schedules.ts`)**: Exposes 10 `codexhost/schedules/*` RPCs and `codexhost/schedules/changed` events (`schedules: 1` manifest capability). Schedules always persist and execute on the Host owning their target; `WebSchedules` aggregates local and online Peers with canonical `remote:<base64url([hostId, scheduleId])>` IDs and degrades `-32601` legacy Peers gracefully.
+- **CH Web UI (`apps/web-ui`)**: Provides a dedicated sidebar **Schedules** panel (`codexhost-schedules`) with Command Palette entry, real-time 3-run preview, editor and run-history drawers with jump-to-Thread/Group-message links, direct-chat header shortcut and collapsible `<ScheduledRunNotice>` card, Group Chat header shortcut and message schedule badge, and unified `showInSidebar: false` filtering across Workspaces, Custom Sections, Recent, Flat/ThreadTree, and Activity views (while keeping pinned Threads and direct run-history navigation accessible). Official Codex Desktop continues to use its native `/scheduled` integration without adding a duplicate overlay.

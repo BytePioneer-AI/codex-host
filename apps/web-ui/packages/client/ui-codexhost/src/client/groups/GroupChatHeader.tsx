@@ -75,12 +75,16 @@ import {
 } from "./mobile-header.ts";
 import type { GroupPendingDeliveryItem, GroupQueuedMessage } from "./message-queue.ts";
 import { SummaryIslandToggleButton } from "../summary-island/FloatingSummaryIsland.tsx";
-import {
-  GroupScheduleButton,
-  type GroupSchedulesBinding,
-} from "../schedules/GroupScheduleButton.tsx";
+import { GroupScheduleButton } from "../schedules/GroupScheduleButton.tsx";
+import { useIsMobileGroupHeader } from "./use-mobile-group-header.ts";
 import { useImeGuard } from "./ime-guard.ts";
-import { EMPTY_SENDER_FILTER, type GroupSenderFilterOption } from "./sender-filter.ts";
+import {
+  EMPTY_SENDER_FILTER,
+  EMPTY_SENDER_FILTER_OPTIONS,
+  noopClearSenderFilter,
+  noopToggleSenderFilter,
+  type GroupSenderFilterOption,
+} from "./sender-filter.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -120,38 +124,11 @@ export interface GroupChatHeaderProps {
   readonly selectedSenderSummary?: string | undefined;
   readonly onToggleSenderFilter?: ((senderId: string) => void) | undefined;
   readonly onClearSenderFilter?: (() => void) | undefined;
-  readonly schedules?: GroupSchedulesBinding | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-const EMPTY_SENDER_FILTER_OPTIONS: readonly GroupSenderFilterOption[] = [];
 const EMPTY_PENDING_DELIVERIES: readonly GroupPendingDeliveryItem[] = [];
 const EMPTY_QUEUE_ITEMS: readonly GroupQueuedMessage[] = [];
-const MOBILE_HEADER_QUERY = "(max-width: 720px) and (pointer: coarse)";
-const noopToggleSenderFilter = (_senderId: string): void => {};
-const noopClearSenderFilter = (): void => {};
-
-function useIsMobileGroupHeader(): boolean {
-  const [matches, setMatches] = useState<boolean>(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-    return window.matchMedia(MOBILE_HEADER_QUERY).matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia(MOBILE_HEADER_QUERY);
-    setMatches(mql.matches);
-    const onChange = (event: MediaQueryListEvent): void => setMatches(event.matches);
-    if (typeof mql.addEventListener === "function") {
-      mql.addEventListener("change", onChange);
-      return () => mql.removeEventListener("change", onChange);
-    }
-    mql.addListener(onChange);
-    return () => mql.removeListener(onChange);
-  }, []);
-
-  return matches;
-}
 
 const ALL_MESSAGES_MENU_ID = "__all_messages__";
 
@@ -268,7 +245,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   selectedSenderSummary = "",
   onToggleSenderFilter = noopToggleSenderFilter,
   onClearSenderFilter = noopClearSenderFilter,
-  schedules,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const isMobileHeader = useIsMobileGroupHeader();
@@ -998,8 +974,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </div>
 
             <div className={css.mobileHeaderRight}>
-              <GroupScheduleButton room={room} schedules={schedules} variant="session-icon" />
-
+              <GroupScheduleButton room={room} variant="session-icon" />
               {mobileSummary.rightFirstSlot === "subsessions" && (
                 <GroupSubsessionsMenu
                   roomId={room.roomId}
@@ -1460,7 +1435,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   </button>
                 </Tooltip>
               )}
-              <GroupScheduleButton room={room} schedules={schedules} variant="group-header" />
+              <GroupScheduleButton room={room} variant="group-header" />
 
               <GroupSettingsPopover
                 open={settingsOpen}

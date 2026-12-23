@@ -2413,20 +2413,8 @@ fn plan_update_recovery_disclaim(
     UpdateRecoveryDisclaimAction::PassThrough(raw_arguments)
 }
 
-fn is_delegation_cli_command(command: &str) -> bool {
-    matches!(
-        command,
-        "project"
-            | "harness"
-            | "delegate"
-            | "thread"
-            | "client"
-            | "events"
-            | "group"
-            | "role"
-            | "schedule"
-    )
-}
+mod schedule_cli_tests;
+use schedule_cli_tests::is_delegation_cli_command;
 
 fn is_delegation_host_command(arguments: &[String]) -> bool {
     arguments.first().is_some_and(|arg| arg == "host")
@@ -2559,8 +2547,6 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(test)]
-mod schedule_cli_tests;
 #[cfg(test)]
 mod tests {
     #[test]

@@ -20,16 +20,40 @@ export interface GroupSchedulesBinding {
 
 const EMPTY_ROOM_SCHEDULES: readonly ScheduleRecord[] = [];
 const noopSubscribe = (): (() => void) => () => {};
+let activeBinding: GroupSchedulesBinding | undefined;
+const bindingListeners = new Set<() => void>();
+
+export function setActiveGroupSchedulesBinding(binding: GroupSchedulesBinding | undefined): void {
+  activeBinding = binding;
+  for (const listener of bindingListeners) listener();
+}
+
+function subscribeBinding(listener: () => void): () => void {
+  bindingListeners.add(listener);
+  return () => {
+    bindingListeners.delete(listener);
+  };
+}
+
+function getActiveBinding(): GroupSchedulesBinding | undefined {
+  return activeBinding;
+}
 
 export function GroupScheduleButton({
   room,
-  schedules,
+  schedules: propSchedules,
   variant = "group-header",
 }: {
   readonly room: GroupRoom;
   readonly schedules?: GroupSchedulesBinding | undefined;
   readonly variant?: "session-icon" | "group-header" | undefined;
 }): ReactNode {
+  const registeredBinding = useSyncExternalStore(
+    subscribeBinding,
+    getActiveBinding,
+    getActiveBinding,
+  );
+  const schedules = propSchedules ?? registeredBinding;
   const subscribeStore = useCallback(
     (fn: () => void) => (schedules ? schedules.store.store.subscribe(fn) : noopSubscribe()),
     [schedules],

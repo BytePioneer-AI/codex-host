@@ -1,8 +1,27 @@
-import type * as c from "@codexhost/shared-contracts";
+import * as c from "@codexhost/shared-contracts";
 import type { RemoteGroupPeer } from "./groups.ts";
 import type { PeerChHostClient } from "./peer-ch-host-client.ts";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import type { RemoteSchedulePeer } from "./schedules.ts";
+
+export function buildPeerEventStreamQuery(
+  cursor?: { readonly epoch: string; readonly sequence: number } | undefined,
+): URLSearchParams {
+  const query = new URLSearchParams({
+    [c.THREAD_SECTION_CAPABILITY]: "1",
+    [c.GROUP_ROOMS_CAPABILITY]: "1",
+    [c.SCHEDULES_CAPABILITY]: "1",
+    [c.AGENT_ROLES_CAPABILITY]: "1",
+    [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
+    [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",
+    [c.RELATED_THREADS_CHANGED_CAPABILITY]: "1",
+  });
+  if (cursor) {
+    query.set("epoch", cursor.epoch);
+    query.set("after", String(cursor.sequence));
+  }
+  return query;
+}
 
 export class PeerEventChannel<T> {
   private readonly listeners = new Set<(event: T) => void>();

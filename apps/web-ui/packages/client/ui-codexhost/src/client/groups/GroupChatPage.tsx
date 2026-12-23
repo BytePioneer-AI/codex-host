@@ -116,7 +116,6 @@ import {
 } from "./sender-filter.ts";
 import { ensureGroupChatRuntime } from "./chat-runtime.ts";
 import { effectiveActiveRoomId, type GroupStore } from "./store.ts";
-import type { GroupSchedulesBinding } from "../schedules/GroupScheduleButton.tsx";
 import { useRemotePeers } from "./use-remote-peers.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -163,7 +162,6 @@ export interface GroupChatPageFace {
   readonly hideLocalFileActions?: boolean | undefined;
   readonly voice?: VoiceInputLike | undefined;
   readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
-  readonly schedules?: GroupSchedulesBinding | undefined;
 }
 
 export type GroupChatPageProps = GroupChatPageFace &
@@ -241,7 +239,6 @@ export function GroupChatPage({
   hideLocalFileActions,
   voice,
   voiceT,
-  schedules,
   t,
 }: GroupChatPageProps): ReactNode {
   ensureGroupChatRuntime(groupStore);
@@ -1923,7 +1920,6 @@ export function GroupChatPage({
             selectedSenderSummary={selectedSenderSummary}
             onToggleSenderFilter={handleToggleSenderFilter}
             onClearSenderFilter={handleClearSenderFilter}
-            schedules={schedules}
             t={t}
           />
 

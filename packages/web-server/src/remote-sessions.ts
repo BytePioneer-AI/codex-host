@@ -48,7 +48,7 @@ import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-i
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
-import { threadRecencyMs } from "./ch-thread-time.ts";
+import { sessionListMetadataForThread, threadRecencyMs } from "./ch-thread-time.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
 import type { PeerThreadSource } from "./peer-thread-source.ts";
@@ -127,7 +127,6 @@ import {
   type ThreadTreeCountNode,
 } from "./thread-tree-counts.ts";
 import type { WebGroupsSidebarVisibility } from "./groups.ts";
-import { remoteScheduleId } from "./schedules.ts";
 
 const PREFIX = "web-remote:";
 
@@ -3110,30 +3109,11 @@ export class RemoteSessions {
           remoteHistoryError: entry.historyError ?? null,
           attachmentInput: { enabled: attachmentsSupported },
           ...(attachmentsSupported ? { imageLimits: WEB_IMAGE_LIMITS } : {}),
-          sessionListMetadata: {
-            blank: false,
-            lastPromptAt: threadRecencyMs(entry.row),
-            ...(typeof entry.row.showInSidebar === "boolean"
-              ? { showInSidebar: entry.row.showInSidebar }
-              : {}),
-            ...(entry.row.scheduleRef &&
-            typeof entry.row.scheduleRef === "object" &&
-            typeof (entry.row.scheduleRef as { scheduleId?: unknown }).scheduleId === "string"
-              ? {
-                  scheduleRef: {
-                    ...(entry.row.scheduleRef as {
-                      scheduleId: string;
-                      runId: string;
-                      runNumber: number;
-                    }),
-                    scheduleId: remoteScheduleId(
-                      entry.identity.hostId,
-                      (entry.row.scheduleRef as { scheduleId: string }).scheduleId,
-                    ),
-                  },
-                }
-              : {}),
-          },
+          sessionListMetadata: sessionListMetadataForThread(
+            entry.row,
+            false,
+            entry.identity.hostId,
+          ),
         },
       },
     };

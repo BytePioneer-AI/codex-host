@@ -92,6 +92,46 @@ export function createHostScheduleEngine(input: CreateHostScheduleEngineInput): 
   });
 }
 
+export function createHostGroupAndScheduleCliApis(input: {
+  readonly schedules: ScheduleEngine;
+  readonly groups: GroupRoomHost;
+  readonly repository: ExternalThreadRepository;
+  readonly delegationCoordinator: HarnessDelegationCoordinator;
+  readonly activeNativeThreadIds: () => readonly string[];
+}) {
+  return {
+    groups: {
+      listForThread: (threadId: string | undefined, callerThreadId: string | undefined) =>
+        input.groups.listForThread(threadId, callerThreadId),
+      read: (params: Parameters<GroupRoomHost["read"]>[0], callerThreadId: string | undefined) =>
+        input.groups.read(params, callerThreadId),
+      readMemoryFromCli: (
+        params: Parameters<GroupRoomHost["readMemoryFromCli"]>[0],
+        callerThreadId: string | undefined,
+      ) => input.groups.readMemoryFromCli(params, callerThreadId),
+      updateMemoryFromCli: (
+        params: Parameters<GroupRoomHost["updateMemoryFromCli"]>[0],
+        callerThreadId: string | undefined,
+      ) => input.groups.updateMemoryFromCli(params, callerThreadId),
+      postFromCli: (
+        params: Parameters<GroupRoomHost["postFromCli"]>[0],
+        handles: Parameters<GroupRoomHost["postFromCli"]>[1],
+        threadId: Parameters<GroupRoomHost["postFromCli"]>[2],
+      ) => input.groups.postFromCli(params, handles, threadId),
+      rebindMemberFromCli: (params: Parameters<GroupRoomHost["rebindMemberFromCli"]>[0]) =>
+        input.groups.rebindMemberFromCli(params),
+      resetMemberFromCli: (
+        params: Parameters<GroupRoomHost["resetMemberFromCli"]>[0],
+        callerThreadId: string | undefined,
+      ) => input.groups.resetMemberFromCli(params, callerThreadId),
+      resetMembers: (params: Parameters<GroupRoomHost["resetMembers"]>[0]) =>
+        input.groups.resetMembers(params),
+      activeNativeThreadIds: input.activeNativeThreadIds,
+    },
+    schedules: createHostScheduleCliApi(input),
+  };
+}
+
 export function createHostScheduleCliApi(input: {
   readonly schedules: ScheduleEngine;
   readonly groups: GroupRoomHost;

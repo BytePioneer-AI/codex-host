@@ -34,7 +34,7 @@ import {
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
-import { threadRecencyMs } from "./ch-thread-time.ts";
+import { sessionListMetadataForThread, threadRecencyMs } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
 import { localImagePath, nativeUserInput, type NativeUserPart } from "./native-user-input.ts";
@@ -1250,12 +1250,10 @@ export class ChThreadView {
     this.log.setProjection(WEB_THREAD_PROGRESS_PROJECTION, this.thread.codexhostProgress ?? null);
     this.log.setProjection("title", threadListTitle(thread));
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);
-    this.log.setProjection("sessionListMetadata", {
-      blank: thread.turns.length === 0,
-      lastPromptAt: threadRecencyMs(thread),
-      ...(thread.showInSidebar !== undefined ? { showInSidebar: thread.showInSidebar } : {}),
-      ...(thread.scheduleRef !== undefined ? { scheduleRef: thread.scheduleRef } : {}),
-    });
+    this.log.setProjection(
+      "sessionListMetadata",
+      sessionListMetadataForThread(thread, thread.turns.length === 0),
+    );
     let newlyCompleted: Set<string>;
     try {
       newlyCompleted = this.projectTurns(thread, projectionsByTurn);

@@ -35,6 +35,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { remoteScheduleId } from "./ch-thread-time.ts";
 import { remoteGroupRoomId, remoteGroupRoomIdentity } from "./groups.ts";
 import { REMOTE_GROUPS_LIST_TIMEOUT_MS } from "./peer-host-client.ts";
 import { remoteSessionId, remoteSessionIdentity } from "./remote-sessions.ts";
@@ -64,11 +65,7 @@ export interface RemoteSchedulePeerSource {
   subscribe?(listener: (event: { hostId: string; scheduleId?: string }) => void): () => void;
 }
 
-export function remoteScheduleId(hostId: string, scheduleId: string): string {
-  return (
-    REMOTE_SCHEDULE_PREFIX + Buffer.from(JSON.stringify([hostId, scheduleId])).toString("base64url")
-  );
-}
+export { remoteScheduleId };
 
 export function remoteScheduleIdentity(
   id: string,

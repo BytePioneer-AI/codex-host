@@ -8909,6 +8909,76 @@ it("falls back to thread/items/list when official turn/completed carries non-fin
   expect(fallbackCalls).toEqual(["thread/items/list", "thread/read"]);
 });
 
+it("retains the Codex group steer target when history still lists an older unfinished turn", async () => {
+  const { fixture, create, post, call, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const threadId = "codex-group-steer";
+  const creating = create([
+    { kind: "existing", threadId, handle: "reviewer", displayName: "Reviewer" },
+  ]);
+  const thread = { id: threadId, cwd: "/synthetic", status: { type: "idle" }, turns: [] };
+  await nativeReply("thread/read", { thread });
+  const {
+    roomId,
+    members: [member],
+  } = await creating;
+  const memberId = member!.memberId;
+  const turn = { id: "live-group", status: "inProgress", startedAt: 200, completedAt: null };
+  const target = { memberId, expectedTurnId: turn.id };
+  const first = post(roomId, "check", { targetMemberIds: [memberId] });
+  await nativeReply("thread/resume", { thread });
+  await nativeReply("turn/start", { turn });
+  await first;
+  const targets = async () =>
+    groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room?.steerTargets;
+  await vi.waitFor(async () => expect(await targets()).toContainEqual(target));
+  const queued = await post(roomId, "please revise", { targetMemberIds: [memberId] });
+  // A process restart left the old rollout without a terminal event. The live turn is still running.
+  writeRequest(fixture.desktopInput, {
+    id: 501,
+    method: "thread/turns/list",
+    params: { threadId, sortDirection: "desc", limit: 4, itemsView: "notLoaded" },
+  });
+  await nativeReply("thread/turns/list", {
+    data: [turn, { ...turn, id: "previous-run", startedAt: 100 }],
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 501));
+  expect(await targets()).toContainEqual(target);
+
+  const button = call(GROUPS_STEER_WAKE_METHOD, {
+    roomId,
+    ...target,
+    triggerSeq: queued.message.seq,
+  });
+  const sent = await nativeReply("turn/steer", { turnId: turn.id });
+  expect(sent).toMatchObject({
+    threadId,
+    expectedTurnId: turn.id,
+    input: [{ text: expect.stringContaining("please revise") }],
+  });
+  expect(await button).toMatchObject({ steered: true, status: "inserted" });
+
+  const urgent = post(
+    roomId,
+    formatGroupMemberMentionLink("!Reviewer", memberId) + " latest change",
+  );
+  const follow = await nativeReply("turn/steer", { turnId: turn.id });
+  expect(follow).toMatchObject({
+    threadId,
+    expectedTurnId: turn.id,
+    input: [{ text: expect.stringContaining("latest change") }],
+  });
+  expect((await urgent).steerResults).toEqual([{ memberId, status: "inserted" }]);
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId,
+      turn: { ...turn, status: "completed", items: [{ type: "agentMessage", text: "done" }] },
+    },
+  });
+  await vi.waitFor(async () => expect(await targets()).toBeUndefined());
+});
+
 it("releases official Codex group flights on thread/closed so subsequent group relays are not permanently blocked", async () => {
   const { fixture, create, post, nativeReply } = await setup();
   const creating = create([

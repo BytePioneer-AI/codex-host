@@ -825,6 +825,7 @@ export class DesktopControlRequests {
     }
     if (
       request.method === "codexhost/update/check" ||
+      request.method === "codexhost/update/releases" ||
       request.method === "codexhost/update/start" ||
       request.method === "codexhost/update/status"
     ) {

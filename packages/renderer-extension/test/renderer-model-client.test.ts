@@ -736,6 +736,7 @@ describe("Renderer fixed Model request client", () => {
       "listHostExtensions",
       "listLoadedSessions",
       "listManagedWorktrees",
+      "listReleaseHistory",
       "listSessionImportSources",
       "listSkills",
       "listThreadOwnership",

@@ -572,6 +572,19 @@ export interface RendererSettingsMessages {
   readonly updateAnnouncementRowDescription: string;
   readonly updateReleasesRowTitle: string;
   readonly updateNotesTitle: string;
+  readonly updateCheckedJustNow: string;
+  readonly updateCheckedMinutesAgo: string;
+  readonly updateCheckedHoursAgo: string;
+  readonly updateCheckedAtTime: string;
+  readonly updateRefreshingBackground: string;
+  readonly updateHistoryCount: string;
+  readonly updateHistoryCountOne: string;
+  readonly updateVersionCurrentTag: string;
+  readonly updateVersionNewTag: string;
+  readonly updateHistoryDegradedHint: string;
+  readonly updateHistoryViewOnGitHub: string;
+  readonly updateHistoryNoNotes: string;
+  readonly updateHistoryLoading: string;
   readonly releaseAnnouncement: {
     readonly title: string;
     readonly acknowledge: string;
@@ -973,7 +986,20 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateAnnouncementRowTitle: "Release announcement",
   updateAnnouncementRowDescription: "Highlights and key changes in this release.",
   updateReleasesRowTitle: "GitHub Releases",
-  updateNotesTitle: "Release notes",
+  updateNotesTitle: "Changelog",
+  updateCheckedJustNow: "Checked just now",
+  updateCheckedMinutesAgo: "Checked {minutes}m ago",
+  updateCheckedHoursAgo: "Checked {hours}h ago",
+  updateCheckedAtTime: "Checked {time}",
+  updateRefreshingBackground: "Refreshing…",
+  updateHistoryCount: "{count} releases",
+  updateHistoryCountOne: "1 release",
+  updateVersionCurrentTag: "Current",
+  updateVersionNewTag: "New",
+  updateHistoryDegradedHint: "Release history is currently unavailable; showing cached notes only.",
+  updateHistoryViewOnGitHub: "View v{version} on GitHub",
+  updateHistoryNoNotes: "No release notes provided for this version.",
+  updateHistoryLoading: "Loading release history…",
   releaseAnnouncement: Object.freeze({
     title: "Release announcement",
     acknowledge: "Got it",
@@ -1425,6 +1451,19 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateAnnouncementRowDescription: "查看当前版本的重点更新与亮点。",
   updateReleasesRowTitle: "GitHub Releases",
   updateNotesTitle: "更新日志",
+  updateCheckedJustNow: "上次检查：刚刚",
+  updateCheckedMinutesAgo: "上次检查：{minutes} 分钟前",
+  updateCheckedHoursAgo: "上次检查：{hours} 小时前",
+  updateCheckedAtTime: "上次检查：{time}",
+  updateRefreshingBackground: "后台刷新中…",
+  updateHistoryCount: "{count} 个版本",
+  updateHistoryCountOne: "1 个版本",
+  updateVersionCurrentTag: "当前版本",
+  updateVersionNewTag: "新版本",
+  updateHistoryDegradedHint: "历史版本列表暂不可用，仅展示当前已缓存的版本说明。",
+  updateHistoryViewOnGitHub: "在 GitHub 查看 v{version}",
+  updateHistoryNoNotes: "该版本暂无详细更新说明。",
+  updateHistoryLoading: "正在加载版本历史…",
   releaseAnnouncement: Object.freeze({
     title: "更新公告",
     acknowledge: "我知道了",

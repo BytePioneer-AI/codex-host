@@ -141,11 +141,9 @@ describe("workflow and form contracts", () => {
 
     const ios = await read(".github/workflows/ios-testflight.yml");
     expect(ios).toContain(
-      "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}",
+      "group: ${{ github.event_name == 'pull_request' && format('ios-testflight-pr-{0}', github.event.pull_request.number) || 'ios-testflight-release' }}",
     );
-    expect(ios).toContain(
-      "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}",
-    );
+    expect(ios).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
   });
 
   it("runs write-capable maintenance only with trusted code and no dependency installation", async () => {

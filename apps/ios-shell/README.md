@@ -44,7 +44,15 @@ xcodebuild build \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-TestFlight distribution is automated by `.github/workflows/ios-testflight.yml` (`workflow_dispatch` with `upload_testflight=true`), syncing `MARKETING_VERSION` from the repository root `package.json` and `CURRENT_PROJECT_VERSION` from `github.run_number`.
+## TestFlight automation
+
+TestFlight building, signing, distribution, and 90-day build renewal are automated by `.github/workflows/ios-testflight.yml` and `scripts/release/ios-testflight.mjs` using the App Store Connect API (dynamically resolved by bundle ID `ai.bytepioneer.codexhost.ios`):
+
+- **Pull requests**: Runs SwiftPM tests and an unsigned iOS Simulator build only; never uploads to TestFlight.
+- **Push to `main`**: Automatically archives, cloud-signs, and uploads when `apps/ios-shell/App/`, `apps/ios-shell/Core/`, or `apps/ios-shell/project.yml` changes (using `max(package.json version, latest live TestFlight version)` and a monotonically increasing build number). Docs-only changes build the simulator target without uploading.
+- **Weekly scheduled renewal (`0 3 * * 1` UTC)**: Checks the active external TestFlight build on `ubuntu-latest`. Skips macOS entirely when more than 25 days remain before expiration; when 25 days or fewer remain, builds and uploads a renewal reusing the approved `MARKETING_VERSION` with an incremented `CURRENT_PROJECT_VERSION` (Apple may still require Beta App Review).
+- **Manual `workflow_dispatch`**: Defaults to `upload_testflight=true`, with selectable `version_mode` (`auto`, `package`, `reuse_live`) and `runner` (`macos-26`, `macos-15-intel`, `macos-15`).
+- **Post-upload distribution**: Runs on `ubuntu-latest` to poll App Store Connect until the build is `VALID`, ensure export-compliance (`usesNonExemptEncryption=false`), update `zh-Hans` and `en-US` TestFlight release notes, attach the build to the public external beta group, and submit for external Beta App Review when required (`READY_FOR_BETA_SUBMISSION`).
 
 ## Required GitHub Secrets for TestFlight upload
 

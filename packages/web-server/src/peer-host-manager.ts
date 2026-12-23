@@ -444,9 +444,8 @@ export class PeerHostManager {
         : relayV2Tunnel
           ? {
               managedLoopbackPort: () => relayV2Tunnel.livePort(),
-              prepareConnection: async (signal) => {
-                await relayV2Tunnel.ensureConnected(signal);
-              },
+              isTransportConnected: () => relayV2Tunnel.connected,
+              prepareConnection: (signal) => relayV2Tunnel.ensureConnected(signal),
               stopOnAuthError: true,
             }
           : {}),
@@ -1479,7 +1478,7 @@ export class PeerHostManager {
           ...(p.manifest?.nodeId !== undefined ? { nodeId: p.manifest.nodeId } : {}),
           displayName: p.record.name,
           online,
-          state: p.state,
+          state: p.state === "connected" && !online ? "connecting" : p.state,
           delegation: online && p.manifest?.capabilities?.delegation === 1,
           projects: (p.manifest?.projects ?? []).map(({ id, name, path }) => ({ id, name, path })),
           ...(p.manifest?.platform !== undefined ? { platform: p.manifest.platform } : {}),

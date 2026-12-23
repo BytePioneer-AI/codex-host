@@ -386,6 +386,7 @@ internal class SessionWebActivity : NativeActivity() {
 
     override fun onStop() {
         wentToBackground = true
+        voiceRecorderBridge?.onBackground()
         super.onStop()
     }
 

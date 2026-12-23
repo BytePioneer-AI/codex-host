@@ -136,9 +136,10 @@ internal class NativeVoiceRecorder(
         }
     }
 
-    fun cancel() {
-        val session = takeActiveSessionForCancellation() ?: return
+    fun cancel(): Boolean {
+        val session = takeActiveSessionForCancellation() ?: return false
         cleanupSessionSilently(session)
+        return true
     }
 
     fun markDestroyed() {
@@ -597,7 +598,7 @@ internal class NativeVoiceRecorder(
     }
 
     companion object {
-        const val MAX_AUDIO_BYTES: Int = 20 * 1024 * 1024
+        const val MAX_AUDIO_BYTES: Int = 10 * 1024 * 1024
         const val MAX_DURATION_MS: Long = 305_000L
         private const val LEVEL_INTERVAL_MS: Long = 60L
         private const val SHORT_RECORDING_THRESHOLD_MS: Long = 500L

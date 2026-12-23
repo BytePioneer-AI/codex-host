@@ -103,6 +103,24 @@ internal class NativeVoiceRecorderBridge(
         }
     }
 
+    fun onBackground() {
+        if (destroyed) return
+        val expectedGeneration = generation
+        submitWorker {
+            if (destroyed || generation != expectedGeneration) return@submitWorker
+            val proxy = activeReplyProxy
+            if (recorder.cancel() && proxy != null) {
+                postToJs(
+                    VoiceRecorderPolicy.encodeError(
+                        code = VoiceRecorderPolicy.ERROR_INTERRUPTED,
+                        message = "Recording interrupted by backgrounding",
+                    ),
+                    proxy,
+                )
+            }
+        }
+    }
+
     fun destroy() {
         if (destroyed) return
         destroyed = true

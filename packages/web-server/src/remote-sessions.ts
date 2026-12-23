@@ -49,12 +49,7 @@ import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
-import {
-  countLiteralMatches,
-  extractIndexableMessages,
-  foldSearchText,
-  stripMarkdownForSearch,
-} from "./session-message-search.ts";
+import { findInRemoteSession, searchRemoteSessions } from "./session-find-in.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
 import type { PeerThreadSource } from "./peer-thread-source.ts";
@@ -4451,69 +4446,17 @@ export class RemoteSessions {
         return entry && selectableRemotePermissionModes(entry) ? [permissionCommand] : [];
       }
       if (method === "session/findIn") {
-        const query =
-          typeof (request as { query?: unknown }).query === "string"
-            ? (request as { query: string }).query
-            : "";
-        const needle = foldSearchText(query);
-        if (needle.length === 0 || (draft && !draft.canonicalId)) {
-          return { items: [], totalMatches: 0 };
-        }
-        const threadId = draft?.canonicalId ?? id;
-        let entry = this.entries.get(threadId);
-        if (!entry?.view && entry?.reading) {
-          await entry.reading.catch(() => undefined);
-          entry = this.entries.get(threadId);
-        }
-        if (!entry?.view) {
-          throw new RpcError(
-            "session/find-unavailable",
-            "Remote session history is not available for full-text search.",
-          );
-        }
-        if (entry.view instanceof ChThreadHistory) {
-          const MAX_REMOTE_FIND_PAGES = 500;
-          let pages = 0;
-          while (entry.view.hasMoreHistory && pages < MAX_REMOTE_FIND_PAGES) {
-            if (this.entries.get(threadId) !== entry) {
-              throw new RpcError(
-                "session/find-unavailable",
-                "Remote session changed during search.",
-              );
-            }
-            await entry.view.loadOlder();
-            pages += 1;
-          }
-          if (entry.view.hasMoreHistory) {
-            throw new RpcError(
-              "session/find-incomplete",
-              "Remote session history exceeded the on-demand search pagination limit.",
-            );
-          }
-        }
-        const messages = extractIndexableMessages(entry.view.log.events);
-        const items: Array<{
-          seq: number;
-          messageId?: string;
-          role: "user" | "assistant";
-          matchCount: number;
-        }> = [];
-        let totalMatches = 0;
-        for (const msg of messages) {
-          const matchCount = countLiteralMatches(
-            foldSearchText(stripMarkdownForSearch(msg.body)),
-            needle,
-          );
-          if (matchCount <= 0) continue;
-          items.push({
-            seq: msg.seq,
-            ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
-            role: msg.role,
-            matchCount,
-          });
-          totalMatches += matchCount;
-        }
-        return { items, totalMatches };
+        return findInRemoteSession(
+          {
+            isHiddenGroupSession: (threadId) =>
+              this.hiddenGroupVisibilityProvider?.().hiddenIds.has(threadId) === true,
+            getEntry: (threadId) => this.entries.get(threadId),
+            trackPageRead: (threadId, view, load) => this.trackPageRead(threadId, view, load),
+          },
+          id,
+          request as Record<string, unknown>,
+          draft,
+        );
       }
       if (method === "session/openWorkspacePath") {
         throw new RpcError(
@@ -4758,119 +4701,19 @@ export class RemoteSessions {
       throw new RpcError("command/unavailable", "Commands require an editable remote Thread.");
     return source;
   }
-  private async search(
-    args: Record<string, unknown>,
-    next: () => Promise<unknown>,
-  ): Promise<{
-    items: Array<{ sessionId: string; snippet: string; [key: string]: unknown }>;
-    hasMore: boolean;
-  }> {
-    type SearchItem = { sessionId: string; snippet: string; [key: string]: unknown };
-    const req = requestOf<{ query?: unknown; hostId?: unknown; scope?: unknown }>(args);
-    const rawQuery = req.query;
-    const rawHostId = typeof req.hostId === "string" ? req.hostId.trim() : "";
-    const rawScope = typeof req.scope === "string" ? req.scope.trim() : "";
-    const needle = typeof rawQuery === "string" ? rawQuery.toLowerCase() : "";
-    const limit = 20;
-
-    if (rawScope === "messages") {
-      if (rawHostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
-        return { items: [], hasMore: false };
-      }
-      const local = (await next()) as {
-        items?: SearchItem[];
-        hasMore?: boolean;
-      };
-      const localItems = Array.isArray(local?.items) ? local.items : [];
-      return {
-        items: localItems.slice(0, limit),
-        hasMore: local?.hasMore === true || localItems.length > limit,
-      };
-    }
-
-    if (rawHostId === "local") {
-      const local = (await next()) as {
-        items?: SearchItem[];
-        hasMore?: boolean;
-      };
-      const localItems = Array.isArray(local?.items) ? local.items : [];
-      return {
-        items: localItems.slice(0, limit),
-        hasMore: local?.hasMore === true || localItems.length > limit,
-      };
-    }
-
-    const remoteHostFilter = rawHostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)
-      ? rawHostId
-      : undefined;
-    const local =
-      remoteHostFilter === undefined
-        ? ((await next()) as {
-            items?: SearchItem[];
-            hasMore?: boolean;
-          })
-        : undefined;
-    const localItems = Array.isArray(local?.items) ? local.items : [];
-    const localHasMore = local?.hasMore === true;
-    const seen = new Set(localItems.map((item) => item.sessionId));
-    const remoteMatches: Array<{ sessionId: string; snippet: string; updatedAt: number }> = [];
-    for (const [id, entry] of this.entries) {
-      if (seen.has(id)) continue;
-      if (remoteHostFilter !== undefined && entry.identity.hostId !== remoteHostFilter) continue;
-      const snippet = threadListTitle({ ...entry.row, id: entry.identity.threadId });
-      if (snippet.toLowerCase().includes(needle)) {
-        remoteMatches.push({ sessionId: id, snippet, updatedAt: threadRecencyMs(entry.row) });
-      }
-    }
-    for (const draft of this.drafts.values()) {
-      if (draft.canonicalId || seen.has(draft.id)) continue;
-      if (remoteHostFilter !== undefined && draft.target.hostId !== remoteHostFilter) continue;
-      const values = this.draftSummary(draft).projections.values as Record<string, unknown>;
-      const title = values.title;
-      if (typeof title === "string" && title.trim() && title.toLowerCase().includes(needle)) {
-        remoteMatches.push({ sessionId: draft.id, snippet: title, updatedAt: draft.lastUsed });
-      }
-    }
-    remoteMatches.sort((a, b) => b.updatedAt - a.updatedAt);
-    if (remoteHostFilter !== undefined) {
-      return {
-        items: remoteMatches
-          .slice(0, limit)
-          .map(({ sessionId, snippet }) => ({ sessionId, snippet })),
-        hasMore: remoteMatches.length > limit,
-      };
-    }
-    if (localItems.length + remoteMatches.length <= limit) {
-      return {
-        items: [
-          ...localItems,
-          ...remoteMatches.map(({ sessionId, snippet }) => ({ sessionId, snippet })),
-        ],
-        hasMore: localHasMore,
-      };
-    }
-    const minRemoteQuota = Math.min(remoteMatches.length, Math.floor(limit / 2));
-    const maxLocalQuota = limit - minRemoteQuota;
-    const localMessageCount = localItems.filter((item) => item.matchKind === "message").length;
-    const localQuota = Math.min(
-      localItems.length,
-      maxLocalQuota,
-      Math.max(
-        Math.min(localMessageCount, maxLocalQuota),
-        Math.floor(limit / 2),
-        limit - remoteMatches.length,
-      ),
+  private search(args: Record<string, unknown>, next: () => Promise<unknown>) {
+    return searchRemoteSessions(
+      {
+        entries: this.entries,
+        drafts: this.drafts.values(),
+        draftSummaryTitle: (draft) => {
+          const values = this.draftSummary(draft).projections.values as Record<string, unknown>;
+          return values.title;
+        },
+      },
+      args,
+      next,
     );
-    const remoteQuota = Math.min(remoteMatches.length, limit - localQuota);
-    return {
-      items: [
-        ...localItems.slice(0, localQuota),
-        ...remoteMatches
-          .slice(0, remoteQuota)
-          .map(({ sessionId, snippet }) => ({ sessionId, snippet })),
-      ],
-      hasMore: true,
-    };
   }
   private async handle(
     method: string,

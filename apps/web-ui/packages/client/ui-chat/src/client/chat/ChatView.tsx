@@ -1018,11 +1018,12 @@ export function ChatView({
   );
 
   const virtualWindowKey = `${String(firstItem?.key ?? "")}:${String(lastItem?.key ?? "")}:${virtualItems.length}`;
+  const hasUnmountedRows = virtualItems.length < rows.length;
   const find = useChatFind({
     sessionId,
     openState,
     hasMore,
-    virtualized: true,
+    virtualized: hasUnmountedRows,
     firstSeq,
     renderedCount: virtualItems.length,
     renderedKey: virtualWindowKey,

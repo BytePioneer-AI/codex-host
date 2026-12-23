@@ -300,4 +300,45 @@ describe("find-dom visible text walker, auto-expand, and highlight guards", () =
       false,
     );
   });
+
+  it("inserts spaces across block boundaries and <br> while keeping inline elements joined", () => {
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <div data-chat-flow-kind="assistant-step" data-chat-seq="30" data-message-id="a-30">
+        <p>hello</p><p>world</p>
+        <ul><li>alpha</li><li>beta</li></ul>
+        <p>intro</p><pre><code>tail</code></pre>
+        <p>line1<br>line2</p>
+        <p><strong>hel</strong>lo_inline</p>
+      </div>
+    `;
+
+    expect(collectConversationMatches(container, "hello world").length).toBe(1);
+    expect(collectConversationMatches(container, "helloworld").length).toBe(0);
+    expect(collectConversationMatches(container, "alpha beta").length).toBe(1);
+    expect(collectConversationMatches(container, "alphabeta").length).toBe(0);
+    expect(collectConversationMatches(container, "intro tail").length).toBe(1);
+    expect(collectConversationMatches(container, "introtail").length).toBe(0);
+    expect(collectConversationMatches(container, "line1 line2").length).toBe(1);
+    expect(collectConversationMatches(container, "line1line2").length).toBe(0);
+    expect(collectConversationMatches(container, "hello_inline").length).toBe(1);
+    expect(collectConversationMatches(container, "hel lo_inline").length).toBe(0);
+  });
+
+  it("prefers visible body message nodes over [data-variant='think'] reasoning nodes in findMessageElement", () => {
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <div data-chat-flow-kind="assistant-step" data-variant="think" data-chat-seq="40" data-message-id="a-40">
+        <p>reasoning block</p>
+      </div>
+      <div data-chat-flow-kind="assistant-step" data-chat-seq="40" data-message-id="a-40" data-test-body="1">
+        <p>visible body</p>
+      </div>
+    `;
+
+    expect(
+      findMessageElement(container, { messageId: "a-40" })?.getAttribute("data-test-body"),
+    ).toBe("1");
+    expect(findMessageElement(container, { seq: 40 })?.getAttribute("data-test-body")).toBe("1");
+  });
 });

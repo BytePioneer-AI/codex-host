@@ -15,6 +15,8 @@ import {
   SessionMessageSearchIndex,
   buildMatchSnippet,
   extractIndexableMessages,
+  findInSessionEvents,
+  stripMarkdownForSearch,
   truncateUtf8Safe,
 } from "../src/session-message-search.ts";
 import { DataDir } from "../src/store.ts";
@@ -1051,7 +1053,9 @@ it("preserves previously indexed older pages on mergeSession and after idle view
   const root = mkdtempSync(join(tmpdir(), "ch-msg-search-evict-"));
   const dbPath = join(root, SEARCH_INDEX_FILENAME);
   const index = new SessionMessageSearchIndex(dbPath);
-  t.after(() => {
+  let sessions: ChSessions | undefined;
+  t.after(async () => {
+    await sessions?.close();
     index.close();
     rmSync(root, { recursive: true, force: true });
   });
@@ -1121,7 +1125,7 @@ it("preserves previously indexed older pages on mergeSession and after idle view
   }));
 
   const e2eDbPath = join(root, "e2e-evict.sqlite");
-  const sessions = new ChSessions(
+  sessions = new ChSessions(
     host,
     new Workspaces(new DataDir(root), root),
     new EventHub(root),
@@ -1135,9 +1139,6 @@ it("preserves previously indexed older pages on mergeSession and after idle view
     undefined,
     e2eDbPath,
   );
-  t.after(async () => {
-    await sessions.close();
-  });
 
   const rpc = new RpcRegistry();
   const streams = new StreamRegistry();
@@ -1570,4 +1571,234 @@ it("session/findIn indexes one paginated session on demand, excludes non-body bl
   };
   assert.equal(internal.messageSearch.search("ghost_race_needle").items.length, 0);
   assert.equal(internal.fullyIndexedSessions.has("delete-race-sess"), false);
+});
+
+it("stripMarkdownForSearch preserves literal markdown inside inline code and fenced code blocks", () => {
+  assert.equal(
+    stripMarkdownForSearch(
+      "Use `**literal**`, ``_keep_me_``, and `` `_with_ticks_` `` with **bold** and *italic*",
+    ),
+    "Use **literal**, _keep_me_, and `_with_ticks_` with bold and italic",
+  );
+
+  const fencedMultiline = [
+    "## Heading **title**",
+    "```python",
+    "# comment",
+    "def f(**kwargs):",
+    "    return '[link](https://example.com)'",
+    "```",
+    "See [docs](https://example.com) and ~~old~~.",
+  ].join("\n");
+  const strippedMultiline = stripMarkdownForSearch(fencedMultiline);
+  assert.ok(strippedMultiline.includes("Heading title"));
+  assert.ok(strippedMultiline.includes("# comment"));
+  assert.ok(strippedMultiline.includes("def f(**kwargs):"));
+  assert.ok(strippedMultiline.includes("'[link](https://example.com)'"));
+  assert.ok(strippedMultiline.includes("See docs and old."));
+
+  const fencedFolded = "Intro **bold** ```py # keep **kwargs ``` outro [label](url)";
+  const strippedFolded = stripMarkdownForSearch(fencedFolded);
+  assert.ok(strippedFolded.includes("Intro bold"));
+  assert.ok(strippedFolded.includes("# keep **kwargs"));
+  assert.ok(strippedFolded.includes("outro label"));
+});
+
+it("session/findIn searches past the 16 KiB FTS clamp even after idle view eviction", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const root = mkdtempSync(join(tmpdir(), "ch-rpc-find-in-long-tail-"));
+  const host = new FakeChHost();
+  const thread = host.add("long-tail-sess", root, "Long Tail Session");
+  const filler = "padding_word ".repeat(1600); // > 20 KiB
+  assert.ok(Buffer.byteLength(filler, "utf8") > MAX_INDEXED_MESSAGE_BYTES);
+  thread.turns.push({
+    id: "turn-long-1",
+    status: "completed",
+    items: [
+      {
+        id: "u-long-1",
+        type: "userMessage",
+        content: [{ type: "text", text: "Check the very end of the long assistant reply" }],
+      },
+      {
+        id: "a-long-1",
+        type: "agentMessage",
+        text: `${filler} tail_after_16kb_needle and \`**literal_code**\``,
+      },
+    ],
+  });
+
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(async () => {
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  streams.routeSessions = () => {};
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+
+  // 1. Cold query finds tail past 16 KiB and marks SQLite source as truncated.
+  const first = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "long-tail-sess", query: "tail_after_16kb_needle" } },
+  });
+  assert.ok(first.ok);
+  assert.equal((first.value as { totalMatches: number }).totalMatches, 1);
+
+  const internal = sessions as unknown as {
+    messageSearch: SessionMessageSearchIndex;
+  };
+  assert.equal(internal.messageSearch.sessionHasTruncatedMessages("long-tail-sess"), true);
+
+  // 2. Literal markdown inside inline code in the tail is also searchable.
+  const codeHit = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "long-tail-sess", query: "**literal_code**" } },
+  });
+  assert.ok(codeHit.ok);
+  assert.equal((codeHit.value as { totalMatches: number }).totalMatches, 1);
+
+  // 3. After idle view eviction, session/findIn still loads full untruncated text instead of returning 0 from truncated SQLite.
+  t.mock.timers.tick(IDLE_VIEW_MS + 60_000);
+  const afterEvict = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "long-tail-sess", query: "tail_after_16kb_needle" } },
+  });
+  assert.ok(afterEvict.ok);
+  assert.equal((afterEvict.value as { totalMatches: number }).totalMatches, 1);
+});
+
+it("handles empty-body (reasoning/tool-only) sessions cleanly without throwing session/find-incomplete or reloading history", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-rpc-find-in-empty-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
+  const index = new SessionMessageSearchIndex(dbPath);
+  let sessions: ChSessions | undefined;
+  t.after(async () => {
+    await sessions?.close();
+    index.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  // Unit check: recordEmptySource marks an empty session as fully indexed, and clearing a populated session retains the source row.
+  assert.equal(index.replaceSession("empty-only", [], 1000, {}, { recordEmptySource: true }), true);
+  assert.equal(index.isSessionFullyIndexed("empty-only"), true);
+  assert.deepEqual(index.findInSession("empty-only", "anything"), { items: [], totalMatches: 0 });
+
+  index.replaceSession(
+    "cleared-sess",
+    [{ seq: 1, role: "user", body: "temporary text", createdAt: 1000 }],
+    1000,
+  );
+  assert.equal(index.replaceSession("cleared-sess", [], 2000), true);
+  assert.equal(index.isSessionFullyIndexed("cleared-sess"), true);
+  assert.deepEqual(index.findInSession("cleared-sess", "temporary"), {
+    items: [],
+    totalMatches: 0,
+  });
+
+  // End-to-end check: reasoning-only session returns empty hits and does not re-read history on repeat queries.
+  const host = new FakeChHost();
+  const emptyThread = host.add("reasoning-only-sess", root, "Reasoning Only");
+  emptyThread.turns.push({
+    id: "turn-r-1",
+    status: "completed",
+    items: [{ id: "r-only-1", type: "reasoning", summary: ["hidden_thought_token"] }],
+  });
+
+  let historyReadCount = 0;
+  const origRequest = host.request.bind(host);
+  host.request = async (method, params) => {
+    if (
+      (method === "codexhost/thread/history/read" || method === "thread/read") &&
+      (params as { threadId?: unknown })?.threadId === "reasoning-only-sess"
+    ) {
+      historyReadCount += 1;
+    }
+    return origRequest(method, params);
+  };
+
+  sessions = new ChSessions(host, new Workspaces(new DataDir(root), root), new EventHub(root));
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  streams.routeSessions = () => {};
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+
+  const q1 = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "reasoning-only-sess", query: "hidden_thought_token" } },
+  });
+  assert.ok(q1.ok);
+  assert.deepEqual(q1.value, { items: [], totalMatches: 0 });
+  const readsAfterFirst = historyReadCount;
+
+  const q2 = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "reasoning-only-sess", query: "another_query" } },
+  });
+  assert.ok(q2.ok);
+  assert.deepEqual(q2.value, { items: [], totalMatches: 0 });
+  assert.equal(historyReadCount, readsAfterFirst);
+});
+
+it("guards hidden group sessions in RemoteSessions session/findIn and uses untruncated event matching", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-remote-find-in-"));
+  const remote = new RemoteSessions(new EventHub(root), async (op) => {
+    if (op.kind === "hosts") {
+      return [
+        {
+          hostId: "remote-peer:peer-1",
+          online: true,
+          epoch: "11111111-1111-4111-8111-111111111111",
+          displayName: "Peer One",
+          projects: [],
+        },
+      ];
+    }
+    if (op.kind === "list") {
+      return { data: [], nextCursor: null };
+    }
+    throw new Error(`Unexpected op: ${op.kind}`);
+  });
+  remote.setHiddenGroupVisibilityProvider(() => ({
+    hiddenIds: new Set(["web-remote:peer-1:hidden-member"]),
+    memberToGroup: new Map(),
+  }));
+  t.after(() => {
+    remote.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  streams.routeSessions = () => {};
+  rpc.register("session/findIn", () => ({ items: [], totalMatches: 0 }));
+  remote.install(rpc, streams);
+
+  const hiddenRes = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "web-remote:peer-1:hidden-member", query: "hello" } },
+  });
+  assert.equal(hiddenRes.ok, false);
+
+  // Direct check on findInSessionEvents for untruncated long tail + code-safe markdown strip.
+  const filler = "x ".repeat(9000);
+  const events: WireEvent[] = [
+    {
+      type: "assistant/message",
+      seq: 7,
+      time: 1000,
+      data: {
+        message: {
+          role: "assistant",
+          id: "a-7",
+          content: [{ type: "text", text: `${filler}\`**exact**\` tail_token` }],
+        },
+      },
+    },
+  ];
+  assert.equal(findInSessionEvents(events, "**exact**").totalMatches, 1);
+  assert.equal(findInSessionEvents(events, "tail_token").totalMatches, 1);
 });

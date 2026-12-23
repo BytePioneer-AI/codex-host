@@ -337,6 +337,9 @@ export function useChatFind({
         setJumping(true);
         try {
           await loadThrough(target.seq as SessionSeq);
+        } catch {
+          if (!isCancelled()) highlightVisibleDom(folded);
+          return;
         } finally {
           if (!isCancelled()) setJumping(false);
         }

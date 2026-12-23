@@ -143,22 +143,84 @@ export function isExcludedTextNode(node: Text, stopAt: Element): boolean {
   return false;
 }
 
+const BLOCK_BOUNDARY_TAGS = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "DD",
+  "DETAILS",
+  "DIV",
+  "DL",
+  "DT",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "SUMMARY",
+  "TABLE",
+  "TBODY",
+  "TD",
+  "TFOOT",
+  "TH",
+  "THEAD",
+  "TR",
+  "UL",
+]);
+
+function nearestBlockAncestor(node: Text, stopAt: Element): Element {
+  let current = node.parentElement;
+  while (current !== null && current !== stopAt) {
+    if (BLOCK_BOUNDARY_TAGS.has(current.tagName)) return current;
+    current = current.parentElement;
+  }
+  return stopAt;
+}
+
 /**
- * Walk visible text nodes under `root`, collapsing whitespace runs to a single space while
- * preserving exact `{ node, startOffset, endOffset }` character mappings back to the DOM.
+ * Walk visible text nodes under `root`, collapsing whitespace runs to a single space and
+ * inserting a space across block-level element boundaries (`<p>`, `<li>`, `<pre>`, `<br>`, etc.)
+ * while preserving exact `{ node, startOffset, endOffset }` character mappings back to the DOM.
  */
 function buildFoldedDomText(root: Element): FoldedDomText {
   const doc = root.ownerDocument;
-  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+  const walker = doc.createTreeWalker(root, 5 /* NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT */);
   const chars: string[] = [];
   const map: CharMapping[] = [];
   let prevWasSpace = true;
+  let prevBlock: Element | null = null;
+  let sawLineBreakElement = false;
 
   let current = walker.nextNode();
   while (current !== null) {
+    if (current.nodeType === 1 /* Node.ELEMENT_NODE */) {
+      const el = current as Element;
+      if (el.tagName === "BR" || el.tagName === "HR") {
+        sawLineBreakElement = true;
+      }
+      current = walker.nextNode();
+      continue;
+    }
     const textNode = current as Text;
     if (!isExcludedTextNode(textNode, root)) {
+      const block = nearestBlockAncestor(textNode, root);
+      const crossedBlockBoundary =
+        prevBlock !== null && (block !== prevBlock || sawLineBreakElement);
       const raw = textNode.data;
+      let emittedFromNode = false;
       for (let i = 0; i < raw.length; i += 1) {
         const ch = raw[i];
         if (ch === undefined || ch === "\0") continue;
@@ -170,6 +232,10 @@ function buildFoldedDomText(root: Element): FoldedDomText {
           }
           continue;
         }
+        if (!emittedFromNode && crossedBlockBoundary && !prevWasSpace) {
+          chars.push(" ");
+          map.push({ node: textNode, startOffset: i, endOffset: i });
+        }
         const lower = ch.toLowerCase();
         for (let k = 0; k < lower.length; k += 1) {
           const lowerCh = lower[k];
@@ -178,6 +244,11 @@ function buildFoldedDomText(root: Element): FoldedDomText {
           map.push({ node: textNode, startOffset: i, endOffset: i + 1 });
         }
         prevWasSpace = false;
+        emittedFromNode = true;
+      }
+      if (emittedFromNode) {
+        prevBlock = block;
+        sawLineBreakElement = false;
       }
     }
     current = walker.nextNode();
@@ -248,7 +319,15 @@ export function collectConversationMatches(
   return matches;
 }
 
-/** Locate a rendered message row by `messageId` first, then by `seq`. */
+function isVisibleBodyMessage(el: HTMLElement): boolean {
+  return (
+    el.matches(VISIBLE_MESSAGE_SELECTOR) &&
+    !el.matches('[data-variant="think"]') &&
+    el.closest('[data-variant="think"]') === null
+  );
+}
+
+/** Locate a rendered message row by `messageId` first, then by `seq`, preferring body nodes over reasoning blocks. */
 export function findMessageElement(
   container: Element,
   target: { readonly seq?: number; readonly messageId?: string },
@@ -258,19 +337,29 @@ export function findMessageElement(
       ? target.messageId
       : undefined;
   if (explicitMessageId !== undefined) {
-    const byId = container.querySelector<HTMLElement>(
+    const byIdCandidates = container.querySelectorAll<HTMLElement>(
       `[data-message-id="${escapeAttrValue(explicitMessageId)}"]`,
     );
-    if (byId !== null) return byId;
+    for (const candidate of byIdCandidates) {
+      if (isVisibleBodyMessage(candidate)) return candidate;
+    }
+    const firstById = byIdCandidates[0] ?? null;
+    if (firstById !== null) return firstById;
   }
   if (typeof target.seq === "number" && Number.isFinite(target.seq)) {
-    const bySeq = container.querySelector<HTMLElement>(`[data-chat-seq="${String(target.seq)}"]`);
-    if (bySeq !== null) {
-      const domMessageId = bySeq.getAttribute("data-message-id");
-      if (explicitMessageId === undefined || !domMessageId || domMessageId === explicitMessageId) {
-        return bySeq;
+    const bySeqCandidates = container.querySelectorAll<HTMLElement>(
+      `[data-chat-seq="${String(target.seq)}"]`,
+    );
+    let fallback: HTMLElement | null = null;
+    for (const candidate of bySeqCandidates) {
+      const domMessageId = candidate.getAttribute("data-message-id");
+      if (explicitMessageId !== undefined && domMessageId && domMessageId !== explicitMessageId) {
+        continue;
       }
+      if (isVisibleBodyMessage(candidate)) return candidate;
+      if (fallback === null) fallback = candidate;
     }
+    if (fallback !== null) return fallback;
   }
   return null;
 }

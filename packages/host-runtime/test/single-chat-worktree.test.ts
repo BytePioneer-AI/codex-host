@@ -14,6 +14,11 @@ import {
   isManagedWorktreeCheckout,
 } from "../src/delegation-worktree.js";
 import { DelegationControlError } from "../src/delegation-types.js";
+import {
+  isExternalOnlyDesktopMethod,
+  isWorktreeDesktopMethod,
+} from "../src/external-only-desktop-methods.js";
+import { WORKTREE_CREATE_METHOD, WORKTREE_INSPECT_METHOD } from "@codexhost/shared-contracts";
 
 const execFileAsync = promisify(execFile);
 
@@ -172,5 +177,14 @@ describe("single-chat managed worktree helpers", () => {
     expect(created.branch).toBe("feat/auto-init");
     expect(await isManagedWorktreeCheckout(created.path, worktreeEnv)).toBe(true);
     expect(await git(plain, "rev-parse", "--is-inside-work-tree")).toBe("true");
+  });
+
+  it("allows single-chat worktree RPC methods in Desktop externalOnly routing", () => {
+    expect(isWorktreeDesktopMethod(WORKTREE_INSPECT_METHOD)).toBe(true);
+    expect(isWorktreeDesktopMethod(WORKTREE_CREATE_METHOD)).toBe(true);
+    expect(isWorktreeDesktopMethod("codexhost/voice/config/get")).toBe(false);
+    expect(isExternalOnlyDesktopMethod(WORKTREE_INSPECT_METHOD)).toBe(true);
+    expect(isExternalOnlyDesktopMethod(WORKTREE_CREATE_METHOD)).toBe(true);
+    expect(isExternalOnlyDesktopMethod("codexhost/voice/config/get")).toBe(false);
   });
 });

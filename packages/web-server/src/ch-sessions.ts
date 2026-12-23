@@ -9,14 +9,9 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import {
-  CLIENT_THREAD_SECTION_MUTATIONS,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_TREE_DETACH_METHOD,
-  WORKTREE_CREATE_METHOD,
-  WORKTREE_DRAFT_INSPECT_METHOD,
-  WORKTREE_DRAFT_SET_METHOD,
-  WORKTREE_INSPECT_METHOD,
   THREAD_SECTION_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_FIELD,
   THREAD_STEER_STRICT_TARGET_PARAM,
@@ -28,13 +23,8 @@ import {
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
-  draftWorktreeInspectParamsSchema,
-  draftWorktreeSetParamsSchema,
-  worktreeCreateResultSchema,
-  worktreeInspectResultSchema,
   type DraftWorktreeSelection,
   type WorktreeCreateResult,
-  clientThreadSectionMutationResultSchema,
   clientThreadTreeDetachResultSchema,
   webThreadMarkdownRequestSchema,
   webThreadTreeDetachRequestSchema,
@@ -98,7 +88,13 @@ import {
   nativeUserInput,
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
-import { invalidateSessionWorktreeCache, readSessionWorktreeInfoSync } from "./ch-worktree.ts";
+import {
+  ensureDraftWorktree,
+  registerDraftWorktreeRpc,
+  shouldReopenDraftAfterStartError,
+} from "./ch-draft-worktree.ts";
+import { registerThreadSectionRpc } from "./ch-thread-section-rpc.ts";
+import { readSessionWorktreeInfoSync } from "./ch-worktree.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
@@ -2403,8 +2399,11 @@ export class ChSessions {
       draft.creating = creating;
       // Reopen the draft if worktree preparation failed before thread/start ran, or if a
       // started Thread only failed project assignment (retry reuses draft.started).
-      creating.catch(() => {
-        if ((!threadStartAttempted || draft.started) && draft.creating === creating)
+      creating.catch((error: unknown) => {
+        if (
+          shouldReopenDraftAfterStartError(draft, error, threadStartAttempted) &&
+          draft.creating === creating
+        )
           delete draft.creating;
       });
     }
@@ -2418,33 +2417,7 @@ export class ChSessions {
     onThreadStartAttempt?: () => void,
   ): Promise<string> {
     if (!draft.started) {
-      let targetCwd = draft.cwd;
-      if (draft.worktree?.mode === "worktree") {
-        if (!draft.cwd) {
-          throw new RpcError(
-            "workspace/invalid-path",
-            "Choose a local workspace folder before starting in a Git worktree.",
-          );
-        }
-        if (!draft.createdWorktree) {
-          const created = worktreeCreateResultSchema.parse(
-            await this.host.request(WORKTREE_CREATE_METHOD, {
-              cwd: draft.cwd,
-              ...(draft.worktree.branch ? { branch: draft.worktree.branch } : {}),
-              ...(draft.worktree.base ? { base: draft.worktree.base } : {}),
-              autoInitGit: !draft.worktree.base,
-              ...(prompt.trim() ? { promptHint: prompt.trim().slice(0, 120) } : {}),
-            }),
-          );
-          draft.createdWorktree = created;
-          draft.createdWorktreeSelection = {
-            ...(draft.worktree.base ? { base: draft.worktree.base } : {}),
-            ...(draft.worktree.branch ? { branch: draft.worktree.branch } : {}),
-          };
-          invalidateSessionWorktreeCache(created.path);
-        }
-        targetCwd = draft.createdWorktree.path;
-      }
+      const targetCwd = await ensureDraftWorktree(this.host, draft, prompt);
       const plugin = (await this.catalog.list()).some(
         (item) => item.id === draft.selection.provider,
       );
@@ -3357,169 +3330,19 @@ export class ChSessions {
         return { pinnedSessionIds: this.workspaces.pinnedSessionIds() };
       });
     }
-    for (const [method, mutation] of [
-      ["workspace/createThreadSection", CLIENT_THREAD_SECTION_MUTATIONS.create],
-      ["workspace/updateThreadSection", CLIENT_THREAD_SECTION_MUTATIONS.update],
-      ["workspace/deleteThreadSection", CLIENT_THREAD_SECTION_MUTATIONS.delete],
-    ] as const) {
-      rpc.register(method, async (args) => {
-        const params = mutation.params.safeParse(requestOf(args));
-        if (!params.success)
-          throw new RpcError("workspace/section-invalid", "Invalid Thread section request.");
-        const value = await this.host
-          .request(mutation.method, params.data)
-          .catch((error: unknown) => {
-            if (error instanceof RpcError) {
-              const { code, details } = error;
-              const hostCode = "hostCode" in details ? details.hostCode : undefined;
-              // Only the shared channel can prove a disconnect happened before the write was sent.
-              if (
-                (code === "host/disconnected" &&
-                  !("requestNotSent" in details && details.requestNotSent === true)) ||
-                code === "host/resync" ||
-                code === "remote/offline" ||
-                (code === "host/rejected" && (hostCode === -32093 || hostCode === -32094))
-              )
-                return { status: "unknown" };
-            }
-            throw error;
-          });
-        const result = clientThreadSectionMutationResultSchema.safeParse(value);
-        if (
-          method === "workspace/deleteThreadSection" &&
-          result.success &&
-          result.data.status === "confirmed"
-        ) {
-          this.workspaces.pruneDeletedSection(result.data.sectionId);
-        }
-        // An invalid response also cannot confirm or reject an already-submitted write.
-        await this.refreshAfterCurrent().catch(() => undefined);
-        return result.success ? result.data : { status: "unknown" };
-      });
-    }
-    rpc.register("workspace/setDraftSection", (args) => {
-      const input = requestOf<{ sessionId?: unknown; sectionId?: unknown }>(args);
-      const { sessionId, sectionId } = input;
-      if (
-        typeof sessionId !== "string" ||
-        !sessionId ||
-        (sectionId !== null && (typeof sectionId !== "string" || !sectionId))
-      )
-        throw new RpcError("workspace/section-invalid", "Invalid draft section.");
-      const draft = this.drafts.get(sessionId);
-      if (!draft || draft.creating || draft.started || draft.canonicalId)
-        throw new RpcError(
-          "workspace/section-unavailable",
-          "This conversation has already started or is no longer a draft.",
-        );
-      if (sectionId !== null && !this.workspaces.hasThreadSection(sectionId))
-        throw new RpcError("workspace/section-unavailable", "This section is unavailable.");
-      if (sectionId === null) delete draft.sectionId;
-      else draft.sectionId = sectionId;
-      return { sectionId };
+    registerThreadSectionRpc(rpc, {
+      host: this.host,
+      workspaces: this.workspaces,
+      drafts: this.drafts,
+      refreshAfterCurrent: () => this.refreshAfterCurrent(),
     });
-    rpc.register(WORKTREE_DRAFT_INSPECT_METHOD, async (args) => {
-      const parsed = draftWorktreeInspectParamsSchema.safeParse(requestOf(args));
-      if (!parsed.success) {
-        throw new RpcError("session/invalid-request", "Invalid draft worktree inspect request.");
-      }
-      const draft = this.drafts.get(parsed.data.sessionId);
-      if (!draft || draft.canonicalId) {
-        throw new RpcError(
-          "session/not-found",
-          "This conversation has already started or is no longer a draft.",
-        );
-      }
-      if (!draft.cwd) {
-        throw new RpcError(
-          "workspace/invalid-path",
-          "Choose a local workspace folder before inspecting Git worktree support.",
-        );
-      }
-      return worktreeInspectResultSchema.parse(
-        await this.host.request(WORKTREE_INSPECT_METHOD, { cwd: draft.cwd }),
-      );
-    });
-    rpc.register(WORKTREE_DRAFT_SET_METHOD, async (args) => {
-      const parsed = draftWorktreeSetParamsSchema.safeParse(requestOf(args));
-      if (!parsed.success) {
-        throw new RpcError("session/invalid-request", "Invalid draft worktree selection.");
-      }
-      const { sessionId, mode } = parsed.data;
-      const draft = this.drafts.get(sessionId);
-      if (!draft || draft.creating || draft.started || draft.canonicalId) {
-        throw new RpcError(
-          "session/busy",
-          "This conversation has already started or is no longer a draft.",
-        );
-      }
-      if (mode === "worktree" && !draft.cwd) {
-        throw new RpcError(
-          "workspace/invalid-path",
-          "Choose a local workspace folder before enabling Worktree mode.",
-        );
-      }
-      const nextSelection: DraftWorktreeSelection =
-        mode === "local"
-          ? { mode: "local" }
-          : {
-              mode: "worktree",
-              ...((
-                parsed.data.base === undefined
-                  ? draft.worktree?.base
-                  : parsed.data.base?.trim() || undefined
-              )
-                ? {
-                    base:
-                      parsed.data.base === undefined
-                        ? draft.worktree?.base
-                        : parsed.data.base?.trim() || undefined,
-                  }
-                : {}),
-              ...((
-                parsed.data.branch === undefined
-                  ? draft.worktree?.branch
-                  : parsed.data.branch?.trim() || undefined
-              )
-                ? {
-                    branch:
-                      parsed.data.branch === undefined
-                        ? draft.worktree?.branch
-                        : parsed.data.branch?.trim() || undefined,
-                  }
-                : {}),
-            };
-      if (draft.createdWorktree) {
-        const prev = draft.createdWorktreeSelection;
-        const baseMatches = (nextSelection.base ?? undefined) === (prev?.base ?? undefined);
-        const branchMatches =
-          (nextSelection.branch ?? undefined) === (prev?.branch ?? undefined) ||
-          (nextSelection.branch !== undefined &&
-            nextSelection.branch === draft.createdWorktree.branch);
-        if (nextSelection.mode !== "worktree" || !baseMatches || !branchMatches) {
-          throw new RpcError(
-            "session/busy",
-            "A worktree has already been created for this draft. Retry sending to use it, or start a new conversation for a different branch.",
-          );
-        }
-      }
-      if (nextSelection.mode === "local") {
-        delete draft.worktree;
-      } else {
-        draft.worktree = nextSelection;
-      }
-      const draftWorktree: DraftWorktreeSelection = draft.worktree ?? { mode: "local" };
-      this.events.emit("api-session/added", await this.draftSummary(draft, false));
-      for (const sink of this.controls) {
-        sink.push({
-          type: "projection",
-          sessionId: draft.id,
-          key: "draftWorktree",
-          value: draftWorktree,
-          seq: 0,
-        });
-      }
-      return { draftWorktree };
+    registerDraftWorktreeRpc(rpc, {
+      host: this.host,
+      drafts: this.drafts,
+      controls: this.controls,
+      emitDraftUpdated: async (draft) => {
+        this.events.emit("api-session/added", await this.draftSummary(draft, false));
+      },
     });
     rpc.register("workspace/moveSessionToSection", async (args) => {
       const input = requestOf<{

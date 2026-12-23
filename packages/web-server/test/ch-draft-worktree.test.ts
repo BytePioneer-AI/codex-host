@@ -12,6 +12,7 @@ import {
   type SessionWorktreeInfo,
 } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { shouldReopenDraftAfterStartError } from "../src/ch-draft-worktree.ts";
 import { invalidateSessionWorktreeCache, readSessionWorktreeInfo } from "../src/ch-worktree.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
@@ -95,6 +96,52 @@ it("readSessionWorktreeInfo detects linked worktrees without spawning git and sk
   assert.equal(siblingInfo?.managed, true);
   const persistedInfo = await readSessionWorktreeInfo(persistedWt, dataDirEnv);
   assert.equal(persistedInfo?.managed, true);
+
+  // Submodule directory without commondir returns null; linked worktree under .git/modules/* with valid commondir is detected
+  const plainSubmodule = join(root, "plain-submodule");
+  const plainSubGitDir = join(repoDir, ".git", "modules", "plain-sub");
+  mkdirSync(plainSubmodule, { recursive: true });
+  mkdirSync(plainSubGitDir, { recursive: true });
+  writeFileSync(join(plainSubmodule, ".git"), `gitdir: ${plainSubGitDir}\n`, "utf8");
+  assert.equal(await readSessionWorktreeInfo(plainSubmodule, dataDirEnv), null);
+
+  const subWt = join(root, "submodule-linked-wt");
+  const subWtGitDir = join(plainSubGitDir, "worktrees", "sub-wt");
+  mkdirSync(subWt, { recursive: true });
+  mkdirSync(subWtGitDir, { recursive: true });
+  writeFileSync(join(subWtGitDir, "commondir"), "../..\n", "utf8");
+  writeFileSync(join(subWtGitDir, "HEAD"), "ref: refs/heads/sub-feat\n", "utf8");
+  writeFileSync(join(subWt, ".git"), `gitdir: ${subWtGitDir}\n`, "utf8");
+  const subWtInfo = await readSessionWorktreeInfo(subWt, dataDirEnv);
+  assert.equal(subWtInfo?.branch, "sub-feat");
+});
+
+it("shouldReopenDraftAfterStartError retains draft lock on unknown worktree disconnect", () => {
+  const draft = { worktree: { mode: "worktree" as const } };
+  assert.equal(
+    shouldReopenDraftAfterStartError(draft, new RpcError("host/disconnected", "lost"), false),
+    false,
+  );
+  assert.equal(
+    shouldReopenDraftAfterStartError(
+      draft,
+      new RpcError("host/disconnected", "not sent", { requestNotSent: true }),
+      false,
+    ),
+    true,
+  );
+  assert.equal(
+    shouldReopenDraftAfterStartError(draft, new RpcError("host/rejected", "branch exists"), false),
+    true,
+  );
+  assert.equal(
+    shouldReopenDraftAfterStartError(
+      { ...draft, started: { thread: { id: "t1" } } },
+      new RpcError("host/disconnected", "lost"),
+      true,
+    ),
+    true,
+  );
 });
 
 it("ChSessions supports draft Local/Worktree toggle, first-send worktree creation, and failure recovery", async (t) => {

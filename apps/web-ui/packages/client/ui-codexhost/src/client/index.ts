@@ -43,12 +43,7 @@ import { registerOpenInNewWindowSidebarAction } from "./open-in-new-window-actio
 import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
-import { GIT_LOCALE_NS } from "./git/git-locales.ts";
-import { DraftWorktreeDock } from "./git/DraftWorktreeDock.tsx";
-import {
-  SessionHeaderWorktreeBadge,
-  SessionSidebarWorktreeBadge,
-} from "./git/SessionWorktreeBadge.tsx";
+import { registerWorktreeSlots } from "./git/register-worktree.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
 import {
   createSessionSummaryIslandController,
@@ -895,41 +890,7 @@ export function apply(ctx: ClientContext): void {
         scope.uiWorkspace.openSession(targetSessionId);
       },
     };
-    scope.slots.inject("conversation.session.header.actions", () =>
-      scope.slots.register(
-        {
-          name: "conversation.session.header.actions",
-          id: "codexhost.worktree-badge",
-          order: 15,
-          locale: GIT_LOCALE_NS,
-          inject: () => ({ openGitChanges }),
-        },
-        SessionHeaderWorktreeBadge,
-      ),
-    );
-    scope.slots.inject("sidebar.session.row.titlePrefix", () =>
-      scope.slots.register(
-        {
-          name: "sidebar.session.row.titlePrefix",
-          id: "codexhost.worktreeBadge",
-          order: 25,
-          locale: GIT_LOCALE_NS,
-          inject: () => ({ list: ctx.sessions.list }),
-        },
-        SessionSidebarWorktreeBadge,
-      ),
-    );
-    scope.slots.inject("conversation.hero.dock", () =>
-      scope.slots.register(
-        {
-          name: "conversation.hero.dock",
-          id: "codexhost.draft-worktree",
-          order: 10,
-          locale: GIT_LOCALE_NS,
-        },
-        DraftWorktreeDock,
-      ),
-    );
+    registerWorktreeSlots(scope, ctx.sessions.list, openGitChanges);
     scope.slots.inject("conversation.session.header.utilities", () =>
       scope.slots.register(
         {

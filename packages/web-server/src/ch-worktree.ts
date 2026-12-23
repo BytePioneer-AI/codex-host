@@ -182,10 +182,6 @@ function inspectLinkedWorktreeFsSync(
   if (!rawGitDir) return null;
   const resolvedGitDir = resolve(worktreeRoot, rawGitDir);
 
-  const modulesPattern =
-    process.platform === "win32" ? /[\\/]\.git[\\/]modules[\\/]/iu : /\/\.git\/modules\//iu;
-  if (modulesPattern.test(resolvedGitDir)) return null;
-
   const commondirRaw = readSmallFileSync(join(resolvedGitDir, "commondir"), MAX_GITFILE_BYTES);
   const commondirLine = commondirRaw?.split(/\r?\n/u, 1)[0]?.trim();
   if (!commondirLine) return null;

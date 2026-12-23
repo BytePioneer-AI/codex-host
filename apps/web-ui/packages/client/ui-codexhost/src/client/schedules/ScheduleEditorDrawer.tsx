@@ -143,6 +143,19 @@ interface FormDraft {
   silentNoReply: boolean;
 }
 
+function deriveScheduleNameFromPrompt(prompt: string): string {
+  const firstLine =
+    prompt
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? prompt.trim();
+  const collapsed = firstLine.replace(/\s+/gu, " ").trim();
+  const maxChars = Math.min(36, SCHEDULE_MAX_NAME_LENGTH);
+  const chars = Array.from(collapsed);
+  if (chars.length <= maxChars) return collapsed;
+  return `${chars.slice(0, maxChars - 1).join("")}…`;
+}
+
 function defaultOnceLocal(): string {
   const target = Date.now() + 30 * 60_000;
   const rounded = Math.ceil(target / 60_000) * 60_000;
@@ -582,16 +595,12 @@ export function ScheduleEditorDrawer({
     event.preventDefault();
     setErrorToast(null);
 
-    const name = draft.name.trim();
-    if (!name) {
-      showErrorToast(t("editor.validation.nameRequired"), nameInputRef.current);
-      return;
-    }
     const prompt = draft.prompt.trim();
     if (!prompt) {
       showErrorToast(t("editor.validation.promptRequired"), promptInputRef.current);
       return;
     }
+    const name = draft.name.trim() || deriveScheduleNameFromPrompt(prompt);
     if (triggerAnalysis.error || triggerAnalysis.trigger === null) {
       showErrorToast(triggerAnalysis.error ?? t("editor.previewEmpty"));
       return;
@@ -706,23 +715,8 @@ export function ScheduleEditorDrawer({
         }
       }}
     >
-      {/* Basic: Name & Prompt */}
+      {/* Basic: Prompt & optional Name */}
       <section className={css.section}>
-        <label className={css.field}>
-          <span className={css.label}>{t("editor.nameLabel")}</span>
-          <Input
-            ref={nameInputRef}
-            value={draft.name}
-            maxLength={SCHEDULE_MAX_NAME_LENGTH}
-            placeholder={t("editor.namePlaceholder")}
-            onChange={(event) => setDraft((prev) => ({ ...prev, name: event.target.value }))}
-            onCompositionStart={() => ime.onCompositionStart()}
-            onCompositionEnd={() => ime.onCompositionEnd()}
-            onBlur={() => ime.onBlur()}
-            className={css.mobileInput}
-          />
-        </label>
-
         <label className={css.field}>
           <span className={css.label}>{t("editor.promptLabel")}</span>
           <Textarea
@@ -735,6 +729,21 @@ export function ScheduleEditorDrawer({
             onCompositionEnd={() => ime.onCompositionEnd()}
             onBlur={() => ime.onBlur()}
             className={css.mobileTextarea}
+          />
+        </label>
+
+        <label className={css.field}>
+          <span className={css.label}>{t("editor.nameLabel")}</span>
+          <Input
+            ref={nameInputRef}
+            value={draft.name}
+            maxLength={SCHEDULE_MAX_NAME_LENGTH}
+            placeholder={t("editor.namePlaceholder")}
+            onChange={(event) => setDraft((prev) => ({ ...prev, name: event.target.value }))}
+            onCompositionStart={() => ime.onCompositionStart()}
+            onCompositionEnd={() => ime.onCompositionEnd()}
+            onBlur={() => ime.onBlur()}
+            className={css.mobileInput}
           />
         </label>
       </section>

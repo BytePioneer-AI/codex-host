@@ -10,6 +10,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -19,36 +20,39 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
-  CalendarCheck2,
   CalendarClock,
-  Clock,
   FileText,
   GitPullRequest,
   History,
   MessageSquare,
   MessageSquarePlus,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Button,
-  RiskConfirmation,
-  SearchField,
+  EmptyCalendarIllustration,
+  Menu,
+  Modal,
   SegmentedControl,
   Skeleton,
   Switch,
   Tag,
   Toast,
   Tooltip,
+  type MenuEntry,
   type TagTone,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
@@ -146,8 +150,8 @@ export function SchedulesPage({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [hostFilter, setHostFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ScheduleRecord | null>(null);
-  const [deleteAck, setDeleteAck] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<{
@@ -155,6 +159,35 @@ export function SchedulesPage({
     readonly message: string;
     readonly tone: "default" | "error";
   } | null>(null);
+
+  // Preserve visual row order during the current page visit so toggling pause/resume
+  // never makes a row jump out from under the cursor; next mount or explicit Refresh re-sorts.
+  const stableOrderRef = useRef<readonly string[] | null>(null);
+
+  const orderedSchedules = useMemo(() => {
+    const incoming = state.schedules;
+    if (incoming.length === 0) {
+      stableOrderRef.current = null;
+      return incoming;
+    }
+    const prevOrder = stableOrderRef.current;
+    if (prevOrder === null) {
+      stableOrderRef.current = incoming.map((item) => item.id);
+      return incoming;
+    }
+    const byId = new Map<string, ScheduleRecord>();
+    for (const item of incoming) byId.set(item.id, item);
+    const prevSet = new Set(prevOrder);
+    const added = incoming.filter((item) => !prevSet.has(item.id));
+    const kept: ScheduleRecord[] = [];
+    for (const id of prevOrder) {
+      const item = byId.get(id);
+      if (item !== undefined) kept.push(item);
+    }
+    const nextList = [...added, ...kept];
+    stableOrderRef.current = nextList.map((item) => item.id);
+    return nextList;
+  }, [state.schedules]);
 
   const showToast = useCallback((message: string, tone: "default" | "error") => {
     setToast({ id: Date.now(), message, tone });
@@ -234,11 +267,11 @@ export function SchedulesPage({
 
   const enriched = useMemo(
     () =>
-      state.schedules.map((schedule) => ({
+      orderedSchedules.map((schedule) => ({
         schedule,
         targetInfo: resolveTargetInfo(schedule),
       })),
-    [state.schedules, resolveTargetInfo],
+    [orderedSchedules, resolveTargetInfo],
   );
 
   const hostOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
@@ -295,6 +328,7 @@ export function SchedulesPage({
 
   const handleRefresh = async (): Promise<void> => {
     setRefreshing(true);
+    stableOrderRef.current = null;
     try {
       await schedulesStore.refresh();
     } catch (error: unknown) {
@@ -360,7 +394,6 @@ export function SchedulesPage({
     try {
       await schedulesStore.remove(deleteTarget.id);
       setDeleteTarget(null);
-      setDeleteAck(false);
     } catch (error: unknown) {
       showToast(
         t("card.actionFailed", {
@@ -484,15 +517,27 @@ export function SchedulesPage({
                 />
               )}
             </div>
-            <SearchField
-              value={searchQuery}
-              placeholder={t("page.searchPlaceholder")}
-              aria-label={t("page.searchAria")}
-              clearLabel={t("editor.close")}
-              onChange={setSearchQuery}
-              onClear={() => setSearchQuery("")}
-              className={css.searchField}
-            />
+            <label className={css.searchBox}>
+              <Search size={14} strokeWidth={1.7} className={css.searchIcon} aria-hidden="true" />
+              <input
+                type="text"
+                value={searchQuery}
+                placeholder={t("page.searchPlaceholder")}
+                aria-label={t("page.searchAria")}
+                className={css.searchInput}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+              {searchQuery !== "" && (
+                <button
+                  type="button"
+                  className={css.searchClear}
+                  aria-label={t("editor.close")}
+                  onClick={() => setSearchQuery("")}
+                >
+                  <X size={13} strokeWidth={1.7} aria-hidden="true" />
+                </button>
+              )}
+            </label>
           </div>
         )}
 
@@ -536,13 +581,17 @@ export function SchedulesPage({
           </section>
         )}
 
-        {/* Empty (no schedules at all): onboarding hero + starter template gallery */}
+        {/* Empty (no schedules at all): affectUI Empty Calendar hero + starter template cards */}
         {state.status === "ready" && state.schedules.length === 0 && (
           <section className={css.onboarding} data-schedules-empty="">
             <div className={css.onboardingHero}>
-              <div className={css.onboardingGlyph}>
-                <CalendarCheck2 size={28} strokeWidth={1.6} aria-hidden="true" />
-              </div>
+              <EmptyCalendarIllustration
+                title={t("page.title")}
+                badge="EMPTY"
+                actionLabel={t("page.empty.pill")}
+                label={t("page.empty.title")}
+                className={css.emptyIllustration}
+              />
               <h2 className={css.onboardingTitle}>{t("page.empty.title")}</h2>
               <p className={css.onboardingSubtitle}>{t("page.empty.body")}</p>
             </div>
@@ -597,72 +646,233 @@ export function SchedulesPage({
             </section>
           )}
 
-        {/* Schedule Cards */}
+        {/* Schedule Rows */}
         {filtered.length > 0 && (
-          <div className={css.cardList} data-schedules-list="">
+          <div className={css.listSurface} data-schedules-list="">
             {filtered.map(({ schedule, targetInfo }) => {
               const busy = state.busyIds.has(schedule.id);
               const resettable = canResetScheduleBinding(schedule);
               const switchChecked = schedule.enabled && schedule.status === "active";
               const triggerText = formatTriggerSummary(schedule.trigger, t, activeLocale);
+              const promptText = schedule.prompt.trim();
+              const showPromptLine = promptText !== "" && promptText !== schedule.name.trim();
+              const menuEntries: MenuEntry[] = [
+                {
+                  id: "edit",
+                  label: t("card.edit"),
+                  icon: <Pencil size={14} strokeWidth={1.7} aria-hidden="true" />,
+                },
+                ...(resettable
+                  ? [
+                      {
+                        id: "reset",
+                        label: t("card.resetBinding"),
+                        icon: <RotateCcw size={14} strokeWidth={1.7} aria-hidden="true" />,
+                      },
+                    ]
+                  : []),
+                {
+                  id: "delete",
+                  label: t("card.delete"),
+                  icon: <Trash2 size={14} strokeWidth={1.7} aria-hidden="true" />,
+                  danger: true,
+                },
+              ];
 
               return (
                 <article
                   key={schedule.id}
                   className={clsx(
-                    css.card,
-                    schedule.status === "auto_paused" && css.cardWarn,
-                    schedule.status === "paused" && css.cardPaused,
+                    css.row,
+                    schedule.status === "auto_paused" && css.rowWarn,
+                    schedule.status === "paused" && css.rowPaused,
                   )}
                   data-schedule-card={schedule.id}
                   data-schedule-status={schedule.status}
                 >
-                  <div className={css.cardTop}>
-                    <div className={css.cardIdentity}>
-                      <div className={css.cardNameRow}>
-                        <span
-                          className={clsx(
-                            css.statusDot,
-                            schedule.status === "active" && css.statusDotActive,
-                            schedule.status === "auto_paused" && css.statusDotWarn,
-                            schedule.status === "completed" && css.statusDotInfo,
-                          )}
-                          aria-hidden="true"
-                        />
-                        <h2 className={css.cardName} title={schedule.name}>
+                  <div className={css.rowTop}>
+                    <span
+                      className={clsx(
+                        css.rowAvatar,
+                        schedule.status === "active" && schedule.enabled && css.rowAvatarActive,
+                        schedule.status === "auto_paused" && css.rowAvatarWarn,
+                      )}
+                      aria-hidden="true"
+                    >
+                      {targetIcon(schedule.target.kind)}
+                    </span>
+
+                    <div className={css.rowMain}>
+                      <div className={css.rowHead}>
+                        <h2 className={css.rowTitle} title={schedule.name}>
                           {schedule.name}
                         </h2>
-                        <Tag tone={statusTagTone(schedule.status)}>
-                          {t(`status.${schedule.status}` as const)}
-                        </Tag>
-                      </div>
-
-                      <div className={css.targetRow}>
-                        <span className={css.targetKindBadge}>
-                          {targetIcon(schedule.target.kind)}
-                          <span>{targetInfo.badgeLabel}</span>
-                        </span>
+                        {schedule.status === "auto_paused" || schedule.status === "completed" ? (
+                          <Tag tone={statusTagTone(schedule.status)}>
+                            {t(`status.${schedule.status}` as const)}
+                          </Tag>
+                        ) : null}
                         {targetInfo.jumpable && targetInfo.onJump ? (
                           <button
                             type="button"
-                            className={css.targetJumpBtn}
-                            title={t("target.jump")}
+                            className={css.targetLink}
+                            title={
+                              targetInfo.subtitle
+                                ? `${targetInfo.displayTitle} · ${targetInfo.subtitle}`
+                                : t("target.jump")
+                            }
                             onClick={targetInfo.onJump}
                           >
-                            <span className={css.targetTitleText}>{targetInfo.displayTitle}</span>
-                            <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+                            {targetIcon(schedule.target.kind)}
+                            <span className={css.targetLinkText}>{targetInfo.displayTitle}</span>
+                            <ArrowUpRight size={12} strokeWidth={1.7} aria-hidden="true" />
                           </button>
                         ) : (
-                          <span className={css.targetStaticText}>{targetInfo.displayTitle}</span>
-                        )}
-                        {targetInfo.subtitle && (
-                          <span className={css.targetSubtitle}>{targetInfo.subtitle}</span>
+                          <span
+                            className={css.targetStatic}
+                            title={
+                              targetInfo.subtitle
+                                ? `${targetInfo.displayTitle} · ${targetInfo.subtitle}`
+                                : targetInfo.displayTitle
+                            }
+                          >
+                            {targetIcon(schedule.target.kind)}
+                            <span className={css.targetLinkText}>{targetInfo.displayTitle}</span>
+                          </span>
                         )}
                         {targetInfo.hostName && <Tag tone="outline">{targetInfo.hostName}</Tag>}
                       </div>
+
+                      {showPromptLine && <p className={css.rowPrompt}>{promptText}</p>}
+
+                      <div className={css.rowMeta}>
+                        <span title={schedule.trigger.timezone}>{triggerText}</span>
+                        <span className={css.metaDot} aria-hidden="true">
+                          ·
+                        </span>
+                        <span>
+                          {schedule.nextRunAt !== null
+                            ? t("card.nextRun", {
+                                time: formatScheduleTimestamp(schedule.nextRunAt, {
+                                  timezone: schedule.trigger.timezone,
+                                  locale: activeLocale,
+                                }),
+                              })
+                            : t("card.nextRunNone")}
+                        </span>
+                        {schedule.lastRunAt !== undefined && (
+                          <>
+                            <span className={css.metaDot} aria-hidden="true">
+                              ·
+                            </span>
+                            <span className={css.metaInline}>
+                              <span>
+                                {t("card.lastRun", {
+                                  time: formatScheduleTimestamp(schedule.lastRunAt, {
+                                    timezone: schedule.trigger.timezone,
+                                    locale: activeLocale,
+                                  }),
+                                })}
+                              </span>
+                              {schedule.lastRunStatus && (
+                                <Tag tone={runStatusTone(schedule.lastRunStatus)}>
+                                  {t(runStatusLocaleKey(schedule.lastRunStatus))}
+                                </Tag>
+                              )}
+                            </span>
+                          </>
+                        )}
+                        <span className={css.metaDot} aria-hidden="true">
+                          ·
+                        </span>
+                        <span>
+                          {schedule.maxRuns !== undefined
+                            ? t("card.runsLimit", {
+                                count: String(schedule.completedRuns),
+                                max: String(schedule.maxRuns),
+                              })
+                            : t("card.runsCount", { count: String(schedule.completedRuns) })}
+                        </span>
+                      </div>
                     </div>
 
-                    <div className={css.cardToggle}>
+                    <div className={css.rowControls}>
+                      <Tooltip label={t("card.runNow")} side="top" portal>
+                        <button
+                          type="button"
+                          className={css.iconBtn}
+                          aria-label={t("card.runNow")}
+                          disabled={busy}
+                          onClick={() => {
+                            void handleRunNow(schedule);
+                          }}
+                        >
+                          <Play size={14} strokeWidth={1.7} aria-hidden="true" />
+                        </button>
+                      </Tooltip>
+
+                      <Tooltip label={t("card.runs")} side="top" portal>
+                        <button
+                          type="button"
+                          className={css.iconBtn}
+                          aria-label={t("card.runs")}
+                          onClick={() => schedulesStore.openRunsDrawer(schedule.id)}
+                        >
+                          <History size={14} strokeWidth={1.7} aria-hidden="true" />
+                        </button>
+                      </Tooltip>
+
+                      <Tooltip label={t("card.edit")} side="top" portal>
+                        <button
+                          type="button"
+                          className={css.iconBtn}
+                          aria-label={t("card.edit")}
+                          disabled={busy}
+                          onClick={() => schedulesStore.openEditEditor(schedule)}
+                        >
+                          <Pencil size={14} strokeWidth={1.7} aria-hidden="true" />
+                        </button>
+                      </Tooltip>
+
+                      <Menu
+                        open={openMenuId === schedule.id}
+                        onClose={() => setOpenMenuId(null)}
+                        items={menuEntries}
+                        align="end"
+                        side="bottom"
+                        portal
+                        dense
+                        onSelect={(actionId) => {
+                          setOpenMenuId(null);
+                          if (actionId === "edit") {
+                            schedulesStore.openEditEditor(schedule);
+                          } else if (actionId === "reset") {
+                            void handleResetBinding(schedule);
+                          } else if (actionId === "delete") {
+                            setDeleteTarget(schedule);
+                          }
+                        }}
+                        anchor={
+                          <Tooltip label={t("card.moreActions")} side="top" portal>
+                            <button
+                              type="button"
+                              className={css.iconBtn}
+                              aria-label={t("card.moreActions")}
+                              aria-haspopup="menu"
+                              aria-expanded={openMenuId === schedule.id}
+                              disabled={busy}
+                              onClick={() =>
+                                setOpenMenuId((prev) => (prev === schedule.id ? null : schedule.id))
+                              }
+                            >
+                              <MoreHorizontal size={15} strokeWidth={1.7} aria-hidden="true" />
+                            </button>
+                          </Tooltip>
+                        }
+                      />
+
+                      <span className={css.controlDivider} aria-hidden="true" />
+
                       <Switch
                         checked={switchChecked}
                         disabled={busy || schedule.status === "completed"}
@@ -677,7 +887,7 @@ export function SchedulesPage({
                   {schedule.status === "auto_paused" && (
                     <div className={css.autoPauseBanner} role="alert">
                       <div className={css.autoPauseInfo}>
-                        <AlertTriangle size={15} strokeWidth={1.7} aria-hidden="true" />
+                        <AlertTriangle size={14} strokeWidth={1.7} aria-hidden="true" />
                         <span>
                           {schedule.autoPauseReason
                             ? t("card.autoPauseBanner", { reason: schedule.autoPauseReason })
@@ -687,6 +897,7 @@ export function SchedulesPage({
                       <div className={css.autoPauseActions}>
                         <Button
                           variant="tinted"
+                          size="sm"
                           disabled={busy}
                           onClick={() => {
                             void handleToggleEnabled(schedule, true);
@@ -697,114 +908,19 @@ export function SchedulesPage({
                         {resettable && (
                           <Button
                             variant="outline"
+                            size="sm"
                             disabled={busy}
                             onClick={() => {
                               void handleResetBinding(schedule);
                             }}
                           >
-                            <RotateCcw size={13} strokeWidth={1.7} aria-hidden="true" />
+                            <RotateCcw size={12} strokeWidth={1.7} aria-hidden="true" />
                             <span>{t("card.resetBinding")}</span>
                           </Button>
                         )}
                       </div>
                     </div>
                   )}
-
-                  <p className={css.promptExcerpt}>{schedule.prompt}</p>
-
-                  <div className={css.metaBar}>
-                    <span className={css.metaChip} title={schedule.trigger.timezone}>
-                      <Clock size={13} strokeWidth={1.7} aria-hidden="true" />
-                      <span>{triggerText}</span>
-                    </span>
-                    <span className={css.metaChip}>
-                      {schedule.nextRunAt !== null
-                        ? t("card.nextRun", {
-                            time: formatScheduleTimestamp(schedule.nextRunAt, {
-                              timezone: schedule.trigger.timezone,
-                              locale: activeLocale,
-                            }),
-                          })
-                        : t("card.nextRunNone")}
-                    </span>
-                    {schedule.lastRunAt !== undefined && (
-                      <span className={css.metaChip}>
-                        <span>
-                          {t("card.lastRun", {
-                            time: formatScheduleTimestamp(schedule.lastRunAt, {
-                              timezone: schedule.trigger.timezone,
-                              locale: activeLocale,
-                            }),
-                          })}
-                        </span>
-                        {schedule.lastRunStatus && (
-                          <Tag tone={runStatusTone(schedule.lastRunStatus)}>
-                            {t(runStatusLocaleKey(schedule.lastRunStatus))}
-                          </Tag>
-                        )}
-                      </span>
-                    )}
-                    <span className={css.metaCount}>
-                      {schedule.maxRuns !== undefined
-                        ? t("card.runsLimit", {
-                            count: String(schedule.completedRuns),
-                            max: String(schedule.maxRuns),
-                          })
-                        : t("card.runsCount", { count: String(schedule.completedRuns) })}
-                    </span>
-                  </div>
-
-                  <div className={css.cardActions}>
-                    <Button
-                      variant="tinted"
-                      disabled={busy}
-                      onClick={() => {
-                        void handleRunNow(schedule);
-                      }}
-                    >
-                      <Play size={13} strokeWidth={1.7} aria-hidden="true" />
-                      <span>{t("card.runNow")}</span>
-                    </Button>
-                    <Button
-                      variant="outline"
-                      onClick={() => schedulesStore.openRunsDrawer(schedule.id)}
-                    >
-                      <History size={13} strokeWidth={1.7} aria-hidden="true" />
-                      <span>{t("card.runs")}</span>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => schedulesStore.openEditEditor(schedule)}
-                    >
-                      <Pencil size={13} strokeWidth={1.7} aria-hidden="true" />
-                      <span>{t("card.edit")}</span>
-                    </Button>
-                    {resettable && schedule.status !== "auto_paused" && (
-                      <Button
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => {
-                          void handleResetBinding(schedule);
-                        }}
-                      >
-                        <RotateCcw size={13} strokeWidth={1.7} aria-hidden="true" />
-                        <span>{t("card.resetBinding")}</span>
-                      </Button>
-                    )}
-                    <Button
-                      variant="ghost"
-                      className={css.deleteBtn}
-                      disabled={busy}
-                      onClick={() => {
-                        setDeleteAck(false);
-                        setDeleteTarget(schedule);
-                      }}
-                    >
-                      <Trash2 size={13} strokeWidth={1.7} aria-hidden="true" />
-                      <span>{t("card.delete")}</span>
-                    </Button>
-                  </div>
                 </article>
               );
             })}
@@ -812,26 +928,37 @@ export function SchedulesPage({
         )}
       </div>
 
-      <RiskConfirmation
+      <Modal
         open={deleteTarget !== null}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
         title={t("delete.title")}
         description={deleteTarget ? t("delete.description", { name: deleteTarget.name }) : ""}
-        acknowledgeLabel={t("delete.ack")}
-        cancelLabel={t("delete.cancel")}
         closeLabel={t("delete.close")}
-        confirmLabel={t("delete.confirm")}
-        riskLabel={t("delete.riskLabel")}
-        acknowledged={deleteAck}
-        disabled={deleting}
-        onAcknowledgedChange={setDeleteAck}
-        onCancel={() => {
-          if (deleting) return;
-          setDeleteTarget(null);
-          setDeleteAck(false);
-        }}
-        onConfirm={() => {
-          void handleConfirmDelete();
-        }}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              disabled={deleting}
+              onClick={() => {
+                setDeleteTarget(null);
+              }}
+            >
+              {t("delete.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              className={css.deleteConfirmButton}
+              disabled={deleting}
+              onClick={() => {
+                void handleConfirmDelete();
+              }}
+            >
+              {t("delete.confirm")}
+            </Button>
+          </>
+        }
       />
 
       {toast !== null && (

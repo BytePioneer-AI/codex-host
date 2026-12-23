@@ -167,6 +167,7 @@ import {
   serveGroupAttachmentUpload,
   type RemoteGroupAttachmentsProxy,
 } from "./group-attachments-http.ts";
+import * as groupAvatars from "./group-avatars-http.ts";
 import {
   PEER_ROLE_AVATAR_PREFIX,
   serveCatalogRoleAvatar,
@@ -1295,6 +1296,10 @@ const server = createWebServer((request, response) => {
         await serveRoleAvatarUpload(request, response, displayDirectory);
         return;
       }
+      if (pathname === groupAvatars.GROUP_AVATAR_UPLOAD_PATH) {
+        await groupAvatars.serveGroupAvatarUpload(request, response, displayDirectory);
+        return;
+      }
       if (pathname === GROUP_ATTACHMENT_UPLOAD_PATH) {
         await serveGroupAttachmentUpload(files, request, response, remoteGroupAttachments);
         return;
@@ -1485,16 +1490,7 @@ const server = createWebServer((request, response) => {
       return;
     }
     if (pathname.startsWith("/group-avatars/")) {
-      if (pathname.startsWith("/group-avatars/builtin/")) {
-        await send(
-          request,
-          response,
-          assets.dist(pathname),
-          url.includes("v=") ? IMMUTABLE_CACHE : undefined,
-        );
-        return;
-      }
-      response.writeHead(404, { "cache-control": "no-store" }).end();
+      await groupAvatars.serveGroupAvatar(request, response, pathname, displayDirectory, assets);
       return;
     }
     if (pathname.startsWith("/harness-icons/peer/")) {

@@ -28,7 +28,6 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -159,7 +158,6 @@ export function SchedulesPage({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ScheduleRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<{
     readonly id: number;
     readonly message: string;
@@ -332,8 +330,7 @@ export function SchedulesPage({
     hostFilter !== "all" ||
     searchQuery.trim() !== "";
 
-  const handleRefresh = async (): Promise<void> => {
-    setRefreshing(true);
+  const handleRetry = async (): Promise<void> => {
     stableOrderRef.current = null;
     try {
       await schedulesStore.refresh();
@@ -344,8 +341,6 @@ export function SchedulesPage({
         }),
         "error",
       );
-    } finally {
-      setRefreshing(false);
     }
   };
 
@@ -513,29 +508,13 @@ export function SchedulesPage({
             <p className={css.subtitle}>{t("page.subtitle")}</p>
           </div>
           <div className={css.headerActions}>
-            <Tooltip label={t("page.refresh")} side="bottom" portal>
-              <Button
-                variant="outline"
-                aria-label={t("page.refresh")}
-                disabled={refreshing || state.status === "unsupported"}
-                onClick={() => {
-                  void handleRefresh();
-                }}
-              >
-                <RefreshCw
-                  size={14}
-                  strokeWidth={1.7}
-                  className={refreshing ? css.spinning : undefined}
-                  aria-hidden="true"
-                />
-              </Button>
-            </Tooltip>
             <Button
-              variant="primary"
+              variant="tinted"
+              size="sm"
               disabled={state.status === "unsupported"}
               onClick={() => schedulesStore.openCreateEditor()}
             >
-              <Plus size={15} strokeWidth={1.7} aria-hidden="true" />
+              <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
               <span>{t("page.new")}</span>
             </Button>
             {onClose && <PanelCloseButton label={t("panel.close")} onClose={onClose} />}
@@ -631,7 +610,7 @@ export function SchedulesPage({
             <Button
               variant="outline"
               onClick={() => {
-                void handleRefresh();
+                void handleRetry();
               }}
             >
               {t("page.error.retry")}
@@ -745,11 +724,6 @@ export function SchedulesPage({
               ];
               const sameTargetTitle = targetInfo.displayTitle.trim() === schedule.name.trim();
               const menuEntries: MenuEntry[] = [
-                {
-                  id: "edit",
-                  label: t("card.edit"),
-                  icon: <Pencil size={14} strokeWidth={1.7} aria-hidden="true" />,
-                },
                 ...(resettable
                   ? [
                       {
@@ -912,9 +886,7 @@ export function SchedulesPage({
                           dense
                           onSelect={(actionId) => {
                             setOpenMenuId(null);
-                            if (actionId === "edit") {
-                              schedulesStore.openEditEditor(schedule);
-                            } else if (actionId === "reset") {
+                            if (actionId === "reset") {
                               void handleResetBinding(schedule);
                             } else if (actionId === "delete") {
                               setDeleteTarget(schedule);

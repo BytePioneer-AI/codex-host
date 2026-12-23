@@ -8,11 +8,11 @@
 }
 
 .inner {
-  max-width: 960px;
+  max-width: 740px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
 }
 
 .header {
@@ -380,27 +380,35 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* affectui-card / affectui-decision-inbox inspired grouped hairline container */
+/* Aligned with SettingsLayout card tokens and inset hairline dividers */
 .listSurface {
   display: flex;
   flex-direction: column;
+  border: 0;
   border-radius: var(--dsw-alias-settings-card-radius);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-2);
-  box-shadow: var(--dsw-control-shadow);
+  background: var(--dsw-alias-settings-card-fill);
+  box-shadow: var(--dsw-elevation-settings-card);
   overflow: hidden;
 }
 
 .row {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 11px 16px;
+  padding: 12px 16px;
   transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-.row + .row {
-  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+.row + .row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: var(--dsw-hairline-width);
+  background: var(--dsw-alias-border-l1);
+  pointer-events: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -543,18 +551,6 @@
   gap: 2px;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .rowQuickActions {
-    opacity: 0;
-    transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
-  }
-
-  .row:hover .rowQuickActions,
-  .row:focus-within .rowQuickActions {
-    opacity: 1;
-  }
-}
-
 /* affectui-icon-button inspired precision 28px square ghost button */
 .iconBtn {
   display: inline-flex;
@@ -566,7 +562,7 @@
   border: 0;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-out),
@@ -638,16 +634,6 @@
       var(--dsw-alias-state-error-primary) 88%,
       var(--dsw-alias-label-primary)
     );
-  }
-}
-
-.spinning {
-  animation: schedules-page-spin var(--dsw-duration-slow) linear infinite;
-}
-
-@keyframes schedules-page-spin {
-  to {
-    transform: rotate(360deg);
   }
 }
 
@@ -727,13 +713,11 @@
   .row,
   .rowPrimary,
   .rowSchedule,
-  .rowQuickActions,
   .targetLink,
   .iconBtn,
   .searchBox,
   .templateCard,
-  .templateIcon,
-  .spinning {
+  .templateIcon {
     transition: none;
     animation: none;
   }

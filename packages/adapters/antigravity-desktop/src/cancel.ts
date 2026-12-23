@@ -1,18 +1,16 @@
-import { lstat } from "node:fs/promises";
-import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { dataRoot, isId } from "./paths.js";
-import { nativeActivity } from "./native-activity.js";
+import { nativeActivity, transcriptOnly } from "./native-activity.js";
 import { metadataFields } from "./desktop-fields.js";
-import { hasBlockingWork, spawnedHere } from "./native-tools.js";
+import { hasBlockingWork, legacyTaskFinish, spawnedHere } from "./native-tools.js";
 import { call } from "./pipe.js";
 import { withConversation } from "./native-acceptance.js";
-import { turnInput } from "./transcript-step.js";
-import { confirmedMessage, systemMessage } from "./native-messages.js";
+import { turnInput, type TaskUpdate } from "./transcript-step.js";
+import { confirmedMessage, confirmedTask, systemMessage } from "./native-messages.js";
 
 // Older schemas can expose status without the metadata needed to
 // distinguish a detached daemon from an ordinary running command.
-function blocksTurn(db: DatabaseSync, id: string) {
+function blocksTurn(db: DatabaseSync, id: string, range?: readonly [number, number]) {
   const columns = new Set(
     db
       .prepare("PRAGMA table_info(steps)")
@@ -20,10 +18,13 @@ function blocksTurn(db: DatabaseSync, id: string) {
       .map((c) => c.name),
   );
   if (!columns.has("status")) return false;
-  if (columns.has("metadata")) return hasBlockingWork(db, id);
+  if (columns.has("metadata")) return hasBlockingWork(db, id, range ? { range } : {});
+  const filter = range ? " AND idx>=? AND idx<?" : "";
   return !!db
-    .prepare("SELECT 1 FROM steps WHERE status IS NULL OR status NOT IN (3,6,7) LIMIT 1")
-    .get();
+    .prepare(
+      "SELECT 1 FROM steps WHERE (status IS NULL OR status NOT IN (3,6,7))" + filter + " LIMIT 1",
+    )
+    .get(...(range ?? []));
 }
 
 export function executorBoundary(home: string, conversationId: string) {
@@ -154,25 +155,21 @@ function confirmedReminders(db: DatabaseSync, planner: number, reminders: number
   return count === reminders.length;
 }
 
-async function absent(path: string) {
-  try {
-    await lstat(path);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
-  }
-}
+export type InputSlice = {
+  inputStep: number;
+  children: ReadonlyMap<number, string>;
+  notices: ReadonlyMap<number, "reminder" | TaskUpdate | undefined>;
+  systemInput: boolean;
+};
 
-export function missingConversation(home: string, id: string) {
-  return absent(join(home, ".gemini", "antigravity", "conversations", id + ".db"));
-}
-
-// Legacy transcript-only profiles have no independent native executor evidence.
-export async function transcriptOnly(home: string, id: string) {
-  return (
-    (await missingConversation(home, id)) &&
-    absent(join(home, ".gemini", "antigravity", "conversation_summaries.db"))
-  );
+// A task result can repeat the original marker at the same index
+// after a rewind. The native envelope must still be a prompt.
+function nativePrompt(payload: unknown, id: string, marker: string) {
+  if (!(payload instanceof Uint8Array)) return false;
+  const event = systemMessage(payload);
+  if (event?.task || event?.peer || event?.system || !event?.message) return false;
+  const content = Buffer.from(event.message).toString("utf8");
+  return turnInput({ type: "SYSTEM_MESSAGE", source: "SYSTEM", content }, id, marker) === "request";
 }
 
 // Stop and interrupt must both see the native inputs ahead of the transcript.
@@ -180,9 +177,8 @@ export async function transcriptOnly(home: string, id: string) {
 export function ownsSlice(
   db: DatabaseSync,
   { conversationId, marker }: { conversationId: string; marker: string },
-  inputStep: number,
+  { inputStep, children, notices, systemInput }: InputSlice,
   through: number,
-  children?: ReadonlyMap<number, string>,
 ) {
   const rows = db
     .prepare(
@@ -191,43 +187,67 @@ export function ownsSlice(
     )
     .iterate(inputStep, through, inputStep, Buffer.from(marker));
   let found = false;
+  let matched = 0;
   for (const row of rows) {
-    if (row.idx === inputStep) found = true;
-    else {
-      if (row.step_type === 14 || !(row.payload instanceof Uint8Array)) return false;
-      if (Buffer.from(row.payload).includes("[codexhost:")) {
-        // SQLite can lead the log. Apply the same task rules only to native,
-        // completed system events addressed to this conversation.
-        if (typeof row.idx !== "number") return false;
-        const event = confirmedMessage(db, row.idx, "[Message] ");
-        if (!event?.task || event.recipient !== conversationId || !event.message) return false;
-        const content = Buffer.from(event.message).toString("utf8");
-        const update = turnInput(
-          { type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content },
-          conversationId,
-          marker,
-        );
-        if (typeof update !== "object" || event.sender !== conversationId + "/task-" + update.task)
-          return false;
-        continue;
-      }
-      const event = systemMessage(row.payload);
-      if (!event) return false;
-      if (event.peer) {
-        if (typeof row.idx !== "number") return false;
-        const header = children?.get(row.idx);
-        if (
-          !header ||
-          !confirmedPeer(db, row.idx, header) ||
-          !isId(event.sender) ||
-          !header.includes(" sender=" + event.sender + " ") ||
-          !spawnedHere(db, inputStep, row.idx, event.sender)
+    if (row.idx === inputStep) {
+      if (found || row.step_type !== (systemInput ? 101 : 14)) return false;
+      if (systemInput && !nativePrompt(row.payload, conversationId, marker)) return false;
+      found = true;
+      continue;
+    }
+    if (row.step_type === 14 || typeof row.idx !== "number") return false;
+    const notice = notices.get(row.idx);
+    if (notice === "reminder") {
+      if (!confirmedReminders(db, row.idx - 1, [row.idx])) return false;
+      matched++;
+      continue;
+    }
+    if (notice) {
+      if (
+        !confirmedTask(db, conversationId, row.idx, notice) &&
+        !(
+          notice.finished &&
+          !notice.cancelled &&
+          notice.task > inputStep &&
+          legacyTaskFinish(db, notice.task, row.idx)
         )
-          return false;
-      }
+      )
+        return false;
+      matched++;
+      continue;
+    }
+    if (!(row.payload instanceof Uint8Array)) return false;
+    if (Buffer.from(row.payload).includes("[codexhost:")) {
+      // A task result can quote source code before its log entry arrives.
+      const event = confirmedMessage(db, row.idx, "[Message] ");
+      if (!event?.task || event.recipient !== conversationId || !event.message) return false;
+      const content = Buffer.from(event.message).toString("utf8");
+      const update = turnInput(
+        { type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content },
+        conversationId,
+        marker,
+      );
+      if (typeof update !== "object" || event.sender !== conversationId + "/task-" + update.task)
+        return false;
+      continue;
+    }
+    const event = systemMessage(row.payload);
+    if (!event) return false;
+    if (event.peer) {
+      const header = children.get(row.idx);
+      if (
+        !header ||
+        !confirmedPeer(db, row.idx, header) ||
+        event.recipient !== conversationId ||
+        !isId(event.sender) ||
+        !header.includes(" sender=" + event.sender + " ") ||
+        !spawnedHere(db, inputStep, row.idx, event.sender)
+      )
+        return false;
+      matched++;
     }
   }
-  return found;
+  return found && matched === notices.size;
 }
 
 // The Hub accepts only a conversation id. Check ownership and termination in
@@ -235,16 +255,16 @@ export function ownsSlice(
 export async function latestInput(
   home: string,
   pending: { conversationId: string; marker: string; executorBoundary?: number },
-  inputStep: number,
-  children?: ReadonlyMap<number, string>,
+  turn: InputSlice,
 ) {
+  const { inputStep } = turn;
   if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
   const { conversationId } = pending;
   if (pending.executorBoundary === undefined && (await transcriptOnly(home, conversationId)))
     return true;
   const matched = await withConversation(home, conversationId, (db) => {
     db.exec("BEGIN");
-    if (!ownsSlice(db, pending, inputStep, Number.MAX_SAFE_INTEGER, children)) return false;
+    if (!ownsSlice(db, pending, turn, Number.MAX_SAFE_INTEGER)) return false;
     const row = db
       .prepare(
         "SELECT CASE WHEN length(data) <= 1048576 THEN data END AS data " +
@@ -259,8 +279,18 @@ export async function latestInput(
   return matched === true;
 }
 
-async function idleAt(home: string, id: string, step: number) {
+async function idleAt(
+  home: string,
+  id: string,
+  input: number,
+  step: number | undefined,
+  cancelled: boolean,
+) {
   const activity = await nativeActivity(home, id);
+  // Older profiles lack an activity index. A cancellation can still be
+  // confirmed by the exact executor, its input and the absence of active tools.
+  if (cancelled && activity === "unindexed") return true;
+  if (step === undefined) return false;
   if (activity === "missing") {
     // A fullyIdle Stop still needs a current independent idle check.
     const status = (await call(dataRoot(home), "/idle", { conversationId: id, step })) as {
@@ -268,7 +298,11 @@ async function idleAt(home: string, id: string, step: number) {
     };
     return status?.idle === true;
   }
-  return typeof activity === "object" && activity.count === step + 1;
+  return (
+    typeof activity === "object" &&
+    (activity.input === undefined || activity.input === null || activity.input === input) &&
+    (cancelled || activity.count === step + 1)
+  );
 }
 
 // App turns have no Host marker. Only split at a peer if Desktop records
@@ -315,22 +349,26 @@ export async function executorConfirms(
     afterStep: number;
     afterLines?: number;
   },
-  turn: {
-    inputStep: number;
+  turn: InputSlice & {
     nextInput?: number;
     peer?: string | undefined;
-    children?: ReadonlyMap<number, string>;
     plannerStep: number | undefined;
     reminders: number[];
     terminal: unknown;
+    last: number;
   },
-  reason: "cancelled" | "normal",
+  reason: "cancelled" | "normal" | "failed",
 ): Promise<boolean> {
-  const { conversationId, marker } = pending;
+  const { conversationId } = pending;
   const { inputStep, nextInput, plannerStep, reminders, peer } = turn;
   const first = pending.afterStep === -1 && !pending.afterLines;
   const before = pending.executorBoundary ?? (first ? -1 : undefined);
-  const tail = plannerStep === undefined ? undefined : plannerStep + reminders.length;
+  const tail =
+    reason !== "normal"
+      ? turn.last
+      : plannerStep === undefined
+        ? undefined
+        : plannerStep + reminders.length;
   if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
   if (nextInput !== undefined && (!Number.isSafeInteger(nextInput) || nextInput <= inputStep))
     return false;
@@ -339,7 +377,9 @@ export async function executorConfirms(
     return reason === "normal" && nextInput === undefined && transcriptOnly(home, conversationId);
   const confirmed = await withConversation(home, conversationId, (db) => {
     db.exec("BEGIN");
-    if (reason === "normal" && nextInput === undefined && blocksTurn(db, conversationId))
+    if (
+      blocksTurn(db, conversationId, nextInput === undefined ? undefined : [inputStep, nextInput])
+    )
       return false;
     // Desktop stores numeric step types: USER_INPUT (14), SYSTEM_MESSAGE
     // (101), PLANNER_RESPONSE (15). The database can lead the visible log.
@@ -349,11 +389,9 @@ export async function executorConfirms(
           "(SELECT max(idx) FROM steps) AS lastStep, " +
           "(SELECT min(idx) FROM steps WHERE idx > ? AND step_type = 14) AS nextUser, " +
           "(SELECT status FROM steps WHERE idx = ? AND step_type = 15) AS plannerStatus " +
-          "FROM executor_metadata WHERE idx > ? AND EXISTS " +
-          "(SELECT 1 FROM steps WHERE idx = ? AND step_type IN (14,101) AND instr(step_payload, ?) > 0) " +
-          "ORDER BY idx DESC",
+          "FROM executor_metadata WHERE idx > ? ORDER BY idx DESC",
       )
-      .iterate(inputStep, plannerStep ?? null, before, inputStep, Buffer.from(marker));
+      .iterate(inputStep, plannerStep ?? null, before);
     for (const row of rows) {
       if (!(row.data instanceof Uint8Array) || typeof row.lastStep !== "number") return false;
       const end = termination(row.data);
@@ -369,8 +407,28 @@ export async function executorConfirms(
       // The latest executor inside the matched input's slice is authoritative.
       if (nextInput !== undefined && end.lastStep >= nextInput) continue;
       if (typeof row.nextUser === "number" && end.lastStep >= row.nextUser) continue;
+      // Align both stores before accepting any outcome, including a cancel.
+      // A newer input in only one store can still be a replay or a rewrite.
+      if (
+        nextInput === undefined
+          ? row.nextUser !== null || end.lastStep !== row.lastStep
+          : boundary !== nextInput || end.lastStep !== nextInput - 1
+      )
+        return false;
+      if (!ownsSlice(db, pending, turn, end.lastStep)) return false;
       if (reason === "cancelled")
-        return end.reason === 2 && ownsSlice(db, pending, inputStep, end.lastStep, turn.children);
+        return end.reason === 2 && tail !== undefined && tail <= end.lastStep;
+      if (reason === "failed") {
+        // An earlier failure can be followed by a replay of the same input.
+        // A normal executor can only report failure at a failed planner.
+        const normal = end.reason === 4 || end.reason === 8;
+        return (
+          !!end.reason &&
+          end.reason !== 2 &&
+          (!normal || (turn.terminal === "ERROR" && row.plannerStatus === 7)) &&
+          end.lastStep === tail
+        );
+      }
       // NO_TOOL_CALL or TERMINAL_STEP_TYPE with the same planner DONE (3) or ERROR (7).
       // A subsequent input in both stores closes the slice even if the App
       // is now busy on that newer turn. Never skip past intervening work.
@@ -378,21 +436,18 @@ export async function executorConfirms(
         row.plannerStatus === (turn.terminal === "ERROR" ? 7 : 3) &&
         (end.reason === 4 || end.reason === 8) &&
         end.lastStep === tail &&
-        (nextInput === undefined
-          ? row.nextUser === null && end.lastStep === row.lastStep
-          : boundary === nextInput && end.lastStep === nextInput - 1) &&
         (!peer ||
           (nextInput !== undefined &&
             (row.nextUser === null ||
               (typeof row.nextUser === "number" && row.nextUser > nextInput)) &&
             confirmedPeer(db, nextInput, peer))) &&
         plannerStep !== undefined &&
-        confirmedReminders(db, plannerStep, reminders)
+        reminders.every((index, i) => index === plannerStep + i + 1)
       );
     }
     return false;
   });
   if (!confirmed) return false;
-  if (reason === "cancelled" || nextInput !== undefined) return true;
-  return tail !== undefined && idleAt(home, conversationId, tail).catch(() => false);
+  if (nextInput !== undefined) return true;
+  return idleAt(home, conversationId, inputStep, tail, reason === "cancelled").catch(() => false);
 }

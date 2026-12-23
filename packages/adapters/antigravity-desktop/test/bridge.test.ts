@@ -12,6 +12,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import type * as FileSystem from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
@@ -37,7 +38,7 @@ import { handleStop } from "../src/stop.js";
 // Simulate a Windows reader holding the registration open across an atomic replace.
 const locked = vi.hoisted(() => ({ directory: "", errors: [] as string[] }));
 vi.mock("node:fs/promises", async (original) => {
-  const fs = await original<typeof import("node:fs/promises")>();
+  const fs = await original<typeof FileSystem>();
   return {
     ...fs,
     async rename(from: string, to: string) {
@@ -2650,6 +2651,9 @@ async function checkMissingSummary(origin: "import" | "managed") {
     await save([...rows, tail, { type: "USER_INPUT", source: "USER_EXPLICIT", content: "later" }]);
     expect((await read()).ok).toBe(false);
     await save([...rows, tail]);
+    summary.hasActiveChildren = true;
+    expect((await read()).ok).toBe(false);
+    summary.hasActiveChildren = false;
     const resumed = await read();
     if (!resumed.ok) throw Error(resumed.error.message);
     expect(resumed.value.turns.at(-1)).toMatchObject({

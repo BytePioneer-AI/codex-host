@@ -20,7 +20,15 @@ function field(key: number, value: string | Buffer) {
   return Buffer.concat([Buffer.from([...varint(key * 8 + 2), ...varint(bytes.length)]), bytes]);
 }
 
-it.each(["agents", "command", "command update", "command first", "agent first"])(
+it.each([
+  "agents",
+  "command",
+  "command update",
+  "command retimed",
+  "late command",
+  "command first",
+  "agent first",
+])(
   "interrupts only the current turn and recovers without a second parent Stop (%s)",
   async (kind) => {
     const home = await realpath(await mkdtemp(join(tmpdir(), "desktop-stop-children-")));
@@ -96,7 +104,9 @@ it.each(["agents", "command", "command update", "command first", "agent first"])
       );
       db.prepare("INSERT INTO steps VALUES(0,14,3,NULL,?)").run(Buffer.from(marker));
       const mixed = kind === "command first" || kind === "agent first";
-      const commandOnly = kind === "command" || kind === "command update";
+      const late = kind === "late command";
+      const retimed = kind === "command retimed" || late;
+      const commandOnly = kind === "command" || kind === "command update" || retimed;
       const children =
         kind === "agents" ? [randomUUID(), randomUUID()] : mixed ? [randomUUID()] : [];
       const subs = children.map((key, i) => {
@@ -139,6 +149,7 @@ it.each(["agents", "command", "command update", "command first", "agent first"])
         );
         return {
           step_index: step,
+          ...(retimed ? { created_at: "2026-01-01T00:00:02Z" } : {}),
           type: "GENERIC",
           source: "MODEL",
           status: "RUNNING",
@@ -149,7 +160,13 @@ it.each(["agents", "command", "command update", "command first", "agent first"])
         log,
         [
           { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: marker },
-          ...(commandOnly ? [task(1, true), task(2, false)] : mixed ? [task(2, false)] : []),
+          ...(late
+            ? [task(1, true)]
+            : commandOnly
+              ? [task(1, true), task(2, false)]
+              : mixed
+                ? [task(2, false)]
+                : []),
           {
             step_index: 4,
             type: "PLANNER_RESPONSE",
@@ -157,6 +174,7 @@ it.each(["agents", "command", "command update", "command first", "agent first"])
             status: "DONE",
             content: "delegated",
           },
+          ...(late ? [task(2, false)] : []),
         ]
           .map((x) => JSON.stringify(x))
           .join("\n"),
@@ -201,7 +219,14 @@ it.each(["agents", "command", "command update", "command first", "agent first"])
       const update = (status: string) =>
         writeFile(
           log,
-          "\n" + JSON.stringify({ step_index: 2, type: "GENERIC", source: "MODEL", status }),
+          "\n" +
+            JSON.stringify({
+              step_index: 2,
+              type: "GENERIC",
+              source: "MODEL",
+              status,
+              ...(retimed ? { created_at: "2026-01-01T00:00:07Z" } : {}),
+            }),
           { flag: "a" },
         );
       if (mixed) {
@@ -270,7 +295,7 @@ it.each(["agents", "command", "command update", "command first", "agent first"])
         task(2, false);
         await expect(cancel()).resolves.toEqual(receipt);
         expect(sent).toEqual([{ cascadeId: id, stepIndices: [2] }]);
-        if (kind === "command update") await update("CANCELED");
+        if (kind === "command update" || retimed) await update("CANCELED");
         index.exec("UPDATE conversation_summaries SET not_fully_idle=0");
         await recheckStop(home, receipt);
         await expect(readFile(done)).rejects.toMatchObject({ code: "ENOENT" });

@@ -211,6 +211,17 @@ it("expands the clipped final reply after the same background command was cancel
   expect((await result(root, receipt, ""))?.reply).toBe(full.content);
 });
 
+it("expands the same clipped answer across a late command revision in either log", async () => {
+  const started = { ...background, created_at: "2026-01-01T00:00:01Z" };
+  const done = { ...started, status: "DONE", content: "private" };
+  await log(transcript, input, started, visible, done);
+  await log(complete, input, started, done, full);
+  expect.soft((await result(root, receipt, ""))?.reply).toBe(full.content);
+  await log(transcript, input, started, done, visible);
+  await log(complete, input, started, full, done);
+  expect((await result(root, receipt, ""))?.reply).toBe(full.content);
+});
+
 it("restores only public content from the matching marked answer without rewriting the receipt", async () => {
   expect((await result(root, receipt, ""))?.reply).toBe(clipped);
   await log(complete, input, notice, full);

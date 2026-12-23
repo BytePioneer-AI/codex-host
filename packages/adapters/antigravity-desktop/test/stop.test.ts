@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type * as FileSystem from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import { submission } from "../src/submission.js";
 // A Windows reader can hold either file open across receipt publication.
 const locked = vi.hoisted(() => ({ file: "" }));
 vi.mock("node:fs/promises", async (original) => {
-  const fs = await original<typeof import("node:fs/promises")>();
+  const fs = await original<typeof FileSystem>();
   return {
     ...fs,
     link: vi.fn(fs.link),
@@ -195,15 +196,26 @@ it("recovers only the server restart cancellation of the same failed request wit
       await checkBusy();
     }
     await steps(...original);
-    await Promise.all([recheck(), recheck()]);
-    expect(await result()).toEqual({
-      conversationId,
-      requestId,
-      status: "cancelled",
-      reply: "",
-      restartInputStep: 3,
-    });
-    expect(await readdir(dirname(pending))).toEqual([]);
+    for (const stored of [false, true]) {
+      if (stored) {
+        // The Hook can arrive before Desktop records the replay.
+        await rm(join(completed, requestId + ".json"));
+        await bind({ afterLines: 1, afterStep: 2, executorBoundary: 1 });
+        await writeFile(
+          join(dirname(pending), requestId + "." + conversationId + ".cancelled.stop"),
+          "marked",
+        );
+      }
+      await Promise.all([recheck(), recheck()]);
+      expect(await result()).toEqual({
+        conversationId,
+        requestId,
+        status: "cancelled",
+        reply: "",
+        restartInputStep: 3,
+      });
+      expect(await readdir(dirname(pending))).toEqual([]);
+    }
   } finally {
     db.close();
     index.close();

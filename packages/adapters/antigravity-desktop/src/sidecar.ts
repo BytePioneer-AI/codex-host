@@ -18,7 +18,8 @@ import {
 import { localHub, sendHubTurn, readMenu, type HubCall } from "./desktop-hub.js";
 import { discardAbandonedPreparations, publish, submission } from "./submission.js";
 import { hasSkillReference, type ConversationMetadata } from "./skills.js";
-import { executorBoundary, transcriptOnly } from "./cancel.js";
+import { executorBoundary } from "./cancel.js";
+import { transcriptOnly } from "./native-activity.js";
 import { activeInputStep, interrupt, finishBinding, recheckStop } from "./stop.js";
 import { answerQuestion, readQuestion, type NativeQuestion } from "./native-questions.js";
 import type { HostQuestionResponse } from "@codexhost/harness-adapter";

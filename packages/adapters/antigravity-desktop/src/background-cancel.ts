@@ -2,7 +2,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { Receipt } from "./bridge.js";
 import type { HubCall } from "./desktop-hub.js";
-import { ownsSlice, termination } from "./cancel.js";
+import { ownsSlice, termination, type InputSlice } from "./cancel.js";
 import { systemMessage } from "./native-messages.js";
 import { metadataFields } from "./desktop-fields.js";
 import { withConversation } from "./native-acceptance.js";
@@ -18,9 +18,7 @@ type Pending = Receipt & {
   afterStep: number;
   afterLines?: number;
 };
-type Turn = {
-  inputStep: number;
-  children: ReadonlyMap<number, string>;
+type Turn = InputSlice & {
   plannerStep: number | undefined;
   reminders: number[];
   commands: number[];
@@ -130,8 +128,8 @@ async function parentExecutor(
   return withConversation(home, id, (db) => {
     db.exec("BEGIN");
     if (
-      !ownsSlice(db, pending, turn.inputStep, Number.MAX_SAFE_INTEGER, turn.children) ||
-      hasBlockingWork(db, id, settled ? [] : turn.commands)
+      !ownsSlice(db, pending, turn, Number.MAX_SAFE_INTEGER) ||
+      hasBlockingWork(db, id, { stopping: settled ? [] : turn.commands })
     )
       return;
     let cancelled = false;
@@ -337,28 +335,29 @@ export async function interruptBackground(
   return true;
 }
 
-export async function backgroundCancelled(home: string, pending: Pending, turn: Turn, raw: string) {
+export async function backgroundOutcome(home: string, pending: Pending, turn: Turn, raw: string) {
   try {
     const stop = parse(raw);
-    if (
-      !stop ||
-      turn.plannerStep === undefined ||
-      stop.step !== turn.plannerStep + turn.reminders.length
-    )
-      return false;
+    if (!stop || turn.plannerStep === undefined) return;
+    const tail = turn.plannerStep + turn.reminders.length;
+    // A later answer has its own executor check. A pinned stop cannot
+    // cancel it and must not suppress its normal Stop.
+    if (stop.step < tail) return "superseded";
+    if (stop.step !== tail) return;
     const { step, trajectory, executor, targets, commands } = stop;
     const id = pending.conversationId;
     const ids = targets.map((t) => t.id);
-    if (!(await indexed(home, id, step, ids, true))) return false;
+    if (!(await indexed(home, id, step, ids, true))) return;
     let cancelled = false;
     for (const target of targets) {
       const state = await pinnedChild(home, id, target, false);
-      if (!state) return false;
+      if (!state) return;
       if (state.reason === 2) cancelled = true;
     }
     const state = await parentExecutor(home, pending, { ...turn, commands }, trajectory, ids, true);
-    return state?.executor === executor && (state.cancelled || cancelled);
+    if (state?.executor === executor)
+      return state.cancelled || cancelled ? "cancelled" : "finished";
   } catch {
-    return false;
+    return;
   }
 }

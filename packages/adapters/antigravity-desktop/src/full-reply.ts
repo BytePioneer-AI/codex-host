@@ -4,15 +4,9 @@ import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import type { Receipt } from "./bridge.js";
 import { dataRoot, transcriptPath } from "./paths.js";
-import {
-  backgroundTask,
-  finalPlanner,
-  noTools,
-  peerHeader,
-  turnInput,
-  sameStepRevision,
-} from "./transcript-step.js";
+import { finalPlanner, noTools, peerHeader, turnInput } from "./transcript-step.js";
 import { continuationNotice } from "./cancel.js";
+import { TranscriptTurn } from "./transcript-turn.js";
 
 type Step = Record<string, unknown>;
 type Answer = Step & { content: string };
@@ -32,16 +26,15 @@ function publicAnswer(step?: Step): step is Answer {
 // Stop owns settlement. During the existing history scan, keep only the
 // trailing answers separated by completion of this request's background tasks.
 export class ReplyTail {
-  readonly #tasks = new Set<number>();
-  readonly #parts: Answer[] = [];
+  readonly #candidates = new Map<number, Answer | { task: number }>();
+  #discardThrough = -1;
   readonly #marker: string;
   #closed: boolean;
-  #finishIndex = -1;
-  #updating = false;
 
   constructor(
     private readonly receipt: Receipt,
     private readonly input: Step,
+    private readonly events: TranscriptTurn,
   ) {
     this.#marker = "[codexhost:" + receipt.requestId + "]";
     this.#closed = turnInput(input, receipt.conversationId, this.#marker) !== "request";
@@ -55,75 +48,76 @@ export class ReplyTail {
       this.#closed = true;
       return;
     }
-    const last = this.#parts.at(-1);
     const index = Number(step.step_index);
-    if (
-      message?.finished &&
-      this.#tasks.delete(message.task) &&
-      last &&
-      !this.#updating &&
-      message.task < Number(last.step_index) &&
-      index > Number(last.step_index) &&
-      index > this.#finishIndex
-    ) {
-      this.#finishIndex = index;
+    if (index <= this.#discardThrough) return;
+    if (message?.finished && index > message.task) {
+      this.#candidates.set(index, { task: message.task });
       return;
     }
-    if (step.type === "GENERIC" && step.source === "MODEL") {
-      this.#tasks.delete(index);
-      if (
-        !step.error &&
-        index > Number(this.input.step_index) &&
-        backgroundTask(step, this.receipt.conversationId)
-      )
-        this.#tasks.add(index);
+    if (publicAnswer(step)) {
+      this.#candidates.set(index, step);
+      return;
     }
-    const follows = this.#finishIndex >= 0 && index > this.#finishIndex;
-    // Desktop can revise a DONE step, including its text and usage. Retain
-    // the earlier reports, but don't publish a revision still streaming.
-    const updates = last !== undefined && sameStepRevision(last, step);
     if (
-      (follows || updates) &&
       step.type === "PLANNER_RESPONSE" &&
       step.source === "MODEL" &&
       step.status === "RUNNING" &&
       !step.error &&
       noTools(step)
     ) {
-      this.#updating = updates;
+      this.#candidates.delete(index);
       return;
     }
-    this.#updating = false;
-    const answer = publicAnswer(step);
-    if (updates && answer) {
-      this.#parts[this.#parts.length - 1] = step;
-      return;
+    // Discard drafts before a new tool call, progress update or error.
+    this.#discardThrough = index;
+    for (const n of this.#candidates.keys()) if (n <= index) this.#candidates.delete(n);
+  }
+
+  // Completion can arrive after its supplement. Only consecutive public
+  // answers linked by a matching task finish belong to the same reply.
+  get parts() {
+    const parts: Answer[] = [];
+    let finished = false;
+    const included = new Set<number>();
+    for (const [, entry] of [...this.#candidates].sort(([a], [b]) => a - b)) {
+      if ("content" in entry) {
+        if (!finished) parts.length = 0;
+        parts.push(entry);
+        finished = false;
+      } else if (
+        this.events.ownsCommand(entry.task) &&
+        !included.has(entry.task) &&
+        entry.task < Number(parts.at(-1)?.step_index)
+      ) {
+        included.add(entry.task);
+        finished = true;
+      } else {
+        parts.length = 0;
+        finished = false;
+      }
     }
-    if (!follows || !answer) this.#parts.length = 0;
-    this.#finishIndex = -1;
-    if (answer) this.#parts.push(step);
+    return finished ? [] : parts;
   }
 
   async previous(home: string, reply: string) {
-    if (this.#parts.length < 2 || this.#finishIndex >= 0 || this.#updating) return;
+    const parts = this.parts;
+    if (parts.length < 2) return;
     const path = transcriptPath(home, this.receipt.conversationId);
-    const full = this.#parts.some(clipped)
+    const full = parts.some(clipped)
       ? await answer(home, join(dirname(path), "transcript_full.jsonl"), this.receipt).catch(
           () => undefined,
         )
       : undefined;
-    const last = this.#parts.at(-1)!;
+    const last = parts.at(-1)!;
     const aligned =
       full &&
-      full.tail.#parts.length === this.#parts.length &&
+      full.parts.length === parts.length &&
       sameStep(last, full.final) &&
       (last.content === full.final.content ||
         expand(this.input, last, full.input, full.final) === full.final.content);
     if (last.content !== reply && (!aligned || full.final.content !== reply)) return;
-    return this.#parts.slice(0, -1).map((step, i) => {
-      const restored = aligned
-        ? expand(this.input, step, full.input, full.tail.#parts[i]!)
-        : undefined;
+    return parts.slice(0, -1).map((step, i) => {
+      const restored = aligned ? expand(this.input, step, full.input, full.parts[i]!) : undefined;
       return restored ?? step.content;
     });
   }
@@ -138,7 +132,7 @@ async function answer(home: string, path: string, { conversationId, requestId }:
   const marker = `[codexhost:${requestId}]`;
   let input: Step | undefined;
   let tail: ReplyTail | undefined;
-  let final: Step | undefined;
+  let events: TranscriptTurn | undefined;
   try {
     for await (const line of lines) {
       if (!line.trim()) continue;
@@ -148,10 +142,15 @@ async function answer(home: string, path: string, { conversationId, requestId }:
       if (message === "request") {
         if (input) return;
         input = step;
-        tail = new ReplyTail({ conversationId, requestId }, step);
+        events = new TranscriptTurn(conversationId, Number(step.step_index));
+        tail = new ReplyTail({ conversationId, requestId }, step, events);
         continue;
       }
-      if (!input || message === "reminder") continue;
+      if (!input || !events) continue;
+      if (message === "reminder") {
+        events.reminder(Number(step.step_index));
+        continue;
+      }
       if (message === "boundary") {
         const peer = peerHeader(step);
         const notice =
@@ -166,14 +165,20 @@ async function answer(home: string, path: string, { conversationId, requestId }:
         if (!notice) break;
         if (notice === "system") continue;
       }
+      if (message) {
+        if (
+          !events.wake(Number(step.step_index), typeof message === "object" ? message : undefined)
+        )
+          continue;
+      } else if (!events.observe(step)) continue;
       tail?.push(step);
-      final = step;
     }
   } finally {
     lines.close();
     stream.destroy();
   }
-  if (input && tail && publicAnswer(final)) return { input, final, tail };
+  const final = events?.head;
+  if (input && tail && publicAnswer(final)) return { input, final, parts: tail.parts };
 }
 
 function clipped(step: Step) {

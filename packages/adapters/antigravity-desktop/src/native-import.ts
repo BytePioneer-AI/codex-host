@@ -14,19 +14,18 @@ import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { metadataFields } from "./desktop-fields.js";
 import { withConversation } from "./native-acceptance.js";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
-import { nativeActivity, running } from "./native-activity.js";
+import { missingConversation, nativeActivity, running } from "./native-activity.js";
 import { legacyTurn } from "./legacy-turn.js";
 import { result } from "./receipt.js";
 import { restartError, restartPrompt } from "./native-recovery.js";
 import { ReplyTail } from "./full-reply.js";
 import { boundAnswer, pendingTurn, recheckStop } from "./stop.js";
 import { storedSession, savedPrompts } from "./submission.js";
-import { TranscriptWork } from "./native-tools.js";
+import { TranscriptTurn } from "./transcript-turn.js";
 import { TurnUsage } from "./turn-usage.js";
 import { toolNames } from "./tool-calls.js";
 import {
   finalPlanner,
-  pendingStep,
   matchesInput,
   peerHeader,
   requestMarkerId,
@@ -37,7 +36,6 @@ import {
 import {
   boundTrajectory,
   executorConfirms,
-  missingConversation,
   continuationNotice,
   peerAfterAnswer,
 } from "./cancel.js";
@@ -391,8 +389,6 @@ async function readHistory(
     let tail: ReplyTail | undefined;
     let inputStep = -1;
     let firstInput = -1;
-    let planner = -1;
-    const reminders: number[] = [];
     let hiddenPeer = false;
     let pending: "input" | "active" | undefined;
     let afterLines = 0;
@@ -407,7 +403,7 @@ async function readHistory(
     const occurrences = new Map<string, number>();
     let prompts: Awaited<ReturnType<typeof savedPrompts>> | undefined;
     let freshTools = toolNames();
-    let work = new TranscriptWork(id);
+    let events = new TranscriptTurn(id, -1);
     let usage = new TurnUsage();
     async function finishTurn() {
       if (!turn) return;
@@ -440,7 +436,7 @@ async function readHistory(
               turnSteps.clear();
               turnSteps.add(inputStep);
             }
-            planner = -1;
+            events = new TranscriptTurn(id, inputStep);
             retry = undefined;
             continue;
           }
@@ -466,20 +462,9 @@ async function readHistory(
           afterStep = s.step_index;
           turnSteps.add(s.step_index);
         }
-        tail?.push(s);
-        // A later planner can report progress while an earlier tool is
-        // waiting. Preserve unfinished tools across those planner messages.
-        if (
-          snapshot &&
-          turn &&
-          !hasReceipt &&
-          !user &&
-          s.type !== "PLANNER_RESPONSE" &&
-          s.type !== "SYSTEM_MESSAGE"
-        )
-          work.observe(s, s.step_index);
-        if (sdkReminder(s) && planner >= 0) {
-          reminders.push(s.step_index);
+        if (sdkReminder(s)) {
+          events.reminder(s.step_index);
+          if (snapshot) afterStep = events.last;
           continue;
         }
         if (system || user) {
@@ -500,8 +485,8 @@ async function readHistory(
             if (notice === "system") continue;
             if (notice === "child" && turn) {
               usage.wake();
-              planner = -1;
-              reminders.length = 0;
+              events.wake(s.step_index);
+              tail = undefined;
               if (!hasReceipt) {
                 pending = "active";
                 turn.reply = "";
@@ -514,7 +499,15 @@ async function readHistory(
                 turn &&
                 !hasReceipt &&
                 (pending ||
-                  !(await peerAfterAnswer(home, id, s.step_index, peer, planner, reminders)))
+                  (await events.pending(home)).blocked ||
+                  !(await peerAfterAnswer(
+                    home,
+                    id,
+                    s.step_index,
+                    peer,
+                    Number(events.head?.step_index),
+                    events.reminders,
+                  )))
               )
                 throw busy();
               // Keep the preceding answer and usage separate. Peer work
@@ -523,21 +516,27 @@ async function readHistory(
               if (turn) turn.incompleteUsage = true;
               turn = undefined;
               hiddenPeer = true;
+              events = new TranscriptTurn(id, s.step_index);
               pending = "active";
               continue;
             }
             // A task can wake the planner again after an apparent final answer.
             if (taskNotification(s, id)) {
-              if (hiddenPeer) pending = "active";
               const update = taskUpdate(s, id);
+              const woke = events.wake(s.step_index, update);
+              if (snapshot) afterStep = events.last;
+              if (!woke) continue;
+              if (events.conflicted) tail = undefined;
+              else tail?.push(s);
+              if (events.head) continue;
+              if (hiddenPeer) pending = "active";
               if (turn && update) usage.wake();
               if (turn && !hasReceipt) {
-                if (update) work.notice(update, s.step_index);
                 pending = "active";
                 turn.reply = "";
                 turn.status = "failed";
               }
-            }
+            } else tail?.push(s);
             // An unpaired request's output must not be attributed to the previous turn.
             if (key) {
               await finishTurn();
@@ -553,12 +552,10 @@ async function readHistory(
             continue;
           }
           await finishTurn();
-          work = new TranscriptWork(id);
+          events = new TranscriptTurn(id, s.step_index);
           hiddenPeer = false;
           inputStep = s.step_index;
           if (!turns.length) firstInput = inputStep;
-          planner = -1;
-          reminders.length = 0;
           // A clipped prefix may contain an earlier occurrence of any restarted index.
           // A leading planner can fill the apparent step span without its original input.
           if (mode === "align" && firstStep > 0 && segmentStart > 0 && !key) throw busy();
@@ -585,7 +582,7 @@ async function readHistory(
             if (prompt) retry = { marker: token, text: prompt, errors: 0, span: stepSpan };
           }
           if (hasReceipt && receipt?.status === "succeeded")
-            tail = new ReplyTail({ conversationId: id, requestId: base }, s);
+            tail = new ReplyTail({ conversationId: id, requestId: base }, s, events);
           pending = hasReceipt ? undefined : "input";
           // Native skill items can expand to a different string in the App log.
           if (hasReceipt) {
@@ -604,35 +601,29 @@ async function readHistory(
             text: text.trim() ? text : s.media?.length ? "[Attachment]" : "[Empty message]",
           };
           turns.push(turn);
-        } else if (hiddenPeer) {
-          if (s.type === "PLANNER_RESPONSE" && s.source === "MODEL")
-            pending =
-              s.status === "CANCELED" || s.status === "ERROR" || finalPlanner(s)
-                ? undefined
-                : "active";
-          else if (s.type === "TOOL_RESULT" || pendingStep(s)) pending = "active";
-          else if (s.type === "ERROR_MESSAGE") pending = undefined;
-        } else if (turn && s.type === "PLANNER_RESPONSE" && s.source === "MODEL") {
-          planner = s.step_index;
-          reminders.length = 0;
-          for (const name of freshTools(s.step_index, s.tool_calls)) (turn.tools ??= []).push(name);
-          usage.planner(s);
-          if (hasReceipt) continue;
-          // A planner message before a tool result is progress, not a final answer.
-          pending =
-            s.status === "CANCELED" || s.status === "ERROR" || finalPlanner(s)
-              ? undefined
-              : "active";
-          turn.reply = finalPlanner(s) ? raw : "";
-          turn.status = s.status === "CANCELED" ? "cancelled" : turn.reply ? "succeeded" : "failed";
-        } else if (
-          turn &&
-          !hasReceipt &&
-          (s.type === "ERROR_MESSAGE" || s.type === "TOOL_RESULT" || pendingStep(s))
-        ) {
-          pending = s.type === "ERROR_MESSAGE" ? undefined : "active";
-          turn.status = "failed";
-          turn.reply = "";
+        } else if (turn || hiddenPeer) {
+          const accepted = events.observe(s);
+          if (snapshot) afterStep = events.last;
+          if (turn && s.type === "PLANNER_RESPONSE" && s.source === "MODEL") {
+            for (const name of freshTools(s.step_index, s.tool_calls))
+              (turn.tools ??= []).push(name);
+            usage.planner(s);
+          }
+          if (events.conflicted) tail = undefined;
+          else if (accepted) tail?.push(s);
+          if (turn && hasReceipt) continue;
+          pending = events.progress;
+          if (turn) {
+            const head = events.head;
+            turn.reply =
+              head && finalPlanner(head) && typeof head.content === "string" ? head.content : "";
+            turn.status =
+              head?.status === "CANCELED" && head.type === "PLANNER_RESPONSE"
+                ? "cancelled"
+                : turn.reply
+                  ? "succeeded"
+                  : "failed";
+          }
         }
       }
     } finally {
@@ -673,7 +664,7 @@ async function readHistory(
       // A marker alone can also occur in an imported, transcript-only profile.
       if (
         (await pendingTurn(home, { conversationId: id, requestId: turn.requestId })) ||
-        (await work.pending(home)).blocked
+        (await events.pending(home)).blocked
       )
         pending = "active";
     }

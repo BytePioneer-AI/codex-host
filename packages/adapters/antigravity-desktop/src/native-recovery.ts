@@ -2,24 +2,17 @@ import { createReadStream } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { relative } from "node:path";
 import { createInterface } from "node:readline";
+import type { DatabaseSync } from "node:sqlite";
 import { readStableFiles } from "@codexhost/harness-adapter/session-import";
 import { termination } from "./cancel.js";
 import { confirmedTask, systemMessage } from "./native-messages.js";
 import { nativeActivity } from "./native-activity.js";
 import { metadataFields } from "./desktop-fields.js";
 import { withConversation } from "./native-acceptance.js";
-import { hasBlockingWork, TranscriptWork } from "./native-tools.js";
+import { hasBlockingWork, commandStatus } from "./native-tools.js";
+import { TranscriptTurn } from "./transcript-turn.js";
 import { isId, transcriptPath } from "./paths.js";
-import {
-  hasMarker,
-  peerHeader,
-  turnInput,
-  type TaskUpdate,
-  finalPlanner,
-  pendingStep,
-  sameStepRevision,
-  noTools,
-} from "./transcript-step.js";
+import { hasMarker, peerHeader, turnInput } from "./transcript-step.js";
 
 type Step = Record<string, unknown>;
 type Pending = {
@@ -87,13 +80,9 @@ async function terminalSlice(
   let position = 0;
   let text: string | undefined;
   let errors = 0;
-  let tail = input;
+  const turn = new TranscriptTurn(id, input);
   let repeated = false;
   let message: string | undefined;
-  let planner: Step | undefined;
-  const notices = new Map<number, "reminder" | TaskUpdate>();
-  const work = new TranscriptWork(id);
-  let lastTool: Step | undefined;
   try {
     for await (const line of lines) {
       if (!line.trim() || ++position <= afterLines) continue;
@@ -114,46 +103,26 @@ async function terminalSlice(
         if (errors && step.step_index === input && restartPrompt(step, marker) === text)
           repeated = true;
         else if (
-          tail === input &&
+          turn.last === input &&
           step.step_index === input + errors + 1 &&
           restartError(step) === (errors ? "notice" : "planner")
         )
           errors++;
         else {
           if (errors || typeof step.type !== "string" || step.type === "USER_INPUT") return;
-          const answer =
-            finalPlanner(step) ||
-            (step.type === "PLANNER_RESPONSE" &&
-              step.source === "MODEL" &&
-              step.status === "RUNNING" &&
-              !step.error &&
-              noTools(step));
-          if (step.step_index === tail + 1) tail++;
-          else {
-            const previous = answer ? planner : lastTool;
-            if (step.step_index !== tail || !previous || !sameStepRevision(previous, step)) return;
-          }
-          lastTool = undefined;
           if (step.type === "SYSTEM_MESSAGE") {
+            const index = step.step_index;
             const update = turnInput(step, id, marker);
+            if (typeof index !== "number" || !Number.isSafeInteger(index)) return;
             if (update === "reminder") {
-              notices.set(tail, update);
-              continue;
+              turn.reminder(index);
+            } else {
+              if (typeof update !== "object" || update.task <= input || update.task >= index)
+                return;
+              turn.wake(index, update);
             }
-            if (typeof update !== "object" || update.task <= input || update.task >= tail) return;
-            notices.set(tail, update);
-            work.notice(update, tail);
-          }
-          if (pendingStep(step)) {
-            if (step.type !== "PLANNER_RESPONSE") lastTool = step;
-          } else if (
-            step.status !== "DONE" &&
-            step.status !== "CANCELED" &&
-            step.status !== "ERROR"
-          )
-            return;
-          work.observe(step, tail);
-          planner = answer ? step : undefined;
+          } else turn.observe(step);
+          if (turn.conflicted) return;
         }
       } else {
         const header = peerHeader(step);
@@ -164,16 +133,16 @@ async function terminalSlice(
         if (!message.startsWith(header + restart)) return;
       }
     }
-    if (!text || (message ? last !== input + 1 : errors || tail !== last)) return;
-    const reply =
-      planner &&
-      finalPlanner(planner) &&
-      !(await work.pending(home)).blocked &&
-      typeof planner.content === "string" &&
-      planner.content.trim()
-        ? planner.content
-        : undefined;
-    return { text, message, reply, notices, planner: planner?.step_index };
+    if (!text || !turn.contiguous || (message ? last !== input + 1 : errors || turn.last !== last))
+      return;
+    const snapshot = await turn.snapshot(home);
+    return {
+      text,
+      message,
+      reply: snapshot.reply?.trim() ? snapshot.reply : undefined,
+      turn,
+      planner: snapshot.plannerStep,
+    };
   } finally {
     lines.close();
     stream.destroy();
@@ -193,6 +162,55 @@ async function idleTail(home: string, id: string) {
     count > input
   )
     return { last: count - 1, input };
+}
+
+// A task can wake the same input after an idle planner. Every additional
+// executor must start immediately after the previous planner at a verified
+// task notification. The caller also checks every native message envelope.
+function terminalExecutor(
+  db: DatabaseSync,
+  id: string,
+  turn: TranscriptTurn,
+  before: number | undefined,
+  last: number,
+) {
+  const rows = db
+    .prepare(
+      "SELECT idx, CASE WHEN length(data)<=1048576 THEN data END AS data " +
+        "FROM executor_metadata WHERE idx>? ORDER BY idx LIMIT ?",
+    )
+    .iterate(before ?? -1, turn.notices.size + 2);
+  let index = before;
+  let end: ReturnType<typeof termination>;
+  for (const row of rows) {
+    if (
+      typeof row.idx !== "number" ||
+      !(row.data instanceof Uint8Array) ||
+      (index === undefined ? row.idx !== 0 && row.idx !== 1 : row.idx !== index + 1)
+    )
+      return;
+    if (end) {
+      const wake = turn.notices.get(end.lastStep + 1);
+      const planner = turn.plannerAt(end.lastStep);
+      if (
+        (end.reason !== 4 && end.reason !== 8) ||
+        !wake ||
+        wake === "reminder" ||
+        planner === undefined ||
+        wake.task >= planner ||
+        !turn.ownsCommand(wake.task) ||
+        !db.prepare("SELECT 1 FROM steps WHERE idx=? AND step_type=15 AND status=3").get(planner) ||
+        commandStatus(db, id, wake.task) !== (wake.cancelled ? 6 : 3)
+      )
+        return;
+    }
+    const next = termination(row.data);
+    if (!next || !next.reason || next.lastStep > last || (end && next.lastStep <= end.lastStep + 1))
+      return;
+    index = row.idx;
+    end = next;
+  }
+  return end?.lastStep === last ? end : undefined;
 }
 
 // Recover only the same native invocation. A timeout, a quiet transcript
@@ -227,23 +245,8 @@ export async function missedStop(home: string, pending: Pending) {
     if (!log) return;
     const result = await withConversation(home, id, (db) => {
       db.exec("BEGIN");
-      const executions = db
-        .prepare(
-          "SELECT idx, CASE WHEN length(data)<=1048576 THEN data END AS data FROM executor_metadata WHERE idx>? LIMIT 2",
-        )
-        .all(executorBoundary ?? -1);
-      const row = executions[0];
-      if (
-        executions.length !== 1 ||
-        !row ||
-        (executorBoundary === undefined
-          ? row.idx !== 0 && row.idx !== 1
-          : row.idx !== executorBoundary + 1) ||
-        !(row.data instanceof Uint8Array)
-      )
-        return;
-      const end = termination(row.data);
-      if (!end || end.lastStep !== last || hasBlockingWork(db, id)) return;
+      const end = terminalExecutor(db, id, log.turn, executorBoundary, last);
+      if (!end || hasBlockingWork(db, id)) return;
       const cancelled = end.reason === 2;
       if (!cancelled) {
         if ((end.reason !== 4 && end.reason !== 8) || !log.reply || log.message) return;
@@ -265,7 +268,7 @@ export async function missedStop(home: string, pending: Pending) {
             "CASE WHEN length(step_payload)<=1048576 THEN step_payload END AS payload FROM steps " +
             "WHERE step_type IN (14,101) AND (idx>=? OR instr(step_payload,?)>0) ORDER BY idx LIMIT ?",
         )
-        .all(input, Buffer.from(marker), log.notices.size + 3);
+        .all(input, Buffer.from(marker), log.turn.notices.size + 3);
       const [user, system] = rows;
       if (
         user?.idx !== input ||
@@ -280,7 +283,7 @@ export async function missedStop(home: string, pending: Pending) {
       const text = request && metadataFields(request, [2], true)?.get(2);
       if (!text || prompt(Buffer.from(text).toString("utf8"), marker) !== log.text) return;
       if (!log.message) {
-        if (rows.length !== log.notices.size + 1) return;
+        if (rows.length !== log.turn.notices.size + 1) return;
         for (const row of rows.slice(1)) {
           if (
             row.step_type !== 101 ||
@@ -289,7 +292,7 @@ export async function missedStop(home: string, pending: Pending) {
             !(row.metadata instanceof Uint8Array)
           )
             return;
-          const expected = log.notices.get(row.idx);
+          const expected = log.turn.notices.get(row.idx);
           const source = metadataFields(row.metadata, [3])?.get(3);
           if (expected === "reminder") {
             if (

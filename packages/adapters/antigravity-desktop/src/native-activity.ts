@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { optionalLstat } from "@codexhost/harness-adapter/session-import";
 
@@ -64,4 +64,25 @@ export async function nativeActivity(home: string, id: string) {
   } finally {
     db.close();
   }
+}
+
+async function absent(path: string) {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+export function missingConversation(home: string, id: string) {
+  return absent(join(home, ".gemini", "antigravity", "conversations", id + ".db"));
+}
+
+// Legacy transcript-only profiles have no independent native executor evidence.
+export async function transcriptOnly(home: string, id: string) {
+  return (
+    (await missingConversation(home, id)) &&
+    absent(join(home, ".gemini", "antigravity", "conversation_summaries.db"))
+  );
 }

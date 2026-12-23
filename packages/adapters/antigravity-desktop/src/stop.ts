@@ -5,27 +5,19 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { readStableFiles } from "@codexhost/harness-adapter/session-import";
 import type { Receipt } from "./bridge.js";
-import {
-  continuationNotice,
-  executorConfirms,
-  latestInput,
-  missingConversation,
-  transcriptOnly,
-} from "./cancel.js";
-import { TranscriptWork } from "./native-tools.js";
+import { continuationNotice, executorConfirms, latestInput } from "./cancel.js";
+import { missingConversation, transcriptOnly } from "./native-activity.js";
+import { TranscriptTurn } from "./transcript-turn.js";
 import { confirmedTask } from "./native-messages.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { missedStop } from "./native-recovery.js";
 import { relocatedInput, withConversation } from "./native-acceptance.js";
 import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
-import { finalPlanner, noTools, hasMarker, peerHeader, turnInput } from "./transcript-step.js";
-import {
-  backgroundStopPath,
-  backgroundCancelled,
-  interruptBackground,
-} from "./background-cancel.js";
+import { hasMarker, peerHeader, turnInput } from "./transcript-step.js";
+import { backgroundStopPath, backgroundOutcome, interruptBackground } from "./background-cancel.js";
 import type { HubCall } from "./desktop-hub.js";
 import { failure } from "./pipe.js";
 
@@ -187,167 +179,99 @@ async function findPending(
   }
 }
 
-async function readTurn(path: string, pending: Pending, home: string) {
+async function readTurn(
+  path: string,
+  pending: Pending,
+  home: string,
+  purpose: "settle" | "control" = "settle",
+) {
   if (relative(path, await realpath(path))) return;
-  const input = createReadStream(path, { encoding: "utf8" });
-  const lines = createInterface({ input, crlfDelay: Infinity });
-  let position = 0;
-  let matched = false;
-  let inputStep = -1;
-  const children = new Map<number, string>();
-  let plannerStep: number | undefined;
-  const reminders: number[] = [];
-  // Only a completed planner without tools can produce a reply, including empty text.
-  let reply: string | undefined;
-  let terminal: unknown;
-  let awaitingToolReply = false;
-  const work = new TranscriptWork(pending.conversationId);
-  let waitingPlanner: { step: number; commands: number[] } | undefined;
-  try {
-    for await (const line of lines) {
-      if (!line.trim()) continue;
-      const step: unknown = JSON.parse(line);
-      if (!record(step) || typeof step.step_index !== "number") return;
-      position++;
-      if (pending.afterLines === undefined) {
-        if (step.step_index <= pending.afterStep) continue;
-      } else if (
-        !matched &&
-        position <= pending.afterLines &&
-        (!line.includes(pending.marker) ||
-          !(await relocatedInput(home, pending.conversationId, pending.marker, step, pending)))
-      )
-        continue;
-      const message = turnInput(step, pending.conversationId, pending.marker);
-      if (message) {
-        if (matched) {
-          if (message === "reminder") {
-            if (plannerStep !== undefined || waitingPlanner !== undefined)
-              reminders.push(step.step_index);
+  return readStableFiles([path], async ([info]) => {
+    if (!info?.isFile()) return;
+    const input = createReadStream(path, { encoding: "utf8" });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    const children = new Map<number, string>();
+    const { conversationId, marker } = pending;
+    let position = 0;
+    let turn: TranscriptTurn | undefined;
+    let systemInput = false;
+    let boundary: { nextInput?: number; repeatedMarker?: boolean; peer?: string | undefined } = {};
+    try {
+      for await (const line of lines) {
+        if (!line.trim()) continue;
+        const step: unknown = JSON.parse(line);
+        if (
+          !record(step) ||
+          typeof step.step_index !== "number" ||
+          !Number.isSafeInteger(step.step_index) ||
+          step.step_index < 0
+        )
+          return;
+        const index = step.step_index;
+        position++;
+        if (pending.afterLines === undefined) {
+          if (index <= pending.afterStep) continue;
+        } else if (
+          !turn &&
+          position <= pending.afterLines &&
+          (!line.includes(marker) ||
+            !(await relocatedInput(home, conversationId, marker, step, pending)))
+        )
+          continue;
+        const message = turnInput(step, conversationId, marker);
+        if (!turn) {
+          if (message === "request") {
+            turn = new TranscriptTurn(conversationId, index);
+            systemInput = step.type === "SYSTEM_MESSAGE";
+          }
+        } else if (!message) {
+          turn.observe(step);
+        } else if (message === "reminder") {
+          turn.reminder(index);
+        } else if (typeof message === "object") {
+          if (
+            message.cancelled &&
+            !(await withConversation(home, conversationId, (db) =>
+              confirmedTask(db, conversationId, index, message),
+            ))
+          )
+            return;
+          turn.wake(index, message);
+        } else {
+          const peer = peerHeader(step);
+          const kind =
+            peer && (await continuationNotice(home, conversationId, turn.inputStep, index, peer));
+          if (kind === "system") continue;
+          if (peer && kind === "child") {
+            children.set(index, peer);
+            turn.wake(index);
             continue;
           }
-          if (typeof message === "string") {
-            // A later App input closes the previous transcript slice. It must
-            // never make the new request a target for the old interrupt.
-            const peer = peerHeader(step);
-            const notice =
-              peer &&
-              (await continuationNotice(
-                home,
-                pending.conversationId,
-                inputStep,
-                step.step_index,
-                peer,
-              ));
-            if (notice === "system") continue;
-            if (peer && notice === "child") {
-              children.set(step.step_index, peer);
-              waitingPlanner = undefined;
-              plannerStep = undefined;
-              reply = undefined;
-              terminal = undefined;
-              reminders.length = 0;
-              continue;
-            }
-            if (peer || (step.type === "USER_INPUT" && step.source === "USER_EXPLICIT"))
-              return {
-                reply,
-                terminal,
-                inputStep,
-                children,
-                plannerStep,
-                reminders,
-                nextInput: step.step_index,
-                repeatedMarker:
-                  typeof step.content === "string" && step.content.includes(pending.marker),
-                peer,
-              };
-            return;
-          }
-          if (message.cancelled) {
-            const { conversationId } = pending;
-            const index = step.step_index;
-            if (
-              !(await withConversation(home, conversationId, (db) =>
-                confirmedTask(db, conversationId, index, message),
-              ))
-            )
-              return;
-          }
-          work.notice(message, step.step_index);
-          reply = undefined;
-          terminal = undefined;
-          plannerStep = undefined;
-          waitingPlanner = undefined;
-          reminders.length = 0;
-          continue;
+          // A later App input closes the slice, including for cancellation.
+          if (!peer && (step.type !== "USER_INPUT" || step.source !== "USER_EXPLICIT")) return;
+          boundary = {
+            nextInput: index,
+            peer,
+            repeatedMarker: typeof step.content === "string" && step.content.includes(marker),
+          };
+          break;
         }
-        matched = message === "request";
-        reply = undefined;
-        terminal = undefined;
-        awaitingToolReply = false;
-        inputStep = step.step_index;
-      } else if (matched) {
-        // A terminal update for an earlier command can be appended after the
-        // idle planner. Keep its boundary for native cancellation checks.
-        if (
-          waitingPlanner?.commands.includes(step.step_index) &&
-          step.step_index < waitingPlanner.step &&
-          step.type === "GENERIC" &&
-          step.source === "MODEL" &&
-          (step.status === "CANCELED" || step.status === "DONE")
-        ) {
-          waitingPlanner.commands = waitingPlanner.commands.filter((i) => i !== step.step_index);
-          work.observe(step, step.step_index);
-          continue;
-        }
-        reminders.length = 0;
-        const planner = step.type === "PLANNER_RESPONSE" && step.source === "MODEL";
-        work.observe(step, step.step_index);
-        // DONE can close a tool request before the planner has written its final text.
-        if (planner) awaitingToolReply = !noTools(step);
-        waitingPlanner = undefined;
-        // Tool steps (including RUN_COMMAND) can fail or be cancelled while
-        // the planner is still active. Only a fully idle Stop can close a
-        // transcript with no final text and no outstanding tool request.
-        terminal =
-          planner || step.type === "ERROR_MESSAGE" || step.status === "DONE"
-            ? step.status
-            : undefined;
-        if (terminal === "DONE") {
-          const pendingWork = await work.pending(home);
-          if (awaitingToolReply || pendingWork.blocked) terminal = undefined;
-          // The idle executor may still own regular commands. Never target a daemon.
-          if (finalPlanner(step) && pendingWork.commands.length)
-            waitingPlanner = { step: step.step_index, commands: pendingWork.commands };
-        }
-        plannerStep =
-          (finalPlanner(step) && terminal === "DONE") ||
-          (planner && !awaitingToolReply && terminal === "ERROR")
-            ? step.step_index
-            : undefined;
-        reply =
-          plannerStep !== undefined && terminal === "DONE"
-            ? typeof step.content === "string"
-              ? step.content
-              : ""
-            : undefined;
       }
+    } finally {
+      lines.close();
+      input.destroy();
     }
-  } finally {
-    lines.close();
-    input.destroy();
-  }
-  if (matched)
-    return {
-      reply,
-      terminal,
-      inputStep,
-      children,
-      plannerStep,
-      reminders,
-      waitingPlanner,
-    };
+    if (!turn) return;
+    const snapshot = await turn.snapshot(home);
+    // Conflicting content cannot settle a request. The native input can
+    // still identify a question or interrupt, subject to latestInput below.
+    if (
+      snapshot.conflicted &&
+      (purpose !== "control" || (await missingConversation(home, conversationId)))
+    )
+      return;
+    return { ...snapshot, systemInput, notices: turn.notices, children, ...boundary };
+  });
 }
 
 // The Hub targets an entire conversation. Require the request's own native
@@ -362,14 +286,17 @@ async function interruptState(home: string, receipt: Receipt) {
     if (pause) await delay(pause);
     const pending = await binding(path, requestId);
     if (pending?.conversationId !== conversationId) return false;
-    const turn = await readTurn(transcriptPath(home, conversationId), pending, home).catch(
-      () => undefined,
-    );
+    const turn = await readTurn(
+      transcriptPath(home, conversationId),
+      pending,
+      home,
+      "control",
+    ).catch(() => undefined);
     if (!turn) continue;
     if (turn.nextInput !== undefined || turn.terminal === "CANCELED" || turn.terminal === "ERROR")
       return false;
     if (await result(root, receipt, "")) return false;
-    const active = await latestInput(home, pending, turn.inputStep, turn.children);
+    const active = await latestInput(home, pending, turn);
     return { pending, turn, active };
   }
   return false;
@@ -510,21 +437,24 @@ async function outcome(
 ) {
   // Agent messages can be delivered mid-turn. Even a marked Stop must
   // prove the original executor finished normally before the peer input.
-  if (turn.peer && reason !== "normal") return;
+  if (turn.repeatedMarker || (turn.peer && reason !== "normal")) return;
   const native =
     pending.executorBoundary !== undefined ||
     !(await missingConversation(home, pending.conversationId));
   if (reason === "cancelled") {
     if (
-      (!native && !needsEvidence && turn.nextInput === undefined) ||
-      turn.terminal === "CANCELED" ||
-      (await executorConfirms(home, pending, turn, "cancelled"))
+      native
+        ? await executorConfirms(home, pending, turn, "cancelled")
+        : (!needsEvidence && turn.nextInput === undefined) || turn.terminal === "CANCELED"
     )
       return { status: "cancelled", reply: "" };
     return;
   }
   if (reason === "failed") {
-    if ((!needsEvidence && turn.nextInput === undefined) || turn.terminal === "ERROR")
+    if (
+      ((!needsEvidence && turn.nextInput === undefined) || turn.terminal === "ERROR") &&
+      (!native || (await executorConfirms(home, pending, turn, "failed")))
+    )
       return {
         status: "failed",
         reply: "",
@@ -600,18 +530,24 @@ export async function recheckStop(
   );
   const pending = await pendingTurn(home, receipt);
   if (!pending) return;
-  if (!backgroundStop && !notices.some(Boolean)) {
-    if (!checkNative) return;
-    const terminal = await missedStop(home, pending).catch(() => undefined);
-    if (terminal) await publish(root, pending, terminal);
-    return;
+  const hasNotice = notices.some(Boolean);
+  const turn =
+    backgroundStop || hasNotice
+      ? await readTurn(transcriptPath(home, conversationId), pending, home).catch(() => undefined)
+      : undefined;
+  if (backgroundStop) {
+    const background = turn && waitingWork(turn);
+    if (background) {
+      const state = await backgroundOutcome(home, pending, background, backgroundStop);
+      if (!state) return;
+      if (state === "cancelled") return publish(root, pending, { status: "cancelled", reply: "" });
+      // A superseding planner must still pass the ordinary Stop checks or
+      // prove each additional executor from native task notifications.
+    } else if (!hasNotice) return;
   }
-  const turn = await readTurn(transcriptPath(home, conversationId), pending, home).catch(
-    () => undefined,
-  );
-  if (!turn) return;
+  if (hasNotice && !turn) return;
   for (const event of notices) {
-    if (!event) continue;
+    if (!turn || !event) continue;
     const needsEvidence = followUp(pending) && !event.marked;
     const tagged =
       event.reason === "normal" && needsEvidence && pending.executorBoundary === undefined;
@@ -634,13 +570,16 @@ export async function recheckStop(
     const value = await outcome(home, pending, turn, event.reason, needsEvidence && !tagged, true);
     if (value) return publish(root, pending, value);
   }
-  const background = backgroundStop && waitingWork(turn);
-  if (
-    backgroundStop &&
-    background &&
-    (await backgroundCancelled(home, pending, background, backgroundStop))
-  )
-    await publish(root, pending, { status: "cancelled", reply: "" });
+  // An earlier invocation may have left a different Stop reason. Recover
+  // a missing notice only from the complete, independently verified slice.
+  if (!checkNative) return;
+  const terminal = await missedStop(home, pending).catch(() => undefined);
+  if (!terminal) return;
+  // A verified server restart replays the request marker and replaces the
+  // previous branch. Its receipt also records the input needed for import.
+  const reason = terminal.status === "cancelled" ? "cancelled" : "normal";
+  if (terminal.restartInputStep !== undefined || !notices.some((event) => event?.reason === reason))
+    await publish(root, pending, terminal);
 }
 
 async function complete(home: string, pending: Pending, reason: Reason, marked: boolean) {
@@ -649,7 +588,7 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
   const needsEvidence = followUp(pending) && !marked;
   // A later App input can appear while waiting for the final planner message.
   let sawInput = false;
-  let confirmed: { value: object; turn: VisibleTurn } | undefined;
+  let confirmed: VisibleTurn | undefined;
   const pauses = [0, 50, 150, 300];
   for (const [index, pause] of pauses.entries()) {
     if (pause) await delay(pause);
@@ -672,7 +611,7 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
       index === pauses.length - 1,
     );
     if (value) {
-      confirmed = { value, turn };
+      confirmed = turn;
       break;
     }
   }
@@ -680,7 +619,7 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
   // without requiring a second callback from the App.
   const file = notice(join(root, "pending"), pending.requestId, pending.conversationId, reason);
   if (reason === "normal" && needsEvidence && pending.executorBoundary === undefined) {
-    const tag = confirmed && plannerTag(confirmed.turn);
+    const tag = confirmed && plannerTag(confirmed);
     if (!tag) return;
     await writeFile(file, tag, { flag: "wx", mode: 0o600 }).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== "EEXIST") throw err;
@@ -689,6 +628,8 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     // Do not downgrade a marked notice when a stale callback also arrives.
     await writeFile(file, marked ? "marked" : "", { flag: marked ? "w" : "a", mode: 0o600 });
   }
-  if (await result(root, pending, "", false)) await unlink(file).catch(() => {});
-  else if (confirmed) await publish(root, pending, confirmed.value);
+  if (await result(root, pending, "", false)) return unlink(file).catch(() => {});
+  // Re-read the binding, transcript, competing notices and pinned targets.
+  // Live delivery and reconnect use exactly the same publication path.
+  if (confirmed) await recheckStop(home, pending, false);
 }

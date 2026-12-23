@@ -137,6 +137,35 @@ export function parseRelatedDeepLink(url: URL, allowNewSession = false): ParsedD
   return { kind: "none" };
 }
 
+/** Remove consumed session/room/related deep-link params from the URL and return any Android click id. */
+export function consumeRelatedDeepLinkUrl(
+  url: URL,
+  consumeNotificationClick: boolean,
+): string | null {
+  const deliveryId = consumeNotificationClick ? url.searchParams.get("notificationClick") : null;
+  if (deliveryId) url.searchParams.delete("notificationClick");
+  url.searchParams.delete("room");
+  url.searchParams.delete("session");
+  url.searchParams.delete("relatedKind");
+  url.searchParams.delete("relatedChild");
+  if (url.hash.startsWith("#")) {
+    const hashParams = new URLSearchParams(url.hash.slice(1));
+    if (hashParams.has("sidechat")) {
+      hashParams.delete("sidechat");
+      const remainingHash = hashParams.toString();
+      url.hash = remainingHash.length > 0 ? `#${remainingHash}` : "";
+    }
+  }
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  return deliveryId;
+}
+
+/** Remove consumed new-session deep-link query parameters from the current URL. */
+export function clearNewSessionDeepLinkUrl(url: URL): void {
+  for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 export type RelatedProbeFailureKind = "unsupported" | "offline" | "unavailable";
 
 /** Classify a probe or verification error so invalid/offline links never fall back to polluting main view. */

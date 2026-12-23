@@ -17,9 +17,17 @@ import {
   type GitRepoStashesState,
   type GitSessionState,
   type GitWorkbenchPreferences,
+  type RemoveWorktreeOutcome,
 } from "./git-initial-state.ts";
-import type {
-  GitApplyPatchMode,
+import {
+  commitsProjectionFields,
+  emptyNonRepoStatus,
+  projectRepoListUpdate,
+  stashesProjectionFields,
+} from "./git-store-repo-list.ts";
+import {
+  WEB_GIT_ERROR_CODES,
+  type GitApplyPatchMode,
   GitCommitNode,
   GitDiffMode,
   GitDiffTarget,
@@ -46,6 +54,7 @@ export {
   type GitRepoStashesState,
   type GitSessionState,
   type GitWorkbenchPreferences,
+  type RemoveWorktreeOutcome,
 };
 
 export interface GitStoreOptions {
@@ -71,6 +80,7 @@ interface SessionInternalRecord {
   inFlightStatus: Promise<WebGitStatusResult | undefined> | undefined;
   diffAbort: AbortController | undefined;
   diffSeq: number;
+  repoListSeq: number;
   branchesSeq: number;
   commitsSeq: number;
   commitFilesSeq: number;
@@ -115,21 +125,6 @@ function formatErrorMessage(error: unknown): { message: string; code?: string } 
     return { message: error.message || "Request failed" };
   }
   return { message: String(error || "Request failed") };
-}
-
-function emptyNonRepoStatus(reason?: string): WebGitStatusResult {
-  return {
-    isGitRepo: false,
-    ahead: 0,
-    behind: 0,
-    staged: [],
-    unstaged: [],
-    conflicted: [],
-    stagedTotals: { additions: 0, deletions: 0 },
-    unstagedTotals: { additions: 0, deletions: 0 },
-    canWrite: false,
-    ...(reason === undefined ? {} : { reason }),
-  };
 }
 
 export function isSameDiffTarget(
@@ -240,58 +235,6 @@ function computeDefaultExpandedRepos(
     expanded.push(repos[0].repoRoot);
   }
   return expanded;
-}
-
-function commitsProjectionFields(
-  cache: GitRepoCommitsState | undefined,
-): Pick<
-  GitSessionState,
-  | "commits"
-  | "commitsHasMore"
-  | "commitsLoading"
-  | "commitsLoadingMore"
-  | "commitsLoaded"
-  | "commitsError"
-  | "expandedCommitSha"
-  | "loadingCommitSha"
-  | "commitFilesBySha"
-> {
-  const c = cache ?? EMPTY_REPO_COMMITS_STATE;
-  return {
-    commits: c.commits,
-    commitsHasMore: c.hasMore,
-    commitsLoading: c.loading,
-    commitsLoadingMore: c.loadingMore,
-    commitsLoaded: c.loaded,
-    commitsError: c.error,
-    expandedCommitSha: c.expandedCommitSha,
-    loadingCommitSha: c.loadingCommitSha,
-    commitFilesBySha: c.commitFilesBySha,
-  };
-}
-
-function stashesProjectionFields(
-  cache: GitRepoStashesState | undefined,
-): Pick<
-  GitSessionState,
-  | "stashes"
-  | "stashesLoading"
-  | "stashesLoaded"
-  | "stashesError"
-  | "expandedStashSha"
-  | "loadingStashSha"
-  | "stashFilesBySha"
-> {
-  const s = cache ?? EMPTY_REPO_STASHES_STATE;
-  return {
-    stashes: s.entries,
-    stashesLoading: s.loading,
-    stashesLoaded: s.loaded,
-    stashesError: s.error,
-    expandedStashSha: s.expandedStashSha,
-    loadingStashSha: s.loadingStashSha,
-    stashFilesBySha: s.stashFilesBySha,
-  };
 }
 
 export class GitWorkbenchStore {
@@ -560,6 +503,7 @@ export class GitWorkbenchStore {
       });
     }
 
+    const startRepoListSeq = record.repoListSeq;
     const request = (async (): Promise<WebGitStatusResult | undefined> => {
       try {
         // Discover local repositories (current, worktrees, shallow subrepos, manual repos).
@@ -594,6 +538,11 @@ export class GitWorkbenchStore {
         }
 
         if (discovered.repos.length === 0) {
+          const latestBeforeEmpty = this.ensureRecord(sessionId);
+          if (latestBeforeEmpty.repoListSeq !== startRepoListSeq) {
+            this.patch(sessionId, { reposLoading: false, statusLoading: false });
+            return latestBeforeEmpty.state.status;
+          }
           record.lastStatusFetchAt = this.now();
           const nonRepo = emptyNonRepoStatus(discovered.reason);
           this.patch(sessionId, {
@@ -640,6 +589,10 @@ export class GitWorkbenchStore {
         }
 
         const latest = this.ensureRecord(sessionId);
+        if (latest.repoListSeq !== startRepoListSeq) {
+          this.patch(sessionId, { reposLoading: false, statusLoading: false });
+          return latest.state.status;
+        }
         const repoRoots = new Set(repos.map((r) => r.repoRoot));
         const prevActive = latest.state.activeRepoRoot;
         const activeRepoRoot =
@@ -796,59 +749,28 @@ export class GitWorkbenchStore {
     }
   }
 
+  private applyRepoListUpdate(
+    sessionId: string,
+    result: WebGitReposResult,
+    removedRepoPath: string,
+  ): void {
+    const record = this.ensureRecord(sessionId);
+    record.repoListSeq += 1;
+    const { patch, clearSelectedTarget } = projectRepoListUpdate(
+      record.state,
+      result,
+      removedRepoPath,
+    );
+    if (clearSelectedTarget) {
+      this.clearSelectedTarget(sessionId);
+    }
+    this.patch(sessionId, patch);
+  }
+
   async removeRepo(sessionId: string, repoPath: string): Promise<boolean> {
     try {
       const result = await this.api.removeRepo({ sessionId, repoPath });
-      const latest = this.ensureRecord(sessionId).state;
-      const validRoots = new Set(result.repos.map((r) => r.repoRoot));
-
-      const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
-      const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
-      const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
-      const nextStashesByRepo: Record<string, GitRepoStashesState | undefined> = {};
-      for (const repo of result.repos) {
-        if (latest.statusByRepo[repo.repoRoot]) {
-          nextStatusByRepo[repo.repoRoot] = latest.statusByRepo[repo.repoRoot];
-        }
-        if (latest.branchesByRepo[repo.repoRoot]) {
-          nextBranchesByRepo[repo.repoRoot] = latest.branchesByRepo[repo.repoRoot];
-        }
-        if (latest.commitsByRepo[repo.repoRoot]) {
-          nextCommitsByRepo[repo.repoRoot] = latest.commitsByRepo[repo.repoRoot];
-        }
-        if (latest.stashesByRepo[repo.repoRoot]) {
-          nextStashesByRepo[repo.repoRoot] = latest.stashesByRepo[repo.repoRoot];
-        }
-      }
-
-      const nextExpanded = latest.expandedRepos.filter((root) => validRoots.has(root));
-      const nextActive =
-        latest.activeRepoRoot && validRoots.has(latest.activeRepoRoot)
-          ? latest.activeRepoRoot
-          : (result.defaultRepoRoot ?? result.repos[0]?.repoRoot);
-      const nextStatus =
-        nextActive !== undefined ? nextStatusByRepo[nextActive] : emptyNonRepoStatus(result.reason);
-      const nextCommits = nextActive ? nextCommitsByRepo[nextActive] : undefined;
-      const nextStashes = nextActive ? nextStashesByRepo[nextActive] : undefined;
-
-      if (latest.selectedTarget?.repoRoot === repoPath) {
-        this.clearSelectedTarget(sessionId);
-      }
-
-      this.patch(sessionId, {
-        repos: result.repos,
-        workspaceRoot: result.workspaceRoot,
-        activeRepoRoot: nextActive,
-        statusByRepo: nextStatusByRepo,
-        branchesByRepo: nextBranchesByRepo,
-        commitsByRepo: nextCommitsByRepo,
-        stashesByRepo: nextStashesByRepo,
-        expandedRepos: nextExpanded,
-        status: nextStatus,
-        branches: nextActive ? nextBranchesByRepo[nextActive] : undefined,
-        ...commitsProjectionFields(nextCommits),
-        ...stashesProjectionFields(nextStashes),
-      });
+      this.applyRepoListUpdate(sessionId, result, repoPath);
       return true;
     } catch (error) {
       if (!isAbortError(error)) {
@@ -857,6 +779,40 @@ export class GitWorkbenchStore {
       }
       return false;
     }
+  }
+
+  async removeWorktree(
+    sessionId: string,
+    repoPath: string,
+    force = false,
+  ): Promise<RemoveWorktreeOutcome> {
+    const outcome = await this.runBusyAction(
+      sessionId,
+      "removeWorktree",
+      repoPath,
+      async (): Promise<RemoveWorktreeOutcome> => {
+        try {
+          const result = await this.api.removeWorktree({
+            sessionId,
+            repoPath,
+            ...(force ? { force: true } : {}),
+          });
+          this.applyRepoListUpdate(sessionId, result, repoPath);
+          return { ok: true };
+        } catch (error) {
+          if (isAbortError(error)) {
+            return { ok: false, message: "Cancelled" };
+          }
+          const { message, code } = formatErrorMessage(error);
+          if (code === WEB_GIT_ERROR_CODES.worktreeDirty) {
+            return { ok: false, dirty: true, message };
+          }
+          this.showNotice(sessionId, "error", message);
+          return { ok: false, message };
+        }
+      },
+    );
+    return outcome ?? { ok: false, message: "Another Git operation is in progress." };
   }
 
   async selectTarget(
@@ -1885,6 +1841,7 @@ export class GitWorkbenchStore {
       inFlightStatus: undefined,
       diffAbort: undefined,
       diffSeq: 0,
+      repoListSeq: 0,
       branchesSeq: 0,
       commitsSeq: 0,
       commitFilesSeq: 0,

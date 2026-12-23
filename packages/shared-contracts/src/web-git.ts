@@ -4,6 +4,7 @@ export const WEB_GIT_METHODS = {
   repos: "codexhost/git/repos",
   addRepo: "codexhost/git/addRepo",
   removeRepo: "codexhost/git/removeRepo",
+  removeWorktree: "codexhost/git/removeWorktree",
   status: "codexhost/git/status",
   diff: "codexhost/git/diff",
   log: "codexhost/git/log",
@@ -33,6 +34,7 @@ export const WEB_GIT_ERROR_CODES = {
   notRepo: "git/not-repo",
   remoteUnsupported: "git/remote-unsupported",
   commandFailed: "git/command-failed",
+  worktreeDirty: "git/worktree-dirty",
   timeout: "git/timeout",
 } as const;
 
@@ -50,6 +52,7 @@ export const gitRepoDescriptorSchema = z.object({
   detached: z.boolean().optional(),
   headSha: z.string().optional(),
   isMainWorktree: z.boolean().optional(),
+  managedWorktree: z.boolean().optional(),
   canWrite: z.boolean(),
   removable: z.boolean(),
 });
@@ -79,6 +82,13 @@ export const webGitRemoveRepoParamsSchema = z.object({
   repoPath: z.string().min(1),
 });
 export type WebGitRemoveRepoParams = z.infer<typeof webGitRemoveRepoParamsSchema>;
+
+export const webGitRemoveWorktreeParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1),
+  force: z.boolean().optional(),
+});
+export type WebGitRemoveWorktreeParams = z.infer<typeof webGitRemoveWorktreeParamsSchema>;
 
 export const gitFileStatusSchema = z.enum([
   "added",

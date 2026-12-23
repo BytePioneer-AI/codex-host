@@ -116,9 +116,10 @@ import {
   type RelatedThreadsController,
 } from "./related-threads/register-related-threads.ts";
 import {
+  clearNewSessionDeepLinkUrl,
+  consumeRelatedDeepLinkUrl,
   navigateRelatedLink,
   parseRelatedDeepLink,
-  NEW_SESSION_QUERY,
 } from "./related-threads/related-threads-deeplink.ts";
 import {
   en as relatedThreadsEn,
@@ -227,11 +228,17 @@ import {
 } from "./shell-badge.ts";
 import {
   createAndroidNotificationBridge,
+  getMobileNotificationsBridge,
   getShellNotificationBridge,
   isNativeShell,
+  listenServiceWorkerSessionOpen,
   type AndroidNotificationReceipt,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
+import {
+  createMobileForegroundSource,
+  startMobileNotificationsBridge,
+} from "./mobile-notifications-bridge.ts";
 import {
   clearPendingShellHostRoute,
   getShellHostNavigationBridge,
@@ -2515,6 +2522,35 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: release announcement",
   );
+  const mobileNotifications = getMobileNotificationsBridge();
+  if (mobileNotifications !== undefined) {
+    ctx.inject(["uiSession", "layout"], (scope) => {
+      scope.effect(
+        () =>
+          startMobileNotificationsBridge({
+            bridge: mobileNotifications,
+            connection: (ctx.get("connection") as ConnectionHandle).state,
+            openNotification,
+            getForegroundCopy: () => ({
+              needsYou: t("notifications.mobile.needsAttention"),
+              running: t("notifications.mobile.running"),
+              runningCount: (count) => t("notifications.mobile.runningCount", { count }),
+              completed: t("notifications.mobile.completed"),
+            }),
+            subscribeLocale: (listener) => ctx.locale.subscribe(listener),
+            foregroundSource: createMobileForegroundSource({
+              sessionStatus: scope.uiSession.sessionStatus,
+              sessionsList: ctx.sessions.list,
+              workspacesList: ctx.workspaces.list,
+              panelInfo: scope.layout.panelInfo,
+              isMainViewCoveredByPanel,
+              getGroupStore: () => activeGroupStore,
+            }),
+          }),
+        "ui-codexhost: mobile notifications bridge",
+      );
+    });
+  }
   const androidNotifications = createAndroidNotificationBridge({
     lifetimeSignal: relatedLifetime.signal,
     beginNavigation: () => ctx.layout.beginNavigation(),
@@ -2529,14 +2565,11 @@ export function apply(ctx: ClientContext): void {
     if (parsed.kind === "none") return;
     clearPendingShellHostRoute();
     if (parsed.kind === "new-session" || parsed.kind === "invalid-new-session") {
-      for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
-      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      clearNewSessionDeepLinkUrl(url);
       if (parsed.kind === "new-session") {
         const { harnessId, model, prompt } = parsed;
-        const configured = harnessId !== undefined || model !== undefined || prompt !== undefined;
-        void ctx.uiWorkspace.startSessionInFolder(
-          parsed.path,
-          configured
+        const options =
+          harnessId !== undefined || model !== undefined || prompt !== undefined
             ? {
                 ...(prompt === undefined ? {} : { prompt }),
                 initialModel: {
@@ -2544,41 +2577,23 @@ export function apply(ctx: ClientContext): void {
                   ...(model === undefined ? {} : { model }),
                 },
               }
-            : undefined,
-        );
+            : undefined;
+        void ctx.uiWorkspace.startSessionInFolder(parsed.path, options);
       }
       return;
     }
-    const deliveryId = androidNotifications && url.searchParams.get("notificationClick");
-    if (deliveryId) url.searchParams.delete("notificationClick");
-    url.searchParams.delete("room");
-    url.searchParams.delete("session");
-    url.searchParams.delete("relatedKind");
-    url.searchParams.delete("relatedChild");
-    if (url.hash.startsWith("#")) {
-      const hashParams = new URLSearchParams(url.hash.slice(1));
-      if (hashParams.has("sidechat")) {
-        hashParams.delete("sidechat");
-        const remainingHash = hashParams.toString();
-        url.hash = remainingHash.length > 0 ? `#${remainingHash}` : "";
-      }
-    }
-    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    const deliveryId = consumeRelatedDeepLinkUrl(url, androidNotifications !== undefined);
     if (parsed.kind === "room") {
-      if (deliveryId) androidNotifications.openTarget("room:" + parsed.roomId, deliveryId);
-      else openGroupRoom(parsed.roomId);
+      if (deliveryId && androidNotifications) {
+        androidNotifications.openTarget(`room:${parsed.roomId}`, deliveryId);
+      } else openGroupRoom(parsed.roomId);
       return;
     }
-    if (parsed.kind === "explicit-related") {
-      navigateRelated(parsed.target);
-      return;
-    }
-    if (parsed.kind === "invalid-related") {
-      showRelatedUnavailable(false);
-      return;
-    }
-    if (deliveryId) androidNotifications.openTarget("session:" + parsed.sessionId, deliveryId);
-    else navigateRelated(parsed.sessionId);
+    if (parsed.kind === "explicit-related") return void navigateRelated(parsed.target);
+    if (parsed.kind === "invalid-related") return void showRelatedUnavailable(false);
+    if (deliveryId && androidNotifications) {
+      androidNotifications.openTarget(`session:${parsed.sessionId}`, deliveryId);
+    } else navigateRelated(parsed.sessionId);
   };
   openFromUrl();
   const shellHostNavigation = getShellHostNavigationBridge();
@@ -2601,19 +2616,10 @@ export function apply(ctx: ClientContext): void {
   if (androidNotifications !== undefined) {
     ctx.effect(androidNotifications.listen, "ui-codexhost: Android notification clicks");
   }
-  const onMessage = (event: MessageEvent): void => {
-    const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
-    if (data?.type === "codexhost/open-session") openNotification(data);
-  };
-  if (getShellNotificationBridge() === undefined && "serviceWorker" in navigator) {
-    navigator.serviceWorker.addEventListener("message", onMessage);
-    ctx.effect(
-      () => () => {
-        navigator.serviceWorker.removeEventListener("message", onMessage);
-      },
-      "ui-codexhost: service worker messages",
-    );
-  }
+  ctx.effect(
+    () => listenServiceWorkerSessionOpen(openNotification),
+    "ui-codexhost: service worker messages",
+  );
 }
 
 async function callCodexHostPreference<T>(

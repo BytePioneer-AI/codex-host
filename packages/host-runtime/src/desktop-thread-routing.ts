@@ -20,6 +20,7 @@ import {
   type JsonValue,
 } from "@codexhost/protocol-core";
 import {
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
@@ -900,13 +901,41 @@ export class DesktopThreadRouting {
         }
       }
     }
-    if (request.method === "thread/name/set" || request.method === "thread/delete") {
+    if (
+      request.method === "thread/name/set" ||
+      request.method === "thread/delete" ||
+      request.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD
+    ) {
       const params = routingParams(request);
       const location =
         typeof params.threadId === "string"
           ? await this.#host.locateExternalThread(params.threadId)
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, location)) return true;
+      if (request.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD) {
+        // Never forward this request to native Codex or interpret an unknown mode as consent.
+        if (
+          location.kind !== "external" ||
+          !location.record.attachedToThreadId ||
+          location.record.attachedToThreadId !== params.parentId ||
+          location.record.ephemeral ||
+          location.record.state !== "ready" ||
+          (params.mode !== "check" && params.mode !== "delete")
+        ) {
+          await this.#host.writeJson(
+            rpcError(request, -32602, "Expected a persistent attached Side Chat"),
+          );
+          return true;
+        }
+        if (params.mode === "check") {
+          await this.#host.writeJson(
+            this.#host.hasExternalQueuedItems(location.record.hostThreadId)
+              ? rpcError(request, -32072, "Side Chat has queued messages")
+              : rpcEnvelope(request, { result: { ready: true } }),
+          );
+          return true;
+        }
+      }
       if (location.kind === "external") {
         if (request.method === "thread/name/set") {
           await this.#host.setExternalThreadName(request, location, params.name);

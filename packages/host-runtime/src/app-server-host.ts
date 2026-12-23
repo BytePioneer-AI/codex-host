@@ -458,7 +458,11 @@ import {
 } from "./session-recycle.js";
 import { loadHarnessPlugins } from "./harness-plugin-loader.js";
 import type { HarnessPluginRegistry } from "./harness-plugin-registry.js";
-import { DesktopRequestQueue } from "./desktop-request-queue.js";
+import {
+  DesktopRequestQueue,
+  isPassiveThreadInspectMethod,
+  serializedThreadMethods,
+} from "./desktop-request-queue.js";
 import type {
   DelegationControlRegistration,
   DelegationTurnNotificationFilter,
@@ -1366,16 +1370,6 @@ const COLD_HISTORY_CAPABILITIES = {
   forkAcrossCwd: false,
   rollbackLastTurn: false,
 } as const;
-
-function isPassiveThreadInspectMethod(method: string): boolean {
-  return (
-    method === "codexhost/thread/inspect" ||
-    method === "codexhost/thread/usage/inspect" ||
-    method === "thread/read" ||
-    method === "thread/turns/list" ||
-    method === "thread/items/list"
-  );
-}
 
 function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
   if (output.kind !== "event") return false;
@@ -3554,19 +3548,7 @@ export class AppServerHost {
     if (method === "thread/unarchive" && requestThreadId) {
       this.#externalRuntime.idleRelease.cancelArchivedRelease(requestThreadId);
     }
-    const queuedThreadId =
-      method === "thread/delete" ||
-      method === "thread/archive" ||
-      method === "thread/unarchive" ||
-      method === "codexhost/thread/model/select" ||
-      method === "codexhost/thread/thinking/select" ||
-      method === "codexhost/thread/permission-mode/select" ||
-      method === "codexhost/thread/rewind" ||
-      method === "thread/revert" ||
-      method === "thread/rollback" ||
-      method === "turn/start"
-        ? requestThreadId
-        : undefined;
+    const queuedThreadId = serializedThreadMethods.has(method) ? requestThreadId : undefined;
     const passiveInspectThreadId = isPassiveThreadInspectMethod(method)
       ? requestThreadId
       : undefined;
@@ -12433,8 +12415,19 @@ export class AppServerHost {
       return;
     }
     try {
-      if (!(await this.#externalRuntime.deleteThread(threadId))) {
-        await this.#writer.json(rpcError(request, -32072, "Stop the Side Chat before deleting it"));
+      const ready = () =>
+        !location.record.attachedToThreadId ||
+        (!this.#externalQueue.has(threadId) &&
+          !this.#externalSteering.hasPending(threadId) &&
+          !this.#pendingExternalCommandRequests.has(threadId));
+      if (!(await this.#externalRuntime.deleteThread(threadId, ready))) {
+        await this.#writer.json(
+          rpcError(
+            request,
+            -32072,
+            "Stop the Side Chat and clear queued messages before deleting it",
+          ),
+        );
         return;
       }
     } catch (error) {
@@ -12453,7 +12446,9 @@ export class AppServerHost {
     this.#routeObservationTracker.forgetThread(threadId);
     this.#externalQueue.clear(threadId);
     this.#queuedTurnStarts.delete(threadId);
-    await this.#writer.json(rpcEnvelope(request, { result: {} }));
+    await this.#writer.json(
+      rpcEnvelope(request, { result: request.method === "thread/delete" ? {} : { deleted: true } }),
+    );
     await this.#writer.json({
       method: "thread/deleted",
       params: { threadId },
@@ -13138,6 +13133,8 @@ export class AppServerHost {
         this.#externalQueue.has(thread.id))
     ) {
       try {
+        if (thread.record.attachedToThreadId && !this.#externalSessionAvailable(thread))
+          throw new ExternalQueueError(-32072, "Side Chat is unavailable");
         const queuedSubmission = this.#externalQueue.add(
           thread.id,
           requestInput(params),
@@ -13339,6 +13336,8 @@ export class AppServerHost {
           this.#options.environment ?? process.env,
         );
         requestText(params);
+        if (thread.record.attachedToThreadId && !this.#externalSessionAvailable(thread))
+          throw new ExternalQueueError(-32072, "Side Chat is unavailable");
         const startIfEmpty =
           params[THREAD_QUEUE_START_IF_EMPTY_PARAM] === true &&
           !this.#externalThreadBusy(thread) &&

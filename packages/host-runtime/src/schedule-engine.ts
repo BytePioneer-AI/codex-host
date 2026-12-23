@@ -179,6 +179,16 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * A one-time schedule is spent once its scheduled run ends. Dispatch clears `nextRunAt`, so a value
+ * here means it was given a new time while that run was still going.
+ */
+function isOnceSpent(schedule: ScheduleRecord, triggerKind: ScheduleRunTriggerKind): boolean {
+  return (
+    schedule.trigger.kind === "once" && triggerKind === "scheduled" && schedule.nextRunAt === null
+  );
+}
+
 interface SlotHandle {
   readonly holding: boolean;
   release(): void;
@@ -923,8 +933,7 @@ export class ScheduleEngine {
                 const completedRuns = latest.completedRuns + (mailed.coalesced ? 0 : 1);
                 const reachedMaxRuns =
                   latest.maxRuns !== undefined && completedRuns >= latest.maxRuns;
-                const finishedOnce =
-                  latest.trigger.kind === "once" && initialRun.triggerKind === "scheduled";
+                const finishedOnce = isOnceSpent(latest, initialRun.triggerKind);
                 const completeSchedule = reachedMaxRuns || finishedOnce;
                 await this.#persistSchedule({
                   ...latest,
@@ -1099,9 +1108,7 @@ export class ScheduleEngine {
       const current = this.#schedules.get(schedule.id);
       if (current) {
         const finalizeOnce =
-          current.trigger.kind === "once" &&
-          initialRun.triggerKind === "scheduled" &&
-          current.status === "active";
+          isOnceSpent(current, initialRun.triggerKind) && current.status === "active";
         await this.#persistSchedule({
           ...current,
           ...(finalizeOnce
@@ -1197,7 +1204,7 @@ export class ScheduleEngine {
     const nowMs = completedRun.finishedAt ?? this.#now();
     const completedRuns = current.completedRuns + 1;
     const reachedMaxRuns = current.maxRuns !== undefined && completedRuns >= current.maxRuns;
-    const finishedOnce = current.trigger.kind === "once" && triggerKind === "scheduled";
+    const finishedOnce = isOnceSpent(current, triggerKind);
     const completeSchedule = reachedMaxRuns || finishedOnce;
     const updated: ScheduleRecord = {
       ...current,
@@ -1231,10 +1238,7 @@ export class ScheduleEngine {
     const consecutiveFailures = current.consecutiveFailures + 1;
     const tripped = consecutiveFailures >= SCHEDULE_MAX_CONSECUTIVE_FAILURES;
     const finalizeOnce =
-      !tripped &&
-      current.trigger.kind === "once" &&
-      run.triggerKind === "scheduled" &&
-      current.status === "active";
+      !tripped && isOnceSpent(current, run.triggerKind) && current.status === "active";
     const updated: ScheduleRecord = {
       ...current,
       consecutiveFailures,
@@ -1273,9 +1277,7 @@ export class ScheduleEngine {
     const current = this.#schedules.get(scheduleId);
     if (!current) return;
     const finalizeOnce =
-      current.trigger.kind === "once" &&
-      initialRun.triggerKind === "scheduled" &&
-      current.status === "active";
+      isOnceSpent(current, initialRun.triggerKind) && current.status === "active";
     await this.#persistSchedule({
       ...current,
       ...(finalizeOnce ? { status: "completed" as const, enabled: false, nextRunAt: null } : {}),

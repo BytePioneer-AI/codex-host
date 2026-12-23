@@ -165,6 +165,12 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
   let cachedReleases: {
     entries: readonly UpdateReleaseHistoryEntry[];
     fetchedAt: number;
+    capacity: number;
+  } | null = null;
+  let activeCheckRefresh: Promise<void> | null = null;
+  let activeReleases: {
+    capacity: number;
+    promise: Promise<UpdateReleaseHistoryResult>;
   } | null = null;
   let handedOff = false;
 
@@ -340,21 +346,48 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
         await cleanupStagedUpdates(stateDirectory(), { currentVersion: metadata.version });
         status = await latestStatus();
         const versionKey = `${metadata.version}:${metadata.distribution}:${metadata.target}`;
-        const cacheHit =
-          !force &&
-          cachedCheck !== null &&
-          cachedCheck.versionKey === versionKey &&
-          Date.now() - cachedCheck.checkedAt < DEFAULT_CONSOLE_CHECK_CACHE_TTL_MS;
+        const cacheMatches =
+          !force && cachedCheck !== null && cachedCheck.versionKey === versionKey;
         let release: CodexhostLatestRelease;
         let installationAvailable: boolean;
         let error: string | null;
         let checkedAt: number;
-        if (cacheHit && cachedCheck) {
+        let stale = false;
+        if (cacheMatches && cachedCheck) {
           release = cachedCheck.release;
           const updateAvailable = compareSemanticVersions(metadata.version, release.version) < 0;
           installationAvailable = updateAvailable ? cachedCheck.installable.available : false;
           error = updateAvailable ? cachedCheck.installable.error : null;
           checkedAt = cachedCheck.checkedAt;
+          stale = Date.now() - cachedCheck.checkedAt >= DEFAULT_CONSOLE_CHECK_CACHE_TTL_MS;
+          if (stale && !activeCheckRefresh) {
+            const refresh = (async () => {
+              try {
+                const freshRelease = await resolveReleaseForTarget(
+                  metadata,
+                  target,
+                  metadata.version,
+                );
+                candidate = freshRelease;
+                const freshUpdateAvailable =
+                  compareSemanticVersions(metadata.version, freshRelease.version) < 0;
+                const freshInstallable = freshUpdateAvailable
+                  ? await installable(metadata, target, freshRelease)
+                  : { available: false, error: null };
+                cachedCheck = {
+                  versionKey,
+                  release: freshRelease,
+                  checkedAt: Date.now(),
+                  installable: freshInstallable,
+                };
+              } catch {
+                // Keep the stale cached snapshot when background refresh fails.
+              }
+            })().finally(() => {
+              if (activeCheckRefresh === refresh) activeCheckRefresh = null;
+            });
+            activeCheckRefresh = refresh;
+          }
         } else {
           release = await resolveReleaseForTarget(metadata, target, metadata.version, signal);
           candidate = release;
@@ -424,6 +457,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
           status,
           error,
           checkedAt,
+          ...(stale ? { stale: true } : {}),
           ...(stagedVersion ? { stagedVersion, backgroundPhase: "ready" as const } : {}),
         };
       } catch (error) {
@@ -442,6 +476,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
         !releaseOptions.force &&
         cachedReleases !== null &&
         cachedReleases.entries.length > 0 &&
+        cachedReleases.capacity >= limit &&
         Date.now() - cachedReleases.fetchedAt < DEFAULT_CONSOLE_RELEASES_TTL_MS
       ) {
         return {
@@ -449,54 +484,81 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
           fetchedAt: cachedReleases.fetchedAt,
         };
       }
-      try {
-        const fetched = options.fetchRecentReleases
-          ? await options.fetchRecentReleases({
-              limit,
-              ...(releaseOptions.signal ? { signal: releaseOptions.signal } : {}),
-            })
-          : await fetchRecentGitHubReleases({
-              limit,
-              ...(releaseOptions.signal ? { signal: releaseOptions.signal } : {}),
-            });
-        const entries: readonly UpdateReleaseHistoryEntry[] = Object.freeze(
-          fetched.map((entry) => ({
-            version: entry.version,
-            publishedAt: entry.publishedAt,
-            releaseNotes: entry.releaseNotes,
-            releaseNotesUrl: entry.releaseNotesUrl,
-          })),
-        );
-        const fetchedAt = Date.now();
-        if (entries.length > 0) {
-          cachedReleases = { entries, fetchedAt };
-          return { releases: entries.slice(0, limit), fetchedAt };
+      if (!releaseOptions.force && activeReleases && activeReleases.capacity >= limit) {
+        const joined = await activeReleases.promise;
+        return {
+          ...joined,
+          releases: joined.releases.slice(0, limit),
+        };
+      }
+      const fetchReleases = async (): Promise<UpdateReleaseHistoryResult> => {
+        try {
+          const fetched = options.fetchRecentReleases
+            ? await options.fetchRecentReleases({
+                limit,
+                ...(releaseOptions.signal ? { signal: releaseOptions.signal } : {}),
+              })
+            : await fetchRecentGitHubReleases({
+                limit,
+                ...(releaseOptions.signal ? { signal: releaseOptions.signal } : {}),
+              });
+          const entries: readonly UpdateReleaseHistoryEntry[] = Object.freeze(
+            fetched.map((entry) => ({
+              version: entry.version,
+              publishedAt: entry.publishedAt,
+              releaseNotes: entry.releaseNotes,
+              releaseNotesUrl: entry.releaseNotesUrl,
+            })),
+          );
+          const fetchedAt = Date.now();
+          if (entries.length > 0) {
+            if (
+              !cachedReleases ||
+              limit >= cachedReleases.capacity ||
+              Date.now() - cachedReleases.fetchedAt >= DEFAULT_CONSOLE_RELEASES_TTL_MS
+            ) {
+              cachedReleases = { entries, fetchedAt, capacity: limit };
+            }
+            return { releases: entries.slice(0, limit), fetchedAt };
+          }
+        } catch {
+          // Fall through to cached or candidate fallback.
         }
-      } catch {
-        // Fall through to cached or candidate fallback.
-      }
-      if (cachedReleases && cachedReleases.entries.length > 0) {
-        return {
-          releases: cachedReleases.entries.slice(0, limit),
-          fetchedAt: cachedReleases.fetchedAt,
-          degraded: true,
-        };
-      }
-      if (candidate) {
-        return {
-          releases: [
-            {
-              version: candidate.version,
-              publishedAt: candidate.publishedAt ?? null,
-              releaseNotes: candidate.releaseNotes,
-              releaseNotesUrl: candidate.releaseNotesUrl,
-            },
-          ].slice(0, limit),
-          fetchedAt: cachedCheck?.checkedAt ?? null,
-          degraded: true,
-        };
-      }
-      return { releases: [], fetchedAt: null, degraded: true };
+        if (cachedReleases && cachedReleases.entries.length > 0) {
+          return {
+            releases: cachedReleases.entries.slice(0, limit),
+            fetchedAt: cachedReleases.fetchedAt,
+            degraded: true,
+          };
+        }
+        if (candidate) {
+          return {
+            releases: [
+              {
+                version: candidate.version,
+                publishedAt: candidate.publishedAt ?? null,
+                releaseNotes: candidate.releaseNotes,
+                releaseNotesUrl: candidate.releaseNotesUrl,
+              },
+            ].slice(0, limit),
+            fetchedAt: cachedCheck?.checkedAt ?? null,
+            degraded: true,
+          };
+        }
+        return { releases: [], fetchedAt: null, degraded: true };
+      };
+      const flight = {
+        capacity: limit,
+        promise: fetchReleases().finally(() => {
+          if (activeReleases === flight) activeReleases = null;
+        }),
+      };
+      activeReleases = flight;
+      const result = await flight.promise;
+      return {
+        ...result,
+        releases: result.releases.slice(0, limit),
+      };
     },
 
     async start(target: ConsoleUpdateTarget): Promise<UpdateStartResult> {

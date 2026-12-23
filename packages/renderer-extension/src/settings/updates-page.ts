@@ -334,7 +334,7 @@ export function createUpdatesSettingsPage(
       heroIdentity.className = "settings-update-card__identity";
       const brandMark = document.createElement("span");
       brandMark.className = "settings-update-card__mark";
-      brandMark.append(createRendererColoredBrandMark(document, 30));
+      brandMark.append(createRendererColoredBrandMark(document, 42));
 
       const identityCopy = document.createElement("div");
       identityCopy.className = "settings-update-card__copy";
@@ -1262,9 +1262,11 @@ export function createUpdatesSettingsPage(
         renderReleaseTimeline();
       };
 
+      let latestHistoryToken = 0;
       const loadReleaseHistory = (client: UpdatesPageClient, force = false): void => {
         if (!client.listReleaseHistory) return;
         const listHistory = client.listReleaseHistory.bind(client);
+        const historyToken = ++latestHistoryToken;
         const showInitialLoading = !latestHistoryResult && !latestCheckResult?.releaseNotes;
         if (showInitialLoading) {
           historyLoading = true;
@@ -1275,14 +1277,14 @@ export function createUpdatesSettingsPage(
           context.signal,
         )
           .then((result) => {
-            if (context.signal.aborted) return;
+            if (context.signal.aborted || historyToken !== latestHistoryToken) return;
             historyLoading = false;
             latestHistoryResult = result;
             cache.setHistory(result);
             renderReleaseTimeline();
           })
           .catch(() => {
-            if (context.signal.aborted) return;
+            if (context.signal.aborted || historyToken !== latestHistoryToken) return;
             historyLoading = false;
             if (!latestHistoryResult && latestCheckResult?.releaseNotes) {
               latestHistoryResult = { releases: [], fetchedAt: null, degraded: true };
@@ -1345,7 +1347,7 @@ export function createUpdatesSettingsPage(
                   return;
                 }
                 renderCheck(result, client);
-                if (result !== null && result.stale === true && !force && !silent) {
+                if (result !== null && result.stale === true && !force) {
                   // Host returned a stale cached snapshot immediately and kicked off
                   // a background refresh; follow up silently once to pick up fresh data.
                   void load({ force: true, silent: true });

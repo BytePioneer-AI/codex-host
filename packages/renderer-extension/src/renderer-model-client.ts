@@ -242,9 +242,6 @@ import {
   type ThreadOwnershipListResult,
   type ThreadUsageInspection,
   type ThreadUsageInspectionParams,
-  type UpdateCheckResult,
-  type UpdateStartResult,
-  type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 import {
   runRendererCodexInstallation,

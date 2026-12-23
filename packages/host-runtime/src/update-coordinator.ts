@@ -220,8 +220,12 @@ export function createHostUpdateCoordinator(
     entries: readonly UpdateReleaseHistoryEntry[];
     fetchedAt: number;
     etag: string | null;
+    capacity: number;
   } | null = null;
-  let activeReleaseHistory: Promise<UpdateReleaseHistoryResult> | null = null;
+  let activeReleaseHistory: {
+    capacity: number;
+    promise: Promise<UpdateReleaseHistoryResult>;
+  } | null = null;
   let currentStatusPath: string | null = null;
 
   // In-memory background staging state; never written into status-v1.json or active-update-v1.lock.
@@ -803,7 +807,8 @@ export function createHostUpdateCoordinator(
     limit: number,
     signal?: AbortSignal,
   ): Promise<UpdateReleaseHistoryResult> {
-    let nextEtag = cachedReleaseHistory?.etag ?? null;
+    const canReuseEtag = cachedReleaseHistory !== null && cachedReleaseHistory.capacity >= limit;
+    let nextEtag = canReuseEtag ? cachedReleaseHistory.etag : null;
     try {
       const fetcher =
         options.fetchRecentReleases ?? ((fetchOptions) => fetchRecentGitHubReleases(fetchOptions));
@@ -811,7 +816,7 @@ export function createHostUpdateCoordinator(
         limit,
         ...(signal ? { signal } : {}),
         ...(nextEtag ? { etag: nextEtag } : {}),
-        ...(cachedReleaseHistory
+        ...(canReuseEtag && cachedReleaseHistory
           ? {
               cachedReleases: cachedReleaseHistory.entries.map((entry) => ({
                 version: entry.version,
@@ -838,7 +843,13 @@ export function createHostUpdateCoordinator(
       );
       const fetchedAt = now();
       if (entries.length > 0) {
-        cachedReleaseHistory = { entries, fetchedAt, etag: nextEtag };
+        const previousAgeMs = cachedReleaseHistory
+          ? Math.max(0, fetchedAt - cachedReleaseHistory.fetchedAt)
+          : Infinity;
+        const previousStale = releaseHistoryTtlMs === 0 || previousAgeMs >= releaseHistoryTtlMs;
+        if (!cachedReleaseHistory || limit >= cachedReleaseHistory.capacity || previousStale) {
+          cachedReleaseHistory = { entries, fetchedAt, etag: nextEtag, capacity: limit };
+        }
         return {
           releases: entries.slice(0, limit),
           fetchedAt,
@@ -896,28 +907,42 @@ export function createHostUpdateCoordinator(
         Math.min(20, Math.floor(releaseOptions.limit ?? DEFAULT_RELEASE_HISTORY_LIMIT)),
       );
       const force = releaseOptions.force === true;
-      if (!force && cachedReleaseHistory !== null && cachedReleaseHistory.entries.length > 0) {
+      if (
+        !force &&
+        cachedReleaseHistory !== null &&
+        cachedReleaseHistory.entries.length > 0 &&
+        cachedReleaseHistory.capacity >= limit
+      ) {
         const ageMs = Math.max(0, now() - cachedReleaseHistory.fetchedAt);
         const isStale = releaseHistoryTtlMs === 0 || ageMs >= releaseHistoryTtlMs;
         if (isStale && !disposed && activeReleaseHistory === null) {
-          const refresh = fetchReleaseHistoryLive(limit, backgroundAbort.signal).finally(() => {
-            if (activeReleaseHistory === refresh) activeReleaseHistory = null;
-          });
+          const refresh = {
+            capacity: cachedReleaseHistory.capacity,
+            promise: fetchReleaseHistoryLive(
+              cachedReleaseHistory.capacity,
+              backgroundAbort.signal,
+            ).finally(() => {
+              if (activeReleaseHistory === refresh) activeReleaseHistory = null;
+            }),
+          };
           activeReleaseHistory = refresh;
-          void refresh.catch(() => undefined);
+          void refresh.promise.catch(() => undefined);
         }
         return {
           releases: cachedReleaseHistory.entries.slice(0, limit),
           fetchedAt: cachedReleaseHistory.fetchedAt,
         };
       }
-      if (!activeReleaseHistory) {
-        const flight = fetchReleaseHistoryLive(limit, releaseOptions.signal).finally(() => {
-          if (activeReleaseHistory === flight) activeReleaseHistory = null;
-        });
+      if (!activeReleaseHistory || activeReleaseHistory.capacity < limit) {
+        const flight = {
+          capacity: limit,
+          promise: fetchReleaseHistoryLive(limit, releaseOptions.signal).finally(() => {
+            if (activeReleaseHistory === flight) activeReleaseHistory = null;
+          }),
+        };
         activeReleaseHistory = flight;
       }
-      const result = await activeReleaseHistory;
+      const result = await activeReleaseHistory.promise;
       return {
         ...result,
         releases: result.releases.slice(0, limit),

@@ -54,25 +54,35 @@
 }
 
 .settings-update-card__mark {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  padding: 4px;
+  width: 42px;
+  height: 42px;
+  padding: 0;
   flex: none;
-  color: var(--settings-text);
-  background: light-dark(var(--settings-surface), color-mix(in srgb, white 92%, transparent));
-  border: 1px solid var(--settings-border);
-  border-radius: 11px;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  box-shadow:
+    0 1px 2px light-dark(rgba(0, 0, 0, 0.08), transparent),
+    0 0 0 1px light-dark(transparent, rgba(255, 255, 255, 0.12));
+  overflow: hidden;
 }
 
 .settings-update-card__mark .codexhost-colored-brand {
+  width: 100%;
+  height: 100%;
   background: transparent;
   border-radius: 0;
 }
 
 .settings-update-card__mark .codexhost-colored-brand__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
   transform: none;
 }
 

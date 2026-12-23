@@ -11,6 +11,7 @@ import {
   threadOwnershipListResultSchema,
   type ThreadOwnership,
   type ThreadTreeHandoff,
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
@@ -95,6 +96,7 @@ const LIST_CHANGING_METHODS = new Set([
   "codexhost/thread/pins/set",
   "codexhost/thread/pins/reorder",
   "codexhost/thread/sections/move",
+  THREAD_TREE_ATTACH_METHOD,
   THREAD_TREE_DETACH_METHOD,
   "thread/archive",
   "thread/delete",
@@ -500,6 +502,7 @@ export class SharedThreadBridge {
           THREAD_HANDOFF_METHOD,
           THREAD_HANDOFF_CAPABILITIES_METHOD,
           THREAD_HANDOFF_HISTORY_METHOD,
+          THREAD_TREE_ATTACH_METHOD,
           THREAD_TREE_DETACH_METHOD,
           THREAD_QUESTIONS_PENDING_METHOD,
         ].some((value) => value === method))

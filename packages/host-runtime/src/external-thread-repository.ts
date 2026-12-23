@@ -25,6 +25,7 @@ import {
   type StoredDelegationRecordV1,
   type StoredSectionPlacementV1,
   type StoredThreadHandoffV1,
+  type StoredThreadTreePlacementV1,
   type StoredThreadRecordV1,
   type StoredThreadSection,
   type StoredThreadSummaryV1,
@@ -96,6 +97,16 @@ export interface ExternalThreadStore extends GroupRoomStore {
   ): Promise<StoredDelegationRecordV1>;
   detachDelegation(delegationId: HostThreadId): Promise<boolean>;
   removeDelegation(delegationId: HostThreadId): Promise<void>;
+  listThreadTreePlacements?(): Promise<StoredThreadTreePlacementV1[]>;
+  getThreadTreePlacement?(hostThreadId: HostThreadId): Promise<StoredThreadTreePlacementV1 | null>;
+  setThreadTreePlacement?(
+    hostThreadId: HostThreadId,
+    parentThreadId: HostThreadId,
+  ): Promise<{ placed: boolean; previousParentThreadId: HostThreadId | null }>;
+  removeThreadTreePlacement?(
+    hostThreadId: HostThreadId,
+  ): Promise<StoredThreadTreePlacementV1 | null>;
+  removeThreadTreePlacementsForThread?(hostThreadId: HostThreadId): Promise<boolean>;
   createProvisional(input: CreateProvisionalThreadInput): Promise<StoredThreadRecordV1>;
   commitReady(input: CommitReadyThreadInput): Promise<StoredThreadRecordV1>;
   rebindSubagentSession(input: RebindSubagentSessionInput): Promise<StoredThreadRecordV1>;
@@ -552,6 +563,34 @@ export class ExternalThreadRepository {
 
   removeDelegation(delegationId: HostThreadId): Promise<void> {
     return this.store.removeDelegation(delegationId);
+  }
+
+  listThreadTreePlacements(): Promise<StoredThreadTreePlacementV1[]> {
+    return this.store.listThreadTreePlacements?.() ?? Promise.resolve([]);
+  }
+
+  getThreadTreePlacement(hostThreadId: HostThreadId): Promise<StoredThreadTreePlacementV1 | null> {
+    return this.store.getThreadTreePlacement?.(hostThreadId) ?? Promise.resolve(null);
+  }
+
+  setThreadTreePlacement(
+    hostThreadId: HostThreadId,
+    parentThreadId: HostThreadId,
+  ): Promise<{ placed: boolean; previousParentThreadId: HostThreadId | null }> {
+    if (!this.store.setThreadTreePlacement) {
+      return Promise.reject(new Error("Thread tree placements are not supported by this store"));
+    }
+    return this.store.setThreadTreePlacement(hostThreadId, parentThreadId);
+  }
+
+  removeThreadTreePlacement(
+    hostThreadId: HostThreadId,
+  ): Promise<StoredThreadTreePlacementV1 | null> {
+    return this.store.removeThreadTreePlacement?.(hostThreadId) ?? Promise.resolve(null);
+  }
+
+  removeThreadTreePlacementsForThread(hostThreadId: HostThreadId): Promise<boolean> {
+    return this.store.removeThreadTreePlacementsForThread?.(hostThreadId) ?? Promise.resolve(false);
   }
 
   createProvisional(input: CreateProvisionalThreadInput): Promise<StoredThreadRecordV1> {

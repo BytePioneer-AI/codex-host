@@ -65,6 +65,12 @@ import {
   type ThreadMetadataPatch,
 } from "./records.js";
 import {
+  isThreadTreePlacementParseError,
+  readThreadTreePlacementsFile,
+  writeThreadTreePlacementsFile,
+  type StoredThreadTreePlacementV1,
+} from "./thread-tree-placements.js";
+import {
   parseSectionDefinitions,
   readSectionDefinitionsFile,
   writeSectionDefinitionsFile,
@@ -472,6 +478,7 @@ export class MappingStore {
   readonly #inflightNativeTurns = new Map<string, HostTurnId>();
   #sectionPlacements: StoredSectionPlacementV1[] = [];
   #sectionDefinitions: StoredThreadSection[] = [];
+  #threadTreePlacements = new Map<HostThreadId, StoredThreadTreePlacementV1>();
   #threadHandoffs = new Map<HostThreadId, ThreadHandoffMetadata>();
   #supersededSessions: StoredSupersededSessionV1[] = [];
   readonly #threadWriteTails = new Map<HostThreadId, Promise<void>>();
@@ -660,6 +667,22 @@ export class MappingStore {
         this.#threadHandoffs = new Map();
       }
       try {
+        this.#threadTreePlacements = await readThreadTreePlacementsFile(
+          this.#threadTreePlacementsPath,
+        );
+      } catch (error) {
+        if (!isThreadTreePlacementParseError(error)) throw error;
+        // Manual tree placements are presentation state; quarantine only deterministic parse/schema corruption.
+        await rename(
+          this.#threadTreePlacementsPath,
+          path.join(
+            this.#quarantineDirectory,
+            `thread-tree-manual-parents.json.${this.#now().getTime()}.invalid`,
+          ),
+        ).catch(() => undefined);
+        this.#threadTreePlacements = new Map();
+      }
+      try {
         this.#supersededSessions = await readSupersededSessionsFile(this.#supersededSessionsPath);
       } catch {
         // Only import suggestions depend on this; losing it must not block Thread access.
@@ -687,6 +710,7 @@ export class MappingStore {
       this.#delegationsSnapshot = null;
       this.#sectionPlacements = [];
       this.#sectionDefinitions = [];
+      this.#threadTreePlacements.clear();
       this.#threadHandoffs.clear();
       this.#supersededSessions = [];
       this.#clearIndexes();
@@ -904,6 +928,177 @@ export class MappingStore {
       };
       await this.#replaceDelegationFile(next);
       this.#setDelegation(delegationId, next);
+      return true;
+    });
+  }
+
+  async listThreadTreePlacements(): Promise<StoredThreadTreePlacementV1[]> {
+    this.#requireInitialized();
+    return [...this.#threadTreePlacements.values()].map((entry) => cloneRecord(entry));
+  }
+
+  async getThreadTreePlacement(
+    hostThreadId: HostThreadId,
+  ): Promise<StoredThreadTreePlacementV1 | null> {
+    this.#requireInitialized();
+    const entry = this.#threadTreePlacements.get(hostThreadId);
+    return entry ? cloneRecord(entry) : null;
+  }
+
+  /**
+   * Persist a manual sidebar parent placement after checking for cycles across
+   * the combined effective parent graph (active delegations + manual placements).
+   */
+  async setThreadTreePlacement(
+    hostThreadId: HostThreadId,
+    parentThreadId: HostThreadId,
+  ): Promise<{ placed: boolean; previousParentThreadId: HostThreadId | null }> {
+    this.#requireInitialized();
+    return this.#enqueue(async () => {
+      if (hostThreadId === parentThreadId) {
+        throw new MappingStoreError(
+          "MAPPING_CONFLICT",
+          "Cannot attach a Thread under itself or one of its descendants",
+        );
+      }
+      const effectiveParents = new Map<HostThreadId, HostThreadId>();
+      for (const delegation of this.#delegations.values()) {
+        if (!delegation.detached) {
+          effectiveParents.set(delegation.childHostThreadId, delegation.parentHostThreadId);
+        }
+      }
+      for (const placement of this.#threadTreePlacements.values()) {
+        effectiveParents.set(placement.hostThreadId, placement.parentThreadId);
+      }
+      const previousParentThreadId = effectiveParents.get(hostThreadId) ?? null;
+      if (previousParentThreadId === parentThreadId) {
+        return { placed: false, previousParentThreadId };
+      }
+      // Walk up from the target parent to ensure `hostThreadId` is not an ancestor.
+      const visited = new Set<HostThreadId>([hostThreadId]);
+      let cursor: HostThreadId | undefined = parentThreadId;
+      while (cursor !== undefined) {
+        if (visited.has(cursor)) {
+          throw new MappingStoreError(
+            "MAPPING_CONFLICT",
+            "Cannot attach a Thread under itself or one of its descendants",
+          );
+        }
+        visited.add(cursor);
+        cursor = effectiveParents.get(cursor);
+      }
+      const next = new Map(this.#threadTreePlacements);
+      const delegationId = this.#delegationChildren.get(hostThreadId);
+      const activeDelegation = delegationId ? this.#delegations.get(delegationId) : undefined;
+      if (
+        activeDelegation &&
+        !activeDelegation.detached &&
+        activeDelegation.parentHostThreadId === parentThreadId
+      ) {
+        // Placing a delegated child back under its live delegation parent clears the override.
+        next.delete(hostThreadId);
+      } else {
+        next.set(hostThreadId, {
+          hostThreadId,
+          parentThreadId,
+          placedAt: this.#now().toISOString(),
+        });
+      }
+      this.#threadTreePlacements = await writeThreadTreePlacementsFile(
+        this.#threadTreePlacementsPath,
+        next,
+      );
+      return { placed: true, previousParentThreadId };
+    });
+  }
+
+  async #detachDelegationsCausingCycles(
+    nextPlacements: ReadonlyMap<HostThreadId, StoredThreadTreePlacementV1>,
+    candidateChildren: Iterable<HostThreadId>,
+  ): Promise<void> {
+    const buildEffectiveParents = (): Map<HostThreadId, HostThreadId> => {
+      const effective = new Map<HostThreadId, HostThreadId>();
+      for (const delegation of this.#delegations.values()) {
+        if (!delegation.detached) {
+          effective.set(delegation.childHostThreadId, delegation.parentHostThreadId);
+        }
+      }
+      for (const placement of nextPlacements.values()) {
+        effective.set(placement.hostThreadId, placement.parentThreadId);
+      }
+      return effective;
+    };
+
+    const hasCycleFrom = (
+      start: HostThreadId,
+      parents: ReadonlyMap<HostThreadId, HostThreadId>,
+    ): boolean => {
+      const visited = new Set<HostThreadId>([start]);
+      let cursor = parents.get(start);
+      while (cursor !== undefined) {
+        if (visited.has(cursor)) return true;
+        visited.add(cursor);
+        cursor = parents.get(cursor);
+      }
+      return false;
+    };
+
+    for (const childId of candidateChildren) {
+      if (nextPlacements.has(childId)) continue;
+      const delegationId = this.#delegationChildren.get(childId);
+      const delegation = delegationId ? this.#delegations.get(delegationId) : undefined;
+      if (!delegation || delegation.detached) continue;
+      const effective = buildEffectiveParents();
+      if (!hasCycleFrom(childId, effective)) continue;
+      // Removing a manual override would resurrect a superseded delegation edge that
+      // now forms a cycle (e.g. A->B delegated, B moved under C, A moved under B, C deleted).
+      // Detach the superseded delegation so the persisted effective parent graph stays acyclic.
+      const detached = {
+        ...delegation,
+        detached: true as const,
+        revision: delegation.revision + 1,
+        updatedAt: this.#now().toISOString(),
+      };
+      await this.#replaceDelegationFile(detached);
+      this.#setDelegation(delegation.delegationId, detached);
+    }
+  }
+
+  async removeThreadTreePlacement(
+    hostThreadId: HostThreadId,
+  ): Promise<StoredThreadTreePlacementV1 | null> {
+    this.#requireInitialized();
+    return this.#enqueue(async () => {
+      const existing = this.#threadTreePlacements.get(hostThreadId);
+      if (!existing) return null;
+      const next = new Map(this.#threadTreePlacements);
+      next.delete(hostThreadId);
+      await this.#detachDelegationsCausingCycles(next, [hostThreadId]);
+      this.#threadTreePlacements = await writeThreadTreePlacementsFile(
+        this.#threadTreePlacementsPath,
+        next,
+      );
+      return cloneRecord(existing);
+    });
+  }
+
+  async removeThreadTreePlacementsForThread(hostThreadId: HostThreadId): Promise<boolean> {
+    this.#requireInitialized();
+    return this.#enqueue(async () => {
+      const removedChildren: HostThreadId[] = [];
+      const next = new Map(this.#threadTreePlacements);
+      for (const [key, entry] of next) {
+        if (key === hostThreadId || entry.parentThreadId === hostThreadId) {
+          next.delete(key);
+          if (key !== hostThreadId) removedChildren.push(key);
+        }
+      }
+      if (next.size === this.#threadTreePlacements.size) return false;
+      await this.#detachDelegationsCausingCycles(next, removedChildren);
+      this.#threadTreePlacements = await writeThreadTreePlacementsFile(
+        this.#threadTreePlacementsPath,
+        next,
+      );
       return true;
     });
   }
@@ -3061,6 +3256,11 @@ export class MappingStore {
 
   get #threadHandoffsPath(): string {
     return path.join(this.#handoffsDirectory, "handoffs.json");
+  }
+
+  get #threadTreePlacementsPath(): string {
+    // Dedicated filename so legacy deprecated `thread-tree-placements.json` files are never resurrected.
+    return path.join(this.#directory, "thread-tree-manual-parents.json");
   }
 
   get #supersededSessionsPath(): string {

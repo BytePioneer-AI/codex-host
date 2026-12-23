@@ -18,36 +18,79 @@ function parseDelegationCreatedAtMs(value: string): number | undefined {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-/** Sidebar parents are delegation parents, excluding pins and external client origins. */
+/** Sidebar parents combine delegation lineage and manual placements, excluding pins and synthetic origins. */
 export class ThreadTree {
   constructor(
     private readonly repository: Pick<
       ExternalThreadRepository,
-      "listDelegations" | "listThreadHandoffs"
+      "listDelegations" | "listThreadHandoffs" | "listThreadTreePlacements"
     >,
     private readonly pinnedThreadIds: () => Promise<readonly string[]>,
   ) {}
 
   async readWithDelegations(): Promise<ThreadTreeRead> {
-    const delegations = (await this.repository.listDelegations()).filter(
+    const [rawDelegations, rawPlacements] = await Promise.all([
+      this.repository.listDelegations(),
+      this.repository.listThreadTreePlacements?.() ?? Promise.resolve([]),
+    ]);
+    const delegations = rawDelegations.filter(
       (entry) => !isSyntheticOrigin(entry.parentHostThreadId),
     );
-    const pinned = new Set(
-      delegations.length ? await runInCachedPinRead(() => this.pinnedThreadIds()) : [],
+    const placements = rawPlacements.filter(
+      (entry) =>
+        !isSyntheticOrigin(entry.hostThreadId) &&
+        !isSyntheticOrigin(entry.parentThreadId) &&
+        entry.hostThreadId !== entry.parentThreadId,
     );
-    const parents: Array<[string, string]> = [];
-    const metadata: Array<[string, ThreadTreeDelegation]> = [];
+    const pinned = new Set(
+      delegations.length > 0 || placements.length > 0
+        ? await runInCachedPinRead(() => this.pinnedThreadIds())
+        : [],
+    );
+    const parentMap = new Map<string, string>();
+    const metadataMap = new Map<string, ThreadTreeDelegation>();
     for (const entry of delegations) {
       if (pinned.has(entry.childHostThreadId)) {
         continue;
       }
-      parents.push([entry.childHostThreadId, entry.parentHostThreadId]);
+      parentMap.set(entry.childHostThreadId, entry.parentHostThreadId);
       const createdAtMs = parseDelegationCreatedAtMs(entry.createdAt);
       if (createdAtMs !== undefined) {
-        metadata.push([entry.childHostThreadId, { createdAtMs }]);
+        metadataMap.set(entry.childHostThreadId, { createdAtMs });
       }
     }
-    return { parents: Object.fromEntries(parents), delegations: Object.fromEntries(metadata) };
+    for (const placement of placements) {
+      if (pinned.has(placement.hostThreadId)) {
+        continue;
+      }
+      parentMap.set(placement.hostThreadId, placement.parentThreadId);
+    }
+    // Defensively drop any cycle so clients never receive a cyclic parent map.
+    const visited = new Set<string>();
+    for (const id of [...parentMap.keys()]) {
+      const path: string[] = [];
+      const indexes = new Map<string, number>();
+      let cursor: string | undefined = id;
+      while (cursor !== undefined && !visited.has(cursor)) {
+        const cycle = indexes.get(cursor);
+        if (cycle !== undefined) {
+          for (const member of path.slice(cycle)) parentMap.delete(member);
+          break;
+        }
+        indexes.set(cursor, path.length);
+        path.push(cursor);
+        cursor = parentMap.get(cursor);
+      }
+      for (const member of path) visited.add(member);
+    }
+    const metadata: Array<[string, ThreadTreeDelegation]> = [];
+    for (const [childId, info] of metadataMap) {
+      if (parentMap.has(childId)) metadata.push([childId, info]);
+    }
+    return {
+      parents: Object.fromEntries(parentMap),
+      delegations: Object.fromEntries(metadata),
+    };
   }
 
   async read(): Promise<ClientThreadTree> {

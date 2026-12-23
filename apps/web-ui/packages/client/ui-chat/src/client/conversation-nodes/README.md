@@ -134,7 +134,7 @@ Reading a default does not automatically save configuration. When the user chang
 
 ### Group-title rules
 
-A closed group's header names the first three categories from its ranked summary, without displaying counts. A group without categories uses the thinking label. A running header names its live tool category, otherwise thinking; Standard appends live detail. Live titles remain visible for at least 150ms, retaining only the newest pending title.
+A closed group's header names the first three categories from its ranked summary, showing a call count only for commands. A group without categories uses the thinking label. A running header names its live tool category, otherwise thinking; Standard appends live detail. Live titles remain visible for at least 150ms, retaining only the newest pending title.
 
 All three stages share the tool-name classification below. A preparing Tool node uses its category's preparation label: read files for `read`, read images for `read_image`, write files for `write`, edit files for `edit` and `apply_patch`, and update the plan for `todo_write` and goal tools. Standard mode appends available argument detail using the same readers as dispatched calls. It contributes one call and renders one non-expandable row. A named live delta can create this node; historical calls start directly from tool/call without replaying preparation.
 
@@ -148,7 +148,7 @@ The labels below describe recorded activity, not successful outcomes. For exampl
 | `search` | Searching code | Searched code |
 | `write` | Writing files | Wrote files |
 | `edit` | Editing files | Edited files |
-| `commands` | Running commands | Ran commands |
+| `commands` | Running commands | Ran 1 command / Ran 3 commands |
 | `code` | Running code | Ran code |
 | `webSearch` | Searching the web | Searched the web |
 | `webFetch` | Visiting web pages | Visited web pages |
@@ -162,7 +162,7 @@ The labels below describe recorded activity, not successful outcomes. For exampl
 | Not closed, with a running tool | Use the live category, not the highest-count category. Standard appends nonempty detail with ` · `; Compact omits detail. |
 | Not closed, without a running tool | Use the analysis label even when completed-tool counts are nonzero. Standard may append running reasoning detail. |
 | Closed, zero categories | Use the completed-analysis label. |
-| Closed, one category | Use its closed label without a count. |
+| Closed, one category | Use its closed label. |
 | Closed, two categories | Join ranked labels with “and”. Chinese removes the second leading `已` only when both labels start with it. |
 | Closed, three categories | Join all three ranked labels with commas. |
 | Closed, more than three categories | Show the first three labels followed by “etc.” (`等` in Chinese). |

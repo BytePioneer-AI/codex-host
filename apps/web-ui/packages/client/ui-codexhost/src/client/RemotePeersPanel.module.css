@@ -151,6 +151,8 @@
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .peerIssues {
@@ -473,9 +475,11 @@
 }
 
 .peerUpdateSlot {
-  flex: none;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .updateActionButton {
@@ -529,10 +533,13 @@
 }
 
 .updateStatusPill {
-  flex: none;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: min(220px, 100%);
   height: 24px;
   padding: 0 9px;
   border-radius: 999px;
@@ -540,6 +547,14 @@
   line-height: 1;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.updateStatusPillLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -2748,6 +2763,7 @@
 }
 
 .spinner {
+  flex: none;
   display: inline-flex;
   animation: spin 0.85s linear infinite;
 }

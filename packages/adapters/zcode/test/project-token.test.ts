@@ -122,4 +122,17 @@ describe("ZCode request-time project token", () => {
       new ProjectToken().resolve(credential, "3.16.3", new AbortController().signal),
     ).rejects.toBe(error);
   });
+
+  it("invalidates only the matching cached token", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response());
+    const tokens = new ProjectToken();
+    const read = () => tokens.resolve(credential, "3.16.3", new AbortController().signal);
+    const token = await read();
+    tokens.invalidate("other-token");
+    await read();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    tokens.invalidate(token);
+    await read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 });

@@ -73,6 +73,7 @@ import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffHistory } from "./HandoffHistory.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
+import { ChatFindBar, useChatFind } from "./find/ChatFindBar.tsx";
 import css from "./ChatView.module.css";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -88,6 +89,8 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     codexhostThreadProgress: NativeThreadProgress | null;
   }
 }
+
+const NOOP_FLUSH_TAIL_HYDRATION = (): void => {};
 
 /** Resolve a remote-peer image path to the Hub file proxy without touching local workspace roots. */
 function remotePeerFileMediaUrl(
@@ -982,6 +985,55 @@ export function ChatView({
     totalSize - ((lastItem?.end ?? scroll.scrollMargin) - scroll.scrollMargin),
   );
 
+  const revealFindTarget = useCallback(
+    (target: {
+      readonly seq?: number;
+      readonly messageId?: string;
+      readonly query?: string;
+      readonly snippet?: string;
+    }): boolean => {
+      const resolved = findMessageRevealTarget({
+        entries,
+        groupedView,
+        nodeStore,
+        messageId: target.messageId,
+        seq: target.seq,
+        query: target.query ?? "",
+        snippet: target.snippet ?? "",
+      });
+      if (resolved === null) return false;
+      if (resolved.turnToExpand !== undefined) {
+        actions.setTurnProcessOpen(
+          resolved.turnToExpand.turn,
+          resolved.turnToExpand.answerStep,
+          true,
+        );
+      }
+      if (resolved.groupKeyToExpand !== undefined) {
+        virtualUiState.setGroupOpen(resolved.groupKeyToExpand, true);
+      }
+      return scroll.revealRowByKey(resolved.rowKey, "center");
+    },
+    [actions, entries, groupedView, nodeStore, scroll, virtualUiState],
+  );
+
+  const virtualWindowKey = `${String(firstItem?.key ?? "")}:${String(lastItem?.key ?? "")}:${virtualItems.length}`;
+  const hasUnmountedRows = virtualItems.length < rows.length;
+  const find = useChatFind({
+    sessionId,
+    openState,
+    hasMore,
+    virtualized: hasUnmountedRows,
+    firstSeq,
+    renderedCount: virtualItems.length,
+    renderedKey: virtualWindowKey,
+    scopeRef: frameRef,
+    columnRef: scroll.columnRef,
+    loadThrough,
+    flushTailHydration: NOOP_FLUSH_TAIL_HYDRATION,
+    revealTarget: revealFindTarget,
+  });
+
   return (
     <ImageLightboxGalleryProvider
       scopeKey={sessionId}
@@ -992,7 +1044,8 @@ export function ChatView({
       onInsertAnnotatedImage={canAnnotate ? undefined : null}
     >
       <ChatVirtualStateContext.Provider value={virtualUiState}>
-        <div ref={frameRef} className={css.frame} data-chat-virtualized="">
+        <div ref={frameRef} className={css.frame} data-chat-virtualized="" data-chat-find-scope="">
+          <ChatFindBar find={find} t={t} />
           {scroll.initialized && (
             <TurnNavigator
               variant="primary"

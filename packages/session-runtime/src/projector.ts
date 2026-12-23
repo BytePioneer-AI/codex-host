@@ -44,6 +44,7 @@ export type HostItem =
       itemId: string;
       toolName: string;
       namespace?: string;
+      browserUse?: boolean;
       arguments: unknown;
       output?: HostToolOutput;
       durationMs?: number;
@@ -800,9 +801,11 @@ export class TurnProjector {
           ? { commandActions: item.commandActions }
           : item.type === "fileChange"
             ? { diffs: item.changes.map(diffTexts) }
-            : isError
-              ? undefined
-              : editMeta(tool.name, tool.args);
+            : item.type === "toolExecution" && item.browserUse
+              ? { browserUse: true }
+              : isError
+                ? undefined
+                : editMeta(tool.name, tool.args);
     this.log.append(
       "tool/result",
       {

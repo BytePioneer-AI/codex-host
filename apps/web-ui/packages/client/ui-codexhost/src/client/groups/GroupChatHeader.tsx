@@ -19,7 +19,6 @@ import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-c
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   Button,
   IconEditOutlineRegular,
@@ -45,6 +44,7 @@ import {
   deriveRoomDelegatedThreads,
   isRemoteGroupPeerOffline,
   resolveMemberHost,
+  resolveRoomWorkspaceLabel,
   roomRemoteHostSummaries,
   visibleRoomMembers,
   type RemotePeerSummaryLike,
@@ -526,7 +526,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     () => deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
     [room, sessionList, sessionStatuses],
   );
-  const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
+  const workspaceName = resolveRoomWorkspaceLabel(room, workspacesSnapshot);
   const mobileSummary = useMemo(
     () =>
       deriveMobileGroupHeaderSummary({

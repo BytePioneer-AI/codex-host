@@ -79,7 +79,6 @@ import {
   type AntigravityAcpSessionOpenResult,
   type AntigravityAcpTransportLike,
   type AntigravityAcpTransportOptions,
-  type AntigravityPromptInputPart,
   type AntigravityPromptResult,
   type AntigravityPromptUsage,
 } from "./acp-types.js";
@@ -94,6 +93,7 @@ import {
   projectAcpQuestionInteraction,
   projectReplayedEventsToTurns,
 } from "./acp-projection.js";
+import { prepareSteerReceipt, promptParts } from "./prompt-input.js";
 import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import {
   AntigravityBackgroundWaitDetector,
@@ -457,7 +457,7 @@ export class AntigravitySession implements HarnessSession {
     // Read live: agy acp (>= 1.5.0) accepts concurrent session/prompt steering only while
     // a prompt is submitted and not yet cancelled or responded.
     get steer(): boolean {
-      return session.#canSteer();
+      return session.#steerTarget() !== undefined;
     },
   }))(this);
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
@@ -1469,11 +1469,10 @@ export class AntigravitySession implements HarnessSession {
     >
   > {
     if (command.type === "turn.start") return this.#startTurn(command);
+    if (command.type === "turn.steer") return this.#steerTurn(command);
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     try {
       switch (command.type) {
-        case "turn.steer":
-          return this.#steerTurn(command);
         case "turn.cancel": {
           const turn = this.#active;
           if (!turn || turn.turnId !== command.turnId)
@@ -1575,21 +1574,22 @@ export class AntigravitySession implements HarnessSession {
       return { ok: false, error: normalizeAntigravityError(error) };
     }
   }
-  #canSteer(): boolean {
-    const turn = this.#active;
-    return (
-      !this.#closed &&
-      !this.#faulted &&
-      !!this.#transport &&
-      !this.#transport.isClosed &&
-      !!turn &&
-      !turn.ended &&
-      !turn.cancelled &&
-      turn.promptPhase === "submitted" &&
-      !!turn.promptChain
-    );
+  async readCapabilities(
+    options?: Pick<TurnSteerCommand, "requireConfirmation">,
+  ): Promise<HarnessSessionCapabilities> {
+    // Older Hosts never request a receipt on turn.steer. Do not promise one on a plain read.
+    if (options?.requireConfirmation !== true) return this.capabilities;
+    return { ...this.capabilities, confirmedSteer: "text" };
   }
-  #steerTurn(command: TurnSteerCommand): HarnessResult<TurnSteerAccepted> {
+  #steerTarget() {
+    const turn = this.#active;
+    const transport = this.#transport;
+    if (this.#closed || this.#faulted || !transport || transport.isClosed) return undefined;
+    if (!turn?.promptChain || turn.ended || turn.cancelled || turn.promptPhase !== "submitted")
+      return undefined;
+    return { turn, transport, chain: turn.promptChain };
+  }
+  async #steerTurn(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>> {
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     if (
       !command.turnId ||
@@ -1597,34 +1597,37 @@ export class AntigravitySession implements HarnessSession {
       !command.input.some((part) => typeof part.text === "string" && part.text.trim())
     )
       return err("invalidRequest", "Prompt and Turn ID must not be empty");
-    const turn = this.#active;
-    const transport = this.#transport;
-    if (
-      !this.#canSteer() ||
-      !turn ||
-      !transport ||
-      !turn.promptChain ||
-      turn.turnId !== command.turnId
-    )
+    const target = this.#steerTarget();
+    if (!target || target.turn.turnId !== command.turnId)
       return err("invalidState", "Antigravity steer target is not accepting input");
+    const { turn, transport, chain } = target;
+    const parts = promptParts(command);
+    const receipt =
+      command.requireConfirmation &&
+      prepareSteerReceipt(turn.dbPath, turn.compactionAfterStep, turn.expectedInputs, parts);
+    if (command.requireConfirmation && (!receipt || command.imagePaths?.length))
+      return err("invalidState", "Antigravity cannot confirm this input");
+    const submittedAtMs = Date.now();
+    let steered: Promise<AntigravityPromptResult>;
     try {
-      const steerSubmittedAtMs = Date.now();
-      const parts = promptParts(command);
-      const steered = transport.steer(parts);
-      // Absorb eager rejections until #runTurn drains the chain in order.
-      void steered.catch(() => undefined);
-      this.#closeInteractions("cancelled", turn);
-      this.#syncReplyBoundaries(turn);
-      this.#completeText(turn, { status: "succeeded" }, true);
-      turn.steered = true;
-      turn.lastSubmittedAtMs = steerSubmittedAtMs;
-      turn.expectedInputs = (turn.expectedInputs ?? 0) + 1;
-      turn.promptChain.push(steered);
-      turn.backgroundWait?.startTurn(this.#usage?.currentUsage()?.contextUsedTokens ?? null);
-      return ok({ accepted: true });
+      steered = transport.steer(parts);
     } catch (error) {
       return err("invalidState", normalizeAntigravityError(error).message);
     }
+    // Only a synchronous refusal is safe to replay. After handoff an unknown receipt must
+    // reject rather than returning a Harness failure (which means the input was not taken).
+    void steered.catch(() => undefined);
+    chain.push(steered);
+    turn.steered = true;
+    turn.lastSubmittedAtMs = submittedAtMs;
+    turn.expectedInputs = (turn.expectedInputs ?? 0) + 1;
+    this.#closeInteractions("cancelled", turn);
+    this.#syncReplyBoundaries(turn);
+    this.#completeText(turn, { status: "succeeded" }, true);
+    turn.backgroundWait?.startTurn(this.#usage?.currentUsage()?.contextUsedTokens ?? null);
+    if (receipt)
+      await receipt(steered, AbortSignal.any([turn.accounting.signal, this.#abort.signal]));
+    return ok({ accepted: true });
   }
   #knownCatalog(): HarnessModelCatalog | undefined {
     return this.#catalog ?? this.#options.knownCatalog?.();
@@ -2893,24 +2896,6 @@ export class AntigravitySession implements HarnessSession {
       this.#options.onClosed(this);
     }
   }
-}
-
-/** Host text input can carry inline image data URIs without changing the public text contract. */
-function promptParts(command: Pick<TurnStartCommand, "input">): AntigravityPromptInputPart[] {
-  return command.input.flatMap((part): AntigravityPromptInputPart[] => {
-    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([a-zA-Z0-9+/=\r\n]+)$/u.exec(
-      part.text.trim(),
-    );
-    return match
-      ? [
-          {
-            type: "image",
-            mimeType: match[1] ?? "image/png",
-            data: (match[2] ?? "").replace(/\s/gu, ""),
-          },
-        ]
-      : [{ type: "text", text: part.text }];
-  });
 }
 
 function mergePromptUsage(

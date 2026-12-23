@@ -19,6 +19,7 @@ export type ProcessCategory = ProcessActivity | ReturnType<typeof shellCategory>
 
 /** Distinct-call category ranking and the current live task detail. */
 export interface ProcessActivitySummary {
+  readonly browserOnly?: boolean;
   readonly counts: readonly {
     readonly kind: ProcessCategory;
     readonly count: number;

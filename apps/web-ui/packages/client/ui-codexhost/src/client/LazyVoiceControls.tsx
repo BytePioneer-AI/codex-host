@@ -4,6 +4,7 @@
  * notice/error UI chunks only when recording or a voice notice activates.
  */
 import {
+  Component,
   lazy,
   Suspense,
   useEffect,
@@ -42,6 +43,52 @@ const LoadedVoiceRecorder = lazy(async () => ({
 const LoadedVoiceNoticePanel = lazy(async () => ({
   default: (await import("./VoiceInput.tsx")).VoiceNoticePanel,
 }));
+
+interface VoiceLazyBoundaryProps {
+  readonly resetKey: string;
+  readonly children: ReactNode;
+}
+
+interface VoiceLazyBoundaryState {
+  readonly failed: boolean;
+  readonly resetKey: string;
+}
+
+/**
+ * Local isolation boundary so a transient dynamic-chunk or voice UI render error
+ * never escapes into the slot boundary and permanently abdicates `codexhost.voice`.
+ */
+export class VoiceLazyBoundary extends Component<VoiceLazyBoundaryProps, VoiceLazyBoundaryState> {
+  override state: VoiceLazyBoundaryState = {
+    failed: false,
+    resetKey: this.props.resetKey,
+  };
+
+  static getDerivedStateFromError(): Partial<VoiceLazyBoundaryState> {
+    return { failed: true };
+  }
+
+  static getDerivedStateFromProps(
+    props: VoiceLazyBoundaryProps,
+    state: VoiceLazyBoundaryState,
+  ): Partial<VoiceLazyBoundaryState> | null {
+    if (props.resetKey !== state.resetKey) {
+      return {
+        resetKey: props.resetKey,
+        ...(state.failed ? { failed: false } : {}),
+      };
+    }
+    return null;
+  }
+
+  override componentDidCatch(error: unknown): void {
+    console.error("Voice control render failed:", error);
+  }
+
+  override render(): ReactNode {
+    return this.state.failed ? null : this.props.children;
+  }
+}
 
 type Locale = PropsLocale<"codexhostImport">;
 
@@ -189,16 +236,18 @@ export function LazyVoiceInputButton({
       data-live={live && !stacked ? "" : undefined}
     >
       {live && !stacked ? (
-        <Suspense fallback={null}>
-          <LoadedVoiceRecorder
-            voice={voice}
-            sessionId={sessionId}
-            state={state}
-            locked={locked}
-            layout="inline"
-            t={t}
-          />
-        </Suspense>
+        <VoiceLazyBoundary resetKey={`${sessionId}:${state.phase}`}>
+          <Suspense fallback={null}>
+            <LoadedVoiceRecorder
+              voice={voice}
+              sessionId={sessionId}
+              state={state}
+              locked={locked}
+              layout="inline"
+              t={t}
+            />
+          </Suspense>
+        </VoiceLazyBoundary>
       ) : (
         <Tooltip portal side="top" label={t("voice.label")} shortcutKeys={VOICE_SHORTCUT_KEYS}>
           <button
@@ -233,16 +282,18 @@ export function LazyVoiceActivity({
   useLayoutEffect(() => () => onActiveChange(false), [onActiveChange]);
   if (!active) return null;
   return (
-    <Suspense fallback={null}>
-      <LoadedVoiceRecorder
-        voice={voice}
-        sessionId={sessionId}
-        state={state}
-        locked={false}
-        layout="strip"
-        t={t}
-      />
-    </Suspense>
+    <VoiceLazyBoundary resetKey={`${sessionId}:${state.phase}`}>
+      <Suspense fallback={null}>
+        <LoadedVoiceRecorder
+          voice={voice}
+          sessionId={sessionId}
+          state={state}
+          locked={false}
+          layout="strip"
+          t={t}
+        />
+      </Suspense>
+    </VoiceLazyBoundary>
   );
 }
 
@@ -255,8 +306,10 @@ export function LazyVoiceNotice({
   const hasNotice = state.phase === "cancelled" || state.phase === "text" || Boolean(state.error);
   if (!hasNotice) return null;
   return (
-    <Suspense fallback={null}>
-      <LoadedVoiceNoticePanel voice={voice} sessionId={sessionId} t={t} />
-    </Suspense>
+    <VoiceLazyBoundary resetKey={`${sessionId}:${state.phase}:${state.error ?? ""}`}>
+      <Suspense fallback={null}>
+        <LoadedVoiceNoticePanel voice={voice} sessionId={sessionId} t={t} />
+      </Suspense>
+    </VoiceLazyBoundary>
   );
 }

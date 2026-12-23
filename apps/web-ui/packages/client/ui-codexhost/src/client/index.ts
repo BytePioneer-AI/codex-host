@@ -97,6 +97,7 @@ import { LazyDesktopScreenshotPreview } from "./LazyDesktopScreenshotPreview.tsx
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
+  hasPendingVoiceStatusRetry,
   refreshCachedVoiceStatus,
   retainVoiceStatusWatchers,
   roomIdFromGroupVoiceKey,
@@ -580,6 +581,19 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: refresh voice status on reconnect",
   );
+  ctx.effect(() => {
+    const connection = ctx.get("connection") as ConnectionHandle | undefined;
+    if (connection === undefined) return () => {};
+    let prevState = connection.state.getSnapshot();
+    return connection.state.subscribe(() => {
+      const nextState = connection.state.getSnapshot();
+      const wasConnected = prevState === "connected";
+      prevState = nextState;
+      if (!wasConnected && nextState === "connected" && hasPendingVoiceStatusRetry()) {
+        void refreshCachedVoiceStatus({ resetRetry: true });
+      }
+    });
+  }, "ui-codexhost: retry voice status on connection recovery");
   ctx.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
   const activeVoiceSessionId = (): string | undefined => {
     if (ctx.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID) {

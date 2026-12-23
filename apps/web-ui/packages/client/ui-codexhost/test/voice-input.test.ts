@@ -1,8 +1,11 @@
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InputActions } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { GroupRoom, VoiceTranscribeResult } from "@codexhost/shared-contracts";
+import { voiceApi } from "../src/client/api.ts";
 import { spliceMentionDraft } from "../src/client/groups/GroupComposer.tsx";
 import { serializeMentionDraft, type MentionDraft } from "../src/client/groups/reply-target.ts";
+import { VoiceLazyBoundary } from "../src/client/LazyVoiceControls.tsx";
 import {
   groupVoiceKey,
   roomIdFromGroupVoiceKey,
@@ -10,9 +13,14 @@ import {
   type VoiceComposerActions,
 } from "../src/client/voice-input.ts";
 import {
+  getCachedVoiceStatusSnapshot,
+  hasPendingVoiceStatusRetry,
+  refreshCachedVoiceStatus,
   resetCachedVoiceStatusForTest,
   resolveVoicePrimaryAction,
-} from "../src/client/VoiceInput.tsx";
+  retainVoiceStatusWatchers,
+  subscribeCachedVoiceStatus,
+} from "../src/client/voice-status-store.ts";
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -1090,5 +1098,264 @@ describe("Group chat voice input integration", () => {
     expect(sendSpy).toHaveBeenCalledWith(targetId);
 
     voice.dispose();
+  });
+});
+
+function installFakeVisibilityHost() {
+  const docListeners = new Map<string, Set<EventListener>>();
+  const winListeners = new Map<string, Set<EventListener>>();
+  let visibilityState: DocumentVisibilityState = "visible";
+  let shellHidden = false;
+
+  const doc = {
+    get visibilityState() {
+      return visibilityState;
+    },
+    documentElement: {
+      hasAttribute: (name: string) => name === "data-codexhost-window-hidden" && shellHidden,
+    },
+    addEventListener: (type: string, listener: EventListener) => {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener: (type: string, listener: EventListener) => {
+      docListeners.get(type)?.delete(listener);
+    },
+  };
+  const win = {
+    addEventListener: (type: string, listener: EventListener) => {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener: (type: string, listener: EventListener) => {
+      winListeners.get(type)?.delete(listener);
+    },
+  };
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", win);
+
+  return {
+    setVisibility(next: DocumentVisibilityState) {
+      visibilityState = next;
+      const event = { type: "visibilitychange" } as Event;
+      for (const listener of [...(docListeners.get("visibilitychange") ?? [])]) listener(event);
+    },
+    setShellHidden(hidden: boolean) {
+      shellHidden = hidden;
+      const event = { type: "codexhost:window-hidden-change", detail: { hidden } } as Event;
+      for (const listener of [...(winListeners.get("codexhost:window-hidden-change") ?? [])]) {
+        listener(event);
+      }
+    },
+    emitOnline() {
+      const event = { type: "online" } as Event;
+      for (const listener of [...(winListeners.get("online") ?? [])]) listener(event);
+    },
+    listenerCounts() {
+      return {
+        visibility: docListeners.get("visibilitychange")?.size ?? 0,
+        online: winListeners.get("online")?.size ?? 0,
+        shellHidden: winListeners.get("codexhost:window-hidden-change")?.size ?? 0,
+      };
+    },
+  };
+}
+
+describe("voice-status-store resilience and recovery", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetCachedVoiceStatusForTest();
+  });
+
+  afterEach(() => {
+    resetCachedVoiceStatusForTest();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("preserves confirmed available=true across transient failures and recovers with bounded backoff", async () => {
+    installFakeVisibilityHost();
+    const statusSpy = vi
+      .spyOn(voiceApi, "status")
+      .mockResolvedValueOnce({ available: true, audioFormat: "wav" })
+      .mockRejectedValueOnce(new Error("voice/unavailable"))
+      .mockRejectedValueOnce(new Error("voice/unavailable"))
+      .mockRejectedValueOnce(new Error("voice/unavailable"))
+      .mockResolvedValueOnce({ available: true, audioFormat: "native" });
+
+    const release = retainVoiceStatusWatchers();
+    await refreshCachedVoiceStatus();
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+    expect(hasPendingVoiceStatusRetry()).toBe(false);
+
+    // Transient failure must not erase the last confirmed available status.
+    await refreshCachedVoiceStatus({ force: true });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+    expect(hasPendingVoiceStatusRetry()).toBe(true);
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+
+    // Bounded retries fire at 2s -> 5s -> 15s and recover on the 3rd attempt.
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(statusSpy).toHaveBeenCalledTimes(3);
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statusSpy).toHaveBeenCalledTimes(4);
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(statusSpy).toHaveBeenCalledTimes(5);
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "native" });
+    expect(hasPendingVoiceStatusRetry()).toBe(false);
+
+    // No further polling after recovery.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(statusSpy).toHaveBeenCalledTimes(5);
+    release();
+  });
+
+  it("caps automatic retries at 3 attempts and recovers on online, visibility, shell reveal, or reconnect", async () => {
+    const env = installFakeVisibilityHost();
+    const statusSpy = vi.spyOn(voiceApi, "status").mockRejectedValue(new Error("offline"));
+
+    const unsub = subscribeCachedVoiceStatus(() => {});
+    await flushMicrotasks();
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: false, audioFormat: "native" });
+    expect(hasPendingVoiceStatusRetry()).toBe(true);
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+
+    // Exhaust 2s -> 5s -> 15s retries.
+    await vi.advanceTimersByTimeAsync(2_000 + 5_000 + 15_000);
+    expect(statusSpy).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(statusSpy).toHaveBeenCalledTimes(4);
+    expect(hasPendingVoiceStatusRetry()).toBe(true);
+
+    // Cold-start failure must not have stamped fetchedAt; online resets the retry budget
+    // so a transient failure on the first post-online check still recovers 2s later.
+    statusSpy
+      .mockRejectedValueOnce(new Error("host-reconnecting"))
+      .mockResolvedValueOnce({ available: true, audioFormat: "native" });
+    env.emitOnline();
+    await flushMicrotasks();
+    expect(statusSpy).toHaveBeenCalledTimes(5);
+    expect(hasPendingVoiceStatusRetry()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(statusSpy).toHaveBeenCalledTimes(6);
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "native" });
+    expect(hasPendingVoiceStatusRetry()).toBe(false);
+
+    // Fail again while hidden -> retry timer pauses until visible or shell reveal (even within 30s).
+    statusSpy.mockRejectedValueOnce(new Error("transient"));
+    await refreshCachedVoiceStatus({ force: true });
+    expect(hasPendingVoiceStatusRetry()).toBe(true);
+    env.setShellHidden(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(statusSpy).toHaveBeenCalledTimes(7);
+
+    statusSpy.mockResolvedValueOnce({ available: true, audioFormat: "wav" });
+    env.setShellHidden(false);
+    await flushMicrotasks();
+    expect(statusSpy).toHaveBeenCalledTimes(8);
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "wav" });
+    expect(hasPendingVoiceStatusRetry()).toBe(false);
+
+    // Releasing the last subscriber cleans up all listeners and pending retry state.
+    unsub();
+    expect(env.listenerCounts()).toEqual({ visibility: 0, online: 0, shellHidden: 0 });
+  });
+
+  it("arms pending retry when watchers retain after an early cold-start failure", async () => {
+    installFakeVisibilityHost();
+    const statusSpy = vi
+      .spyOn(voiceApi, "status")
+      .mockRejectedValueOnce(new Error("cold-start-offline"))
+      .mockResolvedValueOnce({ available: true, audioFormat: "native" });
+
+    // Cold-start probe fails before any retainer or subscriber attaches.
+    await refreshCachedVoiceStatus();
+    expect(hasPendingVoiceStatusRetry()).toBe(true);
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+
+    const release = retainVoiceStatusWatchers();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "native" });
+    expect(hasPendingVoiceStatusRetry()).toBe(false);
+    release();
+  });
+
+  it("applies authoritative available=false responses and respects the 30s visibility throttle", async () => {
+    const env = installFakeVisibilityHost();
+    const statusSpy = vi
+      .spyOn(voiceApi, "status")
+      .mockResolvedValueOnce({ available: true, audioFormat: "native" })
+      .mockResolvedValueOnce({ available: false, audioFormat: "native" });
+
+    const release = retainVoiceStatusWatchers();
+    await refreshCachedVoiceStatus();
+    expect(getCachedVoiceStatusSnapshot().available).toBe(true);
+
+    // Authoritative server response hides voice and clears retry flag.
+    await refreshCachedVoiceStatus({ force: true });
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: false, audioFormat: "native" });
+    expect(hasPendingVoiceStatusRetry()).toBe(false);
+
+    // Visibility resume within 30s does not refetch an authoritative result.
+    env.setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(10_000);
+    env.setVisibility("visible");
+    await flushMicrotasks();
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+
+    // After 30s, visibility resume refreshes again.
+    statusSpy.mockResolvedValueOnce({ available: true, audioFormat: "native" });
+    env.setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(25_000);
+    env.setVisibility("visible");
+    await flushMicrotasks();
+    expect(statusSpy).toHaveBeenCalledTimes(3);
+    expect(getCachedVoiceStatusSnapshot().available).toBe(true);
+
+    release();
+  });
+
+  it("isolates lazy voice render errors inside VoiceLazyBoundary and resets when resetKey changes", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const child = createElement("span", null, "ok");
+    const boundary = new VoiceLazyBoundary({ resetKey: "s1:recording", children: child });
+
+    expect(boundary.render()).toBe(child);
+    expect(VoiceLazyBoundary.getDerivedStateFromError()).toEqual({ failed: true });
+
+    boundary.state = { failed: true, resetKey: "s1:recording" };
+    boundary.componentDidCatch(new Error("chunk failed"));
+    expect(errSpy).toHaveBeenCalledWith("Voice control render failed:", expect.any(Error));
+    expect(boundary.render()).toBeNull();
+
+    // Unchanged resetKey stays isolated; changed session/phase resets cleanly.
+    expect(
+      VoiceLazyBoundary.getDerivedStateFromProps(
+        { resetKey: "s1:recording", children: child },
+        boundary.state,
+      ),
+    ).toBeNull();
+    expect(
+      VoiceLazyBoundary.getDerivedStateFromProps(
+        { resetKey: "s2:recording", children: child },
+        boundary.state,
+      ),
+    ).toEqual({ resetKey: "s2:recording", failed: false });
   });
 });

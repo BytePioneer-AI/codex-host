@@ -21,6 +21,11 @@ export interface TextSearchResult<T> {
   readonly truncated: boolean;
 }
 
+/** Lowercase without changing length: `İ` alone would become two code units and shift every later offset. */
+function foldCase(text: string): string {
+  return text.replaceAll("İ", "i").toLocaleLowerCase();
+}
+
 /** Find non-overlapping occurrences of `query` in `text`, bounded by `limit`. */
 export function findTextOffsets(
   text: string,
@@ -31,8 +36,8 @@ export function findTextOffsets(
   if (query.length === 0 || text.length === 0 || limit <= 0) {
     return { matches: [], truncated: false };
   }
-  const haystack = matchCase ? text : text.toLocaleLowerCase();
-  const needle = matchCase ? query : query.toLocaleLowerCase();
+  const haystack = matchCase ? text : foldCase(text);
+  const needle = matchCase ? query : foldCase(query);
   if (needle.length === 0) return { matches: [], truncated: false };
 
   const matches: TextMatchOffset[] = [];

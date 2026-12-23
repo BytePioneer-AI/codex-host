@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  boundDraftsForCanonicalId,
+  describeDraftCanonicalId,
   loadCatalog,
   RemoteProjectDraft,
   type RemoteDraftCatalog,
@@ -914,18 +916,11 @@ export class RemoteSessions {
       peer.manifest?.capabilities?.officePreview === 1
     );
   }
-  resolveDraftCanonicalId(sessionId: string): {
-    readonly isDraft: boolean;
-    readonly canonicalId?: string;
-    readonly hostId?: string;
-  } {
-    const draft = this.drafts.get(sessionId);
-    if (!draft) return { isDraft: false };
-    return {
-      isDraft: true,
-      ...(draft.canonicalId !== undefined ? { canonicalId: draft.canonicalId } : {}),
-      hostId: draft.target.hostId,
-    };
+  resolveDraftCanonicalId(sessionId: string) {
+    return describeDraftCanonicalId(this.drafts.get(sessionId));
+  }
+  resolveBoundDraftsForCanonicalId(canonicalId: string) {
+    return boundDraftsForCanonicalId(this.drafts.values(), canonicalId);
   }
   peerClient(hostId: string): PeerAttachmentEndpoint | undefined {
     return this.peerEndpoint(hostId);

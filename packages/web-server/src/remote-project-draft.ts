@@ -84,6 +84,40 @@ function requestedRoleSlug(value: unknown): string | null | undefined {
   return parsed.data;
 }
 
+export interface BoundDraftTarget {
+  readonly draftId: string;
+  readonly hostId: string;
+  readonly projectId: string;
+}
+
+export function describeDraftCanonicalId(draft: RemoteProjectDraft | undefined): {
+  readonly isDraft: boolean;
+  readonly canonicalId?: string;
+  readonly hostId?: string;
+  readonly projectId?: string;
+} {
+  if (!draft) return { isDraft: false };
+  return {
+    isDraft: true,
+    ...(draft.canonicalId !== undefined ? { canonicalId: draft.canonicalId } : {}),
+    hostId: draft.target.hostId,
+    projectId: draft.projectId,
+  };
+}
+
+export function boundDraftsForCanonicalId(
+  drafts: Iterable<RemoteProjectDraft>,
+  canonicalId: string,
+): readonly BoundDraftTarget[] {
+  const matches: BoundDraftTarget[] = [];
+  for (const draft of drafts) {
+    if (draft.canonicalId === canonicalId) {
+      matches.push({ draftId: draft.id, hostId: draft.target.hostId, projectId: draft.projectId });
+    }
+  }
+  return matches;
+}
+
 /** An unsubmitted composer. Only the confirmed native ID is persisted by the workspace store. */
 export class RemoteProjectDraft {
   readonly id = "web-remote:draft-" + randomUUID();

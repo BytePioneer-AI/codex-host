@@ -62,3 +62,7 @@ export interface ChThread {
   showInSidebar?: boolean | undefined;
   scheduleRef?: ThreadScheduleRef | undefined;
 }
+
+export function isFinishedTurnStatus(status: string): boolean {
+  return status !== "inProgress" && status !== "running";
+}

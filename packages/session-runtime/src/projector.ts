@@ -506,10 +506,12 @@ export class TurnProjector {
   }
 
   /** Record input the user steered into this running Turn; later Items land after it. */
-  steer(content: unknown[], requestId: string | undefined): void {
+  steer(content: unknown[] | undefined, requestId: string | undefined): void {
     if (this.finished) return;
     this.closeStep();
     this.openStep();
+    // Voice handoffs retain the Step boundary while the transcript supplies the visible input.
+    if (content === undefined) return;
     this.log.append(
       "user/message",
       {

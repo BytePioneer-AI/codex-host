@@ -5,7 +5,6 @@ export const WEB_REALTIME_TRANSCRIPT_PROJECTION = "codexhostRealtimeTranscript";
 
 export interface WebRealtimeTranscriptProjection {
   messages: Array<{ id: string; role: "user" | "assistant"; text: string; afterSeq: number }>;
-  supersededUserSeqs: number[];
 }
 
 /** Chat-only whole-value projections owned by the addressed session/follow stream. */

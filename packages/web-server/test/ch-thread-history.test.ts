@@ -137,7 +137,7 @@ it("projects only native speech in order, with live and reopened history sharing
   const turn = {
     id: "turn-voice",
     status: "inProgress",
-    items: raw,
+    items: [delegated],
   };
   row.turns = [turn];
   row.status = { type: "active" };
@@ -152,24 +152,19 @@ it("projects only native speech in order, with live and reopened history sharing
   const entries = [
     { type: "realtime", item: { type: "realtimeSessionStarted", realtimeSessionId: "call" } },
     boundary("turnStarted"),
-    item(delegated),
-    spokenRequest,
-    item(assistant),
-    spokenReply,
-    item(duplicate),
-    item(raw[3]!),
-    item(copied),
   ];
   const request = host.request.bind(host);
   let materialized = false;
+  let legacy = false;
   host.request = async <T>(method: string, params: Record<string, unknown>) => {
     if (method === "thread/timeline/list") {
+      if (legacy) throw new RpcError("host/method-unavailable", "Timeline requires a newer Host.");
       if (!materialized)
         throw new RpcError("host/rejected", "thread/timeline/list is not supported yet", {
           hostCode: -32601,
         });
       return {
-        data: [...entries, spokenReply],
+        data: structuredClone(entries),
         nextCursor: null,
       } as T;
     }
@@ -182,7 +177,32 @@ it("projects only native speech in order, with live and reopened history sharing
     view.log.events.filter((event) => event.type === "user/message");
   await live.refresh();
   assert.deepEqual(read(live).messages, []);
+  assert.deepEqual(users(live), []);
   materialized = true;
+  entries.push(spokenRequest);
+  await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
+  assert.deepEqual(
+    read(live).messages.map(({ id }) => id),
+    ["call:heard"],
+  );
+  assert.deepEqual(users(live), []);
+
+  // Rerouted handoffs arrive in the normal Turn read before the timeline indexes them.
+  turn.items = raw;
+  await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
+  assert.deepEqual(
+    read(live).messages.map(({ id }) => id),
+    ["call:heard"],
+  );
+  assert.equal(users(live).length, 1);
+  entries.push(
+    item(delegated),
+    item(assistant),
+    spokenReply,
+    item(duplicate),
+    item(raw[3]!),
+    item(copied),
+  );
   await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
   assert.deepEqual(
     read(live).messages.map(({ role, text }) => [role, text]),
@@ -191,17 +211,26 @@ it("projects only native speech in order, with live and reopened history sharing
       ["assistant", "Identical reply"],
     ],
   );
-  assert.equal(users(live).length, 3);
-  assert.deepEqual(read(live).supersededUserSeqs, [users(live)[0]?.seq, users(live)[1]?.seq]);
-  assert.match(JSON.stringify(users(live)[2]?.data), /realtime_delegation/u);
+  assert.equal(users(live).length, 1);
+  assert.match(JSON.stringify(users(live)[0]?.data), /realtime_delegation/u);
   assert.deepEqual(defined(live.thread.turns[0]).items[0]?.content, delegated.content);
   turn.status = "completed";
   row.status = { type: "idle" };
-  entries.push(boundary("turnCompleted"));
+  // The second identical utterance has a different identity. Replaying either
+  // transcript ID must not add a third speech bubble.
+  entries.push(
+    speech("heard-again", "user", "Current <request> & reply."),
+    spokenReply,
+    boundary("turnCompleted"),
+  );
   await live.refresh(false, { reset: false, realtimeTranscriptChanged: true });
   const reopened = new ChThreadHistory(host, row, "codex", () => {});
   await reopened.refresh();
   assert.deepEqual(read(reopened), read(live));
+  assert.deepEqual(
+    read(reopened).messages.map(({ id }) => id),
+    ["call:heard", "call:spoken", "call:heard-again"],
+  );
   const written = defined(
     reopened.log.events.find(
       (event) =>
@@ -211,6 +240,36 @@ it("projects only native speech in order, with live and reopened history sharing
   assert.ok(read(reopened).messages[0]!.afterSeq < written.seq);
   assert.equal(read(reopened).messages[1]!.afterSeq, written.seq);
   assert.deepEqual(defined(reopened.thread.turns[0]).items[0]?.content, delegated.content);
+
+  // Some saved calls contain only handoffs. If both call boundaries are present,
+  // keep that historical input even when the timeline API itself is supported.
+  entries.splice(
+    0,
+    entries.length,
+    { type: "realtime", item: { type: "realtimeSessionStarted", realtimeSessionId: "call" } },
+    boundary("turnStarted"),
+    item(delegated),
+    item(assistant),
+    item(duplicate),
+    item(copied),
+    boundary("turnCompleted"),
+    { type: "realtime", item: { type: "realtimeSessionClosed", realtimeSessionId: "call" } },
+  );
+  const olderHistory = new ChThreadHistory(host, row, "codex", () => {});
+  await olderHistory.refresh();
+  assert.deepEqual(
+    read(olderHistory).messages.map(({ id }) => id),
+    ["handoff:turn-voice:delegated", "handoff:turn-voice:delegated-again"],
+  );
+
+  legacy = true;
+  const olderHost = new ChThreadHistory(host, row, "codex", () => {});
+  await olderHost.refresh();
+  assert.deepEqual(
+    read(olderHost).messages.map(({ text }) => text),
+    ["Current <request> & reply.", "Current <request> & reply."],
+  );
+  assert.equal(users(olderHost).length, 1);
 });
 
 it("opens only the latest five full Turns, then pages backwards without renumbering the tail", async () => {

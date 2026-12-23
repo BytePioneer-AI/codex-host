@@ -134,9 +134,8 @@ function turnProcessNode(
 }
 
 describe("virtual-rows semantic projection", () => {
-  it("interleaves speech with regular rows and hides only the voice handoff twin", () => {
+  it("interleaves distinct speech events with regular rows", () => {
     const nodes = new Map<string, ChatNode>([
-      ["delegated", userNode("delegated", "delegated", 1, "Spoken words", 10)],
       ["original", assistantNode("original", "original", 1, 1, "Same text", 12)],
       ["typed", userNode("typed", "typed", 2, "<xml>typed</xml>", 20)],
     ]);
@@ -151,8 +150,8 @@ describe("virtual-rows semantic projection", () => {
         messages: [
           { id: "spoken-user", role: "user", text: "Spoken words", afterSeq: 10 },
           { id: "spoken-assistant", role: "assistant", text: "Same text", afterSeq: 12 },
+          { id: "spoken-user-again", role: "user", text: "Spoken words", afterSeq: 12 },
         ],
-        supersededUserSeqs: [10],
       },
       pendingInputs: [],
       lastInputTurn: undefined,
@@ -167,6 +166,7 @@ describe("virtual-rows semantic projection", () => {
       "voice:spoken-user",
       "original",
       "voice:spoken-assistant",
+      "voice:spoken-user-again",
       "typed",
     ]);
   });

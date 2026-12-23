@@ -1,7 +1,7 @@
 import type { WebRealtimeTranscriptProjection } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { nativeRealtimeInput } from "./native-realtime-input.ts";
-import type { ChItem } from "./ch-thread-types.ts";
+import type { ChItem, ChTurn } from "./ch-thread-types.ts";
 import { RpcError } from "./transport.ts";
 
 type Boundary = { type: "turnStarted" | "turnCompleted"; turnId: string };
@@ -97,62 +97,92 @@ export class ChRealtimeTimeline {
 
   project(
     firstSeq: number,
-    oldestTurnId: string | undefined,
+    turns: readonly ChTurn[],
     turnBoundary: (id: string, type: Boundary["type"]) => number | undefined,
     itemSequence: (turnId: string, itemId: string) => number | undefined,
   ): WebRealtimeTranscriptProjection {
-    const result: WebRealtimeTranscriptProjection = { messages: [], supersededUserSeqs: [] };
+    type Message = WebRealtimeTranscriptProjection["messages"][number];
+    const messages: Message[] = [];
+    const fallback = (turnId: string, item: ChItem, afterSeq: number): Message | undefined => {
+      const text = nativeRealtimeInput(item);
+      return text
+        ? { id: `handoff:${turnId}:${item.id}`, role: "user", text, afterSeq }
+        : undefined;
+    };
+    if (this.unavailable) {
+      for (const turn of turns) {
+        for (const item of turn.items) {
+          const seq = itemSequence(turn.id, item.id);
+          const message = seq === undefined ? undefined : fallback(turn.id, item, seq);
+          if (message) messages.push(message);
+        }
+      }
+      return { messages };
+    }
+
     const entries = this.pages.flatMap((page) => page.data);
+    const oldestTurnId = turns[0]?.id;
     const start = entries.findIndex(
       (entry) => entry.type === "turnStarted" && entry.turnId === oldestTurnId,
     );
-    if (oldestTurnId !== undefined && start < 0) return result;
+    if (oldestTurnId !== undefined && start < 0) return { messages };
     let index = start;
     while (index > 0 && entries[index - 1]?.type !== "turnCompleted") index--;
 
-    const spokenUsers = new Set<string>();
-    const delegatedUsers: Array<{ callId: string; text: string; seq: number }> = [];
+    const startedCalls = new Set<string>();
+    const callsWithSpeech = new Set<string>();
+    const closedCalls = new Set<string>();
+    const handoffs = new Map<string, string | null>();
     const seen = new Set<string>();
     let afterSeq = firstSeq - 1;
-    let callId: string | null | undefined = this.pages[0]?.activeRealtimeSessionAtPageStart;
+    let callId = this.pages[0]?.activeRealtimeSessionAtPageStart ?? null;
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       if (!entry) continue;
       if (entry.type === "realtime") {
         const { item } = entry;
-        if (item.type === "realtimeSessionStarted") callId = item.realtimeSessionId;
-        if (item.type === "realtimeSessionClosed") callId = null;
-        if (i < index || item.type !== "transcriptSegment") continue;
+        if (item.type === "realtimeSessionStarted") startedCalls.add(item.realtimeSessionId);
+        if (item.type === "realtimeSessionStarted" || item.type === "transcriptSegment")
+          callId = item.realtimeSessionId;
+        if (item.type === "realtimeSessionClosed") closedCalls.add(item.realtimeSessionId);
+        if (item.type !== "transcriptSegment") continue;
         const { id, role, realtimeSessionId } = item;
         const text = item.text?.trim();
         if (!id || !text || (role !== "user" && role !== "assistant")) continue;
+        if (role === "user") callsWithSpeech.add(realtimeSessionId);
+        if (i < index) continue;
         const key = `${realtimeSessionId}:${id}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        result.messages.push({ id: key, role, text, afterSeq });
-        if (role === "user") {
-          spokenUsers.add(`${realtimeSessionId}:\0${text}`);
-        }
+        messages.push({ id: key, role, text, afterSeq });
       } else if (i >= index) {
         if (entry.type === "item") {
           const seq = itemSequence(entry.turnId, entry.item.id);
           if (seq === undefined) continue;
           afterSeq = Math.max(afterSeq, seq);
-          if (!callId) continue;
-          const text = nativeRealtimeInput(entry.item);
-          if (text) delegatedUsers.push({ callId, text, seq });
+          const message = fallback(entry.turnId, entry.item, afterSeq);
+          if (message) {
+            handoffs.set(message.id, callId);
+            messages.push(message);
+          }
         } else {
           const seq = turnBoundary(entry.turnId, entry.type);
           if (seq !== undefined) afterSeq = Math.max(afterSeq, seq);
         }
       }
     }
-    // The native caller can hand off one spoken utterance multiple times.
-    // Replace every copy of the internal user input, while true speech
-    // segments (even identical utterances) are counted by native item ID.
-    for (const { callId, text, seq } of delegatedUsers) {
-      if (spokenUsers.has(`${callId}:\0${text}`)) result.supersededUserSeqs.push(seq);
-    }
-    return result;
+    // The native journal and timeline can index speech at different times.
+    // Only the canonical transcript supplies user speech in an active call.
+    // Keep legacy input only when the whole call is visible and has no native
+    // user segments. A page that starts mid-call cannot prove their absence.
+    return {
+      messages: messages.filter((message) => {
+        const call = handoffs.get(message.id);
+        return (
+          call == null ||
+          (startedCalls.has(call) && closedCalls.has(call) && !callsWithSpeech.has(call))
+        );
+      }),
+    };
   }
 }

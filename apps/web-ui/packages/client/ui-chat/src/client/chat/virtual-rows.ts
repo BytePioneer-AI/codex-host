@@ -323,7 +323,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
   };
 
   const speech = input.realtimeTranscript?.messages ?? [];
-  const superseded = new Set(input.realtimeTranscript?.supersededUserSeqs);
   let speechIndex = 0;
   const appendSpeechBefore = (anchorSeq: number): void => {
     for (; speechIndex < speech.length; speechIndex++) {
@@ -362,8 +361,6 @@ export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVir
       const node = input.nodeStore.get(entry.key) as ChatNode | undefined;
       if (node === undefined) continue;
       appendSpeechBefore(node.anchorSeq);
-      if (node.kind === "user" && superseded.has(node.data.seq)) continue;
-      if (node.kind === "steering" && superseded.has(node.anchorSeq)) continue;
       const processPresentation = input.nodeStore.processSource(entry.key).getSnapshot();
       const specTurn = processPresentation?.spec.turn;
       const storedEntry =

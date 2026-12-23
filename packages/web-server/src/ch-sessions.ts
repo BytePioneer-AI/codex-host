@@ -121,6 +121,7 @@ import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
 import { toBase64AttachmentResponse } from "./session-attachment-http.ts";
+import { threadRolloutPath } from "./codex-rollout-images.ts";
 import { ChFileInputs, type FileUploadTiming } from "./ch-file-inputs.ts";
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerWorkspaceFileWrite } from "./workspace-file-write.ts";
@@ -292,11 +293,10 @@ export class ChSessions {
           files,
           (id) =>
             this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread.cwd : undefined,
-          (id) => {
-            if (this.threads.harnessId(id) !== "codex") return undefined;
-            const path = this.threads.view(id)?.thread.path;
-            return typeof path === "string" ? path : undefined;
-          },
+          (id) =>
+            this.threads.harnessId(id) === "codex"
+              ? threadRolloutPath(this.threads.view(id)?.thread)
+              : undefined,
         )
       : undefined;
     this.fileInputs =

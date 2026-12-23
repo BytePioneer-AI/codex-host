@@ -20,6 +20,12 @@ const INPUT_IMAGE_MARKER = Buffer.from('"input_image"');
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+export function threadRolloutPath(thread: unknown): string | undefined {
+  if (!thread || typeof thread !== "object") return undefined;
+  const rolloutPath = (thread as { path?: unknown }).path;
+  return typeof rolloutPath === "string" && rolloutPath.length > 0 ? rolloutPath : undefined;
+}
+
 export interface RolloutImageMatch {
   readonly ref: WebImageRef;
   readonly leaf: string;

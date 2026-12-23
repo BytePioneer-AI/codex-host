@@ -7,6 +7,7 @@ import {
   type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
 import { ChThreadView, type ChThread, type ChTurn } from "./ch-thread-view.ts";
+import { threadRolloutPath } from "./codex-rollout-images.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { ChRealtimeTimeline } from "./codex-realtime-voice/ch-realtime-timeline.ts";
 import { ChCommandPresentation } from "./ch-command-presentation.ts";
@@ -430,10 +431,7 @@ export class ChThreadHistory extends ChThreadView {
       if (isStale()) return;
       if (!this.loaded) {
         const chronological = [...descending].reverse();
-        await this.prewarmImages?.(
-          chronological,
-          typeof thread.path === "string" ? thread.path : undefined,
-        );
+        await this.prewarmImages?.(chronological, threadRolloutPath(thread));
         if (isStale()) return;
         this.ensureCurrent();
         this.pagination.cursor = recent.nextCursor;
@@ -447,10 +445,7 @@ export class ChThreadHistory extends ChThreadView {
         );
         this.loaded = true;
       } else {
-        await this.prewarmImages?.(
-          descending,
-          typeof thread.path === "string" ? thread.path : undefined,
-        );
+        await this.prewarmImages?.(descending, threadRolloutPath(thread));
         if (isStale()) return;
         this.ensureCurrent();
         if (!newestKnown) this.pagination.cursor = recent.nextCursor;
@@ -537,10 +532,7 @@ export class ChThreadHistory extends ChThreadView {
       if (page.nextCursor && this.seenCursors.has(page.nextCursor))
         throw new RpcError("host/history-invalid", "CH history cursor did not advance.");
       const olderTurns = [...page.data].reverse();
-      await this.prewarmImages?.(
-        olderTurns,
-        typeof this.thread.path === "string" ? this.thread.path : undefined,
-      );
+      await this.prewarmImages?.(olderTurns, threadRolloutPath(this.thread));
       if (olderTurns[0]) await this.realtimeTimeline?.refresh(olderTurns[0].id);
       if (generation !== this.refreshGeneration) return;
       this.ensureCurrent();

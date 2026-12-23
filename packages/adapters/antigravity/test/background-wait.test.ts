@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   AntigravityBackgroundWaitDetector,
+  createAntigravityTranscriptTailReader,
   readLatestAntigravityTranscriptTail,
   type AntigravityTranscriptTail,
 } from "../src/background-wait.js";
@@ -719,5 +720,214 @@ describe("AntigravityBackgroundWaitDetector", () => {
     detector.onEvent({ type: "usage.context", used: 1_900, size: 1_000_000 });
     await vi.advanceTimersByTimeAsync(300);
     expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciles completedTaskIds that fell out of the 64-line and 256 KiB tail window during long tool loops", async () => {
+    const filePath = await makeTempTranscript([
+      JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE" }),
+    ]);
+    const reader = createAntigravityTranscriptTailReader(filePath);
+    const primed = await reader.prime();
+    expect(primed?.stepIndex).toBe(1);
+    expect(await reader.read()).toEqual(primed);
+
+    // Append background command start + completion followed by 70 steps exceeding 256 KiB.
+    const filler = "x".repeat(4_500);
+    const lines = [
+      JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: '"sleep 5 && echo ok"' } }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-old\nTask Description: sleep 5 && echo ok",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-old" finished with result:\nCommand exited with code 0.',
+      }),
+    ];
+    for (let step = 5; step <= 74; step += 1) {
+      lines.push(
+        JSON.stringify({
+          step_index: step,
+          type: "GENERIC",
+          status: "DONE",
+          content: filler,
+        }),
+      );
+    }
+    lines.push(
+      JSON.stringify({ step_index: 75, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+    );
+    const existing = await import("node:fs/promises");
+    await existing.appendFile(filePath, `${lines.join("\n")}\n`, "utf8");
+
+    // Stateless tail read misses task-old because it fell outside both 64 lines and 256 KiB.
+    const statelessTail = await readLatestAntigravityTranscriptTail(filePath);
+    expect(statelessTail?.completedTaskIds).toBeUndefined();
+
+    // Stateful reader catches task-old across the gap so onTailRead clears it and canSettle passes.
+    const readerTail = await reader.read();
+    expect(readerTail).toMatchObject({
+      stepIndex: 75,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      hasToolCalls: false,
+      completedTaskIds: ["sess-1/task-old"],
+    });
+    expect(readerTail?.hasPendingBackgroundTask).toBeUndefined();
+  });
+
+  it("blocks settlement when a completion is in the tail window and its non-daemon start fell outside the 64-line and 256 KiB window", async () => {
+    const filler = "y".repeat(4_500);
+    const nonDaemonLines = [
+      JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: '"sleep 12 && echo late"' } }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-late\nTask Description: sleep 12 && echo late",
+      }),
+    ];
+    for (let step = 4; step <= 70; step += 1) {
+      nonDaemonLines.push(
+        JSON.stringify({
+          step_index: step,
+          type: "GENERIC",
+          status: "DONE",
+          content: filler,
+        }),
+      );
+    }
+    nonDaemonLines.push(
+      JSON.stringify({ step_index: 71, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+      JSON.stringify({
+        step_index: 72,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-late" finished with result:\nCommand exited with code 0.',
+      }),
+    );
+    const nonDaemonFile = await makeTempTranscript(nonDaemonLines);
+    const nonDaemonTail = await readLatestAntigravityTranscriptTail(nonDaemonFile);
+    expect(nonDaemonTail).toMatchObject({
+      stepIndex: 72,
+      type: "SYSTEM_MESSAGE",
+      completedTaskIds: ["sess-1/task-late"],
+      hasPendingBackgroundTask: true,
+    });
+
+    // Daemon command and schedule starts outside the window do NOT trigger hasPendingBackgroundTask.
+    const daemonLines = [
+      JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"npm run dev"', IsDaemon: "true" } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-daemon\nTask Description: npm run dev",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-timer\nTask Description: Timer: 90s, Prompt: ping",
+      }),
+    ];
+    for (let step = 5; step <= 70; step += 1) {
+      daemonLines.push(
+        JSON.stringify({
+          step_index: step,
+          type: "GENERIC",
+          status: "DONE",
+          content: filler,
+        }),
+      );
+    }
+    daemonLines.push(
+      JSON.stringify({ step_index: 71, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+      JSON.stringify({
+        step_index: 72,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-daemon" finished with result:\nStopped.',
+      }),
+      JSON.stringify({
+        step_index: 73,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-timer" finished with result:\nTimer fired.',
+      }),
+    );
+    const daemonFile = await makeTempTranscript(daemonLines);
+    const daemonTail = await readLatestAntigravityTranscriptTail(daemonFile);
+    expect(daemonTail?.completedTaskIds).toEqual(
+      expect.arrayContaining(["sess-1/task-daemon", "sess-1/task-timer"]),
+    );
+    expect(daemonTail?.hasPendingBackgroundTask).toBeUndefined();
+  });
+
+  it("checks pending status across a gap when completion fell outside the tail without a newer planner", async () => {
+    const filePath = await makeTempTranscript([
+      JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE" }),
+    ]);
+    const reader = createAntigravityTranscriptTailReader(filePath);
+    await reader.prime();
+    await reader.read();
+
+    // Non-daemon task finishes after step 4 planner, then >64 GENERIC lines push step 5 out.
+    const lines = [
+      JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: '"sleep 5 && echo gap"' } }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: sess-1/task-gap\nTask Description: sleep 5 && echo gap",
+      }),
+      JSON.stringify({ step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [] }),
+      JSON.stringify({
+        step_index: 5,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: 'Task id "sess-1/task-gap" finished with result:\nok',
+      }),
+    ];
+    for (let step = 6; step <= 70; step += 1) {
+      lines.push(JSON.stringify({ step_index: step, type: "GENERIC", status: "DONE" }));
+    }
+    const fs = await import("node:fs/promises");
+    await fs.appendFile(filePath, `${lines.join("\n")}\n`, "utf8");
+
+    const tail = await reader.read();
+    expect(tail?.completedTaskIds).toContain("sess-1/task-gap");
+    expect(tail?.hasPendingBackgroundTask).toBe(true);
   });
 });

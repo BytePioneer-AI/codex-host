@@ -250,6 +250,8 @@ function SideChatListView({
 }): ReactNode {
   // Refreshing page one can unmount the selected row while deletion is pending.
   const [selected, setSelected] = useState<RelatedThreadSummary | null>(null);
+  const current = selected && items.find((item) => item.childId === selected.childId);
+  if (current && current !== selected) setSelected(current);
   const hasActive = items.some((item) => isActiveRelatedStatus(item.status));
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -348,7 +350,7 @@ function SideChatListView({
 
           {selected && (
             <SideChatDeleteDialog
-              item={items.find((item) => item.childId === selected.childId) ?? selected}
+              item={selected}
               store={store}
               t={t}
               onClose={() => setSelected(null)}

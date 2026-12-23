@@ -1,8 +1,9 @@
 /**
- * Parent-scoped, strictly read-only Web Facade for viewing hidden related Threads
- * (direct native/external subagents and persistent attached Desktop Side Chats)
- * in the right sidebar without mutating `ChSessions.rows` or triggering `thread/resume`
- * / `adapter.open({ kind: "resume" })`.
+ * Parent-scoped Web Facade for direct native/external subagents and persistent
+ * attached Desktop Side Chats. Viewing hidden related Threads in the right sidebar
+ * never mutates `ChSessions.rows` or triggers `thread/resume` or a Harness resume.
+ * Side Chat actions verify the direct attachment before writing. For external
+ * deletion the owning Host also enforces the attachment and idle checks at commit.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -80,6 +81,7 @@ import {
   interruptAttachedSideChat,
   sendAttachedSideChatMessage,
 } from "./related-threads-side-chat.ts";
+import { deleteSideChat } from "./side-chat-deletion.ts";
 import {
   RpcError,
   type EventHub,
@@ -1605,12 +1607,10 @@ export class RelatedThreadsService {
     if (action === "delete") {
       const status = mapThreadStatus(verified.thread.status);
       if (status === "running" || status === "unknown") {
-        throw new RpcError(
-          "related-thread/not-idle",
-          "Confirm that the Side Chat has stopped before deleting it.",
-        );
+        throw new RpcError("related-thread/not-idle", "Stop the Side Chat before deleting it.");
       }
-      await this.host.request("thread/delete", { threadId: childId });
+      const external = verified.owner.owner === "external";
+      await deleteSideChat(this.host, { parentId, childId, external }, "delete");
       this.scheduleCatalogChanged(parentId, "sidechat", childId);
     } else {
       await interruptAttachedSideChat({ host: this.host, parentId, ...verified });

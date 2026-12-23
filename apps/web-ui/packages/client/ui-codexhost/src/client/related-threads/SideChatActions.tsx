@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Ellipsis } from "lucide-react";
 import {
   Button,
@@ -20,6 +20,7 @@ export function SideChatActions({
   onDelete: (item: RelatedThreadSummary) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <Menu
       open={open}
@@ -37,11 +38,14 @@ export function SideChatActions({
         },
       ]}
       onSelect={() => {
+        // Give the modal a stable return target before the menu item unmounts.
+        trigger.current?.focus({ preventScroll: true });
         setOpen(false);
         onDelete(item);
       }}
       anchor={
         <button
+          ref={trigger}
           type="button"
           className={css.sideChatMore}
           aria-haspopup="menu"
@@ -84,11 +88,11 @@ export function SideChatDeleteDialog({
       await store.deleteSideChat(item);
       onClose();
     } catch (reason) {
-      setError(
-        reason instanceof RelatedThreadsApiError && reason.code === "related-thread/not-idle"
-          ? t("sidechat.deleteUnknown")
-          : t("sidechat.deleteFailed"),
-      );
+      const code = reason instanceof RelatedThreadsApiError ? reason.code : null;
+      if (code === "side-chat/guard-unavailable") setError(t("sidechat.updateHost"));
+      else if (code === "side-chat/busy") setError(t("sidechat.resolveQueue"));
+      else if (code === "related-thread/not-idle") setError(t("sidechat.deleteUnknown"));
+      else setError(t("sidechat.deleteFailed"));
     } finally {
       setPending(false);
     }

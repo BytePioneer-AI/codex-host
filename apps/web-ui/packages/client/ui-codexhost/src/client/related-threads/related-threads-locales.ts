@@ -37,6 +37,9 @@ export const en = {
   "sidechat.deleteActive": "Stop this Side Chat before deleting it.",
   "sidechat.deleteUnknown":
     "Unable to confirm whether this Side Chat has stopped. Refresh and try again.",
+  "sidechat.updateHost": "Update and restart the Host before deleting this Side Chat.",
+  "sidechat.resolveQueue":
+    "Stop this Side Chat and send or remove any queued messages before deleting it.",
   "sidechat.deleteFailed": "Could not confirm deletion. Refresh the list before trying again.",
   "sidechat.confirmDelete": "Delete",
   "sidechat.cancel": "Cancel",
@@ -215,6 +218,8 @@ export const zh: Record<RelatedThreadsLocaleKey, string> = {
   "sidechat.deleteCodex": "Codex 将删除此侧边聊天。主会话和其他侧边聊天不受影响。",
   "sidechat.deleteActive": "请先停止此侧边聊天，再删除。",
   "sidechat.deleteUnknown": "暂时无法确认侧边聊天是否已停止，请刷新后重试。",
+  "sidechat.updateHost": "请更新并重启 Host 后再删除这条侧边聊天。",
+  "sidechat.resolveQueue": "请先停止这条侧边聊天，并发送或移除排队中的消息。",
   "sidechat.deleteFailed": "无法确认删除结果，请刷新列表后重试。",
   "sidechat.confirmDelete": "删除",
   "sidechat.cancel": "取消",

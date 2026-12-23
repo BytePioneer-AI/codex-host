@@ -1,6 +1,6 @@
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
-import { formatUpdateError } from "@codexhost/update-manager";
+import { handleHostUpdateRequest } from "./update-rpc.js";
 import { harnessInspectionChangedParamsSchema } from "@codexhost/shared-contracts";
 import { HarnessEnablement } from "./harness-enablement.js";
 import {
@@ -332,10 +332,6 @@ import {
   permissionModeFixedAtCreate,
   HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH,
   sameHarnessModelRef,
-  updateCheckResultSchema,
-  updateEmptyParamsSchema,
-  updateStartResultSchema,
-  updateStatusResultSchema,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type HarnessModelRef,
@@ -9558,50 +9554,13 @@ export class AppServerHost {
   }
 
   async #handleUpdateRequest(request: JsonRpcRequest): Promise<void> {
-    const params = updateEmptyParamsSchema.safeParse(
-      request.params === undefined ? {} : request.params,
+    await this.#writer.json(
+      await handleHostUpdateRequest(
+        this.#options.updateCoordinator,
+        request,
+        () => this.runningThreadIds().length,
+      ),
     );
-    if (!params.success) {
-      await this.#writer.json(rpcError(request, -32602, "Update params must be empty"));
-      return;
-    }
-    const coordinator = this.#options.updateCoordinator;
-    if (!coordinator) {
-      await this.#writer.json(
-        request.method === "codexhost/update/check"
-          ? rpcEnvelope(request, { result: null })
-          : rpcError(request, -32090, "Application updates are unavailable"),
-      );
-      return;
-    }
-    try {
-      if (request.method === "codexhost/update/check") {
-        const checked = await coordinator.check();
-        const runningTaskCount = checked.runningTaskCount ?? this.runningThreadIds().length;
-        const result = updateCheckResultSchema.parse({
-          ...checked,
-          releaseNotesUrl: checked.releaseNotesUrl || null,
-          ...(runningTaskCount > 0 ? { runningTaskCount } : {}),
-        });
-        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-        return;
-      }
-      if (request.method === "codexhost/update/status") {
-        const result = updateStatusResultSchema.parse(await coordinator.status());
-        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-        return;
-      }
-      const result = updateStartResultSchema.parse(await coordinator.start());
-      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-    } catch (error) {
-      await this.#writer.json(
-        rpcError(
-          request,
-          -32091,
-          formatUpdateError(error, { fallback: "Update operation failed" }),
-        ),
-      );
-    }
   }
 
   async #inspectHarness(request: JsonRpcRequest): Promise<void> {

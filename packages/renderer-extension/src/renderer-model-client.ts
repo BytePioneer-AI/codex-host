@@ -219,10 +219,6 @@ import {
   type ReleaseAnnouncementAcknowledgeParams,
   type ReleaseAnnouncementGetParams,
   type ReleaseAnnouncementGetResult,
-  updateCheckResultSchema,
-  updateEmptyParamsSchema,
-  updateStartResultSchema,
-  updateStatusResultSchema,
   type ExternalThreadForkParams,
   type ExternalThreadForkResult,
   type CodexAccountChanged,
@@ -330,9 +326,16 @@ const THREAD_USAGE_REFRESH_METHODS = [
   THREAD_USAGE_UPDATED_METHOD,
   TURN_COMPLETED_METHOD,
 ] as const;
-export const UPDATE_CHECK_METHOD = "codexhost/update/check";
-export const UPDATE_START_METHOD = "codexhost/update/start";
-export const UPDATE_STATUS_METHOD = "codexhost/update/status";
+export {
+  UPDATE_CHECK_METHOD,
+  UPDATE_RELEASES_METHOD,
+  UPDATE_START_METHOD,
+  UPDATE_STATUS_METHOD,
+} from "./renderer-update-client.js";
+import {
+  createRendererUpdateRpcMethods,
+  type RendererUpdateRpcMethods,
+} from "./renderer-update-client.js";
 export const CODEX_ACCOUNT_LIST_METHOD = "codexhost/account/list";
 export const CODEX_ACCOUNT_REFRESH_METHOD = "codexhost/account/refresh";
 export const CODEX_ACCOUNT_CHANGED_METHOD = "codexhost/account/changed";
@@ -380,7 +383,8 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 /** Target of a native inference route check: an existing Thread or a new draft's workspace. */
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
-export interface RendererModelClient extends Partial<RendererSessionImportClient> {
+export interface RendererModelClient
+  extends Partial<RendererSessionImportClient>, Partial<RendererUpdateRpcMethods> {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -498,9 +502,10 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readDelegationThread?(input: DelegationReadParams): Promise<unknown>;
   runtimeStatus?(): Promise<RuntimeStatus>;
   updateRemote?(version: string): Promise<RuntimeStatus>;
-  checkUpdate(): Promise<UpdateCheckResult | null>;
-  startUpdate(): Promise<UpdateStartResult>;
-  readUpdateStatus(): Promise<UpdateStatusResult>;
+  checkUpdate: RendererUpdateRpcMethods["checkUpdate"];
+  listReleaseHistory?: RendererUpdateRpcMethods["listReleaseHistory"];
+  startUpdate: RendererUpdateRpcMethods["startUpdate"];
+  readUpdateStatus: RendererUpdateRpcMethods["readUpdateStatus"];
   getGitHubStarStatus?(): Promise<GitHubStarState>;
   starGitHubRepository?(): Promise<GitHubStarState>;
   getGitHubStarPrompt?(): Promise<GitHubStarPromptState>;
@@ -1350,27 +1355,7 @@ export function createRendererModelClient(
         await manager.sendRequest(HOST_EXTENSIONS_RPC.backendInvoke, schema.params.parse(input)),
       );
     },
-    async checkUpdate(): Promise<UpdateCheckResult | null> {
-      const result = await manager.sendRequest(
-        UPDATE_CHECK_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateCheckResultSchema.nullable().parse(result);
-    },
-    async startUpdate(): Promise<UpdateStartResult> {
-      const result = await manager.sendRequest(
-        UPDATE_START_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateStartResultSchema.parse(result);
-    },
-    async readUpdateStatus(): Promise<UpdateStatusResult> {
-      const result = await manager.sendRequest(
-        UPDATE_STATUS_METHOD,
-        updateEmptyParamsSchema.parse({}),
-      );
-      return updateStatusResultSchema.parse(result);
-    },
+    ...createRendererUpdateRpcMethods((method, params) => manager.sendRequest(method, params)),
     async getGitHubStarStatus() {
       return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_STATUS_METHOD, {}));
     },

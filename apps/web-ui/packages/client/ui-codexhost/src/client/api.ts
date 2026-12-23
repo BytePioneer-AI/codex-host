@@ -211,10 +211,13 @@ async function callHostRpc<T>(
   return reply.result as T;
 }
 
-export async function checkHostUpdate(signal: AbortSignal): Promise<UpdateCheckResult> {
+export async function checkHostUpdate(
+  signal: AbortSignal,
+  options?: { readonly force?: boolean },
+): Promise<UpdateCheckResult> {
   return callHostRpc<UpdateCheckResult>(
     "codexhost/update/check",
-    {},
+    options?.force ? { force: true } : {},
     signal,
     "Update check failed",
   );

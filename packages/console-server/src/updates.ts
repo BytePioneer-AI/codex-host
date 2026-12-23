@@ -4,6 +4,8 @@ import { dataDirectory } from "./paths.js";
 import type {
   UpdateCheckResult,
   UpdateInstallation,
+  UpdateReleaseHistoryEntry,
+  UpdateReleaseHistoryResult,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
@@ -22,6 +24,7 @@ import {
   fetchLatestGitHubManifestRelease,
   fetchLatestNpmRelease,
   fetchLatestRelease,
+  fetchRecentGitHubReleases,
   formatUpdateError,
   readStagedUpdate,
   recoverUpdateOperationLock,
@@ -32,6 +35,7 @@ import {
   type BackgroundUpdateManager,
   type BackgroundUpdateStatus,
   type CodexhostLatestRelease,
+  type CodexhostReleaseHistoryEntry,
   type CommonUpdateOptions,
   type DistributionMetadata,
   type NpmRuntimePaths,
@@ -40,6 +44,9 @@ import {
 } from "@codexhost/update-manager";
 
 const ERROR_MAX_LENGTH = 500;
+const DEFAULT_CONSOLE_CHECK_CACHE_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_CONSOLE_RELEASES_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_CONSOLE_RELEASES_LIMIT = 8;
 
 export class ConsoleUpdateError extends Error {
   constructor(
@@ -63,7 +70,15 @@ export interface ConsoleUpdateTarget {
 }
 
 export interface ConsoleUpdates {
-  check(target: ConsoleUpdateTarget, signal?: AbortSignal): Promise<UpdateCheckResult>;
+  check(
+    target: ConsoleUpdateTarget,
+    signalOrOptions?: AbortSignal | { signal?: AbortSignal; force?: boolean },
+  ): Promise<UpdateCheckResult>;
+  releases?(options?: {
+    force?: boolean;
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<UpdateReleaseHistoryResult>;
   start(target: ConsoleUpdateTarget): Promise<UpdateStartResult>;
   status(): Promise<UpdateStatusResult>;
 }
@@ -81,6 +96,10 @@ export interface CreateConsoleUpdatesOptions {
   stateDirectory?: string;
   manager?: BackgroundUpdateManager;
   fetchLatest?(signal?: AbortSignal): Promise<CodexhostLatestRelease>;
+  fetchRecentReleases?(options?: {
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<readonly CodexhostReleaseHistoryEntry[]>;
   npmRelease?: NpmReleaseAvailability;
 }
 
@@ -137,6 +156,16 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
     });
   };
   let candidate: CodexhostLatestRelease | null = null;
+  let cachedCheck: {
+    versionKey: string;
+    release: CodexhostLatestRelease;
+    checkedAt: number;
+    installable: { available: boolean; error: string | null };
+  } | null = null;
+  let cachedReleases: {
+    entries: readonly UpdateReleaseHistoryEntry[];
+    fetchedAt: number;
+  } | null = null;
   let handedOff = false;
 
   const resolveConsoleNpmPaths = async (target: ConsoleUpdateTarget): Promise<NpmRuntimePaths> => {
@@ -276,7 +305,14 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
   }
 
   return Object.freeze({
-    async check(target: ConsoleUpdateTarget, signal?: AbortSignal): Promise<UpdateCheckResult> {
+    async check(
+      target: ConsoleUpdateTarget,
+      signalOrOptions?: AbortSignal | { signal?: AbortSignal; force?: boolean },
+    ): Promise<UpdateCheckResult> {
+      const signal =
+        signalOrOptions && "aborted" in signalOrOptions ? signalOrOptions : signalOrOptions?.signal;
+      const force =
+        signalOrOptions && !("aborted" in signalOrOptions) ? signalOrOptions.force === true : false;
       const metadata = target.distribution;
       const runtime = metadata
         ? null
@@ -303,12 +339,40 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
         await cleanupTerminalUpdateState(stateDirectory());
         await cleanupStagedUpdates(stateDirectory(), { currentVersion: metadata.version });
         status = await latestStatus();
-        const release = await resolveReleaseForTarget(metadata, target, metadata.version, signal);
-        candidate = release;
+        const versionKey = `${metadata.version}:${metadata.distribution}:${metadata.target}`;
+        const cacheHit =
+          !force &&
+          cachedCheck !== null &&
+          cachedCheck.versionKey === versionKey &&
+          Date.now() - cachedCheck.checkedAt < DEFAULT_CONSOLE_CHECK_CACHE_TTL_MS;
+        let release: CodexhostLatestRelease;
+        let installationAvailable: boolean;
+        let error: string | null;
+        let checkedAt: number;
+        if (cacheHit && cachedCheck) {
+          release = cachedCheck.release;
+          const updateAvailable = compareSemanticVersions(metadata.version, release.version) < 0;
+          installationAvailable = updateAvailable ? cachedCheck.installable.available : false;
+          error = updateAvailable ? cachedCheck.installable.error : null;
+          checkedAt = cachedCheck.checkedAt;
+        } else {
+          release = await resolveReleaseForTarget(metadata, target, metadata.version, signal);
+          candidate = release;
+          const updateAvailable = compareSemanticVersions(metadata.version, release.version) < 0;
+          const installableResult = updateAvailable
+            ? await installable(metadata, target, release)
+            : { available: false, error: null };
+          installationAvailable = installableResult.available;
+          error = installableResult.error;
+          checkedAt = Date.now();
+          cachedCheck = {
+            versionKey,
+            release,
+            checkedAt,
+            installable: installableResult,
+          };
+        }
         const updateAvailable = compareSemanticVersions(metadata.version, release.version) < 0;
-        const { available: installationAvailable, error } = updateAvailable
-          ? await installable(metadata, target, release)
-          : { available: false, error: null };
         let stagedVersion: string | null = null;
         if (updateAvailable && installationAvailable) {
           if (installationKind(metadata) === "npm") {
@@ -359,11 +423,80 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
           releaseNotesUrl: release.releaseNotesUrl,
           status,
           error,
+          checkedAt,
           ...(stagedVersion ? { stagedVersion, backgroundPhase: "ready" as const } : {}),
         };
       } catch (error) {
         return { ...empty, status, error: boundedError(error) };
       }
+    },
+
+    async releases(
+      releaseOptions: { force?: boolean; limit?: number; signal?: AbortSignal } = {},
+    ): Promise<UpdateReleaseHistoryResult> {
+      const limit = Math.max(
+        1,
+        Math.min(20, Math.floor(releaseOptions.limit ?? DEFAULT_CONSOLE_RELEASES_LIMIT)),
+      );
+      if (
+        !releaseOptions.force &&
+        cachedReleases !== null &&
+        cachedReleases.entries.length > 0 &&
+        Date.now() - cachedReleases.fetchedAt < DEFAULT_CONSOLE_RELEASES_TTL_MS
+      ) {
+        return {
+          releases: cachedReleases.entries.slice(0, limit),
+          fetchedAt: cachedReleases.fetchedAt,
+        };
+      }
+      try {
+        const fetched = options.fetchRecentReleases
+          ? await options.fetchRecentReleases({
+              limit,
+              ...(releaseOptions.signal ? { signal: releaseOptions.signal } : {}),
+            })
+          : await fetchRecentGitHubReleases({
+              limit,
+              ...(releaseOptions.signal ? { signal: releaseOptions.signal } : {}),
+            });
+        const entries: readonly UpdateReleaseHistoryEntry[] = Object.freeze(
+          fetched.map((entry) => ({
+            version: entry.version,
+            publishedAt: entry.publishedAt,
+            releaseNotes: entry.releaseNotes,
+            releaseNotesUrl: entry.releaseNotesUrl,
+          })),
+        );
+        const fetchedAt = Date.now();
+        if (entries.length > 0) {
+          cachedReleases = { entries, fetchedAt };
+          return { releases: entries.slice(0, limit), fetchedAt };
+        }
+      } catch {
+        // Fall through to cached or candidate fallback.
+      }
+      if (cachedReleases && cachedReleases.entries.length > 0) {
+        return {
+          releases: cachedReleases.entries.slice(0, limit),
+          fetchedAt: cachedReleases.fetchedAt,
+          degraded: true,
+        };
+      }
+      if (candidate) {
+        return {
+          releases: [
+            {
+              version: candidate.version,
+              publishedAt: candidate.publishedAt ?? null,
+              releaseNotes: candidate.releaseNotes,
+              releaseNotesUrl: candidate.releaseNotesUrl,
+            },
+          ].slice(0, limit),
+          fetchedAt: cachedCheck?.checkedAt ?? null,
+          degraded: true,
+        };
+      }
+      return { releases: [], fetchedAt: null, degraded: true };
     },
 
     async start(target: ConsoleUpdateTarget): Promise<UpdateStartResult> {

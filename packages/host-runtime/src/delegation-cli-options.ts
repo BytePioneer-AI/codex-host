@@ -9,9 +9,17 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--content",
   "--note",
   "--title",
+  "--name",
+  "--prompt",
+  "--title-prefix",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
-const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
+const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
+  "--interrupt",
+  "--notice",
+  "--clear",
+  "--replace",
+]);
 /** Boolean options that are `true` alone and take `true`/`false` only when that word follows. */
 const BOOLEAN_VALUE_OR_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
   "--refresh",

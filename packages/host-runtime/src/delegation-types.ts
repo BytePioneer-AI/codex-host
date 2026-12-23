@@ -2,6 +2,7 @@ import type { WatchSetSnapshot } from "./delegation-watch-set.js";
 import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-export.js";
 import type { DelegationWorktree } from "./delegation-worktree.js";
 import type { GroupCliApi } from "./group-cli.js";
+import type { ScheduleCliApi } from "./schedule-cli.js";
 import type { JsonObject, JsonValue, RoutedHarnessId } from "@codexhost/protocol-core";
 import type {
   HarnessAccountInspectResult,
@@ -573,6 +574,7 @@ export interface HarnessAccountCliListResult {
 
 export interface DelegationControlApi {
   groups?: GroupCliApi | undefined;
+  schedules?: ScheduleCliApi | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;

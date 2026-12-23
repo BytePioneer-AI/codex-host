@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
+import { createWebSchedules } from "./schedules.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
 import { PeerEndpointError, peerEndpoint, resolveServerVersion } from "./peer-manifest.ts";
 import { servePeerAttachments } from "./peer-attachments-http.ts";
@@ -886,19 +887,9 @@ new WebGit(
 ).register(rpc);
 const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   peerClient: (hostId) => peerManager.client(hostId),
-  uploadGroupAttachment: (peer, roomId, chunks, name, imageMediaType, contentLength) =>
-    peerAttachments.uploadGroupAttachment(
-      peer,
-      roomId,
-      chunks,
-      name,
-      imageMediaType,
-      contentLength,
-    ),
-  serveGroupImage: (peer, attachmentId, request, response) =>
-    peerAttachments.serveGroupImage(peer, attachmentId, request, response),
-  serveGroupDownload: (peer, attachmentId, name, request, response) =>
-    peerAttachments.serveGroupDownload(peer, attachmentId, name, request, response),
+  uploadGroupAttachment: (...args) => peerAttachments.uploadGroupAttachment(...args),
+  serveGroupImage: (...args) => peerAttachments.serveGroupImage(...args),
+  serveGroupDownload: (...args) => peerAttachments.serveGroupDownload(...args),
 };
 const groups = new WebGroups(
   chHost,
@@ -936,6 +927,8 @@ sessions.setHiddenGroupVisibilityProvider(
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
 groups.register(rpc);
+const schedules = createWebSchedules(chHost, events, peerManager);
+schedules.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);
 push.register(rpc);
@@ -1309,6 +1302,7 @@ const server = createWebServer((request, response) => {
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
             groupRoomAvatar: true,
+            schedules: true,
             selfUpdate: Boolean(chHost.realtime),
             portForward: auth !== undefined,
             nodeId: peerManager.selfNodeId(),
@@ -1808,6 +1802,7 @@ function shutdown(exitCode = 0): Promise<void> {
       await preferences?.close();
       roles.close();
       groups.close();
+      schedules.close();
       displaySettings.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);

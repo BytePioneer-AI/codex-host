@@ -308,6 +308,25 @@ export async function runDelegationCli(input: {
       );
       return 0;
     }
+    if (group === "schedule") {
+      const { runScheduleCli } = await import("./schedule-cli.js");
+      output.write(
+        await runScheduleCli({
+          command,
+          arguments: rest,
+          stdin: input.stdin,
+          callerThreadId: callerThreadId(environment),
+          request: (path, body) =>
+            requestRuntime({
+              environment,
+              path,
+              body,
+              ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+            }),
+        }),
+      );
+      return 0;
+    }
     const parsed = parseDelegationArguments(
       group === "events" ? input.arguments.slice(1) : rest,
       group === "thread" && command === "watch-all" ? ["--turn"] : [],

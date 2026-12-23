@@ -198,6 +198,7 @@ export const scheduleRecordSchema: z.ZodType<ScheduleRecord> = z.object({
   createdBy: nonblankString.max(256),
   createdAt: finiteEpochMs,
   updatedAt: finiteEpochMs,
+  hostId: nonblankString.max(256).optional().catch(undefined),
 });
 
 export const scheduleRunRecordSchema: z.ZodType<ScheduleRunRecord> = z.object({

@@ -127,6 +127,7 @@ import {
   type ThreadTreeCountNode,
 } from "./thread-tree-counts.ts";
 import type { WebGroupsSidebarVisibility } from "./groups.ts";
+import { remoteScheduleId } from "./schedules.ts";
 
 const PREFIX = "web-remote:";
 
@@ -3109,7 +3110,30 @@ export class RemoteSessions {
           remoteHistoryError: entry.historyError ?? null,
           attachmentInput: { enabled: attachmentsSupported },
           ...(attachmentsSupported ? { imageLimits: WEB_IMAGE_LIMITS } : {}),
-          sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(entry.row) },
+          sessionListMetadata: {
+            blank: false,
+            lastPromptAt: threadRecencyMs(entry.row),
+            ...(typeof entry.row.showInSidebar === "boolean"
+              ? { showInSidebar: entry.row.showInSidebar }
+              : {}),
+            ...(entry.row.scheduleRef &&
+            typeof entry.row.scheduleRef === "object" &&
+            typeof (entry.row.scheduleRef as { scheduleId?: unknown }).scheduleId === "string"
+              ? {
+                  scheduleRef: {
+                    ...(entry.row.scheduleRef as {
+                      scheduleId: string;
+                      runId: string;
+                      runNumber: number;
+                    }),
+                    scheduleId: remoteScheduleId(
+                      entry.identity.hostId,
+                      (entry.row.scheduleRef as { scheduleId: string }).scheduleId,
+                    ),
+                  },
+                }
+              : {}),
+          },
         },
       },
     };

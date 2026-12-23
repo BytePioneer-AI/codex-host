@@ -1,5 +1,5 @@
 import type { JsonObject, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
-import { SCHEDULES_CHANGED_EVENT } from "@codexhost/shared-contracts";
+import { SCHEDULES_CHANGED_EVENT, hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { codexApproveForMeSettings } from "./codex-runtime/native-permission-presets.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import type {
@@ -12,6 +12,7 @@ import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { GroupRoomHost } from "./group-room-host.js";
 import type { HarnessDelegationCoordinator } from "./harness-delegation-coordinator.js";
 import { ScheduleEngine } from "./schedule-engine.js";
+import type { ScheduleCliApi } from "./schedule-cli.js";
 
 const CODEX_APPROVE_FOR_ME_MODE = "codex-approve-for-me";
 
@@ -89,4 +90,47 @@ export function createHostScheduleEngine(input: CreateHostScheduleEngineInput): 
     },
     diagnose: input.diagnose,
   });
+}
+
+export function createHostScheduleCliApi(input: {
+  readonly schedules: ScheduleEngine;
+  readonly groups: GroupRoomHost;
+  readonly repository: ExternalThreadRepository;
+  readonly delegationCoordinator: HarnessDelegationCoordinator;
+  readonly activeNativeThreadIds: () => readonly string[];
+}): ScheduleCliApi {
+  return {
+    engine: input.schedules,
+    isScheduleOriginatedTurn: (threadId) => input.schedules.isScheduleOriginatedTurn(threadId),
+    activeNativeThreadIds: input.activeNativeThreadIds,
+    listActiveGroupRoomsForThread: async (threadId) => {
+      const { rooms } = await input.groups.listForThread(threadId, threadId);
+      return rooms
+        .filter((entry) => entry.member?.status === "active")
+        .map((entry) => ({ roomId: entry.roomId, name: entry.title }));
+    },
+    getGroupRoom: async (roomId) => (await input.groups.get({ roomId, limit: 1 })).room,
+    getThreadMeta: async (threadId) => {
+      const parsed = hostThreadIdSchema.safeParse(threadId);
+      if (parsed.success) {
+        const stored = await input.repository.find(parsed.data);
+        if (stored) {
+          return {
+            cwd: stored.cwd,
+            title: stored.title,
+            harnessId: stored.harnessId,
+          };
+        }
+      }
+      const snapshot = await input.delegationCoordinator
+        .read({ threadId, view: "result" })
+        .catch(() => null);
+      if (!snapshot) return null;
+      return {
+        cwd: snapshot.cwd,
+        title: snapshot.title,
+        harnessId: snapshot.harnessId,
+      };
+    },
+  };
 }

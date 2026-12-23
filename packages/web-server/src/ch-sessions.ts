@@ -1979,7 +1979,12 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
-      sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
+      sessionListMetadata: {
+        blank: false,
+        lastPromptAt: threadRecencyMs(row),
+        ...(row.showInSidebar !== undefined ? { showInSidebar: row.showInSidebar } : {}),
+        ...(row.scheduleRef !== undefined ? { scheduleRef: row.scheduleRef } : {}),
+      },
     };
     return {
       sessionId: row.id,

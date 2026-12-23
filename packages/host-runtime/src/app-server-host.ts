@@ -200,6 +200,7 @@ import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
 import type { ScheduleEngine } from "./schedule-engine.js";
 import {
+  createHostScheduleCliApi,
   createHostScheduleEngine,
   dispatchProxiedOrLocalControlRequest,
   officialDelegationPermissionSettings,
@@ -2413,6 +2414,16 @@ export class AppServerHost {
                     this.#hasLiveActiveOfficialTurn(id),
                   ),
               },
+              schedules: createHostScheduleCliApi({
+                schedules: this.#schedules,
+                groups: this.#groups,
+                repository: this.#repository,
+                delegationCoordinator: this.#delegationCoordinator,
+                activeNativeThreadIds: () =>
+                  [...this.#activeOfficialTurns.keys()].filter((id) =>
+                    this.#hasLiveActiveOfficialTurn(id),
+                  ),
+              }),
             }
           : {}),
         wait: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.wait(input)),

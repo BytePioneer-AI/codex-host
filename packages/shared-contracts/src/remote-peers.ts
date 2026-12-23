@@ -559,6 +559,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
   /** Peer supports per-room `avatar` in `codexhost/groups/create` and `codexhost/groups/update`. */
   groupRoomAvatar: z.literal(1).optional(),
+  /** Peer supports `codexhost/schedules/*` RPCs and `schedules-changed` realtime events. */
+  schedules: z.literal(1).optional(),
   /** GET/POST /api/peer/v1/update are available for authenticated remote self-update. */
   selfUpdate: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */

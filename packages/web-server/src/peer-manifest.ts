@@ -65,6 +65,7 @@ export interface PeerEndpointOptions {
   groupLeaderMode?: boolean;
   groupSharedMemoryMaxBytes?: boolean;
   groupRoomAvatar?: boolean;
+  schedules?: boolean;
   selfUpdate?: boolean;
   portForward?: boolean;
   relayV2?: boolean;
@@ -102,6 +103,7 @@ export async function peerEndpoint(
       ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
       ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
       ...(options?.groupRoomAvatar ? { groupRoomAvatar: 1 } : {}),
+      ...(options?.schedules ? { schedules: 1 } : {}),
       ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
       ...(options?.portForward ? { portForward: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),

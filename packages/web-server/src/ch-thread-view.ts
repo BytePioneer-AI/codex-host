@@ -14,6 +14,7 @@ import {
   type ClientTruncatedDiffStats,
   type ClientThreadImportSource,
   type ThreadRoleSnapshot,
+  type ThreadScheduleRef,
   type ClientThreadSnapshot,
   type NativeThreadProgress,
   type WebFileDiff,
@@ -106,6 +107,8 @@ export interface ChThread {
   codexhostProgress?: NativeThreadProgress | undefined;
   /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
   roleSnapshot?: ThreadRoleSnapshot | undefined;
+  showInSidebar?: boolean | undefined;
+  scheduleRef?: ThreadScheduleRef | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1250,6 +1253,8 @@ export class ChThreadView {
     this.log.setProjection("sessionListMetadata", {
       blank: thread.turns.length === 0,
       lastPromptAt: threadRecencyMs(thread),
+      ...(thread.showInSidebar !== undefined ? { showInSidebar: thread.showInSidebar } : {}),
+      ...(thread.scheduleRef !== undefined ? { scheduleRef: thread.scheduleRef } : {}),
     });
     let newlyCompleted: Set<string>;
     try {

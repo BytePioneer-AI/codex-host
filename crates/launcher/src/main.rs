@@ -311,6 +311,7 @@ const USAGE: &str = "usage:
   codexhost thread send|cancel|read|wait|answer|watch|watches|list|file ...
   codexhost thread export <thread> (rarely needed)
   codexhost group list|read|post|member ...
+  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
   codexhost role list|check ...
   codexhost client add|list|set|remove ...
   codexhost events ...";
@@ -2415,7 +2416,15 @@ fn plan_update_recovery_disclaim(
 fn is_delegation_cli_command(command: &str) -> bool {
     matches!(
         command,
-        "project" | "harness" | "delegate" | "thread" | "client" | "events" | "group" | "role"
+        "project"
+            | "harness"
+            | "delegate"
+            | "thread"
+            | "client"
+            | "events"
+            | "group"
+            | "role"
+            | "schedule"
     )
 }
 
@@ -2550,6 +2559,8 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(test)]
+mod schedule_cli_tests;
 #[cfg(test)]
 mod tests {
     #[test]

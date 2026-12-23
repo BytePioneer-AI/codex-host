@@ -582,6 +582,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     );
   }
 
+  get schedules() {
+    return (
+      this.#harnessCatalog?.schedules ??
+      [...this.#registrations].find((registration) => registration.schedules)?.schedules
+    );
+  }
+
   get size(): number {
     return this.#registrations.size;
   }

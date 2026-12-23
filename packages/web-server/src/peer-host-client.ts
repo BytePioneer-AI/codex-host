@@ -121,7 +121,8 @@ function peerChRpcTimeoutMs(
   }
   const method = "method" in body && typeof body.method === "string" ? body.method : undefined;
   if (!method) return undefined;
-  if (method === c.GROUPS_LIST_METHOD) return REMOTE_GROUPS_LIST_TIMEOUT_MS;
+  if (method === c.GROUPS_LIST_METHOD || method === c.SCHEDULES_LIST_METHOD)
+    return REMOTE_GROUPS_LIST_TIMEOUT_MS;
   const params = "params" in body ? body.params : undefined;
   return (
     c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)
@@ -974,6 +975,7 @@ export class PeerHostClient {
         const query = new URLSearchParams({
           [c.THREAD_SECTION_CAPABILITY]: "1",
           [c.GROUP_ROOMS_CAPABILITY]: "1",
+          [c.SCHEDULES_CAPABILITY]: "1",
           [c.AGENT_ROLES_CAPABILITY]: "1",
           [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
           [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",

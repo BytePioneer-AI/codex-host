@@ -145,6 +145,8 @@ export interface ScheduleRecord {
   readonly createdBy: string;
   readonly createdAt: number;
   readonly updatedAt: number;
+  /** Runtime host owner set by Web Peer Hub for remote Peer schedules (omitted for local). */
+  readonly hostId?: string | undefined;
 }
 
 export interface ScheduleRunRecord {

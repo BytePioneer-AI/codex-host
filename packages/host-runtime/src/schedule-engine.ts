@@ -143,6 +143,12 @@ function normalizeTriggerForCreate(trigger: ScheduleTrigger, nowMs: number): Sch
   return trigger;
 }
 
+/** Re-enabling a schedule that has used up `maxRuns` starts a new count. */
+function completedRunsWhenEnabled(current: ScheduleRecord, maxRuns: number | undefined): number {
+  const usedUp = maxRuns !== undefined && current.completedRuns >= maxRuns;
+  return usedUp && current.status !== "active" ? 0 : current.completedRuns;
+}
+
 function buildNewThreadTaskName(
   schedule: ScheduleRecord,
   target: Extract<ScheduleTarget, { kind: "new_thread" }>,
@@ -468,6 +474,7 @@ export class ScheduleEngine {
       busyPolicy: params.busyPolicy ?? current.busyPolicy,
       misfirePolicy: params.misfirePolicy ?? current.misfirePolicy,
       silentNoReply: params.silentNoReply ?? current.silentNoReply,
+      completedRuns: enabled ? completedRunsWhenEnabled(current, maxRuns) : current.completedRuns,
       consecutiveFailures: 0,
       checkedThrough: nowMs,
       nextRunAt,
@@ -525,6 +532,7 @@ export class ScheduleEngine {
       ...current,
       enabled: true,
       status: "active",
+      completedRuns: completedRunsWhenEnabled(current, current.maxRuns),
       consecutiveFailures: 0,
       checkedThrough: nowMs,
       nextRunAt,
@@ -558,6 +566,9 @@ export class ScheduleEngine {
       target: restTarget,
       enabled: activate,
       status: activate ? "active" : "completed",
+      completedRuns: activate
+        ? completedRunsWhenEnabled(current, current.maxRuns)
+        : current.completedRuns,
       consecutiveFailures: 0,
       checkedThrough: nowMs,
       nextRunAt,

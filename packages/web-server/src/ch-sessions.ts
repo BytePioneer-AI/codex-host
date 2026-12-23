@@ -683,11 +683,29 @@ export class ChSessions {
     }
   }
 
-  private syncConfirmedArchivedIds(archived: Iterable<string>, live: Iterable<string>): void {
+  /**
+   * Merge a catalog snapshot into the confirmed archive cache. Notifications received while
+   * the snapshot read was in flight supersede its archived/live evidence and are applied last.
+   */
+  private syncConfirmedArchivedIds(
+    archived: Iterable<string>,
+    live: Iterable<string>,
+    archiveChanges: ReadonlyMap<string, boolean>,
+    deletedIds: ReadonlySet<string>,
+  ): void {
     const confirmed = this.confirmedArchivedIds;
     if (confirmed === undefined) return;
-    for (const id of archived) confirmed.add(id);
-    for (const id of live) confirmed.delete(id);
+    for (const id of archived) {
+      if (!archiveChanges.has(id) && !deletedIds.has(id)) confirmed.add(id);
+    }
+    for (const id of live) {
+      if (!archiveChanges.has(id) && !deletedIds.has(id)) confirmed.delete(id);
+    }
+    for (const [id, isArchived] of archiveChanges) {
+      if (isArchived) confirmed.add(id);
+      else confirmed.delete(id);
+    }
+    for (const id of deletedIds) confirmed.delete(id);
   }
 
   private invalidateConfirmedArchivedIds(): void {
@@ -1304,6 +1322,8 @@ export class ChSessions {
     this.syncConfirmedArchivedIds(
       snapshotArchives,
       [...found.keys()].filter((id) => !snapshotArchives.has(id)),
+      archiveChanges,
+      deletedIds,
     );
     const previousRows = this.rows;
     this.threads.replaceHarnesses(ownership);

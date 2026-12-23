@@ -791,6 +791,54 @@ it("reconfirms unloaded native descendants after an offline reset invalidates kn
   );
 });
 
+it("keeps a restored descendant restored when an older archive snapshot syncs during refresh", async (t) => {
+  const { host, add, list, events } = fixture(t);
+  add("root");
+  add("child");
+  host.parents = { child: "root" };
+  host.pageIds = new Set(["root"]);
+  const initial = await list();
+  assert.equal(
+    initial.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    1,
+  );
+  host.archivedIds.add("child");
+  const emitted = t.mock.method(events, "emit");
+  const paused = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const projects = host.projects.bind(host);
+  t.mock.method(host, "projects", async (ids?: string[]) => {
+    if (Array.isArray(ids) && ids.length > 0) {
+      paused.resolve();
+      await release.promise;
+    }
+    return projects();
+  });
+  const pending = list({ refresh: true });
+  await paused.promise;
+  host.archivedIds.delete("child");
+  host.changed("child", "thread/unarchived");
+  release.resolve();
+  const page = await pending;
+  assert.equal(
+    page.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    1,
+  );
+  const addedRoot = emitted.mock.calls.filter(
+    ({ arguments: [event, value] }) =>
+      event === "api-session/added" &&
+      (value as Summary).sessionId === "root" &&
+      (value as Summary).projections.values.threadTreeArchiveDescendantCount !== undefined,
+  );
+  assert.equal(
+    (addedRoot.at(-1)?.arguments[1] as Summary | undefined)?.projections.values
+      .threadTreeArchiveDescendantCount,
+    1,
+  );
+});
+
 for (const active of [true, false]) {
   it(`checks a loaded member's catalog subagent status from the Host when it is ${active ? "active" : "idle"}`, async (t) => {
     const { host, add, list, sessions, call, dispatch, mutations } = fixture(t);

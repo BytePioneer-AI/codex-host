@@ -94,7 +94,7 @@ export function GroupScheduleButton({
       schedules={roomSchedules}
       schedulesStore={schedules.store}
       presetTarget={presetTarget}
-      defaultCwd={room.defaultCwd}
+      defaultCwd={room.remote ? undefined : room.defaultCwd}
       locale={activeLocale || undefined}
       onOpenAll={schedules.openPanel}
       variant={variant}

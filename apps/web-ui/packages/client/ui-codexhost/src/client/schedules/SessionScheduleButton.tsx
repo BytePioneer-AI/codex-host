@@ -67,7 +67,7 @@ export function SessionScheduleButton({
       schedules={threadSchedules}
       schedulesStore={schedulesStore}
       presetTarget={presetTarget}
-      defaultCwd={summary?.cwd}
+      defaultCwd={summary?.projectionValues?.remoteHost ? undefined : summary?.cwd}
       locale={activeLocale}
       onOpenAll={onOpenAll}
       variant="session-icon"

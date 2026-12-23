@@ -45,12 +45,18 @@ import {
   type ScheduleTarget,
   type ScheduleTrigger,
 } from "@codexhost/shared-contracts/schedules";
-import type { AgentRole, GroupRoom } from "@codexhost/shared-contracts";
+import {
+  roleModelToSelectionKey,
+  selectionKeyToRoleModel,
+  type AgentRole,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import { SelectField, type SelectFieldOption } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import type { GroupStore } from "../groups/store.ts";
 import { useImeGuard } from "../groups/ime-guard.ts";
+import { useGroupMemberPermissionModes } from "../groups/use-group-member-permission-modes.ts";
 import {
   buildTimezoneOptions,
   detectLocalTimezone,
@@ -70,12 +76,24 @@ const INTERVAL_PRESETS = [5, 15, 30, 60, 180] as const;
 const CRON_PRESETS = ["0 9 * * 1-5", "0 9 * * *", "*/30 * * * *"] as const;
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
 
-const PERMISSION_PRESETS: readonly { readonly value: string; readonly label: string }[] = [
-  { value: "", label: "Default" },
-  { value: "workspace-write", label: "Workspace write" },
-  { value: "read-only", label: "Read only" },
-  { value: "danger-full-access", label: "Full access" },
-];
+function safeRoleModelToSelectionKey(model: string | undefined): string {
+  if (!model?.trim()) return "";
+  try {
+    return roleModelToSelectionKey(model);
+  } catch {
+    return model;
+  }
+}
+
+function safeSelectionKeyToRoleModel(key: string): string {
+  const trimmed = key.trim();
+  if (!trimmed) return "";
+  try {
+    return selectionKeyToRoleModel(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
 
 function useIsMobileViewport(): boolean {
   const [matches, setMatches] = useState<boolean>(() => {
@@ -178,7 +196,7 @@ function createInitialDraft(
       threadId: t.kind === "thread" ? t.threadId : "",
       harnessId: t.kind === "new_thread" ? (t.harnessId ?? "") : defaultHarnessId,
       roleSlug: t.kind === "new_thread" ? (t.roleSlug ?? "") : "",
-      model: t.kind === "new_thread" ? (t.model ?? "") : "",
+      model: t.kind === "new_thread" ? safeRoleModelToSelectionKey(t.model) : "",
       permissionModeId: t.kind === "new_thread" ? (t.permissionModeId ?? "") : "",
       cwd: t.kind === "new_thread" ? t.cwd : defaultCwd,
       worktree: t.kind === "new_thread" ? (t.worktree ?? "") : "",
@@ -215,7 +233,7 @@ function createInitialDraft(
     harnessId:
       preset?.kind === "new_thread" ? (preset.harnessId ?? defaultHarnessId) : defaultHarnessId,
     roleSlug: preset?.kind === "new_thread" ? (preset.roleSlug ?? "") : "",
-    model: preset?.kind === "new_thread" ? (preset.model ?? "") : "",
+    model: preset?.kind === "new_thread" ? safeRoleModelToSelectionKey(preset.model) : "",
     permissionModeId: preset?.kind === "new_thread" ? (preset.permissionModeId ?? "") : "",
     cwd: resolvedCwd,
     worktree: preset?.kind === "new_thread" ? (preset.worktree ?? "") : "",
@@ -324,7 +342,10 @@ export function ScheduleEditorDrawer({
   );
 
   const localWorkspaces = useMemo(
-    () => workspaces.items.filter((item) => !String(item.workspaceId).startsWith("web-remote:")),
+    () =>
+      workspaces.items.filter(
+        (item) => !item.remote && !String(item.workspaceId).startsWith("web-remote:") && item.path,
+      ),
     [workspaces.items],
   );
   const defaultCwd = localWorkspaces[0]?.path ?? "";
@@ -451,11 +472,24 @@ export function ScheduleEditorDrawer({
     return list;
   }, [harnessGroups, draft.harnessId]);
 
-  const modelOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
+  const effectiveHarnessId = useMemo(() => {
     const activeRole = draft.roleSlug
       ? rolesState.roles.find((role) => role.slug === draft.roleSlug)
       : undefined;
-    const effectiveHarnessId = draft.harnessId || activeRole?.harnessId || "";
+    return draft.harnessId || activeRole?.harnessId || "";
+  }, [draft.roleSlug, draft.harnessId, rolesState.roles]);
+
+  const permissionInspectHarnesses = useMemo<readonly string[]>(
+    () =>
+      open && draft.targetKind === "new_thread" && effectiveHarnessId ? [effectiveHarnessId] : [],
+    [open, draft.targetKind, effectiveHarnessId],
+  );
+  const { permissionModes } = useGroupMemberPermissionModes(
+    draft.cwd.trim(),
+    permissionInspectHarnesses,
+  );
+
+  const modelOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
     const group = harnessGroups.find((item) => item.id === effectiveHarnessId);
     const list: SelectFieldOption<string>[] = [{ value: "", label: t("editor.modelDefault") }];
     for (const model of group?.models ?? []) {
@@ -469,18 +503,23 @@ export function ScheduleEditorDrawer({
       list.push({ value: draft.model, label: draft.model });
     }
     return list;
-  }, [draft.roleSlug, draft.harnessId, draft.model, rolesState.roles, harnessGroups, t]);
+  }, [effectiveHarnessId, draft.model, harnessGroups, t]);
 
   const permissionOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
-    const list: SelectFieldOption<string>[] = PERMISSION_PRESETS.map((item) => ({
-      value: item.value,
-      label: item.value === "" ? t("editor.permissionDefault") : item.label,
-    }));
+    const inspected = effectiveHarnessId ? (permissionModes.get(effectiveHarnessId) ?? []) : [];
+    const list: SelectFieldOption<string>[] = [{ value: "", label: t("editor.permissionDefault") }];
+    for (const mode of inspected) {
+      list.push({
+        value: mode.id,
+        label: mode.label,
+        ...(mode.description ? { description: mode.description } : {}),
+      });
+    }
     if (draft.permissionModeId && !list.some((item) => item.value === draft.permissionModeId)) {
       list.push({ value: draft.permissionModeId, label: draft.permissionModeId });
     }
     return list;
-  }, [draft.permissionModeId, t]);
+  }, [effectiveHarnessId, permissionModes, draft.permissionModeId, t]);
 
   const workspaceCwdOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
     const seen = new Set<string>();
@@ -625,13 +664,14 @@ export function ScheduleEditorDrawer({
         activeRequest?.mode === "edit" && activeRequest.schedule.target.kind === "new_thread"
           ? activeRequest.schedule.target.boundThreadId
           : undefined;
+      const resolvedModel = safeSelectionKeyToRoleModel(draft.model);
       target = {
         kind: "new_thread",
         sessionMode: "reuse",
         ...(existingBound ? { boundThreadId: existingBound } : {}),
         ...(harnessId ? { harnessId } : {}),
         ...(roleSlug ? { roleSlug } : {}),
-        ...(draft.model.trim() ? { model: draft.model.trim() } : {}),
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         ...(draft.permissionModeId.trim()
           ? { permissionModeId: draft.permissionModeId.trim() }
           : {}),
@@ -692,6 +732,7 @@ export function ScheduleEditorDrawer({
     <form
       id={formId}
       className={css.form}
+      noValidate
       onSubmit={(event) => {
         void handleSubmit(event);
       }}
@@ -818,7 +859,11 @@ export function ScheduleEditorDrawer({
                     setDraft((prev) => ({
                       ...prev,
                       roleSlug: slug,
-                      ...(matchedRole ? { harnessId: matchedRole.harnessId } : {}),
+                      ...(matchedRole && matchedRole.harnessId !== prev.harnessId
+                        ? { harnessId: matchedRole.harnessId, model: "", permissionModeId: "" }
+                        : matchedRole
+                          ? { harnessId: matchedRole.harnessId }
+                          : {}),
                     }));
                   }}
                 />
@@ -831,7 +876,12 @@ export function ScheduleEditorDrawer({
                   options={harnessOptions}
                   ariaLabel={t("editor.harnessLabel")}
                   onChange={(value) =>
-                    setDraft((prev) => ({ ...prev, harnessId: value, model: "" }))
+                    setDraft((prev) => ({
+                      ...prev,
+                      harnessId: value,
+                      model: "",
+                      permissionModeId: "",
+                    }))
                   }
                 />
               </label>

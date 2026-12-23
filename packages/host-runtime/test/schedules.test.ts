@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,6 +29,10 @@ import {
 } from "../src/delegation-types.js";
 import { packGroupContextWithImages } from "../src/group-context-packer.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
+import {
+  officialDelegationPermissionSettings,
+  validateScheduleWorkingDirectory,
+} from "../src/schedule-host-bridge.js";
 import { ScheduleEngine } from "../src/schedule-engine.js";
 import { handleScheduleRequest } from "../src/schedule-requests.js";
 
@@ -847,6 +851,89 @@ describe("ScheduleEngine & delivery integration", () => {
     } finally {
       engine.close();
       groups.close();
+      await store.close();
+    }
+  });
+
+  it("validates new_thread cwd at create/update time and maps official permission presets", async () => {
+    const store = await createStore();
+    const validDir = await mkdtemp(path.join(os.tmpdir(), "codexhost-schedule-cwd-"));
+    tempDirs.push(validDir);
+    const filePath = path.join(validDir, "not-a-dir.txt");
+    await writeFile(filePath, "hello", "utf8");
+    const missingDir = path.join(validDir, "does-not-exist");
+
+    const engine = new ScheduleEngine({
+      store,
+      now: () => Date.parse("2026-06-15T10:00:00Z"),
+      validateCwd: validateScheduleWorkingDirectory,
+      sendDirectThread: async () => {
+        throw new Error("unused");
+      },
+      startNewThread: async () => {
+        throw new Error("unused");
+      },
+      readThread: async () => {
+        throw new Error("unused");
+      },
+      postGroupMessage: async () => {
+        throw new Error("unused");
+      },
+    });
+    try {
+      await engine.start();
+
+      // Missing directory rejected on create
+      await expect(
+        engine.create({
+          name: "Bad Cwd",
+          prompt: "hello",
+          trigger: { kind: "every", intervalMinutes: 10, timezone: "UTC" },
+          target: { kind: "new_thread", sessionMode: "reuse", harnessId: "codex", cwd: missingDir },
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      // Regular file rejected on create
+      await expect(
+        engine.create({
+          name: "File Cwd",
+          prompt: "hello",
+          trigger: { kind: "every", intervalMinutes: 10, timezone: "UTC" },
+          target: { kind: "new_thread", sessionMode: "reuse", harnessId: "codex", cwd: filePath },
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      // Existing directory accepted on create
+      const { schedule } = await engine.create({
+        name: "Valid Cwd",
+        prompt: "hello",
+        trigger: { kind: "every", intervalMinutes: 10, timezone: "UTC" },
+        target: { kind: "new_thread", sessionMode: "reuse", harnessId: "codex", cwd: validDir },
+      });
+      expect(schedule.target.kind).toBe("new_thread");
+
+      // Invalid directory rejected on update
+      await expect(
+        engine.update({
+          id: schedule.id,
+          target: { kind: "new_thread", sessionMode: "reuse", harnessId: "codex", cwd: missingDir },
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      // Verify official permission preset mapping (including :codexhost-approve-for-me)
+      expect(officialDelegationPermissionSettings(undefined)).toEqual({
+        approvalPolicy: "never",
+        sandbox: "danger-full-access",
+      });
+      expect(officialDelegationPermissionSettings(":workspace")).toEqual({
+        permissions: ":workspace",
+      });
+      expect(officialDelegationPermissionSettings(":codexhost-approve-for-me")).toMatchObject({
+        permissions: ":workspace",
+        approvalPolicy: "on-request",
+      });
+    } finally {
+      engine.close();
       await store.close();
     }
   });

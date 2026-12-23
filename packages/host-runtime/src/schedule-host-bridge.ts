@@ -1,11 +1,17 @@
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import type { JsonObject, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import { SCHEDULES_CHANGED_EVENT, hostThreadIdSchema } from "@codexhost/shared-contracts";
-import { codexApproveForMeSettings } from "./codex-runtime/native-permission-presets.js";
+import {
+  CODEX_APPROVE_FOR_ME_MODE,
+  codexApproveForMeSettings,
+} from "./codex-runtime/native-permission-presets.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
-import type {
-  ThreadMailInput,
-  ThreadSendMailboxResult,
-  ThreadSendResult,
+import {
+  DelegationControlError,
+  type ThreadMailInput,
+  type ThreadSendMailboxResult,
+  type ThreadSendResult,
 } from "./delegation-types.js";
 import { rpcEnvelope } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
@@ -14,14 +20,86 @@ import type { HarnessDelegationCoordinator } from "./harness-delegation-coordina
 import { ScheduleEngine } from "./schedule-engine.js";
 import type { ScheduleCliApi } from "./schedule-cli.js";
 
-const CODEX_APPROVE_FOR_ME_MODE = "codex-approve-for-me";
-
 export function officialDelegationPermissionSettings(permissionModeId: string | undefined) {
   return permissionModeId === CODEX_APPROVE_FOR_ME_MODE
     ? codexApproveForMeSettings
     : permissionModeId
       ? { permissions: permissionModeId }
       : { approvalPolicy: "never", sandbox: "danger-full-access" };
+}
+
+const OFFICIAL_WRITER_CONFLICT_RE =
+  /^thread \S+ already has (?:an active writer|a live local writer)$/iu;
+
+function isJsonRecord(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Reuse an already-subscribed loaded official Thread or issue `thread/resume` with `excludeTurns: true`.
+ * Annotates cross-process Codex writer conflicts with an actionable remediation message.
+ */
+export async function ensureOfficialThreadSubscribedForSend(input: {
+  readonly threadId: string;
+  readonly currentThread: JsonObject | null;
+  readonly knowsThread: boolean;
+  readonly resumeThread: () => Promise<JsonObject>;
+}): Promise<JsonObject> {
+  const currentStatus =
+    input.currentThread && isJsonRecord(input.currentThread.status)
+      ? input.currentThread.status.type
+      : undefined;
+  if (
+    input.knowsThread &&
+    input.currentThread !== null &&
+    currentStatus !== undefined &&
+    currentStatus !== "notLoaded"
+  ) {
+    return input.currentThread;
+  }
+  const resumed = await input.resumeThread();
+  if (isJsonRecord(resumed.error) || !isJsonRecord(resumed.result)) {
+    const rawMessage =
+      isJsonRecord(resumed.error) && typeof resumed.error.message === "string"
+        ? resumed.error.message
+        : "Official Thread resume failed";
+    const writerConflict = OFFICIAL_WRITER_CONFLICT_RE.test(rawMessage);
+    throw new DelegationControlError(
+      "DELEGATION_FAILED",
+      writerConflict
+        ? `${rawMessage}. Close this Thread in the other client or process before retrying.`
+        : rawMessage,
+      { notStarted: true, ...(writerConflict ? { writerConflict: true } : {}) },
+    );
+  }
+  const resumedThread = isJsonRecord(resumed.result.thread) ? resumed.result.thread : null;
+  if (!resumedThread || resumedThread.id !== input.threadId) {
+    throw new DelegationControlError(
+      "DELEGATION_FAILED",
+      "Official Thread resume did not return the requested Thread",
+      { notStarted: true },
+    );
+  }
+  return resumedThread;
+}
+
+export async function validateScheduleWorkingDirectory(cwd: string): Promise<void> {
+  const resolved = path.resolve(cwd);
+  let info;
+  try {
+    info = await stat(resolved);
+  } catch {
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      `Working directory does not exist or is unavailable: ${cwd}`,
+    );
+  }
+  if (!info.isDirectory()) {
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      `Working directory is not a directory: ${cwd}`,
+    );
+  }
 }
 
 export async function dispatchProxiedOrLocalControlRequest(
@@ -78,6 +156,7 @@ export function createHostScheduleEngine(input: CreateHostScheduleEngineInput): 
     startNewThread: (startInput) => input.delegationCoordinator.start(startInput),
     readThread: (readInput) => input.delegationCoordinator.read(readInput),
     postGroupMessage: (groupInput) => input.groups.postScheduledMessage(groupInput),
+    validateCwd: validateScheduleWorkingDirectory,
     isThreadWaiting: input.isThreadWaiting,
     changed: (scheduleId) => {
       input.clientEvents.schedulesChanged(scheduleId);

@@ -203,6 +203,7 @@ import {
   createHostGroupAndScheduleCliApis,
   createHostScheduleEngine,
   dispatchProxiedOrLocalControlRequest,
+  ensureOfficialThreadSubscribedForSend,
   officialDelegationPermissionSettings,
 } from "./schedule-host-bridge.js";
 import { handleScheduleRequest, isScheduleMethod } from "./schedule-requests.js";
@@ -7276,29 +7277,16 @@ export class AppServerHost {
       }
       return officialSendResult(input.threadId, turnId);
     }
-    // Read stays idle after unsubscribe and does not resubscribe. Resume does, and
-    // excludeTurns keeps paginated history out of the response without replacing config.
-    const resumed = await this.#requestOfficial("thread/resume", {
+    const resumedThread = await ensureOfficialThreadSubscribedForSend({
       threadId: input.threadId,
-      excludeTurns: true,
+      currentThread,
+      knowsThread: this.#officialRuntime.knowsThread(input.threadId),
+      resumeThread: () =>
+        this.#requestOfficial("thread/resume", {
+          threadId: input.threadId,
+          excludeTurns: true,
+        }),
     });
-    if (isRecord(resumed.error) || !isRecord(resumed.result)) {
-      throw new DelegationControlError(
-        "DELEGATION_FAILED",
-        isRecord(resumed.error) && typeof resumed.error.message === "string"
-          ? resumed.error.message
-          : "Official Thread resume failed",
-        { notStarted: true },
-      );
-    }
-    const resumedThread = isRecord(resumed.result.thread) ? resumed.result.thread : null;
-    if (!resumedThread || resumedThread.id !== input.threadId) {
-      throw new DelegationControlError(
-        "DELEGATION_FAILED",
-        "Official Thread resume did not return the requested Thread",
-        { notStarted: true },
-      );
-    }
     if (officialThreadBusy(resumedThread)) {
       throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
     }

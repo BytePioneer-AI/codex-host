@@ -99,6 +99,7 @@ export interface ScheduleEngineOptions {
   readonly postGroupMessage: (
     input: PostScheduledGroupMessageInput,
   ) => Promise<{ readonly message: GroupMessage; readonly awakenedMemberIds: readonly string[] }>;
+  readonly validateCwd?: (cwd: string) => void | Promise<void>;
   readonly isThreadWaiting?: (threadId: string) => boolean;
   readonly changed?: (scheduleId?: string) => void;
   readonly diagnose?: (error: unknown) => void;
@@ -347,6 +348,9 @@ export class ScheduleEngine {
     if (!check.ok) {
       throw new DelegationControlError("INVALID_ARGUMENT", check.message);
     }
+    if (params.target.kind === "new_thread") {
+      await this.#validateNewThreadCwd(params.target.cwd);
+    }
     const enabled = params.enabled ?? true;
     if (enabled) {
       this.#assertActiveLimit(undefined);
@@ -398,6 +402,9 @@ export class ScheduleEngine {
     const check = validateScheduleTrigger(trigger, nowMs);
     if (!check.ok) {
       throw new DelegationControlError("INVALID_ARGUMENT", check.message);
+    }
+    if (params.target?.kind === "new_thread") {
+      await this.#validateNewThreadCwd(params.target.cwd);
     }
     const enabled = params.enabled ?? current.enabled;
     const nextStatus = enabled ? "active" : "paused";
@@ -1272,6 +1279,11 @@ export class ScheduleEngine {
       void this.#tick();
     }, delayMs);
     this.#timer.unref?.();
+  }
+
+  async #validateNewThreadCwd(cwd: string): Promise<void> {
+    if (!this.#options.validateCwd) return;
+    await this.#options.validateCwd(cwd);
   }
 
   #assertPromptWithinLimit(prompt: string): void {

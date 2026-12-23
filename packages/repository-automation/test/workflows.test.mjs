@@ -87,13 +87,13 @@ describe("workflow and form contracts", () => {
     expect(publishRelease).toContain("await verifyRelease(");
   });
 
-  it("limits CI skipping to explicit manual input and carries it through publication checks", async () => {
+  it("defaults CI skipping to true while still supporting explicit manual CI validation", async () => {
     const workflow = await read(".github/workflows/release-packages.yml");
     expect(workflow).toMatch(
-      /skip_ci:\s+description: [^\n]+\s+required: false\s+default: false\s+type: boolean/u,
+      /skip_ci:\s+description: [^\n]+\s+required: false\s+default: true\s+type: boolean/u,
     );
     expect(workflow).toContain(
-      "SKIP_CI: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_ci }}",
+      "SKIP_CI: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_ci }}",
     );
     expect(workflow).toContain("skipCi: process.env.SKIP_CI === 'true'");
     expect(workflow).toContain("ci_skipped: result.ciSkipped");
@@ -103,7 +103,7 @@ describe("workflow and form contracts", () => {
     ).toHaveLength(2);
     expect(workflow.match(/skipCi: process\.env\.CI_SKIPPED === 'true'/gu)).toHaveLength(2);
     expect(workflow).toContain(
-      "core.warning('CI validation was explicitly skipped for this release.')",
+      "core.warning('CI validation was skipped for this release (skip_ci=true).')",
     );
   });
 

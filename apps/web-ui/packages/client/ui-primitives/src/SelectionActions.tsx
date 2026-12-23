@@ -559,6 +559,11 @@ export function SelectionActions({
     );
   }
   if (selection === null) return null;
+  const showAdd = canAdd === undefined || canAdd(selection.host);
+  const showComment = canComment === undefined || canComment(selection.host);
+  const visibleExtraActions =
+    extraActions?.filter((action) => action.available?.(selection.host) !== false) ?? [];
+  if (!showAdd && !showComment && visibleExtraActions.length === 0) return null;
   const placed = placeSelection(selection.rect, 0, selection.touchBounds);
   const stillInTranscript = (): boolean =>
     selection.host.isConnected && container.current?.contains(selection.host) === true;
@@ -580,7 +585,7 @@ export function SelectionActions({
         event.preventDefault();
       }}
     >
-      {(canAdd === undefined || canAdd(selection.host)) && (
+      {showAdd && (
         <button
           type="button"
           className={css.action}
@@ -616,7 +621,7 @@ export function SelectionActions({
           <span>{labels.addToChat}</span>
         </button>
       )}
-      {(canComment === undefined || canComment(selection.host)) && (
+      {showComment && (
         <button
           type="button"
           className={css.action}
@@ -642,27 +647,25 @@ export function SelectionActions({
           <span>{labels.comment}</span>
         </button>
       )}
-      {extraActions
-        ?.filter((action) => action.available?.(selection.host) !== false)
-        .map((action) => (
-          <button
-            key={action.id}
-            type="button"
-            className={css.action}
-            data-selection-extra-action={action.id}
-            onClick={() => {
-              if (!stillInTranscript() || action.available?.(selection.host) === false) return;
-              const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
-              const draft: SelectionAnnotationDraft =
-                anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
-              if (!action.onSelect(draft, selection.host)) return;
-              clearSelection(selection.host);
-              updateSelection(null);
-            }}
-          >
-            <span>{action.label}</span>
-          </button>
-        ))}
+      {visibleExtraActions.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          className={css.action}
+          data-selection-extra-action={action.id}
+          onClick={() => {
+            if (!stillInTranscript() || action.available?.(selection.host) === false) return;
+            const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
+            const draft: SelectionAnnotationDraft =
+              anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
+            if (!action.onSelect(draft, selection.host)) return;
+            clearSelection(selection.host);
+            updateSelection(null);
+          }}
+        >
+          <span>{action.label}</span>
+        </button>
+      ))}
     </div>,
     document.body,
   );

@@ -500,7 +500,7 @@ describe("SelectionActions resilience", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it("can hide the comment action for the same host predicate without affecting other callers", async () => {
+  it("hides the popover instead of rendering an empty capsule when no actions are visible", async () => {
     transcriptEl.innerHTML = `<div data-selection-answer='["a1",null]' data-selection-answer-streaming="true"><p>Live answer still running tool calls</p></div>`;
     const containerRef: RefObject<Element | null> = { current: transcriptEl };
     const available = (host: Element) => !host.hasAttribute("data-selection-answer-streaming");
@@ -512,20 +512,28 @@ describe("SelectionActions resilience", () => {
           onAdd: vi.fn(() => true),
           canAdd: available,
           canComment: available,
+          extraActions: [{ id: "ask", label: "Ask", available, onSelect: vi.fn(() => true) }],
           container: containerRef,
         }),
       );
     });
 
-    const text = transcriptEl.querySelector("p")!.firstChild as Text;
+    const answer = transcriptEl.querySelector("[data-selection-answer]")!;
+    const text = answer.querySelector("p")!.firstChild as Text;
     const range = document.createRange();
     range.setStart(text, 0);
     range.setEnd(text, 11);
     await act(async () => {
       selectRange(range);
     });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+    answer.removeAttribute("data-selection-answer-streaming");
+    await act(async () => {
+      selectRange(range);
+    });
     expect(
       document.querySelector("[data-selection-actions]")!.querySelectorAll("button"),
-    ).toHaveLength(0);
+    ).toHaveLength(3);
   });
 });

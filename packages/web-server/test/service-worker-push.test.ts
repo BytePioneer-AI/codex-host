@@ -1648,3 +1648,108 @@ it("preserves SHELL_CACHE and ASSET_CACHE on activate for remote HTTPS origins w
   assert.equal(buckets.has("codexhost-assets-v1"), true);
   assert.equal(buckets.has("codexhost-legacy-v0"), false);
 });
+
+it("refuses to cache 200 text/html SPA fallbacks as immutable assets and invalidates SHELL_CACHE when a required bundle returns HTML", async () => {
+  let htmlFallbackUrls = new Set<string>();
+  let activeVersion = "v1";
+
+  const f = shellAssetFixture(async (url) => {
+    if (htmlFallbackUrls.has(url)) {
+      return f.makeResponse(200, "<!doctype html><html><body>fallback</body></html>", "text/html");
+    }
+    if (url === "https://host.example/web/") {
+      return f.makeResponse(200, shellHtmlForVersion(activeVersion));
+    }
+    return f.makeResponse(200, `body:${url}`, "text/javascript");
+  });
+
+  // Seed a healthy v1 shell + assets.
+  await f.runFetch({
+    mode: "navigate",
+    method: "GET",
+    url: "https://host.example/web/",
+    cache: "default",
+  });
+  const assetsBucket = f.buckets.get("codexhost-assets-v1");
+  assert.ok(assetsBucket);
+  assert.equal(f.buckets.has("codexhost-shell-v1"), true);
+
+  // If a reverse proxy returns 200 text/html for an uncached lazy chunk, never poison ASSET_CACHE.
+  const lazyUrl = "https://host.example/web/assets/retired-lazy-chunk.js";
+  htmlFallbackUrls.add(lazyUrl);
+  const lazyRes = await f.runFetch({ mode: "cors", method: "GET", url: lazyUrl });
+  assert.equal(lazyRes.response.status, 200);
+  assert.equal(assetsBucket.has(lazyUrl), false);
+  assert.equal(f.buckets.has("codexhost-shell-v1"), true);
+
+  // If a candidate shell's entry bundle returns 200 text/html during revalidation, keep v1 intact.
+  activeVersion = "v2";
+  htmlFallbackUrls.add("https://host.example/web/assets/index-v2.js");
+  await f.runFetch({
+    mode: "navigate",
+    method: "GET",
+    url: "https://host.example/web/",
+    cache: "default",
+  });
+  assert.match(
+    f.storedText("codexhost-shell-v1", "https://host.example/web/") ?? "",
+    /index-v1\.js/u,
+  );
+  assert.equal(assetsBucket.has("https://host.example/web/assets/index-v2.js"), false);
+
+  // If a required asset of the cached shell is evicted and returns 200 text/html, purge SHELL_CACHE.
+  assetsBucket.delete("https://host.example/web/assets/index-v1.js");
+  htmlFallbackUrls = new Set(["https://host.example/web/assets/index-v1.js"]);
+  await f.runFetch({
+    mode: "cors",
+    method: "GET",
+    url: "https://host.example/web/assets/index-v1.js",
+  });
+  assert.equal(assetsBucket.has("https://host.example/web/assets/index-v1.js"), false);
+  assert.equal(f.buckets.has("codexhost-shell-v1"), false);
+
+  // If a pre-existing poisoned text/html entry sits in ASSET_CACHE from before upgrade,
+  // areAssetsCached rejects the shell and serveImmutableAsset evicts the poisoned entry and refetches JS.
+  htmlFallbackUrls = new Set();
+  f.seedEntry(
+    "codexhost-shell-v1",
+    "https://host.example/web/",
+    shellHtmlForVersion("v1"),
+    "text/html",
+  );
+  f.seedEntry(
+    "codexhost-assets-v1",
+    "https://host.example/web/assets/index-v1.js",
+    "<html>poisoned</html>",
+    "text/html",
+  );
+  // First verify serveImmutableAsset actually sees the seeded poisoned entry and replaces it with JS.
+  const fetchCountBefore = f.fetchCalls.length;
+  const healed = await f.runFetch({
+    mode: "cors",
+    method: "GET",
+    url: "https://host.example/web/assets/index-v1.js",
+  });
+  assert.equal(f.fetchCalls.length, fetchCountBefore + 1);
+  assert.equal(healed.response.headers.get("content-type"), "text/javascript");
+  assert.equal(
+    f.storedText("codexhost-assets-v1", "https://host.example/web/assets/index-v1.js"),
+    "body:https://host.example/web/assets/index-v1.js",
+  );
+
+  // Also verify areAssetsCached rejects a poisoned HTML asset so getUsableCachedShell does not serve it.
+  f.seedEntry(
+    "codexhost-assets-v1",
+    "https://host.example/web/assets/index-v1.js",
+    "<html>poisoned-again</html>",
+    "text/html",
+  );
+  const navWithPoisonedAsset = await f.runFetch({
+    mode: "navigate",
+    method: "GET",
+    url: "https://host.example/web/",
+    cache: "default",
+  });
+  // Navigation must not return cached v1 shell while index-v1.js is poisoned; it fetches live v2 shell.
+  assert.match(await navWithPoisonedAsset.response.text(), /index-v2\.js/u);
+});

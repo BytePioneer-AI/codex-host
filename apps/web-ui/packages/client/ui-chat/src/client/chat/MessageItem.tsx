@@ -26,6 +26,7 @@ import {
   projectUserText,
   StateDot,
   TextShimmer,
+  useMarkdownDelegate,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SentMessageEditing,
@@ -319,6 +320,7 @@ function UserStyleBubble({
   t: ChatViewSlotProps["t"];
 }): ReactNode {
   const { text, attachments: contentAttachments, rest } = contentParts(content);
+  const { resolveLink } = useMarkdownDelegate();
   const { copyText, editText = text, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;
   const compactImages = attachments.length > 1;
@@ -443,7 +445,7 @@ function UserStyleBubble({
                         references,
                         true,
                         unresolvedDelegationLabels(content),
-                        links?.resolve.autoLinkPattern,
+                        resolveLink ?? links?.resolve,
                       )}
                   {rest.map((block, i) => (
                     <JsonBlock

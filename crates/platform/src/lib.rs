@@ -108,8 +108,9 @@ mod windows_ui;
 
 pub use background::{configure_detached_service_command, detach_from_terminal};
 pub use desktop_launch::{
-    DesktopProcess, launch_desktop, launch_desktop_with_removed_environment, launch_stock_desktop,
-    open_external_url, open_latest_codexhost_release, reveal_file,
+    DesktopProcess, allow_set_foreground_any, launch_desktop,
+    launch_desktop_with_removed_environment, launch_stock_desktop, open_external_url,
+    open_latest_codexhost_release, reveal_file,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use desktop_launch::{
@@ -125,7 +126,7 @@ pub use installation::discover_desktop_managed_codex_cli;
 #[cfg(target_os = "windows")]
 pub use installation::discover_registered_codex_desktop;
 #[cfg(target_os = "linux")]
-pub use linux_installation::discover_codex_desktop;
+pub use linux_installation::{discover_codex_desktop, discover_desktop_managed_codex_cli};
 pub use macos_native_harness_broker::{
     NATIVE_HARNESS_BROKER_LABEL, NativeHarnessBrokerCommand, NativeHarnessBrokerInstallStep,
     NativeHarnessBrokerLaunchAgentPlan, NativeHarnessBrokerLaunchctlPlan,

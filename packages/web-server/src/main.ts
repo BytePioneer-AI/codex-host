@@ -172,7 +172,7 @@ import {
 } from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
 import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-paths.ts";
-import { snapshotPackagedHost } from "./packaged-host.ts";
+import { readRunningHostRuntime, snapshotPackagedHost } from "./packaged-host.ts";
 import {
   hasExplicitServicePort,
   publicAccessUrl,
@@ -405,7 +405,14 @@ const enabledHarnesses =
 const workspaces = new Workspaces(data, resolve(values.workspace as string), true);
 const packagedHost =
   PACKED && !values["ch-cdp"] && !values["ch-host-runtime"]
-    ? await snapshotPackagedHost(DISTRIBUTION_ROOT, displayDirectory)
+    ? await (async () => {
+        const runningRuntime = await readRunningHostRuntime(displayDirectory).catch(() => null);
+        return snapshotPackagedHost(
+          DISTRIBUTION_ROOT,
+          displayDirectory,
+          runningRuntime ? { activeBuildDirs: [runningRuntime] } : undefined,
+        );
+      })()
     : DISTRIBUTION_ROOT;
 const pluginSource = resolveWebBundledPluginSource(values, defaultAdapterRoots());
 const launcher = resolve(
@@ -947,6 +954,9 @@ async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
       kind: tailscale.funnel ? "tailscale-funnel" : "tailscale-https",
       url: tailscale.url,
     });
+  }
+  if (relay.isOfficialV2DirectoryAllowed()) {
+    void relay.refreshV2Nodes(options?.forceRefresh === true);
   }
   return {
     host,

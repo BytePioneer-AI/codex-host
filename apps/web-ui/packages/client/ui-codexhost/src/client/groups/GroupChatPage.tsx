@@ -115,7 +115,7 @@ import {
   type GroupSenderFilterOption,
 } from "./sender-filter.ts";
 import { ensureGroupChatRuntime } from "./chat-runtime.ts";
-import type { GroupStore } from "./store.ts";
+import { effectiveActiveRoomId, type GroupStore } from "./store.ts";
 import { useRemotePeers } from "./use-remote-peers.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -395,7 +395,7 @@ export function GroupChatPage({
     setPageMainEl(el);
   }, []);
 
-  const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
+  const activeRoomId = effectiveActiveRoomId(state);
   const prevLoadedRoomIdRef = useRef<string | null>(activeRoomId);
   mountedRoomIdRef.current = activeRoomId;
   const room =
@@ -473,8 +473,8 @@ export function GroupChatPage({
   stoppingMemberIdsRef.current = stoppingMemberIds;
   const translateRef = useRef(t);
   translateRef.current = t;
-  const messages =
-    room === undefined ? EMPTY_MESSAGES : (state.messagesByRoom[room.roomId] ?? EMPTY_MESSAGES);
+  const cachedMessages = room === undefined ? undefined : state.messagesByRoom[room.roomId];
+  const messages = cachedMessages ?? EMPTY_MESSAGES;
   const selectedSenderIds =
     senderFilter.roomId === activeRoomId ? senderFilter.ids : EMPTY_SENDER_FILTER;
   const youLabel = t("timeline.you");
@@ -617,6 +617,12 @@ export function GroupChatPage({
     },
     [clearAllStoppingTimers],
   );
+
+  useEffect(() => {
+    if (isPanelActive && state.activeRoomId === null && activeRoomId !== null) {
+      groupStore.handleGroupPanelActive(true);
+    }
+  }, [isPanelActive, state.activeRoomId, activeRoomId, groupStore]);
 
   useEffect(() => {
     if (prevLoadedRoomIdRef.current !== activeRoomId) {
@@ -1840,9 +1846,13 @@ export function GroupChatPage({
   }
 
   const hasMore = state.hasMoreByRoom[room.roomId] ?? false;
-  const loadingRoom = state.loadingRoomId === room.roomId && messages.length === 0;
+  const roomErrorVisible = state.roomError !== null && messages.length === 0;
+  const loadingRoom =
+    !roomErrorVisible &&
+    messages.length === 0 &&
+    (state.loadingRoomIds.includes(room.roomId) || cachedMessages === undefined);
   const loadingOlder = state.loadingOlderRoomId === room.roomId;
-  const timelineVisible = !(state.roomError !== null && messages.length === 0) && !loadingRoom;
+  const timelineVisible = !roomErrorVisible && !loadingRoom;
   const hasLiveEntries =
     liveMeta.roomId === room.roomId &&
     (selectedSenderIds.size === 0
@@ -1903,6 +1913,12 @@ export function GroupChatPage({
             showSummaryIslandToggle={showSummaryIslandToggle}
             summaryIslandOpen={summaryIslandState.open}
             onToggleSummaryIsland={handleToggleSummaryIsland}
+            pendingDeliveries={pendingDeliveries}
+            queueItems={queueSnapshot.items}
+            queuePaused={queueSnapshot.paused}
+            onResumeQueue={handleResumeQueue}
+            onRemoveQueueItem={handleRemoveQueueItem}
+            onCancelPendingMember={handleCancelPendingMember}
             senderFilterOptions={senderFilterOptions}
             selectedSenderIds={selectedSenderIds}
             selectedSenderSummary={selectedSenderSummary}
@@ -1972,7 +1988,7 @@ export function GroupChatPage({
             data-preview-open={previewMember ? "" : undefined}
           >
             <GroupWidthControls containerRef={bodyRef} widthHostRef={pageMainRef} />
-            {state.roomError !== null && messages.length === 0 ? (
+            {roomErrorVisible ? (
               <div className={css.centerState} role="alert">
                 <IconWarningOutlineRegular size={18} />
                 <span>{t("load.failed", { message: state.roomError })}</span>
@@ -1996,6 +2012,7 @@ export function GroupChatPage({
                 preview={previewControl}
                 room={room}
                 messages={messages}
+                steerReceiptsBySeq={state.steerReceiptsByRoom[room.roomId]}
                 hasMore={hasMore}
                 loadingOlder={loadingOlder}
                 liveObserver={liveObserver}

@@ -82,6 +82,25 @@ export const webRelayConnectionErrorCodeSchema = z.enum([
 ]);
 export type WebRelayConnectionErrorCode = z.infer<typeof webRelayConnectionErrorCodeSchema>;
 
+export const webRelayV2NodeTierSchema = z.enum(["official"]);
+export type WebRelayV2NodeTier = z.infer<typeof webRelayV2NodeTierSchema>;
+
+export const webRelayV2NodeStatusSchema = z.enum(["healthy", "busy", "unavailable"]);
+export type WebRelayV2NodeStatus = z.infer<typeof webRelayV2NodeStatusSchema>;
+
+export const webRelayV2NodeSchema = z.object({
+  id: z.string().min(1).max(64),
+  url: z.string().min(1).max(1024),
+  region: z.string().max(64).optional(),
+  label: z.string().max(128).optional(),
+  tier: webRelayV2NodeTierSchema.optional(),
+  healthy: z.boolean().optional(),
+  accepting: z.boolean().optional(),
+  status: webRelayV2NodeStatusSchema.optional(),
+  rttMs: z.number().nonnegative().optional(),
+});
+export type WebRelayV2Node = z.infer<typeof webRelayV2NodeSchema>;
+
 export const webRelayStateSchema = z
   .discriminatedUnion("status", [
     z.object({
@@ -92,7 +111,7 @@ export const webRelayStateSchema = z
     z.object({
       status: z.literal("connecting"),
       protocol: webRelayProtocolSchema.optional(),
-      reason: z.enum(["full", "unreachable", "draining"]).optional(),
+      reason: z.enum(["full", "unreachable", "draining", "quota-draining"]).optional(),
       errorCode: webRelayConnectionErrorCodeSchema.optional(),
       httpStatus: z.number().int().min(100).max(599).optional(),
     }),
@@ -102,6 +121,8 @@ export const webRelayStateSchema = z
       url: z.string(),
       hostId: z.string().optional(),
       relayUrl: z.string().optional(),
+      nodeId: z.string().optional(),
+      nodeLabel: z.string().optional(),
       certificate: webRelayCertificateSchema.optional(),
     }),
     z.object({
@@ -193,6 +214,7 @@ export const webAccessStateSchema = z
         v2CustomUrl: z.string().optional(),
         v2CustomPin: z.string().optional(),
         v2AccessKeyConfigured: z.boolean().optional(),
+        v2Nodes: z.array(webRelayV2NodeSchema).optional(),
         quotaUntil: z.string().optional(),
       })
       .strict()

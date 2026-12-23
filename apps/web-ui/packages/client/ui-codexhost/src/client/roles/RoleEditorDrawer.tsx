@@ -31,10 +31,12 @@ import {
   IconCloseOutlineRegular,
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
+  Input,
   ROLE_ACCENT_SWATCHES,
   RoleAvatar,
   RoleBadgeGlyph,
   StateDot,
+  Textarea,
   useModalLayer,
   usePortalContainer,
   usePresenceExit,
@@ -528,18 +530,16 @@ export function RoleEditorDrawer({
     setSaveError(null);
     setSaving(true);
     try {
-      const trimmedModel = model.trim();
-      const trimmedThinking = thinkingOptionId.trim();
       const parsedThinking =
-        trimmedThinking.length > 0
-          ? harnessThinkingOptionIdSchema.parse(trimmedThinking)
+        thinkingOptionId.trim().length > 0
+          ? harnessThinkingOptionIdSchema.parse(thinkingOptionId)
           : undefined;
       const payload: SaveAgentRoleInput = {
         ...(isEdit && !externallyDeleted ? { slug: renderTarget.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
         harnessId: parsedHarness.data,
-        ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
+        ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
         ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
         avatar,
         accentColor,
@@ -649,9 +649,9 @@ export function RoleEditorDrawer({
                 <span>{t("editor.collapse")}</span>
               </button>
             </div>
-            <textarea
+            <Textarea
               id={instructionsInputId}
-              className={clsx(css.textarea, css.expandedTextarea)}
+              className={css.expandedTextarea}
               value={instructions}
               placeholder={t("editor.instructionsPlaceholder")}
               disabled={saving}
@@ -809,10 +809,11 @@ export function RoleEditorDrawer({
                   <label htmlFor={nameInputId} className={css.label}>
                     {t("editor.name")}
                   </label>
-                  <input
+                  <Input
                     id={nameInputId}
                     type="text"
-                    className={clsx(css.input, nameError !== null && css.inputError)}
+                    className={css.nameInput}
+                    invalid={nameError !== null}
                     value={name}
                     placeholder={t("editor.namePlaceholder")}
                     disabled={saving}
@@ -833,10 +834,10 @@ export function RoleEditorDrawer({
                   <label htmlFor={descInputId} className={css.label}>
                     {t("editor.description")}
                   </label>
-                  <textarea
+                  <Textarea
                     id={descInputId}
                     rows={2}
-                    className={clsx(css.textarea, css.descriptionTextarea)}
+                    className={css.descriptionTextarea}
                     value={description}
                     placeholder={t("editor.descriptionPlaceholder")}
                     disabled={saving}
@@ -985,10 +986,11 @@ export function RoleEditorDrawer({
                     <span>{t("editor.expand")}</span>
                   </button>
                 </div>
-                <textarea
+                <Textarea
                   id={instructionsInputId}
                   rows={8}
-                  className={clsx(css.textarea, css.instructionsTextarea)}
+                  resize="vertical"
+                  className={css.instructionsTextarea}
                   value={instructions}
                   placeholder={t("editor.instructionsPlaceholder")}
                   disabled={saving}
@@ -1053,18 +1055,11 @@ export function RoleEditorDrawer({
             <span />
           )}
           <div className={css.footerActions}>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={saving}
-              onClick={leaving ? undefined : onClose}
-            >
+            <Button variant="outline" disabled={saving} onClick={leaving ? undefined : onClose}>
               {t("cancel")}
             </Button>
             <Button
               variant="primary"
-              size="sm"
-              className={css.saveButton}
               disabled={saving || uploading || leaving}
               onClick={() => void handleSubmit(false)}
             >

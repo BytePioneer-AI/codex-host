@@ -9,6 +9,7 @@ import {
   rolesGetParamsSchema,
   saveAgentRoleInputSchema,
   selectionKeyToRoleModel,
+  threadHandoffParamsSchema,
   threadInspectionSchema,
   threadRoleSnapshotSchema,
 } from "../src/index.js";
@@ -63,11 +64,6 @@ describe("Role contracts", () => {
     expect(saveAgentRoleInputSchema.safeParse({ ...input, thinkingOptionId: "high" }).success).toBe(
       true,
     );
-    for (const invalidThinking of ["high effort", "a/b", " ", "a".repeat(129)]) {
-      expect(
-        saveAgentRoleInputSchema.safeParse({ ...input, thinkingOptionId: invalidThinking }).success,
-      ).toBe(false);
-    }
     expect(selectionKeyToRoleModel(fastKey)).toBe("gpt-5.4~fast");
     expect(selectionKeyToRoleModel(ultrafastKey)).toBe("gpt-5.4~ultrafast");
     expect(roleModelToSelectionKey("gpt-5.4~fast")).toBe(fastKey);
@@ -75,6 +71,43 @@ describe("Role contracts", () => {
     expect(parseRoleModelRef("gpt-5.4~fast")).toEqual({ id: "gpt-5.4", serviceTier: "priority" });
     expect(formatRoleModel({ id: "gpt-5.4", serviceTier: "ultrafast" })).toBe("gpt-5.4~ultrafast");
     expect(parseRoleModelRef("gpt-5.4")).toEqual({ id: "gpt-5.4" });
+  });
+
+  it("preserves native Thinking IDs in Roles and Handoffs using UTF-16 length", () => {
+    const handoff = { sourceThreadId: "source", targetHarnessId: "target" };
+    for (const id of [
+      "high effort",
+      "a/b",
+      "a".repeat(128),
+      " 中文@：:=,%😀 ",
+      "e\u0301",
+      "😀".repeat(64),
+    ]) {
+      expect(
+        saveAgentRoleInputSchema.parse({ ...input, thinkingOptionId: id }).thinkingOptionId,
+      ).toBe(id);
+      expect(
+        threadHandoffParamsSchema.parse({ ...handoff, targetThinkingOptionId: id })
+          .targetThinkingOptionId,
+      ).toBe(id);
+    }
+    for (const id of [
+      "",
+      " ",
+      "a".repeat(129),
+      "a\n",
+      "\u0085b",
+      "\uD800",
+      "\uDC00",
+      "😀".repeat(64) + "a",
+    ]) {
+      expect(saveAgentRoleInputSchema.safeParse({ ...input, thinkingOptionId: id }).success).toBe(
+        false,
+      );
+      expect(
+        threadHandoffParamsSchema.safeParse({ ...handoff, targetThinkingOptionId: id }).success,
+      ).toBe(false);
+    }
   });
 
   it("parses threadInspectionSchema forward-compatibly with unknown future fields", () => {

@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
-import type { HarnessAdapter } from "@codexhost/harness-adapter";
+import type { HarnessAdapter, HarnessSessionState } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
 import { MappingStore } from "@codexhost/mapping-store";
@@ -29,7 +30,10 @@ import { describe, expect, it, vi } from "vitest";
 import { boundDelegationToken } from "../src/bearer-token.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
-import { HarnessDelegationCoordinator } from "../src/harness-delegation-coordinator.js";
+import {
+  DEFAULT_NATIVE_REF_TIMEOUT_MS,
+  HarnessDelegationCoordinator,
+} from "../src/harness-delegation-coordinator.js";
 import type { DelegationPendingQuestion, DelegationStartInput } from "../src/delegation-types.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { ExternalThreadRuntime, type ExternalThread } from "../src/external-thread-runtime.js";
@@ -833,11 +837,20 @@ describe("HarnessDelegationCoordinator", () => {
       secondaryLow,
     ],
     ["a retired saved Model with explicit Thinking", retiredHigh, high, high],
+    [
+      "legacy Thinking on current Model",
+      { ...secondary, thinkingOptionId: "old-low" },
+      {},
+      secondaryLow,
+    ],
+    ["legacy Model and Thinking", { ...legacy, thinkingOptionId: "old-low" }, {}, secondaryLow],
     ["unsupported saved Thinking", { ...secondary, ...high }, {}, secondary],
     ["saved Thinking without a saved Model", off, {}, off],
     ["an explicit Model with only saved Thinking", off, primary, primary],
   ])("resolves delegation selection with %s", async (_name, saved, explicit, expected) => {
     const adapter = Object.assign(new RecordingAdapter(harnessIdSchema.parse("pi")), {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-low" ? low.thinkingOptionId : undefined,
       normalizeStoredModelRef: ((ref) =>
         ref.id === legacy.model.id ? secondary.model : undefined) satisfies NonNullable<
         HarnessAdapter["normalizeStoredModelRef"]
@@ -869,6 +882,10 @@ describe("HarnessDelegationCoordinator", () => {
 
   it("deduplicates a legacy and current explicit Ref for the same request ID", async () => {
     const adapter = Object.assign(new RecordingAdapter(harnessIdSchema.parse("pi")), {
+      normalizeStoredThinkingOptionId: (id: string, _catalog: unknown, model?: { id: string }) =>
+        id === "old-low" && (!model || model.id === secondary.model.id)
+          ? low.thinkingOptionId
+          : undefined,
       normalizeStoredModelRef: ((ref) =>
         ref.id === legacy.model.id ? secondary.model : undefined) satisfies NonNullable<
         HarnessAdapter["normalizeStoredModelRef"]
@@ -883,11 +900,146 @@ describe("HarnessDelegationCoordinator", () => {
       requestId: "same-request",
     };
     try {
-      const first = await value.coordinator.start({ ...request, ...legacy });
-      expect(first.configuration?.requested).toEqual(secondary);
-      await expect(value.coordinator.start({ ...request, ...secondary })).resolves.toMatchObject({
+      const first = await value.coordinator.start({
+        ...request,
+        ...legacy,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
+      });
+      expect(first.configuration?.requested).toEqual(secondaryLow);
+      await value.setDelegationDefault(secondary);
+      const implicitModel = { ...request, requestId: "thinking-only" };
+      expect(
+        await value.coordinator.normalizeStartSelection({
+          ...implicitModel,
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
+        }),
+      ).toMatchObject({ model: undefined, thinkingOptionId: "low" });
+      const thinkingOnly = await value.coordinator.start({
+        ...implicitModel,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
+      });
+      expect(thinkingOnly.configuration?.requested).toEqual(secondaryLow);
+      await expect(value.coordinator.start({ ...implicitModel, ...low })).resolves.toMatchObject({
+        threadId: thinkingOnly.threadId,
+      });
+      await expect(value.coordinator.start({ ...request, ...secondaryLow })).resolves.toMatchObject(
+        {
+          threadId: first.threadId,
+          delegationId: first.delegationId,
+        },
+      );
+    } finally {
+      await value.close();
+    }
+  });
+
+  it("matches exact requestId retries across transient inspect failure or catalog alias drift without loosening mismatches", async () => {
+    let mode: "initial" | "fail" | "drifted" = "initial";
+    const adapter = Object.assign(new RecordingAdapter(harnessIdSchema.parse("pi")), {
+      normalizeStoredThinkingOptionId: (id: string, _catalog: unknown, model?: { id: string }) => {
+        if (mode === "initial" && id === "old-low" && (!model || model.id === secondary.model.id)) {
+          return low.thinkingOptionId;
+        }
+        if (mode === "drifted" && id === "old-low") return "high";
+        return undefined;
+      },
+      normalizeStoredModelRef: ((ref) => {
+        if (mode === "initial" && ref.id === legacy.model.id) return secondary.model;
+        if (mode === "drifted" && ref.id === legacy.model.id) return primary.model;
+        return undefined;
+      }) satisfies NonNullable<HarnessAdapter["normalizeStoredModelRef"]>,
+    });
+    const value = await fixture(adapter);
+    const baseInspect = adapter.inspect.bind(adapter);
+    vi.spyOn(adapter, "inspect").mockImplementation(async (input) => {
+      if (mode === "fail") {
+        return {
+          status: "unavailable",
+          error: { code: "unavailable", message: "transient failure", retryable: true },
+        };
+      }
+      return baseInspect(input);
+    });
+    const request = {
+      harnessId: "pi",
+      task: "same task",
+      cwd: "/synthetic",
+      parentThreadId: "parent-thread",
+      requestId: "drift-request",
+    };
+    const rawRetry = {
+      ...request,
+      ...legacy,
+      thinkingOptionId: harnessThinkingOptionIdSchema.parse("old-low"),
+    };
+    try {
+      const first = await value.coordinator.start(rawRetry);
+      expect(first.configuration?.requested).toEqual(secondaryLow);
+
+      mode = "fail";
+      await expect(value.coordinator.start(rawRetry)).resolves.toMatchObject({
         threadId: first.threadId,
         delegationId: first.delegationId,
+      });
+
+      mode = "drifted";
+      await expect(value.coordinator.start(rawRetry)).resolves.toMatchObject({
+        threadId: first.threadId,
+        delegationId: first.delegationId,
+      });
+
+      mode = "initial";
+      await expect(value.coordinator.start({ ...request, ...secondaryLow })).resolves.toMatchObject(
+        {
+          threadId: first.threadId,
+          delegationId: first.delegationId,
+        },
+      );
+
+      await expect(
+        value.coordinator.start({
+          ...request,
+          ...secondary,
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      mode = "fail";
+      await expect(
+        value.coordinator.start({
+          ...request,
+          ...secondary,
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      // Pre-existing record written with raw (unnormalized) digest matches once inspect resolves aliases.
+      const rawDigest = createHash("sha256")
+        .update(
+          JSON.stringify({
+            task: request.task,
+            cwd: path.resolve(request.cwd),
+            model: [legacy.model.id, null],
+            thinkingOptionId: "old-low",
+          }),
+        )
+        .digest("hex");
+      const rawDelegation = await value.repository.createDelegation({
+        delegationId: hostThreadIdSchema.parse("del-raw-persisted"),
+        parentHostThreadId: hostThreadIdSchema.parse(request.parentThreadId),
+        childHostThreadId: hostThreadIdSchema.parse("child-raw-persisted"),
+        sourceHarnessId: harnessIdSchema.parse("codex"),
+        targetHarnessId: harnessIdSchema.parse("pi"),
+        status: "running",
+        requestId: "raw-persisted",
+        taskDigest: rawDigest,
+      });
+      mode = "initial";
+      await expect(
+        value.coordinator.start({ ...rawRetry, requestId: "raw-persisted" }),
+      ).resolves.toMatchObject({
+        delegationId: rawDelegation.delegationId,
+        threadId: rawDelegation.childHostThreadId,
       });
     } finally {
       await value.close();
@@ -941,13 +1093,20 @@ describe("HarnessDelegationCoordinator", () => {
     class ActiveOnlyAdapter extends FakeHarnessAdapter {
       readonly openInputs: Parameters<FakeHarnessAdapter["open"]>[0][] = [];
       selectThinking = true;
-      rejectNonDeferredOpen = false;
+      rejectOpen = false;
+      rejectSelection: false | "unsupported" | "authenticationRequired" | "protocolError" = false;
+      normalizeStoredThinkingOptionId(id: string, catalog: typeof activeOnlyCatalog) {
+        return id === "old-max" && catalog.thinkingOptions.some((option) => option.id === max)
+          ? max
+          : undefined;
+      }
 
       override async inspect() {
         const result = await super.inspect();
         if (result.status !== "ready") return result;
         return {
           ...result,
+          catalog: activeOnlyCatalog,
           capabilities: {
             ...result.capabilities,
             configuration: {
@@ -960,12 +1119,12 @@ describe("HarnessDelegationCoordinator", () => {
 
       override async open(input: Parameters<FakeHarnessAdapter["open"]>[0]) {
         this.openInputs.push(input);
-        if (this.rejectNonDeferredOpen) {
+        if (this.rejectOpen) {
           return {
             ok: false as const,
             error: {
               code: "invalidRequest" as const,
-              message: "Unavailable execution policy mode",
+              message: "Permission Mode unavailable for execution policy",
               retryable: false,
             },
           };
@@ -981,9 +1140,19 @@ describe("HarnessDelegationCoordinator", () => {
               },
             };
           }
-          const rest = { ...input };
-          delete rest.thinkingOptionId;
-          return super.open(rest);
+          // Once selected, the target Model advertises its own native options.
+          const opened = await super.open(input);
+          if (opened.ok && this.rejectSelection) {
+            (opened.value as FakeHarnessSession).rejectNextThinkingSelection({
+              code: this.rejectSelection,
+              message:
+                this.rejectSelection === "unsupported"
+                  ? "Native Thinking selector unavailable"
+                  : `Native Thinking selector failed with ${this.rejectSelection}`,
+              retryable: false,
+            });
+          }
+          return opened;
         }
         if (input.kind === "create" && input.model?.id === unsupportedModel.id) {
           if (input.thinkingOptionId) {
@@ -1001,7 +1170,18 @@ describe("HarnessDelegationCoordinator", () => {
         return super.open(input);
       }
     }
-    const adapter = new ActiveOnlyAdapter(harnessIdSchema.parse("pi"), activeOnlyCatalog);
+    const adapter = new ActiveOnlyAdapter(
+      harnessIdSchema.parse("pi"),
+      harnessModelCatalogSchema.parse({
+        ...activeOnlyCatalog,
+        models: activeOnlyCatalog.models.map((entry) =>
+          entry.ref.id === otherModel.id
+            ? { ...entry, supportedThinkingOptionIds: ["high", "max"] }
+            : entry,
+        ),
+        thinkingOptions: [...activeOnlyCatalog.thinkingOptions, { id: max, label: "Max" }],
+      }),
+    );
     const value = await fixture(adapter);
     const base = {
       harnessId: "pi" as const,
@@ -1062,7 +1242,7 @@ describe("HarnessDelegationCoordinator", () => {
       expect(value.delivered).toHaveLength(deliveredBeforeReject);
 
       // Non-deferred open invalidRequest failures keep DELEGATION_FAILED rather than INVALID_ARGUMENT.
-      adapter.rejectNonDeferredOpen = true;
+      adapter.rejectOpen = true;
       await expect(
         value.coordinator.start({
           ...base,
@@ -1072,17 +1252,73 @@ describe("HarnessDelegationCoordinator", () => {
         }),
       ).rejects.toMatchObject({
         code: "DELEGATION_FAILED",
-        message: "Unavailable execution policy mode",
+        message: "Permission Mode unavailable for execution policy",
       });
-      adapter.rejectNonDeferredOpen = false;
+      await value.setDelegationDefault({ model: unsupportedModel, thinkingOptionId: "high" });
+      const beforePolicyError = adapter.openInputs.length;
+      await expect(
+        value.coordinator.start({
+          ...base,
+          task: "policy failure with deferred saved Thinking",
+        }),
+      ).rejects.toMatchObject({
+        code: "DELEGATION_FAILED",
+        message: "Permission Mode unavailable for execution policy",
+      });
+      expect(adapter.openInputs.slice(beforePolicyError)).toEqual([
+        expect.objectContaining({ model: unsupportedModel }),
+      ]);
+      adapter.rejectOpen = false;
+
+      const beforeFallback = adapter.openInputs.length;
+      const fallback = await value.coordinator.start({
+        ...base,
+        task: "native rejects saved high",
+      });
+      expect(adapter.openInputs.slice(beforeFallback)).toMatchObject([{ model: unsupportedModel }]);
+      expect(adapter.openInputs.at(-1)).not.toHaveProperty("thinkingOptionId");
+      expect(fallback.configuration?.requested).toEqual({ model: unsupportedModel });
 
       await value.setDelegationDefault({ model: otherModel, thinkingOptionId: "high" });
       const savedFallback = await value.coordinator.start({
         ...base,
-        task: "saved thinking on unobserved model falls back",
+        task: "saved thinking on unobserved model awaits native validation",
       });
-      expect(savedFallback.configuration?.requested).toEqual({ model: otherModel });
+      expect(savedFallback.configuration?.requested).toEqual({
+        model: otherModel,
+        thinkingOptionId: "high",
+      });
       expect(adapter.openInputs.at(-1)).not.toHaveProperty("thinkingOptionId");
+
+      await value.setDelegationDefault({ model: otherModel, thinkingOptionId: "old-max" });
+      const live = await value.coordinator.start({
+        ...base,
+        task: "resolve alias after opening model",
+      });
+      expect(live.configuration?.requested).toEqual({ model: otherModel, thinkingOptionId: max });
+      expect(adapter.sessions.at(-1)?.state.effectiveThinkingOptionId).toBe(max);
+
+      adapter.rejectSelection = "unsupported";
+      const rejected = await value.coordinator.start({
+        ...base,
+        task: "native selector refuses saved option",
+      });
+      expect(rejected.configuration?.requested).toEqual({ model: otherModel });
+      expect(adapter.sessions.at(-1)?.state.effectiveThinkingOptionId).toBe("high");
+
+      for (const code of ["authenticationRequired", "protocolError"] as const) {
+        adapter.rejectSelection = code;
+        await expect(
+          value.coordinator.start({
+            ...base,
+            task: `native selector fails with ${code}`,
+          }),
+        ).rejects.toMatchObject({
+          code: "DELEGATION_FAILED",
+          message: `Native Thinking selector failed with ${code}`,
+        });
+      }
+      adapter.rejectSelection = false;
 
       // When native default supports explicit Thinking, an unobserved saved Model falls back to it.
       const nativeDefaultFallback = await value.coordinator.start({
@@ -2098,6 +2334,130 @@ describe("HarnessDelegationCoordinator", () => {
       const afterStateless = await store.getThread(hostThreadIdSchema.parse(started.threadId));
       expect(afterStateless?.turnMappings).toHaveLength(2);
       expect(afterStateless?.updatedAt).toBe(before.updatedAt);
+    } finally {
+      runtime.clear();
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("uses a 30s default nativeRef wait budget and cleans up provisional state when nativeRef times out", async () => {
+    expect(DEFAULT_NATIVE_REF_TIMEOUT_MS).toBe(30_000);
+
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-delegation-native-ref-"));
+    const store = new MappingStore({ directory });
+    await store.initialize();
+    const repository = new ExternalThreadRepository(store);
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const adapters = new Map<ExternalHarnessId, HarnessAdapter>([
+      [adapter.harnessId as ExternalHarnessId, adapter],
+    ]);
+    const runtime = new ExternalThreadRuntime({
+      adapters,
+      environment: {},
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+
+    let emitDelayMs: number | null = 25;
+    const realOpen = adapter.open.bind(adapter);
+    vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+      const opened = await realOpen(input);
+      if (!opened.ok || input.kind !== "create") return opened;
+      const deferredRef = opened.value.initialState.nativeRef;
+      if (!deferredRef) throw new Error("missing fake nativeRef");
+      Object.defineProperty(opened.value, "initialState", {
+        value: {
+          ...opened.value.initialState,
+          nativeRef: undefined,
+        },
+        configurable: true,
+      });
+      return {
+        ok: true,
+        value: Object.assign(opened.value, {
+          __deferredRef: deferredRef,
+        }),
+      };
+    });
+
+    const coordinator = new HarnessDelegationCoordinator({
+      adapters,
+      environment: {},
+      externalRuntime: runtime,
+      repository,
+      registerExternalThread: (input) => runtime.register(input),
+      startExternalTurn: async (thread, text, turnId) => {
+        thread.running = true;
+        thread.activeTurnId = hostTurnIdSchema.parse(turnId);
+        const result = await thread.session.execute({
+          type: "turn.start",
+          turnId: hostTurnIdSchema.parse(turnId),
+          input: [{ type: "text", text }],
+        });
+        if (!result.ok) throw new Error(result.error.message);
+        if (emitDelayMs !== null) {
+          const delay = emitDelayMs;
+          const nativeRef = (
+            thread.session as unknown as {
+              __deferredRef: NonNullable<HarnessSessionState["nativeRef"]>;
+            }
+          ).__deferredRef;
+          setTimeout(() => {
+            void repository.commitNative(thread.id, nativeRef).then((committed) => {
+              thread.record = committed;
+              thread.stateObserver.update({
+                ...thread.stateObserver.state,
+                nativeRef,
+              });
+            });
+          }, delay);
+        }
+      },
+      steerExternalTurn: async () => {
+        throw new Error("unused");
+      },
+      notifyThreadStarted: async () => undefined,
+      notifyTreeChanged: () => undefined,
+      inspectOfficial: vi.fn(),
+      readOfficial: vi.fn(),
+      sendOfficial: vi.fn(),
+      cancelOfficial: vi.fn(),
+      startOfficial: vi.fn(),
+      listOfficial: vi.fn(async () => ({ threads: [], nextCursor: null })),
+      officialThreadMetadata: async () => ({ cwd: directory }),
+      activeOfficialParents: () => [],
+      externalThreadBusy: (thread) => thread.running,
+      externalQueueWaiting: () => false,
+      pendingQuestions: () => [],
+      nativeRefTimeoutMs: 120,
+    });
+
+    try {
+      // Succeeds when a deferred nativeRef arrives within the configured budget.
+      const started = await coordinator.start({
+        parentThreadId: "client:local-cli",
+        harnessId: "pi",
+        cwd: directory,
+        task: "hello after cold startup",
+        requestId: "req-slow-startup-ok",
+      });
+      expect(started.status).toBe("running");
+
+      // Fails cleanly and removes the provisional thread/delegation when nativeRef never arrives.
+      emitDelayMs = null;
+      await expect(
+        coordinator.start({
+          parentThreadId: "client:local-cli",
+          harnessId: "pi",
+          cwd: directory,
+          task: "never commits nativeRef",
+          requestId: "req-slow-startup-timeout",
+        }),
+      ).rejects.toThrow(/Timed out waiting for Harness Session state/u);
+
+      expect(await repository.findDelegationByRequest("req-slow-startup-timeout")).toBeNull();
     } finally {
       runtime.clear();
       await repository.close();

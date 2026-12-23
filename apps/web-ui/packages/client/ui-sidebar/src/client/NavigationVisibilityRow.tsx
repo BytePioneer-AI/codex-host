@@ -1,6 +1,11 @@
 /** Appearance → Sidebar and sessions row for toggling global sidebar navigation entries. */
 import type { ReactNode } from "react";
-import { IconCheckOutlineMedium } from "@deepseek-ai/dsh-client-ui-primitives";
+import clsx from "clsx";
+import {
+  IconCheckOutlineMedium,
+  SettingsRow,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -57,18 +62,18 @@ export function NavigationVisibilityRow({
   const hasHidden = entries.some(({ id }) => hiddenEntries.has(id));
 
   return (
-    <div className={css.section}>
-      <div className={css.header}>
-        <div className={css.headerText}>
-          <div className={css.title}>{t("panels.settings.title")}</div>
-          <div className={css.description}>{t("panels.settings.description")}</div>
-        </div>
-        {hasHidden && (
+    <SettingsRow
+      title={t("panels.settings.title")}
+      description={t("panels.settings.description")}
+      layout="vertical"
+      control={
+        hasHidden ? (
           <button type="button" className={css.resetButton} onClick={resetEntries}>
             {t("panels.settings.reset")}
           </button>
-        )}
-      </div>
+        ) : undefined
+      }
+    >
       <div className={css.pills} role="group" aria-label={t("panels.settings.title")}>
         {entries.map(({ id, label }) => {
           const visible = !hiddenEntries.has(id);
@@ -76,7 +81,11 @@ export function NavigationVisibilityRow({
             <button
               key={id}
               type="button"
-              className={css.pill}
+              className={clsx(
+                visible ? settingsControlStyles.control : css.pillUnselected,
+                css.pill,
+                visible && css.pillSelected,
+              )}
               aria-pressed={visible}
               onClick={() => {
                 setEntryVisible(id, !visible);
@@ -90,6 +99,6 @@ export function NavigationVisibilityRow({
           );
         })}
       </div>
-    </div>
+    </SettingsRow>
   );
 }

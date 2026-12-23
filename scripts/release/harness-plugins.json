@@ -44,6 +44,7 @@
     "fast-deep-equal",
     "fast-uri",
     "hono",
+    "import-meta-resolve",
     "json-schema-traverse",
     "koffi",
     "lossless-json",

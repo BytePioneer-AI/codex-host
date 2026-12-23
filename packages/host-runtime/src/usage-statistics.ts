@@ -191,10 +191,8 @@ function addEntry(totals: UsageStatisticsTotals, entry: UsageEntryView, cost: nu
   if (entry.cachedInputTokens !== undefined) {
     totals.cacheHitCachedInputTokens += entry.cachedInputTokens;
     totals.cacheHitInputTokens += entry.inputTokens;
-  }
-  if (entry.cachedInputTokens !== undefined && entry.cacheWriteInputTokens !== undefined) {
     totals.cachedInputTokens += entry.cachedInputTokens;
-    totals.cacheWriteInputTokens += entry.cacheWriteInputTokens;
+    totals.cacheWriteInputTokens += entry.cacheWriteInputTokens ?? 0;
     totals.cacheKnownInputTokens += entry.inputTokens;
   }
   if (cost === null) totals.unpricedRequests += 1;
@@ -241,18 +239,19 @@ const RANGE_DAYS: Record<UsageStatisticsRange, number | null> = {
 };
 
 /**
- * One request's API-equivalent cost at `price`, with the same formula and the same "unknown is
- * not zero" rule as the per-Thread meter; null when it cannot be priced.
+ * One request's API-equivalent cost at `price`; null when it cannot be priced.
+ * Requires `cachedInputTokens` to be known; missing `cacheWriteInputTokens` is treated as 0
+ * (no cache write surcharge).
  */
 export function usageEntryCostUsd(
   price: ModelPrice | null,
   entry: HarnessUsageEntry | UsageEntryView,
 ): number | null {
   const cacheRead = entry.cachedInputTokens;
-  const cacheWrite = entry.cacheWriteInputTokens;
-  if (!price || cacheRead === undefined || cacheWrite === undefined) return null;
-  const cacheWrite1h = entry.cacheWrite1hInputTokens ?? 0;
-  const cacheWrite5m = cacheWrite - cacheWrite1h;
+  if (!price || cacheRead === undefined) return null;
+  const cacheWrite = entry.cacheWriteInputTokens ?? 0;
+  const cacheWrite1h = cacheWrite > 0 ? (entry.cacheWrite1hInputTokens ?? 0) : 0;
+  const cacheWrite5m = Math.max(0, cacheWrite - cacheWrite1h);
   if (
     (cacheRead > 0 && price.cacheRead === undefined) ||
     (cacheWrite5m > 0 && price.cacheWrite === undefined)
@@ -662,7 +661,6 @@ export class UsageStatistics {
   }
 
   async #readCaches(): Promise<void> {
-    await this.#removeOutdatedCaches();
     let names: string[];
     try {
       names = await readdir(this.#directory);
@@ -683,11 +681,12 @@ export class UsageStatistics {
       }
       await yieldToEventLoop();
     }
+    await this.#removeOutdatedCaches();
   }
 
   /**
-   * Caches of older formats are never read again. The previous format is kept so a
-   * downgraded or concurrently running older Host still starts warm; newer ones are left alone.
+   * Remove caches of all versions older than `USAGE_CACHE_VERSION` once the current cache
+   * version directory is ready; newer format directories are left untouched.
    */
   async #removeOutdatedCaches(): Promise<void> {
     let names: string[];
@@ -698,7 +697,7 @@ export class UsageStatistics {
     }
     for (const name of names) {
       const version = /^v(\d+)$/.exec(name)?.[1];
-      if (version === undefined || Number(version) >= USAGE_CACHE_VERSION - 1) continue;
+      if (version === undefined || Number(version) >= USAGE_CACHE_VERSION) continue;
       await rm(path.join(this.#options.directory, name), { recursive: true, force: true }).catch(
         (error: unknown) =>
           this.#options.diagnose?.(`Usage statistics old cache ${name}: ${message(error)}`),
@@ -710,6 +709,7 @@ export class UsageStatistics {
     if (!cache.dirty) return;
     try {
       await persistHarnessCache(this.#file(harness), cache, this.#now());
+      await this.#removeOutdatedCaches();
     } catch (error) {
       cache.dirty = true;
       cache.lastPersistFailed = true;

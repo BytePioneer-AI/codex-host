@@ -5,6 +5,7 @@ import {
   IconCloseOutlineRegular,
   IconRefreshOutlineRegular,
   Modal,
+  SettingsRow,
   ShortcutKeys,
   Tooltip,
   Toast,
@@ -12,6 +13,7 @@ import {
   isBehindModal,
   pointerModality,
   rankByName,
+  settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ObservableSnapshot, PropsStore } from "@deepseek-ai/dsh-client-store";
@@ -82,29 +84,30 @@ export function ShortcutsRow({
 }: PropsRuntime<"settings.general.item"> & Store & Locale & InjectFace<ReferenceInjected>) {
   const shortcut = useCatalog((rows) => rows.find((row) => row.id === "shortcuts.open"));
   return (
-    <div className={css.setting}>
-      <div className={css.settingText}>
-        <div className={css.settingTitle}>{t("settings")}</div>
-        <p className={css.settingDescription}>{t("description")}</p>
-      </div>
-      <Tooltip
-        disabled={!shortcut?.keys.length}
-        label={t("global-hint")}
-        shortcutKeys={shortcut?.keys}
-      >
-        <button
-          className={css.button}
-          type="button"
-          aria-label={t("view")}
-          aria-keyshortcuts={shortcut?.aria}
-          onClick={() => {
-            actions.open();
-          }}
+    <SettingsRow
+      title={t("settings")}
+      description={t("description")}
+      control={
+        <Tooltip
+          disabled={!shortcut?.keys.length}
+          label={t("global-hint")}
+          shortcutKeys={shortcut?.keys}
+          portal
         >
-          {t("view")}
-        </button>
-      </Tooltip>
-    </div>
+          <button
+            className={settingsControlStyles.button}
+            type="button"
+            aria-label={t("view")}
+            aria-keyshortcuts={shortcut?.aria}
+            onClick={() => {
+              actions.open();
+            }}
+          >
+            {t("view")}
+          </button>
+        </Tooltip>
+      }
+    />
   );
 }
 

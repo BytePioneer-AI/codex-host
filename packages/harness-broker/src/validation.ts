@@ -49,6 +49,7 @@ const createSchema = z
 const resumeSchema = z
   .object({
     kind: z.literal("resume"),
+    restoreSelection: z.literal(true).optional(),
     environment: brokerEnvironmentSchema.optional(),
     permissionModeId: harnessPermissionModeIdSchema.optional(),
     model: harnessModelRefSchema.optional(),
@@ -96,6 +97,12 @@ export const brokerInspectInputSchema = z
   .strict();
 
 export const brokerAuthHandleParamsSchema = harnessAuthParamsSchema;
+
+export const brokerNormalizeStoredThinkingOptionIdSchema = z.strictObject({
+  id: harnessThinkingOptionIdSchema,
+  catalog: harnessModelCatalogSchema,
+  model: harnessModelRefSchema.optional(),
+});
 
 export const brokerNormalizeStoredModelRefSchema = z.strictObject({
   ref: harnessModelRefSchema,

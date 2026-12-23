@@ -6,6 +6,7 @@ import {
   encodeHarnessPluginRoute,
   harnessModelRefFromKey,
   harnessPluginRouteSchema,
+  harnessThinkingOptionIdSchema,
   officialCodexModelSelection,
   type HarnessModelRef,
   type RelatedSideChatContextMode,
@@ -298,6 +299,14 @@ async function injectSideChatContext(
   }
 }
 
+function sideChatThinking(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const parsed = harnessThinkingOptionIdSchema.safeParse(value);
+  if (!parsed.success)
+    throw new RpcError("related-thread/invalid-request", "Invalid Thinking option.");
+  return parsed.data;
+}
+
 async function applySideChatModelSelection(
   host: ChHostClient,
   threadId: string,
@@ -401,7 +410,10 @@ export async function createAttachedSideChat(input: {
   const { host, parentThread, parentOwner, parentHarnessId } = input;
   const targetHarnessId = nonEmptyString(input.harnessId) ?? parentHarnessId;
   const modelRef = parseOptionalModelRef(input.model);
-  const reasoningEffort = nonEmptyString(input.reasoningEffort);
+  const reasoningEffort =
+    targetHarnessId === "codex"
+      ? nonEmptyString(input.reasoningEffort)
+      : sideChatThinking(input.reasoningEffort);
   const title = nonEmptyString(input.title);
 
   if (targetHarnessId === parentHarnessId) {
@@ -538,6 +550,7 @@ export async function createAttachedSideChat(input: {
  */
 export async function sendAttachedSideChatMessage(input: {
   host: ChHostClient;
+  owner?: ThreadOwnership["owner"];
   thread: ChThread;
   text: string;
   quotes?: readonly RelatedSideChatQuote[];
@@ -580,7 +593,10 @@ export async function sendAttachedSideChatMessage(input: {
     ]);
   }
   const modelRef = parseOptionalModelRef(input.model);
-  const reasoningEffort = nonEmptyString(input.reasoningEffort);
+  const reasoningEffort =
+    input.owner === "codex"
+      ? nonEmptyString(input.reasoningEffort)
+      : sideChatThinking(input.reasoningEffort);
   if (modelRef || reasoningEffort) {
     await applySideChatModelSelection(input.host, input.thread.id, modelRef, reasoningEffort);
   }

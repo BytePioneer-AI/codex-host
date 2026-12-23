@@ -289,6 +289,16 @@ export class ClientChannelHost {
     return (this.#native?.interactions(threadId)?.length ?? 0) > 0;
   }
 
+  nativePendingInteractionKind(threadId: string): "approval" | "question" | undefined {
+    const items = this.#native?.interactions(threadId) ?? [];
+    let fallback: "question" | undefined;
+    for (const item of items) {
+      if (item.kind === "approval") return "approval";
+      if (item.kind === "question") fallback = "question";
+    }
+    return fallback;
+  }
+
   pendingNativeInteractionThreadIds(): string[] {
     return this.#native?.pendingInteractionThreadIds() ?? [];
   }

@@ -29,6 +29,11 @@ import {
   harnessVersionChinese,
   type HarnessVersionMessages,
 } from "./harness-version-messages.js";
+import {
+  storageWorktreesEnglish,
+  storageWorktreesChinese,
+  type StorageWorktreesMessages,
+} from "./storage-worktrees-messages.js";
 
 export interface AboutContributorsMessages extends ContributorsPoolCopy {
   readonly rosterTitle: string;
@@ -312,6 +317,7 @@ export interface RendererSettingsMessages {
   readonly idleReleasePending: string;
   readonly idleReleaseUnavailable: string;
   readonly idleReleaseFailed: string;
+  readonly storageWorktrees: StorageWorktreesMessages;
   readonly reasoningSoftWrapTitle: string;
   readonly reasoningSoftWrapDescription: string;
   readonly showGroupChatsInSidebarTitle: string;
@@ -657,7 +663,8 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseSection: "Resource management",
   resourcesTitle: "Resources",
   resourcesDescription:
-    "Configure automatic release for idle background sessions and inspect currently loaded sessions.",
+    "Manage idle background sessions, worktree storage locations, and local cache cleanup.",
+  storageWorktrees: storageWorktreesEnglish,
   idleReleaseTitle: "Release idle sessions",
   idleReleaseDescription:
     "Close background instances after the idle timeout; they resume on next use.",
@@ -1130,7 +1137,8 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   },
   idleReleaseSection: "资源管理",
   resourcesTitle: "资源管理",
-  resourcesDescription: "控制空闲后台会话的自动释放策略，并实时查看当前已加载的后台会话。",
+  resourcesDescription: "管理空闲后台会话释放策略、托管 Worktree 存储目录与本地安全缓存。",
+  storageWorktrees: storageWorktreesChinese,
   idleReleaseTitle: "自动释放空闲会话",
   idleReleaseDescription: "空闲超时后关闭后台实例，再次使用时自动恢复。",
   idleReleaseHelpLabel: "自动释放空闲会话说明",

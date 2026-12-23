@@ -17,6 +17,7 @@ import path from "node:path";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
@@ -227,6 +228,14 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   );
   const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
     await setup({ externalAdapters: new Map([["pi", adapter]]) });
+  Object.assign(adapter, {
+    normalizeStoredThinkingOptionId: (id: string) =>
+      id === "legacy-high"
+        ? harnessThinkingOptionIdSchema.parse("high")
+        : id === "legacy-low"
+          ? harnessThinkingOptionIdSchema.parse("low")
+          : undefined,
+  });
   await nativeInitialize();
   const role = rolesSaveResultSchema.parse(
     await call(ROLES_SAVE_METHOD, {
@@ -236,7 +245,7 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
       instructions: "First-turn role instructions",
       harnessId: "pi",
       model: "fake-model-v1.primary",
-      thinkingOptionId: "high",
+      thinkingOptionId: "legacy-high",
       avatar: "builtin:reviewer-otter",
       accentColor: "sage",
     }),
@@ -278,6 +287,14 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
     effectivePermissionModeId: "review",
   });
   expect(fixture.adapter.sessions[1]?.initialState.effectivePermissionModeId).toBe("edit");
+  expect(
+    await call(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+      roomId,
+      memberId: pi!.memberId,
+      model: { id: "fake-model-v1.secondary" },
+      thinkingOptionId: "legacy-low",
+    }),
+  ).toMatchObject({ configuration: { effectiveThinkingOptionId: "low" } });
   expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [{ roomId }] });
   expect(
     await call(GROUPS_UPDATE_METHOD, { roomId, title: "Renamed", pinned: true }),
@@ -6622,6 +6639,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     }
 
     // 1. Protected directories (/, $HOME, os.tmpdir(), dataDir, and symlinks to them) must never be auto-initialized.
+    mkdirSync(worktreeDataDir, { recursive: true });
     const tmpSymlink = path.join(baseTmp, "tmp-link");
     symlinkSync(tmpdir(), tmpSymlink, "dir");
     const rootFsPath = path.parse(baseTmp).root;
@@ -6725,7 +6743,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
 
       // Conversely, a read-only managed worktrees root must fail preflight BEFORE writing `.git`.
       const roDataDir = path.join(baseTmp, "readonly-data-dir");
-      const roWorktreesRoot = path.join(roDataDir, "worktrees");
+      const roWorktreesRoot = managedWorktreesRoot({ CODEXHOST_DATA_DIR: roDataDir });
       mkdirSync(roWorktreesRoot, { recursive: true });
       const blockedByRoRoot = path.join(baseTmp, "blocked-by-ro-managed-root");
       mkdirSync(blockedByRoRoot);
@@ -7124,9 +7142,12 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       const spacedDataDir = path.join(baseTmp, "host-data ");
       const spacedEnv: NodeJS.ProcessEnv = { CODEXHOST_DATA_DIR: spacedDataDir };
       expect(managedWorktreesRoot(spacedEnv)).toBe(
-        path.join(codexhostDataDirectory(spacedEnv), "worktrees"),
+        `${codexhostDataDirectory(spacedEnv)}-worktrees`,
       );
       expect(await isProtectedAutoInitDirectory(spacedDataDir, spacedEnv)).toBe(true);
+      expect(await isProtectedAutoInitDirectory(managedWorktreesRoot(spacedEnv), spacedEnv)).toBe(
+        true,
+      );
       expect(
         await isProtectedAutoInitDirectory(path.join(spacedDataDir, "worktrees"), spacedEnv),
       ).toBe(true);

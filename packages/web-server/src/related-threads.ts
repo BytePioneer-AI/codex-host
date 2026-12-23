@@ -88,7 +88,7 @@ import {
 import {
   WEB_IMAGE_LIMITS,
   inspectImage,
-  isSafeLocalImagePath,
+  isReadableLocalImagePath,
   normalizeLocalImagePath,
   readImageFileAsync,
   type ReadImageFileOptions,
@@ -473,8 +473,8 @@ export class RelatedThreadsService {
     }
     const normalized = normalizeLocalImagePath(rawPath);
     const label = name ?? (basename(normalized.replaceAll("\\", "/")) || "image");
-    // Reject UNC (including mixed separators), device paths, relative, traversal, and control chars BEFORE any syscall.
-    if (!isSafeLocalImagePath(normalized)) {
+    // Reject UNC (including mixed separators), device paths, relative paths, ADS, and control chars BEFORE any syscall.
+    if (!isReadableLocalImagePath(normalized)) {
       return { name: label, available: false };
     }
     // Plain-text envelopes without structured localImage/image parts may ONLY resolve verifiable Web-owned images.
@@ -635,7 +635,7 @@ export class RelatedThreadsService {
         return;
       }
       const entry = this.imageTokensById.get(id);
-      if (!entry || entry.epoch !== this.epoch || !isSafeLocalImagePath(entry.path)) {
+      if (!entry || entry.epoch !== this.epoch || !isReadableLocalImagePath(entry.path)) {
         if (entry && entry.epoch !== this.epoch) this.imageTokensById.delete(id);
         notFound();
         return;
@@ -1556,6 +1556,7 @@ export class RelatedThreadsService {
 
     const sent = await sendAttachedSideChatMessage({
       host: this.host,
+      owner: verified.owner.owner,
       thread: verified.thread,
       text: parsed.data.text,
       ...(parsed.data.quotes !== undefined ? { quotes: parsed.data.quotes } : {}),

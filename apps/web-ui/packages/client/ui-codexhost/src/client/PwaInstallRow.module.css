@@ -1,86 +1,3 @@
-.section {
-  padding: 16px 0;
-}
-
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 24px;
-}
-
-.text {
-  flex: 1 1 180px;
-  min-width: 0;
-}
-
-.title {
-  color: var(--dsw-alias-label-primary);
-  font-size: 14px;
-  line-height: 22px;
-}
-
-.description,
-.guide {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 19px;
-}
-
-.description {
-  margin-top: 4px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex: none;
-  min-height: 36px;
-  height: 36px;
-  padding: 0 14px;
-  border: none;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 14px;
-  cursor: pointer;
-  touch-action: manipulation;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
-}
-
-.button:active:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-active);
-  transform: scale(var(--dsw-press-scale));
-}
-
-.button:focus-visible {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
-}
-
-.button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.chevron,
-.chevronOpen {
-  flex: none;
-  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
-}
-
-.chevronOpen {
-  transform: rotate(180deg);
-}
-
 .guideWrap {
   display: grid;
   grid-template-rows: 1fr;
@@ -116,11 +33,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 12px;
-  padding: 12px 14px;
-  border: 0;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
+  padding: 14px 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
 }
 
 .guideLead,
@@ -156,36 +72,26 @@
 
 .note {
   padding-top: 8px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  border-top: 1px solid var(--dsw-alias-border-l1);
   color: var(--dsw-alias-label-tertiary);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .button:hover:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-
 @media (max-width: 640px) {
-  .section {
-    padding: 12px 0;
+  .controlSlot {
+    flex: 1 0 100%;
+    justify-content: stretch;
   }
 
-  .row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
+  .controlSlot > button {
+    width: 100%;
   }
 
-  .text {
-    flex: auto;
+  .guide {
+    padding: 12px 14px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .button,
-  .chevron,
-  .chevronOpen,
   .guideWrap,
   .guideInner {
     transition: none;

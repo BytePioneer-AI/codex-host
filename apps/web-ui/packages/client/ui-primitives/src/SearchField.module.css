@@ -4,7 +4,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: calc(var(--dsh-search-field-height, 34px) + 3px + 0.5px);
+  height: calc(var(--dsh-search-field-height, 32px) + 3px + 0.5px);
   margin: 0;
   margin-block-end: 3px;
   padding: 0 8px 3px;
@@ -14,6 +14,11 @@
   cursor: text;
   color: var(--dsw-alias-label-tertiary);
   overflow: hidden;
+  transition: border-color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.field:focus-within {
+  border-block-end-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
 }
 
 .leading,
@@ -70,8 +75,9 @@
   background: transparent;
   margin: 0;
   padding: 0;
-  font-size: 13px;
-  line-height: 20px;
+  font-family: inherit;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -80,12 +86,22 @@
 }
 
 @media (pointer: coarse) {
+  .field {
+    min-height: 44px;
+  }
+
+  .clear {
+    width: 36px;
+    height: 36px;
+  }
+
   .input {
-    font-size: 16px;
+    font-size: var(--dsw-font-base-16-font-size);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .field,
   .clear {
     transition: none;
   }

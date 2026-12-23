@@ -828,8 +828,17 @@
   left: calc(var(--dsh-mac-lights-end, -8px) + 20px);
 }
 
+.frame[data-phone]:has([data-group-chat-page]) .leadingSeat {
+  top: calc(env(safe-area-inset-top) + 10px);
+  left: calc(var(--dsh-mac-lights-end, 0px) + 8px);
+}
+
 :global([data-windows-titlebar]) .frame[data-phone] .leadingSeat {
   top: 4px;
+}
+
+:global([data-windows-titlebar]) .frame[data-phone]:has([data-group-chat-page]) .leadingSeat {
+  top: 10px;
 }
 
 /* Phone: only the circular sidebar control sits on the leading edge; New Session moves to the right capsule.

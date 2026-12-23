@@ -11,6 +11,7 @@
  * client plugin is a type.
  */
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import { allowNativeForegroundHandoff } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
@@ -136,6 +137,7 @@ export function apply(ctx: ClientContext): void {
     path: string,
     signal?: AbortSignal,
   ): Promise<void> => {
+    await allowNativeForegroundHandoff();
     const result = await ctx.remote.session.openWorkspacePath({ sessionId, path }, signal);
     if (!result.ok) throw new Error(result.error.message);
   };

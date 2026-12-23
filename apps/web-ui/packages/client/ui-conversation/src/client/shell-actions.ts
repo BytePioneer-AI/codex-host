@@ -51,8 +51,9 @@ export function commandBody(command: string): string {
   const body = match[1]!.trim();
   if (body.startsWith("'") && body.endsWith("'"))
     return body.slice(1, -1).replaceAll("'\"'\"'", "'");
+  // Preserve literal backslashes in UNC paths, even inside a double-quoted wrapper.
   if (body.startsWith('"') && body.endsWith('"'))
-    return body.slice(1, -1).replace(/\\(["\\$])/g, "$1");
+    return body.slice(1, -1).replace(/\\(["$])/g, "$1");
   return body;
 }
 

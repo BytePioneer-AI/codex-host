@@ -1016,6 +1016,7 @@ it("checks every local parent and revalidates confirmed Side Chats before deleti
   };
   const side = host.add("side", root);
   side.attachedToThreadId = "active";
+  host.archivedIds.add(side.id);
   const other = host.add("native-other", root, "other");
   other.attachedToThreadId = "archived";
   other.modelProvider = "openai";
@@ -1025,6 +1026,7 @@ it("checks every local parent and revalidates confirmed Side Chats before deleti
   const base = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "codexhost/thread/sideChat/delete") {
+      assert.equal(params.archived, true);
       if (refusal) throw new RpcError("host/rejected", "Cannot delete", { hostCode: refusal });
       if (params.mode === "check") return { ready: true } as T;
       return { deleted: host.threads.delete(String(params.threadId)) } as T;
@@ -1043,7 +1045,7 @@ it("checks every local parent and revalidates confirmed Side Chats before deleti
       parentId: "active",
       childId: "side",
       title: "side",
-      archived: false,
+      archived: true,
       external: true,
       running: false,
     },

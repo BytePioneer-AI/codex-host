@@ -50,6 +50,7 @@ final class SessionWebViewController: UIViewController {
 
     private var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
+    private let voiceRecorder = NativeVoiceRecorder()
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
@@ -117,6 +118,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     deinit {
+        voiceRecorder.cancelImmediatelyFromDeinit()
         relayTransport?.invalidateAll()
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -130,6 +132,7 @@ final class SessionWebViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = UIColor.systemBackground
         setupLayout()
+        configureVoiceRecorder()
         startNetworkMonitoring()
         observeAppLifecycle()
         observePushRegistration()
@@ -140,6 +143,7 @@ final class SessionWebViewController: UIViewController {
         if nextID == hostID && !revoked && !failed {
             return
         }
+        voiceRecorder.cancelImmediately()
         hostID = nextID
         revoked = false
         failed = false
@@ -720,6 +724,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        voiceRecorder.cancelImmediately()
         hideHeaderChromeImmediately()
         relayTransport?.invalidateAll()
         relayTransport = nil
@@ -753,6 +758,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func showError(title: String, message: String, retryOnNetwork: Bool = false) {
+        voiceRecorder.cancelImmediately()
         failed = true
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
@@ -772,6 +778,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func showRevoked() {
+        voiceRecorder.cancelImmediately()
         revoked = true
         failed = true
         retryWhenOnline = false
@@ -862,6 +869,120 @@ final class SessionWebViewController: UIViewController {
         generator.impactOccurred()
         let script = NativeBridgeScript.makeHeaderChromeActionDispatchScript(actionId: action.rawValue)
         webView?.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func configureVoiceRecorder() {
+        voiceRecorder.onLevel = { [weak self] level in
+            self?.dispatchVoiceRecorderEvent([
+                "type": "level",
+                "level": level,
+            ])
+        }
+        voiceRecorder.onError = { [weak self] code, message in
+            var payload: [String: Any] = [
+                "type": "error",
+                "code": code,
+            ]
+            if let message, !message.isEmpty {
+                payload["message"] = message
+            }
+            self?.dispatchVoiceRecorderEvent(payload)
+        }
+    }
+
+    private func dispatchVoiceRecorderEvent(_ payload: [String: Any], to targetWebView: WKWebView? = nil) {
+        let resolvedWebView = targetWebView ?? webView
+        guard let webView = resolvedWebView,
+              self.webView === webView,
+              opened,
+              !failed,
+              !revoked,
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes]),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let script = NativeBridgeScript.makeVoiceRecorderEventDispatchScript(payloadJSON: json)
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func handleVoiceRecorderStart(body: [String: Any], webView: WKWebView) {
+        guard let requestId = body["requestId"] as? String, !requestId.isEmpty else { return }
+        guard opened, !failed, !revoked else {
+            dispatchVoiceRecorderEvent([
+                "type": "startResult",
+                "requestId": requestId,
+                "ok": false,
+                "code": NativeVoiceRecorder.RecorderError.recordFailed(nil).code,
+                "message": "Session is not active",
+            ], to: webView)
+            return
+        }
+        let format: NativeVoiceRecorder.AudioFormat = (body["audioFormat"] as? String) == "wav" ? .wav : .native
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView else { return }
+            let result = await self.voiceRecorder.start(format: format)
+            guard self.webView === webView, self.opened, !self.failed, !self.revoked else {
+                if case .success = result {
+                    self.voiceRecorder.cancelImmediately()
+                }
+                return
+            }
+            switch result {
+            case .success:
+                self.dispatchVoiceRecorderEvent([
+                    "type": "startResult",
+                    "requestId": requestId,
+                    "ok": true,
+                ], to: webView)
+            case .failure(let error):
+                var payload: [String: Any] = [
+                    "type": "startResult",
+                    "requestId": requestId,
+                    "ok": false,
+                    "code": error.code,
+                ]
+                if let message = error.message, !message.isEmpty {
+                    payload["message"] = message
+                }
+                self.dispatchVoiceRecorderEvent(payload, to: webView)
+            }
+        }
+    }
+
+    private func handleVoiceRecorderStop(body: [String: Any], webView: WKWebView) {
+        guard let requestId = body["requestId"] as? String, !requestId.isEmpty else { return }
+        let result = voiceRecorder.stop()
+        switch result {
+        case .success(let audio):
+            dispatchVoiceRecorderEvent([
+                "type": "stopResult",
+                "requestId": requestId,
+                "ok": true,
+                "audioBase64": audio.audioBase64,
+                "mimeType": audio.mimeType,
+            ], to: webView)
+        case .failure(let error):
+            var payload: [String: Any] = [
+                "type": "stopResult",
+                "requestId": requestId,
+                "ok": false,
+                "code": error.code,
+            ]
+            if let message = error.message, !message.isEmpty {
+                payload["message"] = message
+            }
+            dispatchVoiceRecorderEvent(payload, to: webView)
+        }
+    }
+
+    private func handleVoiceRecorderCancel(body: [String: Any], webView: WKWebView) {
+        voiceRecorder.cancelImmediately()
+        guard let requestId = body["requestId"] as? String, !requestId.isEmpty else { return }
+        dispatchVoiceRecorderEvent([
+            "type": "cancelResult",
+            "requestId": requestId,
+            "ok": true,
+        ], to: webView)
     }
 
     private func handleUnauthorizedResponse() {
@@ -978,6 +1099,12 @@ extension SessionWebViewController: WKScriptMessageHandler {
             let code = (body["code"] as? NSNumber)?.intValue
             let reason = body["reason"] as? String
             relayTransport?.handleWebSocketClose(id: id, code: code, reason: reason)
+        case "voiceRecorderStart":
+            handleVoiceRecorderStart(body: body, webView: webView)
+        case "voiceRecorderStop":
+            handleVoiceRecorderStop(body: body, webView: webView)
+        case "voiceRecorderCancel":
+            handleVoiceRecorderCancel(body: body, webView: webView)
         default:
             break
         }
@@ -1133,6 +1260,10 @@ extension SessionWebViewController: WKNavigationDelegate {
             opened = true
             try? store.markOpened(id: hostID)
             pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
+        } else {
+            // A subsequent main-frame commit replaces the JS context, so release any active
+            // recording from the previous document to avoid leaving the recorder stuck busy.
+            voiceRecorder.cancelImmediately()
         }
         dispatchNotificationRegistration(
             pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),

@@ -8,6 +8,7 @@ public enum NativeBridgeScript {
     /// - `window.__CODEXHOST_NATIVE_SHELL__ = true`
     /// - `window.__codexhostMobileHostSwitcher` and backward-compatible `window.__codexhostAndroidHostSwitcher`
     /// - `window.__codexhostMobileHaptics` (v1)
+    /// - `window.__codexhostMobileVoiceRecorder` (v1)
     /// - `window.__codexhostNativeHeaderChrome` (v1)
     /// - `window.__codexhostMobileNotifications` (v1)
     /// - Optional `window.__codexhostNativeRelayTransport` (v1, Relay v2 or official entry only)
@@ -41,6 +42,7 @@ public enum NativeBridgeScript {
             initialRegistrationJSON: initialNotificationRegistrationJSON
         )
         let headerChromeSnippet = makeNativeHeaderChromeSnippet()
+        let voiceRecorderSnippet = makeMobileVoiceRecorderSnippet()
 
         return """
         (function () {
@@ -120,6 +122,8 @@ public enum NativeBridgeScript {
           }
 
         \(headerChromeSnippet)
+
+        \(voiceRecorderSnippet)
 
         \(notificationsSnippet)
 
@@ -335,6 +339,158 @@ public enum NativeBridgeScript {
             }
           }
         })();
+        """
+    }
+
+    private static func makeMobileVoiceRecorderSnippet() -> String {
+        """
+          if (!window.__codexhostMobileVoiceRecorder) {
+            var voiceReqSeq = 0;
+            var pendingVoiceRequests = new Map();
+            var voiceLevelListeners = new Set();
+            var voiceErrorListeners = new Set();
+
+            function makeVoiceRecorderError(code, message) {
+              var normalizedCode = typeof code === "string" && code ? code : "record_failed";
+              var err = new Error(typeof message === "string" && message ? message : normalizedCode);
+              err.code = normalizedCode;
+              return err;
+            }
+
+            window.__codexhostDispatchVoiceRecorderEvent = function (payload) {
+              if (!payload || typeof payload !== "object") return;
+              var type = payload.type;
+
+              if (type === "startResult" || type === "stopResult" || type === "cancelResult") {
+                var requestId = typeof payload.requestId === "string" ? payload.requestId : "";
+                if (!requestId) return;
+                var pending = pendingVoiceRequests.get(requestId);
+                if (!pending) return;
+                pendingVoiceRequests.delete(requestId);
+
+                if (type === "startResult") {
+                  if (payload.ok) {
+                    pending.resolve();
+                  } else {
+                    pending.reject(makeVoiceRecorderError(payload.code, payload.message));
+                  }
+                  return;
+                }
+
+                if (type === "stopResult") {
+                  if (payload.ok) {
+                    pending.resolve({
+                      audioBase64: typeof payload.audioBase64 === "string" ? payload.audioBase64 : "",
+                      mimeType: typeof payload.mimeType === "string" ? payload.mimeType : "audio/mp4"
+                    });
+                  } else {
+                    pending.reject(makeVoiceRecorderError(payload.code, payload.message));
+                  }
+                  return;
+                }
+
+                if (payload.ok !== false) {
+                  pending.resolve();
+                } else {
+                  pending.reject(makeVoiceRecorderError(payload.code, payload.message));
+                }
+                return;
+              }
+
+              if (type === "level") {
+                if (typeof payload.level !== "number" || !isFinite(payload.level)) return;
+                var clamped = Math.max(0, Math.min(1, payload.level));
+                var levelSnapshot = Array.from(voiceLevelListeners);
+                for (var i = 0; i < levelSnapshot.length; i++) {
+                  try { levelSnapshot[i](clamped); } catch (_e) {}
+                }
+                return;
+              }
+
+              if (type === "error") {
+                var errCode = typeof payload.code === "string" && payload.code ? payload.code : "record_failed";
+                var errPayload = { code: errCode };
+                if (typeof payload.message === "string" && payload.message) {
+                  errPayload.message = payload.message;
+                }
+                var errorSnapshot = Array.from(voiceErrorListeners);
+                for (var j = 0; j < errorSnapshot.length; j++) {
+                  try { errorSnapshot[j](errPayload); } catch (_e) {}
+                }
+              }
+            };
+
+            var voiceRecorderBridge = Object.freeze({
+              version: 1,
+              start: function (options) {
+                return new Promise(function (resolve, reject) {
+                  var id = "vr_" + (++voiceReqSeq);
+                  var format = options && options.audioFormat === "wav" ? "wav" : "native";
+                  pendingVoiceRequests.set(id, { resolve: resolve, reject: reject });
+                  postToNative({
+                    action: "voiceRecorderStart",
+                    requestId: id,
+                    audioFormat: format
+                  });
+                });
+              },
+              stop: function () {
+                return new Promise(function (resolve, reject) {
+                  var id = "vr_" + (++voiceReqSeq);
+                  pendingVoiceRequests.set(id, { resolve: resolve, reject: reject });
+                  postToNative({
+                    action: "voiceRecorderStop",
+                    requestId: id
+                  });
+                });
+              },
+              cancel: function () {
+                return new Promise(function (resolve, reject) {
+                  var id = "vr_" + (++voiceReqSeq);
+                  pendingVoiceRequests.set(id, { resolve: resolve, reject: reject });
+                  postToNative({
+                    action: "voiceRecorderCancel",
+                    requestId: id
+                  });
+                });
+              },
+              onLevel: function (listener) {
+                if (typeof listener !== "function") {
+                  return function () {};
+                }
+                voiceLevelListeners.add(listener);
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  voiceLevelListeners.delete(listener);
+                };
+              },
+              onError: function (listener) {
+                if (typeof listener !== "function") {
+                  return function () {};
+                }
+                voiceErrorListeners.add(listener);
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  voiceErrorListeners.delete(listener);
+                };
+              }
+            });
+
+            try {
+              Object.defineProperty(window, "__codexhostMobileVoiceRecorder", {
+                value: voiceRecorderBridge,
+                writable: false,
+                configurable: false,
+                enumerable: true
+              });
+            } catch (_e) {
+              window.__codexhostMobileVoiceRecorder = voiceRecorderBridge;
+            }
+          }
         """
     }
 
@@ -787,6 +943,10 @@ public enum NativeBridgeScript {
         "window.__codexhostDispatchRelayEvent && window.__codexhostDispatchRelayEvent(\(payloadJSON));"
     }
 
+    public static func makeVoiceRecorderEventDispatchScript(payloadJSON: String) -> String {
+        "(function(){if(typeof window.__codexhostDispatchVoiceRecorderEvent!==\"function\")return;try{window.__codexhostDispatchVoiceRecorderEvent(JSON.parse(\(jsonStringLiteral(payloadJSON))));}catch(_e){}})();"
+    }
+
     public static func makeNotificationRegistrationDispatchScript(payloadJSON: String) -> String {
         "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"registration\",payload:\(payloadJSON)});"
     }
@@ -875,6 +1035,8 @@ public enum NativeBridgeScript {
             return "\"\""
         }
         return String(arrayJson.dropFirst().dropLast())
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 
     private static func jsonStringArrayLiteral(_ values: [String]) -> String {

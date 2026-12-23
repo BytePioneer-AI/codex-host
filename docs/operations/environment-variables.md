@@ -32,6 +32,7 @@
 | `CODEXHOST_DESKTOP_SHELL_PATH` | 覆盖 CodexHost 独立原生桌面壳可执行文件路径。 | 发行包内置桌面壳 | 无 |
 | `CODEXHOST_DESKTOP_PROXY_SERVER` | 仅 Windows：为通过 CodexHost 启动的官方 Codex Desktop 单独配置 Chromium 代理服务器。 | 不设置（沿用系统代理）；`http://host[:port]` 或 `https://host[:port]` | 无 |
 | `CODEXHOST_DESKTOP_PROXY_BYPASS_LIST` | 仅 Windows：配合 `CODEXHOST_DESKTOP_PROXY_SERVER` 设置分号分隔的 Chromium 代理绕过规则（不可包含 `<-loopback>`）。 | 空 | 无 |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 标准代理环境变量：桌面扩展下载（市场索引、发布元数据、图标、安装包）按其路由，优先级与 HTTPS 回退到 HTTP 代理的规则同 undici。回环地址与 `NO_PROXY` 命中始终直连；SOCKS 等不支持的代理值按直连处理。 | 未设置时直连；小写名优先于大写名，空白值视为未设置（启动器会把用户代理设置注入这些变量） | 无 |
 | `CODEXHOST_DISABLE_WAYLAND` | 仅 Linux：禁用自动附加的 Wayland Ozone/IME 参数，回退到 XWayland/X11。 | Wayland 会话默认启用；设为 `1` 或 `true` 禁用 | 无 |
 | `CODEXHOST_GH_COMMAND` | 覆盖更新检查调用 GitHub CLI（`gh`）的可执行文件路径。 | 自动在 `PATH` 及常见目录查找 `gh` | 无 |
 | `CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL` | 覆盖扩展市场主索引地址（需为有效 `https://` URL）。 | 官方主索引地址 | 无 |

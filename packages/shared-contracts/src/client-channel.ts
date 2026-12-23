@@ -174,6 +174,9 @@ export type ClientThreadSectionMutationResult = z.infer<
  */
 export const DELEGATED_THREAD_ACTIVITY_METHOD = "codexhost/thread/delegation/activity";
 
+/** Only the owning Host can atomically refuse a busy or queued external Side Chat. */
+export const EXTERNAL_SIDE_CHAT_DELETE_METHOD = "codexhost/thread/sideChat/delete";
+
 export const CLIENT_CHANNEL_METHODS = [
   "codexhost/skills/list",
   ROLES_LIST_METHOD,
@@ -245,6 +248,7 @@ export const CLIENT_CHANNEL_METHODS = [
   THREAD_ARCHIVE_CONFIRM_METHOD,
   "thread/unarchive",
   "thread/delete",
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   "turn/start",
   "turn/interrupt",
   "turn/steer",

@@ -332,6 +332,58 @@ describe("External Side Chats", () => {
     }
   });
 
+  it("keeps accepted Side Chat follow-ups after cancellation until explicitly removed", async () => {
+    const fixture = createFixture();
+    try {
+      const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+        historyMode: "paginated",
+      });
+      await completePiTurn(fixture, parentId, 2);
+      const threadId = await openSideChat(fixture, parentId, 3);
+      const turnId = await startPiTurn(fixture, threadId, 5);
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const added = await call(fixture, 6, "thread/queue/add", {
+        threadId,
+        input: [{ type: "text", text: "after stop" }],
+      });
+      const { queuedSubmission } = added.result as { queuedSubmission: { id: string } };
+      const session = fixture.adapter.sessions[1]!;
+      const execute = vi.spyOn(session, "execute");
+      writeRequest(fixture.desktopInput, {
+        id: 7,
+        method: "turn/interrupt",
+        params: { threadId, turnId },
+      });
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledWith({ type: "turn.cancel", turnId }));
+      session.completeCancellation();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+      const guarded = (mode: string, parent = parentId) =>
+        fixture.host.handleClientRequest("codexhost/thread/sideChat/delete", {
+          threadId,
+          parentId: parent,
+          mode,
+        });
+      expect(await call(fixture, 8, "thread/delete", { threadId })).toMatchObject({
+        error: { code: -32072 },
+      });
+      for (const mode of ["check", "delete"]) {
+        expect(await guarded(mode)).toMatchObject({ error: { code: -32072 } });
+      }
+      expect(await call(fixture, 9, "thread/queue/list", { threadId })).toMatchObject({
+        result: { data: [{ id: queuedSubmission.id }] },
+      });
+      await call(fixture, 10, "thread/queue/delete", {
+        threadId,
+        queuedSubmissionId: queuedSubmission.id,
+      });
+      expect(await guarded("delete", "wrong")).toMatchObject({ error: { code: -32602 } });
+      expect(await guarded("check")).toMatchObject({ result: { ready: true } });
+      expect(await guarded("delete")).toMatchObject({ result: { deleted: true } });
+    } finally {
+      await closeFixture(fixture);
+    }
+  });
+
   it("attaches only to persistent paginated sources and deletes a source after its Side Chats", async () => {
     const fixture = createFixture();
     try {

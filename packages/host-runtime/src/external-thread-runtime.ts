@@ -737,14 +737,14 @@ export class ExternalThreadRuntime {
   }
 
   /** Refuse a busy Side Chat under the lifecycle lock, before closing its Session. */
-  async deleteThread(hostThreadId: StoredThreadRecordV1["hostThreadId"]): Promise<boolean> {
+  async deleteThread(hostThreadId: ExternalThread["id"], ready = () => true): Promise<boolean> {
     return this.#withLifecycle(hostThreadId, async () => {
-      const thread = this.#threads.get(hostThreadId);
-      if (thread) {
-        if (thread.record.attachedToThreadId && !this.#idleForRestore(thread)) return false;
-        thread.sessionUnavailable = true;
-        thread.stateObserver.fault(new Error("External Thread is being deleted"));
-        await this.#lifecycle.release(hostThreadId, thread.session, thread.outputTask);
+      const t = this.#threads.get(hostThreadId);
+      if (!ready() || (t?.record.attachedToThreadId && !this.#idleForRestore(t))) return false;
+      if (t) {
+        t.sessionUnavailable = true;
+        t.stateObserver.fault(new Error("External Thread is being deleted"));
+        await this.#lifecycle.release(hostThreadId, t.session, t.outputTask);
         this.#detach(hostThreadId);
       }
       await this.#repository.removeThread(hostThreadId);

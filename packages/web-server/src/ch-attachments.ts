@@ -367,6 +367,11 @@ export class ChAttachments {
 
   /** A tool can overwrite its output before the user expands the image. Keep recent observations in memory. */
   private rememberImageView(ref: ImageRef, bytes: Buffer): void {
+    const existing = this.viewedImages.get(ref.attachmentId);
+    if (existing) {
+      this.viewedImages.delete(ref.attachmentId);
+      this.viewedImageBytes -= existing.bytes.length;
+    }
     this.viewedImages.set(ref.attachmentId, { ref, bytes });
     this.viewedImageBytes += bytes.length;
     for (const [id, oldest] of this.viewedImages) {

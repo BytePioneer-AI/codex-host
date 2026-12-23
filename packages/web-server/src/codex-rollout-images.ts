@@ -4,7 +4,7 @@ import { lstat, open } from "node:fs/promises";
 import { basename } from "node:path";
 import {
   inspectImage,
-  isSafeLocalImagePath,
+  isReadableLocalImagePath,
   normalizeLocalImagePath,
   WEB_IMAGE_LIMITS,
   type WebImageRef,
@@ -30,10 +30,11 @@ type DecodedRolloutImageMatch = RolloutImageMatch & { readonly bytes: Buffer };
 
 function isAllowedCodexRolloutPath(filePath: string): string | undefined {
   const normalized = normalizeLocalImagePath(filePath);
-  if (!isSafeLocalImagePath(normalized)) return undefined;
+  if (!isReadableLocalImagePath(normalized)) return undefined;
   const fileName = basename(normalized);
   if (!fileName.startsWith("rollout-") || !fileName.endsWith(".jsonl")) return undefined;
   const segments = normalized.split(/[\\/]/u);
+  if (segments.includes("..")) return undefined;
   if (!segments.includes("sessions") && !segments.includes("archived_sessions")) return undefined;
   return normalized;
 }

@@ -1116,3 +1116,100 @@ it("preserves rollout fingerprints across byte-budget omission and pre-projectio
     variants[1]!.toString("base64"),
   );
 });
+
+it("does not double-count viewedImageBytes when concurrent readAsync calls backfill the same attachmentId", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-image-view-dedup-bytes-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sessionsDir = join(root, "sessions");
+  mkdirSync(sessionsDir, { recursive: true });
+  const rolloutPath = join(sessionsDir, "rollout-dedup-bytes.jsonl");
+  const pathA = join(root, "a.png");
+  const pathB = join(root, "b.png");
+
+  const base = Buffer.from(PNG, "base64");
+  const size = 18 * 1024 * 1024;
+  const imageA = Buffer.alloc(size);
+  base.copy(imageA);
+  imageA[imageA.length - 1] = 0x0a;
+  const imageB = Buffer.alloc(size);
+  base.copy(imageB);
+  imageB[imageB.length - 1] = 0x0b;
+  writeFileSync(pathB, imageB);
+
+  const host = new FakeChHost();
+  const row = host.add("rollout-dedup-thread", root);
+  row.path = rolloutPath;
+  row.turns = [
+    {
+      id: "turn-dedup",
+      status: "completed",
+      items: [
+        { id: "call-b", type: "imageView", path: pathB },
+        { id: "call-a", type: "imageView", path: pathA },
+      ],
+    },
+  ];
+  writeFileSync(
+    rolloutPath,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: row.id } }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "custom_tool_call_output",
+          call_id: "call-a",
+          output: [
+            {
+              type: "input_image",
+              image_url: `data:image/png;base64,${imageA.toString("base64")}`,
+            },
+          ],
+        },
+      }),
+    ].join("\n") + "\n",
+  );
+
+  const attachments = new ChAttachments(
+    new WebImages(new DataDir(join(root, "web"))),
+    undefined,
+    () => root,
+    (id) => (id === row.id ? rolloutPath : undefined),
+  );
+  // Prewarm stores call-a's metadata ref and loads call-b into viewedImages.
+  await attachments.prewarm(row.id, row.turns, rolloutPath);
+  const rendered = new ChThreadView(
+    { ...row, turns: [] },
+    "codex",
+    () => {},
+    0,
+    0,
+    () => false,
+    (parts) => attachments.project(row.id, parts),
+    (image, itemKey) => attachments.projectImageView(row.id, image, itemKey),
+  );
+  rendered.update(structuredClone(row));
+  const [refB, refA] = assistantImageRefs(rendered);
+  assert.ok(refB && refA);
+
+  // Remove live file B and evict A from viewedImages while keeping B cached.
+  rmSync(pathB);
+  const cache = attachments as unknown as {
+    viewedImages: Map<string, { ref: unknown; bytes: Buffer }>;
+    viewedImageBytes: number;
+  };
+  const evictedA = cache.viewedImages.get(refA.attachmentId);
+  assert.ok(evictedA);
+  cache.viewedImages.delete(refA.attachmentId);
+  cache.viewedImageBytes -= evictedA.bytes.length;
+
+  // Two concurrent readAsync calls recover A and both invoke rememberImageView(A).
+  const [firstA, secondA] = await Promise.all([
+    attachments.readAsync(rendered, refA.attachmentId),
+    attachments.readAsync(rendered, refA.attachmentId),
+  ]);
+  assert.equal(firstA.attachment.bytes, imageA.length);
+  assert.equal(secondA.attachment.bytes, imageA.length);
+  assert.equal(cache.viewedImageBytes, imageA.length + imageB.length);
+  // Without subtracting existing bytes before re-inserting A, total would hit 54 MiB and evict B.
+  assert.equal(attachments.read(rendered, refB.attachmentId).attachment.bytes, imageB.length);
+});

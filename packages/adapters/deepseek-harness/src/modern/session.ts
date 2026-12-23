@@ -84,11 +84,7 @@ import {
   type ModernConfigurationControl,
   type ModernConfigurationRemote,
 } from "./configuration.js";
-import {
-  ModernControlStoreError,
-  type ModernProjectionRow,
-  type ModernProjectionSeed,
-} from "./control-store.js";
+import { type ModernProjectionRow, type ModernProjectionSeed } from "./control-store.js";
 import {
   ModernEventGatewayError,
   type ModernEventGateway,
@@ -145,7 +141,6 @@ import {
   invalidState,
   isRecoverableJournalFailure,
   journalFailure,
-  protocolError,
   remoteFailure,
   sanitizedHarnessError,
   sessionCloseFailure,

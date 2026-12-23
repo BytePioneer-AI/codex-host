@@ -748,6 +748,49 @@ it("counts live grandchildren through an unloaded archived native Codex bridge",
   assert.equal(root?.projections.values.threadTreeDescendantCount, 2);
 });
 
+it("reconfirms unloaded native descendants after an offline reset invalidates known archive state", async (t) => {
+  const { host, add, list } = fixture(t);
+  nativeCodex(host);
+  add("native-parent");
+  add("native-child");
+  host.parents = { "native-child": "native-parent" };
+  host.archivedIds.add("native-child");
+  host.pageIds = new Set(["native-parent"]);
+  const initial = await list();
+  assert.equal(
+    initial.items.find((row) => row.sessionId === "native-parent")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    0,
+  );
+  // A restore notification marks the unloaded descendant as known live state.
+  host.archivedIds.delete("native-child");
+  host.changed("native-child", "thread/unarchived");
+  const restored = await list();
+  assert.equal(
+    restored.items.find((row) => row.sessionId === "native-parent")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    1,
+  );
+  // The Host archives it again while offline; reconnect must not trust pre-disconnect knowledge.
+  host.connection(false);
+  host.archivedIds.add("native-child");
+  host.connection(true);
+  host.requests.length = 0;
+  const reconnected = await list();
+  assert.equal(
+    reconnected.items.find((row) => row.sessionId === "native-parent")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    0,
+  );
+  assert.ok(
+    host.requests.some(
+      (request) =>
+        request.method === "codexhost/thread/catalog/read" &&
+        request.params.includeArchived === true,
+    ),
+  );
+});
+
 for (const active of [true, false]) {
   it(`checks a loaded member's catalog subagent status from the Host when it is ${active ? "active" : "idle"}`, async (t) => {
     const { host, add, list, sessions, call, dispatch, mutations } = fixture(t);

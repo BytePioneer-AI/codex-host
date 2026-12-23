@@ -693,6 +693,7 @@ export class ChSessions {
   private invalidateConfirmedArchivedIds(): void {
     this.archiveStateGeneration += 1;
     this.confirmedArchivedIds = undefined;
+    this.knownArchiveStateIds.clear();
     this.archiveChangesDuringConfirmation.clear();
   }
 

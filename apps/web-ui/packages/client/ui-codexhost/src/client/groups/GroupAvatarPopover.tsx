@@ -13,6 +13,7 @@ import {
   useState,
   type ChangeEvent,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -453,6 +454,7 @@ function GroupAvatarPickerBody({
         if (uploadGenRef.current !== gen || probe.naturalWidth <= 0 || probe.naturalHeight <= 0) {
           URL.revokeObjectURL(nextUrl);
           if (uploadGenRef.current === gen) {
+            setUploading(false);
             onErrorRef.current(translateRef.current("settings.avatar.custom.decodeFailed"));
           }
           return;
@@ -477,6 +479,7 @@ function GroupAvatarPickerBody({
       probe.onerror = () => {
         URL.revokeObjectURL(nextUrl);
         if (uploadGenRef.current === gen) {
+          setUploading(false);
           onErrorRef.current(translateRef.current("settings.avatar.custom.decodeFailed"));
         }
       };
@@ -570,6 +573,34 @@ function GroupAvatarPickerBody({
     }
   };
 
+  const handleCropKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (draft === null || uploading) return;
+    const step = event.shiftKey ? 0.25 : 0.1;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      setPanX((prev) => Math.max(-1, prev - step));
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      setPanX((prev) => Math.min(1, prev + step));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setPanY((prev) => Math.max(-1, prev - step));
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setPanY((prev) => Math.min(1, prev + step));
+    } else if (event.key === "0" || event.key === "Home") {
+      event.preventDefault();
+      setPanX(0);
+      setPanY(0);
+    }
+  };
+
+  const selectAvatarAndCancelUpload = (next: GroupRoomAvatar): void => {
+    uploadGenRef.current += 1;
+    setUploading(false);
+    onSelectAvatar(next);
+  };
+
   const handleApplyDraft = async (): Promise<void> => {
     if (draft === null || uploading) return;
     const gen = ++uploadGenRef.current;
@@ -633,7 +664,7 @@ function GroupAvatarPickerBody({
                 data-group-avatar-option={ref}
                 onMouseEnter={() => setHoveredPresetId(id)}
                 onFocus={() => setHoveredPresetId(id)}
-                onClick={() => onSelectAvatar(ref)}
+                onClick={() => selectAvatarAndCancelUpload(ref)}
               >
                 <img
                   src={src}
@@ -701,10 +732,14 @@ function GroupAvatarPickerBody({
             <div
               className={css.cropViewport}
               style={{ width: CROP_FRAME_PX, height: CROP_FRAME_PX }}
+              tabIndex={uploading ? -1 : 0}
+              role="application"
+              aria-label={t("settings.avatar.custom.cropHint")}
               onPointerDown={handleCropPointerDown}
               onPointerMove={handleCropPointerMove}
               onPointerUp={handleCropPointerEnd}
               onPointerCancel={handleCropPointerEnd}
+              onKeyDown={handleCropKeyDown}
             >
               <img
                 ref={previewImgRef}
@@ -779,7 +814,7 @@ function GroupAvatarPickerBody({
                   )}
                   aria-pressed={selectedAvatar === currentCustom}
                   data-group-avatar-option={currentCustom}
-                  onClick={() => onSelectAvatar(currentCustom)}
+                  onClick={() => selectAvatarAndCancelUpload(currentCustom)}
                 >
                   <GroupAvatarStack
                     members={members}
@@ -808,7 +843,7 @@ function GroupAvatarPickerBody({
                     type="button"
                     className={css.secondaryBtn}
                     data-group-avatar-reset=""
-                    onClick={() => onSelectAvatar("mosaic")}
+                    onClick={() => selectAvatarAndCancelUpload("mosaic")}
                   >
                     {t("settings.avatar.custom.reset")}
                   </button>
@@ -834,36 +869,37 @@ function GroupAvatarPickerBody({
     );
   };
 
-  const tabItems = [
-    {
-      value: "auto" as const,
-      id: `${tabsId}-auto`,
-      panelId: `${tabsId}-panel-auto`,
-      label: t("settings.avatar.tab.auto"),
-    },
-    {
-      value: "otter" as const,
-      id: `${tabsId}-otter`,
-      panelId: `${tabsId}-panel-otter`,
-      label: t("settings.avatar.tab.otter"),
-    },
-    {
-      value: "studio" as const,
-      id: `${tabsId}-studio`,
-      panelId: `${tabsId}-panel-studio`,
-      label: t("settings.avatar.tab.studio"),
-    },
-    ...(canUploadCustom
-      ? [
-          {
-            value: "custom" as const,
-            id: `${tabsId}-custom`,
-            panelId: `${tabsId}-panel-custom`,
-            label: t("settings.avatar.tab.custom"),
-          },
-        ]
-      : []),
-  ];
+  const autoTab = {
+    value: "auto" as const,
+    id: `${tabsId}-auto`,
+    panelId: `${tabsId}-panel-auto`,
+    label: t("settings.avatar.tab.auto"),
+  };
+  const otterTab = {
+    value: "otter" as const,
+    id: `${tabsId}-otter`,
+    panelId: `${tabsId}-panel-otter`,
+    label: t("settings.avatar.tab.otter"),
+  };
+  const studioTab = {
+    value: "studio" as const,
+    id: `${tabsId}-studio`,
+    panelId: `${tabsId}-panel-studio`,
+    label: t("settings.avatar.tab.studio"),
+  };
+  const tabItems = canUploadCustom
+    ? ([
+        autoTab,
+        otterTab,
+        studioTab,
+        {
+          value: "custom" as const,
+          id: `${tabsId}-custom`,
+          panelId: `${tabsId}-panel-custom`,
+          label: t("settings.avatar.tab.custom"),
+        },
+      ] as const)
+    : ([autoTab, otterTab, studioTab] as const);
 
   return (
     <>
@@ -899,7 +935,7 @@ function GroupAvatarPickerBody({
               className={clsx(css.modeCard, selectedAvatar === "mosaic" && css.modeCardActive)}
               aria-pressed={selectedAvatar === "mosaic"}
               data-group-avatar-option="mosaic"
-              onClick={() => onSelectAvatar("mosaic")}
+              onClick={() => selectAvatarAndCancelUpload("mosaic")}
             >
               <span className={css.modePreview}>
                 <GroupAvatarStack
@@ -925,7 +961,7 @@ function GroupAvatarPickerBody({
               className={clsx(css.modeCard, selectedAvatar === "stack" && css.modeCardActive)}
               aria-pressed={selectedAvatar === "stack"}
               data-group-avatar-option="stack"
-              onClick={() => onSelectAvatar("stack")}
+              onClick={() => selectAvatarAndCancelUpload("stack")}
             >
               <span className={css.modePreview}>
                 <GroupAvatarStack

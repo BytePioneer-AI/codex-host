@@ -623,6 +623,11 @@
   cursor: grabbing;
 }
 
+.cropViewport:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+
 .cropImage {
   position: absolute;
   display: block;

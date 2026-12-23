@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -8,10 +8,14 @@ import {
   harnessPluginConfigurationSchema,
   harnessPluginManifestSchema,
 } from "@codexhost/shared-contracts";
+import { buildSharedHarnessPlugins } from "../../packages/harness-adapter/scripts/build-plugin.mjs";
 import {
-  buildSharedHarnessPlugins,
-  isSharedPluginChunkRelativePath,
-} from "../../packages/harness-adapter/scripts/build-plugin.mjs";
+  isPreinstalledHarnessPluginSharedChunk,
+  preinstalledHarnessPluginPaths,
+  validatePreinstalledHarnessPluginSharedChunks as validatePreinstalledHarnessPluginSharedChunksBase,
+} from "./harness-plugins-metadata.mjs";
+
+export { isPreinstalledHarnessPluginSharedChunk, preinstalledHarnessPluginPaths };
 
 const defaultRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -34,24 +38,6 @@ export function preinstalledHarnessPlugins(root = defaultRoot) {
     enabled: plugins.map(({ manifest }) => manifest.id),
   });
   return { plugins, configuration, allowedRuntimePackages: new Set(distribution.runtimePackages) };
-}
-
-export function preinstalledHarnessPluginPaths(prefix = "app/plugins") {
-  const { plugins } = preinstalledHarnessPlugins();
-  return [
-    `${prefix}/enabled.json`,
-    ...plugins.flatMap(({ manifest }) => [
-      `${prefix}/${manifest.id}/manifest.json`,
-      `${prefix}/${manifest.id}/plugin.mjs`,
-      ...(manifest.icon ? [path.posix.join(prefix, manifest.id, manifest.icon)] : []),
-    ]),
-  ].sort();
-}
-
-export function isPreinstalledHarnessPluginSharedChunk(relative, prefix = "app/plugins") {
-  const normalizedPrefix = `${prefix.replace(/\/+$/u, "")}/`;
-  if (!relative.startsWith(normalizedPrefix)) return false;
-  return isSharedPluginChunkRelativePath(relative.slice(normalizedPrefix.length));
 }
 
 export function relativeModuleSpecifiers(sourceText, filePath) {
@@ -85,76 +71,13 @@ export function relativeModuleSpecifiers(sourceText, filePath) {
 }
 
 /**
- * Verify that the `_shared/*.mjs` files present under `<prefix>` match the exact transitive
- * relative-import closure reachable from the preinstalled `<id>/plugin.mjs` entrypoints.
+ * Full TypeScript AST validation for `_shared/*.mjs` during the build stage.
  */
-export async function validatePreinstalledHarnessPluginSharedChunks({
-  rootDirectory,
-  actualFiles,
-  prefix = "app/plugins",
-  label = "release package",
-}) {
-  const normalizedPrefix = prefix.replace(/\/+$/u, "");
-  const sharedDirectoryPrefix = `${normalizedPrefix}/_shared/`;
-  const actualSet = new Set(actualFiles);
-  const { plugins } = preinstalledHarnessPlugins();
-  const queue = plugins.map(({ manifest }) => `${normalizedPrefix}/${manifest.id}/plugin.mjs`);
-  const visited = new Set();
-  const reachableSharedChunks = new Set();
-  const missingSharedChunks = new Set();
-
-  while (queue.length > 0) {
-    const current = queue.pop();
-    if (!current || visited.has(current)) continue;
-    visited.add(current);
-    const sourceText = await readFile(path.join(rootDirectory, ...current.split("/")), "utf8");
-    for (const specifier of relativeModuleSpecifiers(sourceText, current)) {
-      if (/[\\?#%]/u.test(specifier)) {
-        throw new Error(
-          `${label} plugin '${current}' has an invalid relative import: ${specifier}`,
-        );
-      }
-      const target = path.posix.normalize(path.posix.join(path.posix.dirname(current), specifier));
-      if (!target.startsWith(sharedDirectoryPrefix)) {
-        if (target === `${normalizedPrefix}/_shared` || target.startsWith("../")) {
-          throw new Error(
-            `${label} plugin '${current}' has an invalid relative import: ${specifier}`,
-          );
-        }
-        continue;
-      }
-      if (!isPreinstalledHarnessPluginSharedChunk(target, normalizedPrefix)) {
-        throw new Error(
-          `${label} plugin '${current}' references an invalid shared chunk: ${target}`,
-        );
-      }
-      if (!actualSet.has(target)) {
-        missingSharedChunks.add(target);
-        continue;
-      }
-      if (!reachableSharedChunks.has(target)) {
-        reachableSharedChunks.add(target);
-        queue.push(target);
-      }
-    }
-  }
-
-  if (missingSharedChunks.size > 0) {
-    throw new Error(
-      `${label} is missing referenced shared plugin chunks: ${[...missingSharedChunks].sort().join(", ")}`,
-    );
-  }
-
-  const unreferenced = actualFiles.filter(
-    (relative) =>
-      isPreinstalledHarnessPluginSharedChunk(relative, normalizedPrefix) &&
-      !reachableSharedChunks.has(relative),
-  );
-  if (unreferenced.length > 0) {
-    throw new Error(
-      `${label} contains unreferenced shared plugin chunks: ${unreferenced.sort().join(", ")}`,
-    );
-  }
+export async function validatePreinstalledHarnessPluginSharedChunks(options) {
+  return validatePreinstalledHarnessPluginSharedChunksBase({
+    ...options,
+    extractSpecifiers: relativeModuleSpecifiers,
+  });
 }
 
 /** outputDirectory is a generated build directory, never the user's plugin root. */

@@ -41,11 +41,49 @@ describe("workflow and form contracts", () => {
   it("builds both macOS targets on Apple Silicon runners", async () => {
     const workflow = await read(".github/workflows/release-packages.yml");
     expect(workflow).toMatch(
-      /- target: macos-arm64\s+runner: macos-26\s+rustTarget: aarch64-apple-darwin/u,
+      /- target: macos-arm64\s+runner: macos-15\s+rustTarget: aarch64-apple-darwin/u,
     );
     expect(workflow).toMatch(
-      /- target: macos-x64\s+runner: macos-26\s+rustTarget: x86_64-apple-darwin/u,
+      /- target: macos-x64\s+runner: macos-15\s+rustTarget: x86_64-apple-darwin/u,
     );
+  });
+
+  it("prebuilds shared JS once on Ubuntu and keeps package runners free of npm ci and npm cache", async () => {
+    const workflow = await read(".github/workflows/release-packages.yml");
+    const sharedJs = workflow.slice(
+      workflow.indexOf("  build-js-shared:"),
+      workflow.indexOf("  package:"),
+    );
+    const packageJob = workflow.slice(
+      workflow.indexOf("  package:"),
+      workflow.indexOf("  publish-npm:"),
+    );
+
+    expect(sharedJs).toContain("needs: prepare");
+    expect(sharedJs).toContain("runs-on: ubuntu-latest");
+    expect(sharedJs).toContain("cache: npm");
+    expect(sharedJs).toContain("npm ci");
+    expect(sharedJs).toContain(
+      "node scripts/release/build-shared-js.mjs --output build/shared-js --skip-prereqs",
+    );
+    expect(sharedJs).toContain("name: release-shared-js");
+    expect(sharedJs).not.toContain("npm install --global npm@");
+
+    expect(packageJob).toContain("needs: [prepare, build-js-shared]");
+    expect(packageJob).not.toContain("cache: npm");
+    expect(packageJob).not.toContain("npm ci");
+    expect(packageJob).not.toContain("npm install --global npm@");
+    expect(packageJob).not.toContain("npm run build:typescript");
+    expect(packageJob).toContain("if: runner.os != 'Linux'");
+    expect(packageJob).toContain(
+      "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3",
+    );
+    expect(packageJob).toContain("shared-key: release-${{ matrix.target }}");
+    expect(packageJob).toContain("save-if: ${{ github.ref == 'refs/heads/main' }}");
+    expect(packageJob).toContain("cache-on-failure: false");
+    expect(packageJob).toContain('HOMEBREW_NO_AUTO_UPDATE: "1"');
+    expect(packageJob).toContain("name: release-shared-js");
+    expect(packageJob.match(/--reuse-shared-js build\/shared-js/gu)).toHaveLength(4);
   });
 
   it("cancels superseded PR runs without cancelling main release evidence", async () => {
@@ -118,7 +156,7 @@ describe("workflow and form contracts", () => {
     const workflow = await read(".github/workflows/release-packages.yml");
     expect(workflow).not.toContain("ref: ${{ needs.prepare.outputs.tag }}");
     expect(workflow.match(/ref: \$\{\{ needs\.prepare\.outputs\.commit_sha \}\}/gu)).toHaveLength(
-      5,
+      6,
     );
     expect(
       workflow.match(/ref: \$\{\{ needs\.prepare\.outputs\.automation_sha \}\}/gu),

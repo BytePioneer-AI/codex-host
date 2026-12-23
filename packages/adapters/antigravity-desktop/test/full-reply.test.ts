@@ -191,6 +191,26 @@ it("retains multiple task follow-ups across streaming updates without duplicatin
   expect(await displayed()).toMatchObject([{ text: "report\n\nfirst result\n\nverified" }]);
 });
 
+it("expands the clipped final reply after the same background command was canceled", async () => {
+  const cancelled = {
+    ...notice,
+    content: notice.content
+      .replace("MESSAGE_PRIORITY_HIGH", "MESSAGE_PRIORITY_LOW")
+      .replace("finished with result:", "was canceled with result:"),
+  };
+  await log(transcript, input, background, cancelled, visible);
+  await log(
+    complete,
+    input,
+    background,
+    { ...cancelled, content: cancelled.content.replace("task-11", "task-20") },
+    full,
+  );
+  expect((await result(root, receipt, ""))?.reply).toBe(clipped);
+  await log(complete, input, background, cancelled, full);
+  expect((await result(root, receipt, ""))?.reply).toBe(full.content);
+});
+
 it("restores only public content from the matching marked answer without rewriting the receipt", async () => {
   expect((await result(root, receipt, ""))?.reply).toBe(clipped);
   await log(complete, input, notice, full);

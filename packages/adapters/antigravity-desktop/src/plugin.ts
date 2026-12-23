@@ -22,6 +22,7 @@ import {
 import { DesktopImport, resumeSource, transcriptLocator } from "./native-import.js";
 import { connect, sameDirectory, type Bridge, type DesktopTurn } from "./bridge.js";
 import { isId } from "./paths.js";
+import { readCredits } from "./quota.js";
 import { agentApiModelKey, DesktopModels } from "./model-catalog.js";
 import {
   projectTurn,
@@ -45,6 +46,7 @@ export class DesktopAdapter implements HarnessAdapter {
   readonly #sessions = new Set<DesktopSession>();
   readonly #inspections = new Map<string | undefined, Promise<HarnessInspection>>();
   #closed = false;
+  readonly #account = new AbortController();
 
   readonly sessionImport?: DesktopImport;
 
@@ -54,6 +56,18 @@ export class DesktopAdapter implements HarnessAdapter {
   ) {
     const home = this.#desktopHome();
     if (home.ok) this.sessionImport = new DesktopImport(home.value);
+  }
+
+  async inspectAccount() {
+    const home = this.#desktopHome();
+    if (!home.ok) return null;
+    try {
+      const bridge = await this.connectBridge(home.value);
+      const credits = await readCredits(bridge, this.#account.signal);
+      return credits ? { credits } : null;
+    } catch {
+      return null;
+    }
   }
 
   async installation(_action: "check" | "update"): Promise<HarnessInstallationState> {
@@ -264,7 +278,7 @@ export class DesktopAdapter implements HarnessAdapter {
       }
       if (ref) {
         turns = await bridge.history(ref.nativeSessionId, input.cwd, "align");
-        const keys = new Set(turns.map((turn) => turn.requestId));
+        const keys = new Set(turns.map((turn) => turn.legacyTurnKey ?? turn.requestId));
         if (
           input.kind === "resume" &&
           input.knownTurnRefs?.some(
@@ -295,6 +309,7 @@ export class DesktopAdapter implements HarnessAdapter {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.#account.abort();
     this.#inspections.clear();
     await this.sessionImport?.scope.close();
     await Promise.all([...this.#sessions].map((session) => session.close()));

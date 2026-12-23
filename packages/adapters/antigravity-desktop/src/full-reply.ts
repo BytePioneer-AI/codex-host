@@ -4,25 +4,23 @@ import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import type { Receipt } from "./bridge.js";
 import { dataRoot, transcriptPath } from "./paths.js";
-import { backgroundTask, peerHeader, turnInput } from "./transcript-step.js";
+import {
+  backgroundTask,
+  finalPlanner,
+  noTools,
+  peerHeader,
+  turnInput,
+  sameStepRevision,
+} from "./transcript-step.js";
 import { continuationNotice } from "./cancel.js";
 
 type Step = Record<string, unknown>;
 type Answer = Step & { content: string };
 
-function noTools(step: Step) {
-  return (
-    step.tool_calls === undefined || (Array.isArray(step.tool_calls) && !step.tool_calls.length)
-  );
-}
-
 function publicAnswer(step?: Step): step is Answer {
   return (
-    step?.type === "PLANNER_RESPONSE" &&
-    step.source === "MODEL" &&
-    step.status === "DONE" &&
-    !step.error &&
-    noTools(step) &&
+    !!step &&
+    finalPlanner(step) &&
     typeof step.created_at === "string" &&
     Number.isFinite(Date.parse(step.created_at)) &&
     typeof step.content === "string" &&
@@ -83,11 +81,7 @@ export class ReplyTail {
     const follows = this.#finishIndex >= 0 && index > this.#finishIndex;
     // Desktop can revise a DONE step, including its text and usage. Retain
     // the earlier reports, but don't publish a revision still streaming.
-    const updates =
-      last !== undefined &&
-      step.step_index === last.step_index &&
-      step.created_at === last.created_at &&
-      step.model === last.model;
+    const updates = last !== undefined && sameStepRevision(last, step);
     if (
       (follows || updates) &&
       step.type === "PLANNER_RESPONSE" &&

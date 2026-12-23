@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { boundTrajectory } from "../src/cancel.js";
+import { boundTrajectory, executorBoundary } from "../src/cancel.js";
 import { snapshotHistory } from "../src/native-import.js";
 import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
 import { canCancel, handleStop, recheckStop } from "../src/stop.js";
@@ -536,6 +536,9 @@ it.each(["owned", "unrelated"])(
         await recheckStop(home, receipt);
         expect(await boundTrajectory(home, id, requestId)).toMatchObject({ step: 6, inputStep: 0 });
       }
+      // A peer's unfinished command blocks dispatch without hiding the
+      // earlier answer that already has its own executor and receipt.
+      if (kind === "unrelated") expect(await executorBoundary(home, id)).toBeUndefined();
       expect(await snapshotHistory(home, id, "align")).toMatchObject([
         {
           requestId,

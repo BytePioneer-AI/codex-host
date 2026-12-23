@@ -3,23 +3,20 @@ import type {
   HostQuestionResponse,
   HostUsageRequest,
 } from "@codexhost/harness-adapter";
-import { createHash, randomUUID } from "node:crypto";
-import { stat, realpath, open } from "node:fs/promises";
-import { relative, isAbsolute } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { call, callAt, endpoint, failure, pipeBuild, pipeVersion } from "./pipe.js";
-import { continuationNotice } from "./cancel.js";
+import { randomUUID } from "node:crypto";
+import { isAbsolute, relative } from "node:path";
+import { desktopTransport } from "./desktop-transport.js";
+import { monitorTurn } from "./turn-monitor.js";
+import { failure } from "./pipe.js";
 import { finishBinding, recheckStop } from "./stop.js";
 import { storedSession, recoverThread, submission } from "./submission.js";
 import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
-import { toolNames } from "./tool-calls.js";
-import { isQuestionTool, type NativeQuestion } from "./native-questions.js";
-import { peerHeader, turnInput } from "./transcript-step.js";
-import { snapshotHistory, visibleHistory } from "./native-import.js";
-import { dataRoot, isId, transcriptPath } from "./paths.js";
+import { snapshotHistory } from "./native-import.js";
+import { dataRoot, isId } from "./paths.js";
 
 export type DesktopTurn = {
+  legacyTurnKey?: string;
   requestId: string;
   text: string;
   reply: string;
@@ -49,7 +46,7 @@ export type PendingQuestion = {
 };
 
 export interface Bridge {
-  ping(): Promise<Menu>;
+  ping(signal?: AbortSignal): Promise<Menu>;
   recoverThread?(): Promise<Receipt | undefined>;
   start(input: Start, signal: AbortSignal, turnId?: string): Promise<Receipt>;
   cancel(requestId: string, signal: AbortSignal): Promise<void>;
@@ -93,218 +90,6 @@ export async function conversation(
   return { cwd: data.cwd, turns: data.turns };
 }
 
-// Stop owns completion. Observe only tool names after this request's unique marker.
-// Process every line in order. Even a large append can contain the next request.
-function turnProgress(
-  home: string,
-  conversationId: string,
-  id: string,
-  notify?: (name: string) => void,
-) {
-  const path = transcriptPath(home, conversationId);
-  const freshTools = toolNames();
-  const seen = new Set<string>();
-  let offset = 0;
-  let inputStep: number | undefined;
-  let markerOffset = -1;
-  let cursor: { dev: number; ino: number; mtimeMs: number; tail: Buffer } | undefined;
-  let closed = false;
-  const marker = "[codexhost:" + id + "]";
-  const token = Buffer.from(marker);
-  async function observe(line: Buffer, next: number, terminated: boolean) {
-    let step;
-    try {
-      step = JSON.parse(line.toString("utf8"));
-    } catch {
-      // Retry an incomplete last line when the writer appends the rest.
-      if (terminated) offset = next;
-      return;
-    }
-    offset = next;
-    if (!Number.isSafeInteger(step?.step_index)) return;
-    const message = turnInput(step, conversationId, marker);
-    if (message === "request" || message === "boundary") {
-      if (inputStep !== undefined) {
-        const peer = peerHeader(step);
-        if (
-          !peer ||
-          !(await continuationNotice(home, conversationId, inputStep, step.step_index, peer))
-        )
-          closed = true;
-      } else if (message === "request") {
-        inputStep = step.step_index;
-        const index = line.indexOf(token);
-        markerOffset = index < 0 ? -1 : next - Number(terminated) - line.length + index;
-      }
-    }
-    if (inputStep === undefined || closed) return;
-    // Replaying a trimmed or replaced log must not extend the idle deadline.
-    const key = createHash("sha256").update(line).digest("hex");
-    if (seen.has(key)) return;
-    seen.add(key);
-    if (
-      notify &&
-      step?.type === "PLANNER_RESPONSE" &&
-      step.source === "MODEL" &&
-      Array.isArray(step.tool_calls)
-    ) {
-      for (const name of freshTools(step.step_index, step.tool_calls)) notify(name);
-    }
-    return true;
-  }
-  return async () => {
-    if (closed) return;
-    const current = await stat(path);
-    if (
-      cursor &&
-      current.size === offset &&
-      current.dev === cursor.dev &&
-      current.ino === cursor.ino &&
-      current.mtimeMs === cursor.mtimeMs
-    )
-      return;
-    if (relative(path, await realpath(path))) return;
-    const file = await open(path, "r");
-    let activity = false;
-    try {
-      const { dev, ino, size, mtimeMs } = await file.stat();
-      // A trim and append between polls can leave a longer file at the same inode.
-      const sample = async (position: number, length: number) => {
-        const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, position);
-        return buffer.subarray(0, bytesRead);
-      };
-      if (
-        !cursor ||
-        dev !== cursor.dev ||
-        ino !== cursor.ino ||
-        size <= offset ||
-        !cursor.tail.equals(await sample(offset - cursor.tail.length, cursor.tail.length)) ||
-        (inputStep !== undefined &&
-          (markerOffset < 0 || !token.equals(await sample(markerOffset, token.length))))
-      ) {
-        offset = 0;
-        inputStep = undefined;
-      }
-      if (size === offset) return;
-      cursor = undefined;
-      // Keep only the current line's byte fragments, including split UTF-8 sequences.
-      const parts: Buffer[] = [];
-      let start = offset;
-      while (start < size) {
-        const length = Math.min(64 * 1024, size - start);
-        const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, start);
-        if (!bytesRead) break;
-        const raw = buffer.subarray(0, bytesRead);
-        let from = 0;
-        while (from < bytesRead) {
-          const end = raw.indexOf(10, from);
-          parts.push(raw.subarray(from, end < 0 ? bytesRead : end));
-          from = end < 0 ? bytesRead : end + 1;
-          if (end < 0 && start + from < size) break;
-          if (
-            await observe(
-              parts.length === 1 ? parts[0]! : Buffer.concat(parts),
-              start + from,
-              end >= 0,
-            )
-          )
-            activity = true;
-          if (closed) return activity;
-          parts.length = 0;
-        }
-        start += bytesRead;
-      }
-      const length = Math.min(256, offset);
-      cursor = { dev, ino, mtimeMs, tail: await sample(offset - length, length) };
-    } finally {
-      await file.close();
-    }
-    return activity;
-  };
-}
-
-// A planner call is a hint. Only project the live, bound Hub question.
-// Keep polling while waiting so answers made in Desktop also dismiss the card.
-function watchQuestions(
-  root: string,
-  target: Receipt & { cwd: string },
-  signal: AbortSignal,
-  notify: (question: PendingQuestion | undefined) => void,
-) {
-  let shown: NativeQuestion | undefined;
-  let submitting = false;
-  let nextCheck = Infinity;
-  const accepted = new Set<string>();
-  const matches = (value: Receipt) =>
-    value?.requestId === target.requestId && value.conversationId === target.conversationId;
-
-  return {
-    observe(name: string) {
-      if (isQuestionTool(name)) nextCheck = 0;
-    },
-    async poll() {
-      if (submitting || Date.now() < nextCheck) return false;
-      nextCheck = Date.now() + 2000;
-      const previous = shown;
-      const reply = (await call(root, "/question", target, signal).catch(() => undefined)) as
-        (Receipt & { question?: NativeQuestion }) | undefined;
-      if (!reply || !matches(reply) || signal.aborted || submitting || previous !== shown)
-        return false;
-      const current = reply.question;
-      if (!current) {
-        // The native index can briefly lag the transcript. Keep a slow
-        // fallback probe even if the same call won't be logged again.
-        if (shown || accepted.size) nextCheck = Date.now() + 15_000;
-        if (shown) {
-          shown = undefined;
-          notify(undefined);
-          return true;
-        }
-        return false;
-      }
-      const { trajectoryId, stepIndex, fingerprint, questions } = current;
-      const key = trajectoryId + ":" + stepIndex + ":" + fingerprint;
-      if (accepted.has(key)) return false;
-      if (
-        shown?.stepIndex === stepIndex &&
-        shown.trajectoryId === trajectoryId &&
-        shown.fingerprint === fingerprint
-      )
-        return true;
-      shown = current;
-      notify({
-        stepIndex,
-        questions,
-        async respond(response) {
-          if (signal.aborted || submitting || shown !== current) throw failure("invalidState");
-          submitting = true;
-          try {
-            const ack = (await call(
-              root,
-              "/answer",
-              {
-                ...target,
-                expected: { trajectoryId, stepIndex, fingerprint },
-                response,
-              },
-              signal,
-            )) as Receipt;
-            if (!matches(ack)) throw failure("protocolError");
-            accepted.add(key);
-          } finally {
-            // The Host consumes a card on submit. On failure, re-read before
-            // offering a fresh card. Never retry the user's answer automatically.
-            shown = undefined;
-            submitting = false;
-            nextCheck = 0;
-          }
-        },
-      });
-      return true;
-    },
-  };
-}
-
 export async function connect(
   home: string,
   cwd?: string,
@@ -313,32 +98,7 @@ export async function connect(
 ): Promise<Bridge> {
   const root = dataRoot(home);
   const live = new Map<string, { conversationId: string; text: string; cwd: string }>();
-  let verified: string | undefined;
-  async function verify(key: string, signal?: AbortSignal) {
-    const ping = (await callAt(key, "/ping", { cwd, importedId }, signal)) as {
-      version?: number;
-      build?: string;
-      menu?: Menu;
-    };
-    if (!Number.isSafeInteger(ping?.version)) throw failure("protocolError");
-    if (ping.version !== pipeVersion || ping.build !== pipeBuild) {
-      const build =
-        typeof ping.build === "string" && /^\d+\.\d+\.\d+$/u.test(ping.build)
-          ? ping.build
-          : "unknown";
-      throw Object.assign(
-        new Error(
-          `CodexHost Desktop Sidecar is running protocol v${ping.version}, build ${build}. ` +
-            `The Host expects v${pipeVersion}, build ${pipeBuild}. ` +
-            "Install matching files, restart CodexHost Desktop in Antigravity Desktop's Sidecars settings, then restart CodexHost.",
-        ),
-        { code: "configurationRequired" },
-      );
-    }
-    if (!ping.menu?.rows?.length) throw failure("protocolError");
-    verified = key;
-    return ping.menu;
-  }
+  const { control, ping } = desktopTransport(root, cwd, importedId);
   return {
     async recoverThread() {
       if (!threadId || !cwd || importedId) return;
@@ -346,9 +106,7 @@ export async function connect(
       if (found) await finishBinding(home, found.requestId, found.conversationId);
       return found;
     },
-    async ping() {
-      return verify(await endpoint(root));
-    },
+    ping,
     async start(input, signal, turnId: string = randomUUID()) {
       const entry = submission(home, input, turnId, threadId);
       const recover = async () => {
@@ -366,11 +124,7 @@ export async function connect(
           ...(importedId && importedId === input.conversationId ? { imported: true } : {}),
         };
         try {
-          // A Sidecar restart rotates the endpoint. Verify and submit on
-          // the same launch, never replay a request across a pipe change.
-          const key = await endpoint(root);
-          if (key !== verified) await verify(key, signal);
-          receipt = (await callAt(key, "/start", payload, signal)) as Receipt;
+          receipt = (await control("/start", payload, signal)) as Receipt;
         } catch (cause) {
           if (signal.aborted) throw cause;
           receipt = await recover();
@@ -395,8 +149,7 @@ export async function connect(
       const active = live.get(requestId);
       if (!active) throw failure("invalidState");
       const { conversationId, cwd } = active;
-      const ack = (await call(
-        root,
+      const ack = (await control(
         "/cancel",
         { conversationId, requestId, cwd },
         signal,
@@ -408,41 +161,14 @@ export async function connect(
       const active = live.get(requestId);
       if (!active) throw failure("invalidState");
       try {
-        const receipt = { requestId, conversationId: active.conversationId };
-        const questions =
-          onQuestion && watchQuestions(root, { ...receipt, cwd: active.cwd }, signal, onQuestion);
-        const progress = turnProgress(home, active.conversationId, requestId, (name) => {
-          questions?.observe(name);
-          onTool?.(name);
-        });
-        const idleTimeout = 30 * 60_000;
-        let deadline = Date.now() + idleTimeout;
-        let nextNativeCheck = 0;
-        for (;;) {
-          signal.throwIfAborted();
-          // A missing Stop needs independent SQLite evidence. Keep the fast
-          // receipt and Hook checks responsive without opening SQLite every poll.
-          const checkNative = Date.now() >= nextNativeCheck;
-          if (checkNative) nextNativeCheck = Date.now() + 2000;
-          await recheckStop(home, receipt, checkNative);
-          const turn = await result(root, receipt, active.text);
-          if (turn) {
-            if (onTool) await progress().catch(() => false);
-            const visible = await visibleHistory(home, active.conversationId).catch(() => []);
-            const native = visible.find((item) => item.requestId === requestId);
-            return native ? { ...native, ...turn } : turn;
-          }
-          if (await progress().catch(() => false)) deadline = Date.now() + idleTimeout;
-          if (await questions?.poll()) deadline = Date.now() + idleTimeout;
-          if (Date.now() >= deadline)
-            throw Object.assign(
-              new Error(
-                "No Desktop progress for 30 minutes. Reopen this thread after the App finishes. Do not resend the request.",
-              ),
-              { code: "unavailable", waitExpired: true },
-            );
-          await delay(300, undefined, { signal });
-        }
+        return await monitorTurn(
+          home,
+          control,
+          { requestId, ...active },
+          signal,
+          onTool,
+          onQuestion,
+        );
       } finally {
         live.delete(requestId);
       }

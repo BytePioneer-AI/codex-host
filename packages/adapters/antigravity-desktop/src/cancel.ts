@@ -1,21 +1,53 @@
-import { lstat, realpath, stat } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { dataRoot, isId } from "./paths.js";
+import { nativeActivity } from "./native-activity.js";
 import { metadataFields } from "./desktop-fields.js";
 import { hasBlockingWork, spawnedHere } from "./native-tools.js";
 import { call } from "./pipe.js";
 import { withConversation } from "./native-acceptance.js";
 import { turnInput } from "./transcript-step.js";
+import { confirmedMessage, systemMessage } from "./native-messages.js";
+
+// Older schemas can expose status without the metadata needed to
+// distinguish a detached daemon from an ordinary running command.
+function blocksTurn(db: DatabaseSync, id: string) {
+  const columns = new Set(
+    db
+      .prepare("PRAGMA table_info(steps)")
+      .all()
+      .map((c) => c.name),
+  );
+  if (!columns.has("status")) return false;
+  if (columns.has("metadata")) return hasBlockingWork(db, id);
+  return !!db
+    .prepare("SELECT 1 FROM steps WHERE status IS NULL OR status NOT IN (3,6,7) LIMIT 1")
+    .get();
+}
 
 export function executorBoundary(home: string, conversationId: string) {
   return withConversation(home, conversationId, (db) => {
-    const index = db
-      .prepare("SELECT coalesce(max(idx), -1) AS last FROM executor_metadata")
-      .get()?.last;
-    return typeof index === "number" && Number.isSafeInteger(index) && index >= -1
-      ? index
-      : undefined;
+    db.exec("BEGIN");
+    if (blocksTurn(db, conversationId)) return;
+    const row = db
+      .prepare(
+        "SELECT idx, data IS NULL AS legacy,CASE WHEN length(data)<=1048576 THEN data END AS data FROM executor_metadata ORDER BY idx DESC LIMIT 1",
+      )
+      .get();
+    if (!row) return -1;
+    const index = row.idx;
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) return;
+    // A new executor can appear before both the transcript and the summary.
+    // Older installations persisted only its index.
+    if (!row.legacy) {
+      if (!(row.data instanceof Uint8Array)) return;
+      const end = termination(row.data);
+      if (!end?.reason) return;
+      const tail = db.prepare("SELECT max(idx) AS last FROM steps").get()?.last;
+      if (typeof tail === "number" && tail > end.lastStep) return;
+    }
+    return index;
   });
 }
 
@@ -24,44 +56,6 @@ export function termination(data: Uint8Array) {
   const reason = fields?.get(1);
   const lastStep = fields?.get(3);
   if (lastStep !== undefined) return { reason, lastStep };
-}
-
-export function systemMessage(payload: Uint8Array) {
-  const system = metadataFields(payload, [114], true)?.get(114);
-  const fields = system && metadataFields(system, [1, 3, 4], true);
-  if (!fields) return;
-  const kind = fields.get(3);
-  const envelope = fields.get(4);
-  const address = envelope && metadataFields(envelope, [2, 3], true);
-  const sender = address?.get(3);
-  const recipient = address?.get(2);
-  return {
-    message: fields.get(1),
-    system: !kind && !!sender && Buffer.from(sender).equals(Buffer.from("system")),
-    sender: sender && Buffer.from(sender).toString("utf8"),
-    recipient: recipient && Buffer.from(recipient).toString("utf8"),
-    peer: !!kind && Buffer.from(kind).equals(Buffer.from("agent_message")),
-    task: !!kind && Buffer.from(kind).equals(Buffer.from("task_notification")),
-  };
-}
-
-// Match the native event type and the same header as the transcript.
-// The visible body can be truncated. Quoted text in other fields is irrelevant.
-function confirmedMessage(db: DatabaseSync, step: number, header: string) {
-  const row = db
-    .prepare(
-      "SELECT metadata, step_payload FROM steps WHERE idx = ? AND step_type = 101 AND status = 3 " +
-        "AND length(metadata) <= 1048576 AND length(step_payload) <= 1048576",
-    )
-    .get(step);
-  if (
-    !(row?.metadata instanceof Uint8Array) ||
-    metadataFields(row.metadata, [3])?.get(3) !== 5 ||
-    !(row.step_payload instanceof Uint8Array)
-  )
-    return;
-  const event = systemMessage(row.step_payload);
-  if (event?.message && Buffer.from(event.message).indexOf(header) === 0) return event;
 }
 
 function confirmedPeer(db: DatabaseSync, step: number, header: string) {
@@ -266,31 +260,15 @@ export async function latestInput(
 }
 
 async function idleAt(home: string, id: string, step: number) {
-  const path = join(home, ".gemini", "antigravity", "conversation_summaries.db");
-  if (relative(path, await realpath(path)) || !(await stat(path)).isFile()) return false;
-  const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    const row = db
-      .prepare(
-        "SELECT status, not_fully_idle, step_count FROM conversation_summaries WHERE conversation_id = ?",
-      )
-      .get(id);
-    if (!row) {
-      // A fullyIdle Stop still needs a current independent idle check.
-      const status = (await call(dataRoot(home), "/idle", { conversationId: id, step })) as {
-        idle?: boolean;
-      };
-      return status?.idle === true;
-    }
-    return (
-      row.status === "CASCADE_RUN_STATUS_IDLE" &&
-      row.not_fully_idle === 0 &&
-      row.step_count === step + 1
-    );
-  } finally {
-    db.close();
+  const activity = await nativeActivity(home, id);
+  if (activity === "missing") {
+    // A fullyIdle Stop still needs a current independent idle check.
+    const status = (await call(dataRoot(home), "/idle", { conversationId: id, step })) as {
+      idle?: boolean;
+    };
+    return status?.idle === true;
   }
+  return typeof activity === "object" && activity.count === step + 1;
 }
 
 // App turns have no Host marker. Only split at a peer if Desktop records
@@ -360,6 +338,9 @@ export async function executorConfirms(
   if (before === undefined)
     return reason === "normal" && nextInput === undefined && transcriptOnly(home, conversationId);
   const confirmed = await withConversation(home, conversationId, (db) => {
+    db.exec("BEGIN");
+    if (reason === "normal" && nextInput === undefined && blocksTurn(db, conversationId))
+      return false;
     // Desktop stores numeric step types: USER_INPUT (14), SYSTEM_MESSAGE
     // (101), PLANNER_RESPONSE (15). The database can lead the visible log.
     const rows = db

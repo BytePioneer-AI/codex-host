@@ -4,15 +4,30 @@ import { request } from "node:http";
 import { agentApiModelKey } from "./model-catalog.js";
 import { isModelId } from "./paths.js";
 import { skillItems, type ConversationMetadata } from "./skills.js";
+import { modelQuota, type ModelQuota } from "./quota.js";
 
-export type Row = { base: string; label: string; id: string; level?: string; effort?: string };
-export type Menu = { partial?: true; rows: Row[]; selected?: string; defaultPlanner?: string };
+export type Row = {
+  base: string;
+  label: string;
+  id: string;
+  level?: string;
+  effort?: string;
+};
+export type Menu = {
+  partial?: true;
+  rows: Row[];
+  selected?: string;
+  defaultPlanner?: string;
+  quotas?: ModelQuota[];
+  selectedQuota?: string;
+};
 type Roles = { orchestrators: string[]; executors: string[] };
 type Config = {
   clientModelConfigs: {
     modelId: string;
     label: string;
     disabled?: boolean;
+    quotaInfo?: { remainingFraction?: unknown; resetTime?: unknown };
     modelOrAlias?: { model: string };
   }[];
   clientModelSorts?: { groups: { modelLabels: string[] }[] }[];
@@ -218,6 +233,15 @@ export async function readMenu(home: string, call: HubCall) {
     seen.add(base);
   }
   if (!rows.length) throw new Error("Desktop model list unavailable.");
+  // The picker collapses coordinators into one entry, but Desktop can
+  // publish distinct allowances for the individual coordinator models.
+  const quotas = configs.flatMap((c) => {
+    const quota = modelQuota(c.label, c.quotaInfo);
+    if (!quota) return [];
+    return [
+      { ...quota, id: c.modelId, ...(coordinator === c ? { coordinator: true as const } : {}) },
+    ];
+  });
   const state = await readFile(
     join(home, ".gemini", "antigravity", "antigravity_state.pbtxt"),
     "utf8",
@@ -226,6 +250,7 @@ export async function readMenu(home: string, call: HubCall) {
   const selected = last ? configs.find((c) => c.modelOrAlias?.model === last)?.modelId : undefined;
   const menu: Menu = {
     rows,
+    ...(quotas.length ? { quotas, ...(selected ? { selectedQuota: selected } : {}) } : {}),
     ...(coordinator && !defaultPlanner ? { partial: true } : {}),
     ...(defaultPlanner ? { defaultPlanner } : {}),
     ...(selected

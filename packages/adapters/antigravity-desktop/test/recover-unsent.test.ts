@@ -153,6 +153,12 @@ it("releases the first imported follow-up only with its original workspace and i
       expect(run().status).toBe(1);
       writeFileSync(start, original);
       const token = preview();
+      index.exec(
+        "CREATE TEMP TABLE original AS SELECT * FROM conversation_summaries; DELETE FROM conversation_summaries",
+      );
+      expect(run("--confirm-unsent", token).status).toBe(1);
+      expect(existsSync(start) && existsSync(pending)).toBe(true);
+      index.exec("INSERT INTO conversation_summaries SELECT * FROM original");
       change.run(JSON.stringify([pathToFileURL(dirname(home)).href]));
       expect(run("--confirm-unsent", token).status).toBe(1);
       change.run(JSON.stringify([pathToFileURL(home).href]));

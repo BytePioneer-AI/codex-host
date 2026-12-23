@@ -93,6 +93,12 @@ function recheck() {
   return recheckStop(home, { requestId, conversationId });
 }
 
+const field = (n: number, value: Buffer | string) => {
+  const bytes = Buffer.from(value);
+  const encode = (i: number): number[] => (i < 128 ? [i] : [128 | (i & 127), ...encode(i >>> 7)]);
+  return Buffer.concat([Buffer.from([...encode(8 * n + 2), ...encode(bytes.length)]), bytes]);
+};
+
 it("recovers only the server restart cancellation of the same failed request without a Stop", async () => {
   const base = join(home, ".gemini", "antigravity");
   await mkdir(join(base, "conversations"), { recursive: true });
@@ -126,11 +132,6 @@ it("recovers only the server restart cancellation of the same failed request wit
     content: "<SYSTEM_MESSAGE>\n" + message + "\n</SYSTEM_MESSAGE>",
   };
   const before = { ...model, step_index: 2 };
-  const field = (n: number, value: Buffer | string) => {
-    const bytes = Buffer.from(value);
-    const encode = (i: number): number[] => (i < 128 ? [i] : [128 | (i & 127), ...encode(i >>> 7)]);
-    return Buffer.concat([Buffer.from([...encode(8 * n + 2), ...encode(bytes.length)]), bytes]);
-  };
   try {
     await bind({ afterLines: 1, afterStep: 2, executorBoundary: 1 });
     db.exec(
@@ -208,6 +209,265 @@ it("recovers only the server restart cancellation of the same failed request wit
     index.close();
   }
 });
+
+it.each([
+  "first",
+  "follow-up",
+  "background",
+  "cancelled command",
+  "revised reply",
+  "SDK tail",
+  "completed tool",
+  "daemon",
+  "daemon progress",
+  "daemon progress with Hook",
+])(
+  "recovers a lost normal Stop on a %s only from its own idle, tool-free final answer",
+  async (kind) => {
+    const base = join(home, ".gemini", "antigravity");
+    await mkdir(join(base, "conversations"), { recursive: true });
+    const db = new DatabaseSync(join(base, "conversations", conversationId + ".db"));
+    const index = new DatabaseSync(join(base, "conversation_summaries.db"));
+    try {
+      const earlier = kind === "first" ? { type: "CHECKPOINT", source: "SYSTEM" } : model;
+      await bind(
+        kind === "first" ? { afterLines: 0 } : { afterLines: 1, afterStep: 0, executorBoundary: 0 },
+      );
+      const reply = { ...model, content: "public answer", thinking: "private" };
+      const tool = { type: "GENERIC", source: "MODEL" };
+      const task = { ...model, tool_calls: [{ name: "run_command" }] };
+      const save = (last: object, ...rest: object[]) =>
+        steps(earlier, input, task, tool, last, ...rest);
+      const defer = async () => {
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+      };
+      db.exec(
+        "CREATE TABLE trajectory_meta(cascade_id); CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY,data); " +
+          "CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type,status,metadata,step_payload); " +
+          "INSERT INTO steps VALUES(2,15,3,NULL,NULL),(3,132,2,NULL,NULL),(4,15,3,NULL,NULL)",
+      );
+      db.prepare("INSERT INTO trajectory_meta VALUES (?)").run(conversationId);
+      if (kind !== "first") db.exec("INSERT INTO executor_metadata VALUES(0,X'08041800')");
+      db.exec("INSERT INTO executor_metadata VALUES(1,X'08041804')");
+      const request = Buffer.from("ask\n" + marker);
+      db.prepare("INSERT INTO steps VALUES (1,14,3,X'1804',?)").run(
+        Buffer.concat([Buffer.from([154, 1, request.length + 2, 18, request.length]), request]),
+      );
+      index.exec(
+        "CREATE TABLE conversation_summaries(conversation_id,status,not_fully_idle,step_count,killed,parent_conversation_id,last_user_input_step_index)",
+      );
+      index
+        .prepare(
+          "INSERT INTO conversation_summaries VALUES (?,'CASCADE_RUN_STATUS_IDLE',0,5,0,NULL,1)",
+        )
+        .run(conversationId);
+      await save(reply);
+      await defer();
+      db.exec("UPDATE steps SET status=3 WHERE idx=3");
+      index
+        .prepare(
+          "INSERT INTO conversation_summaries VALUES (?,'CASCADE_RUN_STATUS_RUNNING',1,2,0,?,0)",
+        )
+        .run(randomUUID(), conversationId);
+      await defer();
+      index.exec("DELETE FROM conversation_summaries WHERE parent_conversation_id IS NOT NULL");
+      db.exec("UPDATE executor_metadata SET data=X'1804' WHERE idx=1");
+      await defer();
+      db.exec(
+        "UPDATE executor_metadata SET data=X'08041804' WHERE idx=1;INSERT INTO steps VALUES(5,14,3,NULL,NULL)",
+      );
+      await defer();
+      db.exec("DELETE FROM steps WHERE idx=5");
+      await save({ ...reply, tool_calls: [{ name: "ask_question" }] });
+      await defer();
+      for (const invalid of [
+        { ...reply, status: "RUNNING" },
+        { ...reply, error: "transient" },
+        { ...reply, content: " " },
+        { ...reply, tool_calls: "unknown" },
+        { ...reply, source: "SYSTEM" },
+      ]) {
+        await save(invalid);
+        await defer();
+      }
+      await save(reply);
+      db.exec("UPDATE steps SET status=7 WHERE idx=4");
+      await defer();
+      db.exec("UPDATE steps SET status=3 WHERE idx=4");
+      await steps(earlier, input, task, { ...tool, status: "RUNNING" }, reply);
+      await defer();
+      await steps(earlier, input, task, { ...tool, status: "UNRECOGNIZED" }, reply);
+      await defer();
+      await save(reply, { ...input, content: "another request" });
+      await defer();
+      await save(reply, taskNotice(3, false));
+      await defer();
+      await save(reply, { ...input, step_index: 1 });
+      await defer();
+      await steps(earlier, { ...input, content: "other\n" + marker }, task, tool, reply);
+      await defer();
+      if (kind === "background" || kind === "cancelled command") {
+        const update = kind === "background" ? taskNotice(3, true) : cancellationNotice(3);
+        const payload = (sender: string) =>
+          field(
+            114,
+            Buffer.concat([
+              field(1, update.content.split("\n")[1]!),
+              field(3, "task_notification"),
+              field(4, Buffer.concat([field(2, conversationId), field(3, sender)])),
+            ]),
+          );
+        db.exec(
+          "UPDATE executor_metadata SET data=X'08081805' WHERE idx=1;UPDATE steps SET idx=5 WHERE idx=4",
+        );
+        index.exec("UPDATE conversation_summaries SET step_count=6");
+        db.prepare("INSERT INTO steps VALUES(4,101,3,X'1805',?)").run(
+          payload(randomUUID() + "/task-3"),
+        );
+        await save(update, reply);
+        await defer();
+        db.prepare("UPDATE steps SET step_payload=? WHERE idx=4").run(
+          payload(conversationId + "/task-3"),
+        );
+        await save(taskNotice(3, false), reply);
+        await defer();
+        // A same-numbered notification cannot finish a non-placeholder tool.
+        await steps(
+          earlier,
+          input,
+          task,
+          { ...tool, type: "RUN_COMMAND", status: "RUNNING" },
+          update,
+          reply,
+        );
+        await defer();
+        if (kind === "cancelled command") {
+          await save(update, reply);
+          await defer();
+          db.prepare("UPDATE steps SET status=6, step_payload=? WHERE idx=3").run(
+            field(148, field(1, conversationId + "/task-3")),
+          );
+          await save(taskNotice(3, true), reply);
+          await defer();
+        }
+        await save(update, reply);
+      } else if (kind === "completed tool") {
+        const started = {
+          ...tool,
+          step_index: 3,
+          status: "WAITING",
+          created_at: "2026-01-01T00:00:01Z",
+        };
+        const done = { ...started, status: "DONE" };
+        const final = { ...reply, step_index: 4 };
+        await steps(earlier, input, task, started, { ...done, type: "OTHER" }, final);
+        await defer();
+        await steps(earlier, input, task, started, done, final);
+      } else if (kind.startsWith("daemon")) {
+        const name = conversationId + "/task-3";
+        const command = {
+          ...tool,
+          status: "RUNNING",
+          content: "Tool is running as a background task with task id: " + name,
+        };
+        const args = field(
+          4,
+          Buffer.concat([field(2, "run_command"), field(3, '{"IsDaemon":true}')]),
+        );
+        db.prepare("UPDATE steps SET status=2, metadata=?, step_payload=? WHERE idx=3").run(
+          Buffer.concat([Buffer.from([24, 2]), args]),
+          field(148, field(1, name)),
+        );
+        const markDaemon = () =>
+          db
+            .prepare("UPDATE steps SET step_payload=? WHERE idx=3")
+            .run(field(148, Buffer.concat([field(1, name), Buffer.from([48, 1])])));
+        if (kind === "daemon") {
+          await steps(earlier, input, task, command, reply);
+          await defer();
+          markDaemon();
+        } else {
+          const progress = taskNotice(3, false);
+          const event = (to: string) =>
+            field(
+              114,
+              Buffer.concat([
+                field(1, progress.content.split("\n")[1]!),
+                field(3, "task_notification"),
+                field(4, Buffer.concat([field(2, to), field(3, name)])),
+              ]),
+            );
+          db.exec(
+            "UPDATE executor_metadata SET data=X'08041805' WHERE idx=1;UPDATE steps SET idx=5 WHERE idx=4",
+          );
+          index.exec("UPDATE conversation_summaries SET step_count=6");
+          db.prepare("INSERT INTO steps VALUES(4,101,3,X'1805',?)").run(event(conversationId));
+          await steps(earlier, input, task, command, progress, reply);
+          if (kind.endsWith("Hook")) await stop({ lastUserInput: input.content });
+          await defer();
+          expect((await readdir(dirname(pending))).some((n) => n.endsWith(".normal.stop"))).toBe(
+            kind.endsWith("Hook"),
+          );
+          markDaemon();
+          db.prepare("UPDATE steps SET step_payload=? WHERE idx=4").run(event(randomUUID()));
+          await defer();
+          db.prepare("UPDATE steps SET step_payload=? WHERE idx=4").run(event(conversationId));
+          await steps(earlier, input, task, { ...command, type: "RUN_COMMAND" }, progress, reply);
+          await defer();
+          // The same progress event must also let a manual App turn settle.
+          await steps(earlier, { ...input, content: "manual" }, task, command, progress, reply);
+          const client = await connect(home, home, conversationId);
+          expect(await client.history(conversationId, home, "align")).toMatchObject([
+            { text: "manual", reply: reply.content },
+          ]);
+          await steps(earlier, input, task, command, progress, reply);
+        }
+      } else if (kind === "revised reply") {
+        const final = {
+          ...reply,
+          step_index: 4,
+          created_at: "2026-01-01T00:00:03Z",
+          model: "example",
+        };
+        const old = { ...final, content: "superseded" };
+        const stream = { ...old, status: "RUNNING" };
+        for (const revision of [
+          stream,
+          { ...final, model: "other" },
+          { ...final, created_at: "2026-01-01T00:00:04Z" },
+          { ...final, tool_calls: [{ name: "ask_question" }] },
+        ]) {
+          await save(old, revision);
+          await defer();
+        }
+        await save(old, stream, final);
+      } else if (kind === "SDK tail") {
+        const reminder = { type: "SYSTEM_MESSAGE", source: "SYSTEM_SDK", content: "format" };
+        db.exec(
+          "UPDATE executor_metadata SET data=X'08041805' WHERE idx=1; INSERT INTO steps VALUES(5,101,3,X'1805','format')",
+        );
+        index.exec("UPDATE conversation_summaries SET step_count=6");
+        await save(reply, reminder);
+        await defer();
+        db.exec("UPDATE steps SET metadata=X'1806', step_payload='[codexhost:other]' WHERE idx=5");
+        await defer();
+        db.exec("UPDATE steps SET step_payload='format' WHERE idx=5");
+      } else await save(reply);
+      await Promise.all([recheck(), recheck()]);
+      expect(await result()).toEqual({
+        conversationId,
+        requestId,
+        status: "succeeded",
+        reply: reply.content,
+      });
+      expect(await readdir(dirname(pending))).toEqual([]);
+    } finally {
+      index.close();
+      db.close();
+    }
+  },
+);
 
 it("recovers a lost cancellation Hook only after the same native invocation is fully idle", async () => {
   const base = join(home, ".gemini", "antigravity");
@@ -297,6 +557,90 @@ function taskNotice(index: number, done: boolean, id: string = conversationId) {
     content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T01:02:03Z sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=${content}\n</SYSTEM_MESSAGE>`,
   };
 }
+
+function cancellationNotice(index: number, id = conversationId) {
+  const task = taskNotice(index, true, id);
+  return {
+    ...task,
+    content: task.content
+      .replace("MESSAGE_PRIORITY_HIGH", "MESSAGE_PRIORITY_LOW")
+      .replace("finished with result:", "was canceled with result:"),
+  };
+}
+
+it("keeps the final answer after a native low-priority task cancellation inside a normal Stop", async () => {
+  const folder = join(home, ".gemini", "antigravity");
+  await mkdir(join(folder, "conversations"), { recursive: true });
+  const db = new DatabaseSync(join(folder, "conversations", conversationId + ".db"));
+  const index = new DatabaseSync(join(folder, "conversation_summaries.db"));
+  try {
+    await bind({ afterLines: 1, afterStep: 0, executorBoundary: 0 });
+    const sender = conversationId + "/task-2";
+    const command = {
+      type: "GENERIC",
+      source: "MODEL",
+      status: "RUNNING",
+      content: "Tool is running as a background task with task id: " + sender,
+    };
+    const notice = cancellationNotice(2);
+    const body = notice.content.split("\n")[1]!;
+    const event = (recipient: string) =>
+      field(
+        114,
+        Buffer.concat([
+          field(1, body),
+          field(3, "task_notification"),
+          field(4, Buffer.concat([field(2, recipient), field(3, sender)])),
+        ]),
+      );
+    db.exec(
+      "CREATE TABLE trajectory_meta(cascade_id); CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY,data); CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type,status,metadata,step_payload); INSERT INTO executor_metadata VALUES(0,X'08041800'),(1,X'08041803'),(2,X'08041805'); INSERT INTO steps VALUES(3,15,3,NULL,NULL),(5,15,3,NULL,NULL)",
+    );
+    db.prepare("INSERT INTO trajectory_meta VALUES (?)").run(conversationId);
+    db.prepare(
+      "INSERT INTO steps VALUES(1,14,3,X'1804',?),(2,132,6,NULL,?),(4,101,3,X'1805',?)",
+    ).run(Buffer.from(marker), field(148, field(1, sender)), event(randomUUID()));
+    index.exec(
+      "CREATE TABLE conversation_summaries(conversation_id,status,not_fully_idle,step_count)",
+    );
+    index
+      .prepare("INSERT INTO conversation_summaries VALUES(?,'CASCADE_RUN_STATUS_IDLE',0,6)")
+      .run(conversationId);
+    const log = (update: object) =>
+      steps(model, input, command, { ...model, content: "before cancel" }, update, model);
+    await log(notice);
+    await stop({ lastUserInput: input.content });
+    expect(await readdir(completed)).toEqual([]);
+    const imported = await connect(home, home, conversationId);
+    await expect(imported.history(conversationId, home, "align")).rejects.toMatchObject({
+      code: "sessionBusy",
+    });
+    db.prepare("UPDATE steps SET step_payload=? WHERE idx=4").run(event(conversationId));
+    for (const bad of [
+      cancellationNotice(2, randomUUID()),
+      { ...notice, content: notice.content.replace('task-2" was', 'task-9" was') },
+      { ...notice, content: notice.content.replace("was canceled", "finished") },
+      { ...notice, content: notice.content.replace("OK", "[codexhost:" + randomUUID() + "]") },
+    ]) {
+      await log(bad);
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+    }
+    await log({
+      ...notice,
+      content: "The following is a <SYSTEM_MESSAGE> from the system.\n\n" + notice.content,
+    });
+    await Promise.all([recheck(), recheck()]);
+    expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+    expect(await imported.history(conversationId, home, "align")).toMatchObject([
+      { requestId, status: "succeeded", reply: "answer" },
+    ]);
+    expect(await readdir(dirname(pending))).toEqual([]);
+  } finally {
+    db.close();
+    index.close();
+  }
+});
 
 const running = { type: "GENERIC", source: "MODEL", status: "RUNNING" };
 
@@ -418,11 +762,15 @@ it.each(["pending", "temp"])(
   },
 );
 
-it("retries only the follow-up planner confirmed by the live transcript-only Stop", async () => {
+async function failTranscriptPublication() {
   await bind({ afterLines: 1 });
   await steps(model, input, model);
   vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error("Busy"), { code: "EBUSY" }));
   await expect(stop()).rejects.toMatchObject({ code: "EBUSY" });
+}
+
+it("retries only the follow-up planner confirmed by the live transcript-only Stop", async () => {
+  await failTranscriptPublication();
   await steps(model, input, { ...model, content: "replaced" });
   await recheck();
   expect(await readdir(completed)).toEqual([]);
@@ -435,7 +783,48 @@ it("retries only the follow-up planner confirmed by the live transcript-only Sto
   expect(await readdir(dirname(pending))).toEqual([]);
 });
 
+it("retries the verified transcript-only answer after an adjacent App input", async () => {
+  await failTranscriptPublication();
+  const next = [
+    { ...input, content: "new request" },
+    { ...model, content: "new reply" },
+  ];
+
+  await steps(model, input, { ...model, content: "other" }, ...next);
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
+  await steps(model, input, model, { ...input, step_index: 0, content: "restarted" }, next[1]!);
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
+  for (const boundary of [
+    input,
+    { ...input, content: "quoted\n" + marker + "\nmore" },
+    { ...input, content: "new", step_index: 7 },
+    {
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      content: "[Message] sender=peer priority=MESSAGE_PRIORITY_HIGH content=new",
+    },
+  ]) {
+    await steps(model, input, model, boundary, next[1]!);
+    await recheck();
+    expect(await readdir(completed)).toEqual([]);
+  }
+  await steps(model, input, model, ...next);
+
+  await recheck();
+  expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+  expect(await readdir(dirname(pending))).toEqual([]);
+});
+
 it("publishes only the final visible reply once, including simultaneous Stop calls", async () => {
+  const waiting = { type: "GENERIC", source: "MODEL", status: "WAITING" };
+  await steps(input, waiting, model);
+  await stop();
+  expect(await readdir(completed)).toEqual([]);
+  await steps(input, waiting, { type: "OTHER", source: "MODEL", step_index: 1 }, model);
+  await recheck();
+  expect(await readdir(completed)).toEqual([]);
   await steps(
     input,
     { ...model, content: "progress" },
@@ -665,6 +1054,27 @@ it.each([
   },
 );
 
+it("accepts a system prompt quoting a message header after its first line", async () => {
+  const quote =
+    "[Message] timestamp=1 sender=worker/task-1 priority=MESSAGE_PRIORITY_HIGH content=done";
+  const system = { type: "SYSTEM_MESSAGE", source: "SYSTEM" };
+  await steps(
+    { ...system, content: "<SYSTEM_MESSAGE>\n" + quote + "\n" + marker + "\n</SYSTEM_MESSAGE>" },
+    model,
+  );
+  await stop({ lastUserInput: marker });
+  expect(await readdir(completed)).toEqual([]);
+  await steps(
+    {
+      ...system,
+      content: "<SYSTEM_MESSAGE>\nexplain\n" + quote + "\n" + marker + "\n</SYSTEM_MESSAGE>",
+    },
+    model,
+  );
+  await recheck();
+  expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+});
+
 it("waits for Sidecar binding on fast first responses and accepts the documented home shorthand", async () => {
   await bind({ conversationId: undefined });
   await steps(
@@ -804,6 +1214,14 @@ it.each([
         index
           .prepare("INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 4)")
           .run(conversationId);
+        if (when === "marked first progress") {
+          index.exec("ALTER TABLE conversation_summaries ADD COLUMN parent_conversation_id");
+          index
+            .prepare(
+              "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_RUNNING', 1, 2, ?)",
+            )
+            .run(randomUUID(), conversationId);
+        }
       } finally {
         index.close();
       }
@@ -812,6 +1230,25 @@ it.each([
       await recheck();
       expect(await readdir(completed)).toEqual([]);
       await steps(model, input, progress, model);
+      if (when === "marked first progress") {
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        const db = new DatabaseSync(join(dirname(dir), "conversation_summaries.db"));
+        try {
+          db.exec(
+            "UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE',not_fully_idle=0",
+          );
+        } finally {
+          db.close();
+        }
+      }
+      if (when === "marked progress") {
+        // An idle summary can race the last native tool update.
+        db.exec("UPDATE steps SET step_type=132,status=2 WHERE idx=2");
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        db.exec("UPDATE steps SET status=3 WHERE idx=2");
+      }
       await recheck();
       expect(await result()).toMatchObject({ status: "succeeded", reply: "answer" });
       return;

@@ -2,6 +2,42 @@ import { isId } from "./paths.js";
 
 type Step = Record<string, unknown>;
 
+export function noTools(step: Step) {
+  return (
+    step.tool_calls === undefined || (Array.isArray(step.tool_calls) && !step.tool_calls.length)
+  );
+}
+
+export function sameStepRevision(previous: Step, step: Step) {
+  return (
+    step.type === previous.type &&
+    step.source === previous.source &&
+    step.step_index === previous.step_index &&
+    typeof step.created_at === "string" &&
+    step.created_at === previous.created_at &&
+    Number.isFinite(Date.parse(step.created_at)) &&
+    step.model === previous.model
+  );
+}
+
+export function finalPlanner(step: Step) {
+  return (
+    step.type === "PLANNER_RESPONSE" &&
+    step.source === "MODEL" &&
+    step.status === "DONE" &&
+    !step.error &&
+    noTools(step)
+  );
+}
+
+// Only a running generic placeholder can end via a task notification.
+// Waiting steps and independent tool steps require their own resolution.
+export function pendingStep(step: Step) {
+  if (step.status === "WAITING") return "step";
+  if (step.status === "RUNNING")
+    return step.type === "GENERIC" && step.source === "MODEL" ? "placeholder" : "step";
+}
+
 // Source code and command output can quote the prefix. Only a complete
 // request ID on its own line establishes a potential input boundary.
 export function requestMarkerId(text: string) {
@@ -75,9 +111,18 @@ function taskHeader(step: Step, id: string) {
   )
     return;
   const header = messageHeader(step.content);
-  if (header?.[2] !== "MESSAGE_PRIORITY_HIGH" || /^(\S+)\/task-\d+$/u.exec(header[1]!)?.[1] !== id)
+  if (!header || /^(\S+)\/task-\d+$/u.exec(header[1]!)?.[1] !== id || requestMarkerId(step.content))
     return;
-  if (!requestMarkerId(step.content)) return header;
+  if (header[2] === "MESSAGE_PRIORITY_HIGH") return header;
+  // Desktop reports a cancelled background command at LOW priority.
+  // Other low-priority messages cannot extend the current request.
+  if (
+    header[2] === "MESSAGE_PRIORITY_LOW" &&
+    header.input
+      .slice(header[0].length)
+      .startsWith(`Task id "${header[1]}" was canceled with result:`)
+  )
+    return header;
 }
 
 export function taskNotification(step: Step, id: string) {
@@ -111,16 +156,22 @@ export function turnInput(step: Step, id: string, marker: string) {
       ? "request"
       : "boundary";
   }
+  return taskUpdate(step, id) ?? "boundary";
+}
+
+export type TaskUpdate = { task: number; finished: boolean; cancelled: boolean };
+
+export function taskUpdate(step: Step, id: string): TaskUpdate | undefined {
   const header = taskHeader(step, id);
-  if (!header || step.error) return "boundary";
+  if (!header || step.error) return;
   const timestamp = /^\[Message\] timestamp=(\S+) /u.exec(header[0])?.[1];
-  if (!timestamp || !Number.isFinite(Date.parse(timestamp))) return "boundary";
+  if (!timestamp || !Number.isFinite(Date.parse(timestamp))) return;
   const sender = header[1]!;
   const task = Number(sender.slice(id.length + "/task-".length));
-  if (!Number.isSafeInteger(task)) return "boundary";
+  if (!Number.isSafeInteger(task)) return;
   const body = header.input.slice(header[0].length);
-  const finished = body.startsWith(`Task id "${sender}" finished with result:`);
-  if (!finished && !body.startsWith("Background command is still running after "))
-    return "boundary";
-  return { task, finished };
+  const cancelled = header[2] === "MESSAGE_PRIORITY_LOW";
+  const finished = cancelled || body.startsWith(`Task id "${sender}" finished with result:`);
+  if (!finished && !body.startsWith("Background command is still running after ")) return;
+  return { task, finished, cancelled };
 }

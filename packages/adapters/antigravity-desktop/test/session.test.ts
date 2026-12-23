@@ -113,7 +113,7 @@ function desktop(home = cwd) {
 }
 
 async function questioning() {
-  const { adapter, bridge, pending } = desktop();
+  const { adapter, bridge, pending, submissions } = desktop();
   const wait = bridge.wait;
   let notify!: (question: PendingQuestion | undefined) => void;
   bridge.wait = (id, signal, onTool, onQuestion) => {
@@ -151,10 +151,122 @@ async function questioning() {
       replies.push(response);
     },
   };
-  return { adapter, bridge, pending, session, out, read, notify, question, replies };
+  return { adapter, bridge, pending, session, out, read, notify, question, replies, submissions };
 }
 
 describe("Antigravity Desktop public session", () => {
+  it("changes the next model and effort while a question is pending without steering the active turn", async () => {
+    const { adapter, bridge, pending, session, out, read, notify, question, replies, submissions } =
+      await questioning();
+    try {
+      notify(question);
+      const { interactionId } = await read();
+      accepted(await session.execute({ type: "model.select", model: { id: "neon" } }));
+      accepted(await session.execute({ type: "thinking.select", thinkingOptionId: "low" }));
+      expect(await session.execute({ ...prompt, type: "turn.steer" })).toMatchObject({
+        ok: false,
+        error: { code: "unsupported" },
+      });
+      expect(await session.execute(prompt)).toMatchObject({ error: { code: "sessionBusy" } });
+      expect(await session.readSnapshot()).toMatchObject({ error: { code: "sessionBusy" } });
+      expect(submissions.map((x) => x.model)).toEqual(["claude-high"]);
+      accepted(
+        await session.execute({
+          type: "interaction.respond",
+          interactionId,
+          response: { type: "question", answers: { q1: ["Blue"] } },
+        }),
+      );
+      expect(replies).toHaveLength(1);
+      pending.resolve({ status: "succeeded", reply: "ok" });
+      expect(await events(out)).toMatchObject([
+        {
+          type: "session.state.changed",
+          state: { effectiveModel: { id: "neon" }, effectiveThinkingOptionId: "medium" },
+        },
+        { type: "session.state.changed", state: { effectiveThinkingOptionId: "low" } },
+        { type: "interaction.closed", interactionId, reason: "responded" },
+        { type: "item.started" },
+        { type: "item.updated" },
+        { type: "item.completed" },
+        { type: "turn.completed", turnId: prompt.turnId, outcome: { status: "succeeded" } },
+      ]);
+      bridge.ping = async () => {
+        throw Object.assign(new Error("Restart the Sidecar"), { code: "configurationRequired" });
+      };
+      expect(
+        await session.execute({ type: "model.select", model: { id: "claude" } }),
+      ).toMatchObject({
+        error: { code: "configurationRequired", message: "Restart the Sidecar" },
+      });
+      accepted(await session.execute({ ...prompt, turnId: hostTurnIdSchema.parse("next") }));
+      await events(out);
+      expect(submissions.map((x) => x.model)).toEqual(["claude-high", "neon-low"]);
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("ignores late tool and question events from a settled turn and closes exactly once", async () => {
+    const { adapter, bridge, pending } = desktop();
+    const wait = bridge.wait;
+    let oldTool: ((value: string) => void) | undefined;
+    let oldCard: ((value: PendingQuestion) => void) | undefined;
+    bridge.wait = async (id, signal, onTool, onQuestion) => {
+      oldTool ??= onTool;
+      oldCard ??= onQuestion;
+      return wait(id, signal);
+    };
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    const out = session.outputs[Symbol.asyncIterator]();
+    accepted(await session.execute(prompt));
+    pending.resolve({ status: "succeeded", reply: "first" });
+    await events(out);
+    const next = hostTurnIdSchema.parse("next");
+    const started = Promise.withResolvers<void>();
+    bridge.wait = async (_, signal) => {
+      started.resolve();
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      );
+    };
+    accepted(await session.execute({ ...prompt, turnId: next }));
+    await started.promise;
+    oldTool!("old");
+    oldCard!({ stepIndex: 4, questions: [], respond: async () => {} });
+    await session.close();
+    expect(await events(out)).toMatchObject([
+      { type: "turn.started", turnId: next },
+      { type: "usage.history", complete: false },
+      { type: "turn.completed", turnId: next, ephemeral: true },
+    ]);
+    expect(await out.next()).toMatchObject({ done: true });
+    await adapter.close();
+  });
+
+  it("keeps an answer on a rejected cancellation and never presents a new question during an accepted stop", async () => {
+    const { adapter, bridge, pending, session, out, read, notify, question } = await questioning();
+    try {
+      const cancellation = Promise.withResolvers<void>();
+      bridge.cancel = () => cancellation.promise;
+      const stop = session.execute({ type: "turn.cancel", turnId: prompt.turnId });
+      notify(question);
+      cancellation.reject(new Error("Not stopped"));
+      expect(await stop).toMatchObject({ ok: false });
+      const card = await read();
+      bridge.cancel = async () => {};
+      accepted(await session.execute({ type: "turn.cancel", turnId: prompt.turnId }));
+      notify({ ...question, stepIndex: 8 });
+      pending.resolve({ status: "cancelled", reply: "" });
+      expect(await events(out)).toMatchObject([
+        { type: "interaction.closed", interactionId: card.interactionId, reason: "cancelled" },
+        { type: "turn.completed", outcome: { status: "cancelled" } },
+      ]);
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it("projects the native grouped picker and routes explicit and legacy levels", async () => {
     const { adapter, submissions, pending } = desktop();
     const inspection = harnessInspectionSchema.parse(await adapter.inspect({ cwd }));
@@ -682,6 +794,12 @@ describe("Antigravity Desktop public session", () => {
       await session.execute({ ...cancel, turnId: hostTurnIdSchema.parse("stale") }),
     ).toMatchObject({ error: { code: "invalidState" } });
     expect(await session.execute(cancel)).toMatchObject({ error: { code: "nativeFailure" } });
+    const interrupt = bridge.cancel;
+    bridge.cancel = () => {
+      throw new Error("transport closed");
+    };
+    expect(await session.execute(cancel)).toMatchObject({ error: { code: "nativeFailure" } });
+    bridge.cancel = interrupt;
     const both = await Promise.all([session.execute(cancel), session.execute(cancel)]);
     for (const result of both) expect(accepted(result)).toEqual({ cancellationRequested: true });
     accepted(await session.execute(cancel));
@@ -768,6 +886,7 @@ describe("Antigravity Desktop public session", () => {
     const session = accepted(await adapter.open({ kind: "create", cwd }));
     const iterator = session.outputs[Symbol.asyncIterator]();
     const requestId = randomUUID();
+    const dispatch = bridge.start;
     bridge.start = async () => ({ conversationId: ref.nativeSessionId, requestId });
     bridge.wait = async () => {
       throw Object.assign(new Error("Local wait timed out"), {
@@ -782,6 +901,12 @@ describe("Antigravity Desktop public session", () => {
       nativeTurnRef: { nativeTurnKey: requestId },
       outcome: { status: "failed", error: { code: "unavailable" } },
     });
+    const later = { ...prompt, turnId: hostTurnIdSchema.parse("after-timeout") };
+    bridge.start = dispatch;
+    // A stale but readable snapshot can lag behind the native acceptance.
+    expect(await session.execute(later)).toMatchObject({
+      error: { code: "sessionBusy", retryable: true },
+    });
     (await bridge.history(ref.nativeSessionId, cwd)).push({
       requestId,
       status: "succeeded",
@@ -791,6 +916,7 @@ describe("Antigravity Desktop public session", () => {
     expect(accepted(await session.readSnapshot()).turns).toMatchObject([
       { outcome: { status: "succeeded" }, items: [{ item: { text: "late" } }] },
     ]);
+    expect(accepted(await session.execute(later))).toEqual({ turnId: later.turnId });
     await adapter.close();
   });
 

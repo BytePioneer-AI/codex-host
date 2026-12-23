@@ -3,7 +3,6 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { join, isAbsolute, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { HostUsageRequest } from "@codexhost/harness-adapter";
 import {
   SessionImportScope,
   optionalLstat,
@@ -15,18 +14,25 @@ import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { metadataFields } from "./desktop-fields.js";
 import { withConversation } from "./native-acceptance.js";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
+import { nativeActivity, running } from "./native-activity.js";
+import { legacyTurn } from "./legacy-turn.js";
 import { result } from "./receipt.js";
-import { restartError, restartPrompt } from "./restart-cancel.js";
+import { restartError, restartPrompt } from "./native-recovery.js";
 import { ReplyTail } from "./full-reply.js";
-import { boundAnswer, recheckStop } from "./stop.js";
+import { boundAnswer, pendingTurn, recheckStop } from "./stop.js";
 import { storedSession, savedPrompts } from "./submission.js";
+import { TranscriptWork } from "./native-tools.js";
+import { TurnUsage } from "./turn-usage.js";
 import { toolNames } from "./tool-calls.js";
 import {
+  finalPlanner,
+  pendingStep,
   matchesInput,
   peerHeader,
   requestMarkerId,
   sdkReminder,
   taskNotification,
+  taskUpdate,
 } from "./transcript-step.js";
 import {
   boundTrajectory,
@@ -34,8 +40,8 @@ import {
   missingConversation,
   continuationNotice,
   peerAfterAnswer,
-  systemMessage,
 } from "./cancel.js";
+import { systemMessage } from "./native-messages.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -77,17 +83,6 @@ async function directory(home: string, raw: unknown) {
 }
 
 type Summary = Awaited<ReturnType<typeof summaries>>[number];
-
-function running(row: Summary) {
-  if (
-    row.not_fully_idle === 1 ||
-    row.status === "CASCADE_RUN_STATUS_RUNNING" ||
-    row.status === "CASCADE_RUN_STATUS_BUSY" ||
-    row.status === "CASCADE_RUN_STATUS_CANCELING"
-  )
-    return true;
-  return row.status === "CASCADE_RUN_STATUS_IDLE" && row.not_fully_idle === 0 ? false : null;
-}
 
 async function source(home: string, row: Summary) {
   const id = row.conversation_id;
@@ -155,6 +150,10 @@ export async function resumeSource(home: string, id: string) {
   const indexed = await findSource(home, id);
   if (indexed)
     return { candidate: indexed.candidate, projectId: indexed.projectId, recovery: undefined };
+  return recoverSource(home, id);
+}
+
+export async function recoverSource(home: string, id: string) {
   const recovery = await boundImport(home, id);
   if (!recovery) return null;
   const { receipt, step, inputStep } = recovery;
@@ -171,7 +170,15 @@ export async function resumeSource(home: string, id: string) {
         turn.reply !== completed.reply ||
         turn.plannerStep === undefined ||
         turn.plannerStep + turn.reminders.length !== step)) ||
-    (completed.status === "cancelled" && turn.terminal !== "CANCELED")
+    (completed.status === "cancelled" &&
+      (recovery.reason !== 2 ||
+        (turn.terminal !== "CANCELED" &&
+          !(await executorConfirms(
+            home,
+            { conversationId: id, marker: "[codexhost:" + receipt.requestId + "]", afterStep: -1 },
+            turn,
+            "cancelled",
+          )))))
   )
     throw busy();
   if (completed.status === "failed" && turn.terminal !== "ERROR") {
@@ -296,21 +303,22 @@ export async function snapshotHistory(
   return history.slice(0, offset).concat(visible);
 }
 
-// A user may have started an App turn since import. Derive the dispatch boundary
-// from the same stable transcript that was checked for an active tail.
-export async function importedBoundary(
+// Check the current App activity again immediately before admission. A
+// Sidecar-created thread can be continued manually after a Host resume.
+export async function dispatchBoundary(
   home: string,
   id: string,
+  imported: boolean,
   recoverIdle?: (step: number) => Promise<boolean>,
 ) {
-  const { turns, afterStep, afterLines } = await readHistory(home, id, "align");
+  const { turns, afterStep, afterLines } = await readHistory(home, id, "align", !imported);
   if (!turns.length || afterStep < 0) throw busy();
+  const activity = await nativeActivity(home, id).catch(() => "blocked" as const);
   if (recoverIdle) {
-    if (!(await recoverIdle(afterStep))) throw busy();
-  } else {
-    const [row] = await summaries(home, id);
-    if (!row || running(row) !== false) throw busy();
-  }
+    if (activity !== "missing" || !(await recoverIdle(afterStep))) throw busy();
+  } else if (typeof activity === "string") {
+    if (activity !== "unindexed" || imported) throw busy();
+  } else if (!activity.hasOwnership) throw busy();
   return { afterStep, afterLines };
 }
 
@@ -374,6 +382,7 @@ async function readHistory(
   const path = transcriptPath(home, id);
   if (relative(path, await realpath(path))) throw new Error("Unexpected transcript path");
   return readStableFiles([path], async () => {
+    const legacy = await legacyTurn(home, id);
     const stream = createReadStream(path, { encoding: "utf8" });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     const turns: DesktopTurn[] = [];
@@ -398,23 +407,15 @@ async function readHistory(
     const occurrences = new Map<string, number>();
     let prompts: Awaited<ReturnType<typeof savedPrompts>> | undefined;
     let freshTools = toolNames();
-    // Replacing a streamed step preserves its insertion order. Missing usage
-    // still reserves an ordinal, keeping request IDs stable across rereads.
-    const usage = new Map<number, Omit<HostUsageRequest, "requestId"> | undefined>();
+    let work = new TranscriptWork(id);
+    let usage = new TurnUsage();
     async function finishTurn() {
       if (!turn) return;
       const previous = await tail?.previous(home, turn.reply);
       if (previous?.length) turn.previousReplies = previous;
       tail = undefined;
-      let ordinal = 0;
-      for (const request of usage.values()) {
-        if (request)
-          (turn.requests ??= []).push({ requestId: turn.requestId + "/" + ordinal, ...request });
-        ordinal++;
-      }
-      if (turn.requests?.length === usage.size) delete turn.incompleteUsage;
-      else if (turn.requests?.length) turn.incompleteUsage = true;
-      usage.clear();
+      usage.apply(turn);
+      usage = new TurnUsage();
     }
     try {
       for await (const line of lines) {
@@ -466,6 +467,17 @@ async function readHistory(
           turnSteps.add(s.step_index);
         }
         tail?.push(s);
+        // A later planner can report progress while an earlier tool is
+        // waiting. Preserve unfinished tools across those planner messages.
+        if (
+          snapshot &&
+          turn &&
+          !hasReceipt &&
+          !user &&
+          s.type !== "PLANNER_RESPONSE" &&
+          s.type !== "SYSTEM_MESSAGE"
+        )
+          work.observe(s, s.step_index);
         if (sdkReminder(s) && planner >= 0) {
           reminders.push(s.step_index);
           continue;
@@ -487,6 +499,7 @@ async function readHistory(
               (await continuationNotice(home, id, turn ? inputStep : -1, s.step_index, peer));
             if (notice === "system") continue;
             if (notice === "child" && turn) {
+              usage.wake();
               planner = -1;
               reminders.length = 0;
               if (!hasReceipt) {
@@ -516,7 +529,10 @@ async function readHistory(
             // A task can wake the planner again after an apparent final answer.
             if (taskNotification(s, id)) {
               if (hiddenPeer) pending = "active";
+              const update = taskUpdate(s, id);
+              if (turn && update) usage.wake();
               if (turn && !hasReceipt) {
+                if (update) work.notice(update, s.step_index);
                 pending = "active";
                 turn.reply = "";
                 turn.status = "failed";
@@ -537,6 +553,7 @@ async function readHistory(
             continue;
           }
           await finishTurn();
+          work = new TranscriptWork(id);
           hiddenPeer = false;
           inputStep = s.step_index;
           if (!turns.length) firstInput = inputStep;
@@ -552,6 +569,12 @@ async function readHistory(
           let text = marker && key ? content.slice(0, marker.index) : content;
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
+          // An App input can reuse the step after a revert. Never bind its key
+          // to the pinned Host turn, regardless of which input appears first.
+          if (legacy && user && legacy.step === s.step_index && !key)
+            throw Object.assign(new Error("Ambiguous Desktop turn reference."), {
+              code: "protocolError",
+            });
           if (
             hasReceipt &&
             receipt?.status === "cancelled" &&
@@ -575,57 +598,39 @@ async function readHistory(
             status: "failed",
             ...(hasReceipt ? receipt : {}),
             requestId: count === 1 ? base : base + "-" + count,
+            ...(user && hasReceipt && legacy?.requestId === base && legacy.step === s.step_index
+              ? { legacyTurnKey: "step-" + legacy.step }
+              : {}),
             text: text.trim() ? text : s.media?.length ? "[Attachment]" : "[Empty message]",
           };
           turns.push(turn);
         } else if (hiddenPeer) {
           if (s.type === "PLANNER_RESPONSE" && s.source === "MODEL")
             pending =
-              s.status === "CANCELED" ||
-              s.status === "ERROR" ||
-              (s.status === "DONE" && !s.tool_calls?.length)
+              s.status === "CANCELED" || s.status === "ERROR" || finalPlanner(s)
                 ? undefined
                 : "active";
-          else if (s.type === "TOOL_RESULT") pending = "active";
+          else if (s.type === "TOOL_RESULT" || pendingStep(s)) pending = "active";
           else if (s.type === "ERROR_MESSAGE") pending = undefined;
         } else if (turn && s.type === "PLANNER_RESPONSE" && s.source === "MODEL") {
           planner = s.step_index;
           reminders.length = 0;
           for (const name of freshTools(s.step_index, s.tool_calls)) (turn.tools ??= []).push(name);
-          const cached = s.cache_read_tokens ?? 0;
-          if (
-            (s.status === "DONE" || s.status === "CANCELED" || s.status === "ERROR") &&
-            [s.input_tokens, cached, s.output_tokens, s.input_tokens + cached].every(
-              (n) => Number.isSafeInteger(n) && n >= 0,
-            )
-          ) {
-            usage.set(s.step_index, {
-              inputTokens: s.input_tokens + cached,
-              outputTokens: s.output_tokens,
-              ...(s.cache_read_tokens != null ? { cachedInputTokens: cached } : {}),
-              ...(typeof s.model === "string" && s.model.trim() ? { model: s.model } : {}),
-            });
-          } else {
-            usage.set(s.step_index, undefined);
-            if (s.input_tokens !== undefined || s.output_tokens !== undefined)
-              turn.incompleteUsage = true;
-          }
+          usage.planner(s);
           if (hasReceipt) continue;
           // A planner message before a tool result is progress, not a final answer.
           pending =
-            s.status === "CANCELED" ||
-            s.status === "ERROR" ||
-            (s.status === "DONE" && !s.tool_calls?.length)
+            s.status === "CANCELED" || s.status === "ERROR" || finalPlanner(s)
               ? undefined
               : "active";
-          turn.reply = s.status === "DONE" && !s.tool_calls?.length ? raw : "";
+          turn.reply = finalPlanner(s) ? raw : "";
           turn.status = s.status === "CANCELED" ? "cancelled" : turn.reply ? "succeeded" : "failed";
         } else if (
           turn &&
           !hasReceipt &&
-          (s.type === "ERROR_MESSAGE" || s.type === "TOOL_RESULT")
+          (s.type === "ERROR_MESSAGE" || s.type === "TOOL_RESULT" || pendingStep(s))
         ) {
-          pending = s.type === "TOOL_RESULT" ? "active" : undefined;
+          pending = s.type === "ERROR_MESSAGE" ? undefined : "active";
           turn.status = "failed";
           turn.reply = "";
         }
@@ -660,6 +665,17 @@ async function readHistory(
           throw busy();
       }
       if (row && running(row) !== false) pending = "active";
+    }
+    // A separate peer invocation cannot reopen the previous user's answer.
+    // Dispatch independently checks live activity and the executor boundary.
+    if (snapshot && turn && !hasReceipt) {
+      // A bound Sidecar request stays open until its receipt can be verified.
+      // A marker alone can also occur in an imported, transcript-only profile.
+      if (
+        (await pendingTurn(home, { conversationId: id, requestId: turn.requestId })) ||
+        (await work.pending(home)).blocked
+      )
+        pending = "active";
     }
     if (snapshot && pending) {
       // An idle, up-to-date summary can confirm a historical input with no model output.

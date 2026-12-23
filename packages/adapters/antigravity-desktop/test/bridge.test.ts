@@ -21,6 +21,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { DesktopAdapter } from "../src/plugin.js";
 import {
+  accountCreditsSnapshotSchema,
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
   hostTurnIdSchema,
@@ -533,12 +534,18 @@ it("passes concrete IDs through both agentapi commands and rejects malformed IDs
   await client.start({ ...input, model: "gemini-4-carbon-low" }, signal);
   expect(nativeCommands.at(-1)).toContain("--model=gemini-4-carbon-low");
   await finish();
-  await client.start({ ...input, conversationId: app, model: "claude-opus-5-5-low" }, signal);
+  const next = await client.start(
+    { ...input, text: "--model=quoted body", conversationId: app, model: "claude-opus-5-5-low" },
+    signal,
+  );
   expect(nativeCommands.at(-1)?.slice(0, 4)).toEqual([
     "send-message",
     "--as-user",
     "--model=claude-opus-5-5-low",
     app,
+  ]);
+  expect(nativeCommands.at(-1)?.slice(4)).toEqual([
+    "--model=quoted body\n\n[codexhost:" + next.requestId + "]",
   ]);
   await finish();
 });
@@ -867,7 +874,7 @@ it("extends a live turn on task progress and reconciles a late Stop after an idl
   expect(prompts).toHaveLength(2);
 });
 
-it("keeps a native question open across idle time and revalidates the binding before answering", async () => {
+async function checkNativeQuestion(hint: boolean) {
   await close();
   const trajectoryId = randomUUID();
   const stepIndex = 3;
@@ -919,7 +926,12 @@ it("keeps a native question open across idle time and revalidates the binding be
   const first = await client.start({ cwd: home, text: "test" }, signal);
   const file = transcriptPath(home, app);
   await mkdir(dirname(file), { recursive: true });
-  const user = { type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0], step_index: 1 };
+  const user = {
+    type: "USER_INPUT",
+    source: "USER_EXPLICIT",
+    content: prompts[0],
+    step_index: 1,
+  };
   const planner = {
     type: "PLANNER_RESPONSE",
     source: "MODEL",
@@ -927,7 +939,8 @@ it("keeps a native question open across idle time and revalidates the binding be
     step_index: 2,
     tool_calls: [{ name: "ask_question" }],
   };
-  const log = [user, planner].map((row) => JSON.stringify(row)).join("\n");
+  // The Hub can expose a live form before the tool call reaches the visible transcript.
+  const log = (hint ? [user, planner] : [user]).map((row) => JSON.stringify(row)).join("\n");
   await writeFile(file, log);
   const cards: (PendingQuestion | undefined)[] = [];
   let now = Date.now();
@@ -991,7 +1004,12 @@ it("keeps a native question open across idle time and revalidates the binding be
     await wait;
     clock.mockRestore();
   }
-});
+}
+
+it.each([true, false])(
+  "keeps a native question open with a planner hint of %s and revalidates before answering",
+  checkNativeQuestion,
+);
 
 it("cancels a bound request through the Hub and resumes after its Stop without replaying it", async () => {
   const client = await connect(home, home);
@@ -1106,6 +1124,82 @@ it("requires an idle import and a settled transcript again at dispatch", async (
     expect(prompts).toHaveLength(1);
   } finally {
     db.close();
+  }
+});
+
+it("guards a Sidecar-created thread against App activity between resume and dispatch", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(6000);
+  const first = await client.start({ cwd: home, text: "first" }, signal);
+  await finish();
+  await client.wait(first.requestId, signal);
+  const db = await nativeConversation();
+  const index = new DatabaseSync(join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  try {
+    db.exec("INSERT INTO executor_metadata VALUES(0,X'08041801')");
+    index.exec(
+      "CREATE TABLE conversation_summaries(conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,parent_conversation_id,killed,step_count)",
+    );
+    index
+      .prepare(
+        "INSERT INTO conversation_summaries VALUES (?,'thread',?,?,'CASCADE_RUN_STATUS_IDLE',0,?,NULL,0,2)",
+      )
+      .run(app, Date.now(), JSON.stringify([pathToFileURL(home).href]), projectId);
+    const restored = await connect(home, home);
+    expect(await restored.history(app, home, "align")).toMatchObject([{ reply: "answer 0" }]);
+    const follow = { cwd: home, conversationId: app, text: "another" };
+    const submit = () => restored.start(follow, signal, "second");
+    for (const [status, busy] of [
+      ["RUNNING", 1],
+      ["IDLE", 1],
+      ["UNKNOWN", 0],
+    ] as const) {
+      index
+        .prepare("UPDATE conversation_summaries SET status=?,not_fully_idle=?")
+        .run("CASCADE_RUN_STATUS_" + status, busy);
+      await expect(submit()).rejects.toMatchObject({ code: "sessionBusy" });
+      expect(prompts).toHaveLength(1);
+      expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+    }
+    index.exec(
+      "UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE',not_fully_idle=0",
+    );
+    index
+      .prepare(
+        "INSERT INTO conversation_summaries(conversation_id,status,not_fully_idle,killed,parent_conversation_id) VALUES(?,'CASCADE_RUN_STATUS_RUNNING',1,0,?)",
+      )
+      .run(randomUUID(), app);
+    await expect(submit()).rejects.toMatchObject({ code: "sessionBusy" });
+    index.exec("DELETE FROM conversation_summaries WHERE parent_conversation_id IS NOT NULL");
+    const log = transcriptPath(home, app);
+    const saved = await readFile(log, "utf8");
+    await writeFile(
+      log,
+      saved +
+        "\n" +
+        JSON.stringify({
+          step_index: 2,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          content: "manual",
+        }),
+    );
+    await expect(submit()).rejects.toMatchObject({ code: "sessionBusy" });
+    await writeFile(log, saved);
+    // The conversation store can lead both the summary and the transcript.
+    db.exec("INSERT INTO executor_metadata VALUES(1,X'1802')");
+    await expect(submit()).rejects.toMatchObject({ code: "sessionBusy" });
+    db.exec("DELETE FROM executor_metadata WHERE idx=1");
+    db.exec(
+      "ALTER TABLE steps ADD COLUMN status INTEGER; ALTER TABLE steps ADD COLUMN metadata BLOB; INSERT INTO steps VALUES (1,NULL,132,2,NULL)",
+    );
+    await expect(submit()).rejects.toMatchObject({ code: "sessionBusy" });
+    db.exec("UPDATE steps SET status=3");
+    await expect(submit()).resolves.toMatchObject({ conversationId: app });
+    expect(prompts).toHaveLength(2);
+  } finally {
+    db.close();
+    index.close();
   }
 });
 
@@ -1383,6 +1477,162 @@ it.each([
     }
   },
 );
+
+it("rejects a stop on a replaced unverified pipe but keeps a committed result readable", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(6000);
+  const first = await client.start({ cwd: home, text: "one" }, signal);
+  await close();
+  const key = randomUUID();
+  const paths: string[] = [];
+  const old = createServer((req, res) => {
+    paths.push(req.url!);
+    res.end(JSON.stringify(req.url === "/ping" ? { version: 8 } : first));
+  });
+  await new Promise<void>((ok, no) => old.once("error", no).listen(pipeName(key), ok));
+  try {
+    await writeFile(join(dataRoot(home), "endpoint"), key);
+    await expect(client.cancel(first.requestId, signal)).rejects.toMatchObject({
+      code: "configurationRequired",
+    });
+    expect(paths).not.toContain("/cancel");
+    await finish();
+    await expect(client.wait(first.requestId, signal)).resolves.toMatchObject({
+      reply: "answer 0",
+    });
+    expect(prompts).toHaveLength(1);
+  } finally {
+    await new Promise<void>((ok) => old.close(() => ok()));
+  }
+});
+
+it("reads the current Desktop quota without submitting, using the session's own model and fresh account", async () => {
+  await close();
+  const resetsAt = new Date(Date.now() + 3600000).toISOString();
+  const quotaInfo = (remainingFraction: unknown) => ({ remainingFraction, resetTime: resetsAt });
+  let unavailable = false;
+  const configs = [
+    { modelId: "neon-low", label: "Neon Low", quotaInfo: quotaInfo(0.8) },
+    { modelId: "neon-high", label: "Neon High", quotaInfo: quotaInfo(0.8) },
+    { modelId: "sonnet", label: "Sonnet", quotaInfo: quotaInfo(0.25) },
+    { modelId: "retired", label: "Retired", quotaInfo: quotaInfo(0), disabled: true },
+    { modelId: "hidden", label: "Hidden", quotaInfo: quotaInfo(1) },
+    { modelId: "bad", label: "Malformed", quotaInfo: quotaInfo("0.5") },
+  ];
+  close = await serve(
+    home,
+    home,
+    async (args) => {
+      nativeCommands.push(args);
+      throw Error("No model calls");
+    },
+    [],
+    async (method) => {
+      if (method !== "GetCascadeModelConfigData" || unavailable) throw Error("Unavailable");
+      return {
+        orchestratorModelRoles: { orchestrators: ["neon"], executors: ["neon"] },
+        clientModelConfigs: configs.map((c) => ({ ...c, modelOrAlias: { model: c.modelId } })),
+        clientModelSorts: [
+          {
+            groups: [
+              { modelLabels: configs.filter((x) => x.modelId !== "hidden").map((x) => x.label) },
+            ],
+          },
+        ],
+        groupedModels: {
+          neon: {
+            displayName: "Gemini Neon",
+            supportedThinkingLevels: [
+              { thinkingSuffix: "low", thinkingDisplayName: "Low" },
+              { thinkingSuffix: "high", thinkingDisplayName: "High" },
+            ],
+          },
+        },
+      };
+    },
+  );
+  const adapter = new DesktopAdapter({
+    platform: "win32",
+    environment: { USERPROFILE: home },
+    managedRemoteHost: false,
+  });
+  try {
+    expect(await adapter.inspect({ cwd: home })).toMatchObject({ status: "ready" });
+    const account = await adapter.inspectAccount?.();
+    expect(accountCreditsSnapshotSchema.parse(account?.credits)).toMatchObject({
+      label: "Gemini Neon",
+      usedPercent: 20,
+      periodType: "unknown",
+      resetsAt,
+      productUsage: [{ product: "Sonnet", usagePercent: 75, resetsAt }],
+    });
+    const opened = await adapter.open({ kind: "create", cwd: home, model: { id: "sonnet" } });
+    if (!opened.ok) throw Error(opened.error.message);
+    expect(await opened.value.readAccountCredits?.()).toMatchObject({
+      label: "Sonnet",
+      usedPercent: 75,
+      productUsage: [{ product: "Gemini Neon", usagePercent: 20 }],
+    });
+    configs[2]!.quotaInfo = quotaInfo(0);
+    configs[0]!.quotaInfo = quotaInfo(1);
+    expect(await opened.value.readAccountCredits?.()).toMatchObject({
+      label: "Sonnet",
+      usedPercent: 100,
+      productUsage: [
+        { product: "Neon Low", usagePercent: 0 },
+        { product: "Neon High", usagePercent: 20 },
+      ],
+    });
+    configs[2]!.quotaInfo = quotaInfo(-0.01);
+    expect(await opened.value.readAccountCredits?.()).toBeNull();
+    configs[2]!.quotaInfo = quotaInfo(0.001);
+    expect(await opened.value.readAccountCredits?.()).toMatchObject({
+      label: "Sonnet",
+      usedPercent: 99,
+    });
+    configs.push(
+      {
+        modelId: "gemini-pro-orchestrator-neon",
+        label: "Orchestrator (Neon)",
+        quotaInfo: quotaInfo(0.6),
+      },
+      {
+        modelId: "gemini-pro-orchestrator",
+        label: "Orchestrator (Carbon)",
+        quotaInfo: quotaInfo(0.4),
+      },
+    );
+    const coordinator = await adapter.open({
+      kind: "create",
+      cwd: home,
+      model: { id: "orchestrator" },
+    });
+    if (!coordinator.ok) throw Error(coordinator.error.message);
+    expect(await coordinator.value.readAccountCredits?.()).toMatchObject({
+      label: "Orchestrator (Neon)",
+      usedPercent: 40,
+      productUsage: [
+        { product: "Neon Low" },
+        { product: "Neon High" },
+        { product: "Sonnet" },
+        { product: "Orchestrator (Carbon)", usagePercent: 60 },
+      ],
+    });
+    await coordinator.value.close();
+    for (const entry of configs)
+      entry.quotaInfo = { ...quotaInfo(0.5), resetTime: "2000-01-01T00:00:00Z" };
+    expect(await adapter.inspectAccount?.()).toBeNull();
+    unavailable = true;
+    expect(await opened.value.readAccountCredits?.()).toBeNull();
+    await opened.value.close();
+    expect(await opened.value.readAccountCredits?.()).toBeNull();
+    expect(nativeCommands).toEqual([]);
+    expect(await readdir(join(dataRoot(home), "starts"))).toEqual([]);
+  } finally {
+    await adapter.close();
+  }
+  expect(await adapter.inspectAccount?.()).toBeNull();
+});
 
 it("rejects a pipe request without the per-launch secret", async () => {
   const key = await readFile(join(dataRoot(home), "endpoint"), "utf8");
@@ -2173,7 +2423,7 @@ it("does not treat a Desktop system notice as an independent agent invocation", 
   }
 });
 
-it("opens an already bound import when the Desktop summary is missing and rechecks the Hub on send", async () => {
+async function checkMissingSummary(origin: "import" | "managed") {
   await close();
   const signal = AbortSignal.timeout(10000);
   const root = dataRoot(home);
@@ -2374,9 +2624,63 @@ it("opens an already bound import when the Desktop summary is missing and rechec
     expect((await read()).ok).toBe(true);
     await expect(send()).resolves.toMatchObject({ conversationId: app });
     expect(prompts).toHaveLength(3);
+    // A cancelled tool can be the last visible step with no summary row.
+    // Require the bound executor, not just a receipt, to confirm the stop.
+    const cancelled = prompts[2]!.split("[codexhost:").at(-1)!.slice(0, -1);
+    rows.push(planner, { type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[2]! });
+    const tail = { type: "GENERIC", source: "MODEL", content: "" };
+    await save([...rows, tail]);
+    db.prepare("INSERT INTO steps VALUES(7,?,14,3,NULL)").run(Buffer.from(prompts[2]!));
+    db.exec(
+      "INSERT INTO steps VALUES(8,'',132,3,NULL); INSERT INTO executor_metadata VALUES(3,X'08041808')",
+    );
+    summary.stepCount = 9;
+    summary.lastUserInputStepIndex = 7;
+    await writeFile(
+      join(root, "completed", cancelled + ".json"),
+      JSON.stringify({
+        conversationId: app,
+        requestId: cancelled,
+        status: "cancelled",
+        reply: "",
+      }),
+    );
+    expect((await read()).ok).toBe(false);
+    db.exec("UPDATE executor_metadata SET data=X'08021808' WHERE idx=3");
+    await save([...rows, tail, { type: "USER_INPUT", source: "USER_EXPLICIT", content: "later" }]);
+    expect((await read()).ok).toBe(false);
+    await save([...rows, tail]);
+    const resumed = await read();
+    if (!resumed.ok) throw Error(resumed.error.message);
+    expect(resumed.value.turns.at(-1)).toMatchObject({
+      nativeTurnRef: { nativeTurnKey: cancelled },
+      outcome: { status: "cancelled" },
+    });
+    const connected = await connect(home, home, origin === "import" ? app : undefined);
+    const resume = () =>
+      connected.start(
+        { cwd: home, conversationId: app, model: "flash_lite", text: "resume" },
+        signal,
+      );
+    summary.hasActiveChildren = true;
+    await expect(resume()).rejects.toMatchObject({ code: "sessionBusy" });
+    summary.hasActiveChildren = false;
+    index
+      .prepare(
+        "INSERT INTO conversation_summaries(conversation_id,parent_conversation_id,status,not_fully_idle) VALUES (?,?,'CASCADE_RUN_STATUS_RUNNING',1)",
+      )
+      .run(randomUUID(), app);
+    await expect(resume()).rejects.toMatchObject({ code: "sessionBusy" });
+    index.exec("DELETE FROM conversation_summaries WHERE parent_conversation_id IS NOT NULL");
+    await expect(resume()).resolves.toMatchObject({ conversationId: app });
+    expect(prompts).toHaveLength(4);
   } finally {
     await adapter.close();
     db.close();
     index.close();
   }
-});
+}
+it.each(["import", "managed"] as const)(
+  "opens an already bound %s when the Desktop summary is missing and rechecks the Hub on send",
+  checkMissingSummary,
+);

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { connect } from "../src/bridge.js";
-import { findSource, importedBoundary, visibleHistory } from "../src/native-import.js";
+import { dispatchBoundary, findSource, visibleHistory } from "../src/native-import.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
 import { DesktopAdapter } from "../src/plugin.js";
 
@@ -55,6 +55,89 @@ it("keeps the latest terminal usage and projects each streamed tool call once", 
     ]);
     expect(final?.incompleteUsage).toBeUndefined();
     expect(final?.tools).toEqual(["search", "read", "read", "search", "read"]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("keeps usage for both requests when a task wakes the planner with a reused step", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "agd-meter-")));
+  try {
+    const id = randomUUID(),
+      file = transcriptPath(home, id);
+    await mkdir(dirname(file), { recursive: true });
+    const task = id + "/task-1";
+    const first = {
+      step_index: 2,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      content: "first",
+      created_at: "2026-01-01T00:00:00Z",
+      input_tokens: 4,
+      output_tokens: 2,
+    };
+    const initial = [
+      { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "ask" },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        source: "MODEL",
+        status: "RUNNING",
+        content: "Tool is running as a background task with task id: " + task,
+      },
+      first,
+      {
+        step_index: 3,
+        type: "SYSTEM_MESSAGE",
+        source: "SYSTEM",
+        status: "DONE",
+        content:
+          "[Message] timestamp=2026-01-01T00:00:01Z sender=" +
+          task +
+          ' priority=MESSAGE_PRIORITY_HIGH content=Task id "' +
+          task +
+          '" finished with result:\nOK',
+      },
+    ];
+    const read = async (...extra: object[]) => {
+      await writeFile(file, [...initial, ...extra].map((s) => JSON.stringify(s)).join("\n"));
+      return (await visibleHistory(home, id))[0];
+    };
+    const revised = { ...first, output_tokens: 3 };
+    expect
+      .soft((await read(revised))?.requests)
+      .toEqual([{ requestId: "step-0/0", inputTokens: 4, outputTokens: 3 }]);
+    const next = {
+      ...first,
+      created_at: "2026-01-01T00:00:02Z",
+      input_tokens: 8,
+      output_tokens: 5,
+      content: "second",
+    };
+    expect.soft((await read(revised, next))?.requests).toEqual([
+      { requestId: "step-0/0", inputTokens: 4, outputTokens: 3 },
+      { requestId: "step-0/1", inputTokens: 8, outputTokens: 5 },
+    ]);
+    expect
+      .soft(
+        (await read({ ...next, status: "RUNNING" }, next, { ...next, output_tokens: 6 }))?.requests,
+      )
+      .toEqual([
+        { requestId: "step-0/0", inputTokens: 4, outputTokens: 2 },
+        { requestId: "step-0/1", inputTokens: 8, outputTokens: 6 },
+      ]);
+    const unknown = await read({ ...next, created_at: undefined });
+    expect.soft(unknown?.incompleteUsage).toBe(true);
+    expect
+      .soft(unknown?.requests)
+      .toEqual([{ requestId: "step-0/0", inputTokens: 4, outputTokens: 2 }]);
+    const late = await read(next, revised);
+    expect.soft(late?.incompleteUsage).toBe(true);
+    expect.soft(late?.requests).toEqual([
+      { requestId: "step-0/0", inputTokens: 4, outputTokens: 2 },
+      { requestId: "step-0/1", inputTokens: 8, outputTokens: 5 },
+    ]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -132,7 +215,10 @@ it("withholds an unfinished App turn from both imported and Sidecar snapshots", 
     const tail = rows.length;
     for (const step of [
       { ...model, status: "RUNNING" },
+      { ...model, status: "DONE", error: "transient", content: "progress" },
+      { ...model, status: "DONE", tool_calls: {}, content: "progress" },
       { type: "TOOL_RESULT", status: "DONE" },
+      { type: "GENERIC", source: "MODEL", status: "WAITING" },
       notice(id),
     ]) {
       rows[tail] = step;
@@ -170,6 +256,69 @@ it("withholds an unfinished App turn from both imported and Sidecar snapshots", 
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it.each(["WAITING", "RUNNING", "task"] as const)(
+  "withholds App progress until the %s work ends before history alignment or dispatch",
+  async (kind) => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "agd-work-")));
+    try {
+      const id = randomUUID();
+      const file = transcriptPath(home, id);
+      await mkdir(dirname(file), { recursive: true });
+      const sender = id + "/task-1";
+      const notification = (finished: boolean) => ({
+        type: "SYSTEM_MESSAGE",
+        source: "SYSTEM",
+        content:
+          "[Message] timestamp=2026-01-01T00:01:00Z sender=" +
+          sender +
+          " priority=MESSAGE_PRIORITY_HIGH content=" +
+          (finished
+            ? 'Task id "' + sender + '" finished with result:\nOK'
+            : "Background command is still running after 20s: build"),
+      });
+      const tool = {
+        type: kind === "RUNNING" ? "RUN_COMMAND" : "GENERIC",
+        source: "MODEL",
+        step_index: 1,
+      };
+      const model = { type: "PLANNER_RESPONSE", source: "MODEL" };
+      const rows: object[] = [
+        { type: "USER_INPUT", source: "USER_EXPLICIT", content: "manual" },
+        { ...tool, status: kind === "task" ? "DONE" : kind },
+        kind === "task" ? notification(false) : notification(true),
+        { ...model, content: "intermediate" },
+      ];
+      const save = () =>
+        writeFile(
+          file,
+          rows
+            .map((row, step_index) => JSON.stringify({ step_index, status: "DONE", ...row }))
+            .join("\n"),
+        );
+      const client = await connect(home, home, id);
+      await save();
+      expect.soft(await client.history(id, home)).toEqual([]);
+      await expect
+        .soft(client.history(id, home, "align"))
+        .rejects.toMatchObject({ code: "sessionBusy" });
+      await expect
+        .soft(dispatchBoundary(home, id, false))
+        .rejects.toMatchObject({ code: "sessionBusy" });
+      rows.push(kind === "task" ? notification(true) : { ...tool, status: "DONE" }, {
+        ...model,
+        content: "finished",
+      });
+      await save();
+      expect(await client.history(id, home, "align")).toMatchObject([
+        { text: "manual", reply: "finished", status: "succeeded" },
+      ]);
+      await expect(dispatchBoundary(home, id, false)).resolves.toMatchObject({ afterStep: 5 });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
 
 it("restores wrapped system prompts only with a matching Stop receipt", async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
@@ -707,7 +856,7 @@ it("keeps a confirmed cancelled retry in one turn across history reads and the n
     ];
     expect(await client.history(id, home, "align")).toMatchObject(expected);
     expect(await visibleHistory(home, id)).toMatchObject(expected);
-    expect(await importedBoundary(home, id)).toEqual({ afterStep: 3, afterLines });
+    expect(await dispatchBoundary(home, id, true)).toEqual({ afterStep: 3, afterLines });
     await appendFile(file, "\n" + JSON.stringify({ ...input, step_index: 4, content: "later" }));
     db.exec("UPDATE conversation_summaries SET step_count=5");
     const later = await client.history(id, home, "align");
@@ -715,6 +864,97 @@ it("keeps a confirmed cancelled retry in one turn across history reads and the n
     expect(later[2]?.requests).toBeUndefined();
   } finally {
     db.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("retains a pinned step mapping across a long imported history, refusing a reused step", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "agd-long-history-")));
+  const id = randomUUID(),
+    requestId = randomUUID(),
+    root = dataRoot(home);
+  const file = transcriptPath(home, id),
+    dir = join(home, ".gemini", "antigravity");
+  const adapter = new DesktopAdapter(
+    { platform: "win32", environment: { USERPROFILE: home }, managedRemoteHost: false },
+    async (...args) => ({
+      ...(await connect(...args)),
+      ping: async () => ({ rows: [{ base: "flash_lite", id: "flash_lite", label: "Lite" }] }),
+    }),
+  );
+  try {
+    for (const path of [
+      dirname(file),
+      join(root, "legacy-turns"),
+      join(root, "completed"),
+      join(dir, "conversations"),
+    ])
+      await mkdir(path, { recursive: true });
+    const index = new DatabaseSync(join(dir, "conversation_summaries.db"));
+    try {
+      index.exec(
+        "CREATE TABLE conversation_summaries(conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,parent_conversation_id,killed,step_count)",
+      );
+      index
+        .prepare(
+          "INSERT INTO conversation_summaries VALUES (?, 'test', ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, ?, NULL, 0, 104)",
+        )
+        .run(id, Date.now(), JSON.stringify([pathToFileURL(home).href]), randomUUID());
+    } finally {
+      index.close();
+    }
+    await writeFile(join(dir, "conversations", id + ".db"), "");
+    const rows = Array.from({ length: 52 }, (_, n) => [
+      {
+        step_index: 2 * n,
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        status: "DONE",
+        content: "question " + n + (n === 9 ? "\n\n[codexhost:" + requestId + "]" : ""),
+      },
+      {
+        step_index: 2 * n + 1,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        content: "answer " + n,
+      },
+    ]).flat();
+    const save = () => writeFile(file, rows.map((x) => JSON.stringify(x)).join("\n"));
+    await save();
+    const current = await findSource(home, id);
+    if (!current) throw Error("No Desktop history");
+    const ref = current.nativeRef;
+    const resume = { kind: "resume", cwd: home, nativeRef: ref } as const;
+    await writeFile(
+      join(root, "completed", requestId + ".json"),
+      JSON.stringify({ requestId, conversationId: id, status: "succeeded", reply: "answer 9" }),
+    );
+    const before = await adapter.readSnapshot(resume);
+    if (!before.ok) throw Error(before.error.message);
+    expect(before.value.turns[9]?.nativeTurnRef.nativeTurnKey).toBe(requestId);
+    await writeFile(
+      join(root, "legacy-turns", id + ".json"),
+      JSON.stringify({ requestId, step: 18 }),
+    );
+    const keys = before.value.turns.map((t, n) =>
+      n === 9 ? { ...t.nativeTurnRef, nativeTurnKey: "step-18" } : t.nativeTurnRef,
+    );
+    const opened = await adapter.open({ ...resume, knownTurnRefs: keys });
+    if (!opened.ok) throw Error(opened.error.message);
+    const aligned = await opened.value.readSnapshot();
+    if (!aligned.ok) throw Error(aligned.error.message);
+    expect(aligned.value.turns.map((t) => t.nativeTurnRef)).toEqual(keys);
+    expect(aligned.value.turns).toHaveLength(52);
+    expect(aligned.value.turns[9]?.items).toEqual(before.value.turns[9]!.items);
+    rows[18]!.content = "different after revert";
+    await save();
+    expect(await adapter.readSnapshot(resume)).toMatchObject({
+      ok: false,
+      error: { code: "protocolError" },
+    });
+  } finally {
+    await adapter.close();
     await rm(home, { recursive: true, force: true });
   }
 });

@@ -1,10 +1,6 @@
 import {
   HarnessOutputChannel,
-  sanitizeDiagnosticTail,
   unsupportedSteer,
-  validateHostQuestionResponse,
-  type HarnessError,
-  type HarnessErrorCode,
   type HarnessOutput,
   type ModelSelectCommand,
   type ModelSelectCompleted,
@@ -14,11 +10,9 @@ import {
   type HarnessSessionState,
   type HostCommand,
   type HostEvent,
-  type HostQuestionInteraction,
   type HostThreadSnapshot,
   type HostTurnSnapshot,
   type HostUsageRequest,
-  type InteractionClosedEvent,
   type InteractionRespondAccepted,
   type InteractionRespondCommand,
   type ThinkingSelectCommand,
@@ -30,19 +24,19 @@ import {
 } from "@codexhost/harness-adapter";
 import {
   harnessIdSchema,
-  hostInteractionIdSchema,
   hostItemIdSchema,
   hostTurnIdSchema,
   nativeTurnRefSchema,
-  type HostTurnId,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import type { Bridge, DesktopTurn, PendingQuestion } from "./bridge.js";
+import { ActiveTurn } from "./active-turn.js";
+import { failure, bridgeError } from "./desktop-errors.js";
+import type { Bridge, DesktopTurn } from "./bridge.js";
 import { DesktopModels, type Selection } from "./model-catalog.js";
 import { isId } from "./paths.js";
+import { readCredits } from "./quota.js";
 
 export const harnessId = harnessIdSchema.parse("antigravity-desktop");
 export const capabilities: HarnessSessionCapabilities = {
@@ -55,40 +49,7 @@ export const capabilities: HarnessSessionCapabilities = {
   history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
 };
 
-export function failure(code: HarnessErrorCode, message: string, retryable = false) {
-  return { ok: false, error: { code, message, retryable } } as const;
-}
-
-export function bridgeError(cause: unknown): HarnessError {
-  const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
-  const message =
-    cause instanceof Error && cause.message
-      ? sanitizeDiagnosticTail(cause.message)
-      : "Antigravity Desktop did not return a result.";
-  switch (code) {
-    case "commandLineTooLong":
-      return {
-        code: "invalidRequest",
-        message:
-          "Shorten the message. After escaping, the Windows command line exceeds 32,767 UTF-16 units.",
-        retryable: false,
-      };
-    case "unavailable":
-    case "sessionBusy":
-      return { code, message, retryable: true };
-    case "notInstalled":
-    case "authenticationRequired":
-    case "configurationRequired":
-    case "invalidState":
-    case "unsupported":
-    case "protocolError":
-    case "invalidRequest":
-    case "sessionNotFound":
-      return { code, message, retryable: false };
-    default:
-      return { code: "nativeFailure", message, retryable: false };
-  }
-}
+export { failure, bridgeError } from "./desktop-errors.js";
 
 function toolMessage(id: string, index: number, name: string) {
   return {
@@ -135,12 +96,19 @@ export function projectTurn(ref: NativeSessionRef, turn: DesktopTurn) {
     });
   }
   return {
-    nativeTurnRef: turnRef(ref, turn.requestId),
+    nativeTurnRef: turnRef(ref, turn.legacyTurnKey ?? turn.requestId),
     input: [{ type: "text", text: turn.text }],
     items,
     outcome,
   } satisfies HostTurnSnapshot;
 }
+
+type Lifecycle =
+  | { kind: "idle" }
+  | { kind: "submitting"; done: Promise<void> }
+  | ActiveTurn
+  | { kind: "recovering"; requestId: string }
+  | { kind: "closed" };
 
 export class DesktopSession implements HarnessSession {
   readonly harnessId = harnessId;
@@ -150,21 +118,13 @@ export class DesktopSession implements HarnessSession {
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#channel.outputs;
   readonly #lifetime = new AbortController();
-  #starting: Promise<void> | undefined;
+  #phase: Lifecycle = { kind: "idle" };
   #selecting = false;
   #closing: Promise<void> | undefined;
   readonly #meteredRequests = new Map<string, HostUsageRequest>();
   readonly #observedTurns = new Set<string>();
   #historyVersion = 0;
   #usageComplete: boolean | undefined;
-  #active: { turnId: HostTurnId; requestId: string; cancellation?: Promise<void> } | undefined;
-  #question:
-    | {
-        interaction: HostQuestionInteraction;
-        native: PendingQuestion;
-        responding: boolean;
-      }
-    | undefined;
   #ref: NativeSessionRef | undefined;
 
   constructor(
@@ -189,9 +149,19 @@ export class DesktopSession implements HarnessSession {
     };
   }
 
+  #busy() {
+    return this.#phase.kind === "submitting" || this.#phase instanceof ActiveTurn;
+  }
+
+  async readAccountCredits() {
+    const selection = this.selection;
+    const credits = await readCredits(this.bridge, this.#lifetime.signal, selection.id);
+    return selection === this.selection && !this.#closing ? credits : null;
+  }
+
   async readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>> {
     if (this.#lifetime.signal.aborted) return failure("invalidState", "Desktop session is closed.");
-    if (this.#starting || this.#active) {
+    if (this.#busy()) {
       return failure("sessionBusy", "A Desktop Turn is still active.", true);
     }
     const ref = this.#ref;
@@ -203,9 +173,12 @@ export class DesktopSession implements HarnessSession {
       const history = await this.bridge.history(ref.nativeSessionId, this.cwd, "align");
       if (this.#lifetime.signal.aborted)
         return failure("invalidState", "Desktop session is closed.");
-      if (this.#starting || this.#historyVersion !== version)
+      if (this.#busy() || this.#historyVersion !== version)
         return failure("sessionBusy", "Desktop history changed. Retry shortly.", true);
       const turns = history.map((turn) => projectTurn(ref, turn));
+      const phase = this.#phase;
+      if (phase.kind === "recovering" && history.some((turn) => turn.requestId === phase.requestId))
+        this.#phase = { kind: "idle" };
       this.#meter(history, true);
       return {
         ok: true,
@@ -219,7 +192,7 @@ export class DesktopSession implements HarnessSession {
       if (
         error.code === "sessionBusy" &&
         !this.#lifetime.signal.aborted &&
-        !this.#starting &&
+        !this.#busy() &&
         this.#historyVersion === version &&
         this.#usageComplete
       ) {
@@ -256,33 +229,31 @@ export class DesktopSession implements HarnessSession {
     const { signal } = this.#lifetime;
     if (signal.aborted || this.#closing)
       return failure("invalidState", "Desktop session is closed.");
-    if (command.type === "interaction.respond") return this.#respond(command);
-    if (command.type === "turn.cancel") {
-      const active = this.#active;
-      if (!active || active.turnId !== command.turnId)
+    if (command.type === "interaction.respond" || command.type === "turn.cancel") {
+      const active = this.#phase;
+      if (!(active instanceof ActiveTurn))
         return failure("invalidState", "No matching active Turn.");
-      // The Hub acknowledges a request. Only the native Stop completes this turn.
-      try {
-        active.cancellation ??= this.bridge.cancel(active.requestId, signal);
-        await active.cancellation;
-        return { ok: true, value: { cancellationRequested: true } };
-      } catch (cause) {
-        delete active.cancellation;
-        return { ok: false, error: bridgeError(cause) };
-      }
+      if (command.type === "interaction.respond") return active.respond(command);
+      if (active.turnId !== command.turnId)
+        return failure("invalidState", "No matching active Turn.");
+      return active.cancel();
     }
     if (command.type === "turn.steer") return unsupportedSteer("Antigravity Desktop");
     if (this.#selecting)
       return failure("sessionBusy", "Wait for Desktop model selection to finish.", true);
     if (command.type === "model.select" || command.type === "thinking.select") {
-      if (this.#starting || this.#active)
-        return failure("sessionBusy", "Wait for the current Desktop Turn.", true);
+      // The current turn already captured its model. A change applies at
+      // the next submission boundary, including while a card is open.
+      if (this.#phase.kind === "submitting")
+        return failure("sessionBusy", "Wait for Desktop submission to finish.", true);
       // The Desktop picker can recover or change while this session stays open.
       this.#selecting = true;
       let models: DesktopModels;
       try {
-        models = new DesktopModels(await this.bridge.ping());
-      } catch {
+        models = new DesktopModels(await this.bridge.ping(signal));
+      } catch (cause) {
+        const error = bridgeError(cause);
+        if (error.code === "configurationRequired") return { ok: false, error };
         if (signal.aborted) return failure("invalidState", "Desktop session is closed.");
         return failure("unavailable", "Desktop model catalog is unavailable. Retry shortly.", true);
       } finally {
@@ -303,7 +274,7 @@ export class DesktopSession implements HarnessSession {
     if (command.type !== "turn.start") {
       return failure("unsupported", "Manage other settings in Antigravity Desktop.");
     }
-    if (this.#starting || this.#active) {
+    if (this.#busy()) {
       return failure("sessionBusy", "A Desktop Turn is still active.", true);
     }
     const { turnId, input } = command;
@@ -315,8 +286,18 @@ export class DesktopSession implements HarnessSession {
     }
     const text = input.map((part) => part.text).join("\n");
     if (!text.trim() || text.includes("\0")) return failure("invalidRequest", "Invalid prompt.");
+    if (this.#phase.kind === "recovering") {
+      // A local wait failure does not authorize another native invocation.
+      // Reconcile the accepted request with the journal before dispatch.
+      const snapshot = await this.readSnapshot();
+      if (!snapshot.ok) return snapshot;
+      if (signal.aborted || this.#closing)
+        return failure("invalidState", "Desktop session is closed.");
+      if (this.#phase.kind === "recovering" || this.#busy() || this.#selecting)
+        return failure("sessionBusy", "Waiting for the previously accepted Desktop Turn.", true);
+    }
     const admission = Promise.withResolvers<void>();
-    this.#starting = admission.promise;
+    this.#phase = { kind: "submitting", done: admission.promise };
     try {
       const target = this.#ref?.nativeSessionId;
       const { conversationId, requestId } = await this.bridge.start(
@@ -335,7 +316,10 @@ export class DesktopSession implements HarnessSession {
       if (!isId(conversationId) || !isId(requestId) || (target && conversationId !== target)) {
         return failure("protocolError", "Unexpected Antigravity Desktop submission identity.");
       }
-      this.#active = { turnId, requestId };
+      const active = new ActiveTurn(turnId, requestId, this.#channel, () =>
+        this.bridge.cancel(requestId, signal),
+      );
+      this.#phase = active;
       this.#historyVersion++;
       this.#emit({ type: "turn.started", turnId });
       if (!this.#ref) {
@@ -348,68 +332,13 @@ export class DesktopSession implements HarnessSession {
       // Hide stale costs while running. Preserve completeness of earlier turns
       // so the new request's usage can restore the total when it arrives.
       this.#emit({ type: "usage.history", complete: false });
-      void this.#finish(turnId, this.#ref, requestId);
+      void this.#finish(active, this.#ref);
       return { ok: true, value: { turnId } };
     } catch (cause) {
       return { ok: false, error: bridgeError(cause) };
     } finally {
-      this.#starting = undefined;
+      if (this.#phase.kind === "submitting") this.#phase = { kind: "idle" };
       admission.resolve();
-    }
-  }
-
-  #showQuestion(requestId: string, native: PendingQuestion | undefined) {
-    const active = this.#active;
-    if (!active || active.requestId !== requestId || this.#lifetime.signal.aborted) return;
-    this.#closeQuestion("superseded");
-    if (!native) return;
-    const interaction: HostQuestionInteraction = {
-      type: "question",
-      interactionId: hostInteractionIdSchema.parse(randomUUID()),
-      turnId: active.turnId,
-      questions: native.questions,
-    };
-    this.#question = { interaction, native, responding: false };
-    this.#channel.emit({ kind: "interaction", interaction });
-  }
-
-  #closeQuestion(reason: InteractionClosedEvent["reason"]) {
-    if (!this.#question) return;
-    const { interactionId, turnId } = this.#question.interaction;
-    this.#question = undefined;
-    this.#emit({ type: "interaction.closed", turnId, interactionId, reason });
-  }
-
-  async #respond({
-    interactionId,
-    response,
-  }: InteractionRespondCommand): Promise<HarnessResult<InteractionRespondAccepted>> {
-    // A rejected Stop leaves its card actionable. Wait before claiming the reply.
-    const stopping = this.#active?.cancellation;
-    if (stopping) await stopping.catch(() => {});
-    const question = this.#question;
-    if (
-      !question ||
-      question.interaction.interactionId !== interactionId ||
-      question.responding ||
-      this.#active?.cancellation
-    )
-      return failure("invalidState", "Desktop question is no longer pending.");
-    if (response.type !== "question")
-      return failure("invalidRequest", "Expected a Desktop question response.");
-    const error = validateHostQuestionResponse(question.interaction, response);
-    if (error) return { ok: false, error };
-    question.responding = true;
-    try {
-      await question.native.respond(response);
-      if (this.#question === question)
-        this.#closeQuestion(response.cancelled ? "cancelled" : "responded");
-      return { ok: true, value: { accepted: true } };
-    } catch (cause) {
-      // Host consumes the card on submission. Only a fresh native observation
-      // can offer a retry, and the failed card must not close its replacement.
-      if (this.#question === question) this.#closeQuestion("superseded");
-      return { ok: false, error: bridgeError(cause) };
     }
   }
 
@@ -451,14 +380,15 @@ export class DesktopSession implements HarnessSession {
     this.#usageComplete = complete;
   }
 
-  async #finish(turnId: HostTurnId, ref: NativeSessionRef, requestId: string): Promise<void> {
+  async #finish(active: ActiveTurn, ref: NativeSessionRef): Promise<void> {
+    const { turnId, requestId } = active;
     try {
       const published = new Set<string>();
       const turn = await this.bridge.wait(
         requestId,
         this.#lifetime.signal,
         (name) => {
-          if (this.#lifetime.signal.aborted) return;
+          if (this.#phase !== active) return;
           const item = toolMessage(requestId, published.size, name);
           published.add(item.itemId);
           this.#emit({ type: "item.started", turnId, item });
@@ -468,11 +398,13 @@ export class DesktopSession implements HarnessSession {
             snapshot: { item, outcome: { status: "succeeded" } },
           });
         },
-        (question) => this.#showQuestion(requestId, question),
+        (question) => {
+          if (this.#phase === active) active.observe(question);
+        },
       );
-      if (this.#lifetime.signal.aborted) return;
+      if (this.#phase !== active) return;
       if (turn.requestId !== requestId) throw new Error("Unexpected Antigravity Desktop response.");
-      this.#closeQuestion(turn.status === "succeeded" ? "superseded" : "cancelled");
+      active.settle(turn.status === "succeeded" ? "superseded" : "cancelled");
       const { items, nativeTurnRef, outcome } = projectTurn(ref, turn);
       this.#meter([turn], false);
       for (const snapshot of items) {
@@ -487,10 +419,12 @@ export class DesktopSession implements HarnessSession {
         });
         this.#emit({ type: "item.completed", turnId, snapshot });
       }
+      this.#phase = { kind: "idle" };
       this.#emit({ type: "turn.completed", turnId, nativeTurnRef, outcome });
     } catch (cause) {
-      if (!this.#lifetime.signal.aborted) {
-        this.#closeQuestion("cancelled");
+      if (this.#phase === active) {
+        active.settle("cancelled");
+        this.#phase = { kind: "recovering", requestId };
         this.#meter([{ requestId }], false);
         this.#emit({
           type: "turn.completed",
@@ -502,8 +436,6 @@ export class DesktopSession implements HarnessSession {
           outcome: { status: "failed", error: bridgeError(cause) },
         });
       }
-    } finally {
-      this.#active = undefined;
     }
   }
 
@@ -518,14 +450,16 @@ export class DesktopSession implements HarnessSession {
   async #close(): Promise<void> {
     // Once sent, the App can accept even if the caller goes away. Keep the
     // output channel alive for the bounded admission, never for model work.
-    if (this.#starting) await this.#starting;
+    if (this.#phase.kind === "submitting") await this.#phase.done;
+    const active = this.#phase;
+    this.#phase = { kind: "closed" };
     this.#lifetime.abort();
-    this.#closeQuestion("cancelled");
-    if (this.#active && this.#ref) {
+    if (active instanceof ActiveTurn && this.#ref) {
+      active.settle("cancelled");
       this.#emit({
         type: "turn.completed",
-        turnId: this.#active.turnId,
-        nativeTurnRef: turnRef(this.#ref, this.#active.requestId),
+        turnId: active.turnId,
+        nativeTurnRef: turnRef(this.#ref, active.requestId),
         // Keep the accepted request identifiable without persisting a local shutdown as its outcome.
         ephemeral: true,
         outcome: {

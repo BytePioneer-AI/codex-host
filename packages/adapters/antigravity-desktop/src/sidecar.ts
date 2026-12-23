@@ -24,8 +24,8 @@ import { answerQuestion, readQuestion, type NativeQuestion } from "./native-ques
 import type { HostQuestionResponse } from "@codexhost/harness-adapter";
 import { pipeBuild, pipeVersion } from "./pipe.js";
 import { result } from "./receipt.js";
-import { boundImport, resumeSource, importedBoundary } from "./native-import.js";
-import { dataRoot, isEntry, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
+import { boundImport, recoverSource, resumeSource, dispatchBoundary } from "./native-import.js";
+import { dataRoot, isEntry, isId, isModelId, sidecarId } from "./paths.js";
 
 const execute = promisify(execFile);
 const maxPrompt = 24000;
@@ -46,13 +46,6 @@ function windowsCommandLength(argv: string[]) {
     length += slashes;
   }
   return length;
-}
-
-async function lastStep(file: string) {
-  const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
-  const index = JSON.parse(lines.at(-1) ?? "").step_index;
-  if (!Number.isSafeInteger(index) || index < 0) throw failure("protocolError");
-  return { afterStep: index as number, afterLines: lines.filter((line) => line.trim()).length };
 }
 
 function createdId(value: unknown) {
@@ -329,22 +322,24 @@ export async function serve(
         const metadata = meta?.conversationMetadata?.metadata;
         if (!metadata || metadata.projectId !== (imported?.projectId ?? projectId))
           throw failure("sessionNotFound");
+        const recovery = imported
+          ? imported.recovery
+          : (await recoverSource(home, conversationId))?.recovery;
         if (
-          imported?.recovery &&
+          recovery &&
           (!Array.isArray(metadata.workspaceUris) ||
-            !metadata.workspaceUris.includes(imported.recovery.uri))
+            !metadata.workspaceUris.includes(recovery.uri) ||
+            recovery.projectId !== metadata.projectId ||
+            !sameDirectory(recovery.cwd, targetCwd))
         )
           throw failure("sessionNotFound");
         resumed = { id: conversationId, metadata };
-        boundary = imported
-          ? await importedBoundary(
-              home,
-              conversationId,
-              imported.recovery
-                ? (step) => idle(conversationId, step, imported.recovery)
-                : undefined,
-            )
-          : await lastStep(transcriptPath(home, conversationId));
+        boundary = await dispatchBoundary(
+          home,
+          conversationId,
+          !!imported,
+          recovery ? (step) => idle(conversationId, step, recovery) : undefined,
+        );
       }
       let before: number | undefined;
       if (conversationId && !(await transcriptOnly(home, conversationId))) {

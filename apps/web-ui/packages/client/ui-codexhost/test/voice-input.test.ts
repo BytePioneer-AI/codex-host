@@ -1,11 +1,18 @@
 import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InputActions } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { GroupRoom, VoiceTranscribeResult } from "@codexhost/shared-contracts";
 import { voiceApi } from "../src/client/api.ts";
 import { spliceMentionDraft } from "../src/client/groups/GroupComposer.tsx";
 import { serializeMentionDraft, type MentionDraft } from "../src/client/groups/reply-target.ts";
-import { VoiceLazyBoundary } from "../src/client/LazyVoiceControls.tsx";
+import {
+  getLazyVoiceNoticePanelForTest,
+  getLazyVoiceRecorderForTest,
+  handleVoiceModuleLoadFailureForTest,
+  VoiceLazyBoundary,
+  VoiceNoticeFallback,
+} from "../src/client/LazyVoiceControls.tsx";
 import {
   groupVoiceKey,
   roomIdFromGroupVoiceKey,
@@ -13,6 +20,7 @@ import {
   type VoiceComposerActions,
 } from "../src/client/voice-input.ts";
 import {
+  fallbackVoiceTranslate,
   getCachedVoiceStatusSnapshot,
   hasPendingVoiceStatusRetry,
   refreshCachedVoiceStatus,
@@ -1331,20 +1339,64 @@ describe("voice-status-store resilience and recovery", () => {
     release();
   });
 
-  it("isolates lazy voice render errors inside VoiceLazyBoundary and resets when resetKey changes", () => {
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const child = createElement("span", null, "ok");
-    const boundary = new VoiceLazyBoundary({ resetKey: "s1:recording", children: child });
+  it("resets retry budget when a recovery event arrives during an in-flight retry", async () => {
+    installFakeVisibilityHost();
+    const first = deferred<{ available: boolean; audioFormat?: "native" | "wav" }>();
+    const statusSpy = vi
+      .spyOn(voiceApi, "status")
+      .mockRejectedValueOnce(new Error("initial-fail"))
+      .mockRejectedValueOnce(new Error("retry-1"))
+      .mockRejectedValueOnce(new Error("retry-2"))
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValueOnce({ available: true, audioFormat: "native" });
 
-    expect(boundary.render()).toBe(child);
+    const release = retainVoiceStatusWatchers();
+    await refreshCachedVoiceStatus();
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+
+    // Advance into the 3rd automatic retry while keeping it in flight.
+    await vi.advanceTimersByTimeAsync(2_000 + 5_000 + 15_000);
+    expect(statusSpy).toHaveBeenCalledTimes(4);
+
+    // A recovery event arriving in flight reuses the request AND resets the retry budget.
+    const samePromise = refreshCachedVoiceStatus({ resetRetry: true });
+    expect(statusSpy).toHaveBeenCalledTimes(4);
+
+    first.reject(new Error("retry-3-failed"));
+    await samePromise;
+    await flushMicrotasks();
+
+    // Fresh budget schedules another retry at 2s and recovers.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(statusSpy).toHaveBeenCalledTimes(5);
+    expect(getCachedVoiceStatusSnapshot()).toEqual({ available: true, audioFormat: "native" });
+    expect(hasPendingVoiceStatusRetry()).toBe(false);
+    release();
+  });
+
+  it("isolates lazy voice render errors, cancels on error, recreates lazy wrappers, and keeps notice fallback actionable", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onError = vi.fn();
+    const child = createElement("span", null, "ok");
+    const fallback = createElement("span", null, "fallback");
+    const boundary = new VoiceLazyBoundary({
+      resetKey: "s1:recording",
+      onError,
+      fallback,
+      children: (attempt) => createElement("span", null, `attempt-${attempt}`),
+    });
+
+    expect(boundary.render()).toEqual(createElement("span", null, "attempt-0"));
     expect(VoiceLazyBoundary.getDerivedStateFromError()).toEqual({ failed: true });
 
-    boundary.state = { failed: true, resetKey: "s1:recording" };
-    boundary.componentDidCatch(new Error("chunk failed"));
-    expect(errSpy).toHaveBeenCalledWith("Voice control render failed:", expect.any(Error));
-    expect(boundary.render()).toBeNull();
+    const boom = new Error("chunk failed");
+    boundary.state = { failed: true, resetKey: "s1:recording", attempt: 0 };
+    boundary.componentDidCatch(boom);
+    expect(errSpy).toHaveBeenCalledWith("Voice control render failed:", boom);
+    expect(onError).toHaveBeenCalledWith(boom);
+    expect(boundary.render()).toBe(fallback);
 
-    // Unchanged resetKey stays isolated; changed session/phase resets cleanly.
+    // Unchanged resetKey stays isolated; changed session/phase resets and increments attempt.
     expect(
       VoiceLazyBoundary.getDerivedStateFromProps(
         { resetKey: "s1:recording", children: child },
@@ -1356,6 +1408,32 @@ describe("voice-status-store resilience and recovery", () => {
         { resetKey: "s2:recording", children: child },
         boundary.state,
       ),
-    ).toEqual({ resetKey: "s2:recording", failed: false });
+    ).toEqual({ resetKey: "s2:recording", failed: false, attempt: 1 });
+
+    // A rejected module load replaces both lazy wrappers so the next render retries import().
+    const prevRecorder = getLazyVoiceRecorderForTest();
+    const prevNotice = getLazyVoiceNoticePanelForTest();
+    handleVoiceModuleLoadFailureForTest();
+    expect(getLazyVoiceRecorderForTest()).not.toBe(prevRecorder);
+    expect(getLazyVoiceNoticePanelForTest()).not.toBe(prevNotice);
+
+    // Actionable fallback renders transcript text and copy/insert/discard without the lazy chunk.
+    const fakeVoice = {
+      getSnapshot: () => ({ phase: "text" as const, seconds: 0, text: "hello transcript" }),
+      subscribe: () => () => {},
+      insert: vi.fn(),
+      discard: vi.fn(),
+    } as unknown as Parameters<typeof VoiceNoticeFallback>[0]["voice"];
+    const html = renderToStaticMarkup(
+      createElement(VoiceNoticeFallback, {
+        voice: fakeVoice,
+        sessionId: "s1",
+        t: fallbackVoiceTranslate,
+      }),
+    );
+    expect(html).toContain("hello transcript");
+    expect(html).toContain("Discard");
+    expect(html).toContain("Copy");
+    expect(html).toContain("Insert at cursor");
   });
 });

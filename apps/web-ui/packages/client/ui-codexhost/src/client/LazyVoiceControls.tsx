@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  IconCloseOutlineMedium,
   IconMicrophoneOutlineMedium,
   rankByName,
   shouldAutoFocusTextInput,
@@ -36,22 +37,73 @@ import {
 } from "./voice-status-store.ts";
 import css from "./VoiceInput.module.css";
 
-const LoadedVoiceRecorder = lazy(async () => ({
-  default: (await import("./VoiceInput.tsx")).VoiceRecorder,
-}));
+const NON_RETRYABLE_AUDIO_ERRORS = new Set([
+  "audio-empty",
+  "audio-too-large",
+  "audio-format",
+  "audio-invalid",
+]);
 
-const LoadedVoiceNoticePanel = lazy(async () => ({
-  default: (await import("./VoiceInput.tsx")).VoiceNoticePanel,
-}));
+let voiceModulePromise: Promise<typeof import("./VoiceInput.tsx")> | null = null;
+let loadedVoiceRecorder = createLazyVoiceRecorder();
+let loadedVoiceNoticePanel = createLazyVoiceNoticePanel();
+
+function loadVoiceModule(): Promise<typeof import("./VoiceInput.tsx")> {
+  if (voiceModulePromise === null) {
+    voiceModulePromise = import("./VoiceInput.tsx").catch((error: unknown) => {
+      voiceModulePromise = null;
+      loadedVoiceRecorder = createLazyVoiceRecorder();
+      loadedVoiceNoticePanel = createLazyVoiceNoticePanel();
+      throw error;
+    });
+  }
+  return voiceModulePromise;
+}
+
+function createLazyVoiceRecorder() {
+  return lazy(async () => ({
+    default: (await loadVoiceModule()).VoiceRecorder,
+  }));
+}
+
+function createLazyVoiceNoticePanel() {
+  return lazy(async () => ({
+    default: (await loadVoiceModule()).VoiceNoticePanel,
+  }));
+}
+
+function resetVoiceLazyComponents(): void {
+  voiceModulePromise = null;
+  loadedVoiceRecorder = createLazyVoiceRecorder();
+  loadedVoiceNoticePanel = createLazyVoiceNoticePanel();
+}
+
+export function getLazyVoiceRecorderForTest() {
+  return loadedVoiceRecorder;
+}
+
+export function getLazyVoiceNoticePanelForTest() {
+  return loadedVoiceNoticePanel;
+}
+
+export function handleVoiceModuleLoadFailureForTest(): void {
+  resetVoiceLazyComponents();
+}
+
+const clock = (seconds: number) =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 interface VoiceLazyBoundaryProps {
   readonly resetKey: string;
-  readonly children: ReactNode;
+  readonly onError?: (error: unknown) => void;
+  readonly fallback?: ReactNode;
+  readonly children: ReactNode | ((attempt: number) => ReactNode);
 }
 
 interface VoiceLazyBoundaryState {
   readonly failed: boolean;
   readonly resetKey: string;
+  readonly attempt: number;
 }
 
 /**
@@ -62,6 +114,7 @@ export class VoiceLazyBoundary extends Component<VoiceLazyBoundaryProps, VoiceLa
   override state: VoiceLazyBoundaryState = {
     failed: false,
     resetKey: this.props.resetKey,
+    attempt: 0,
   };
 
   static getDerivedStateFromError(): Partial<VoiceLazyBoundaryState> {
@@ -75,7 +128,7 @@ export class VoiceLazyBoundary extends Component<VoiceLazyBoundaryProps, VoiceLa
     if (props.resetKey !== state.resetKey) {
       return {
         resetKey: props.resetKey,
-        ...(state.failed ? { failed: false } : {}),
+        ...(state.failed ? { failed: false, attempt: state.attempt + 1 } : {}),
       };
     }
     return null;
@@ -83,11 +136,115 @@ export class VoiceLazyBoundary extends Component<VoiceLazyBoundaryProps, VoiceLa
 
   override componentDidCatch(error: unknown): void {
     console.error("Voice control render failed:", error);
+    this.props.onError?.(error);
   }
 
   override render(): ReactNode {
-    return this.state.failed ? null : this.props.children;
+    if (this.state.failed) return this.props.fallback ?? null;
+    return typeof this.props.children === "function"
+      ? this.props.children(this.state.attempt)
+      : this.props.children;
   }
+}
+
+/**
+ * Eager notice fallback rendered when the lazy `VoiceInput.tsx` chunk fails to load
+ * or crashes, ensuring users can still copy, insert, discard, or retry active notices.
+ */
+export function VoiceNoticeFallback({
+  voice,
+  sessionId,
+  t,
+}: Locale & {
+  readonly voice: VoiceInputLike;
+  readonly sessionId: string;
+}): ReactNode {
+  const state = useVoiceState(voice, sessionId);
+  const discard = () => voice.discard(sessionId);
+  if (state.phase === "cancelled") {
+    return (
+      <div className={css.notice} role="status">
+        <p>{t("voice.cancelled", { time: clock(state.seconds) })}</p>
+        <button type="button" className={css.primary} onClick={() => voice.undo(sessionId)}>
+          {t("voice.undo")}
+        </button>
+        <button
+          type="button"
+          className={css.round}
+          aria-label={t("voice.discard")}
+          onClick={discard}
+        >
+          <IconCloseOutlineMedium size={14} />
+        </button>
+      </div>
+    );
+  }
+  if (state.phase === "text") {
+    return (
+      <div className={css.card} role="region" aria-label={t("voice.label")}>
+        <div className={css.cardHead}>
+          <IconMicrophoneOutlineMedium size={14} />
+          {t("voice.unplaced")}
+        </div>
+        <p className={css.cardText}>{state.text}</p>
+        <div className={css.actions}>
+          <button type="button" className={css.quietButton} onClick={discard}>
+            {t("voice.discard")}
+          </button>
+          <button
+            type="button"
+            className={css.secondary}
+            onClick={() => void navigator.clipboard?.writeText(state.text ?? "").catch(() => {})}
+          >
+            {t("voice.copy")}
+          </button>
+          <button
+            type="button"
+            className={css.primary}
+            onMouseDown={keepDesktopFocus}
+            onClick={() => voice.insert(sessionId)}
+          >
+            {t("voice.insert")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (!state.error) return null;
+  const error = state.error;
+  const failed = state.phase === "failed";
+  const canRetry = failed && !NON_RETRYABLE_AUDIO_ERRORS.has(error);
+  const severe = failed || error === "record-failed";
+  return (
+    <div className={css.notice} data-tone={severe ? "error" : undefined} role="alert">
+      <p>{t(`voice.error.${error}`)}</p>
+      {failed ? (
+        <button
+          type="button"
+          className={canRetry ? css.secondary : css.primary}
+          onClick={() => voice.rerecord(sessionId)}
+        >
+          {t("voice.rerecord")}
+        </button>
+      ) : null}
+      {canRetry ? (
+        <button type="button" className={css.primary} onClick={() => void voice.retry(sessionId)}>
+          {t("voice.retry")}
+        </button>
+      ) : null}
+      {error === "permission-denied" ||
+      error === "shell-permission-denied" ||
+      error === "no-microphone" ||
+      error === "record-failed" ? (
+        <button type="button" className={css.secondary} onClick={() => voice.rerecord(sessionId)}>
+          {t("voice.tryAgain")}
+        </button>
+      ) : null}
+      <button type="button" className={css.round} aria-label={t("voice.discard")} onClick={discard}>
+        <IconCloseOutlineMedium size={14} />
+      </button>
+    </div>
+  );
 }
 
 type Locale = PropsLocale<"codexhostImport">;
@@ -236,17 +393,27 @@ export function LazyVoiceInputButton({
       data-live={live && !stacked ? "" : undefined}
     >
       {live && !stacked ? (
-        <VoiceLazyBoundary resetKey={`${sessionId}:${state.phase}`}>
-          <Suspense fallback={null}>
-            <LoadedVoiceRecorder
-              voice={voice}
-              sessionId={sessionId}
-              state={state}
-              locked={locked}
-              layout="inline"
-              t={t}
-            />
-          </Suspense>
+        <VoiceLazyBoundary
+          resetKey={`${sessionId}:${state.phase}`}
+          onError={() => {
+            if (isVoiceLive(voice.getSnapshot(sessionId))) voice.cancel(sessionId);
+          }}
+        >
+          {() => {
+            const Recorder = loadedVoiceRecorder;
+            return (
+              <Suspense fallback={null}>
+                <Recorder
+                  voice={voice}
+                  sessionId={sessionId}
+                  state={state}
+                  locked={locked}
+                  layout="inline"
+                  t={t}
+                />
+              </Suspense>
+            );
+          }}
         </VoiceLazyBoundary>
       ) : (
         <Tooltip portal side="top" label={t("voice.label")} shortcutKeys={VOICE_SHORTCUT_KEYS}>
@@ -282,17 +449,27 @@ export function LazyVoiceActivity({
   useLayoutEffect(() => () => onActiveChange(false), [onActiveChange]);
   if (!active) return null;
   return (
-    <VoiceLazyBoundary resetKey={`${sessionId}:${state.phase}`}>
-      <Suspense fallback={null}>
-        <LoadedVoiceRecorder
-          voice={voice}
-          sessionId={sessionId}
-          state={state}
-          locked={false}
-          layout="strip"
-          t={t}
-        />
-      </Suspense>
+    <VoiceLazyBoundary
+      resetKey={`${sessionId}:${state.phase}`}
+      onError={() => {
+        if (isVoiceLive(voice.getSnapshot(sessionId))) voice.cancel(sessionId);
+      }}
+    >
+      {() => {
+        const Recorder = loadedVoiceRecorder;
+        return (
+          <Suspense fallback={null}>
+            <Recorder
+              voice={voice}
+              sessionId={sessionId}
+              state={state}
+              locked={false}
+              layout="strip"
+              t={t}
+            />
+          </Suspense>
+        );
+      }}
     </VoiceLazyBoundary>
   );
 }
@@ -306,10 +483,18 @@ export function LazyVoiceNotice({
   const hasNotice = state.phase === "cancelled" || state.phase === "text" || Boolean(state.error);
   if (!hasNotice) return null;
   return (
-    <VoiceLazyBoundary resetKey={`${sessionId}:${state.phase}:${state.error ?? ""}`}>
-      <Suspense fallback={null}>
-        <LoadedVoiceNoticePanel voice={voice} sessionId={sessionId} t={t} />
-      </Suspense>
+    <VoiceLazyBoundary
+      resetKey={`${sessionId}:${state.phase}:${state.error ?? ""}`}
+      fallback={<VoiceNoticeFallback voice={voice} sessionId={sessionId} t={t} />}
+    >
+      {() => {
+        const NoticePanel = loadedVoiceNoticePanel;
+        return (
+          <Suspense fallback={null}>
+            <NoticePanel voice={voice} sessionId={sessionId} t={t} />
+          </Suspense>
+        );
+      }}
     </VoiceLazyBoundary>
   );
 }

@@ -147,12 +147,13 @@ export function refreshCachedVoiceStatus(options?: {
   readonly force?: boolean;
   readonly resetRetry?: boolean;
 }): Promise<void> {
+  if (options?.resetRetry && !options?.force) {
+    voiceStatusRetryAttempt = 0;
+  }
   if (voiceStatusInFlight !== null && !options?.force) return voiceStatusInFlight;
   clearVoiceStatusRetryTimer();
   if (options?.force) {
     voiceStatusNeedsRetry = false;
-    voiceStatusRetryAttempt = 0;
-  } else if (options?.resetRetry) {
     voiceStatusRetryAttempt = 0;
   }
   const request = ++voiceStatusRevision;
@@ -243,6 +244,34 @@ function maybeDisposeVoiceStatusWatchers(): void {
   if (voiceStatusWatchRetainers === 0 && voiceStatusSubscribers.size === 0) {
     voiceStatusWatchDispose?.();
   }
+}
+
+/** Retry pending voice status checks on host connection recovery and reset events. */
+export function watchVoiceStatusLifecycle(
+  onReset: (listener: () => void) => () => void,
+  state: { getSnapshot(): string; subscribe(listener: () => void): () => void } | undefined,
+): () => void {
+  const offWatch = retainVoiceStatusWatchers();
+  const offReset = onReset(() => {
+    void refreshCachedVoiceStatus({ force: true });
+  });
+  let offState = () => {};
+  if (state !== undefined) {
+    let prevState = state.getSnapshot();
+    offState = state.subscribe(() => {
+      const nextState = state.getSnapshot();
+      const wasConnected = prevState === "connected";
+      prevState = nextState;
+      if (!wasConnected && nextState === "connected" && voiceStatusNeedsRetry) {
+        void refreshCachedVoiceStatus({ resetRetry: true });
+      }
+    });
+  }
+  return () => {
+    offWatch();
+    offReset();
+    offState();
+  };
 }
 
 /** Keep module-level voice status watchers active for the plugin scope lifetime. */

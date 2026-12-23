@@ -24,8 +24,6 @@ import {
   FileText,
   GitPullRequest,
   History,
-  MessageSquare,
-  MessageSquarePlus,
   MoreHorizontal,
   Pencil,
   Play,
@@ -44,10 +42,15 @@ import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slo
 import {
   Button,
   EmptyCalendarIllustration,
+  knownRoleAvatar,
   Menu,
   Modal,
+  RoleAvatar,
+  roleAvatarsVersion,
   SegmentedControl,
+  sessionRoleAvatar,
   Skeleton,
+  subscribeRoleAvatars,
   Switch,
   Tag,
   Toast,
@@ -60,14 +63,16 @@ import type { ScheduleRecord, ScheduleStatus } from "@codexhost/shared-contracts
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { PanelCloseButton } from "../PanelCloseButton.tsx";
 import { SelectField, type SelectFieldOption } from "../SelectField.tsx";
+import { GroupAvatarStack } from "../groups/GroupAvatarStack.tsx";
 import type { GroupStore } from "../groups/store.ts";
+import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import {
   canResetScheduleBinding,
   detectLocalTimezone,
   formatScheduleTimestamp,
   formatTriggerSummary,
 } from "./format.ts";
-import { runStatusLocaleKey, runStatusTone } from "./ScheduleRunsDrawer.tsx";
+import { runStatusLocaleKey } from "./ScheduleRunsDrawer.tsx";
 import type { SchedulesStore } from "./store.ts";
 import {
   buildScheduleStarterTemplates,
@@ -145,6 +150,7 @@ export function SchedulesPage({
     (listener) => locale.subscribe(listener),
     () => locale.get(),
   );
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion, roleAvatarsVersion);
 
   const [targetFilter, setTargetFilter] = useState<TargetFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -435,12 +441,64 @@ export function SchedulesPage({
     });
   };
 
-  const targetIcon = (kind: ScheduleRecord["target"]["kind"]): ReactNode => {
-    if (kind === "group") return <Users size={13} strokeWidth={1.7} aria-hidden="true" />;
-    if (kind === "new_thread") {
-      return <MessageSquarePlus size={13} strokeWidth={1.7} aria-hidden="true" />;
+  const renderRowAvatar = (schedule: ScheduleRecord): ReactNode => {
+    const target = schedule.target;
+    if (target.kind === "group") {
+      const room = roomsById.get(target.roomId);
+      if (room) {
+        return <GroupAvatarStack members={room.members} avatar={room.avatar} size="xs" />;
+      }
+      return <Users size={16} strokeWidth={1.7} aria-hidden="true" />;
     }
-    return <MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />;
+
+    const sessionId = target.kind === "thread" ? target.threadId : target.boundThreadId;
+    const session = sessionId ? sessions.byId[sessionId as keyof typeof sessions.byId] : undefined;
+    const remote = session?.projectionValues?.remoteHost;
+    const hostId = remote?.hostId;
+    const hostOnline = remote ? remote.state !== "disconnected" : undefined;
+
+    if (sessionId && session) {
+      const activeRole = sessionRoleAvatar(
+        sessionId,
+        session.projectionValues?.roleSnapshot ?? null,
+        session.projectionValues?.draftRoleSlug ?? null,
+      );
+      const harnessId =
+        session.projectionValues?.harnessIdentity?.id ??
+        (target.kind === "new_thread" ? target.harnessId : undefined) ??
+        "codex";
+      if (activeRole) {
+        return (
+          <RoleAvatar
+            avatar={activeRole.avatar}
+            hostId={hostId}
+            hostOnline={hostOnline}
+            accentColor={activeRole.accentColor}
+            size={22}
+            fallback={<RoleHarnessIcon harnessId={harnessId} hostId={hostId} size={16} />}
+          />
+        );
+      }
+      return <RoleHarnessIcon harnessId={harnessId} hostId={hostId} size={18} />;
+    }
+
+    if (target.kind === "new_thread") {
+      const role = target.roleSlug ? knownRoleAvatar(target.roleSlug) : undefined;
+      const harnessId = target.harnessId ?? "codex";
+      if (role) {
+        return (
+          <RoleAvatar
+            avatar={role.avatar}
+            accentColor={role.accentColor}
+            size={22}
+            fallback={<RoleHarnessIcon harnessId={harnessId} size={16} />}
+          />
+        );
+      }
+      return <RoleHarnessIcon harnessId={harnessId} size={18} />;
+    }
+
+    return <RoleHarnessIcon harnessId="codex" size={18} />;
   };
 
   return (
@@ -646,7 +704,7 @@ export function SchedulesPage({
             </section>
           )}
 
-        {/* Schedule Rows */}
+        {/* Schedule Rows: single-line Kettu x Orca hairline layout */}
         {filtered.length > 0 && (
           <div className={css.listSurface} data-schedules-list="">
             {filtered.map(({ schedule, targetInfo }) => {
@@ -654,8 +712,38 @@ export function SchedulesPage({
               const resettable = canResetScheduleBinding(schedule);
               const switchChecked = schedule.enabled && schedule.status === "active";
               const triggerText = formatTriggerSummary(schedule.trigger, t, activeLocale);
-              const promptText = schedule.prompt.trim();
-              const showPromptLine = promptText !== "" && promptText !== schedule.name.trim();
+              const nextRunLabel =
+                schedule.nextRunAt !== null
+                  ? t("card.nextRun", {
+                      time: formatScheduleTimestamp(schedule.nextRunAt, {
+                        timezone: schedule.trigger.timezone,
+                        locale: activeLocale,
+                      }),
+                    })
+                  : null;
+              const lastRunFailed =
+                schedule.lastRunStatus === "failed" || schedule.lastRunStatus === "interrupted";
+              const scheduleTooltipParts = [
+                `${triggerText} (${schedule.trigger.timezone})`,
+                nextRunLabel ?? t("card.nextRunNone"),
+                ...(schedule.lastRunAt !== undefined
+                  ? [
+                      `${t("card.lastRun", {
+                        time: formatScheduleTimestamp(schedule.lastRunAt, {
+                          timezone: schedule.trigger.timezone,
+                          locale: activeLocale,
+                        }),
+                      })}${schedule.lastRunStatus ? ` · ${t(runStatusLocaleKey(schedule.lastRunStatus))}` : ""}`,
+                    ]
+                  : []),
+                schedule.maxRuns !== undefined
+                  ? t("card.runsLimit", {
+                      count: String(schedule.completedRuns),
+                      max: String(schedule.maxRuns),
+                    })
+                  : t("card.runsCount", { count: String(schedule.completedRuns) }),
+              ];
+              const sameTargetTitle = targetInfo.displayTitle.trim() === schedule.name.trim();
               const menuEntries: MenuEntry[] = [
                 {
                   id: "edit",
@@ -691,196 +779,179 @@ export function SchedulesPage({
                   data-schedule-status={schedule.status}
                 >
                   <div className={css.rowTop}>
-                    <span
-                      className={clsx(
-                        css.rowAvatar,
-                        schedule.status === "active" && schedule.enabled && css.rowAvatarActive,
-                        schedule.status === "auto_paused" && css.rowAvatarWarn,
-                      )}
-                      aria-hidden="true"
+                    <div
+                      className={css.rowPrimary}
+                      role="button"
+                      tabIndex={0}
+                      title={schedule.prompt.trim() || schedule.name}
+                      onClick={() => schedulesStore.openRunsDrawer(schedule.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          schedulesStore.openRunsDrawer(schedule.id);
+                        }
+                      }}
                     >
-                      {targetIcon(schedule.target.kind)}
-                    </span>
+                      <span className={css.rowAvatar} aria-hidden="true">
+                        {renderRowAvatar(schedule)}
+                      </span>
 
-                    <div className={css.rowMain}>
-                      <div className={css.rowHead}>
-                        <h2 className={css.rowTitle} title={schedule.name}>
-                          {schedule.name}
-                        </h2>
-                        {schedule.status === "auto_paused" || schedule.status === "completed" ? (
-                          <Tag tone={statusTagTone(schedule.status)}>
-                            {t(`status.${schedule.status}` as const)}
-                          </Tag>
-                        ) : null}
-                        {targetInfo.jumpable && targetInfo.onJump ? (
-                          <button
-                            type="button"
-                            className={css.targetLink}
-                            title={
-                              targetInfo.subtitle
-                                ? `${targetInfo.displayTitle} · ${targetInfo.subtitle}`
-                                : t("target.jump")
-                            }
-                            onClick={targetInfo.onJump}
-                          >
-                            {targetIcon(schedule.target.kind)}
+                      <h2 className={css.rowTitle} title={schedule.name}>
+                        {schedule.name}
+                      </h2>
+
+                      {targetInfo.jumpable && targetInfo.onJump ? (
+                        <button
+                          type="button"
+                          className={clsx(
+                            css.targetLink,
+                            sameTargetTitle && css.targetLinkIconOnly,
+                          )}
+                          title={
+                            targetInfo.subtitle
+                              ? `${targetInfo.displayTitle} · ${targetInfo.subtitle}`
+                              : t("target.jump")
+                          }
+                          aria-label={`${t("target.jump")}: ${targetInfo.displayTitle}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            targetInfo.onJump?.();
+                          }}
+                        >
+                          {!sameTargetTitle && (
                             <span className={css.targetLinkText}>{targetInfo.displayTitle}</span>
-                            <ArrowUpRight size={12} strokeWidth={1.7} aria-hidden="true" />
-                          </button>
-                        ) : (
-                          <span
-                            className={css.targetStatic}
-                            title={
-                              targetInfo.subtitle
-                                ? `${targetInfo.displayTitle} · ${targetInfo.subtitle}`
-                                : targetInfo.displayTitle
-                            }
-                          >
-                            {targetIcon(schedule.target.kind)}
-                            <span className={css.targetLinkText}>{targetInfo.displayTitle}</span>
-                          </span>
-                        )}
-                        {targetInfo.hostName && <Tag tone="outline">{targetInfo.hostName}</Tag>}
-                      </div>
-
-                      {showPromptLine && <p className={css.rowPrompt}>{promptText}</p>}
-
-                      <div className={css.rowMeta}>
-                        <span title={schedule.trigger.timezone}>{triggerText}</span>
-                        <span className={css.metaDot} aria-hidden="true">
-                          ·
+                          )}
+                          <ArrowUpRight size={12} strokeWidth={1.7} aria-hidden="true" />
+                        </button>
+                      ) : !sameTargetTitle ? (
+                        <span
+                          className={css.targetStatic}
+                          title={
+                            targetInfo.subtitle
+                              ? `${targetInfo.displayTitle} · ${targetInfo.subtitle}`
+                              : targetInfo.displayTitle
+                          }
+                        >
+                          <span className={css.targetLinkText}>{targetInfo.displayTitle}</span>
                         </span>
-                        <span>
-                          {schedule.nextRunAt !== null
-                            ? t("card.nextRun", {
-                                time: formatScheduleTimestamp(schedule.nextRunAt, {
-                                  timezone: schedule.trigger.timezone,
-                                  locale: activeLocale,
-                                }),
-                              })
-                            : t("card.nextRunNone")}
-                        </span>
-                        {schedule.lastRunAt !== undefined && (
+                      ) : null}
+
+                      {schedule.status === "auto_paused" || schedule.status === "completed" ? (
+                        <Tag tone={statusTagTone(schedule.status)}>
+                          {t(`status.${schedule.status}` as const)}
+                        </Tag>
+                      ) : null}
+
+                      {lastRunFailed && schedule.status !== "auto_paused" && (
+                        <Tag tone="danger">{t(runStatusLocaleKey(schedule.lastRunStatus!))}</Tag>
+                      )}
+
+                      {targetInfo.hostName && <Tag tone="outline">{targetInfo.hostName}</Tag>}
+                    </div>
+
+                    <div className={css.rowRight}>
+                      <span className={css.rowSchedule} title={scheduleTooltipParts.join(" · ")}>
+                        <span>{triggerText}</span>
+                        {nextRunLabel && (
                           <>
                             <span className={css.metaDot} aria-hidden="true">
                               ·
                             </span>
-                            <span className={css.metaInline}>
-                              <span>
-                                {t("card.lastRun", {
-                                  time: formatScheduleTimestamp(schedule.lastRunAt, {
-                                    timezone: schedule.trigger.timezone,
-                                    locale: activeLocale,
-                                  }),
-                                })}
-                              </span>
-                              {schedule.lastRunStatus && (
-                                <Tag tone={runStatusTone(schedule.lastRunStatus)}>
-                                  {t(runStatusLocaleKey(schedule.lastRunStatus))}
-                                </Tag>
-                              )}
-                            </span>
+                            <span>{nextRunLabel}</span>
                           </>
                         )}
-                        <span className={css.metaDot} aria-hidden="true">
-                          ·
-                        </span>
-                        <span>
-                          {schedule.maxRuns !== undefined
-                            ? t("card.runsLimit", {
-                                count: String(schedule.completedRuns),
-                                max: String(schedule.maxRuns),
-                              })
-                            : t("card.runsCount", { count: String(schedule.completedRuns) })}
-                        </span>
-                      </div>
-                    </div>
+                      </span>
 
-                    <div className={css.rowControls}>
-                      <Tooltip label={t("card.runNow")} side="top" portal>
-                        <button
-                          type="button"
-                          className={css.iconBtn}
-                          aria-label={t("card.runNow")}
-                          disabled={busy}
-                          onClick={() => {
-                            void handleRunNow(schedule);
-                          }}
-                        >
-                          <Play size={14} strokeWidth={1.7} aria-hidden="true" />
-                        </button>
-                      </Tooltip>
-
-                      <Tooltip label={t("card.runs")} side="top" portal>
-                        <button
-                          type="button"
-                          className={css.iconBtn}
-                          aria-label={t("card.runs")}
-                          onClick={() => schedulesStore.openRunsDrawer(schedule.id)}
-                        >
-                          <History size={14} strokeWidth={1.7} aria-hidden="true" />
-                        </button>
-                      </Tooltip>
-
-                      <Tooltip label={t("card.edit")} side="top" portal>
-                        <button
-                          type="button"
-                          className={css.iconBtn}
-                          aria-label={t("card.edit")}
-                          disabled={busy}
-                          onClick={() => schedulesStore.openEditEditor(schedule)}
-                        >
-                          <Pencil size={14} strokeWidth={1.7} aria-hidden="true" />
-                        </button>
-                      </Tooltip>
-
-                      <Menu
-                        open={openMenuId === schedule.id}
-                        onClose={() => setOpenMenuId(null)}
-                        items={menuEntries}
-                        align="end"
-                        side="bottom"
-                        portal
-                        dense
-                        onSelect={(actionId) => {
-                          setOpenMenuId(null);
-                          if (actionId === "edit") {
-                            schedulesStore.openEditEditor(schedule);
-                          } else if (actionId === "reset") {
-                            void handleResetBinding(schedule);
-                          } else if (actionId === "delete") {
-                            setDeleteTarget(schedule);
-                          }
-                        }}
-                        anchor={
-                          <Tooltip label={t("card.moreActions")} side="top" portal>
+                      <div className={css.rowControls}>
+                        <div className={css.rowQuickActions}>
+                          <Tooltip label={t("card.runNow")} side="top" portal>
                             <button
                               type="button"
                               className={css.iconBtn}
-                              aria-label={t("card.moreActions")}
-                              aria-haspopup="menu"
-                              aria-expanded={openMenuId === schedule.id}
+                              aria-label={t("card.runNow")}
                               disabled={busy}
-                              onClick={() =>
-                                setOpenMenuId((prev) => (prev === schedule.id ? null : schedule.id))
-                              }
+                              onClick={() => {
+                                void handleRunNow(schedule);
+                              }}
                             >
-                              <MoreHorizontal size={15} strokeWidth={1.7} aria-hidden="true" />
+                              <Play size={14} strokeWidth={1.7} aria-hidden="true" />
                             </button>
                           </Tooltip>
-                        }
-                      />
 
-                      <span className={css.controlDivider} aria-hidden="true" />
+                          <Tooltip label={t("card.runs")} side="top" portal>
+                            <button
+                              type="button"
+                              className={css.iconBtn}
+                              aria-label={t("card.runs")}
+                              onClick={() => schedulesStore.openRunsDrawer(schedule.id)}
+                            >
+                              <History size={14} strokeWidth={1.7} aria-hidden="true" />
+                            </button>
+                          </Tooltip>
 
-                      <Switch
-                        checked={switchChecked}
-                        disabled={busy || schedule.status === "completed"}
-                        label={switchChecked ? t("card.togglePause") : t("card.toggleEnable")}
-                        onChange={(next) => {
-                          void handleToggleEnabled(schedule, next);
-                        }}
-                      />
+                          <Tooltip label={t("card.edit")} side="top" portal>
+                            <button
+                              type="button"
+                              className={css.iconBtn}
+                              aria-label={t("card.edit")}
+                              disabled={busy}
+                              onClick={() => schedulesStore.openEditEditor(schedule)}
+                            >
+                              <Pencil size={14} strokeWidth={1.7} aria-hidden="true" />
+                            </button>
+                          </Tooltip>
+                        </div>
+
+                        <Menu
+                          open={openMenuId === schedule.id}
+                          onClose={() => setOpenMenuId(null)}
+                          items={menuEntries}
+                          align="end"
+                          side="bottom"
+                          portal
+                          dense
+                          onSelect={(actionId) => {
+                            setOpenMenuId(null);
+                            if (actionId === "edit") {
+                              schedulesStore.openEditEditor(schedule);
+                            } else if (actionId === "reset") {
+                              void handleResetBinding(schedule);
+                            } else if (actionId === "delete") {
+                              setDeleteTarget(schedule);
+                            }
+                          }}
+                          anchor={
+                            <Tooltip label={t("card.moreActions")} side="top" portal>
+                              <button
+                                type="button"
+                                className={css.iconBtn}
+                                aria-label={t("card.moreActions")}
+                                aria-haspopup="menu"
+                                aria-expanded={openMenuId === schedule.id}
+                                disabled={busy}
+                                onClick={() =>
+                                  setOpenMenuId((prev) =>
+                                    prev === schedule.id ? null : schedule.id,
+                                  )
+                                }
+                              >
+                                <MoreHorizontal size={15} strokeWidth={1.7} aria-hidden="true" />
+                              </button>
+                            </Tooltip>
+                          }
+                        />
+
+                        <span className={css.controlDivider} aria-hidden="true" />
+
+                        <Switch
+                          checked={switchChecked}
+                          disabled={busy || schedule.status === "completed"}
+                          label={switchChecked ? t("card.togglePause") : t("card.toggleEnable")}
+                          onChange={(next) => {
+                            void handleToggleEnabled(schedule, next);
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
 

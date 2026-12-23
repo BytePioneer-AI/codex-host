@@ -58,12 +58,14 @@ describe("file size scanning and exemptions", () => {
     await writeLines(rootDir, "apps/web-ui/packages/a/generated/remote.js", 200);
     await writeLines(rootDir, "apps/web-ui/packages/a/host/typert.host.js", 200);
     await writeLines(rootDir, "apps/web-ui/packages/client/a/locales.ts", 200);
+    await writeLines(rootDir, "packages/a/src/locales.ts", 20);
     await writeLines(rootDir, "crates/launcher/src/foo_tests.rs", 200);
     await writeLines(rootDir, "crates/updater/src/tests.rs", 200);
     await writeLines(rootDir, "crates/launcher/target/debug/out.rs", 200);
 
     expect(await scanRepositoryFiles({ rootDir })).toEqual({
       "crates/launcher/src/lib.rs": 15,
+      "packages/a/src/locales.ts": 20,
       "packages/a/src/real.ts": 12,
     });
     expect(isExemptFile("packages/renderer-extension/src/settings/localization.ts")).toBe(true);

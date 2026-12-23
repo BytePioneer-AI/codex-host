@@ -86,6 +86,7 @@
     "gate:claude:model-live": "node tools/gate-claude-code/run.mjs model-live",
     "gate:claude:live": "node tools/gate-claude-code/run.mjs live",
     "gate:claude": "node tools/gate-claude-code/run.mjs gate",
+    "gate:dsh": "tsc -b packages/adapters/deepseek-harness packages/protocol-core && node tools/gate-dsh/run.mjs",
     "probe:renderer-binding": "npm run build:typescript && npm run build:renderer && node tools/renderer-binding/run.mjs",
     "audit:codex-desktop": "npm run build:typescript && npm run build:renderer && node tools/codex-desktop-contract-audit/run.mjs",
     "check:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets --locked --features codexhost-shim/test-utils,codexhost-gate-a-native/gate-tools -- -D warnings && cargo test --workspace --locked --features codexhost-shim/test-utils,codexhost-gate-a-native/gate-tools",

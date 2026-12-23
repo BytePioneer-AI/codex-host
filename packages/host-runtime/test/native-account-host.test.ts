@@ -1327,4 +1327,122 @@ describe("local Codex read-only identity startup", () => {
       }
     },
   );
+
+  it.each(["idle", "stoppedAfterEnoent"] as const)(
+    "accepts an updated Desktop executable on Remote Control when the pinned binary was removed (%s)",
+    async (mode) => {
+      const oldFiles = await runtimeFiles("rc-old");
+      const newFiles = await runtimeFiles("rc-new");
+      const first = nativeFixture();
+      const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-upgrade-"));
+      temporaryDirectories.add(directory);
+      const local = await prepareLocalCodex({
+        stockCodexPath: oldFiles.executable,
+        arguments: ["app-server"],
+        environment: { CODEX_HOME: path.join(directory, "home"), CODEXHOST_DATA_DIR: directory },
+        diagnosticOutput: new PassThrough(),
+        deferStart: true,
+        remoteControl: true,
+      });
+      prepared.add(local);
+      await local.officialRuntimeScope.start();
+      expect(local.officialRuntimeScope.owner.hasStartedSuccessfully).toBe(true);
+
+      await rm(oldFiles.executable);
+      if (mode === "stoppedAfterEnoent") {
+        await local.officialRuntimeScope.stop();
+        vi.mocked(createOwnedLoopbackBackend).mockImplementationOnce(
+          () =>
+            ({
+              closed: Promise.resolve({ code: 1, signal: null }),
+              start: vi.fn(async () => {
+                throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
+              }),
+              connect: vi.fn(async () => {
+                throw new Error("Synthetic connection failure");
+              }),
+              stop: vi.fn(async () => {}),
+            }) as unknown as ReturnType<typeof createOwnedLoopbackBackend>,
+        );
+        await expect(local.officialRuntimeScope.start()).rejects.toThrow("unavailable");
+      }
+
+      nativeFixture();
+      await configureStartup(local, {
+        stockCodexPath: newFiles.executable,
+        arguments: ["-c", "features.code_mode_host=true", "app-server"],
+        environment: { BROWSER_USE_ACCESS_PIPE_PATH: "upgraded-pipe" },
+      });
+      if (mode === "idle") {
+        expect(first.stop).toHaveBeenCalledOnce();
+      }
+      await local.officialRuntimeScope.start();
+      expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          stockCodexPath: newFiles.executable,
+          arguments: ["-c", "features.code_mode_host=true", "app-server"],
+          environment: expect.objectContaining({ BROWSER_USE_ACCESS_PIPE_PATH: "upgraded-pipe" }),
+        }),
+      );
+      expect(local.codexRuntimeControl.currentStartup().stockCodexPath).toBe(newFiles.executable);
+    },
+  );
+
+  it("rediscovers and switches to an updated Desktop binary on ENOENT without restarting Host", async () => {
+    const oldFiles = await runtimeFiles("enoent-old");
+    const newFiles = await runtimeFiles("enoent-new");
+    const diagnostics = new PassThrough();
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-enoent-recover-"));
+    temporaryDirectories.add(directory);
+    nativeFixture();
+    const discoverOfficialCodex = vi.fn(async () => ({
+      executablePath: newFiles.executable,
+      rawCandidatePath: null,
+      version: "0.180.0-alpha.5",
+      source: "desktop" as const,
+      installChannel: "desktop" as const,
+      rejectedCandidate: null,
+      canUpdateNpm: false,
+    }));
+    const local = await prepareLocalCodex({
+      stockCodexPath: oldFiles.executable,
+      arguments: ["app-server"],
+      environment: { CODEX_HOME: path.join(directory, "home"), CODEXHOST_DATA_DIR: directory },
+      diagnosticOutput: diagnostics,
+      deferStart: true,
+      remoteControl: true,
+      discoverOfficialCodex,
+    });
+    prepared.add(local);
+    await local.officialRuntimeScope.start();
+    await local.officialRuntimeScope.stop();
+    await rm(oldFiles.executable);
+
+    vi.mocked(createOwnedLoopbackBackend).mockImplementationOnce(
+      () =>
+        ({
+          closed: Promise.resolve({ code: 1, signal: null }),
+          start: vi.fn(async () => {
+            throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
+          }),
+          connect: vi.fn(async () => {
+            throw new Error("Synthetic connection failure");
+          }),
+          stop: vi.fn(async () => {}),
+        }) as unknown as ReturnType<typeof createOwnedLoopbackBackend>,
+    );
+    nativeFixture();
+    await expect(local.officialRuntimeScope.start()).resolves.toBeUndefined();
+    expect(discoverOfficialCodex).toHaveBeenCalledOnce();
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stockCodexPath: newFiles.executable }),
+    );
+    expect(local.codexRuntimeControl.currentStartup()).toMatchObject({
+      stockCodexPath: newFiles.executable,
+      fromDesktop: true,
+    });
+    const log = diagnostics.read()?.toString() ?? "";
+    expect(log).toContain("refreshed official Codex executable after missing binary");
+    expect(log).not.toContain(newFiles.executable);
+  });
 });

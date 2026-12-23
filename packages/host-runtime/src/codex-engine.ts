@@ -119,7 +119,13 @@ export class CodexEngineController {
   readonly #hasNpm: (environment: NodeJS.ProcessEnv) => boolean;
 
   #cachedStatus:
-    { result: CodexStatusResult; discovery: OfficialCodexDiscovery; expiresAt: number } | undefined;
+    | {
+        result: CodexStatusResult;
+        discovery: OfficialCodexDiscovery;
+        startupStockCodexPath: string;
+        expiresAt: number;
+      }
+    | undefined;
   #cachedLatest: { version: string; expiresAt: number } | undefined;
   #inFlightStatus:
     Promise<{ result: CodexStatusResult; discovery: OfficialCodexDiscovery }> | undefined;
@@ -190,7 +196,13 @@ export class CodexEngineController {
   ): Promise<{ result: CodexStatusResult; discovery: OfficialCodexDiscovery }> {
     const scope = this.#options.officialRuntimeScope;
     const now = Date.now();
-    if (!refresh && this.#cachedStatus && this.#cachedStatus.expiresAt > now) {
+    const initialStartup = this.#currentStartup();
+    if (
+      !refresh &&
+      this.#cachedStatus &&
+      this.#cachedStatus.expiresAt > now &&
+      this.#cachedStatus.startupStockCodexPath === initialStartup.stockCodexPath
+    ) {
       return {
         discovery: this.#cachedStatus.discovery,
         result: codexStatusResultSchema.parse({
@@ -210,11 +222,17 @@ export class CodexEngineController {
         inspectNpm: this.#inspectNpm,
       });
 
-      if (discovery.executablePath && !startup.fromDesktop && this.#options.runtimeControl) {
-        await this.#options.runtimeControl.applyDiscoveredExecutable(discovery.executablePath);
+      if (
+        discovery.executablePath &&
+        (!startup.fromDesktop || discovery.executablePath !== startup.stockCodexPath) &&
+        this.#options.runtimeControl
+      ) {
+        await this.#options.runtimeControl.applyDiscoveredExecutable(
+          discovery.executablePath,
+          discovery.source === "desktop" ? { fromDesktop: true } : undefined,
+        );
       } else if (
         !discovery.executablePath &&
-        !startup.fromDesktop &&
         startup.stockCodexPath &&
         this.#options.runtimeControl
       ) {
@@ -234,7 +252,12 @@ export class CodexEngineController {
           hasActiveWork: scope.owner.hasActiveWork,
           errorMessage: null,
         });
-        this.#cachedStatus = { result, discovery, expiresAt: Date.now() + STATUS_CACHE_TTL_MS };
+        this.#cachedStatus = {
+          result,
+          discovery,
+          startupStockCodexPath: this.#currentStartup().stockCodexPath,
+          expiresAt: Date.now() + STATUS_CACHE_TTL_MS,
+        };
         return { result, discovery };
       }
 
@@ -290,7 +313,12 @@ export class CodexEngineController {
         hasActiveWork: scope.owner.hasActiveWork,
         errorMessage,
       });
-      this.#cachedStatus = { result, discovery, expiresAt: Date.now() + STATUS_CACHE_TTL_MS };
+      this.#cachedStatus = {
+        result,
+        discovery,
+        startupStockCodexPath: this.#currentStartup().stockCodexPath,
+        expiresAt: Date.now() + STATUS_CACHE_TTL_MS,
+      };
       return { result, discovery };
     })();
 

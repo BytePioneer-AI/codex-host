@@ -590,4 +590,79 @@ describe("CodexEngineController", () => {
     expect(refreshed.latestVersion).toBe("0.173.0");
     expect(fetchLatestVersion).toHaveBeenCalledTimes(2);
   });
+
+  it("reapplies a rediscovered Desktop executable and clears removed Desktop paths", async () => {
+    const fixture = createScopeFixture();
+    let currentPath =
+      "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1215.9514.0\\app\\resources\\codex.exe";
+    let currentFromDesktop = true;
+    let nextDiscovery: {
+      executablePath: string | null;
+      source: "desktop" | "none";
+      installChannel: "desktop" | "none";
+      version: string | null;
+    } = {
+      executablePath:
+        "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.5643.0\\app\\resources\\codex.exe",
+      source: "desktop",
+      installChannel: "desktop",
+      version: "0.180.0-alpha.5",
+    };
+    const applyDiscoveredExecutable = vi.fn(
+      async (nextPath: string, options?: { readonly fromDesktop?: boolean }) => {
+        currentPath = nextPath;
+        currentFromDesktop = options?.fromDesktop ?? false;
+        return { applied: true };
+      },
+    );
+    const controller = new CodexEngineController({
+      officialRuntimeScope: fixture.scope,
+      environment: () => ({}),
+      runtimeControl: {
+        currentStartup: () => ({
+          stockCodexPath: currentPath,
+          fromDesktop: currentFromDesktop,
+          environment: {},
+        }),
+        applyDiscoveredExecutable,
+        stopIfIdle: vi.fn(async () => ({ stopped: true })),
+      },
+      discover: async () => ({
+        executablePath: nextDiscovery.executablePath,
+        rawCandidatePath: null,
+        version: nextDiscovery.version,
+        source: nextDiscovery.source,
+        installChannel: nextDiscovery.installChannel,
+        rejectedCandidate: null,
+        canUpdateNpm: false,
+      }),
+    });
+
+    const upgraded = await controller.status();
+    expect(upgraded).toMatchObject({
+      status: "ready",
+      source: "desktop",
+      executablePath: nextDiscovery.executablePath,
+      version: "0.180.0-alpha.5",
+    });
+    expect(applyDiscoveredExecutable).toHaveBeenCalledWith(nextDiscovery.executablePath, {
+      fromDesktop: true,
+    });
+    expect(currentPath).toBe(nextDiscovery.executablePath);
+
+    nextDiscovery = {
+      executablePath: null,
+      source: "none",
+      installChannel: "none",
+      version: null,
+    };
+    const removed = await controller.status({ refresh: true });
+    expect(removed).toMatchObject({
+      status: "notInstalled",
+      source: "none",
+      executablePath: null,
+    });
+    expect(applyDiscoveredExecutable).toHaveBeenLastCalledWith("");
+    expect(currentPath).toBe("");
+  });
 });

@@ -314,6 +314,59 @@ describe("official Runtime Scope recovery", () => {
     }
   });
 
+  it("re-resolves a missing executable on ENOENT within the same start and skips non-ENOENT errors", async () => {
+    let executable = "/removed/codex";
+    const recoverMissingExecutable = vi.fn(async () => {
+      if (executable === "/removed/codex") {
+        executable = "/updated/codex";
+        return true;
+      }
+      return false;
+    });
+    const attempted: string[] = [];
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic/home",
+      diagnosticOutput: new PassThrough(),
+      recovery: { delaysMs: [5] },
+      recoverMissingExecutable,
+      createBackend: () => {
+        const selected = executable;
+        attempted.push(selected);
+        const exit = Promise.withResolvers<OfficialAppServerExit>();
+        return {
+          closed: exit.promise,
+          async start() {
+            if (selected === "/removed/codex") {
+              throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
+            }
+            if (selected === "/forbidden/codex") {
+              throw Object.assign(new Error("spawn EACCES"), { code: "EACCES" });
+            }
+          },
+          async connect() {
+            return connection();
+          },
+          async stop() {
+            exit.resolve({ code: 0, signal: null });
+          },
+        };
+      },
+    });
+    try {
+      await expect(scope.start()).resolves.toBeUndefined();
+      expect(attempted).toEqual(["/removed/codex", "/updated/codex"]);
+      expect(recoverMissingExecutable).toHaveBeenCalledTimes(1);
+      expect(scope.gate.phase).toBe("ready");
+
+      await scope.stop();
+      executable = "/forbidden/codex";
+      await expect(scope.start()).rejects.toThrow("unavailable");
+      expect(recoverMissingExecutable).toHaveBeenCalledTimes(1);
+    } finally {
+      await scope.close();
+    }
+  });
+
   it("classifies protocol initialization failure and sanitized loopback stderr without leaking tokens", async () => {
     const { EventEmitter } = await import("node:events");
     const spawnOfficial = vi.fn(() => {

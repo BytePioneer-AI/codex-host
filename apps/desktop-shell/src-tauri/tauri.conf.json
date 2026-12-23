@@ -31,9 +31,6 @@
     "active": false,
     "publisher": "codexhost",
     "copyright": "Copyright (c) codexhost contributors",
-    "icon": [
-      "icons/icon.ico",
-      "icons/tray.png"
-    ]
+    "icon": ["icons/icon.ico", "icons/tray.png"]
   }
 }

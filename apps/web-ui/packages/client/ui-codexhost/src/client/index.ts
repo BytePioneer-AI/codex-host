@@ -246,6 +246,7 @@ import {
   createMobileForegroundSource,
   startMobileNotificationsBridge,
 } from "./mobile-notifications-bridge.ts";
+import { startNativeHeaderChromeBridge } from "./native-header-chrome.ts";
 import {
   clearPendingShellHostRoute,
   getShellHostNavigationBridge,
@@ -2620,6 +2621,7 @@ export function apply(ctx: ClientContext): void {
   if (androidNotifications !== undefined) {
     ctx.effect(androidNotifications.listen, "ui-codexhost: Android notification clicks");
   }
+  ctx.effect(() => startNativeHeaderChromeBridge(ctx.layout.panelInfo), "ui-codexhost: iOS header");
   ctx.effect(
     () => listenServiceWorkerSessionOpen(openNotification),
     "ui-codexhost: service worker messages",

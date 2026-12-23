@@ -667,8 +667,14 @@ export function apply(ctx: Context): void {
         const reply = await connection.rpc.call("/api", WEB_DELETE_SESSION_SIDE_CHATS_METHOD, {
           args: { sessionIds, confirmed },
         });
-        if (!reply.ok || !Array.isArray(reply.value))
-          throw new Error(ctx.locale.bind(NS)("delete.session.side.failed"));
+        if (!reply.ok || !Array.isArray(reply.value)) {
+          const t = ctx.locale.bind(NS);
+          if (!reply.ok && reply.error.code === "side-chat/guard-unavailable")
+            throw new Error(t("delete.session.side.updateHost"));
+          if (!reply.ok && reply.error.code === "side-chat/busy")
+            throw new Error(t("delete.session.side.busy"));
+          throw new Error(t("delete.session.side.failed"));
+        }
         if (reply.value.length) return reply.value as WebSessionSideChat[];
       }
       let failedChildren = 0;

@@ -189,6 +189,10 @@ export const zh = {
   "delete.session.side.active": "（运行中）",
   "delete.session.side.archived": "（已归档）",
   "delete.session.side.blocked": "请先停止运行中的侧边聊天，再重新发起删除。",
+  "delete.session.side.updateHost":
+    "请更新并重启 Host 后再删除外部侧边聊天。请重新检查剩余侧边聊天。",
+  "delete.session.side.busy":
+    "删除已停止。请先停止侧边聊天，发送或移除排队中的消息，再检查剩余侧边聊天。",
   "delete.session.side.failed":
     "删除未完成，部分侧边聊天可能已删除。重试时会重新检查剩余侧边聊天。",
   "delete.session.pending": "正在删除…",
@@ -546,6 +550,10 @@ export const en = {
   "delete.session.side.active": " (running)",
   "delete.session.side.archived": " (archived)",
   "delete.session.side.blocked": "Stop running Side Chats before starting deletion again.",
+  "delete.session.side.updateHost":
+    "Update and restart the Host, then check the remaining Side Chats again.",
+  "delete.session.side.busy":
+    "Deletion stopped. Stop any running Side Chats and send or remove queued messages, then check the remaining Side Chats again.",
   "delete.session.side.failed":
     "Deletion stopped. Some Side Chats may already be deleted. Retrying will check the remaining Side Chats again.",
   "delete.session.pending": "Deleting…",

@@ -8,8 +8,25 @@ import type { ChHostClient } from "./ch-host-client.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import { classifyThreadVisibility } from "./related-threads-relation.ts";
+import { deleteSideChat } from "./side-chat-deletion.ts";
 import { requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry } from "./transport.ts";
+
+/** A missing load alone does not establish deletion. The caller must also scan the catalog. */
+export async function threadNotLoaded(host: ChHostClient, id: string): Promise<boolean> {
+  try {
+    await host.request("thread/read", { threadId: id, includeTurns: false });
+    return false;
+  } catch (error) {
+    return (
+      error instanceof RpcError &&
+      error.code === "host/rejected" &&
+      "hostCode" in error.details &&
+      error.details.hostCode === -32600 &&
+      error.message === `thread not loaded: ${id}`
+    );
+  }
+}
 
 function changed(): never {
   throw new RpcError("session/side-chats-changed", "Check Side Chats again before deleting.");
@@ -132,7 +149,18 @@ export function registerSessionDeletion(
   drafts: ReadonlyMap<string, { canonicalId?: string }>,
   deleteSession: (id: string) => Promise<void>,
   forgetDeleted: (id: string) => void,
+  confirmedAbsent: (id: string) => Promise<boolean>,
 ) {
+  // CDP can disconnect after committing a deletion and has no thread/deleted stream.
+  // Retain only uncertain writes, and never replay them to discover the outcome.
+  const uncertain = new Map<string, { parentId: string }>();
+  async function reconcile(childId: string, attempt: { parentId: string }) {
+    if ((await confirmedAbsent(childId)) && uncertain.get(childId) === attempt) {
+      uncertain.delete(childId);
+      forgetDeleted(childId);
+    }
+  }
+
   for (const method of ["workspace/deleteSession", "session/delete"] as const)
     rpc.register(method, async (args) => {
       const { sessionId } = requestOf<{ sessionId: string }>(args);
@@ -154,6 +182,11 @@ export function registerSessionDeletion(
     }
     const pending = new Map<string, WebSessionSideChat>();
     for (const parent of parents) await listAttachments(host, parent, pending);
+    for (const [childId, attempt] of uncertain) {
+      if (!parents.has(attempt.parentId)) continue;
+      if (pending.has(childId)) uncertain.delete(childId);
+      else await reconcile(childId, attempt);
+    }
     if (!confirmed) return [...pending.values()];
 
     // Validate the entire selection before the first write. Never substitute new
@@ -171,9 +204,25 @@ export function registerSessionDeletion(
         changed();
       pending.delete(item.childId);
     }
-    for (const { childId } of confirmed) {
-      await host.request("thread/delete", { threadId: childId });
-      // Legacy connections don't receive thread/deleted. A later deletion may still fail.
+    // Check every external owner before deleting even the first native attachment.
+    for (const item of confirmed) if (item.external) await deleteSideChat(host, item, "check");
+    for (const item of confirmed) {
+      const { childId, parentId } = item;
+      try {
+        await deleteSideChat(host, item, "delete");
+      } catch (error) {
+        if (
+          !host.realtime &&
+          error instanceof RpcError &&
+          (error.code === "host/disconnected" || error.code === "side-chat/unconfirmed")
+        ) {
+          const attempt = { parentId };
+          uncertain.set(childId, attempt);
+          await reconcile(childId, attempt);
+        }
+        throw error;
+      }
+      uncertain.delete(childId);
       forgetDeleted(childId);
     }
     return [];

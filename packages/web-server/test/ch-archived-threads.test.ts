@@ -975,9 +975,15 @@ it("checks every local parent and revalidates confirmed Side Chats before deleti
   other.attachedToThreadId = "archived";
   other.modelProvider = "openai";
   host.archivedIds.add(other.id);
+  let refusal: number | undefined = -32601;
   let refuse = true;
   const base = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sideChat/delete") {
+      if (refusal) throw new RpcError("host/rejected", "Cannot delete", { hostCode: refusal });
+      if (params.mode === "check") return { ready: true } as T;
+      return { deleted: host.threads.delete(String(params.threadId)) } as T;
+    }
     if (refuse && method === "thread/delete" && params.threadId === other.id)
       throw new Error("Side Chat started after preview");
     if (method === "thread/list" && params.attachedToThreadId && !params.cursor)
@@ -1022,6 +1028,20 @@ it("checks every local parent and revalidates confirmed Side Chats before deleti
   parent.ephemeral = true;
   assert.equal((await confirm()).ok, false);
   parent.ephemeral = false;
+  // Check even the last external owner before writing the first (native) deletion.
+  refuse = false;
+  const reversed = { sessionIds, confirmed: [...preview].reverse() };
+  for (refusal of [-32601, -32072]) {
+    const result = await rpc.dispatch(method, { args: { request: reversed } });
+    assert.equal(
+      result.ok ? "deleted" : result.error.code,
+      refusal === -32601 ? "side-chat/guard-unavailable" : "side-chat/busy",
+    );
+    assert.ok(host.threads.has(side.id) && host.threads.has(other.id));
+    assert.deepEqual(removed, []);
+  }
+  refusal = undefined;
+  refuse = true;
   // A legacy connection has no deletion events. Clean up each acknowledged ID even on partial failure.
   assert.equal((await confirm()).ok, false);
   assert.deepEqual(removed, [side.id]);
@@ -1032,6 +1052,42 @@ it("checks every local parent and revalidates confirmed Side Chats before deleti
   assert.deepEqual(await call(method, { sessionIds, confirmed: remaining }), []);
   assert.deepEqual(removed, [side.id, other.id]);
   assert.deepEqual([...host.threads.keys()], ["active", "archived", "official"]);
+});
+
+it("reconciles a lost Side Chat delete reply only after a complete absence check", async (t) => {
+  const { host, root, call, rpc, events } = setup(t, nativeCodex(new FakeChHost()));
+  const child = host.add("native-lost-reply", root);
+  child.attachedToThreadId = "active";
+  child.modelProvider = "openai";
+  const removed: unknown[] = [];
+  events.emit = (event, id) => {
+    if (event === "api-session/removed") removed.push(id);
+  };
+  const base = host.request.bind(host);
+  let incomplete = true;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/delete" && params.threadId === child.id) {
+      await base(method, params);
+      throw new RpcError("host/disconnected", "Connection lost");
+    }
+    if (method === "thread/read" && params.threadId === child.id && !host.threads.has(child.id))
+      throw new RpcError("host/rejected", `thread not loaded: ${child.id}`, { hostCode: -32600 });
+    if (method === "codexhost/thread/catalog/read" && incomplete) return { threads: [] } as T;
+    return base<T>(method, params);
+  };
+  const method = "codexhost/deleteSessionSideChats";
+  const sessionIds = ["active"];
+  const confirmed = await call(method, { sessionIds });
+  assert.equal(
+    (await rpc.dispatch(method, { args: { request: { sessionIds, confirmed } } })).ok,
+    false,
+  );
+  assert.ok(host.threads.has("active"));
+  assert.deepEqual(removed, []);
+  incomplete = false;
+  assert.deepEqual(await call(method, { sessionIds }), []);
+  assert.deepEqual(removed, [child.id]);
+  assert.equal(host.requests.filter((r) => r.method === "thread/delete").length, 1);
 });
 
 it("removes a 0-turn unmaterialized official handoff thread cleanly when archive returns deleted", async (t) => {

@@ -16,6 +16,7 @@ import type {
 import { relatedThreadAddress } from "./related-threads-address.ts";
 import {
   createSideChat,
+  deleteSideChat,
   followRelatedThread,
   interruptSideChat,
   isRetryableRelatedThreadReadError,
@@ -112,6 +113,7 @@ export interface RelatedThreadsTransport {
   ) => () => void;
   readonly createSideChat?: typeof createSideChat;
   readonly sendSideChat?: typeof sendSideChatMessage;
+  readonly deleteSideChat?: typeof deleteSideChat;
   readonly interruptSideChat?: typeof interruptSideChat;
 }
 
@@ -380,6 +382,38 @@ export class RelatedThreadsStore {
       }
     }
     return response;
+  }
+
+  async deleteSideChat(item: RelatedThreadSummary): Promise<void> {
+    await (this.transport.deleteSideChat ?? deleteSideChat)(item);
+    if (this.disposed) return;
+    const { parentId, childId } = item;
+    const address = relatedThreadAddress(item);
+    this.dismissSideChatFallbackNotice(childId);
+    if (this.knownSummaries.delete(address)) {
+      for (const listener of this.summaryListeners) listener();
+    }
+    const viewer = this.viewers.get(address);
+    if (viewer && !viewer.disposed) {
+      viewer.stopStream?.();
+      delete viewer.stopStream;
+      viewer.streamEnded = true;
+      viewer.snapshot = {
+        ...viewer.snapshot,
+        status: "unavailable",
+        error: "This related Thread was deleted.",
+        errorCode: "related-thread/deleted",
+        liveSupported: false,
+      };
+      this.emitViewer(viewer);
+    }
+    const entry = this.catalogs.get(catalogKey(parentId, "sidechat"));
+    if (!entry) return;
+    entry.snapshot = {
+      ...entry.snapshot,
+      items: entry.snapshot.items.filter((row) => row.childId !== childId),
+    };
+    this.refreshCatalog(parentId, "sidechat");
   }
 
   async interruptSideChat(

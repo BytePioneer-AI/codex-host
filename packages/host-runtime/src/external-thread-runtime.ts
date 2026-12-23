@@ -59,7 +59,7 @@ import {
   type LiveFailedTurn,
   type ProjectedTurn,
 } from "./external-turn-projection.js";
-import { ownTurns } from "./external-thread-side-chat.js";
+import { isDeferredPendingRecord, ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
 import {
   ExternalSessionReleaseError,
@@ -484,14 +484,6 @@ function restoreUsageMeasurements(meter: UsageMeter, record: StoredThreadRecordV
   }
 }
 
-function isDeferredPendingRecord(record: StoredThreadRecordV1): boolean {
-  return (
-    record.state === "creating" &&
-    !record.nativeSessionRef &&
-    (record.pendingInjectedText?.length ?? 0) > 0
-  );
-}
-
 /**
  * Whether a stored External Thread has never executed a Turn and owns no imported/forked history,
  * so a vanished Native Session (e.g. a Harness that only persists Sessions on first Turn) can be
@@ -736,18 +728,26 @@ export class ExternalThreadRuntime {
     this.#coldHistoryCache.delete(threadId);
   }
 
-  /** Confirm release before forgetting either the Session owner or its persisted mapping. */
-  async deleteThread(hostThreadId: StoredThreadRecordV1["hostThreadId"]): Promise<void> {
-    await this.#withLifecycle(hostThreadId, async () => {
-      const thread = this.#threads.get(hostThreadId);
-      if (thread) {
-        thread.sessionUnavailable = true;
-        thread.stateObserver.fault(new Error("External Thread is being deleted"));
-        await this.#lifecycle.release(hostThreadId, thread.session, thread.outputTask);
-        this.#detach(hostThreadId);
+  async deleteThread(hostThreadId: ExternalThread["id"], ready = () => true, checkOnly = false) {
+    return this.#withLifecycle(hostThreadId, async () => {
+      const t = this.#threads.get(hostThreadId);
+      if (t?.record.attachedToThreadId && !t.sessionUnavailable && t.session.readBackgroundWork) {
+        if (!ready() || !this.#idleForRestore(t)) return false;
+        // A Broker read can fail or yield while new work arrives. Require a definite idle reply.
+        if ((await t.session.readBackgroundWork().catch(() => true)) !== false) return false;
+      }
+      if (!ready() || (t?.record.attachedToThreadId && !this.#idleForRestore(t))) return false;
+      if (checkOnly) return true;
+      if (t) {
+        t.sessionUnavailable = true;
+        t.stateObserver.fault(new Error("External Thread is being deleted"));
+        await this.#lifecycle.release(hostThreadId, t.session, t.outputTask, () => {
+          if (this.#threads.get(hostThreadId) === t) this.#detach(hostThreadId);
+        });
       }
       await this.#repository.removeThread(hostThreadId);
       this.remove(hostThreadId);
+      return true;
     });
   }
 
@@ -888,9 +888,7 @@ export class ExternalThreadRuntime {
     if (thread.running || thread.activeTurnId !== null || thread.admittingTurnId !== null)
       return false;
     if (thread.session.hasBackgroundWork?.()) return false;
-    if (this.#hasRunningDescendants(thread.id)) return false;
-    if (hasOpenDetachedCommands(thread)) return false;
-    return true;
+    return !this.#hasRunningDescendants(thread.id) && !hasOpenDetachedCommands(thread);
   }
 
   async #dropIdleSession(thread: ExternalThread): Promise<void> {

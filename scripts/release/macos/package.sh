@@ -10,6 +10,7 @@ PAYLOAD_ROOT="$1"
 APP_PATH="$2"
 DMG_PATH="$3"
 BUNDLE_VERSION="$4"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 case "$APP_PATH" in
   */codexhost.app) ;;
@@ -91,7 +92,7 @@ elif [[ -f "$PAYLOAD_ROOT/libexec/codexhost-shell" ]]; then
 fi
 
 mkdir -p "$ASSETS_DIR"
-node "$(cd "$(dirname "$0")" && pwd)/assets.mjs" --output "$ASSETS_DIR"
+node "$SCRIPT_DIR/assets.mjs" --output "$ASSETS_DIR"
 mkdir -p "$ASSETS_DIR/codexhost.iconset"
 for size in 16 32 128 256 512; do
   /usr/bin/sips -z "$size" "$size" "$ASSETS_DIR/codexhost-icon.png" \
@@ -186,25 +187,89 @@ PLIST
 
 /usr/bin/plutil -lint "$CONTENTS/Info.plist" >/dev/null
 SIGN_IDENTITY="${CODEXHOST_MACOS_SIGN_IDENTITY:--}"
+ENTITLEMENTS_NODE="$SCRIPT_DIR/entitlements-node.plist"
+ENTITLEMENTS_APP="$SCRIPT_DIR/entitlements-app.plist"
 
-/usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/runtime/node"
-/usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/libexec/codexhost-shim"
-/usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/libexec/codexhost-updater"
-if [[ -d "$CONTENTS/Helpers/CodexHost.app" ]]; then
-  /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$CONTENTS/Helpers/CodexHost.app/Contents/MacOS/CodexHost"
-  /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$CONTENTS/Helpers/CodexHost.app"
-elif [[ -f "$RESOURCES/libexec/codexhost-shell" ]]; then
-  /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$RESOURCES/libexec/codexhost-shell"
+codesign_library() {
+  local target="$1"
+  if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    /usr/bin/codesign --force --sign - "$target"
+  else
+    /usr/bin/codesign --force --timestamp --sign "$SIGN_IDENTITY" "$target"
+  fi
+}
+
+codesign_executable() {
+  local target="$1"
+  local entitlements="${2:-}"
+  if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    /usr/bin/codesign --force --sign - "$target"
+  elif [[ -n "$entitlements" ]]; then
+    /usr/bin/codesign --force --options runtime --timestamp --entitlements "$entitlements" --sign "$SIGN_IDENTITY" "$target"
+  else
+    /usr/bin/codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$target"
+  fi
+}
+
+WEB_MODULES_DIR="$RESOURCES/app/web-modules"
+found_pty_node=0
+found_spawn_helper=0
+found_koffi_node=0
+while IFS= read -r -d '' native_lib; do
+  case "$(basename "$native_lib")" in
+    pty.node) found_pty_node=1 ;;
+    koffi.node) found_koffi_node=1 ;;
+  esac
+  codesign_library "$native_lib"
+done < <(find "$WEB_MODULES_DIR" -type f \( -name '*.node' -o -name '*.dylib' -o -name '*.so' \) -print0)
+
+while IFS= read -r -d '' helper_bin; do
+  found_spawn_helper=1
+  chmod 755 "$helper_bin"
+  codesign_executable "$helper_bin"
+done < <(find "$WEB_MODULES_DIR" -type f -name 'spawn-helper' -print0)
+
+if [[ "$found_pty_node" -eq 0 ]]; then
+  echo "error: missing native module pty.node under $WEB_MODULES_DIR" >&2
+  exit 1
 fi
-/usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$CONTENTS/MacOS/codexhost"
-/usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$APP_PATH"
+if [[ "$found_spawn_helper" -eq 0 ]]; then
+  echo "error: missing native helper spawn-helper under $WEB_MODULES_DIR" >&2
+  exit 1
+fi
+if [[ "$found_koffi_node" -eq 0 ]]; then
+  echo "error: missing native module koffi.node under $WEB_MODULES_DIR" >&2
+  exit 1
+fi
+
+codesign_executable "$RESOURCES/runtime/node" "$ENTITLEMENTS_NODE"
+codesign_executable "$RESOURCES/libexec/codexhost-shim"
+codesign_executable "$RESOURCES/libexec/codexhost-updater"
+if [[ -d "$CONTENTS/Helpers/CodexHost.app" ]]; then
+  codesign_executable "$CONTENTS/Helpers/CodexHost.app/Contents/MacOS/CodexHost" "$ENTITLEMENTS_APP"
+  codesign_executable "$CONTENTS/Helpers/CodexHost.app" "$ENTITLEMENTS_APP"
+elif [[ -f "$RESOURCES/libexec/codexhost-shell" ]]; then
+  codesign_executable "$RESOURCES/libexec/codexhost-shell" "$ENTITLEMENTS_APP"
+fi
+codesign_executable "$CONTENTS/MacOS/codexhost" "$ENTITLEMENTS_APP"
+codesign_executable "$APP_PATH" "$ENTITLEMENTS_APP"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  NODE_ENTITLEMENTS="$(/usr/bin/codesign -d --entitlements - --xml "$RESOURCES/runtime/node")"
+  if grep -Fq "com.apple.security.get-task-allow" <<< "$NODE_ENTITLEMENTS"; then
+    echo "error: runtime/node must not retain com.apple.security.get-task-allow" >&2
+    exit 1
+  fi
+  if ! grep -Fq "com.apple.security.cs.allow-jit" <<< "$NODE_ENTITLEMENTS"; then
+    echo "error: runtime/node is missing required Hardened Runtime entitlements" >&2
+    exit 1
+  fi
+fi
 "$RESOURCES/runtime/node" -e 'if (process.version !== "v24.22.1") process.exit(1)'
 
 mkdir -p "$DMG_STAGE"
 /usr/bin/ditto "$APP_PATH" "$DMG_STAGE/codexhost.app"
 /usr/bin/codesign --verify --deep --strict "$DMG_STAGE/codexhost.app"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # create-dmg (https://github.com/create-dmg/create-dmg) builds the styled
 # standard DMG: window size, icon positions, Applications drop link, volume
 # icon and background are matched to the official example template.
@@ -221,6 +286,10 @@ create-dmg \
   "$DMG_PATH" \
   "$DMG_STAGE" >/dev/null
 /usr/bin/hdiutil verify "$DMG_PATH" >/dev/null
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  /usr/bin/codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+  /usr/bin/codesign --verify --verbose=2 "$DMG_PATH"
+fi
 
 test -s "$DMG_PATH" || {
   echo "error: macOS DMG is missing or empty: $DMG_PATH" >&2

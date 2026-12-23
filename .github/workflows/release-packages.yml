@@ -230,6 +230,75 @@ jobs:
           name: release-shared-js
           path: build/shared-js
 
+      - name: Import macOS signing certificate
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_SIGN_P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
+          MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          required=(
+            MACOS_SIGN_P12_BASE64 MACOS_SIGN_P12_PASSWORD
+            APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID
+          )
+          missing=()
+          for name in "${required[@]}"; do
+            [[ -z "${!name}" ]] && missing+=("$name")
+          done
+          if [[ "${#missing[@]}" -eq "${#required[@]}" ]]; then
+            echo "No Apple credentials configured; falling back to ad-hoc macOS signing."
+            echo "CODEXHOST_MACOS_SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [[ "${#missing[@]}" -gt 0 ]]; then
+            echo "error: missing signing/notarization secrets: ${missing[*]}" >&2
+            exit 1
+          fi
+
+          KC_PATH="${RUNNER_TEMP}/codexhost-signing.keychain-db"
+          P12_PATH="${RUNNER_TEMP}/codexhost-signing.p12"
+          KC_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::${KC_PASS}"
+          echo "CODEXHOST_MACOS_KEYCHAIN_PATH=${KC_PATH}" >> "$GITHUB_ENV"
+
+          install -m 0600 /dev/null "$P12_PATH"
+          printf '%s' "$MACOS_SIGN_P12_BASE64" | base64 --decode > "$P12_PATH"
+
+          CA_PEM="${RUNNER_TEMP}/codexhost-signing-ca.pem"
+          if ! openssl pkcs12 -legacy -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null; then
+            openssl pkcs12 -in "$P12_PATH" -passin env:MACOS_SIGN_P12_PASSWORD -cacerts -nokeys -out "$CA_PEM" 2>/dev/null || true
+          fi
+          if [[ -s "$CA_PEM" ]] && grep -Fq "BEGIN CERTIFICATE" "$CA_PEM"; then
+            sudo security add-certificates -k /Library/Keychains/System.keychain "$CA_PEM"
+          fi
+          rm -f "$CA_PEM"
+
+          security create-keychain -p "$KC_PASS" "$KC_PATH"
+          security set-keychain-settings -lut 21600 "$KC_PATH"
+          security unlock-keychain -p "$KC_PASS" "$KC_PATH"
+          security import "$P12_PATH" -P "$MACOS_SIGN_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security -f pkcs12 -k "$KC_PATH"
+          rm -f "$P12_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH"
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r line; do
+            cleaned="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+            [[ -n "$cleaned" ]] && EXISTING_KEYCHAINS+=("$cleaned")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KC_PATH" "${EXISTING_KEYCHAINS[@]}"
+
+          IDENTITY_SHA1="$(security find-identity -v -p codesigning "$KC_PATH" | awk '/Developer ID Application:/ { print $2; exit }')"
+          if [[ ! "$IDENTITY_SHA1" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+            echo "error: no valid 'Developer ID Application' codesigning identity found in temporary keychain" >&2
+            security find-identity -v -p codesigning "$KC_PATH" >&2 || true
+            exit 1
+          fi
+          echo "CODEXHOST_MACOS_SIGN_IDENTITY=${IDENTITY_SHA1}" >> "$GITHUB_ENV"
+
       - name: Build installer package
         if: runner.os != 'Linux'
         run: >
@@ -280,6 +349,71 @@ jobs:
           --version ${{ needs.prepare.outputs.version }}
           --pack
 
+      - name: Notarize and staple macOS DMG
+        if: runner.os == 'macOS' && env.CODEXHOST_MACOS_SIGN_IDENTITY != '' && env.CODEXHOST_MACOS_SIGN_IDENTITY != '-'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          DMG_PATH="build/release/${VERSION}/${TARGET}/codexhost-${VERSION}-${TARGET}.dmg"
+          if [[ ! -s "$DMG_PATH" ]]; then
+            echo "error: expected macOS DMG at ${DMG_PATH}" >&2
+            exit 1
+          fi
+
+          NOTARY_OUTPUT="${RUNNER_TEMP}/notarytool-submit.json"
+          KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+          trap 'rm -f "$KEY_PATH" "$NOTARY_OUTPUT"' EXIT
+          install -m 0600 /dev/null "$KEY_PATH"
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
+
+          set +e
+          xcrun notarytool submit "$DMG_PATH" \
+            --key "$KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --wait \
+            --timeout 30m \
+            --output-format json > "$NOTARY_OUTPUT"
+          NOTARY_EXIT=$?
+          set -e
+
+          cat "$NOTARY_OUTPUT"
+          NOTARY_STATUS="$(node -e '
+            const fs = require("node:fs");
+            try {
+              const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              process.stdout.write(typeof data.status === "string" ? data.status : "");
+            } catch {}
+          ' "$NOTARY_OUTPUT")"
+          NOTARY_ID="$(node -e '
+            const fs = require("node:fs");
+            try {
+              const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              process.stdout.write(typeof data.id === "string" ? data.id : "");
+            } catch {}
+          ' "$NOTARY_OUTPUT")"
+
+          if [[ "$NOTARY_EXIT" -ne 0 || "$NOTARY_STATUS" != "Accepted" ]]; then
+            echo "error: Apple notarization failed (exit=${NOTARY_EXIT}, status=${NOTARY_STATUS:-unknown}, id=${NOTARY_ID:-none})" >&2
+            if [[ -n "$NOTARY_ID" ]]; then
+              xcrun notarytool log "$NOTARY_ID" \
+                --key "$KEY_PATH" \
+                --key-id "$APPLE_API_KEY_ID" \
+                --issuer "$APPLE_API_ISSUER_ID" >&2 || true
+            fi
+            exit 1
+          fi
+
+          xcrun stapler staple "$DMG_PATH"
+          xcrun stapler validate "$DMG_PATH"
+          spctl --assess --type open --context context:primary-signature -vv "$DMG_PATH"
+
       - name: Upload packaged artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -292,6 +426,16 @@ jobs:
             build/npm/${{ needs.prepare.outputs.version }}/meta/codexhost-cli-${{ needs.prepare.outputs.version }}.tgz
           if-no-files-found: error
           retention-days: 7
+
+      - name: Clean up macOS signing keychain and credentials
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          set +e
+          if [[ -n "${CODEXHOST_MACOS_KEYCHAIN_PATH:-}" && -f "${CODEXHOST_MACOS_KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${CODEXHOST_MACOS_KEYCHAIN_PATH}" || true
+          fi
+          rm -f "${RUNNER_TEMP}/codexhost-signing.p12" "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/notarytool-submit.json"
 
   publish-npm:
     name: Publish npm registry packages

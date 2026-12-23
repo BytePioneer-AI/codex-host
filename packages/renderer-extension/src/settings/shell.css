@@ -2570,10 +2570,6 @@
   overflow: hidden;
 }
 
-.settings-macos-signing .settings-update-group__card {
-  overflow: visible;
-}
-
 .settings-update-group__card > * {
   position: relative;
 }
@@ -2656,143 +2652,6 @@
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   font-variant-ligatures: none;
-}
-
-.settings-macos-signing__row {
-  flex-wrap: wrap;
-  gap: 10px 16px;
-}
-
-.settings-macos-signing__copy {
-  display: grid;
-  gap: 2px;
-  flex: 1 1 240px;
-  min-width: 0;
-}
-
-.settings-macos-signing__title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.settings-macos-signing__title {
-  color: var(--settings-text);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 19px;
-  cursor: pointer;
-}
-
-.settings-macos-signing__badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-}
-
-.settings-macos-signing__badge[data-state="warn"] {
-  color: var(--settings-warning);
-  background: color-mix(in srgb, var(--settings-warning) 14%, transparent);
-}
-
-.settings-macos-signing__description {
-  margin: 0;
-  color: var(--settings-subtle);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.settings-macos-signing__actions {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.settings-macos-signing__busy {
-  color: var(--settings-muted);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.settings-macos-signing__error-row {
-  padding: 10px 16px 12px;
-  background: color-mix(in srgb, var(--settings-danger) 5%, var(--settings-panel));
-  border-radius: 0 0 11px 11px;
-}
-
-/* Inline help tooltip for settings rows (hover, keyboard focus, Escape to dismiss). */
-.settings-update-help {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.settings-update-help__trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--settings-subtle);
-  cursor: help;
-  transition: color 120ms ease;
-}
-
-.settings-update-help__trigger:hover,
-.settings-update-help__trigger:focus-visible {
-  color: var(--settings-text);
-}
-
-.settings-update-help__trigger:focus-visible {
-  outline: 2px solid var(--settings-focus);
-  outline-offset: 2px;
-}
-
-.settings-update-help__tooltip {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 20;
-  width: min(300px, calc(100vw - 48px));
-  max-width: min(300px, calc(100vw - 48px));
-  padding: 10px 12px;
-  color: var(--settings-text);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 18px;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--settings-text) 14%, transparent);
-  pointer-events: none;
-  visibility: hidden;
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-
-.settings-update-help:hover .settings-update-help__tooltip,
-.settings-update-help:focus-within .settings-update-help__tooltip {
-  visibility: visible;
-  opacity: 1;
-}
-
-.settings-update-help__list {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding-left: 16px;
 }
 
 /* Tactile pill switch (referenced from affectui-switch), mapped to --settings-* tokens. */
@@ -4248,12 +4107,6 @@ button[data-loading="true"] .codexhost-thinking__dots {
 
   .settings-update-row {
     min-height: 56px;
-  }
-
-  .settings-update-help__trigger {
-    width: 44px;
-    height: 44px;
-    margin: -13px;
   }
 
   .settings-affect-switch {

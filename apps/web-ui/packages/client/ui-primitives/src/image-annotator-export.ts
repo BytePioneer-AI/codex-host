@@ -9,6 +9,34 @@ import {
 /** Cap exported longest edge to guard against browser canvas OOM on ultra-high-res photos. */
 export const MAX_ANNOTATOR_EXPORT_EDGE = 4096;
 
+/** Upper longest-edge cap for tall or wide screenshots that still fit within the 4096x4096 pixel budget. */
+export const MAX_ANNOTATOR_LONG_EXPORT_EDGE = 16384;
+
+/**
+ * Compute crisp export dimensions while keeping total pixels within the browser canvas safety budget.
+ * Tall/wide screenshots whose total pixel count stays within `MAX_ANNOTATOR_EXPORT_EDGE^2` and whose
+ * longest edge does not exceed `MAX_ANNOTATOR_LONG_EXPORT_EDGE` export at native 1:1 resolution.
+ */
+export function resolveAnnotatorExportDimensions(
+  natW: number,
+  natH: number,
+  maxExportEdge?: number,
+): { readonly width: number; readonly height: number; readonly scale: number } {
+  const longest = Math.max(natW, natH);
+  const pixelBudget = MAX_ANNOTATOR_EXPORT_EDGE * MAX_ANNOTATOR_EXPORT_EDGE;
+  const maxEdge =
+    maxExportEdge ??
+    (longest <= MAX_ANNOTATOR_LONG_EXPORT_EDGE && natW * natH <= pixelBudget
+      ? Math.max(MAX_ANNOTATOR_EXPORT_EDGE, longest)
+      : MAX_ANNOTATOR_EXPORT_EDGE);
+  const scale = longest > maxEdge ? maxEdge / longest : 1;
+  return {
+    width: Math.max(1, Math.round(natW * scale)),
+    height: Math.max(1, Math.round(natH * scale)),
+    scale,
+  };
+}
+
 /** Upper bound for anonymous CORS image reload during export so commit locks never hang forever. */
 const CORS_RELOAD_TIMEOUT_MS = 15_000;
 
@@ -98,13 +126,13 @@ export async function exportCompositePng(options: {
   readonly maxExportEdge?: number;
 }): Promise<{ readonly blob: Blob; readonly width: number; readonly height: number }> {
   const { img, fallbackSrc, readableSource, items, onCorsImageLoaded } = options;
-  const maxEdge = options.maxExportEdge ?? MAX_ANNOTATOR_EXPORT_EDGE;
   const natW = img.naturalWidth;
   const natH = img.naturalHeight;
-  const longest = Math.max(natW, natH);
-  const scale = longest > maxEdge ? maxEdge / longest : 1;
-  const outW = Math.max(1, Math.round(natW * scale));
-  const outH = Math.max(1, Math.round(natH * scale));
+  const {
+    width: outW,
+    height: outH,
+    scale,
+  } = resolveAnnotatorExportDimensions(natW, natH, options.maxExportEdge);
   const scaledItems =
     scale < 1 ? items.map((item) => scaleAnnotationItem(item, outW / natW, outH / natH)) : items;
 

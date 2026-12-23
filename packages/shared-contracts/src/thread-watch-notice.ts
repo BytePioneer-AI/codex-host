@@ -6,6 +6,8 @@
  * Web into a notice card. Text that does not parse stays an ordinary
  * user message.
  */
+import { encodeThreadLinkComponent } from "./thread-link.js";
+
 /**
  * Wakes the notified Thread's agent: each entry states its outcome, so the
  * header only asks it to judge the actual work and carry on with its task.
@@ -107,10 +109,11 @@ type NoticeLine = {
   outcome: ThreadWatchSetMemberOutcome;
 };
 function formatEntry(entry: NoticeLine): string {
-  const label = oneLine(entry.label, /[[\]]/gu) || entry.threadId;
+  const encodedId = encodeThreadLinkComponent(entry.threadId);
+  const label = oneLine(entry.label, /[[\]]/gu) || oneLine(entry.threadId, /[[\]]/gu) || encodedId;
   const note = entry.note ? oneLine(entry.note, /\n/gu) : "";
-  const query = entry.hostId ? `?hostId=${encodeURIComponent(entry.hostId)}` : "";
-  return `- [${label}](thread://${entry.threadId}${query}): ${entry.outcome}${note ? `. ${note}` : ""}`;
+  const query = entry.hostId ? `?hostId=${encodeThreadLinkComponent(entry.hostId)}` : "";
+  return `- [${label}](thread://${encodedId}${query}): ${entry.outcome}${note ? `. ${note}` : ""}`;
 }
 
 export function formatThreadWatchNotice(entries: readonly NoticeLine[], summary = ""): string {
@@ -123,16 +126,18 @@ function parseEntryLine<Outcome extends ThreadWatchSetMemberOutcome>(
 ): ThreadWatchNoticeEntry<Outcome> | undefined {
   const match = pattern.exec(line);
   if (!match) return undefined;
-  const [, label = "", threadId = "", rawHostId, outcome, note] = match;
+  const [, label = "", rawThreadId = "", rawHostId, outcome, note] = match;
+  let threadId: string;
   let hostId: string | undefined;
-  if (rawHostId !== undefined) {
-    try {
-      hostId = decodeURIComponent(rawHostId);
-    } catch {
-      return undefined;
-    }
-    if (!hostId.trim() || /[\u0000-\u001f\u007f]/u.test(hostId)) return undefined;
+  try {
+    threadId = decodeURIComponent(rawThreadId);
+    hostId = rawHostId === undefined ? undefined : decodeURIComponent(rawHostId);
+  } catch {
+    return undefined;
   }
+  if (!threadId.trim() || /[\u0000-\u001f\u007f]/u.test(threadId)) return undefined;
+  if (hostId !== undefined && (!hostId.trim() || /[\u0000-\u001f\u007f]/u.test(hostId)))
+    return undefined;
   return {
     ...(hostId ? { hostId } : {}),
     threadId,

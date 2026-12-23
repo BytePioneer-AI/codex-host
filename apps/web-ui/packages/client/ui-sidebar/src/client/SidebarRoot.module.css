@@ -7,7 +7,7 @@
    mid-slide. */
 
 .root {
-  /* Codex-aligned sidebar ink hierarchy: softened 80% charcoal ink on light,
+  /* Codex-aligned sidebar ink hierarchy: crisp 88% charcoal ink on light,
      calm near-white on dark, with muted grays for headings and secondary chrome. */
   --ch-sidebar-text-primary: var(--dsw-specific-sidebar-text-primary);
   --ch-sidebar-text-selected: var(--dsw-specific-sidebar-text-selected);
@@ -21,6 +21,7 @@
   --dsw-alias-label-tertiary: var(--ch-sidebar-text-muted);
   --dsw-alias-label-caption: var(--ch-sidebar-text-muted);
   --dsh-sidebar-inline-padding: 10px;
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -626,13 +627,13 @@
 }
 .newSessionContent > svg {
   flex: none;
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+  color: inherit;
   transition: color 140ms ease;
 }
 
 .newSession:hover .newSessionContent > svg,
 .collapsed .newSessionContent > svg {
-  color: var(--dsw-alias-label-primary);
+  color: var(--ch-sidebar-text-selected);
 }
 
 .collapsed .newSessionContent {
@@ -809,13 +810,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+  color: inherit;
   transition: color 140ms ease;
 }
 
 .panelRow:is(:hover, .panelActive) .panelGlyph,
 .collapsed .panelGlyph {
-  color: inherit;
+  color: var(--ch-sidebar-text-selected);
 }
 
 .panelTitle {
@@ -839,6 +840,52 @@
   color: var(--dsw-alias-label-primary);
 }
 
+/* Subtle 2px indeterminate progress bar during slow host switches (>150ms). */
+.hostSwitchProgress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 20;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+  opacity: 0;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+:global(html[data-host-switching="true"]) .hostSwitchProgress {
+  opacity: 1;
+}
+
+.hostSwitchProgressBar {
+  display: block;
+  width: 45%;
+  height: 100%;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  transform: translateX(-100%);
+  transform-origin: left center;
+  will-change: transform;
+}
+
+:global(html[data-host-switching="true"]) .hostSwitchProgressBar {
+  animation: host-switch-indeterminate 1.35s var(--dsw-ease-out) infinite;
+}
+
+@keyframes host-switch-indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(70%) scaleX(0.75);
+  }
+  100% {
+    transform: translateX(240%) scaleX(0.35);
+  }
+}
+
 /* Region seat: always mounted so the foot never moves. Its trailing margin
    cancels the wide shell inset so the nested scrollbar can sit at the sidebar
    edge; the browser restores that inset inside its own rows. */
@@ -851,6 +898,11 @@
   margin-right: calc(-1 * var(--dsh-sidebar-inline-padding));
   padding-left: 4px;
   overflow: hidden;
+  transition: opacity var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+:global(html[data-host-switching="true"]) .root:not(.fading) .regionArea {
+  opacity: 0.55;
 }
 
 .collapsed .regionArea {
@@ -909,8 +961,17 @@
   .panelCollapse,
   .navGlidePill,
   .panelRow,
-  .panelGlyph {
+  .panelGlyph,
+  .hostSwitchProgress,
+  .regionArea {
     transition: none;
+    animation: none;
+  }
+
+  :global(html[data-host-switching="true"]) .hostSwitchProgressBar {
+    width: 100%;
+    opacity: 0.45;
+    transform: none;
     animation: none;
   }
 

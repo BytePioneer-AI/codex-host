@@ -62,7 +62,20 @@ it("serves Role CRUD and injects the creation-time Role only on an external Thre
         roles: expect.arrayContaining([expect.objectContaining({ slug: "lead", harnessId: "pi" })]),
       },
     });
-    const created = rolesSaveResultSchema.parse((await call(ROLES_SAVE_METHOD, input)).result).role;
+    Object.assign(fixture.adapter, {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-high"
+          ? harnessThinkingOptionIdSchema.parse("high")
+          : id === "old-off"
+            ? harnessThinkingOptionIdSchema.parse("off")
+            : undefined,
+      normalizeStoredModelRef: (ref: { id: string }) =>
+        ref.id === "legacy" ? fixture.adapter.catalog.models[0]?.ref : undefined,
+    });
+    const created = rolesSaveResultSchema.parse(
+      (await call(ROLES_SAVE_METHOD, { ...input, model: "legacy", thinkingOptionId: "old-high" }))
+        .result,
+    ).role;
     const expectedSnapshot = { ...snapshot, slug: created.slug };
     expect(await call(ROLES_GET_METHOD, { slug: created.slug })).toMatchObject({
       result: { role: created },
@@ -82,6 +95,16 @@ it("serves Role CRUD and injects the creation-time Role only on an external Thre
       effectiveThinkingOptionId: input.thinkingOptionId,
     });
 
+    expect(
+      await call("codexhost/thread/thinking/select", { threadId, thinkingOptionId: "old-off" }),
+    ).toMatchObject({ result: { effectiveThinkingOptionId: "off" } });
+    expect(
+      await call("codexhost/harness/selection/normalize", {
+        harnessId: "pi",
+        model: { id: "legacy" },
+        thinkingOptionId: "old-high",
+      }),
+    ).toMatchObject({ result: { model: { id: input.model }, thinkingOptionId: "high" } });
     await call(ROLES_SAVE_METHOD, {
       ...input,
       slug: created.slug,
@@ -585,7 +608,11 @@ it("dispatches --role through the CLI and Host with explicit, Role, and Harness 
         ],
       }),
     ).not.toHaveProperty("error");
-    await call(ROLES_SAVE_METHOD, { ...input, slug: "reviewer" });
+    Object.assign(fixture.adapter, {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-high" ? harnessThinkingOptionIdSchema.parse("high") : undefined,
+    });
+    await call(ROLES_SAVE_METHOD, { ...input, slug: "reviewer", thinkingOptionId: "old-high" });
     await call(ROLES_SAVE_METHOD, {
       ...input,
       slug: "override",
@@ -624,6 +651,12 @@ it("dispatches --role through the CLI and Host with explicit, Role, and Harness 
       const result = await run(parentId, task, choice.slug, choice.flags);
       expect(result.code, result.payload).toBe(0);
       const started = JSON.parse(result.payload);
+      if (choice.slug === "reviewer") {
+        for (const id of ["high", "old-high"]) {
+          const retry = await run(parentId, task, choice.slug, ["--thinking=" + id]);
+          expect(JSON.parse(retry.payload).threadId).toBe(started.threadId);
+        }
+      }
       expect(started).toMatchObject({
         harnessId: "pi",
         configuration: {
@@ -823,7 +856,20 @@ it("announces thread/started immediately for a Role Thread with deferred native 
   const call = client(fixture);
   try {
     await fixture.ready;
-    const created = rolesSaveResultSchema.parse((await call(ROLES_SAVE_METHOD, input)).result).role;
+    Object.assign(fixture.adapter, {
+      normalizeStoredThinkingOptionId: (id: string) =>
+        id === "old-high"
+          ? harnessThinkingOptionIdSchema.parse("high")
+          : id === "old-off"
+            ? harnessThinkingOptionIdSchema.parse("off")
+            : undefined,
+      normalizeStoredModelRef: (ref: { id: string }) =>
+        ref.id === "legacy" ? fixture.adapter.catalog.models[0]?.ref : undefined,
+    });
+    const created = rolesSaveResultSchema.parse(
+      (await call(ROLES_SAVE_METHOD, { ...input, model: "legacy", thinkingOptionId: "old-high" }))
+        .result,
+    ).role;
 
     const prewarmReply = await call("thread/start", {
       cwd: "/synthetic",

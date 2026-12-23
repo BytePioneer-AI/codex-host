@@ -4,6 +4,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-files/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { allowNativeForegroundHandoff } from "@deepseek-ai/dsh-client-store";
 import {
   fileAddressFor,
   isAbsoluteWorkspacePath,
@@ -457,6 +458,7 @@ export async function openGroupWorkspaceFile(
     if (!isSafeGroupFilePath(absolutePath)) {
       throw new Error("Unsupported file path.");
     }
+    await allowNativeForegroundHandoff();
     const result = await deps.openWorkspacePath({
       sessionId,
       path: absolutePath,

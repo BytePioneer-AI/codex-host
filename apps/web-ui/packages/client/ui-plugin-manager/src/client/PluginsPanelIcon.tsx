@@ -11,5 +11,5 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
  * @returns the icon element.
  */
 export function PluginsPanelIcon({ size }: PropsRuntime<"sidebar.panellist">): ReactNode {
-  return <Blocks size={size <= 16 ? 15 : 17} strokeWidth={1.7} aria-hidden="true" />;
+  return <Blocks size={size <= 16 ? 16 : 17} strokeWidth={1.85} aria-hidden="true" />;
 }

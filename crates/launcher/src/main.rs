@@ -20,7 +20,6 @@ mod launch_preferences;
 mod loopback_http;
 #[cfg(any(target_os = "macos", test))]
 mod macos_desktop_screenshot;
-mod macos_signing;
 mod native_harness_broker;
 mod runtime_instance;
 #[cfg(unix)]
@@ -299,7 +298,6 @@ const USAGE: &str = "usage:
   codexhost autostart on|off|status
   codexhost shortcut install|remove|status [--json]
   codexhost shortcut install|remove --windows-taskbar
-  codexhost macos-signing status|setup|remove [--app <path>] [--json]
   codexhost console
   codexhost update
   codexhost launch [--windows-direct] [--shim <absolute-file>] [--node <absolute-file>] [--host-runtime <absolute-file>] [--desktop-controller <absolute-file>] [--renderer <absolute-file>] [--pi <absolute-file>] [--custom-install <absolute-directory>]
@@ -2093,7 +2091,6 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("autostart") => autostart::run(&arguments[1..]),
         Some("shortcut") => shortcut::run(&arguments[1..]),
-        Some("macos-signing") => macos_signing::run(&arguments[1..]),
         Some("console") if arguments.len() == 1 => run_console_command("open"),
         Some("update") if arguments.len() == 1 => run_console_command("update"),
         Some("update") => Err("update accepts no arguments".into()),
@@ -2101,8 +2098,8 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         Some("launch") => launch(parse_launch_options(&arguments[1..])?),
         Some("open-file") if arguments.len() == 2 => {
             let path = PathBuf::from(&arguments[1]).canonicalize()?;
-            if !path.is_file() {
-                return Err("native file opener requires a regular file".into());
+            if !path.is_file() && !path.is_dir() {
+                return Err("native file opener requires a regular file or directory".into());
             }
             let path = path.to_str().ok_or("file path must be valid UTF-8")?;
             codexhost_platform::open_external_url(path).map_err(Into::into)

@@ -336,18 +336,15 @@ it("retains the confirmed Model when the subsequent Thinking selection fails", a
   );
 });
 
-it("skips redundant thinking/select after switching to a Model that reports incompatible availableThinkingOptions", async (t) => {
+it("reports rejected explicit Thinking after switching to an incompatible Model", async (t) => {
   const f = await fixture(t);
   f.behavior.modelId = "orchestrator-neon";
   f.behavior.availableThinkingOptions = [];
   f.behavior.rejectThinking = true;
   const before = f.host.requests.length;
   const switched = await f.select("high", "orchestrator-neon");
-  assert.equal(switched.ok, true);
-  assert.deepEqual(
-    f.host.requests.slice(before).map(({ method }) => method),
-    ["codexhost/thread/inspect", "codexhost/thread/model/select"],
-  );
+  assert.equal(switched.ok, false);
+  assert.equal(f.host.requests.slice(before).at(-1)?.method, "codexhost/thread/thinking/select");
   assert.deepEqual(f.selections().at(-1)?.value, {
     lastUsed: { provider: "fake", model: "orchestrator-neon" },
     next: { provider: "fake", model: "orchestrator-neon" },
@@ -755,6 +752,7 @@ it("matches Role fastModel in catalog and does not send thinkingOptionId: null u
     {
       provider: "fake",
       model: harnessModelRefKey({ id: "gpt-5.4", serviceTier: "priority" }),
+      reasoningEffort: "xhigh",
     },
   );
 

@@ -32,6 +32,7 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/autostartSet",
   "codexhost/tailscaleServeSet",
   "codexhost/relaySet",
+  "codexhost/relayProbeV2Nodes",
   "codexhost/remote-peers/list",
   "codexhost/remote-peers/setLocalName",
   "codexhost/remote-peers/add",

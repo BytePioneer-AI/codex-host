@@ -1648,9 +1648,23 @@ pub fn process_exists(process_id: u32) -> bool {
 
 #[cfg(target_os = "macos")]
 pub fn process_exists(process_id: u32) -> bool {
-    use libproc::libproc::proc_pid::pidpath;
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
-    i32::try_from(process_id).is_ok_and(|process_id| pidpath(process_id).is_ok())
+    let Some(native_id) = i32::try_from(process_id).ok().filter(|id| *id > 0) else {
+        return false;
+    };
+    // Use BSDInfo rather than proc_pidpath (which fails with ENOENT once a live
+    // process's executable is unlinked) or bare kill(pid, 0) (which still succeeds
+    // for unreaped zombies). Fall back to kill(pid, 0) only when BSDInfo cannot
+    // inspect another user's PID (for example EPERM on PID 1).
+    match super::observe_process_identity(process_id) {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(_) => matches!(
+            kill(Pid::from_raw(native_id), None),
+            Ok(()) | Err(Errno::EPERM)
+        ),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1971,6 +1985,142 @@ mod tests {
                 .iter()
                 .any(|process| same_process_instance(process, &replacement))
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_exists_tracks_unlinked_live_process_and_treats_zombie_and_reaped_as_absent() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::path::PathBuf;
+        use std::process::{Child, Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        use nix::libc::timespec;
+        use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        use super::process_exists;
+
+        const TEST: &str = "process::tests::process_exists_tracks_unlinked_live_process_and_treats_zombie_and_reaped_as_absent";
+        const HELPER: &str = "CODEXHOST_TEST_MACOS_PROCESS_EXISTS_UNLINKED";
+        const READY: &str = "codexhost-process-exists-unlinked-ready";
+
+        if std::env::var_os(HELPER).is_some() {
+            println!("{READY}");
+            std::io::stdout().flush().expect("flush readiness");
+            let _ = std::io::stdin().read_to_end(&mut Vec::new());
+            return;
+        }
+
+        struct Fixture {
+            child: Option<Child>,
+            dir: PathBuf,
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                if let Some(child) = self.child.as_mut() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        assert!(!process_exists(0));
+        assert!(!process_exists(u32::MAX));
+        assert!(process_exists(std::process::id()));
+        assert!(process_exists(1));
+
+        let dir = crate::temporary_directory("codexhost-macos-process-exists");
+        let mut fixture = Fixture {
+            child: None,
+            dir: dir.canonicalize().expect("canonical fixture dir"),
+        };
+        let package_dir = fixture.dir.join("pkg");
+        let executable = package_dir.join("codexhost-helper");
+        std::fs::create_dir_all(&package_dir).expect("create package dir");
+        std::fs::copy(std::env::current_exe().expect("test binary"), &executable)
+            .expect("copy fixture executable");
+        let child = fixture.child.insert(
+            Command::new(&executable)
+                .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+                .env(HELPER, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("spawn fixture"),
+        );
+        let ready = BufReader::new(child.stdout.take().expect("fixture stdout"))
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.ends_with(READY));
+        assert!(ready, "fixture never reported readiness");
+        let pid = child.id();
+
+        assert!(process_exists(pid));
+
+        // Simulate in-place package directory replacement (npm rename + unlink + recreate).
+        let displaced = fixture.dir.join(".pkg-old");
+        std::fs::rename(&package_dir, &displaced).expect("displace package dir");
+        std::fs::remove_dir_all(&displaced).expect("remove displaced package dir");
+        assert!(
+            process_snapshot(pid).is_err(),
+            "proc_pidpath must fail with ENOENT after package directory unlink"
+        );
+        assert!(
+            process_exists(pid),
+            "unlinked live process must still be reported as existing"
+        );
+        std::fs::create_dir_all(&package_dir).expect("recreate package dir");
+        std::fs::write(&executable, b"replaced").expect("replace executable on disk");
+        assert!(
+            process_snapshot(pid).is_err(),
+            "proc_pidpath must remain ENOENT for the old inode after directory replacement"
+        );
+        assert!(
+            process_exists(pid),
+            "live process whose executable was replaced in place must still exist"
+        );
+
+        // Kill without reaping yet: the child becomes an unreaped zombie where
+        // kill(pid, 0) still succeeds, yet process_exists must report false.
+        let queue = Kqueue::new().expect("create kqueue");
+        let watch = KEvent::new(
+            pid as usize,
+            EventFilter::EVFILT_PROC,
+            EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
+            FilterFlag::NOTE_EXIT,
+            0,
+            0,
+        );
+        queue.kevent(&[watch], &mut [], None).expect("watch exit");
+        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).expect("kill fixture");
+        let mut events = [watch];
+        assert_eq!(
+            queue
+                .kevent(
+                    &[],
+                    &mut events,
+                    Some(timespec {
+                        tv_sec: 5,
+                        tv_nsec: 0,
+                    }),
+                )
+                .expect("wait for NOTE_EXIT"),
+            1
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_exists(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "unreaped exited child must not stay reported as existing"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        child.wait().expect("reap fixture");
+        assert!(!process_exists(pid));
     }
 
     #[cfg(target_os = "linux")]

@@ -37,6 +37,51 @@ const UNTOUCHED_TOOL_IDLE_TIMEOUT_MS = 2 * 60_000;
 const TOOL_REINIT_TIMEOUT_MS = 10_000;
 const SSE_KEEP_ALIVE_MS = 15_000;
 
+// Proxy, CA, and base runtime variables forwarded from the Host environment to bridged Desktop MCP children.
+const DESKTOP_MCP_RUNTIME_ENV: readonly string[] = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "NODE_USE_ENV_PROXY",
+  "TMPDIR",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "__CF_USER_TEXT_ENCODING",
+  "CODEX_CA_CERTIFICATE",
+  "SSL_CERT_FILE",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "NODE_EXTRA_CA_CERTS",
+];
+const DESKTOP_MCP_RUNTIME_ENV_UPPER = new Set(
+  DESKTOP_MCP_RUNTIME_ENV.map((name) => name.toUpperCase()),
+);
+
+function copyDesktopMcpRuntimeEnvironment(
+  source: NodeJS.ProcessEnv,
+  target: Record<string, string>,
+  platform: NodeJS.Platform,
+): void {
+  if (platform === "win32") {
+    for (const [key, value] of Object.entries(source)) {
+      if (value !== undefined && DESKTOP_MCP_RUNTIME_ENV_UPPER.has(key.toUpperCase())) {
+        target[key] = value;
+      }
+    }
+    return;
+  }
+  for (const name of DESKTOP_MCP_RUNTIME_ENV) {
+    const value = source[name];
+    if (value !== undefined) target[name] = value;
+  }
+}
+
 /**
  * Resolves the dedicated lightweight client helper bundle sitting beside `runtimePath`
  * so MCP child clients avoid parsing the full Host Runtime, falling back to
@@ -656,6 +701,7 @@ export async function createDesktopMcpBridge(options: {
       const value = options.environment[key];
       if (value !== undefined) env[key] = value;
     }
+    copyDesktopMcpRuntimeEnvironment(options.environment, env, platform);
     const bridgeContextEnv = browser ? DESKTOP_BROWSER_ACCESS_ENV : [DESKTOP_APP_TOOLS_PIPE_ENV];
     for (const name of [...bridgeContextEnv, ...inherited]) {
       const value = options.environment[name];
@@ -664,6 +710,16 @@ export async function createDesktopMcpBridge(options: {
     const sanitizedOverrides = Object.fromEntries(
       Object.entries(overrides).filter(([key]) => key.toLowerCase() !== "node_options"),
     );
+    if (platform === "win32") {
+      const overrideUpper = new Set(
+        Object.keys(sanitizedOverrides).map((key) => key.toUpperCase()),
+      );
+      for (const key of Object.keys(env)) {
+        if (overrideUpper.has(key.toUpperCase()) && !Object.hasOwn(sanitizedOverrides, key)) {
+          delete env[key];
+        }
+      }
+    }
     const childEnv = { ...env, ...sanitizedOverrides };
     if (appTools) {
       childEnv.CODEX_MCP_NODE_PATH =

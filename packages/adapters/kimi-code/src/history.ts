@@ -145,9 +145,17 @@ export async function locateKimiSession(
 
   const sessionDir = path.resolve(targetEntry.sessionDir);
   const normalizedKimiHome = path.resolve(kimiHome);
-  const relativeToHome = path.relative(normalizedKimiHome, sessionDir);
+  const normHome =
+    process.platform === "win32" ? normalizedKimiHome.toLowerCase() : normalizedKimiHome;
+  const normSessionDir = process.platform === "win32" ? sessionDir.toLowerCase() : sessionDir;
+  const relativeToHome = path.relative(normHome, normSessionDir);
 
-  if (relativeToHome.startsWith("..") || path.isAbsolute(relativeToHome)) {
+  if (
+    relativeToHome === "" ||
+    relativeToHome === ".." ||
+    relativeToHome.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relativeToHome)
+  ) {
     throw new Error(`Session directory ${sessionDir} is outside KIMI_CODE_HOME`);
   }
 

@@ -10,7 +10,11 @@ import type {
   ConversationMessageRevealRequest,
   GroupKey,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import {
+  allowNativeForegroundHandoff,
+  createSnapshotStore,
+  type ObservableSnapshot,
+} from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-browser/client";
@@ -291,7 +295,8 @@ export function apply(ctx: Context): void {
             messageRewind !== undefined &&
             !isRemoteSession &&
             ctx.sessions.subagentAddress(sessionId) === undefined;
-          const saveAs = ctx.get("chatLinks")?.saveAs;
+          const chatLinks = ctx.get("chatLinks");
+          const saveAs = chatLinks?.saveAs;
           const canHandoff =
             chatHandoff !== undefined &&
             !isRemoteSession &&
@@ -324,6 +329,7 @@ export function apply(ctx: Context): void {
                   if (!meta.ok) throw new Error(meta.error.message);
                   absolutePath = meta.value.absolutePath;
                 }
+                await allowNativeForegroundHandoff();
                 const result = await ctx.remote.session.openWorkspacePath({
                   sessionId,
                   path: absolutePath,
@@ -349,7 +355,7 @@ export function apply(ctx: Context): void {
                 ?.sessionOf(scope)
                 .openReference("skill", { ref: `/${name}` });
             },
-            resolveLink: ctx.get("chatLinks")?.resolve,
+            resolveLink: chatLinks?.resolveForSession?.(sessionId) ?? chatLinks?.resolve,
             saveFileAs: saveAs ? (path: string) => saveAs(sessionId, path) : undefined,
             openLinkInSidebar,
             openExternalLink: (url) => {
@@ -476,24 +482,31 @@ export function apply(ctx: Context): void {
     return disposeView;
   });
 
-  const injectReadOnlyChat = (): ReadOnlyChatInjected => ({
-    uiConversation: ctx.uiConversation,
-    ScopeBindingProvider: ctx.uiRenderer.ScopeBindingProvider,
-    renderDeclaredSlot: ctx.uiRenderer.renderDeclaredSlot,
-    presentation,
-    openExternalLink: (url) => {
-      if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
-      window.open(url, "_blank", "noopener,noreferrer");
-    },
-    openLinkInSidebar: browserAvailable.getSnapshot() ? openLinkInSidebar : undefined,
-  });
+  const injectReadOnlyChat = (sessionId?: SessionId): ReadOnlyChatInjected => {
+    const chatLinks = ctx.get("chatLinks");
+    return {
+      uiConversation: ctx.uiConversation,
+      ScopeBindingProvider: ctx.uiRenderer.ScopeBindingProvider,
+      renderDeclaredSlot: ctx.uiRenderer.renderDeclaredSlot,
+      presentation,
+      resolveLink:
+        sessionId !== undefined
+          ? (chatLinks?.resolveForSession?.(sessionId) ?? chatLinks?.resolve)
+          : chatLinks?.resolve,
+      openExternalLink: (url) => {
+        if (linkOpening.getSnapshot() === "sidebar" && openLinkInSidebar(url)) return;
+        window.open(url, "_blank", "noopener,noreferrer");
+      },
+      openLinkInSidebar: browserAvailable.getSnapshot() ? openLinkInSidebar : undefined,
+    };
+  };
 
   ctx.slots.inject("conversation.chat.readonly", () =>
     ctx.slots.register(
       {
         name: "conversation.chat.readonly",
         locale: NS,
-        inject: injectReadOnlyChat,
+        inject: () => injectReadOnlyChat(),
       },
       ReadOnlyChatView,
     ),
@@ -509,7 +522,7 @@ export function apply(ctx: Context): void {
           if (!binding) throw new Error("ui-chat: preview session is no longer available");
           const diffs = ctx.get("chatTurnDiffs");
           return {
-            ...injectReadOnlyChat(),
+            ...injectReadOnlyChat(sessionId),
             source: binding.eventSource,
             loadImage: sessionImages(sessionId),
             loadOlder: () => binding.session.loadOlder(),
@@ -527,7 +540,7 @@ export function apply(ctx: Context): void {
         name: "conversation.chat.readonly.sidechat",
         locale: NS,
         inject: (sessionId: SessionId): ReadOnlyChatInjected => ({
-          ...injectReadOnlyChat(),
+          ...injectReadOnlyChat(sessionId),
           showTurnNavigation: true,
           openFile: (path, options) => {
             // The side chat is detached; use the owning parent workspace for in-app previews.

@@ -21,6 +21,7 @@ import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 
 import {
+  encodeThreadLinkComponent,
   formatThreadWatchNotice,
   type ThreadHandoffReboundWatch,
   type ThreadHandoffWatchRebindFailure,
@@ -203,7 +204,7 @@ function deliveryFailure(error: unknown): "permanent" | "rejected" | "unknown" {
 }
 
 function threadLink(threadId: string): string {
-  return `codex://threads/${threadId}`;
+  return `codex://threads/${encodeThreadLinkComponent(threadId)}`;
 }
 
 function duration(milliseconds: number): string {
@@ -260,7 +261,7 @@ function senderLabel({ from, senderTitle }: Watch): string {
   const client = originClientName(from);
   if (client !== undefined) return `client ${client}`;
   const label = threadWatchLabel(senderTitle, from).replace(/[[\]\n]/gu, " ");
-  return `[${label}](thread://${from})`;
+  return `[${label}](thread://${encodeThreadLinkComponent(from)})`;
 }
 
 /** Mailbox messages first, oldest first, then any watch notices due at the same time. */

@@ -84,6 +84,41 @@ async function writeSummaryWorkspaces(
   return dbPath;
 }
 
+async function writeSummaryRows(
+  rows: ReadonlyArray<{
+    conversationId: string;
+    workspaceUris?: string | null;
+    title?: string | null;
+    preview?: string | null;
+  }>,
+): Promise<string> {
+  const dbPath = summariesDbPath();
+  await mkdir(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      workspace_uris TEXT,
+      title TEXT,
+      preview TEXT
+    )`);
+    const upsert = db.prepare(
+      "INSERT OR REPLACE INTO conversation_summaries (conversation_id, workspace_uris, title, preview) VALUES (?, ?, ?, ?)",
+    );
+    for (const row of rows) {
+      upsert.run(
+        row.conversationId,
+        row.workspaceUris ?? null,
+        row.title ?? null,
+        row.preview ?? null,
+      );
+    }
+  } finally {
+    db.close();
+  }
+  return dbPath;
+}
+
 describe("Antigravity usage statistics", () => {
   it("reads one entry per model request, with input including cache reads", async () => {
     const lines = [
@@ -635,5 +670,171 @@ describe("Antigravity usage statistics", () => {
     expect(await statistics.readSource(otherFile, signal)).toMatchObject([
       { sessionId: "conv-other", cwd: "/Users/alice/Code/other-repo-2" },
     ]);
+  });
+
+  it("extracts and normalizes session titles from conversation_summaries.db without falling back to preview", async () => {
+    const normalizedFile = await transcript("conv-title-norm", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const overlongFile = await transcript("conv-title-long", [
+      request(1, "2026-09-01T08:00:02Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const blankFile = await transcript("conv-title-blank", [
+      request(1, "2026-09-01T08:00:03Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const nullTitleFile = await transcript("conv-title-null", [
+      request(1, "2026-09-01T08:00:04Z", { input_tokens: 10, output_tokens: 2 }),
+    ]);
+    const longTitle = "A".repeat(220);
+
+    await writeSummaryRows([
+      {
+        conversationId: "conv-title-norm",
+        workspaceUris: JSON.stringify(["file:///Users/alice/Code/app"]),
+        title: "  Fix Antigravity\n\tUsage   Title  ",
+        preview: "[System Instruction: hidden]",
+      },
+      {
+        conversationId: "conv-title-long",
+        title: longTitle,
+      },
+      {
+        conversationId: "conv-title-blank",
+        title: "   \n\t  ",
+        preview: "<codexhost_role>do not use preview</codexhost_role>",
+      },
+      {
+        conversationId: "conv-title-null",
+        title: null,
+        preview: "preview should never be used as sessionTitle",
+      },
+    ]);
+
+    const statistics = createAntigravityUsageStatistics(environment());
+    const sources = await statistics.listSources(signal);
+    expect(sources).toHaveLength(4);
+    expect(await statistics.readSource(normalizedFile, signal)).toMatchObject([
+      {
+        sessionId: "conv-title-norm",
+        cwd: "/Users/alice/Code/app",
+        sessionTitle: "Fix Antigravity Usage Title",
+      },
+    ]);
+    const longEntries = await statistics.readSource(overlongFile, signal);
+    expect(longEntries[0]?.sessionTitle).toBe(`${"A".repeat(199)}…`);
+    expect(longEntries[0]?.sessionTitle?.length).toBe(200);
+    expect((await statistics.readSource(blankFile, signal))[0]?.sessionTitle).toBeUndefined();
+    expect((await statistics.readSource(nullTitleFile, signal))[0]?.sessionTitle).toBeUndefined();
+
+    // Direct readSource without prior listSources resolves cwd and title as well.
+    const direct = await createAntigravityUsageStatistics(environment()).readSource(
+      normalizedFile,
+      signal,
+    );
+    expect(direct).toMatchObject([
+      {
+        sessionId: "conv-title-norm",
+        cwd: "/Users/alice/Code/app",
+        sessionTitle: "Fix Antigravity Usage Title",
+      },
+    ]);
+
+    // readAntigravityUsage accepts optional cwd and title and normalizes title.
+    expect((await readAntigravityUsage(normalizedFile, signal))[0]?.sessionTitle).toBeUndefined();
+    expect(
+      await readAntigravityUsage(normalizedFile, signal, {
+        cwd: "/workspace/override",
+        title: "  Direct\u0000\nTitle  ",
+      }),
+    ).toMatchObject([
+      {
+        sessionId: "conv-title-norm",
+        cwd: "/workspace/override",
+        sessionTitle: "Direct Title",
+      },
+    ]);
+  });
+
+  it("tracks title lifecycle in source fingerprints with per-session isolation and readSource consistency", async () => {
+    const file = await transcript("conv-title-life", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 50, output_tokens: 5 }),
+    ]);
+    const otherFile = await transcript("conv-title-other", [
+      request(1, "2026-09-01T08:00:02Z", { input_tokens: 60, output_tokens: 6 }),
+    ]);
+    const statistics = createAntigravityUsageStatistics(environment());
+
+    // 1. No title yet
+    const initialSources = await statistics.listSources(signal);
+    const initialFp = initialSources.find(({ id }) => id === file)?.fingerprint;
+    const otherInitialFp = initialSources.find(({ id }) => id === otherFile)?.fingerprint;
+    expect(initialFp).toBeDefined();
+    expect((await statistics.readSource(file, signal))[0]?.sessionTitle).toBeUndefined();
+
+    // 2. Write initial titles
+    await writeSummaryRows([
+      { conversationId: "conv-title-life", title: "Initial Title" },
+      { conversationId: "conv-title-other", title: "Other Title" },
+    ]);
+    const writtenSources = await statistics.listSources(signal);
+    const writtenFp = writtenSources.find(({ id }) => id === file)?.fingerprint;
+    const otherWrittenFp = writtenSources.find(({ id }) => id === otherFile)?.fingerprint;
+    expect(writtenFp).not.toBe(initialFp);
+    expect(otherWrittenFp).not.toBe(otherInitialFp);
+    expect(await statistics.readSource(file, signal)).toMatchObject([
+      { sessionId: "conv-title-life", sessionTitle: "Initial Title" },
+    ]);
+
+    // 3. Changing another session's title keeps this session's fingerprint unchanged
+    await writeSummaryRows([{ conversationId: "conv-title-other", title: "Other Renamed" }]);
+    const isolatedSources = await statistics.listSources(signal);
+    expect(isolatedSources.find(({ id }) => id === file)?.fingerprint).toBe(writtenFp);
+    expect(isolatedSources.find(({ id }) => id === otherFile)?.fingerprint).not.toBe(
+      otherWrittenFp,
+    );
+    expect(await statistics.readSource(file, signal)).toMatchObject([
+      { sessionId: "conv-title-life", sessionTitle: "Initial Title" },
+    ]);
+
+    // 4. Renaming this session after listing triggers HarnessUsageSourceChangedError until relisted
+    await writeSummaryRows([{ conversationId: "conv-title-life", title: "Renamed Title" }]);
+    await expect(statistics.readSource(file, signal)).rejects.toSatisfy(
+      HarnessUsageSourceChangedError.is,
+    );
+    const renamedSources = await statistics.listSources(signal);
+    const renamedFp = renamedSources.find(({ id }) => id === file)?.fingerprint;
+    expect(renamedFp).not.toBe(writtenFp);
+    expect(await statistics.readSource(file, signal)).toMatchObject([
+      { sessionId: "conv-title-life", sessionTitle: "Renamed Title" },
+    ]);
+
+    // 5. Clearing the title updates the fingerprint back and omits sessionTitle
+    await writeSummaryRows([{ conversationId: "conv-title-life", title: "   " }]);
+    const clearedSources = await statistics.listSources(signal);
+    const clearedFp = clearedSources.find(({ id }) => id === file)?.fingerprint;
+    expect(clearedFp).toBe(initialFp);
+    expect(clearedFp).not.toBe(renamedFp);
+    expect((await statistics.readSource(file, signal))[0]?.sessionTitle).toBeUndefined();
+  });
+
+  it("remains compatible with legacy conversation_summaries tables lacking the title column", async () => {
+    const file = await transcript("conv-legacy-schema", [
+      request(1, "2026-09-01T08:00:01Z", { input_tokens: 25, output_tokens: 5 }),
+    ]);
+    await writeSummaryWorkspaces([
+      {
+        conversationId: "conv-legacy-schema",
+        workspaceUris: JSON.stringify(["file:///Users/alice/Code/legacy-repo"]),
+      },
+    ]);
+
+    const statistics = createAntigravityUsageStatistics(environment());
+    const sources = await statistics.listSources(signal);
+    expect(sources.map(({ id }) => id)).toEqual([file]);
+    const entries = await statistics.readSource(file, signal);
+    expect(entries).toMatchObject([
+      { sessionId: "conv-legacy-schema", cwd: "/Users/alice/Code/legacy-repo" },
+    ]);
+    expect(entries[0]?.sessionTitle).toBeUndefined();
   });
 });

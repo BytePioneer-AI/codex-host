@@ -12,7 +12,11 @@ import {
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import type { RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk";
+import {
+  RequestError,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
+} from "@agentclientprotocol/sdk";
 import type {
   HarnessAdapter,
   HarnessCommandAccepted,
@@ -34,6 +38,7 @@ import type {
   HostQuestionInteraction,
   HostThreadSnapshot,
   HostUsage,
+  InspectHarnessAccountInput,
   InspectHarnessInput,
   InteractionRespondAccepted,
   InteractionRespondCommand,
@@ -42,6 +47,7 @@ import type {
   OpenSessionInput,
   PermissionModeSelectCommand,
   PermissionModeSelectCompleted,
+  ReadThreadSnapshotInput,
   ThinkingSelectCommand,
   ThinkingSelectCompleted,
   TurnCancelAccepted,
@@ -53,6 +59,7 @@ import type {
   TurnStartCommand,
 } from "@codexhost/harness-adapter";
 import {
+  sanitizeDiagnosticTail,
   unsupportedSteer,
   HarnessOutputChannel as OutputChannel,
   liveHarnessCommandPrompt,
@@ -61,6 +68,8 @@ import {
   validateHostQuestionResponse,
 } from "@codexhost/harness-adapter";
 import {
+  type AccountCreditsSnapshot,
+  type HarnessAccountSnapshot,
   type HarnessCommandCatalog,
   harnessIdSchema,
   harnessModelRefSchema,
@@ -78,11 +87,14 @@ import {
 import {
   KiroAcpTransport,
   KiroTransportError,
+  resolveTransportEnvironment,
   type KiroAcpTransportOptions,
   type KiroOpenInput,
   type KiroOpenResult,
+  type KiroRateLimitInfo,
   type KiroTransportEvent,
 } from "./acp-transport.js";
+import { KiroAccountQuota } from "./account.js";
 import { KiroExecutableError, resolveKiroExecutable } from "./command.js";
 import { KiroAuthController, type KiroAuthDependencies } from "./auth.js";
 import { KIRO_COMMAND_CATALOG, formatKiroCommandResult } from "./commands.js";
@@ -105,6 +117,7 @@ import {
 } from "./history.js";
 import { KiroSessionImport } from "./session-import.js";
 import {
+  KIRO_DEFAULT_MODEL_CATALOG,
   confirmedKiroConfig,
   kiroConfigValue,
   kiroThinkingState,
@@ -125,6 +138,154 @@ import {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const QUOTA_EXHAUSTED_PATTERN =
+  /quota[\s_-]?exhausted|insufficient[\s_-]?(?:quota|credits?)|credit[\s_-]?limit|monthly[\s_-]?limit|limit[\s_-]?reached/iu;
+const RATE_LIMIT_PATTERN = /rate[\s_-]?limit|too many requests|\b429\b|throttl/iu;
+const AUTH_ERROR_PATTERN =
+  /auth_required|authentication|not logged in|not log in|unauthorized|sign in|token expired/iu;
+
+function extractErrorDetails(error: unknown): {
+  message: string;
+  rpcCode?: number | undefined;
+  failureReason?: string | undefined;
+  resetsAt?: string | undefined;
+} {
+  if (error instanceof RequestError) {
+    const data = isRecord(error.data) ? error.data : undefined;
+    const kiroMeta =
+      data && isRecord(data._meta) && isRecord(data._meta.kiro)
+        ? data._meta.kiro
+        : data && isRecord(data.kiro)
+          ? data.kiro
+          : undefined;
+    const detail =
+      data && typeof data.details === "string" && data.details.trim()
+        ? data.details.trim()
+        : data && typeof data.message === "string" && data.message.trim()
+          ? data.message.trim()
+          : error.message;
+    const failureReason =
+      typeof kiroMeta?.failureReason === "string" ? kiroMeta.failureReason : undefined;
+    const resetsAt =
+      typeof kiroMeta?.resetsAt === "string"
+        ? kiroMeta.resetsAt
+        : typeof data?.resetsAt === "string"
+          ? data.resetsAt
+          : undefined;
+    return {
+      message: detail || "Kiro request failed",
+      rpcCode: error.code,
+      failureReason,
+      resetsAt,
+    };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return { message: message || "Kiro prompt failed" };
+}
+
+export function normalizeKiroRuntimeError(
+  error: unknown,
+  rateLimitHint?: KiroRateLimitInfo,
+): HarnessError {
+  if (error instanceof KiroTransportError) {
+    return {
+      code: error.kind,
+      message: sanitizeDiagnosticTail(error.message),
+      retryable: error.kind === "unavailable",
+      ...(error.diagnostic ? { diagnostic: sanitizeDiagnosticTail(error.diagnostic) } : {}),
+    };
+  }
+  const details = extractErrorDetails(error);
+  const combined = `${details.message} ${rateLimitHint?.message ?? ""} ${rateLimitHint?.reason ?? ""}`;
+  const resetsAt = details.resetsAt ?? rateLimitHint?.resetsAt;
+  const sanitizedMessage = sanitizeDiagnosticTail(rateLimitHint?.message ?? details.message);
+
+  if (QUOTA_EXHAUSTED_PATTERN.test(combined)) {
+    return {
+      code: "quotaExhausted",
+      message: sanitizedMessage,
+      retryable: false,
+      ...(resetsAt ? { resetsAt } : {}),
+    };
+  }
+  if (rateLimitHint || RATE_LIMIT_PATTERN.test(combined)) {
+    return {
+      code: "rateLimited",
+      message: sanitizedMessage || "Kiro CLI rate limit reached",
+      retryable: true,
+      ...(resetsAt ? { resetsAt } : {}),
+    };
+  }
+  if (details.rpcCode === -32000 || AUTH_ERROR_PATTERN.test(combined)) {
+    return {
+      code: "authenticationRequired",
+      message: "Kiro CLI authentication is required (run `kiro-cli login`)",
+      retryable: false,
+    };
+  }
+  if (details.rpcCode === -32601) {
+    return { code: "unsupported", message: sanitizedMessage, retryable: false };
+  }
+  if (details.rpcCode === -32602) {
+    return { code: "invalidRequest", message: sanitizedMessage, retryable: false };
+  }
+  return {
+    code: "nativeFailure",
+    message: sanitizedMessage || "Kiro prompt failed",
+    retryable: false,
+  };
+}
+
+function classifyPromptOutcome(
+  promptResult: unknown,
+  rateLimitHint?: KiroRateLimitInfo,
+): TurnOutcome {
+  if (!isRecord(promptResult)) return { status: "succeeded" };
+  const meta = isRecord(promptResult._meta) ? promptResult._meta : undefined;
+  const kiroMeta = meta && isRecord(meta.kiro) ? meta.kiro : undefined;
+  const failureReason =
+    typeof kiroMeta?.failureReason === "string" ? kiroMeta.failureReason.toLowerCase() : undefined;
+  const nativeMessage =
+    typeof kiroMeta?.error === "string"
+      ? kiroMeta.error
+      : typeof kiroMeta?.message === "string"
+        ? kiroMeta.message
+        : undefined;
+
+  if (promptResult.stopReason === "cancelled" || failureReason === "cancelled") {
+    return { status: "cancelled", reason: nativeMessage ?? "User cancelled" };
+  }
+  if (failureReason === "denied") {
+    const message = sanitizeDiagnosticTail(nativeMessage ?? "Kiro denied the requested operation");
+    return {
+      status: "failed",
+      error: AUTH_ERROR_PATTERN.test(message)
+        ? {
+            code: "authenticationRequired",
+            message: "Kiro CLI authentication is required (run `kiro-cli login`)",
+            retryable: false,
+          }
+        : {
+            code: "nativeFailure",
+            message,
+            retryable: false,
+          },
+    };
+  }
+  if (failureReason === "error" || promptResult.stopReason === "error") {
+    const metaResetsAt =
+      typeof kiroMeta?.resetsAt === "string" && kiroMeta.resetsAt.trim()
+        ? kiroMeta.resetsAt.trim()
+        : undefined;
+    const hint = rateLimitHint ?? (metaResetsAt ? { resetsAt: metaResetsAt } : undefined);
+    return {
+      status: "failed",
+      error: normalizeKiroRuntimeError(new Error(nativeMessage ?? "Kiro turn failed"), hint),
+    };
+  }
+  return { status: "succeeded" };
 }
 
 export const KIRO_SESSION_CAPABILITIES: HarnessSessionCapabilities = {
@@ -152,6 +313,7 @@ export interface KiroAcpTransportLike {
   readonly sessionId: string;
   readonly stderrTail?: string | undefined;
   inspect(): Promise<unknown>;
+  queryAccountUsage?(): Promise<unknown>;
   open(input: KiroOpenInput): Promise<KiroOpenResult>;
   setConfigOption(configId: string, value: string): Promise<unknown>;
   runTurn(
@@ -186,6 +348,7 @@ export interface KiroAdapterDependencies {
   ): Promise<KiroNativeSessionLocation | null>;
   readSnapshot?(location: KiroNativeSessionLocation): Promise<HostThreadSnapshot>;
   inspectInstallation?(): void;
+  checkAvailabilityAuth?(environment: NodeJS.ProcessEnv): Promise<boolean>;
 }
 
 export class KiroAdapter implements HarnessAdapter {
@@ -240,6 +403,7 @@ export class KiroAdapter implements HarnessAdapter {
 
   readonly #options: KiroAdapterOptions;
   readonly #deps: KiroAdapterDependencies;
+  readonly #account: KiroAccountQuota;
   readonly #sessions = new Set<KiroSession>();
   readonly #inspectionCache = new Map<
     string,
@@ -252,8 +416,28 @@ export class KiroAdapter implements HarnessAdapter {
     this.#options = options;
     this.#deps = deps;
     this.sessionImport = new KiroSessionImport({ ...process.env, ...options.environment });
+    this.#account = new KiroAccountQuota({
+      queryUsage: async () => {
+        const effectiveEnvironment = await this.#effectiveEnvironment();
+        const cwd = effectiveEnvironment.HOME ?? effectiveEnvironment.USERPROFILE ?? process.cwd();
+        const transport = this.#createTransport(cwd, effectiveEnvironment);
+        try {
+          if (!transport.queryAccountUsage) return null;
+          return await transport.queryAccountUsage();
+        } finally {
+          await transport.close().catch(() => undefined);
+        }
+      },
+      readProfile: async () => {
+        const slotProfile = await this.auth.readActiveSlotProfile();
+        if (slotProfile.email) return slotProfile;
+        const effectiveEnvironment = await this.#effectiveEnvironment();
+        const whoami = await this.auth.queryWhoami(effectiveEnvironment);
+        return whoami?.email ? { email: whoami.email } : {};
+      },
+    });
     this.auth = new KiroAuthController({
-      baseEnvironment: { ...process.env, ...options.environment },
+      baseEnvironment: resolveTransportEnvironment(options.environment),
       command: options.command,
       authSlotsDir: options.authSlotsDir,
       dependencies: options.authDependencies,
@@ -266,13 +450,93 @@ export class KiroAdapter implements HarnessAdapter {
       onAuthChanged: () => {
         this.#inspectionCache.clear();
         this.#inspectionInFlight.clear();
+        this.#account.invalidate();
       },
     });
+  }
+
+  async #effectiveEnvironment(): Promise<NodeJS.ProcessEnv> {
+    if (this.#options.authSlotsDir) {
+      return await this.auth.ensureEnvironmentLoaded();
+    }
+    if (this.auth.hasActiveEnvOverride()) {
+      return this.auth.effectiveEnvironment();
+    }
+    return resolveTransportEnvironment(this.#options.environment);
+  }
+
+  async #openBaseEnvironment(): Promise<NodeJS.ProcessEnv | undefined> {
+    if (this.#options.authSlotsDir) {
+      return await this.auth.ensureEnvironmentLoaded();
+    }
+    if (this.auth.hasActiveEnvOverride()) {
+      return this.auth.effectiveEnvironment();
+    }
+    return this.#options.environment;
+  }
+
+  credits(): AccountCreditsSnapshot | null {
+    return this.#account.credits();
+  }
+
+  refreshCredits(): Promise<AccountCreditsSnapshot | null> {
+    return this.#account.refreshCredits();
+  }
+
+  inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
+    return this.#account.inspect(input);
+  }
+
+  async readSnapshot(input: ReadThreadSnapshotInput): Promise<HarnessResult<HostThreadSnapshot>> {
+    if (input.nativeRef.harnessId !== this.harnessId) {
+      return {
+        ok: false,
+        error: {
+          code: "invalidRequest",
+          message: "Snapshot request does not belong to kiro-cli",
+          retryable: false,
+        },
+      };
+    }
+    try {
+      const baseEnvironment = await this.#effectiveEnvironment();
+      const environment = resolveTransportEnvironment(input.environment, baseEnvironment);
+      const locate = this.#deps.locateSession ?? locateKiroNativeSession;
+      const location = await locate({ environment }, input.nativeRef.nativeSessionId);
+      if (!location) {
+        return {
+          ok: false,
+          error: {
+            code: "sessionNotFound",
+            message: "Kiro history was not found",
+            retryable: false,
+          },
+        };
+      }
+      const read = this.#deps.readSnapshot ?? readKiroSnapshot;
+      const snapshot = await read(location);
+      return { ok: true, value: snapshot };
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: "nativeFailure",
+          message: error instanceof Error ? error.message : "Failed to read Kiro snapshot",
+          retryable: false,
+        },
+      };
+    }
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     const cwd = path.resolve(input.cwd ?? process.cwd());
     const cached = this.#inspectionCache.get(cwd);
+    if (input.purpose === "availability") {
+      if (!input.refresh && cached && cached.refreshAfter > Date.now()) {
+        return cached.result;
+      }
+      return this.#inspectAvailability();
+    }
     if (input.refresh) {
       // Keep this scope's stale-while-revalidate fallback, not other directories' catalogs.
       this.#inspectionCache.clear();
@@ -287,6 +551,62 @@ export class KiroAdapter implements HarnessAdapter {
       return cached.result;
     }
     return this.#refreshInspection(cwd);
+  }
+
+  async #inspectAvailability(): Promise<HarnessInspection> {
+    const effectiveEnvironment = await this.#effectiveEnvironment();
+    let executable: string | undefined;
+    try {
+      if (this.#deps.inspectInstallation) {
+        this.#deps.inspectInstallation();
+      } else {
+        executable = resolveKiroExecutable({
+          ...(this.#options.command ? { command: this.#options.command } : {}),
+          environment: effectiveEnvironment,
+        });
+      }
+    } catch (error) {
+      if (error instanceof KiroExecutableError) {
+        return {
+          status: "notInstalled",
+          error: {
+            code: "notInstalled",
+            message: "Kiro CLI is not installed",
+            retryable: false,
+          },
+        };
+      }
+      return {
+        status: "unavailable",
+        error: {
+          code: "unavailable",
+          message: error instanceof Error ? error.message : "Kiro CLI is unavailable",
+          retryable: true,
+        },
+      };
+    }
+
+    const authenticated = this.#deps.checkAvailabilityAuth
+      ? await this.#deps.checkAvailabilityAuth(effectiveEnvironment)
+      : await this.auth.isAuthenticatedLightweight(effectiveEnvironment, executable);
+
+    if (!authenticated) {
+      return {
+        status: "error",
+        error: {
+          code: "authenticationRequired",
+          message: "Kiro CLI authentication is required (run `kiro-cli login`)",
+          retryable: false,
+        },
+      };
+    }
+
+    return {
+      status: "ready",
+      catalog: KIRO_DEFAULT_MODEL_CATALOG,
+      permissionModes: KIRO_PERMISSION_MODE_CATALOG,
+      capabilities: KIRO_SESSION_CAPABILITIES,
+    };
   }
 
   #refreshInspection(cwd: string): Promise<HarnessInspection> {
@@ -325,18 +645,14 @@ export class KiroAdapter implements HarnessAdapter {
   }
 
   async #inspectCwd(cwd: string): Promise<HarnessInspection> {
-    const effectiveEnvironment = this.#options.authSlotsDir
-      ? await this.auth.ensureEnvironmentLoaded()
-      : this.auth.hasActiveEnvOverride()
-        ? this.auth.effectiveEnvironment()
-        : this.#options.environment;
+    const effectiveEnvironment = await this.#effectiveEnvironment();
     try {
       if (this.#deps.inspectInstallation) {
         this.#deps.inspectInstallation();
       } else {
         resolveKiroExecutable({
           ...(this.#options.command ? { command: this.#options.command } : {}),
-          environment: effectiveEnvironment ?? process.env,
+          environment: effectiveEnvironment,
         });
       }
     } catch (error) {
@@ -409,17 +725,14 @@ export class KiroAdapter implements HarnessAdapter {
         ok: false,
         error: {
           code: "unsupported",
-          message: "Kiro CLI does not support unattended-full-access execution policy",
+          message:
+            "Kiro CLI V3 ACP does not support verifiable unattended-full-access execution (it rejects --trust-all-tools and exposes no per-session full-access mode). Use an interactive Kiro session or delegate to another Harness that supports unattended execution.",
           retryable: false,
         },
       };
     }
 
-    const baseEnvironment = this.#options.authSlotsDir
-      ? await this.auth.ensureEnvironmentLoaded()
-      : this.auth.hasActiveEnvOverride()
-        ? this.auth.effectiveEnvironment()
-        : this.#options.environment;
+    const baseEnvironment = await this.#openBaseEnvironment();
     const environment = { ...(baseEnvironment ?? {}), ...(input.environment ?? {}) };
     let session: KiroSession | undefined;
     const usage = new KiroUsage();
@@ -430,6 +743,11 @@ export class KiroAdapter implements HarnessAdapter {
       (event) => {
         if (session) session.observeUsage(event);
         else usage.observe(event.metadata?.kiro);
+      },
+      {
+        onTitle: (title) => session?.observeTitle(title),
+        onConfigOptions: (options) => session?.observeConfigOptions(options),
+        onModeUpdate: (modeId) => session?.observeModeUpdate(modeId),
       },
     );
     const locateSessionFn = this.#deps.locateSession ?? locateKiroNativeSession;
@@ -663,6 +981,7 @@ export class KiroAdapter implements HarnessAdapter {
   async close(): Promise<void> {
     try {
       await Promise.all([
+        this.#account.close(),
         this.auth.dispose(),
         this.sessionImport.close(),
         ...this.#inspectionTasks,
@@ -678,6 +997,7 @@ export class KiroAdapter implements HarnessAdapter {
     environment = this.#options.environment,
     onFault?: (error: KiroTransportError) => void,
     onUsage?: (event: Extract<KiroTransportEvent, { type: "usage" }>) => void,
+    handlers?: Pick<KiroAcpTransportOptions, "onTitle" | "onConfigOptions" | "onModeUpdate">,
   ): KiroAcpTransportLike {
     const opts: KiroAcpTransportOptions = {
       cwd,
@@ -685,6 +1005,9 @@ export class KiroAdapter implements HarnessAdapter {
       ...(environment ? { environment } : {}),
       ...(onFault ? { onFault } : {}),
       ...(onUsage ? { onUsage } : {}),
+      ...(handlers?.onTitle ? { onTitle: handlers.onTitle } : {}),
+      ...(handlers?.onConfigOptions ? { onConfigOptions: handlers.onConfigOptions } : {}),
+      ...(handlers?.onModeUpdate ? { onModeUpdate: handlers.onModeUpdate } : {}),
       ...(this.#options.commandTimeoutMs !== undefined
         ? { commandTimeoutMs: this.#options.commandTimeoutMs }
         : {}),
@@ -759,6 +1082,8 @@ export class KiroSession implements HarnessSession {
   #activeTurnId: HostTurnId | null = null;
   #currentModel: HarnessModelRef | undefined;
   #currentPermissionModeId: HarnessPermissionModeId | undefined;
+  #currentAgentModeId: string | undefined;
+  #lastTitle: string | undefined;
   #thinking: Pick<HarnessSessionState, "effectiveThinkingOptionId" | "availableThinkingOptions">;
   #modelCatalog: HarnessModelCatalog;
   readonly #pendingInteractions = new Map<HostInteractionId, PendingInteraction>();
@@ -818,6 +1143,67 @@ export class KiroSession implements HarnessSession {
 
   get hasActiveTurn(): boolean {
     return this.#activeTurnId !== null;
+  }
+
+  modelCatalog(): HarnessModelCatalog | undefined {
+    return this.#modelCatalog.models.length > 0 ? this.#modelCatalog : undefined;
+  }
+
+  observeTitle(rawTitle: string): void {
+    if (this.#closed) return;
+    const title = rawTitle.trim();
+    if (!title || title === this.#lastTitle) return;
+    this.#lastTitle = title;
+    this.#channel.emit({
+      kind: "event",
+      event: { type: "session.title.changed", title },
+    });
+  }
+
+  observeConfigOptions(options: unknown[]): void {
+    if (this.#closed || this.#configBusy || !Array.isArray(options) || options.length === 0) return;
+    const before = JSON.stringify(this.#state());
+    const model = kiroConfigValue(options, "model");
+    const autopilot = kiroConfigValue(options, "autopilot");
+    const hasModelOption = options.some((entry) => isRecord(entry) && entry.id === "model");
+    const hasEffortOption = options.some((entry) => isRecord(entry) && entry.id === "effortLevel");
+    if (hasModelOption) {
+      this.#currentModel = model ? harnessModelRefSchema.parse({ id: model }) : undefined;
+      const parsedCatalog = parseKiroModelCatalog(options);
+      if (parsedCatalog.models.length > 0) this.#modelCatalog = parsedCatalog;
+    }
+    if (autopilot === "on" || autopilot === "off") {
+      this.#currentPermissionModeId = encodeKiroPermissionMode(autopilot);
+    }
+    if (hasEffortOption || hasModelOption) {
+      this.#thinking = kiroThinkingState(options);
+    }
+    const nextState = this.#state();
+    if (JSON.stringify(nextState) !== before) {
+      this.#channel.emit({
+        kind: "event",
+        event: { type: "session.state.changed", state: nextState },
+      });
+    }
+  }
+
+  observeModeUpdate(modeId: string): void {
+    if (this.#closed || this.#configBusy) return;
+    const trimmed = modeId.trim();
+    if (!trimmed) return;
+    this.#currentAgentModeId = trimmed;
+    if (trimmed === "autopilot" || trimmed === "supervised") {
+      const nextPermissionModeId = encodeKiroPermissionMode(
+        trimmed === "supervised" ? "off" : "on",
+      );
+      if (nextPermissionModeId !== this.#currentPermissionModeId) {
+        this.#currentPermissionModeId = nextPermissionModeId;
+        this.#channel.emit({
+          kind: "event",
+          event: { type: "session.state.changed", state: this.#state() },
+        });
+      }
+    }
   }
 
   observeUsage(event: Extract<KiroTransportEvent, { type: "usage" }>): void {
@@ -1044,6 +1430,7 @@ export class KiroSession implements HarnessSession {
       ),
     );
     let assignedUserMessageId: string | undefined;
+    let latestRateLimit: KiroRateLimitInfo | undefined;
     const stopped = new Promise<never>((_resolve, reject) => {
       this.#stopTurn = () => reject(this.#faultError ?? new Error("Session closed"));
     });
@@ -1057,6 +1444,10 @@ export class KiroSession implements HarnessSession {
             userText,
             (event: KiroTransportEvent) => {
               if (this.#closed || this.#activeTurnId !== turnId) return;
+              if (event.type === "error.rate_limit") {
+                latestRateLimit = event.info;
+                return;
+              }
               output.accept(event);
               if (event.type === "usage") {
                 this.observeUsage(event);
@@ -1155,22 +1546,14 @@ export class KiroSession implements HarnessSession {
           ),
         ]);
 
-        if (isRecord(promptResult) && promptResult.stopReason === "cancelled") {
-          turnOutcome = { status: "cancelled", reason: "User cancelled" };
-        } else {
-          turnOutcome = { status: "succeeded" };
-        }
+        turnOutcome = classifyPromptOutcome(promptResult, latestRateLimit);
       } catch (error) {
         turnOutcome =
           this.#closed && !this.#faultError
             ? { status: "cancelled", reason: "Session closed" }
             : {
                 status: "failed",
-                error: {
-                  code: "nativeFailure",
-                  message: error instanceof Error ? error.message : "Kiro prompt failed",
-                  retryable: false,
-                },
+                error: normalizeKiroRuntimeError(error, latestRateLimit),
               };
       } finally {
         this.#cancelInteractions(turnId);
@@ -1515,6 +1898,7 @@ export class KiroSession implements HarnessSession {
     const stopped = new Promise<never>((_resolve, reject) => {
       this.#stopTurn = () => reject(this.#faultError ?? new Error("Session closed"));
     });
+    const ephemeral = command.commandId !== "kiro.compact";
     let compactionItem: HostContextCompactionItem | undefined;
     const execute = async (): Promise<void> => {
       try {
@@ -1575,6 +1959,7 @@ export class KiroSession implements HarnessSession {
               modeId,
             }),
           ]);
+          this.#currentAgentModeId = modeId;
           result = modeId;
         }
 
@@ -1600,6 +1985,7 @@ export class KiroSession implements HarnessSession {
           event: {
             type: "turn.completed",
             turnId,
+            ...(ephemeral ? { ephemeral: true as const } : {}),
             outcome: { status: "succeeded" },
           },
         });
@@ -1609,11 +1995,7 @@ export class KiroSession implements HarnessSession {
             ? { status: "cancelled", reason: "Session closed" }
             : {
                 status: "failed",
-                error: {
-                  code: "nativeFailure",
-                  message: error instanceof Error ? error.message : "Command execution failed",
-                  retryable: false,
-                },
+                error: normalizeKiroRuntimeError(error),
               };
         if (compactionItem) {
           this.#channel.emit({
@@ -1630,6 +2012,7 @@ export class KiroSession implements HarnessSession {
           event: {
             type: "turn.completed",
             turnId,
+            ...(ephemeral ? { ephemeral: true as const } : {}),
             outcome,
           },
         });

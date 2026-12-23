@@ -28,6 +28,6 @@ export function RolesAction({
     label: t("panel"),
     active,
     onClick: active && closeRoles !== undefined ? closeRoles : openRoles,
-    icon: <Users size={size <= 16 ? 15 : 17} strokeWidth={1.7} aria-hidden="true" />,
+    icon: <Users size={size <= 16 ? 16 : 17} strokeWidth={1.85} aria-hidden="true" />,
   });
 }

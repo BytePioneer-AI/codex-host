@@ -1,7 +1,12 @@
 import { z } from "zod";
 
 import { roleSlugSchema } from "./agent-role.js";
-import { harnessIdSchema, hostThreadIdSchema, hostTurnIdSchema } from "./ids.js";
+import {
+  harnessIdSchema,
+  harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
+  hostTurnIdSchema,
+} from "./ids.js";
 
 const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0, {
   message: "Value must not be empty or whitespace",
@@ -31,10 +36,7 @@ export const threadHandoffParamsSchema = z
     lastTurnId: hostTurnIdSchema.optional(),
     targetHarnessId: harnessIdSchema,
     targetModel: nonBlankTextSchema.max(1_024).optional(),
-    targetThinkingOptionId: nonBlankTextSchema
-      .max(128)
-      .regex(/^[A-Za-z0-9._~-]+$/u, "Thinking option ID must use transport-safe characters")
-      .optional(),
+    targetThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
     /**
      * Hand off to a configured Role. The Host reads the Role and uses its Harness, Model,
      * Thinking option, instructions, and identity. `targetHarnessId` must equal the Role's

@@ -45,7 +45,12 @@ class FakeElement {
   value = "";
   id = "";
   disabled = false;
+  tabIndex = 0;
   parent: FakeElement | undefined;
+
+  get parentElement(): FakeElement | null {
+    return this.parent ?? null;
+  }
 
   readonly classList = {
     add: (...names: string[]) => {
@@ -144,6 +149,21 @@ class FakeElement {
     if (name === "class") this.className = value;
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  contains(target: unknown): boolean {
+    if (target === this) return true;
+    for (const child of this.children) {
+      if (child === target) return true;
+      if (child instanceof FakeElement && child.contains(target)) return true;
+    }
+    return false;
+  }
+
+  focus(): void {}
+
   getAttribute(name: string): string | null {
     if (name === "class") return this.className;
     if (name.startsWith("data-")) {
@@ -158,18 +178,44 @@ class FakeDocument {
   readonly clipboardWriteText = vi.fn(async () => undefined);
   readonly timers: Array<() => void> = [];
   readonly defaultView: Window;
+  readonly body: FakeElement;
+  readonly #listeners = new Map<string, Array<(event?: unknown) => void>>();
 
   constructor() {
+    this.body = new FakeElement("body", this);
     this.defaultView = {
+      innerWidth: 1440,
+      innerHeight: 900,
       navigator: {
         clipboard: { writeText: this.clipboardWriteText },
       },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
       setTimeout: vi.fn((fn: () => void) => {
         this.timers.push(fn);
         return this.timers.length;
       }),
       clearTimeout: vi.fn(),
     } as unknown as Window;
+  }
+
+  addEventListener(name: string, listener: (event?: unknown) => void): void {
+    const existing = this.#listeners.get(name) ?? [];
+    existing.push(listener);
+    this.#listeners.set(name, existing);
+  }
+
+  removeEventListener(name: string, listener: (event?: unknown) => void): void {
+    const existing = this.#listeners.get(name);
+    if (!existing) return;
+    const index = existing.indexOf(listener);
+    if (index >= 0) existing.splice(index, 1);
+  }
+
+  dispatch(name: string, event?: unknown): void {
+    for (const listener of [...(this.#listeners.get(name) ?? [])]) {
+      listener(event);
+    }
   }
 
   createElement(tagName: string): FakeElement {
@@ -305,12 +351,38 @@ function selectIn(row: FakeElement, control: "model" | "thinking"): FakeElement 
   return select;
 }
 
+function activeListbox(doc: FakeDocument): FakeElement | undefined {
+  return descendants(doc.body).find((el) => el.getAttribute("role") === "listbox");
+}
+
 function selectOptionLabels(select: FakeElement): string[] {
-  return select.children
-    .filter(
-      (child): child is FakeElement => child instanceof FakeElement && child.tagName === "option",
-    )
-    .map((option) => option.textContent);
+  const doc = select.ownerDocument;
+  const wasOpen = select.getAttribute("aria-expanded") === "true";
+  if (!wasOpen) select.dispatch("click", { stopPropagation() {} });
+  const listbox = activeListbox(doc);
+  const labels = listbox
+    ? descendants(listbox)
+        .filter((el) => el.getAttribute("role") === "option")
+        .map((option) => textOf(option))
+    : [];
+  if (!wasOpen && select.getAttribute("aria-expanded") === "true") {
+    select.dispatch("click", { stopPropagation() {} });
+  }
+  return labels;
+}
+
+function chooseSelectOption(select: FakeElement, value: string): void {
+  const doc = select.ownerDocument;
+  if (select.getAttribute("aria-expanded") !== "true") {
+    select.dispatch("click", { stopPropagation() {} });
+  }
+  const listbox = activeListbox(doc);
+  if (!listbox) throw new Error(`Expected open listbox for ${select.dataset.delegationControl}`);
+  const option = descendants(listbox).find(
+    (el) => el.getAttribute("role") === "option" && el.dataset.value === value,
+  );
+  if (!option) throw new Error(`Missing option value "${value}"`);
+  option.dispatch("click", { stopPropagation() {} });
 }
 
 describe("Delegation settings page", () => {
@@ -645,12 +717,10 @@ describe("Delegation settings page", () => {
     expect(selectOptionLabels(codexThinking)).toEqual(["默认强度", "低", "高"]);
 
     // Select model + thinking -> persists kind: "delegation" and updates hero diagram model label.
-    codexModel.value = base.id;
-    codexModel.dispatch("change");
+    chooseSelectOption(codexModel, base.id);
     await vi.waitFor(() => expect(patchHarnessPreferences).toHaveBeenCalledTimes(1));
 
-    codexThinking.value = "high";
-    codexThinking.dispatch("change");
+    chooseSelectOption(codexThinking, "high");
     await vi.waitFor(() => expect(patchHarnessPreferences).toHaveBeenCalledTimes(2));
     expect(patchHarnessPreferences).toHaveBeenLastCalledWith({
       scope: "external",
@@ -666,8 +736,7 @@ describe("Delegation settings page", () => {
     expect(textOf(codexLane)).toContain("GPT-5.4 · 高");
 
     // Switching to gpt-5.4-mini (only supports "low") drops incompatible "high" thinking automatically.
-    codexModel.value = mini.id;
-    codexModel.dispatch("change");
+    chooseSelectOption(codexModel, mini.id);
     await vi.waitFor(() => expect(patchHarnessPreferences).toHaveBeenCalledTimes(3));
     expect(patchHarnessPreferences).toHaveBeenLastCalledWith({
       scope: "external",
@@ -894,12 +963,12 @@ describe("Delegation settings page", () => {
 
     // Unmount while grok inspect is still pending -> late resolution is ignored cleanly.
     const grokRow = rowFor(content, "grok");
-    await vi.waitFor(() =>
-      expect(selectOptionLabels(selectIn(grokRow, "model"))).toEqual([
-        "Follow Agent default",
-        "Loading models…",
-      ]),
-    );
+    const grokModel = selectIn(grokRow, "model");
+    await vi.waitFor(() => {
+      expect(grokModel.disabled).toBe(true);
+      expect(grokModel.getAttribute("aria-busy")).toBe("true");
+      expect(textOf(grokRow)).toContain("Loading models…");
+    });
     cleanup?.();
     scope.dispose();
     expect(subscription.listener).toBeNull();
@@ -912,10 +981,8 @@ describe("Delegation settings page", () => {
       }),
     );
     await Promise.resolve();
-    expect(selectOptionLabels(selectIn(grokRow, "model"))).toEqual([
-      "Follow Agent default",
-      "Loading models…",
-    ]);
+    expect(grokModel.disabled).toBe(true);
+    expect(textOf(grokRow)).not.toContain("Grok 4");
   });
 
   it("omits credentialAccess during background preload and grants it only on explicit user interaction or retry", async () => {
@@ -1087,6 +1154,132 @@ describe("Delegation settings page", () => {
         "Follow Agent default (GPT-5.4)",
         "GPT-5.4",
       ]),
+    );
+
+    cleanup?.();
+    scope.dispose();
+  });
+
+  it("renders custom floating listbox with keyboard navigation, Escape handling, and outside-click dismissal", async () => {
+    const { diagnostics } = makeDiagnostics(baseSnapshot());
+    const patchHarnessPreferences = vi.fn(async () => preferenceSnapshot({}));
+    const client: RendererDelegationClient = {
+      getHarnessPreferences: vi.fn(async () => preferenceSnapshot({})),
+      patchHarnessPreferences,
+      subscribeHarnessPreferences: vi.fn(() => () => {}),
+      inspectHarness: vi.fn(async () =>
+        readyInspection({
+          models: [
+            { id: "gpt-5.4", label: "GPT-5.4", supportedThinking: ["low", "high"] },
+            { id: "gpt-5.4-mini", label: "GPT-5.4 Mini", supportedThinking: ["low"] },
+          ],
+          defaultModelId: "gpt-5.4",
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+          selectThinkingOption: true,
+        }),
+      ),
+    };
+
+    const doc = new FakeDocument();
+    const content = doc.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const page = createDelegationSettingsPage(
+      rendererSettingsMessages("en"),
+      () => diagnostics,
+      () => client,
+      createAgentGroupPreferenceStore(null),
+    );
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (op, handlers) => scope.runLatest(op, handlers),
+    });
+
+    const codexRow = rowFor(content, "codex");
+    const codexModel = selectIn(codexRow, "model");
+    expect(codexModel.tagName).toBe("button");
+    expect(descendants(content).filter((el) => el.tagName === "select")).toHaveLength(0);
+
+    await vi.waitFor(() => expect(codexModel.disabled).toBe(false));
+
+    // Clicking trigger opens a floating listbox marked with data-menu-popup.
+    codexModel.dispatch("click", { stopPropagation() {} });
+    expect(codexModel.getAttribute("role")).toBe("combobox");
+    expect(codexModel.getAttribute("aria-expanded")).toBe("true");
+    const listbox = activeListbox(doc);
+    expect(listbox?.getAttribute("data-menu-popup")).toBe("");
+    const activeId = codexModel.getAttribute("aria-activedescendant");
+    expect(activeId).toBeTruthy();
+    expect(listbox?.getAttribute("aria-activedescendant")).toBeNull();
+
+    // Escape stops propagation so outer modal stays open while closing the listbox.
+    const stopPropagation = vi.fn();
+    codexModel.dispatch("keydown", {
+      key: "Escape",
+      preventDefault() {},
+      stopPropagation,
+    });
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(codexModel.getAttribute("aria-expanded")).toBe("false");
+    expect(codexModel.getAttribute("aria-activedescendant")).toBeNull();
+    expect(activeListbox(doc)).toBeUndefined();
+
+    // ArrowDown opens, ArrowDown moves highlight to "GPT-5.4", Enter commits.
+    codexModel.dispatch("keydown", { key: "ArrowDown", preventDefault() {} });
+    expect(codexModel.getAttribute("aria-expanded")).toBe("true");
+    codexModel.dispatch("keydown", { key: "ArrowDown", preventDefault() {} });
+    codexModel.dispatch("keydown", { key: "Enter", preventDefault() {} });
+    expect(codexModel.getAttribute("aria-expanded")).toBe("false");
+    await vi.waitFor(() => expect(patchHarnessPreferences).toHaveBeenCalledTimes(1));
+    expect(codexModel.value).toBe("gpt-5.4");
+
+    // Clicking outside closes an open listbox.
+    codexModel.dispatch("click", { stopPropagation() {} });
+    expect(codexModel.getAttribute("aria-expanded")).toBe("true");
+    doc.dispatch("pointerdown", { target: content, composedPath: () => [content] });
+    expect(codexModel.getAttribute("aria-expanded")).toBe("false");
+
+    // ShadowRoot scroll capture listener repositions/closes when scrolled out of view and detaches on close.
+    const shadowListeners = new Map<string, Array<(event?: unknown) => void>>();
+    const fakeShadowRoot = {
+      append: (...nodes: unknown[]) => doc.body.append(...nodes),
+      addEventListener: vi.fn((name: string, listener: (event?: unknown) => void) => {
+        const list = shadowListeners.get(name) ?? [];
+        list.push(listener);
+        shadowListeners.set(name, list);
+      }),
+      removeEventListener: vi.fn((name: string, listener: (event?: unknown) => void) => {
+        const list = shadowListeners.get(name);
+        if (!list) return;
+        const idx = list.indexOf(listener);
+        if (idx >= 0) list.splice(idx, 1);
+      }),
+    };
+    let rectTop = 100;
+    (codexModel as unknown as { getRootNode: () => unknown }).getRootNode = () => fakeShadowRoot;
+    (codexModel as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect =
+      () => ({ top: rectTop, bottom: rectTop + 32, left: 20, width: 160, height: 32 }) as DOMRect;
+
+    codexModel.dispatch("click", { stopPropagation() {} });
+    expect(codexModel.getAttribute("aria-expanded")).toBe("true");
+    expect(fakeShadowRoot.addEventListener).toHaveBeenCalledWith(
+      "scroll",
+      expect.any(Function),
+      true,
+    );
+    rectTop = -120;
+    for (const listener of [...(shadowListeners.get("scroll") ?? [])]) {
+      listener({ target: content, composedPath: () => [content] });
+    }
+    expect(codexModel.getAttribute("aria-expanded")).toBe("false");
+    expect(codexModel.getAttribute("aria-activedescendant")).toBeNull();
+    expect(fakeShadowRoot.removeEventListener).toHaveBeenCalledWith(
+      "scroll",
+      expect.any(Function),
+      true,
     );
 
     cleanup?.();

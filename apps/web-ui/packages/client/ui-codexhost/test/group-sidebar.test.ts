@@ -37,6 +37,8 @@ function makeRoom(
     readonly threadId: string;
     readonly formerThreadIds?: string[];
     readonly status?: "active" | "muted" | "removed";
+    readonly hostId?: GroupRoom["members"][number]["hostId"];
+    readonly remote?: GroupRoom["members"][number]["remote"];
     readonly showInSidebar?: boolean;
   }>,
   overrides: Partial<GroupRoom> = {},
@@ -59,6 +61,8 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+      ...(member.remote !== undefined ? { remote: member.remote } : {}),
       ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.memberId,
@@ -229,13 +233,91 @@ describe("deriveSidebarGroupRooms", () => {
     ]);
   });
 
-  it("retains openable=false and remote metadata on members of remote or mixed rooms", () => {
+  it("derives remote member openable from peer online state while keeping transitive foreign-peer members disabled", () => {
     const rooms = deriveSidebarGroupRooms([
-      makeRoom("room-remote", "Remote", [{ memberId: "m-r", threadId: "t-r", status: "active" }], {
-        remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "offline" },
-      }),
+      makeRoom(
+        "room-remote-online",
+        "Remote Online",
+        [
+          { memberId: "m-online", threadId: "web-remote:p1-t1", status: "active" },
+          {
+            memberId: "m-transitive",
+            threadId: "web-remote:p1-p2-t2",
+            hostId: "remote-peer:p2",
+            status: "active",
+          },
+        ],
+        {
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer One",
+            state: "connected",
+            color: "#123456",
+          },
+        },
+      ),
+      makeRoom(
+        "room-remote-offline",
+        "Remote Offline",
+        [{ memberId: "m-r", threadId: "t-r", status: "active" }],
+        {
+          remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "offline" },
+        },
+      ),
+      makeRoom("room-local-mixed", "Local Mixed", [
+        {
+          memberId: "m-mixed-on",
+          threadId: "web-remote:p1-t3",
+          hostId: "remote-peer:p1",
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer One",
+            state: "connected",
+            online: true,
+          },
+          status: "active",
+        },
+        {
+          memberId: "m-mixed-off",
+          threadId: "web-remote:p2-t4",
+          hostId: "remote-peer:p2",
+          remote: {
+            hostId: "remote-peer:p2",
+            displayName: "Peer Two",
+            state: "offline",
+            online: false,
+          },
+          status: "active",
+        },
+      ]),
     ]);
     expect(rooms[0]?.members).toEqual([
+      {
+        memberId: "m-online",
+        threadId: SessionId("web-remote:p1-t1"),
+        displayName: "m-online",
+        openable: true,
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer One",
+          state: "connected",
+          color: "#123456",
+          online: true,
+        },
+      },
+      {
+        memberId: "m-transitive",
+        threadId: SessionId("web-remote:p1-p2-t2"),
+        displayName: "m-transitive",
+        openable: false,
+        remote: {
+          hostId: "remote-peer:p2",
+          displayName: "p2",
+          online: false,
+        },
+      },
+    ]);
+    expect(rooms[1]?.members).toEqual([
       {
         memberId: "m-r",
         threadId: SessionId("t-r"),
@@ -244,6 +326,32 @@ describe("deriveSidebarGroupRooms", () => {
         remote: {
           hostId: "remote-peer:p1",
           displayName: "Peer One",
+          state: "offline",
+          online: false,
+        },
+      },
+    ]);
+    expect(rooms[2]?.members).toEqual([
+      {
+        memberId: "m-mixed-on",
+        threadId: SessionId("web-remote:p1-t3"),
+        displayName: "m-mixed-on",
+        openable: true,
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "Peer One",
+          state: "connected",
+          online: true,
+        },
+      },
+      {
+        memberId: "m-mixed-off",
+        threadId: SessionId("web-remote:p2-t4"),
+        displayName: "m-mixed-off",
+        openable: false,
+        remote: {
+          hostId: "remote-peer:p2",
+          displayName: "Peer Two",
           state: "offline",
           online: false,
         },

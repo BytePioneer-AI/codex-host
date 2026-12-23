@@ -56,6 +56,7 @@ import {
 } from "./delegation-types.js";
 import { createProductionExternalThreadStore } from "./external-thread-repository.js";
 import { SharedThreadOwner } from "./shared-thread-owner.js";
+import { DelegatedThreadActivity } from "./delegated-thread-activity.js";
 import { startClientChannelServer } from "./client-channel-server.js";
 import {
   SharedThreadBridge,
@@ -524,6 +525,7 @@ export async function runFullHostRuntime(
             }
           }
           const mappingStore = createProductionExternalThreadStore(delegationEnvironment);
+          const delegatedThreadActivity = new DelegatedThreadActivity();
           const availabilityCache = new HarnessAvailabilityCache(
             path.join(
               codexhostDataDirectory(delegationEnvironment),
@@ -544,6 +546,7 @@ export async function runFullHostRuntime(
               ...installedHarnessPluginOptions(delegationEnvironment, false, input.hostRuntimeUrl),
               mappingStore,
               closeMappingStoreOnExit: false,
+              delegatedThreadActivity,
               ...announcementOptions,
               ...(updateCoordinator ? { updateCoordinator } : {}),
               ...(consoleOpener ? { consoleOpener } : {}),

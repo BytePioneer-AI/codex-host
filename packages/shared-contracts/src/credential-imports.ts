@@ -19,6 +19,13 @@ export const credentialImportRecordSchema = z
   })
   .strict();
 export type CredentialImportRecord = z.infer<typeof credentialImportRecordSchema>;
+const credentialImportExpectationSchema = z
+  .object({
+    sourceId: credentialSourceSchema.shape.id,
+    importedAt: credentialImportRecordSchema.shape.importedAt,
+  })
+  .strict();
+export type CredentialImportExpectation = z.infer<typeof credentialImportExpectationSchema>;
 export const credentialImportsRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list") }).strict(),
   z
@@ -41,6 +48,7 @@ export const credentialImportsRequestSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("remove"),
       name: credentialImportNameSchema,
+      expected: credentialImportExpectationSchema.optional(),
       confirmed: z.literal(true),
     })
     .strict(),

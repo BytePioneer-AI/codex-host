@@ -31,6 +31,10 @@ Desktop 自带的 `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` 也属于这份连接上�
 
 来源变量与工具端点一起按在线 Desktop 更新：空闲后端在变化后重建，活动任务继续使用其原进程，连接断开后使用仍在线的 Desktop 上下文；没有在线 Desktop 时清除失效值。变量缺失时保留 Codex 的原生默认行为，不继承共享服务中的旧 Desktop 来源，也不持久化或补造原生身份。
 
+## 原生 Codex 的运行中轮次
+
+原生进程中断后，历史中可能保留一条过期的 `inProgress`。Host 在读取、恢复 Thread 或读取最新一页 Turn 时，若同一份快照包含有原生启动记录且仍受订阅的轮次，或能确认已结束的轮次，会排除仅见于历史且开始时间严格更早的候选。首次恢复订阅和首次确认轮次结束时就应用此规则。时间缺失、相同或有多个真实启动事件时，Host 保留歧义。群聊队列按钮和紧急提及仍须匹配本群发起的轮次，并由原生 `turn/steer` 校验 `expectedTurnId`。
+
 ## 原生 Codex Fork 的模型继承
 
 Desktop 可能在 `thread/fork` 中省略 Model，原生 app-server 因此使用全局默认配置，而不是来源 Thread 的配置。共享原生通道对 Desktop 与 Web 一致补齐省略的 Model、Provider、Thinking 和 Fast：来源只取当前原生进程通过 `thread/start`、`thread/resume`、`thread/fork` 响应或 `thread/settings/updated` 确认的设置，不读取 Host 的最后一次草稿选择，也不复制权限、指令或其他配置。

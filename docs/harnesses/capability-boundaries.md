@@ -92,3 +92,7 @@ Copilot 使用官方 SDK 连接实际安装的 headless CLI，保留目标 Host 
 ## Doubao 原生接入
 
 豆包 CLI（`@bytedance/doubao-cli`）通过原生 `doubao acp serve` 接入，每个 Session 一个 ACP 进程；登录检测、模型目录分别使用只读的 `doubao auth status`、`doubao model list --json`，不创建用户 Session。`unattended-full-access` 以 `--permission-mode bypass_permissions` 启动并核对 `session/new` 返回的 `currentModeId`，未确认时再经 `session/set_mode` 确认，仍不生效则拒绝创建。原生没有 Fork、回滚、用量或账号额度出口，这些能力声明为不支持；Turn 身份取原生消息 ID。导入使用 ACP `session/list`（本设备范围），因为 `doubao --list` / `--export` 的云端会话 ID 不能直接 `session/load`。详见 [Doubao 接入](doubao/doubao-harness-integration.md)。
+
+## Kiro CLI 原生接入
+
+Kiro CLI（`kiro-cli`，已验证 `3.13.0`）通过 `kiro-cli acp --agent-engine v3 --auth-method cli` 接入，每个 Session 一个独立 ACP 进程。可用性探测不启动 ACP，直接检查可执行文件、`KIRO_API_KEY` 与只读 `data.sqlite3` `auth_kv`（必要时回退 `whoami --format json`）；完整检查在握手发现未登录信号（`loadSession: false` 或 `authMethods` 含 `kiro-login`）时立即返回 `authenticationRequired`，不回退交互登录菜单。站内社交登录使用 `--social google|github`，登出与切换 API Key 在真实 SQLite 下仅清理 `auth_kv` 以保留本地历史与状态表。支持流式思考（`agent_thought_chunk`）、原生 Fork/跨目录 Fork/回滚、无状态 `readSnapshot`、原生 `update --check` / `update`、以及免 Session `_kiro/account/getUsage` 账号额度。V3 ACP 拒绝 `--trust-all-tools` 且无逐 Session 全放行策略，因此 `unattended-full-access` 保持明确返回 `unsupported`；不支持同轮插话、自主后台 Turn 与请求级 Token 计量。详见 [Kiro CLI 接入](kiro/kiro-harness-integration.md)。

@@ -42,7 +42,10 @@ import {
   deriveGitChangesSummary,
   deriveRelatedSubagentsSummary,
   extractDelegatedSubsessionIdentity,
+  pendingKindFromActiveFlags,
   resolveSummaryIslandState,
+  sameActiveFlags,
+  summaryActiveFlags,
   sameSubsessionIdentity,
   summaryIslandPreferenceStore,
   type SummaryIslandLayout,
@@ -245,6 +248,8 @@ export interface DescendantDescriptor extends SummaryIslandSubsessionIdentity {
   readonly title: string;
   readonly running: boolean;
   readonly updatedAt: number;
+  /** Host active-state flags, including pending interactions for unopened Threads. */
+  readonly activeFlags?: readonly string[] | undefined;
 }
 
 const EMPTY_DESCENDANTS: readonly DescendantDescriptor[] = Object.freeze([]);
@@ -317,11 +322,13 @@ export function selectSessionDescendants(
     }
     if (!isDescendantSummary(summary, rootSessionId, rootHostId, byId)) continue;
     descendants ??= [];
+    const activeFlags = summaryActiveFlags(summary);
     descendants.push({
       id: summary.id,
       title: sessionTitleOf(summary),
       running: summary.running ?? false,
       updatedAt: summary.updatedAt,
+      ...(activeFlags === undefined ? {} : { activeFlags }),
       ...extractDelegatedSubsessionIdentity(summary),
     });
   }
@@ -342,6 +349,7 @@ export function sameDescendantDescriptors(
       a.title !== b.title ||
       a.running !== b.running ||
       a.updatedAt !== b.updatedAt ||
+      !sameActiveFlags(a.activeFlags, b.activeFlags) ||
       !sameSubsessionIdentity(a, b)
     ) {
       return false;
@@ -363,7 +371,7 @@ export function selectActiveSubsessionsForDescendants(
   const active: SummaryIslandSubsessionItem[] = [];
   for (const desc of descendants) {
     const live = statuses.get(desc.id);
-    const kind = live?.pendingInteraction?.kind;
+    const kind = live?.pendingInteraction?.kind ?? pendingKindFromActiveFlags(desc.activeFlags);
     let status: SummaryIslandSubsessionStatus | null = null;
     if (kind === "approval" || kind === "plan-review" || kind === "question") {
       status = "needsYou";

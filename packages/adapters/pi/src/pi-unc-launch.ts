@@ -7,7 +7,7 @@ import {
   pathDirectories,
   type CommandInvocation,
 } from "@codexhost/harness-discovery";
-import { findPiCliEntry } from "./command.js";
+import { findPiCliEntry, readManagedPiEntrypoint } from "./command.js";
 
 export function isWindowsUncDirectory(directory: string): boolean {
   return /^\\\\(?:\?\\UNC\\)?(?![?.]\\)[^\\]+\\[^\\]+(?:\\|$)/iu.test(
@@ -112,23 +112,15 @@ export function piUncNodeInvocation(
       "pi-coding-agent",
     );
     try {
-      const manifest: unknown = JSON.parse(text(path.join(packageDirectory, "package.json")) ?? "");
-      if (
-        typeof manifest === "object" &&
-        manifest !== null &&
-        "name" in manifest &&
-        manifest.name === "@earendil-works/pi-coding-agent"
-      ) {
-        const entry = findPiCliEntry(packageDirectory);
-        const target = entry && path.relative(directory, entry).replaceAll("/", "\\");
-        if (entry && target && [npmShim(target), npmShim(target, true)].includes(source)) {
-          const localNode = path.join(directory, "node.exe");
-          return {
-            command: isFile(localNode) ? localNode : nodeOnPath(environment),
-            arguments: [entry, ...arguments_],
-            windowsVerbatimArguments: false,
-          };
-        }
+      const entry = findPiCliEntry(packageDirectory);
+      const target = entry && path.relative(directory, entry).replaceAll("/", "\\");
+      if (entry && target && [npmShim(target), npmShim(target, true)].includes(source)) {
+        const localNode = path.join(directory, "node.exe");
+        return {
+          command: isFile(localNode) ? localNode : nodeOnPath(environment),
+          arguments: [entry, ...arguments_],
+          windowsVerbatimArguments: false,
+        };
       }
     } catch {
       // Malformed npm installations and unsafe PATH Node launchers cannot bypass CMD.
@@ -136,28 +128,9 @@ export function piUncNodeInvocation(
 
     const launcher = path.join(directory, "pi-launcher.js");
     try {
-      const marker: unknown = JSON.parse(
-        text(path.join(path.dirname(directory), "install", "managed-install.json")) ?? "",
-      );
+      const entry = readManagedPiEntrypoint(path.join(path.dirname(directory), "install"));
       if (
-        typeof marker === "object" &&
-        marker !== null &&
-        "kind" in marker &&
-        marker.kind === "pi-managed-install" &&
-        "schemaVersion" in marker &&
-        marker.schemaVersion === 1 &&
-        "layout" in marker &&
-        marker.layout === "releases-v1" &&
-        "entrypoint" in marker &&
-        typeof marker.entrypoint === "object" &&
-        marker.entrypoint !== null &&
-        "type" in marker.entrypoint &&
-        marker.entrypoint.type === "script" &&
-        "path" in marker.entrypoint &&
-        typeof marker.entrypoint.path === "string" &&
-        path.isAbsolute(marker.entrypoint.path) &&
-        path.resolve(marker.entrypoint.path).toLowerCase() ===
-          path.resolve(command).toLowerCase() &&
+        entry?.toLowerCase() === path.resolve(command).toLowerCase() &&
         isFile(launcher) &&
         (source === managedShim(false) || source === managedShim(true))
       ) {

@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   THREAD_TREE_DETACH_METHOD,
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
@@ -134,6 +135,7 @@ const METHODS = new Set([
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
+  HARNESS_NORMALIZE_SELECTION_METHOD,
   "codexhost/harness/preferences/get",
   "codexhost/harness/preferences/patch",
   PROJECTLESS_WORKSPACE_GET_METHOD,

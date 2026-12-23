@@ -135,11 +135,11 @@ export function applyCoalescedMailboxEntry<T extends PersistedWatch & { senderTi
   existing: T,
   staged: T,
 ): void {
-  existing.message = staged.message;
+  if (staged.message !== undefined) existing.message = staged.message;
   existing.registeredAt = staged.registeredAt;
   existing.deadline = staged.deadline;
-  existing.deliveryDeadline = staged.deliveryDeadline;
-  existing.coalescedCount = staged.coalescedCount;
+  if (staged.deliveryDeadline !== undefined) existing.deliveryDeadline = staged.deliveryDeadline;
+  if (staged.coalescedCount !== undefined) existing.coalescedCount = staged.coalescedCount;
   if (staged.from) existing.from = staged.from;
   if (staged.senderTitle) existing.senderTitle = staged.senderTitle;
   if (staged.directDelivery) existing.directDelivery = true;

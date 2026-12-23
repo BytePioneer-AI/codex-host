@@ -1422,6 +1422,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          requireConfirmation: true,
           imagePaths: ["/workspace/shot.png"],
         }),
       ).resolves.toEqual({ ok: true, value: { accepted: true } });
@@ -1430,6 +1431,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          requireConfirmation: true,
           imagePaths: ["/workspace/shot.png"],
         },
       ]);

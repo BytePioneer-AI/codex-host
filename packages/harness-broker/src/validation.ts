@@ -157,6 +157,7 @@ const turnStartSchema = z
 const turnSteerSchema = z
   .object({
     type: z.literal("turn.steer"),
+    requireConfirmation: z.literal(true).optional(),
     turnId: hostTurnIdSchema,
     input: z.array(textInputSchema),
     imagePaths: z.array(z.string().min(1)).optional(),

@@ -182,6 +182,8 @@ export interface TurnSteerCommand {
   type: "turn.steer";
   turnId: HostTurnId;
   input: HostTextInput[];
+  /** Group delivery needs a native receipt. Reject the Promise if a submitted input cannot be confirmed. */
+  requireConfirmation?: true | undefined;
   /** Only for confirmedSteer=textAndImages. Refuse before submission if any image cannot be included. */
   imagePaths?: readonly string[] | undefined;
 }

@@ -329,6 +329,7 @@ function sessionMetadata(record: ServerSession, adapter: HarnessAdapter): object
     sessionGeneration: record.generation,
     capabilities: record.session.capabilities,
     readCapabilities: true,
+    acceptsSteerConfirmation: true,
     readBackgroundWork: record.session.hasBackgroundWork !== undefined,
     readAccountCredits: record.session.readAccountCredits !== undefined,
     supportsIndependentSnapshotRead:

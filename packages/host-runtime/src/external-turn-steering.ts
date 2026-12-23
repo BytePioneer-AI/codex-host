@@ -209,6 +209,7 @@ export async function insertNativeSteer(
         type: "turn.steer",
         turnId: input.turnId,
         input: steered,
+        ...(input.group ? { requireConfirmation: true } : {}),
         ...(input.group?.imagePaths?.length ? { imagePaths: input.group.imagePaths } : {}),
       });
     } catch (error) {

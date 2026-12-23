@@ -95,6 +95,7 @@ interface SessionMetadata {
   sessionGeneration: number;
   capabilities: HarnessSessionCapabilities;
   readCapabilities: boolean;
+  acceptsSteerConfirmation: boolean;
   readBackgroundWork: boolean;
   readAccountCredits: boolean;
   supportsIndependentSnapshotRead: boolean;
@@ -177,6 +178,7 @@ function parseSessionMetadata(value: unknown): SessionMetadata {
     sessionGeneration: candidate.sessionGeneration,
     capabilities: harnessSessionCapabilitiesSchema.parse(candidate.capabilities),
     readCapabilities: candidate.readCapabilities === true,
+    acceptsSteerConfirmation: candidate.acceptsSteerConfirmation === true,
     readBackgroundWork: candidate.readBackgroundWork === true,
     readAccountCredits: candidate.readAccountCredits === true,
     supportsIndependentSnapshotRead: candidate.supportsIndependentSnapshotRead === true,
@@ -764,6 +766,16 @@ class BrokeredHarnessSession implements HarnessSession {
       if (!recovered.ok) return recovered;
     }
     try {
+      // Older brokers validate strict command shapes. Their confirmed adapters always wait for
+      // admission and the Host still requires their live confirmedSteer capability.
+      if (
+        command.type === "turn.steer" &&
+        command.requireConfirmation &&
+        !this.#metadata.acceptsSteerConfirmation
+      ) {
+        const { requireConfirmation: _flag, ...legacy } = command;
+        command = legacy;
+      }
       return parseHarnessResult(
         await this.#request(
           "session.execute",

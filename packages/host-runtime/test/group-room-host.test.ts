@@ -2329,7 +2329,7 @@ it("steers one waiting member, preserves earlier work and publishes the same Tur
   const sessionA = fixture.adapter.sessions[0]!;
   const sessionB = fixture.adapter.sessions[1]!;
   expect(sessionA.steers).toHaveLength(0);
-  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB });
+  expect(sessionB.steers[0]).toMatchObject({ turnId: turnB, requireConfirmation: true });
   expect(sessionB.steers[0]?.input[0]?.text).toContain("skip migrations");
   expect(sessionB.steers[0]?.input[0]?.text).not.toContain("keep this queued");
 

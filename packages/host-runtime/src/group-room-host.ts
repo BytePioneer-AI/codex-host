@@ -4211,11 +4211,7 @@ export class GroupRoomHost {
     timer.unref?.();
     this.#retryTimers.set(threadId, timer);
     const wakes = this.#pending.get(threadId);
-    if (wakes) {
-      for (const wake of wakes.values()) {
-        this.#schedulePendingChanged(wake.roomId);
-      }
-    }
+    if (wakes) for (const wake of wakes.values()) this.#schedulePendingChanged(wake.roomId);
   }
 
   #enqueue(threadId: string, wake: Wake) {
@@ -4267,7 +4263,9 @@ export class GroupRoomHost {
   }
 
   #pumpThread(threadId: string, fromRetry: boolean): void {
-    if (!fromRetry) this.#clearRetry(threadId, true);
+    // Enqueue also nudges busy Threads. Keep their interrupt timeout until completion.
+    if (this.#flights.get(threadId)?.interrupted) return;
+    if (!fromRetry && !this.options.activeTurn(threadId)) this.#clearRetry(threadId);
     if (this.#closed || !this.#pending.has(threadId)) return;
     if (this.#handoffPausedThreads.has(threadId)) return;
     if (this.#pumps.has(threadId)) {
@@ -4866,6 +4864,7 @@ export class GroupRoomHost {
       return;
     }
     if (flight.turnId !== turnId || flight.completing) return;
+    this.#clearRetry(threadId);
     flight.completing = true;
     let notified = false;
     let published = false;

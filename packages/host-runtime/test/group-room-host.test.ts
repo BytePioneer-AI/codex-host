@@ -9072,6 +9072,33 @@ it("falls back to thread/items/list when official turn/completed carries non-fin
   expect(fallbackCalls).toEqual(["thread/items/list", "thread/read"]);
 });
 
+it("interrupts the local official Turn when Codex refuses a group steer", async () => {
+  const { fixture, create, post, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const threadId = "codex-refused-steer";
+  const creating = create([
+    { kind: "existing", threadId, handle: "reviewer", displayName: "Reviewer" },
+  ]);
+  const thread = { id: threadId, cwd: "/synthetic", status: { type: "idle" }, turns: [] };
+  await nativeReply("thread/read", { thread });
+  const { roomId, members } = await creating;
+  const memberId = members[0]!.memberId;
+  const first = post(roomId, "check", { targetMemberIds: [memberId] });
+  await nativeReply("thread/resume", { thread });
+  const turnId = "local-group-turn";
+  await nativeReply("turn/start", { turn: { id: turnId, status: "inProgress", items: [] } });
+  await first;
+  const urgent = post(roomId, formatGroupMemberMentionLink("!Reviewer", memberId) + " revise");
+  const steer = await readJsonLine(fixture.official.stdin);
+  expect(steer.method).toBe("turn/steer");
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(steer),
+    error: { code: -32601, message: "Unsupported" },
+  });
+  await urgent;
+  expect(await nativeReply("turn/interrupt", {})).toEqual({ threadId, turnId });
+});
+
 it("retains the Codex group steer target when history still lists an older unfinished turn", async () => {
   const { fixture, create, post, call, nativeReply, nativeInitialize } = await setup();
   await nativeInitialize();

@@ -156,6 +156,7 @@ async function workingGroup(
     roomId,
     memberId,
     delivered,
+    activeTurns,
     changed,
     fromAgent,
     fromUser,
@@ -220,6 +221,26 @@ it("lets an Agent interrupt a teammate awaiting approval and suppresses its part
     );
     expect((await host.get({ roomId })).room?.pendingWakes).toBeUndefined();
   } finally {
+    host.close();
+  }
+});
+
+it("keeps the interrupt idle check when more work arrives without a terminal event", async () => {
+  const { host, fromAgent, fromUser, activeTurns, delivered } = await workingGroup(
+    async () => false,
+    10,
+    { interruptTurn: async () => {} },
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await fromAgent("@!target correction");
+    await fromUser("later");
+    activeTurns.delete(delivered[0]!.threadId);
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(delivered[1]?.context).toContain("correction"));
+  } finally {
+    vi.useRealTimers();
     host.close();
   }
 });

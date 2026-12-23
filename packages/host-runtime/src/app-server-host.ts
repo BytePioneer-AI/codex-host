@@ -2216,25 +2216,25 @@ export class AppServerHost {
           this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
         ),
       steerTurn: (...args) => maintenanceOperation(() => this.#steerGroupTurn(...args)),
-      interruptTurn: (member, turnId) =>
-        member.hostId
-          ? this.#remoteGroupMembers.interruptTurn(member, turnId)
-          : this.handleClientRequest("turn/interrupt", { threadId: member.threadId, turnId }),
+      interruptTurn: async (member, turnId) => {
+        if (member.hostId) return this.#remoteGroupMembers.interruptTurn(member, turnId);
+        const { threadId } = member;
+        const params = { threadId, turnId };
+        const reply =
+          !options.externalOnly && (await this.#locateExternalThread(threadId)).kind === "official"
+            ? await this.#requestClientNative("turn/interrupt", params)
+            : await this.handleClientRequest("turn/interrupt", params);
+        if ("error" in reply) throw new Error(reply.error.message);
+      },
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
       trackRemoteMember: (hostId, id) => {
         this.#remoteGroupMembers.trackMember(hostId, id);
       },
-      untrackRemoteMember: (threadKey) => {
-        this.#remoteGroupMembers.untrackMember(threadKey);
-      },
-      cancelRemoteMonitor: (threadKey) => {
-        this.#remoteGroupMembers.cancelMonitor(threadKey);
-      },
-      cancelRemoteRoomMonitors: (roomId) => {
-        this.#remoteGroupMembers.cancelRoomMonitors(roomId);
-      },
+      untrackRemoteMember: (threadKey) => this.#remoteGroupMembers.untrackMember(threadKey),
+      cancelRemoteMonitor: (threadKey) => this.#remoteGroupMembers.cancelMonitor(threadKey),
+      cancelRemoteRoomMonitors: (roomId) => this.#remoteGroupMembers.cancelRoomMonitors(roomId),
       activeTurn: (id) =>
         id.includes("\0")
           ? this.#remoteGroupMembers.activeTurn(id)

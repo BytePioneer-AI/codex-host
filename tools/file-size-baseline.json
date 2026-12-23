@@ -54,7 +54,7 @@
     "packages/host-runtime/src/app-server-host.ts": 15681,
     "packages/host-runtime/src/delegation-watch.ts": 2201,
     "packages/host-runtime/src/external-thread-runtime.ts": 3197,
-    "packages/host-runtime/src/group-room-host.ts": 5397,
+    "packages/host-runtime/src/group-room-host.ts": 5396,
     "packages/host-runtime/src/native-client-channel.ts": 1957,
     "packages/host-runtime/src/worktree-storage.ts": 1699,
     "packages/mapping-store/src/mapping-store.ts": 3083,

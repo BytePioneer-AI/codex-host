@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type {
-  HarnessAdapter,
-  HarnessModelRef,
-  HarnessResult,
-  HarnessSession,
-  HarnessSessionCapabilities,
-  HarnessSessionState,
-  HostThreadSnapshot,
-  HostTurnSnapshot,
-  HostUsage,
-  TurnCompletedEvent,
+import {
+  HarnessOutputChannel,
+  type HarnessAdapter,
+  type HarnessModelRef,
+  type HarnessResult,
+  type HarnessSession,
+  type HarnessSessionCapabilities,
+  type HarnessSessionState,
+  type HostThreadSnapshot,
+  type HostTurnSnapshot,
+  type HostUsage,
+  type TurnCompletedEvent,
 } from "@codexhost/harness-adapter";
 import type { StoredThreadRecordV1, StoredUsageSnapshotV1 } from "@codexhost/mapping-store";
 import {
@@ -22,7 +23,7 @@ import {
   type JsonObject,
   type TodoPlan,
 } from "@codexhost/protocol-core";
-import { HarnessOutputChannel } from "@codexhost/harness-adapter";
+import type { ExternalClientCommand } from "./external-client-command.js";
 import {
   hostTurnIdSchema,
   sameHarnessModelRef,
@@ -48,6 +49,7 @@ import {
   normalizeStoredSelection,
   normalizeAdapterSelection,
   storedModelCatalog,
+  type RestoreSelection,
 } from "./stored-model-ref.js";
 import { SessionStateObserver } from "./session-state-observer.js";
 import { DesktopRequestQueue } from "./desktop-request-queue.js";
@@ -83,14 +85,6 @@ export interface TurnProjectionGate {
 
 export interface PendingIdentityTurn extends PendingTurnIdentityHint {
   turn?: JsonObject;
-}
-
-interface RestoreSelection {
-  selection: ExternalConfigurationSelection | null;
-  migrated: boolean;
-  unmatchedStoredModel: boolean;
-  catalogUnavailable: boolean;
-  thinkingVerified: boolean;
 }
 
 export interface ExternalThread {
@@ -149,12 +143,7 @@ export interface ExternalThread {
   /** Succeeded live Turns whose nativeTurnRef lagged behind completion, awaiting history alignment. */
   pendingIdentityTurns: PendingIdentityTurn[];
   /** Latest explicit command, retained only for client lifecycle presentation. */
-  clientCommand?: {
-    name: string;
-    turn: JsonObject;
-    subsequentTurnId?: HostTurnId;
-    clientUserMessageId?: string;
-  };
+  clientCommand?: ExternalClientCommand;
   persistenceError: Error | null;
   ignoredInteractionIds: Set<HostInteractionId>;
   /** Native Session faulted or closed; idle Threads should restore instead of reuse. */

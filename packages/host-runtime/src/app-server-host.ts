@@ -581,6 +581,10 @@ import { ExtensionActivity, type ExtensionActivityMetadata } from "./extension-a
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import { readNativeWorkspaceSnapshot } from "./native-workspace-snapshot.js";
+import {
+  createExternalClientCommand,
+  createExternalCommandProjection,
+} from "./external-client-command.js";
 import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
@@ -10801,32 +10805,14 @@ export class AppServerHost {
       );
     }
     const turnId = requestedTurnId ?? hostTurnIdSchema.parse(randomUUID());
-    const manualCompaction =
-      descriptor.invocation === "/compact" || descriptor.invocation === "/compress";
-    const argumentText = typeof arguments_?.text === "string" ? arguments_.text.trim() : "";
-    const startedAtMs = Date.now();
-    const projection: ProjectedTurn = {
-      startedAtMs,
-      projector: new CodexTurnProjector({
-        threadId: thread.id,
-        turnId,
-        cwd: thread.cwd,
-        startedAtMs,
-        // An agy prompt-backed command can settle as a persisted conversation Turn.
-        ...(thread.harnessId === "antigravity" && !manualCompaction
-          ? {
-              snapshotInput: [
-                {
-                  type: "text",
-                  text: argumentText
-                    ? `${descriptor.invocation} ${argumentText}`
-                    : descriptor.invocation,
-                },
-              ],
-            }
-          : {}),
-      }),
-    };
+    const { manualCompaction, argumentText, projection } = createExternalCommandProjection({
+      threadId: thread.id,
+      turnId,
+      cwd: thread.cwd,
+      harnessId: thread.harnessId,
+      invocation: descriptor.invocation,
+      arguments_,
+    });
     const gate = turnProjectionGate();
     thread.admittingTurnId = turnId;
     thread.projectedTerminalTurnId = null;
@@ -10876,13 +10862,11 @@ export class AppServerHost {
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
-      thread.clientCommand = {
-        name: descriptor.invocation.slice(1),
-        ...(manualCompaction && !argumentText && clientUserMessageId
-          ? { clientUserMessageId }
-          : {}),
-        turn: projection.projector.snapshotTurn(),
-      };
+      thread.clientCommand = createExternalClientCommand(
+        descriptor.invocation,
+        projection.projector.snapshotTurn(),
+        { manualCompaction, argumentText, clientUserMessageId },
+      );
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {
       restoreExecutionHost();

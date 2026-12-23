@@ -83,6 +83,24 @@ describe("Markdown TOC extraction and tree building", () => {
     ]);
   });
 
+  it("keeps underscores in titles and does not read a list item above a rule as a heading", () => {
+    const markdown = [
+      "# 1. Set foo_bar_baz and `__init__`",
+      "",
+      "- last item",
+      "---",
+      "",
+      "1. last step",
+      "---",
+      "",
+      "## _Next_ **steps**",
+    ].join("\n");
+    expect(extractMarkdownHeadings(markdown).map((h) => [h.text, h.line, h.index])).toEqual([
+      ["1. Set foo_bar_baz and __init__", 1, 0],
+      ["Next steps", 9, 1],
+    ]);
+  });
+
   it("normalizes indent relative to shallowest heading and filters case-insensitively", () => {
     const headings = extractMarkdownHeadings("## Alpha\n#### Beta\n## Gamma");
     const tree = buildMarkdownTocTree(headings);

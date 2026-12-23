@@ -57,6 +57,16 @@ export interface SessionListMetadata {
   readonly blank: boolean;
   /** Latest human-authored prompt time in the folded prefix. */
   readonly lastPromptAt: number | null;
+  /** When false, hide this Session from regular sidebar lists unless pinned or opened directly. */
+  readonly showInSidebar?: boolean | undefined;
+  /** Originating scheduled run metadata for schedule-created Sessions. */
+  readonly scheduleRef?:
+    | {
+        readonly scheduleId: string;
+        readonly runId: string;
+        readonly runNumber: number;
+      }
+    | undefined;
 }
 
 /**

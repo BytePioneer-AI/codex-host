@@ -1,0 +1,333 @@
+/**
+ * Compact header quick-entry popover (desktop MenuSurface, <=720px mobile BottomSheet)
+ * for viewing, toggling, running, and creating schedules bound to the current thread or group.
+ * Visual reference: AffectUI Profile Menu (MIT) hairline dividers & compact action rows.
+ */
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import clsx from "clsx";
+import { CalendarClock, Clock, History, Pencil, Play, Plus } from "lucide-react";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import {
+  BottomSheet,
+  Button,
+  MenuSurface,
+  Switch,
+  Tag,
+  Tooltip,
+  useAnchoredPosition,
+  useDismissOnOutsidePointer,
+  usePortalContainer,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import type { ScheduleRecord, ScheduleTarget } from "@codexhost/shared-contracts/schedules";
+import { formatScheduleTimestamp, formatTriggerSummary } from "./format.ts";
+import type { SchedulesStore } from "./store.ts";
+import css from "./ScheduleQuickPopover.module.css";
+
+const MOBILE_QUERY = "(max-width: 720px)";
+
+function useIsMobileViewport(): boolean {
+  const [matches, setMatches] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia(MOBILE_QUERY).matches;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(MOBILE_QUERY);
+    setMatches(mql.matches);
+    const onChange = (event: MediaQueryListEvent): void => setMatches(event.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return matches;
+}
+
+export interface ScheduleQuickPopoverProps {
+  readonly scope: "session" | "group";
+  readonly schedules: readonly ScheduleRecord[];
+  readonly schedulesStore: SchedulesStore;
+  readonly presetTarget: ScheduleTarget;
+  readonly defaultCwd?: string | undefined;
+  readonly locale?: string | undefined;
+  readonly onOpenAll: () => void;
+  readonly variant?: "session-icon" | "group-header" | undefined;
+  readonly t: TranslateNS<"codexhostSchedules">;
+}
+
+export function ScheduleQuickPopover({
+  scope,
+  schedules,
+  schedulesStore,
+  presetTarget,
+  defaultCwd,
+  locale,
+  onOpenAll,
+  variant = "session-icon",
+  t,
+}: ScheduleQuickPopoverProps): ReactNode {
+  const [open, setOpen] = useState(false);
+  const isMobile = useIsMobileViewport();
+  const portalContainer = usePortalContainer();
+  const anchorRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const state = useSyncExternalStore(
+    schedulesStore.store.subscribe,
+    schedulesStore.store.getSnapshot,
+  );
+
+  useEffect(() => {
+    if (open) {
+      void schedulesStore.ensureLoaded().catch(() => undefined);
+    }
+  }, [open, schedulesStore]);
+
+  const placement = useAnchoredPosition({
+    open: open && !isMobile,
+    anchorRef,
+    panelRef: popoverRef,
+    side: "bottom",
+    align: "end",
+    gap: 8,
+    margin: 12,
+  });
+
+  useDismissOnOutsidePointer(anchorRef, open && !isMobile, setOpen, popoverRef);
+
+  useEffect(() => {
+    if (!open || isMobile) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [open, isMobile]);
+
+  const activeCount = schedules.filter((item) => item.enabled && item.status === "active").length;
+  const hasAutoPaused = schedules.some((item) => item.status === "auto_paused");
+  const totalCount = schedules.length;
+
+  const tooltipLabel =
+    scope === "session"
+      ? totalCount > 0
+        ? t("quick.sessionTooltipCount", { count: String(totalCount) })
+        : t("quick.sessionTooltip")
+      : totalCount > 0
+        ? t("quick.groupTooltipCount", { count: String(totalCount) })
+        : t("quick.groupTooltip");
+
+  const title = scope === "session" ? t("quick.sessionTitle") : t("quick.groupTitle");
+  const emptyText = scope === "session" ? t("quick.emptySession") : t("quick.emptyGroup");
+  const newLabel = scope === "session" ? t("quick.newSession") : t("quick.newGroup");
+
+  const handleToggle = (schedule: ScheduleRecord, nextEnabled: boolean): void => {
+    void (
+      nextEnabled ? schedulesStore.resume(schedule.id) : schedulesStore.pause(schedule.id)
+    ).catch(() => undefined);
+  };
+
+  const handleRunNow = (schedule: ScheduleRecord): void => {
+    void schedulesStore.runNow(schedule.id).catch(() => undefined);
+  };
+
+  const handleCreate = (): void => {
+    setOpen(false);
+    schedulesStore.openCreateEditor({
+      presetTarget,
+      ...(defaultCwd ? { defaultCwd } : {}),
+    });
+  };
+
+  const handleOpenAll = (): void => {
+    setOpen(false);
+    onOpenAll();
+  };
+
+  const renderBody = (): ReactNode => (
+    <div className={css.panel}>
+      {state.status === "unsupported" ? (
+        <p className={css.emptyText}>{t("quick.unsupported")}</p>
+      ) : schedules.length === 0 ? (
+        <div className={css.emptyBox}>
+          <Clock size={18} strokeWidth={1.7} className={css.emptyIcon} aria-hidden="true" />
+          <p className={css.emptyText}>{emptyText}</p>
+        </div>
+      ) : (
+        <ul className={css.list}>
+          {schedules.map((schedule) => {
+            const busy = state.busyIds.has(schedule.id);
+            const checked = schedule.enabled && schedule.status === "active";
+            return (
+              <li key={schedule.id} className={css.item}>
+                <div className={css.itemMain}>
+                  <div className={css.itemTitleRow}>
+                    <span className={css.itemName} title={schedule.name}>
+                      {schedule.name}
+                    </span>
+                    {schedule.status === "auto_paused" && (
+                      <Tag tone="warning">{t("status.auto_paused")}</Tag>
+                    )}
+                  </div>
+                  <div className={css.itemMeta}>
+                    <span>{formatTriggerSummary(schedule.trigger, t, locale)}</span>
+                    {schedule.nextRunAt !== null && (
+                      <span className={css.tabular}>
+                        {formatScheduleTimestamp(schedule.nextRunAt, {
+                          timezone: schedule.trigger.timezone,
+                          locale,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className={css.itemControls}>
+                  <Tooltip label={t("card.runNow")} side="top" portal>
+                    <button
+                      type="button"
+                      className={css.miniActionBtn}
+                      disabled={busy}
+                      aria-label={t("card.runNow")}
+                      onClick={() => handleRunNow(schedule)}
+                    >
+                      <Play size={13} strokeWidth={1.7} aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip label={t("card.runs")} side="top" portal>
+                    <button
+                      type="button"
+                      className={css.miniActionBtn}
+                      aria-label={t("card.runs")}
+                      onClick={() => {
+                        setOpen(false);
+                        schedulesStore.openRunsDrawer(schedule.id);
+                      }}
+                    >
+                      <History size={13} strokeWidth={1.7} aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip label={t("card.edit")} side="top" portal>
+                    <button
+                      type="button"
+                      className={css.miniActionBtn}
+                      aria-label={t("card.edit")}
+                      onClick={() => {
+                        setOpen(false);
+                        schedulesStore.openEditEditor(schedule);
+                      }}
+                    >
+                      <Pencil size={13} strokeWidth={1.7} aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                  <Switch
+                    checked={checked}
+                    disabled={busy || schedule.status === "completed"}
+                    label={checked ? t("card.togglePause") : t("card.toggleEnable")}
+                    onChange={(next) => handleToggle(schedule, next)}
+                  />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <div className={css.footer}>
+        {state.status !== "unsupported" && (
+          <Button variant="tinted" onClick={handleCreate}>
+            <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
+            <span>{newLabel}</span>
+          </Button>
+        )}
+        <Button variant="ghost" onClick={handleOpenAll}>
+          {t("quick.manageAll")}
+        </Button>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <Tooltip label={tooltipLabel} side="bottom" align="end" portal>
+        <button
+          ref={anchorRef}
+          type="button"
+          className={clsx(
+            variant === "group-header" ? css.groupTriggerBtn : css.sessionTriggerBtn,
+            open && css.triggerBtnActive,
+          )}
+          aria-label={tooltipLabel}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          data-schedule-quick-trigger={scope}
+          onClick={(event) => {
+            event.stopPropagation();
+            setOpen((prev) => !prev);
+          }}
+        >
+          <span className={css.iconWrap}>
+            <CalendarClock
+              size={variant === "group-header" ? 14 : 15}
+              strokeWidth={1.7}
+              aria-hidden="true"
+            />
+            {hasAutoPaused && <span className={css.warnDot} aria-hidden="true" />}
+          </span>
+          {variant === "group-header" && (
+            <span className={css.groupTriggerLabel}>{t("panel")}</span>
+          )}
+          {activeCount > 0 && (
+            <span className={css.countPill} data-schedule-active-count={String(activeCount)}>
+              {String(activeCount)}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+
+      {open &&
+        !isMobile &&
+        createPortal(
+          <MenuSurface
+            ref={popoverRef}
+            role="dialog"
+            aria-label={title}
+            material="solid"
+            animateSide="bottom"
+            animateAlign="end"
+            className={css.popover}
+            style={{
+              position: "fixed",
+              ...(placement ?? {}),
+              visibility: placement !== null ? "visible" : "hidden",
+            }}
+          >
+            <div className={css.popoverHeader}>
+              <span className={css.popoverTitle}>{title}</span>
+              {totalCount > 0 && <span className={css.headerCount}>{String(totalCount)}</span>}
+            </div>
+            {renderBody()}
+          </MenuSurface>,
+          portalContainer,
+        )}
+
+      {isMobile && (
+        <BottomSheet
+          open={open}
+          onClose={() => setOpen(false)}
+          title={title}
+          dataSheet={`schedule-quick-${scope}`}
+          header={
+            <div className={css.sheetHeader}>
+              <span className={css.popoverTitle}>{title}</span>
+              {totalCount > 0 && <span className={css.headerCount}>{String(totalCount)}</span>}
+            </div>
+          }
+        >
+          <div className={css.sheetBody}>{renderBody()}</div>
+        </BottomSheet>
+      )}
+    </>
+  );
+}

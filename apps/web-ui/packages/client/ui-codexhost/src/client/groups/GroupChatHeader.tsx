@@ -75,6 +75,10 @@ import {
 } from "./mobile-header.ts";
 import type { GroupPendingDeliveryItem, GroupQueuedMessage } from "./message-queue.ts";
 import { SummaryIslandToggleButton } from "../summary-island/FloatingSummaryIsland.tsx";
+import {
+  GroupScheduleButton,
+  type GroupSchedulesBinding,
+} from "../schedules/GroupScheduleButton.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { EMPTY_SENDER_FILTER, type GroupSenderFilterOption } from "./sender-filter.ts";
 import type { GroupStore } from "./store.ts";
@@ -116,6 +120,7 @@ export interface GroupChatHeaderProps {
   readonly selectedSenderSummary?: string | undefined;
   readonly onToggleSenderFilter?: ((senderId: string) => void) | undefined;
   readonly onClearSenderFilter?: (() => void) | undefined;
+  readonly schedules?: GroupSchedulesBinding | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -263,6 +268,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   selectedSenderSummary = "",
   onToggleSenderFilter = noopToggleSenderFilter,
   onClearSenderFilter = noopClearSenderFilter,
+  schedules,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const isMobileHeader = useIsMobileGroupHeader();
@@ -992,6 +998,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </div>
 
             <div className={css.mobileHeaderRight}>
+              <GroupScheduleButton room={room} schedules={schedules} variant="session-icon" />
+
               {mobileSummary.rightFirstSlot === "subsessions" && (
                 <GroupSubsessionsMenu
                   roomId={room.roomId}
@@ -1452,6 +1460,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   </button>
                 </Tooltip>
               )}
+              <GroupScheduleButton room={room} schedules={schedules} variant="group-header" />
 
               <GroupSettingsPopover
                 open={settingsOpen}

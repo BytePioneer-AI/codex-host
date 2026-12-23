@@ -77,6 +77,13 @@ import type { GroupOverlaysFace } from "./groups/GroupOverlays.tsx";
 import { LazyGroupOverlays } from "./groups/LazyGroupOverlays.tsx";
 import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "./groups/locales.ts";
 import {
+  registerSchedules,
+  SCHEDULES_NS,
+  SCHEDULES_PANEL_ID,
+} from "./schedules/register-schedules.ts";
+import type { SchedulesLocaleKey } from "./schedules/locales.ts";
+import { callCodexHostPreference } from "./preferences-api.ts";
+import {
   desktopScreenshotApi,
   handoffApi,
   interruptedTurnResumeApi,
@@ -281,6 +288,8 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     codexhostRoles: RolesLocaleKey;
     /** CodexHost Multi-Harness Group Chat copy. */
     codexhostGroups: GroupsLocaleKey;
+    /** CodexHost Scheduled Tasks copy. */
+    codexhostSchedules: SchedulesLocaleKey;
     /** CodexHost Global Command Palette copy. */
     codexhostCommandPalette: CommandPaletteLocaleKey;
   }
@@ -295,11 +304,17 @@ export const ROLES_NS = "codexhostRoles";
 /** Dictionary namespace for Multi-Harness Group Chat surfaces. */
 export const GROUPS_NS = "codexhostGroups";
 
+/** Dictionary namespace for Scheduled Tasks surfaces. */
+export { SCHEDULES_NS };
+
 /** The id shared by the sidebar entry and the main panel it opens. */
 export const PANEL_ID = "codexhost-import" as MainPanelId;
 
 /** The id shared by the Roles sidebar entry and its badge gallery panel. */
 export { ROLES_PANEL_ID };
+
+/** The id shared by the Schedules sidebar entry and its main panel. */
+export { SCHEDULES_PANEL_ID };
 
 /** The main panel id for Multi-Harness Group Chat rooms. */
 export const GROUP_CHAT_PANEL_ID = "codexhost-group-chat" as MainPanelId;
@@ -397,10 +412,12 @@ export function apply(ctx: ClientContext): void {
     "ui-codexhost: groups dictionaries",
   );
   const t = ctx.locale.bind(NS);
+  const schedules = registerSchedules(ctx);
   registerMediaPreview(ctx);
   registerCommandPalette(ctx, {
     rolesPanelId: ROLES_PANEL_ID,
     groupChatPanelId: GROUP_CHAT_PANEL_ID,
+    schedulesPanelId: SCHEDULES_PANEL_ID,
     importPanelId: PANEL_ID,
   });
   const downloads = new LazyWorkspaceDownloadManager();
@@ -1668,11 +1685,13 @@ export function apply(ctx: ClientContext): void {
             openSharedMemory: openGroupSharedMemory,
             voice,
             voiceT: t,
+            schedules: schedules.binding,
           }),
         },
         LazyGroupChatPage,
       ),
     );
+    schedules.registerSurfaces(scope, groupStore);
     scope.slots.inject("conversation.header.notice", () =>
       scope.slots.register(
         {
@@ -2589,31 +2608,4 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: service worker messages",
     );
   }
-}
-
-async function callCodexHostPreference<T>(
-  method: "get" | "patch",
-  args: Record<string, unknown>,
-): Promise<T> {
-  const response = await fetch(`api/codexhost/preferences/${method}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      type: "client-request",
-      rpcId: randomUUID(),
-      method: `codexhost/preferences/${method}`,
-      payload: { args },
-    }),
-  });
-  if (!response.ok) throw new Error("Shared Harness preferences are unavailable.");
-  const envelope = (await response.json()) as {
-    result?: { ok?: boolean; value?: T; error?: { message?: string } };
-  };
-  if (!envelope.result?.ok) {
-    throw new Error(
-      envelope.result?.error?.message ?? "Shared Harness preferences could not be saved.",
-    );
-  }
-  return envelope.result.value as T;
 }

@@ -24,6 +24,12 @@ declare module "@deepseek-ai/cordis" {
     "codexhost/roles/changed"(payload?: { hostId?: string }): void;
     /** A Group Chat room, roster, or timeline changed on the shared Host. */
     "codexhost/groups/changed"(payload?: string | { roomId?: string }): void;
+    /** A scheduled task or its run history changed on the Host. */
+    "codexhost/schedules/changed"(payload?: {
+      scheduleId?: string;
+      reason?: string;
+      runId?: string;
+    }): void;
     /** Interactive SSH authentication prompt emitted while connecting/installing an SSH peer. */
     "codexhost/remote-peers/ssh/authPrompt"(payload: {
       promptId: string;
@@ -57,6 +63,7 @@ export const API_REMOTE_FORWARDED_EVENTS = [
   { event: "codexhost/skills/changed", mode: "emit" },
   { event: "codexhost/roles/changed", mode: "emit" },
   { event: "codexhost/groups/changed", mode: "emit" },
+  { event: "codexhost/schedules/changed", mode: "emit" },
   { event: "codexhost/remote-peers/ssh/authPrompt", mode: "emit" },
   { event: "codexhost/display-settings-changed", mode: "emit" },
   { event: "codexhost/harness-inspection-changed", mode: "emit" },

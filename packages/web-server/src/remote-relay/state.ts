@@ -1,13 +1,11 @@
 import type { Server } from "node:http";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { AccessTokenStore } from "../access-tokens.ts";
 import type { RequestTrust } from "../request-trust.ts";
 import { RelayTls } from "./tls.ts";
 import type {
   WebAccessState,
   WebRelayKind,
-  WebRelayProtocol,
   WebRelayState,
   WebRelayV2Node,
 } from "@codexhost/shared-contracts";
@@ -38,97 +36,38 @@ import {
   fetchRelayV2NodesResult,
   filterRelayV2CandidateNodes,
   isRelayV2ProbeUnusableReason,
-  normalizeRelayV2NodeUrl,
   probeRelayV2Node,
   probeRelayV2Nodes,
   sortProbedRelayV2Nodes,
   toWebRelayV2Nodes,
   type RelayV2DirectoryNode,
-  type RelayV2NodeFetcher,
   type RelayV2NodeProbeResult,
-  type RelayV2NodeProber,
   type RelayV2NodesFetchResult,
+  type RelayV2PinnedDirectoryNode,
   type RelayV2RankedNode,
 } from "../remote-relay-v2/nodes.ts";
+import {
+  isFetchResultEnvelope,
+  normalizeNodeUrlKey,
+  OfficialV2PinnedChannel,
+  pickOfficialV2FallbackNode,
+  type ActiveV2Slot,
+  type OfficialV2PinnedSlotInfo,
+  type PendingRelayV2Migration,
+  type RelaySetConfiguration,
+  type RelayV2MigrationReady,
+  type RelayV2MigrationTarget,
+  type RemoteRelayV2Options,
+} from "./v2-pinned-channel.ts";
 import { RpcError } from "../transport.ts";
 
-export interface RemoteRelayV2Options {
-  localPort?: (() => number | undefined) | undefined;
-  appVersion?: string | undefined;
-  peerId?: string | undefined;
-  accessTokens?: AccessTokenStore | undefined;
-  getPskCandidates?: (() => readonly string[]) | undefined;
-  connectV2?: typeof connectRelayV2 | undefined;
-  fetchNodes?: RelayV2NodeFetcher | undefined;
-  probeNode?: RelayV2NodeProber | undefined;
-  failoverCooldownMs?: number | undefined;
-  failoverFailureThreshold?: number | undefined;
-  cutoverTimeoutMs?: number | undefined;
-  allDrainingRetryMs?: number | undefined;
-  optimizeIntervalMs?: number | undefined;
-  optimizeCooldownMs?: number | undefined;
-}
-
-export interface RelaySetConfiguration {
-  kind?: WebRelayKind | undefined;
-  host?: string | undefined;
-  protocol?: WebRelayProtocol | undefined;
-  relayUrl?: string | undefined;
-  accessKey?: string | undefined;
-  pin?: string | undefined;
-  webEntryUrl?: string | undefined;
-}
-
-export interface RelayV2MigrationTarget {
-  kind?: WebRelayKind | undefined;
-  relayUrl?: string | undefined;
-  accessKey?: string | undefined;
-  pin?: string | undefined;
-  webEntryUrl?: string | undefined;
-  timeoutMs?: number | undefined;
-  signal?: AbortSignal | undefined;
-}
-
-export interface RelayV2MigrationReady {
-  alreadyV2: boolean;
-  kind: WebRelayKind;
-  relayUrl: string;
-  webEntryUrl: string;
-  hostId: string;
-  /** Keyless Relay v2 entry link (`#v=2&relay=...&host=...[&pin=...]`). */
-  url: string;
-  pin?: string | undefined;
-}
-
-interface PendingRelayV2Migration {
-  alreadyV2: boolean;
-  kind: WebRelayKind;
-  relayUrl: string;
-  webEntryUrl: string;
-  node?: RelayV2DirectoryNode | undefined;
-  transport?: RelayV2TransportMode | undefined;
-  hostId?: string | undefined;
-  url?: string | undefined;
-  accessKey?: string | undefined;
-  pin?: string | undefined;
-  accessKeyProvided: boolean;
-  pinProvided: boolean;
-  webEntryUrlProvided: boolean;
-  handle?: RelayV2ClientHandle | undefined;
-  supportsCompactLink?: boolean | undefined;
-  state: WebRelayState;
-  promotedSession?: number | undefined;
-  detachCallbacks?: (() => void) | undefined;
-}
-
-interface ActiveV2Slot {
-  readonly handle: RelayV2ClientHandle;
-  readonly relayUrl: string;
-  readonly node?: RelayV2DirectoryNode | undefined;
-  readonly transport?: RelayV2TransportMode | undefined;
-  lastProbeScore?: number | undefined;
-  detach(): void;
-}
+export type {
+  OfficialV2PinnedSlotInfo,
+  RelaySetConfiguration,
+  RelayV2MigrationReady,
+  RelayV2MigrationTarget,
+  RemoteRelayV2Options,
+};
 
 const DEFAULT_V2_MIGRATION_TIMEOUT_MS = 20_000;
 const V2_REVOCATION_DRAIN_MS = 250;
@@ -146,37 +85,18 @@ const V2_OPTIMIZE_REQUIRED_STREAK = 2;
 const V2_CATALOG_TTL_MS = 60_000;
 const V2_CATALOG_STALE_FALLBACK_MS = 120_000;
 
-function isFetchResultEnvelope(
-  value: readonly RelayV2DirectoryNode[] | RelayV2NodesFetchResult,
-): value is RelayV2NodesFetchResult {
-  return !Array.isArray(value) && typeof value === "object" && value !== null && "ok" in value;
-}
-
-function normalizeNodeUrlKey(rawUrl: string): string {
-  return (
-    normalizeRelayV2NodeUrl(rawUrl, { allowInsecureHttp: true })?.toLowerCase() ??
-    rawUrl.toLowerCase()
-  );
-}
-
-function pickOfficialV2FallbackNode(
-  candidates: readonly RelayV2DirectoryNode[],
-): RelayV2DirectoryNode | undefined {
-  if (candidates.length === 0) return undefined;
-  const defaultKey = OFFICIAL_RELAY_V2_URL.toLowerCase();
-  return candidates.find((node) => node.url.toLowerCase() === defaultKey) ?? candidates[0];
-}
-
 /** Owns the saved switch and the lifetime of this Web process's relay connection. */
 export class RemoteRelay {
   state: WebRelayState = { status: "off" };
   private disconnect: (() => void) | undefined;
   private v2Handle: RelayV2ClientHandle | undefined;
   private v2ActiveSlot: ActiveV2Slot | undefined;
+  private readonly v2PinnedChannel: OfficialV2PinnedChannel;
   private readonly drainingV2Handles = new Set<RelayV2ClientHandle>();
   private v2SupportsCompactLink = false;
   private v2Session = 0;
   private v2Catalog: readonly RelayV2DirectoryNode[] = [];
+  private v2PinnedCatalog: readonly RelayV2PinnedDirectoryNode[] = [];
   private v2CatalogFetchedAt = 0;
   private v2CatalogHasSuccess = false;
   private v2CatalogInFlight: Promise<readonly RelayV2DirectoryNode[]> | undefined;
@@ -226,9 +146,28 @@ export class RemoteRelay {
     }
     this.tls = new RelayTls(server, trust);
     this.certificates = new Certificates(data, this.tls, () => this.updateCertificateState());
+    this.v2PinnedChannel = new OfficialV2PinnedChannel({
+      getIdentity: () => relayIdentity(this.data),
+      getAppVersion: () => this.v2Options?.appVersion ?? "0.0.0",
+      getPeerId: () => this.v2Options?.peerId,
+      resolveLocalPort: this.resolveLocalPort,
+      resolvePskCandidates: this.resolvePskCandidates,
+      isOfficialActive: () => this.authenticated && this.isOfficialV2DirectoryAllowed(),
+      getConnectV2: () => this.v2Options?.connectV2 ?? connectRelayV2,
+      getProbeNode: () => this.v2Options?.probeNode ?? probeRelayV2Node,
+      hasMockedConnectWithoutProbe: () =>
+        this.v2Options?.connectV2 !== undefined && this.v2Options.probeNode === undefined,
+      getFailoverCooldownMs: () =>
+        this.v2Options?.failoverCooldownMs ?? DEFAULT_V2_FAILOVER_COOLDOWN_MS,
+      getFailoverFailureThreshold: () =>
+        this.v2Options?.failoverFailureThreshold ?? DEFAULT_V2_FAILOVER_FAILURE_THRESHOLD,
+      getAllDrainingRetryMs: () =>
+        this.v2Options?.allDrainingRetryMs ?? DEFAULT_V2_ALL_DRAINING_RETRY_MS,
+    });
     this.v2Options?.accessTokens?.onRevoked((_id, context) => {
       const revoke = (): void => {
         this.v2Handle?.revokeInvalidSessions();
+        this.v2PinnedChannel.revokeInvalidSessions();
         this.pendingV2Migration?.handle?.revokeInvalidSessions();
         for (const draining of [...this.drainingV2Handles]) {
           draining.revokeInvalidSessions();
@@ -276,6 +215,11 @@ export class RemoteRelay {
   /** Live state of the staged Relay v2 bridge during migration, if any. */
   get pendingV2State(): WebRelayState | undefined {
     return this.pendingV2Migration?.state;
+  }
+
+  /** Optional secondary SPKI-pinned bare-IP control channel state in official v2 mode. */
+  get activePinnedV2Slot(): OfficialV2PinnedSlotInfo | undefined {
+    return this.v2PinnedChannel.activeInfo;
   }
 
   /**
@@ -431,6 +375,7 @@ export class RemoteRelay {
     try {
       const catalog = await this.refreshV2Nodes(false);
       if (session !== this.v2Session) return;
+      void this.v2PinnedChannel.syncCatalog(session, this.v2PinnedCatalog);
       const candidates = filterRelayV2CandidateNodes(catalog);
       if (candidates.length === 0) {
         this.v2OptimizeCandidateStreak = undefined;
@@ -663,7 +608,9 @@ export class RemoteRelay {
           : { ok: true, nodes: raw };
         if (result.ok) {
           const officialOnly = result.nodes.filter((node) => node.tier === "official");
+          const pinnedOnly = (result.pinnedNodes ?? []).filter((node) => node.tier === "official");
           this.v2Catalog = officialOnly;
+          this.v2PinnedCatalog = pinnedOnly;
           this.v2CatalogFetchedAt = Date.now();
           this.v2CatalogHasSuccess = true;
           const validUrls = new Set(officialOnly.map((node) => node.url));
@@ -692,6 +639,7 @@ export class RemoteRelay {
       return this.v2Catalog;
     }
     this.v2Catalog = [];
+    this.v2PinnedCatalog = [];
     return this.v2Catalog;
   }
 
@@ -705,6 +653,14 @@ export class RemoteRelay {
     if (!this.isOfficialV2DirectoryAllowed()) return [];
     const session = this.v2Session;
     const catalog = await this.refreshV2Nodes(true);
+    if (
+      this.authenticated &&
+      readServiceOptions(this.data).relayEnabled &&
+      this.isOfficialV2DirectoryAllowed() &&
+      session === this.v2Session
+    ) {
+      void this.v2PinnedChannel.syncCatalog(session, this.v2PinnedCatalog);
+    }
     const healthyNodes = catalog.filter((node) => node.tier === "official" && node.healthy);
     let probed: RelayV2RankedNode[] = [];
     if (healthyNodes.length > 0) {
@@ -833,6 +789,7 @@ export class RemoteRelay {
     this.clearV2FailoverTimers();
 
     if (selfHosted) {
+      this.v2PinnedChannel.stop();
       const url = relayV2Url(saved);
       if (!url) return;
       this.attachV2NodeConnection({
@@ -893,6 +850,7 @@ export class RemoteRelay {
       forceRefresh: options.forceRefresh,
     });
     if (session !== this.v2Session) return;
+    void this.v2PinnedChannel.syncCatalog(session, this.v2PinnedCatalog);
 
     const target = ranked[0] ?? pickOfficialV2FallbackNode(fallbackCandidates);
     if (!target) {
@@ -1893,6 +1851,9 @@ export class RemoteRelay {
     this.state = pending.state;
     if (pending.kind === "official") {
       this.scheduleOfficialV2Optimize(promotedSession);
+      void this.v2PinnedChannel.syncCatalog(promotedSession, this.v2PinnedCatalog);
+    } else {
+      this.v2PinnedChannel.stop();
     }
 
     if (previousV2Handle && previousV2Handle !== handle) {
@@ -1979,6 +1940,7 @@ export class RemoteRelay {
     this.v2ActiveSlot = undefined;
     this.v2Handle?.close();
     this.v2Handle = undefined;
+    this.v2PinnedChannel.stop();
     this.closeAllDrainingV2Handles();
     this.hostname = undefined;
     this.state = { status: "off" };

@@ -63,6 +63,8 @@ import { InputBar } from "./skeleton/InputBar.tsx";
 import { todoDockEntry } from "./skeleton/TodoPanel.tsx";
 import { SplitPaneController } from "./split/controller.ts";
 import { installStopShortcut } from "./stop-shortcut.ts";
+import { installComposerFocusShortcut } from "./composer-focus-shortcut.ts";
+import { focusDraftEditor } from "./input/editor/view-binding.ts";
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from "./view-selection.ts";
 import { en, NS, zh, type ConversationKey } from "./locales.ts";
 import {
@@ -411,6 +413,23 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         dispose();
       };
     }, "ui-conversation: fixed stop reference");
+    scope.effect(
+      () =>
+        installComposerFocusShortcut(scope.shortcuts, {
+          label: () => t("shortcut.composerFocus"),
+          unavailableReason: () => t("shortcut.composerFocusUnavailable"),
+          sessions,
+          focus: (sessionId) => {
+            if (sessions.binding(sessionId) === undefined) return;
+            inputHub.shell(sessionId).focus();
+          },
+          canFocusPendingDraft: () => pendingDraft.editor.getRootElement()?.isConnected === true,
+          focusPendingDraft: () => {
+            focusDraftEditor(pendingDraft.editor, () => {});
+          },
+        }),
+      "ui-conversation: composer focus shortcut",
+    );
   });
 
   const composerBlocks = new ComposerBlockRegistry();

@@ -215,6 +215,48 @@ describe("platform packagers", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "allows ad-hoc signing only when all Apple secrets are empty",
+    async ({ onTestFinished }) => {
+      const work = await mkdtemp(path.join(os.tmpdir(), "codexhost-signing-env-"));
+      onTestFinished(() => rm(work, { recursive: true, force: true }));
+      const githubEnv = path.join(work, "github-env");
+      const workflow = await readFile(
+        path.join(root, ".github/workflows/release-packages.yml"),
+        "utf8",
+      );
+      const step = workflow
+        .split("Import macOS signing certificate")[1]
+        .split("run: |")[1]
+        .split("KC_PATH=")[0];
+      const check = (issuer) =>
+        spawnSync("bash", ["-c", step], {
+          encoding: "utf8",
+          env: {
+            GITHUB_ENV: githubEnv,
+            MACOS_SIGN_P12_BASE64: "",
+            MACOS_SIGN_P12_PASSWORD: "",
+            APPLE_API_KEY_P8_BASE64: "",
+            APPLE_API_KEY_ID: "",
+            APPLE_API_ISSUER_ID: issuer,
+          },
+        });
+      const empty = check("");
+      expect(empty.status).toBe(0);
+      expect(await readFile(githubEnv, "utf8")).toContain("CODEXHOST_MACOS_SIGN_IDENTITY=-");
+      const partial = check("issuer");
+      expect(partial.status).toBe(1);
+      for (const name of [
+        "MACOS_SIGN_P12_BASE64",
+        "MACOS_SIGN_P12_PASSWORD",
+        "APPLE_API_KEY_P8_BASE64",
+        "APPLE_API_KEY_ID",
+      ]) {
+        expect(partial.stderr).toContain(name);
+      }
+    },
+  );
+
   it("publishes one tag-bound four-platform installer and npm release", async () => {
     const [workflow, releaseBuilder, releaseClient, releaseValidation] = await Promise.all([
       readFile(path.join(root, ".github/workflows/release-packages.yml"), "utf8"),
@@ -246,6 +288,10 @@ describe("platform packagers", () => {
     expect(workflow).toContain("secrets.APPLE_API_KEY_P8_BASE64");
     expect(workflow).toContain("secrets.APPLE_API_KEY_ID");
     expect(workflow).toContain("secrets.APPLE_API_ISSUER_ID");
+    expect(workflow).toContain(
+      'security import "$P12_PATH" -P "$MACOS_SIGN_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security',
+    );
+    expect(workflow).toContain(`trap 'rm -f "$KEY_PATH" "$NOTARY_OUTPUT"' EXIT`);
     expect(workflow).toContain("security set-key-partition-list -S apple-tool:,apple:,codesign:");
     expect(workflow).toContain("Notarize and staple macOS DMG");
     expect(workflow).toContain("xcrun notarytool submit");

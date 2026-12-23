@@ -754,12 +754,11 @@ export class ChSessions {
   }
 
   /**
-   * Confirm one descendant's own status. Catalog entries carry no status, so a subagent
-   * without a cached row is read from the Host; a cached row is trusted without another read.
+   * Confirm one descendant's own status through the Host. Catalog entries carry no status, and
+   * a cached idle row may predate a status event for a just-started subagent, so tree archive
+   * reads the current status instead of trusting the cache.
    */
   private async descendantActive(id: string): Promise<boolean> {
-    const cached = this.rows.get(id);
-    if (cached !== undefined) return cached.status.type === "active";
     try {
       const reply = await this.host.request<{ thread?: { status?: { type?: unknown } } }>(
         "thread/read",

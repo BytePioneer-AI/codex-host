@@ -882,6 +882,43 @@ it("confirms archived External descendants without miscounting live ones on a co
   );
 });
 
+it("confirms a cached idle catalog subagent status from the Host before tree archive", async (t) => {
+  const { host, add, list, sessions, call, dispatch, mutations } = fixture(t);
+  add("root");
+  add("member");
+  const subagent = add("subagent");
+  subagent.parentThreadId = "member";
+  host.parents = { member: "root" };
+  host.pageIds = new Set(["root", "member", "subagent"]);
+  await list();
+  await call("session/projections", { sessionId: "member" });
+  const memberView = (
+    sessions as unknown as {
+      threads: {
+        view(id: string): { log: { setProjection(key: string, value: unknown): void } } | undefined;
+      };
+    }
+  ).threads.view("member");
+  assert.ok(memberView);
+  // The Host starts the cached subagent before its status event reaches the cached row.
+  subagent.status = { type: "active" };
+  memberView.log.setProjection("subagentCatalog", [
+    { id: "subagent", createdAt: 1000, mode: "continuable", label: "Worker" },
+  ]);
+  const result = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/archive-partial");
+  assert.deepEqual(result.error.details, {
+    failedSessionIds: ["member"],
+    parentArchived: true,
+  });
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root"],
+  );
+  assert.deepEqual([...host.archivedIds], ["root"]);
+});
+
 for (const active of [true, false]) {
   it(`checks a loaded member's catalog subagent status from the Host when it is ${active ? "active" : "idle"}`, async (t) => {
     const { host, add, list, sessions, call, dispatch, mutations } = fixture(t);

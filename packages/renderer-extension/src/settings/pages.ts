@@ -53,7 +53,6 @@ import {
 import type { RendererSettingsPluginPagesSource } from "./desktop-extension-settings-pages.js";
 import type { LoadedSessionsClient } from "./loaded-sessions-table.js";
 import { createReleaseNotesElement } from "./release-notes.js";
-import { createMacOsSigningSection, type MacOsSigningClient } from "./macos-signing-card.js";
 import {
   openReleaseAnnouncementDialog,
   type ReleaseAnnouncementDialogHandle,
@@ -145,7 +144,7 @@ export const DEFAULT_RENDERER_SETTINGS_PAGE_IDS = [
 
 export type DefaultRendererSettingsPageId = (typeof DEFAULT_RENDERER_SETTINGS_PAGE_IDS)[number];
 
-export interface RendererUpdateClient extends MacOsSigningClient, GitHubStarClient {
+export interface RendererUpdateClient extends GitHubStarClient {
   checkUpdate(): Promise<UpdateCheckResult | null>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
@@ -618,10 +617,9 @@ function updatesPage(
       // the quiet GitHub Star footer sits cleanly at the bottom of the page.
       const notes = document.createElement("section");
       notes.className = "settings-update-notes-section";
-      const macosSigning = createMacOsSigningSection(document, messages, context.signal);
       const starBanner = updateStarBanner(context, messages, getClient());
 
-      page.append(header, heroCard, macosSigning.card, controls, notes, starBanner);
+      page.append(header, heroCard, controls, notes, starBanner);
       context.content.append(page);
 
       // Presentation-only: emphasise the manual path once the automatic one has
@@ -692,7 +690,6 @@ function updatesPage(
         copy.className = "settings-update-summary";
         copy.textContent = detail;
         panel.append(createPanelHead(document, "unavailable", messages.notAvailable), copy);
-        macosSigning.sync({ installation: null, client: null });
         notes.replaceChildren();
       };
 
@@ -911,10 +908,6 @@ function updatesPage(
           latestVersionValue.className = "settings-version-pill settings-version-pill--latest";
           latestVersionValue.hidden = true;
         }
-        macosSigning.sync({
-          installation: result.installation,
-          client,
-        });
         manualNpm.hidden = result.installation !== "npm";
         manualWindowsInstallerLink.hidden = !windows || result.installation !== "windows-installer";
         releaseLink.hidden = windows;

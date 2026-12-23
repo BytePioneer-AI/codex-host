@@ -10,12 +10,13 @@
 | --- | --- | --- | --- |
 | `CODEXHOST_DATA_DIR` | 指定 `codexhost` 持久化数据目录（日志、设置、映射、缓存等）。 | `~/.codexhost`（绝对路径） | 仅环境变量或 CLI `--data` |
 | `CODEXHOST_PLUGIN_DIRECTORY` | 覆盖用户侧 Harness 插件扫描目录（不影响发行包内置 `plugins/`）。 | `<数据目录>/plugins`（必须为绝对路径） | 无 |
-| `CODEXHOST_WORKTREES_DIR` | 覆盖委派 `--worktree` 创建独立 Git worktree 的统一根目录。 | `<数据目录>/worktrees`（自动分流） | 无 |
+| `CODEXHOST_WORKTREES_DIR` | 覆盖委派 `--worktree` 与群聊隔离工作区创建独立 Git worktree 的统一根目录（高于设置页自定义目录）。 | `${数据目录}-worktrees`（默认 `~/.codexhost-worktrees`，跨盘自动分流至 `<卷根>/.codexhost-worktrees`） | 支持 UI 配置（设置页「资源管理 → 存储与 Worktrees」/ `<数据目录>/worktree-storage-v1.json`） |
 | `CODEXHOST_UI_LOCALE` | 覆盖启动器、控制台与 Web 配对提示的界面语言。 | 跟随系统 `LC_ALL` / `LANG`（如 `zh-CN`、`en-US`） | Web 界面语言可在 Web 设置页切换 |
 | `CODEXHOST_TELEMETRY` | 控制匿名产品统计开关；设为禁用值立即停止全部出站上报。 | 默认开启；支持 `0` / `false` / `off` / `no` / `none` 关闭 | `<数据目录>/telemetry-v1.json`（`"enabled": false`） |
 | `CODEXHOST_TELEMETRY_URL` | 覆盖匿名产品统计上报基址，或设为 `off` 关闭上报。 | 官方默认端点；支持 `http(s)://...` 或 `off` | `<数据目录>/telemetry-v1.json` |
 | `CODEXHOST_CONSOLE` | 控制随启本地控制台是否启动、打开与输出地址。 | 默认开启；设为 `0` 关闭 | 无 |
 | `CODEXHOST_CONSOLE_PORT` | 指定本地控制台监听端口（固定绑定 `127.0.0.1`）。 | `4399`（整数 `1024`–`65535`） | 无 |
+| `CODEXHOST_THREAD_LIST_STATE_DB_FAST_PATH` | 控制官方 `thread/list` 自动启用 `useStateDbOnly` 快速路径（仅影响未显式指定 `useStateDbOnly` 的新建非归档降序无搜索查询，不覆盖显式请求或已有续页游标）。 | 默认开启；设为 `0` 关闭自动快速路径 | 无 |
 | `CODEXHOST_DISABLE_DEFAULT_EXTENSIONS` | 关闭桌面端首次启动时的默认 UI 扩展自动种子安装。 | 未设置时开启；设为 `1` 关闭 | 扩展可在设置页卸载或禁用 |
 | `CODEXHOST_NO_SHORTCUT_PROMPT` | 跳过 npm 安装后交互式询问是否创建桌面快捷方式。 | 未设置时按需提示；设为 `1` 跳过 | 可用 `codexhost shortcut` 手动管理 |
 | `CODEXHOST_SHORTCUT_DIR` | 覆盖 macOS 下 `codexhost.app` 快捷方式的写入目录。 | macOS 默认应用快捷方式目录 | 可用 `codexhost shortcut` 管理 |
@@ -63,6 +64,7 @@
 | `CODEXHOST_ALLOW_LOOPBACK_PEERS` | 允许 Peer Hub 连接回环地址的远端 `codexhost web`（默认因 SSRF 防护拒绝）。 | 默认拒绝；设为 `1` 允许 | 常规远端主机直接在 Web 设置页添加 |
 | `CODEXHOST_DISABLE_PEER_PAIRING` | 禁用 `/api/peer/v1/peers` 与 SSH 互配引入端点。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_DISABLE_PEER_DELEGATION` | 禁用 `/api/peer/v1/delegation` 跨机委派端点。 | 默认开启；设为 `1` 禁用 | 无 |
+| `CODEXHOST_DISABLE_PEER_TERMINALS` | 禁用 `/api/peer/v1/terminals/*` 远端侧栏终端端点及相关能力声明。 | 默认开启；设为 `1` 禁用 | 无 |
 | `CODEXHOST_RELAY_DATA_DIR` | 自建 `remote-relay` 服务端保存证书与注册名称的数据目录。 | `./data`（Docker 镜像默认 `/data`） | CLI `--data-dir` |
 | `CODEXHOST_RELAY_ACME_DIRECTORY` | 覆盖 `remote-relay` 与 Web 端自动申请证书使用的 ACME 目录 URL（如 Let's Encrypt staging 或自建 CA）。 | 默认生产 ACME 目录 | 无 |
 | `CODEXHOST_SSH_ASKPASS_TIMEOUT_MS` | 覆盖内置跨平台 OpenSSH `SSH_ASKPASS` 交互回调超时时间（毫秒）。 | `120000`（正整数） | 无 |

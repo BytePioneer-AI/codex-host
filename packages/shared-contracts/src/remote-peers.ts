@@ -74,6 +74,9 @@ export const remotePeerTransportKindSchema = z.enum([
 ]);
 export type RemotePeerTransportKind = z.infer<typeof remotePeerTransportKindSchema>;
 
+export const remotePeerRelayV2TrustDomainSchema = z.enum(["official", "self-hosted"]);
+export type RemotePeerRelayV2TrustDomain = z.infer<typeof remotePeerRelayV2TrustDomainSchema>;
+
 export const remotePeerRelayV2ConfigSchema = z.object({
   relayUrl: z.string().trim().min(1).max(1024),
   hostId: z.string().regex(/^[a-z2-7]{26}$/),
@@ -81,6 +84,7 @@ export const remotePeerRelayV2ConfigSchema = z.object({
     .string()
     .regex(/^[A-Za-z0-9_-]{43}$/)
     .optional(),
+  trustDomain: remotePeerRelayV2TrustDomainSchema.optional(),
 });
 export type RemotePeerRelayV2Config = z.infer<typeof remotePeerRelayV2ConfigSchema>;
 
@@ -538,6 +542,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   workspaceFiles: z.literal(1).optional(),
   /** Peer supports officeToPdf/render over /api/peer/v1/workspace-files/rpc. */
   officePreview: z.literal(1).optional(),
+  /** /api/peer/v1/terminals/rpc and /api/peer/v1/terminals/mux are available. */
+  terminals: z.literal(1).optional(),
   /** /api/peer/v1/delegation is available for fixed-whitelist cross-host delegation. */
   delegation: z.literal(1).optional(),
   /** POST /api/peer/v1/peers is available. */

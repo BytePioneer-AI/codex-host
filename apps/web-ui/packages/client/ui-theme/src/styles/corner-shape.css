@@ -25,11 +25,11 @@
   }
 }
 
-/* Engines without corner-shape draw circular arcs, which look noticeably rounder
- * than superellipse(1.5) at large panel radii; tighten --dsw-radius-panel to match
- * the 45-degree corner depth of 28px superellipse(1.5) (~20.7px). */
+/* Engines without corner-shape draw circular arcs, which look slightly rounder
+ * than superellipse(1.5) at panel radii; tighten --dsw-radius-panel slightly to
+ * keep the same perceived corner depth. */
 @supports not (corner-shape: superellipse(1.5)) {
   :root {
-    --dsw-radius-panel: 21px;
+    --dsw-radius-panel: 15px;
   }
 }

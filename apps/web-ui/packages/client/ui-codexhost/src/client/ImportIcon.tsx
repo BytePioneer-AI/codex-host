@@ -10,5 +10,5 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
  * @returns the icon element.
  */
 export function ImportIcon({ size }: PropsRuntime<"sidebar.panellist">): ReactNode {
-  return <Download size={size <= 16 ? 15 : 17} strokeWidth={1.7} aria-hidden="true" />;
+  return <Download size={size <= 16 ? 16 : 17} strokeWidth={1.85} aria-hidden="true" />;
 }

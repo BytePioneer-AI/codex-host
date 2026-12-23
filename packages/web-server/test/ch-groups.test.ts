@@ -710,6 +710,28 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     (updateMemberResult.value as { room: GroupRoom }).room.members[0]?.showInSidebar,
     true,
   );
+  assert.deepEqual(groups.sidebarVisibility(), {
+    hiddenIds: new Set(),
+    visibleIds: new Set([MEMBER.threadId, PROJECTED_THREAD_ID]),
+  });
+
+  // Verify remoteRoomsCache also captured showInSidebar: true so a subsequent timeout fallback does not revert it.
+  let failRemoteListOnce = true;
+  const origRemoteRequest = peer.host.request;
+  peer.host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === GROUPS_LIST_METHOD && failRemoteListOnce) {
+      failRemoteListOnce = false;
+      throw new RpcError("remote/timeout", "Remote peer groups list timed out.");
+    }
+    return origRemoteRequest<T>(method, params);
+  };
+  const fallbackListResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  peer.host.request = origRemoteRequest;
+  assert.ok(fallbackListResult.ok);
+  const fallbackRemoteRoom = (
+    fallbackListResult.value as { rooms: GroupRoom[]; failedHostIds?: string[] }
+  ).rooms.find((room) => room.roomId === PROJECTED_ROOM_ID);
+  assert.equal(fallbackRemoteRoom?.members[0]?.showInSidebar, true);
 
   const postResult = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, content: "hello remote" },
@@ -1207,6 +1229,14 @@ it("blocks avatar updates to remote peers without groupRoomAvatar capability and
     params: { roomId: REMOTE_ROOM_ID, avatar: "builtin:studio-core-dev" },
   });
   assert.equal((allowed.value as { room: GroupRoom }).room.avatar, "builtin:studio-core-dev");
+
+  const customBlocked = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: MODERN_PROJECTED_ROOM_ID, avatar: "custom:local-upload.webp" },
+  });
+  assert.equal(customBlocked.ok, false);
+  if (!customBlocked.ok) {
+    assert.equal(customBlocked.error.code, "groups/unsupported");
+  }
 
   groups.close();
 });
@@ -2112,7 +2142,73 @@ it("forwards remote groups/member/add for new harness, role, and unwrapped exist
   groups.close();
 });
 
-it("legacy groups/member/config/update skips thinking/select only when model actually switched and availableThinkingOptions rejects it", async () => {
+for (const legacy of [false, true]) {
+  it(
+    "applies explicit Group Thinking after the Model switch (old Host " + legacy + ")",
+    async () => {
+      let switched = false;
+      let attempted = false;
+      const rpc = new RpcRegistry();
+      const groups = new WebGroups(
+        {
+          request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+            if (method === GROUPS_UPDATE_MEMBER_CONFIG_METHOD)
+              throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+            if (method === GROUPS_GET_METHOD)
+              return { room: ROOM, messages: [], hasMore: false } as T;
+            if (method === "codexhost/harness/selection/normalize") {
+              attempted = true;
+              if (legacy) throw Object.assign(new Error("Method not found"), { code: -32601 });
+              return { model: params.model, thinkingOptionId: switched ? "high" : "old-high" } as T;
+            }
+            if (method === "codexhost/thread/inspect")
+              return {
+                owner: "external",
+                harnessId: "fake",
+                transportModelId: "fake",
+                effectiveModel: { id: "first" },
+                history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+                locked: true,
+              } as T;
+            if (method === "codexhost/thread/model/select") {
+              switched = true;
+              return {
+                effectiveModel: params.model,
+                availableThinkingOptions: [{ id: "high", label: "High" }],
+              } as T;
+            }
+            if (method === "codexhost/thread/thinking/select")
+              return { effectiveThinkingOptionId: params.thinkingOptionId } as T;
+            throw new Error(method);
+          },
+        },
+        { emit: () => undefined },
+      );
+      groups.register(rpc);
+      try {
+        const result = await rpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+          args: {
+            roomId: ROOM_ID,
+            memberId: MEMBER_ID,
+            model: { id: "second" },
+            thinkingOptionId: legacy ? "high" : "old-high",
+          },
+        });
+        assert.ok(result.ok);
+        assert.ok(attempted);
+        assert.equal(
+          (result.value as { configuration: { effectiveThinkingOptionId: string } }).configuration
+            .effectiveThinkingOptionId,
+          "high",
+        );
+      } finally {
+        groups.close();
+      }
+    },
+  );
+}
+
+it("legacy groups/member/config/update surfaces unsupported explicit Thinking after a switch", async () => {
   const calls: string[] = [];
   const rpc = new RpcRegistry();
   const groups = new WebGroups(
@@ -2141,6 +2237,7 @@ it("legacy groups/member/config/update skips thinking/select only when model act
             availableThinkingOptions: [],
           } as T;
         }
+        if (method === "codexhost/thread/thinking/select") throw new Error("Unsupported Thinking");
         throw new Error(`unexpected method ${method}`);
       },
     },
@@ -2155,19 +2252,9 @@ it("legacy groups/member/config/update skips thinking/select only when model act
       thinkingOptionId: "high",
     },
   });
-  assert.equal(res.ok, true, res.ok ? undefined : res.error.message);
-  assert.ok(!calls.includes("codexhost/thread/thinking/select"));
-  if (res.ok) {
-    assert.deepEqual(res.value, {
-      roomId: ROOM_ID,
-      memberId: MEMBER_ID,
-      threadId: "thread-1",
-      configuration: {
-        effectiveModel: { id: "orchestrator-neon" },
-        availableThinkingOptions: [],
-      },
-    });
-  }
+  assert.equal(res.ok, false);
+  assert.ok(calls.includes("codexhost/thread/thinking/select"));
+  if (!res.ok) assert.match(res.error.message, /Unsupported Thinking/u);
   groups.close();
 
   // When the model did not change, an explicit unsupported thinkingOptionId must still reach thinking/select and surface its error.

@@ -1,3 +1,4 @@
+import { normalizeWebSelection } from "./harness-preferences.ts";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
@@ -80,7 +81,6 @@ import {
   harnessInspectionSchema,
   hostThreadIdSchema,
   remotePeerHostIdSchema,
-  sameHarnessModelRef,
   threadCommandExecuteResultSchema,
   threadInspectionSchema,
   threadUsageInspectionSchema,
@@ -95,11 +95,11 @@ import {
   type GroupsResetMembersResult,
   type HarnessConfigurationState,
   type HarnessInspection,
-  type HarnessModelRef,
   type RemotePeerHostId,
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { assertRemoteGroupAvatarSupported } from "./group-avatars-http.ts";
 import { REMOTE_GROUPS_LIST_TIMEOUT_MS } from "./peer-host-client.ts";
 import { remoteSessionId, remoteSessionIdentity } from "./remote-sessions.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
@@ -845,12 +845,7 @@ export class WebGroups {
           "Remote peer does not support configurable shared room memory limits; update the remote host.",
         );
       }
-      if (peer !== undefined && parsed.avatar !== undefined && peer.roomAvatar !== true) {
-        throw new RpcError(
-          "groups/unsupported",
-          "Remote peer does not support custom group avatars; update the remote host.",
-        );
-      }
+      assertRemoteGroupAvatarSupported(peer, parsed.avatar);
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
       const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_METHOD, {
         ...parsed,
@@ -1080,6 +1075,19 @@ export class WebGroups {
               member: projectRemoteMember(peer.hostId, result.member),
             };
       this.recordRoomVisibility(projected.room);
+      if (peer !== undefined) {
+        const cached = this.remoteRoomsCache.get(peer.hostId);
+        if (cached !== undefined) {
+          this.remoteRoomsCache.set(
+            peer.hostId,
+            cached.some((room) => room.roomId === projected.room.roomId)
+              ? cached.map((room) =>
+                  room.roomId === projected.room.roomId ? projected.room : room,
+                )
+              : [...cached, projected.room],
+          );
+        }
+      }
       this.emitChangedAfterWrite(
         projected.room.roomId,
         watermark,
@@ -1582,51 +1590,48 @@ export class WebGroups {
         if (!member) {
           throw new RpcError("groups/not-found", "Group member not found.");
         }
-        let previousModel: HarnessModelRef | undefined;
-        if (parsed.model !== undefined && parsed.thinkingOptionId !== undefined) {
-          try {
-            const inspected = threadInspectionSchema.parse(
-              await targetHost.request("codexhost/thread/inspect", { threadId: member.threadId }),
-            );
-            previousModel = inspected.effectiveModel;
-          } catch {
-            previousModel = undefined;
-          }
-        }
+        const { model } = parsed;
+        // A nested Peer ID is scoped to its room owner, never to this Host.
+        if (peer && member.hostId)
+          throw new RpcError(
+            "groups/unsupported",
+            "The room owner must configure its remote member.",
+          );
+        const memberHost = member.hostId
+          ? this.remotePeers?.peer(this.requireOnlineRemoteMemberPeer(member.hostId))?.host
+          : targetHost;
+        if (!memberHost) throw new RpcError("remote/offline", "Remote peer is offline.");
         let configuration: HarnessConfigurationState = {};
-        if (parsed.model !== undefined) {
+        if (model !== undefined) {
           configuration = mergeMemberConfigurationState(
             configuration,
             harnessConfigurationStateSchema.parse(
-              await targetHost.request("codexhost/thread/model/select", {
+              await memberHost.request("codexhost/thread/model/select", {
                 threadId: member.threadId,
-                model: parsed.model,
+                model,
               }),
             ),
           );
         }
-        const switchedModel =
-          parsed.model !== undefined &&
-          previousModel !== undefined &&
-          !sameHarnessModelRef(previousModel, parsed.model);
-        const modelRejectsThinking =
-          switchedModel &&
-          configuration.availableThinkingOptions !== undefined &&
-          !configuration.availableThinkingOptions.some(
-            (option) => option.id === parsed.thinkingOptionId,
-          );
+        const { thinkingOptionId } = parsed.thinkingOptionId
+          ? await normalizeWebSelection(
+              memberHost,
+              member.harnessId,
+              configuration.effectiveModel ?? model,
+              parsed.thinkingOptionId,
+              { threadId: member.threadId, cwd: member.cwd },
+            )
+          : parsed;
         if (
-          parsed.thinkingOptionId !== undefined &&
-          !modelRejectsThinking &&
-          (parsed.model === undefined ||
-            parsed.thinkingOptionId !== configuration.effectiveThinkingOptionId)
+          thinkingOptionId !== undefined &&
+          (model === undefined || thinkingOptionId !== configuration.effectiveThinkingOptionId)
         ) {
           configuration = mergeMemberConfigurationState(
             configuration,
             harnessConfigurationStateSchema.parse(
-              await targetHost.request("codexhost/thread/thinking/select", {
+              await memberHost.request("codexhost/thread/thinking/select", {
                 threadId: member.threadId,
-                thinkingOptionId: parsed.thinkingOptionId,
+                thinkingOptionId,
               }),
             ),
           );
@@ -1635,7 +1640,7 @@ export class WebGroups {
           configuration = mergeMemberConfigurationState(
             configuration,
             harnessConfigurationStateSchema.parse(
-              await targetHost.request("codexhost/thread/permission-mode/select", {
+              await memberHost.request("codexhost/thread/permission-mode/select", {
                 threadId: member.threadId,
                 permissionModeId: parsed.permissionModeId,
               }),
@@ -1646,6 +1651,7 @@ export class WebGroups {
           roomId: nativeRoomId,
           memberId: member.memberId,
           threadId: member.threadId,
+          ...(member.hostId ? { hostId: member.hostId } : {}),
           configuration,
         });
       }

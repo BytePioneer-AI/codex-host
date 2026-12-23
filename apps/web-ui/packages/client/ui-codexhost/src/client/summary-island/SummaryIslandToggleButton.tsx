@@ -32,7 +32,7 @@ export const SummaryIslandToggleButton = memo(function SummaryIslandToggleButton
   surface = "session",
 }: SummaryIslandToggleButtonProps): ReactNode {
   return (
-    <Tooltip label={label} side="bottom" align="end">
+    <Tooltip label={label} side="bottom" align="end" portal={surface === "group"}>
       <button
         type="button"
         className={clsx(css.toggleBtn, open && css.toggleBtnActive, className)}

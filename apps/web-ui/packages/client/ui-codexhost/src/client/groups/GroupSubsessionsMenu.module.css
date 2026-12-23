@@ -340,14 +340,31 @@
   }
 
   .activePill {
-    height: auto;
+    position: relative;
+    height: 26px;
     min-width: 44px;
-    min-height: 44px;
+    padding: 0 9px 0 8px;
+    touch-action: manipulation;
+  }
+
+  .activePill::after {
+    content: "";
+    position: absolute;
+    inset-block: -9px;
+    inset-inline: 0;
   }
 
   .idleBtn {
-    min-width: 44px;
-    min-height: 44px;
+    position: relative;
+    width: 28px;
+    height: 28px;
+    touch-action: manipulation;
+  }
+
+  .idleBtn::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
   }
 }
 

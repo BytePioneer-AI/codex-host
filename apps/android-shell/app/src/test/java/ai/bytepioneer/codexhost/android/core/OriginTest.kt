@@ -71,4 +71,20 @@ class OriginTest {
         assertFalse(entry.allowsWebRequest("https://ws.chost.dev/", isMainFrame = true, extra))
         assertFalse(entry.allowsWebRequest("https://evil.example/v2/info", isMainFrame = false, extra))
     }
+
+    @Test fun `matchesCookieName restricts HTTPS and accepts instance-scoped HTTP cookies`() {
+        val https = Origin.parse("https://desktop.example:4400")!!
+        val http = Origin.parse("http://127.0.0.1:4400")!!
+
+        assertTrue(https.matchesCookieName("__Host-codexhost_token"))
+        assertFalse(https.matchesCookieName("codexhost_token"))
+        assertFalse(https.matchesCookieName("codexhost_token_0123456789ab"))
+
+        assertTrue(http.matchesCookieName("codexhost_token"))
+        assertTrue(http.matchesCookieName("codexhost_token_0123456789ab"))
+        assertFalse(http.matchesCookieName("__Host-codexhost_token"))
+        assertFalse(http.matchesCookieName("codexhost_token_0123456789AB"))
+        assertFalse(http.matchesCookieName("codexhost_token_0123456789a"))
+        assertFalse(http.matchesCookieName("codexhost_token_0123456789abc"))
+    }
 }

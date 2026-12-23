@@ -161,4 +161,102 @@ describe("installDocumentDropEvents", () => {
     expect(blocked.add).not.toHaveBeenCalled();
     expect(right.add).not.toHaveBeenCalled();
   });
+
+  it("clears the main drop overlay when dragging into Side Chat and dropping with stopPropagation", () => {
+    uninstall();
+    document.body.innerHTML = `
+      <section data-split-pane-id="main">
+        <main data-conversation-content><div id="main-body"></div><div id="main-card"></div></main>
+      </section>
+      <aside data-sidebar-right-panel="push">
+        <div data-side-chat-viewer="sidechat">
+          <div id="side-transcript"></div>
+          <div id="side-composer" data-side-chat-composer="reply"></div>
+        </div>
+      </aside>`;
+    const main = mount(document.getElementById("main-card")!);
+    const mainBody = document.getElementById("main-body")!;
+    const sideTranscript = document.getElementById("side-transcript")!;
+    const sideComposer = document.getElementById("side-composer")!;
+    const sideDrops: File[][] = [];
+
+    // Mirror SideChatComposer's isolated file-drop handlers (preventDefault + stopPropagation).
+    sideComposer.addEventListener("dragenter", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    sideComposer.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    sideComposer.addEventListener("drop", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      sideDrops.push(Array.from((event as DragEvent).dataTransfer!.files));
+    });
+
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+
+    // Entering the main conversation opens the main overlay.
+    mainBody.dispatchEvent(dragEvent("dragenter", ["Files"]));
+    mainBody.dispatchEvent(dragEvent("dragover", ["Files"]));
+    expect(main.state.active).toBe(true);
+
+    // Moving into the Side Chat viewer clears the main overlay and safely refuses non-composer drops.
+    sideTranscript.dispatchEvent(dragEvent("dragenter", ["Files"]));
+    expect(main.state.active).toBe(false);
+    const transcriptOver = dragEvent("dragover", ["Files"]);
+    sideTranscript.dispatchEvent(transcriptOver);
+    expect(transcriptOver.defaultPrevented).toBe(true);
+    expect((transcriptOver as DragEvent).dataTransfer!.dropEffect).toBe("none");
+    const transcriptDrop = dragEvent("drop", ["Files"], [file]);
+    sideTranscript.dispatchEvent(transcriptDrop);
+    expect(transcriptDrop.defaultPrevented).toBe(true);
+    expect(main.add).not.toHaveBeenCalled();
+
+    // Moving directly from main chat onto SideChatComposer clears the main overlay even when
+    // SideChatComposer stops dragenter/dragover/drop propagation.
+    mainBody.dispatchEvent(dragEvent("dragenter", ["Files"]));
+    expect(main.state.active).toBe(true);
+    sideComposer.dispatchEvent(dragEvent("dragenter", ["Files"]));
+    expect(main.state.active).toBe(false);
+    sideComposer.dispatchEvent(dragEvent("dragover", ["Files"]));
+    expect(main.state.active).toBe(false);
+    sideComposer.dispatchEvent(dragEvent("drop", ["Files"], [file]));
+    expect(main.state.active).toBe(false);
+    expect(main.depth.current).toBe(0);
+    expect(main.add).not.toHaveBeenCalled();
+    expect(sideDrops).toEqual([[file]]);
+
+    // Subsequent drops on the main conversation still work normally.
+    mainBody.dispatchEvent(dragEvent("dragenter", ["Files"]));
+    expect(main.state.active).toBe(true);
+    mainBody.dispatchEvent(dragEvent("drop", ["Files"], [file]));
+    expect(main.state.active).toBe(false);
+    expect(main.add).toHaveBeenCalledWith([file], new Map());
+  });
+
+  it("resets an active drop overlay when a local drop handler stops drop propagation", () => {
+    uninstall();
+    document.body.innerHTML = `
+      <section data-split-pane-id="main">
+        <main data-conversation-content><div id="main-body"></div><div id="main-card"></div></main>
+      </section>
+      <div id="custom-drop-zone"></div>`;
+    const main = mount(document.getElementById("main-card")!);
+    const mainBody = document.getElementById("main-body")!;
+    const customZone = document.getElementById("custom-drop-zone")!;
+
+    customZone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+
+    mainBody.dispatchEvent(dragEvent("dragenter", ["Files"]));
+    expect(main.state.active).toBe(true);
+    customZone.dispatchEvent(dragEvent("drop", ["Files"], [new File(["x"], "clip.png")]));
+    expect(main.state.active).toBe(false);
+    expect(main.depth.current).toBe(0);
+    expect(main.add).not.toHaveBeenCalled();
+  });
 });

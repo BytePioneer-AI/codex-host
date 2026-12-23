@@ -727,4 +727,272 @@ describe("delegation mention roles section and selection", () => {
       mentions: [{ roleSlug: "reviewer", label: "代码审查员" }],
     });
   });
+
+  it("isolates qoder and qoder-cn chip CSS selectors, dismisses on Shift+Tab, and supports 3-level Model/Thinking drill-down with retry", async () => {
+    const setup = setupEditor("#cla");
+    const inspectTarget = vi.fn();
+    let failOnce = true;
+    inspectTarget.mockImplementation(
+      async (
+        _editor: HTMLElement,
+        target: { agent: string },
+        opts?: { readonly refresh?: boolean },
+      ) => {
+        if (failOnce) {
+          failOnce = false;
+          return {
+            harnessId: target.agent,
+            status: "error" as const,
+            error: { code: "unavailable", message: "timed out", retryable: true },
+          };
+        }
+        expect(opts?.refresh).toBe(true);
+        return {
+          harnessId: target.agent,
+          status: "ready" as const,
+          capabilities: { configuration: { selectModel: true, selectThinkingOption: true } },
+          catalog: {
+            defaultModel: { id: "claude-opus-4-6" },
+            defaultThinkingOptionId: "high",
+            thinkingOptions: [
+              { id: "high", label: "High" },
+              { id: "xhigh", label: "Extra High" },
+            ],
+            models: [
+              {
+                ref: { id: "claude-opus-4-6" },
+                label: "Opus 5.5",
+                fastModel: { id: "claude-opus-4-6", serviceTier: "priority" as const },
+                supportedThinkingOptionIds: ["high", "xhigh"],
+              },
+              {
+                ref: { id: "ollama/qwen2.5:32b" },
+                label: "Qwen 2.5 32B",
+                supportedThinkingOptionIds: [],
+              },
+            ],
+          },
+        };
+      },
+    );
+
+    const targets = [
+      {
+        agent: "qoder" as const,
+        label: "Qoder",
+        plugin: { icon: "data:image/png;base64,AA==" } as never,
+      },
+      {
+        agent: "qoder-cn" as const,
+        label: "Qoder CN",
+        plugin: { icon: "data:image/png;base64,BB==" } as never,
+      },
+      {
+        agent: "claude-code" as const,
+        label: "Claude Code",
+        plugin: { icon: "data:image/png;base64,CC==" } as never,
+      },
+    ];
+    const menu = installRendererDelegationMention(document, {
+      readTargets: () => targets,
+      inspectTarget,
+      readTargetScopeKey: () => "local\0thread:t-1",
+      isComposerEditor: () => true,
+      readLocale: () => "en",
+      anchorForEditor: () => setup.element,
+      readCommands: () => null,
+    });
+    disposers.push(() => menu.dispose());
+
+    // 1. Opening `#cla` does NOT pre-inspect any Harness; chip CSS uses delimiter-anchored prefix.
+    setup.element.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(inspectTarget).not.toHaveBeenCalled();
+
+    const styleEl = document.querySelector<HTMLStyleElement>(DELEGATION_MENTION_STYLE_SELECTOR);
+    expect(styleEl?.textContent).toContain(
+      '[agent-mention-path="subagent://codexhost.qoder"]::before,[agent-mention-path^="subagent://codexhost.qoder/"]::before',
+    );
+    expect(styleEl?.textContent).not.toContain(
+      '[agent-mention-path^="subagent://codexhost.qoder"]',
+    );
+    expect(styleEl?.textContent).toContain(
+      '[agent-mention-path="subagent://codexhost.qoder-cn"]::before,[agent-mention-path^="subagent://codexhost.qoder-cn/"]::before',
+    );
+
+    // 2. Shift+Tab closes the menu cleanly without picking or drilling.
+    const menuEl = document.querySelector<HTMLElement>(DELEGATION_MENTION_MENU_SELECTOR)!;
+    expect(menuEl.style.display).toBe("flex");
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true }),
+    );
+    expect(menuEl.style.display).toBe("none");
+    expect(inspectTarget).not.toHaveBeenCalled();
+
+    // 3. Re-open and press ArrowRight to drill into Claude Code -> clears `#cla` to `#` and inspects on demand.
+    setup.element.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(menuEl.style.display).toBe("flex");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true }));
+    expect(inspectTarget).toHaveBeenCalledTimes(1);
+    expect(setup.node.data).toBe("#");
+
+    // Wait for first (failed) inspect promise -> shows Retry row.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    menu.refresh();
+    const afterFailOptions = [...menuEl.querySelectorAll<HTMLElement>('[role="option"]')].map(
+      (el) => el.textContent ?? "",
+    );
+    expect(afterFailOptions.some((text) => text.includes("Retry model catalog"))).toBe(true);
+
+    // 4. Move to Retry row and press Enter -> inspects with refresh: true and renders models.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    menu.refresh();
+    expect(inspectTarget).toHaveBeenCalledTimes(2);
+    const modelRefs = [...menuEl.querySelectorAll<HTMLElement>("[data-model-ref]")].map((el) =>
+      el.getAttribute("data-model-ref"),
+    );
+    expect(modelRefs).toEqual(["claude-opus-4-6", "claude-opus-4-6~fast", "ollama/qwen2.5:32b"]);
+
+    // 5. Move from Default model -> Opus 5.5 -> ArrowRight enters Thinking -> ArrowLeft steps back -> Tab re-enters -> pick Extra High.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true }));
+    const thinkingIds = [...menuEl.querySelectorAll<HTMLElement>("[data-thinking-id]")].map((el) =>
+      el.getAttribute("data-thinking-id"),
+    );
+    expect(thinkingIds).toEqual(["high", "xhigh"]);
+
+    // ArrowLeft on empty query returns to Model level.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", cancelable: true }));
+    expect(menuEl.querySelectorAll("[data-model-ref]").length).toBe(3);
+
+    // Re-enter Opus 5.5 with Tab, pick Extra High with Enter -> inserts native chip with model & thinking.
+    const { nodeType: finalNodeType, insertMentionNodeInRange: finalInsert } =
+      attachNativeController(setup.element, "#");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(finalInsert).toHaveBeenCalledWith(
+      finalNodeType,
+      {
+        conversationId: null,
+        name: "Claude Code · Opus 5.5 · Extra High",
+        displayName: "Claude Code · Opus 5.5 · Extra High",
+        path: "subagent://codexhost.claude-code/m/claude-opus-4-6/t/xhigh",
+      },
+      0,
+      1,
+      true,
+    );
+  });
+
+  it("scopes model cache by composer scope, skips unobserved activeModel thinking, disambiguates colliding labels, and supports digit-leading drill queries", async () => {
+    const setup = setupEditor("#");
+    let currentScope = "local\0thread:proj-a";
+    const inspectTarget = vi.fn(async (_editor: HTMLElement, target: { agent: string }) => ({
+      harnessId: target.agent,
+      status: "ready" as const,
+      capabilities: { configuration: { selectModel: true, selectThinkingOption: true } },
+      catalog: {
+        thinkingOptionsScope: "activeModel" as const,
+        thinkingOptions: [{ id: "high", label: "High" }],
+        models:
+          currentScope === "local\0thread:proj-a"
+            ? [
+                {
+                  ref: { id: "claude-opus-5-5" },
+                  label: "Opus 5.5",
+                  supportedThinkingOptionIds: ["high"],
+                },
+                {
+                  ref: { id: "claude-sonnet-4-6" },
+                  label: "Sonnet 4.6",
+                  // Omitted supportedThinkingOptionIds under activeModel scope must not drill.
+                },
+                {
+                  ref: { id: "provider-a/m1" },
+                  label: "Model A (1m)",
+                  supportedThinkingOptionIds: [],
+                },
+                {
+                  ref: { id: "provider-b/m2" },
+                  label: "Model A [1m]",
+                  supportedThinkingOptionIds: [],
+                },
+              ]
+            : [
+                {
+                  ref: { id: "project-b/custom-model" },
+                  label: "Project B Model",
+                  supportedThinkingOptionIds: [],
+                },
+              ],
+      },
+    }));
+
+    const menu = installRendererDelegationMention(document, {
+      readTargets: () => [{ agent: "claude-code" as const, label: "Claude Code" }],
+      inspectTarget: inspectTarget as never,
+      readTargetScopeKey: () => currentScope,
+      isComposerEditor: () => true,
+      readLocale: () => "en",
+      anchorForEditor: () => setup.element,
+      readCommands: () => null,
+    });
+    disposers.push(() => menu.dispose());
+
+    const menuEl = document.querySelector<HTMLElement>(DELEGATION_MENTION_MENU_SELECTOR)!;
+
+    // 1. Open and drill into Claude Code on proj-a.
+    setup.element.dispatchEvent(new Event("input", { bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    menu.refresh();
+    expect(inspectTarget).toHaveBeenCalledTimes(1);
+
+    // Unobserved model under activeModel scope has NO drill arrow; Opus 5.5 does.
+    const opusRow = menuEl.querySelector<HTMLElement>('[data-model-ref="claude-opus-5-5"]');
+    const sonnetRow = menuEl.querySelector<HTMLElement>('[data-model-ref="claude-sonnet-4-6"]');
+    expect(opusRow?.querySelector("[data-codexhost-drill]")).not.toBeNull();
+    expect(sonnetRow?.querySelector("[data-codexhost-drill]")).toBeNull();
+
+    // Colliding sanitized labels are disambiguated with their model ref.
+    const modelARow = menuEl.querySelector<HTMLElement>('[data-model-ref="provider-a/m1"]');
+    const modelBRow = menuEl.querySelector<HTMLElement>('[data-model-ref="provider-b/m2"]');
+    expect(modelARow?.textContent).toContain("Model A (1m) · provider-a/m1");
+    expect(modelBRow?.textContent).toContain("Model A [1m] · provider-b/m2");
+
+    // 2. Typing `#5` while drilled filters `Opus 5.5` instead of closing the menu.
+    setup.node.data = "#5";
+    document.getSelection()?.setBaseAndExtent(setup.node, 2, setup.node, 2);
+    setup.element.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(menuEl.style.display).toBe("flex");
+    const filteredRefs = [...menuEl.querySelectorAll<HTMLElement>("[data-model-ref]")].map((el) =>
+      el.getAttribute("data-model-ref"),
+    );
+    expect(filteredRefs).toEqual(["claude-opus-5-5"]);
+
+    // 3. Switching composer scope (proj-a -> proj-b) invalidates active drill state and re-inspects.
+    setup.node.data = "#";
+    document.getSelection()?.setBaseAndExtent(setup.node, 1, setup.node, 1);
+    setup.element.dispatchEvent(new Event("input", { bubbles: true }));
+    currentScope = "local\0thread:proj-b";
+    menu.refresh();
+    // Drill state exited back to root Agents menu on scope switch.
+    expect(menuEl.querySelector("[data-codexhost-breadcrumb]")).toBeNull();
+
+    // Re-drilling in proj-b inspects again instead of serving proj-a's cached catalog.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    menu.refresh();
+    expect(inspectTarget).toHaveBeenCalledTimes(2);
+    const projBRefs = [...menuEl.querySelectorAll<HTMLElement>("[data-model-ref]")].map((el) =>
+      el.getAttribute("data-model-ref"),
+    );
+    expect(projBRefs).toEqual(["project-b/custom-model"]);
+  });
 });

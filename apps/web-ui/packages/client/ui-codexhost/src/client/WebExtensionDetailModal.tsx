@@ -1,17 +1,20 @@
 /** Unified detail modal for installed Host extensions and Marketplace catalog entries. */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
   IconCheckCircleFillRegular,
   IconCloseOutlineRegular,
   IconDownloadOutlineRegular,
   IconRightUpOutlineRegular,
-  IconShieldOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningTriangleOutlineRegular,
   ImageLightbox,
   Modal,
+  SettingsGroup,
+  SettingsRow,
+  SlidingTabs,
   Switch,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   EXTENSION_LIKES_MAX_PER_EXTENSION,
@@ -33,7 +36,6 @@ import {
   backendStateLabel,
   catalogCapabilities,
   categoryLabelForLocale,
-  deriveHostCapabilityBadges,
   derivePlatformBadge,
   formatExtensionCount,
   formatPositiveExtensionCount,
@@ -256,10 +258,28 @@ export function WebExtensionDetailModal({
     };
   }, [open, screenshotSourcesSignature]);
 
+  const item = target?.item;
+  const catalogEntry = target?.catalog;
+  const updateAvailable = hasHostCatalogUpdate(item, catalogEntry);
+
+  const detailTabOptions = useMemo<readonly SlidingTabOption<DetailViewTab>[]>(
+    () => [
+      { value: "overview", label: t("extensions.detailTabOverview") },
+      {
+        value: "changelog",
+        label: (
+          <span className={css.viewTabLabel}>
+            <span>{t("extensions.detailTabChangelog")}</span>
+            {updateAvailable && <span className={css.viewTabDot} aria-hidden="true" />}
+          </span>
+        ),
+      },
+    ],
+    [t, updateAvailable],
+  );
+
   if (!open || target === null) return null;
 
-  const item = target.item;
-  const catalogEntry = target.catalog;
   const validItem = item?.state === "valid" ? item : undefined;
 
   const displayName = item
@@ -280,7 +300,6 @@ export function WebExtensionDetailModal({
 
   const installedVersion = validItem?.manifest.version;
   const catalogVersion = catalogEntry?.version;
-  const updateAvailable = hasHostCatalogUpdate(item, catalogEntry);
   const changelog = catalogEntry?.changelog ?? [];
   const hasChangelog = changelog.length > 0;
   const currentTab: DetailViewTab = hasChangelog ? activeTab : "overview";
@@ -361,7 +380,12 @@ export function WebExtensionDetailModal({
   const platformBadge = derivePlatformBadge(targets, t);
   const platformIncompatible =
     platformBadge !== null && platformBadge.kind !== "both" && platformBadge.kind !== host;
-  const capabilityBadges = deriveHostCapabilityBadges(capabilities, t);
+  const platformNotice =
+    platformBadge && host === "web" && platformBadge.kind === "desktop"
+      ? t("extensions.platform.desktopOnlyNotice")
+      : platformBadge && host === "desktop" && platformBadge.kind === "web"
+        ? t("extensions.platform.webOnlyNotice")
+        : undefined;
 
   const statusBadge = (() => {
     if (!item) return null;
@@ -417,6 +441,22 @@ export function WebExtensionDetailModal({
   );
   const targetBusy = pendingAction !== null;
   const controlsDisabled = targetBusy || globalBusy;
+  const hasUpdatePrimary = Boolean(item && updateAvailable && catalogEntry && validItem);
+
+  const capabilityLabels: string[] = [];
+  if (capabilities?.hasPage) capabilityLabels.push(t("extensions.badge.page"));
+  if (capabilities?.hasWidget) capabilityLabels.push(t("extensions.badge.widget"));
+  if (capabilities?.hasWeb) capabilityLabels.push(t("extensions.capability.webUi"));
+  if (capabilities?.hasDesktop) capabilityLabels.push(t("extensions.capability.desktopUi"));
+  if (capabilities?.hasBackend) {
+    capabilityLabels.push(
+      validItem
+        ? t("extensions.capability.backendWithState", {
+            state: backendStateLabel(validItem.backendState, t),
+          })
+        : t("extensions.capability.backend"),
+    );
+  }
 
   return (
     <Modal open={open} onClose={onClose} title={displayName} headless className={css.dialog}>
@@ -471,40 +511,6 @@ export function WebExtensionDetailModal({
                       <span className={css.updateChip}>{t("extensions.updateAvailable")}</span>
                     ))}
                 </div>
-
-                {platformBadge && (
-                  <div>
-                    <div className={css.platformRow}>
-                      <span>{t("extensions.platform.label")}</span>
-                      <WebExtensionPlatformBadge
-                        badge={platformBadge}
-                        incompatible={platformIncompatible}
-                      />
-                    </div>
-                    {host === "web" && platformBadge.kind === "desktop" && (
-                      <p className={css.platformNotice}>
-                        {t("extensions.platform.desktopOnlyNotice")}
-                      </p>
-                    )}
-                    {host === "desktop" && platformBadge.kind === "web" && (
-                      <p className={css.platformNotice}>{t("extensions.platform.webOnlyNotice")}</p>
-                    )}
-                  </div>
-                )}
-
-                {capabilityBadges.length > 0 && (
-                  <div className={css.capabilityChips}>
-                    {capabilityBadges.map((badge) => (
-                      <span
-                        key={badge.kind}
-                        className={css.capabilityChip}
-                        data-capability={badge.kind}
-                      >
-                        {badge.label}
-                      </span>
-                    ))}
-                  </div>
-                )}
 
                 <div className={css.metaRow}>
                   {author && (
@@ -568,6 +574,10 @@ export function WebExtensionDetailModal({
                     </span>
                   )}
                 </div>
+
+                {platformIncompatible && platformNotice && (
+                  <p className={css.platformNotice}>{platformNotice}</p>
+                )}
               </div>
             </div>
 
@@ -630,24 +640,20 @@ export function WebExtensionDetailModal({
           <div className={css.actionBar}>
             <div className={css.actionGroup}>
               {!isInstalled && catalogEntry && (
-                <>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={controlsDisabled || !canInstall}
-                    aria-busy={pendingAction === "install"}
-                    onClick={() => onInstallMarket(catalogEntry)}
-                  >
-                    {t(
-                      pendingAction === "install" ? "extensions.installing" : "extensions.install",
-                    )}
-                  </Button>
-                </>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={controlsDisabled || !canInstall}
+                  aria-busy={pendingAction === "install"}
+                  onClick={() => onInstallMarket(catalogEntry)}
+                >
+                  {t(pendingAction === "install" ? "extensions.installing" : "extensions.install")}
+                </Button>
               )}
 
               {item && (
                 <>
-                  {updateAvailable && catalogEntry && validItem && (
+                  {hasUpdatePrimary && catalogEntry && validItem && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -665,7 +671,7 @@ export function WebExtensionDetailModal({
 
                   {canOpenPage && validItem && onOpenPage && (
                     <Button
-                      variant="primary"
+                      variant={hasUpdatePrimary ? "outline" : "primary"}
                       size="sm"
                       disabled={controlsDisabled}
                       onClick={() => {
@@ -702,7 +708,9 @@ export function WebExtensionDetailModal({
               )}
 
               {!isInstalled && catalogEntry && catalogEntry.trustTier === "community" && (
-                <span className={css.communityNote}>{t("extensions.communityNotice")}</span>
+                <span className={css.communityNote} title={t("extensions.communityNotice")}>
+                  {t("extensions.communityNotice")}
+                </span>
               )}
 
               {isInstalled &&
@@ -728,7 +736,7 @@ export function WebExtensionDetailModal({
                       )}
                     </Button>
                     <Button
-                      variant="outline"
+                      variant="ghost"
                       size="sm"
                       disabled={controlsDisabled}
                       onClick={() => setConfirmingUninstall(false)}
@@ -738,7 +746,7 @@ export function WebExtensionDetailModal({
                   </div>
                 ) : (
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     className={css.dangerButton}
                     icon={<IconTrashOutlineRegular size={13} />}
@@ -751,33 +759,16 @@ export function WebExtensionDetailModal({
             </div>
 
             {hasChangelog && (
-              <div
+              <SlidingTabs
                 className={css.viewTabs}
-                role="tablist"
+                variant="tray"
+                size="lg"
+                kind="tabs"
                 aria-label={t("extensions.detailTabsLabel")}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={currentTab === "overview"}
-                  className={css.viewTab}
-                  data-detail-tab="overview"
-                  onClick={() => setActiveTab("overview")}
-                >
-                  {t("extensions.detailTabOverview")}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={currentTab === "changelog"}
-                  className={css.viewTab}
-                  data-detail-tab="changelog"
-                  onClick={() => setActiveTab("changelog")}
-                >
-                  <span>{t("extensions.detailTabChangelog")}</span>
-                  {updateAvailable && <span className={css.viewTabDot} aria-hidden="true" />}
-                </button>
-              </div>
+                value={currentTab}
+                options={detailTabOptions}
+                onChange={setActiveTab}
+              />
             )}
           </div>
         </header>
@@ -866,7 +857,7 @@ export function WebExtensionDetailModal({
                 />
               )}
 
-              {/* Safe-subset Markdown details or fallback description */}
+              {/* Safe-subset Markdown details or fallback description directly on modal surface */}
               {rawDetails && (
                 <section className={css.detailsSection}>
                   <WebExtensionMarkdown content={rawDetails} classes={MARKDOWN_CLASSES} />
@@ -875,8 +866,8 @@ export function WebExtensionDetailModal({
 
               {/* Screenshots gallery; clicking a thumbnail opens the floating viewport lightbox */}
               {screenshots.length > 0 && (
-                <section className={css.screenshotsSection}>
-                  <h3 className={css.sectionTitle}>{t("extensions.screenshotsTitle")}</h3>
+                <section className={css.groupSection}>
+                  <h3 className={css.groupTitle}>{t("extensions.screenshotsTitle")}</h3>
                   <div className={css.galleryGrid}>
                     {resolvedScreenshotEntries.map((source, idx) => (
                       <button
@@ -905,45 +896,45 @@ export function WebExtensionDetailModal({
                 </section>
               )}
 
-              {/* Permissions, runtime capabilities, and trust notice */}
-              <section className={css.trustCard}>
-                <div className={css.trustHeader}>
-                  <IconShieldOutlineRegular size={14} />
-                  <h3 className={css.sectionTitle}>{t("extensions.trust.title")}</h3>
-                </div>
-                <p className={css.trustDescription}>{t("extensions.trust.nativeSummary")}</p>
-                <div className={css.capabilityChips}>
-                  {capabilities?.hasPage && (
-                    <span className={css.capabilityChip}>{t("extensions.badge.page")}</span>
-                  )}
-                  {capabilities?.hasWidget && (
-                    <span className={css.capabilityChip}>{t("extensions.badge.widget")}</span>
-                  )}
-                  {capabilities?.hasWeb && (
-                    <span className={css.capabilityChip}>{t("extensions.capability.webUi")}</span>
-                  )}
-                  {capabilities?.hasDesktop && (
-                    <span className={css.capabilityChip}>
-                      {t("extensions.capability.desktopUi")}
-                    </span>
-                  )}
-                  {capabilities?.hasBackend && (
-                    <span className={css.capabilityChip}>
-                      {validItem
-                        ? t("extensions.capability.backendWithState", {
-                            state: backendStateLabel(validItem.backendState, t),
-                          })
-                        : t("extensions.capability.backend")}
-                    </span>
-                  )}
-                </div>
-                {validItem && (
-                  <p className={css.sourceLine}>
-                    ID: <code>{validItem.id}</code>
-                    {" · "}SHA-256: <code>{validItem.digest.slice(0, 12)}…</code>
-                  </p>
+              {/* Permissions, platform, and source metadata organized via SettingsGroup / SettingsRow */}
+              <SettingsGroup
+                title={t("extensions.trust.title")}
+                description={t("extensions.trust.nativeSummary")}
+              >
+                {platformBadge && (
+                  <SettingsRow
+                    title={t("extensions.platform.label")}
+                    description={platformNotice}
+                    control={
+                      <WebExtensionPlatformBadge
+                        badge={platformBadge}
+                        incompatible={platformIncompatible}
+                      />
+                    }
+                  />
                 )}
-              </section>
+                {capabilityLabels.length > 0 && (
+                  <SettingsRow layout="vertical" title={t("extensions.filter.label")}>
+                    <div className={css.capabilityChips}>
+                      {capabilityLabels.map((label) => (
+                        <span key={label} className={css.capabilityChip}>
+                          {label}
+                        </span>
+                      ))}
+                    </div>
+                  </SettingsRow>
+                )}
+                {validItem && (
+                  <SettingsRow
+                    title={validItem.id}
+                    description={
+                      <span className={css.sourceLine}>
+                        SHA-256: <code>{validItem.digest.slice(0, 12)}…</code>
+                      </span>
+                    }
+                  />
+                )}
+              </SettingsGroup>
             </>
           )}
         </div>

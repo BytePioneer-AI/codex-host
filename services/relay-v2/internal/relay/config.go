@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"net/url"
 	"path"
 	"strings"
@@ -20,6 +21,7 @@ type Config struct {
 	Open              bool
 	PublicURL         string
 	CDNBaseURL        string
+	NodesFile         string
 	WebDir            string
 	EmbeddedWebFS     fs.FS
 	TLSCert           string
@@ -31,6 +33,12 @@ type Config struct {
 	MaxConns          int
 	MaxClientsPerHost int
 	MaxStandbyPerHost int
+
+	// Soft capacity thresholds for load-aware multi-node routing (0 = disabled).
+	// Reaching a soft threshold marks GET /healthz JSON as accepting=false so new
+	// admissions overflow to other nodes without disconnecting active sessions.
+	SoftMaxConns     int
+	SoftBandwidthBps int64
 
 	// Traffic protection defaults (0 = unlimited).
 	MonthlyQuotaBytes int64
@@ -44,6 +52,19 @@ type Config struct {
 	AdminHostStats bool
 	StatusPath     string
 	StatusToken    string
+
+	// APNs push gateway options. Enabled when APNSKeyPath, APNSKeyID, and APNSTeamID are all non-empty.
+	APNSKeyPath      string
+	APNSKeyID        string
+	APNSTeamID       string
+	APNSTopic        string
+	APNSAllowSandbox bool
+	APNSAuthToken    string
+
+	// Optional APNs transport overrides for deterministic tests.
+	APNSProductionBaseURL string
+	APNSSandboxBaseURL    string
+	APNSHTTPClient        *http.Client
 
 	// Timing parameters; zero values default to protocol specifications.
 	RegisterTimeout    time.Duration
@@ -71,6 +92,8 @@ func DefaultConfig() Config {
 		MaxClientsPerHost:  DefaultMaxClientsHost,
 		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
 		BillingDay:         DefaultBillingDay,
+		APNSTopic:          DefaultAPNSTopic,
+		APNSAllowSandbox:   true,
 		RegisterTimeout:    10 * time.Second,
 		HeartbeatInterval:  25 * time.Second,
 		PairTimeout:        10 * time.Second,
@@ -125,6 +148,9 @@ func (c *Config) normalize() {
 	}
 	if c.BillingDay == 0 {
 		c.BillingDay = DefaultBillingDay
+	}
+	if strings.TrimSpace(c.APNSTopic) == "" {
+		c.APNSTopic = DefaultAPNSTopic
 	}
 }
 

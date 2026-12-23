@@ -32,6 +32,7 @@ const (
 	MinBillingDay            = 1
 	MaxBillingDay            = 28
 	AccessKeyPrefix          = "chrv2_"
+	DefaultAPNSTopic         = "ai.bytepioneer.codexhost.ios"
 )
 
 // InfoResponse is returned by GET /v2/info.
@@ -44,6 +45,17 @@ type InfoResponse struct {
 	Regions           []string `json:"regions"`
 	QuotaDraining     bool     `json:"quotaDraining,omitempty"`
 	QuotaExceeded     bool     `json:"quotaExceeded,omitempty"`
+	APNSPushSupported bool     `json:"apnsPushSupported,omitempty"`
+}
+
+// HealthzResponse is returned by GET /healthz when JSON is requested via Accept or ?format=json.
+type HealthzResponse struct {
+	OK          bool    `json:"ok"`
+	Accepting   bool    `json:"accepting"`
+	Load        float64 `json:"load"`
+	ActiveConns int64   `json:"activeConns"`
+	Capacity    int64   `json:"capacity"`
+	Reason      string  `json:"reason,omitempty"`
 }
 
 // ChallengeMessage is sent by the relay on /v2/host immediately after upgrade.
@@ -69,6 +81,8 @@ type RegisteredMessage struct {
 	HostID              string `json:"hostId"`
 	HeartbeatIntervalMs int64  `json:"heartbeatIntervalMs"`
 	StandbyPoolSize     int    `json:"standbyPoolSize,omitempty"`
+	QuotaDraining       bool   `json:"quotaDraining,omitempty"`
+	QuotaExceeded       bool   `json:"quotaExceeded,omitempty"`
 }
 
 // StandbyAuthMessage authenticates a pre-warmed standby socket on /v2/standby/{hostId}.

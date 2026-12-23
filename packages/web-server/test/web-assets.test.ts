@@ -867,7 +867,31 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(cdnMarked.reloadCount, 1);
 
-  // 6. Shells with native recovery skip the web watchdog completely.
+  // 6. Android host switcher bridge adds a Switch computer button to the boot recovery overlay.
+  let switchedHost = 0;
+  const androidSession = new Map<string, string>([["codexhost.boot.recovery.v1", "1"]]);
+  const androidHarness = runHarness({
+    sessionData: androidSession,
+    desktopGlobals: {
+      __codexhostAndroidHostSwitcher: {
+        openHostSwitcher: () => {
+          switchedHost += 1;
+        },
+      },
+    },
+  });
+  androidHarness.emitScriptError("./assets/index-stale.js");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const androidOverlay = findById(androidHarness.documentElement, "codexhost-boot-recovery");
+  assert.ok(androidOverlay);
+  const switchButton = androidOverlay.children[0]?.children.find(
+    (child) => child.attrs.get("data-boot-recovery-action") === "switch-host",
+  );
+  assert.ok(switchButton, "Android WebView overlay must expose a Switch computer action");
+  for (const click of switchButton.listeners.get("click") ?? []) click();
+  assert.equal(switchedHost, 1);
+
+  // 7. Shells with native recovery skip the web watchdog completely.
   for (const desktopGlobals of [
     { dshDesktop: {} },
     { dshDesktopBoot: {} },
@@ -876,4 +900,51 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
     const desktop = runHarness({ desktopGlobals });
     assert.equal(desktop.winListenerCount, 0);
   }
+});
+
+it("stamps data-dsh-os for Windows without setting data-platform in the inline boot theme script", (t) => {
+  const { options } = fixture(t);
+  const html = new WebAssets(options).index().body.toString("utf8");
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)].map(
+    (match) => match[1] ?? "",
+  );
+  const themeScript = scripts.find((scriptText) => scriptText.includes("data-dsh-os"));
+  assert.ok(themeScript, "rendered index.html must include the inline theme script");
+
+  const runForNavigator = (navigator: Record<string, unknown>): Map<string, string> => {
+    const attrs = new Map<string, string>();
+    runInNewContext(themeScript, {
+      localStorage: { getItem: () => null },
+      navigator,
+      document: {
+        documentElement: {
+          dataset: {},
+          style: { setProperty() {} },
+          hasAttribute: (name: string) => attrs.has(name),
+          setAttribute: (name: string, value: string) => {
+            attrs.set(name, value);
+          },
+        },
+        body: {
+          toggleAttribute() {},
+          style: { setProperty() {} },
+        },
+      },
+    });
+    return attrs;
+  };
+
+  const darwinAttrs = runForNavigator({
+    platform: "darwin",
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+  });
+  assert.equal(darwinAttrs.get("data-dsh-os"), undefined);
+  assert.equal(darwinAttrs.get("data-platform"), undefined);
+
+  const windowsAttrs = runForNavigator({
+    platform: "Win32",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+  });
+  assert.equal(windowsAttrs.get("data-dsh-os"), "win32");
+  assert.equal(windowsAttrs.get("data-platform"), undefined);
 });

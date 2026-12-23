@@ -51,6 +51,7 @@ import {
 } from "./codex-question.js";
 import { inferredFinalAnswer } from "./final-answer-phase.js";
 import { createAgentMedia, projectAgentMessageMedia } from "./codex-agent-media.js";
+import { applyCompactionSnapshotState } from "./context-compaction-projection.js";
 
 export type ProjectableHostEvent =
   | TurnStartedEvent
@@ -92,7 +93,6 @@ interface ProjectedItem {
   outcome: HostItemOutcome | null;
   /** Incremental O(N) reasoning summary projector for active reasoning Items. */
   reasoningStream?: IncrementalReasoningSummary;
-  streamedCommandOutput: boolean;
   wireStarted: boolean;
   /** Holds its place in the Turn's Item order before its wire Item starts. */
   orderReserved?: boolean;
@@ -589,7 +589,6 @@ function projectItem(
   item: HostItem,
   outcome: HostItemOutcome | null,
   defaultCwd: string,
-  includeCommandOutput = true,
   senderThreadId?: string,
 ): JsonObject {
   switch (item.type) {
@@ -620,7 +619,7 @@ function projectItem(
         source: "agent",
         status: itemStatus(outcome),
         commandActions: [],
-        aggregatedOutput: includeCommandOutput ? (item.output ?? null) : null,
+        aggregatedOutput: item.output ?? null,
         exitCode: item.exitCode ?? null,
         durationMs: item.durationMs ?? null,
       };
@@ -636,7 +635,7 @@ function projectItem(
           source: "agent",
           status: itemStatus(outcome),
           commandActions: [],
-          aggregatedOutput: includeCommandOutput ? toolOutputText(item) : null,
+          aggregatedOutput: toolOutputText(item),
           exitCode: null,
           durationMs: item.durationMs ?? null,
         };
@@ -803,12 +802,12 @@ export function projectHistoricalTurn(
     const mediaItem = item.type === "agentMessage" ? projectAgentMessageMedia(item, cwd) : item;
     return item.type === "reasoning"
       ? [
-          projectItem(item, outcome, cwd, true, input.threadId ?? ""),
+          projectItem(item, outcome, cwd, input.threadId ?? ""),
           projectReasoningTranscriptItem(item, outcome, cwd),
         ]
       : [
           {
-            ...projectItem(mediaItem, outcome, cwd, true, input.threadId ?? ""),
+            ...projectItem(mediaItem, outcome, cwd, input.threadId ?? ""),
             ...(item.type === "agentMessage" &&
             mediaItem.type === "agentMessage" &&
             mediaItem.text !== item.text
@@ -868,7 +867,7 @@ export function projectHistoricalTurn(
     codexhostFileOperations: projectFileOperations(
       snapshot.items,
       turn.items,
-      ({ item, outcome }) => projectItem(item, outcome, cwd, true, input.threadId ?? ""),
+      ({ item, outcome }) => projectItem(item, outcome, cwd, input.threadId ?? ""),
     ),
   };
 }
@@ -1054,7 +1053,6 @@ export class CodexTurnProjector {
           isFileSummary ? this.#fileSummary() : projected.item,
           null,
           this.#cwd,
-          true,
           this.#threadId,
         ),
       );
@@ -1149,18 +1147,13 @@ export class CodexTurnProjector {
             itemId === this.#fileItemId ? this.#fileSummary() : projected.item,
             projected.outcome,
           );
-          // Desktop's compaction wire Item has no status; snapshot clients need
-          // its own outcome even while the containing Turn continues.
-          if (projected.item.type === "contextCompaction") {
-            item.status =
-              projected.outcome?.status === "cancelled"
-                ? "interrupted"
-                : itemStatus(projected.outcome);
-            if (projected.outcome?.status === "failed")
-              item.error = { message: projected.outcome.error.message };
-            if (projected.outcome?.status === "cancelled" && projected.outcome.reason)
-              item.error = { message: projected.outcome.reason };
-          }
+          if (projected.item.type === "contextCompaction")
+            applyCompactionSnapshotState(
+              item,
+              projected.item,
+              projected.outcome,
+              itemStatus(projected.outcome),
+            );
           return [item];
         }),
       ],
@@ -1170,7 +1163,7 @@ export class CodexTurnProjector {
       codexhostFileOperations: projectFileOperations(
         [...this.#items.values()],
         turn.items,
-        ({ item, outcome }) => projectItem(item, outcome, this.#cwd, true, this.#threadId),
+        ({ item, outcome }) => projectItem(item, outcome, this.#cwd, this.#threadId),
       ),
     };
   }
@@ -1402,7 +1395,6 @@ export class CodexTurnProjector {
         : {}),
       outcome: null,
       ...(reasoningStream ? { reasoningStream } : {}),
-      streamedCommandOutput: false,
       wireStarted: false,
       startedAtMs,
     };
@@ -1498,7 +1490,6 @@ export class CodexTurnProjector {
         );
       }
     } else if (event.update.type === "output.append") {
-      projected.streamedCommandOutput = true;
       messages.push({
         method: "item/commandExecution/outputDelta",
         emittedAtMs,
@@ -1517,7 +1508,6 @@ export class CodexTurnProjector {
             previous.type === "toolExecution" ? (toolOutputText(previous) ?? "") : "";
           const delta = text.startsWith(previousText) ? text.slice(previousText.length) : text;
           if (delta.length > 0) {
-            projected.streamedCommandOutput = true;
             messages.push({
               method: "item/commandExecution/outputDelta",
               emittedAtMs,
@@ -1541,7 +1531,7 @@ export class CodexTurnProjector {
           threadId: this.#threadId,
           turnId: this.#turnId,
           startedAtMs: projected.startedAtMs ?? emittedAtMs,
-          item: projectItem(next, null, this.#cwd, true, this.#threadId),
+          item: projectItem(next, null, this.#cwd, this.#threadId),
         },
       });
     }
@@ -1584,7 +1574,23 @@ export class CodexTurnProjector {
       }
       mediaMessages.push(this.#agentDelta(projected.item.itemId, delta, emittedAtMs));
     }
+    const previous = projected.item;
     projected.item = { ...event.snapshot.item };
+    if (
+      projected.item.type === "commandExecution" &&
+      projected.item.output === undefined &&
+      previous.type === "commandExecution" &&
+      previous.output !== undefined
+    ) {
+      projected.item = { ...projected.item, output: previous.output };
+    } else if (
+      projected.item.type === "toolExecution" &&
+      projected.item.output === undefined &&
+      previous.type === "toolExecution" &&
+      previous.output !== undefined
+    ) {
+      projected.item = { ...projected.item, output: previous.output };
+    }
     if (projected.item.type === "agentMessage" && this.#background.has(projected.item.itemId)) {
       projected.media = createAgentMedia(projected.item.text, this.#cwd);
       projected.media.flush();
@@ -1661,7 +1667,9 @@ export class CodexTurnProjector {
       completedItem(
         projected.item.type === "reasoning" && projected.reasoningStream
           ? projectReasoningPreview(projected.item.itemId, projected.reasoningStream.parts())
-          : this.#projectItem(projected.item, projected.outcome, !projected.streamedCommandOutput),
+          : // Codex Desktop replaces the Item on item/completed (and may defer collapsed live deltas),
+            // so always include final aggregatedOutput even after outputDelta notifications.
+            this.#projectItem(projected.item, projected.outcome),
       ),
     ];
     if (projected.item.type === "reasoning") {
@@ -1867,22 +1875,18 @@ export class CodexTurnProjector {
         startedAtMs,
         item:
           item.type === "agentMessage"
-            ? projectItem(item, null, this.#cwd, true, this.#threadId)
+            ? projectItem(item, null, this.#cwd, this.#threadId)
             : this.#projectItem(item, null),
       },
     };
   }
 
-  #projectItem(
-    item: HostItem,
-    outcome: HostItemOutcome | null = null,
-    includeCommandOutput = true,
-  ): JsonObject {
+  #projectItem(item: HostItem, outcome: HostItemOutcome | null = null): JsonObject {
     if (item.type === "userMessage")
       return projectUserMessage(item, this.#userMessageClientIds.get(item.itemId) ?? null);
     const mediaItem = this.#mediaItem(item);
     return {
-      ...projectItem(mediaItem, outcome, this.#cwd, includeCommandOutput, this.#threadId),
+      ...projectItem(mediaItem, outcome, this.#cwd, this.#threadId),
       ...(item.type === "agentMessage" &&
       mediaItem.type === "agentMessage" &&
       mediaItem.text !== item.text

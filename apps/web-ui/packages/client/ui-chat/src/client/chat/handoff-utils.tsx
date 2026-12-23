@@ -1,7 +1,7 @@
-import { ArrowLeftRight } from "lucide-react";
 import {
   harnessIconSources,
   IconDataOutlineRegular,
+  IconSwapOutlineMedium,
   RemotePluginIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 
@@ -44,8 +44,8 @@ function sanitizeHandoffModelLabel(
 }
 
 /** Opposing horizontal arrows glyph (`⇄`) used for context handoff controls and dividers. */
-export function HandoffSwapIcon({ size = 15, className }: { size?: number; className?: string }) {
-  return <ArrowLeftRight size={size} strokeWidth={1.7} className={className} aria-hidden="true" />;
+export function HandoffSwapIcon({ size = 16, className }: { size?: number; className?: string }) {
+  return <IconSwapOutlineMedium size={size} className={className} />;
 }
 
 /** Harness icon rendered from local/remote plugin assets with native Codex handling. */

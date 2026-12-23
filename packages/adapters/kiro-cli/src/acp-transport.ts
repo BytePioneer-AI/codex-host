@@ -56,6 +56,18 @@ export class KiroTransportError extends Error {
   }
 }
 
+export interface KiroRateLimitInfo {
+  message?: string | undefined;
+  resetsAt?: string | undefined;
+  retryAfterMs?: number | undefined;
+  reason?: string | undefined;
+}
+
+export const KIRO_ACP_CLIENT_INFO = {
+  name: "codexhost",
+  version: "1",
+} as const;
+
 export type KiroTransportEvent =
   | {
       type: "user.text";
@@ -101,6 +113,11 @@ export type KiroTransportEvent =
     }
   | { type: "usage"; update: SessionUpdate; metadata?: Record<string, unknown> | undefined }
   | {
+      type: "error.rate_limit";
+      info: KiroRateLimitInfo;
+      metadata?: Record<string, unknown> | undefined;
+    }
+  | {
       type: "compaction.completed";
       outcome: "succeeded" | "failed";
       metadata?: Record<string, unknown> | undefined;
@@ -120,6 +137,10 @@ export interface KiroAcpTransportOptions {
   closeTimeoutMs?: number | undefined;
   onFault?: ((error: KiroTransportError) => void) | undefined;
   onUsage?: ((event: Extract<KiroTransportEvent, { type: "usage" }>) => void) | undefined;
+  onTitle?: ((title: string) => void) | undefined;
+  onConfigOptions?: ((configOptions: unknown[]) => void) | undefined;
+  onModeUpdate?: ((modeId: string) => void) | undefined;
+  onRateLimit?: ((info: KiroRateLimitInfo) => void) | undefined;
 }
 
 export interface KiroForkOpenInput {
@@ -182,19 +203,68 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isAuthErrorText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("auth_required") ||
+    lower.includes("authentication") ||
+    lower.includes("not logged in") ||
+    lower.includes("not log in") ||
+    lower.includes("sign in") ||
+    lower.includes("unauthorized")
+  );
+}
+
+export function isUnauthenticatedInitialize(
+  initialize: InitializeResponse,
+  stderrTail = "",
+): boolean {
+  if (initialize.agentCapabilities?.loadSession === false) return true;
+  if (
+    Array.isArray(initialize.authMethods) &&
+    initialize.authMethods.some((method) => isRecord(method) && method.id === "kiro-login")
+  ) {
+    return true;
+  }
+  return stderrTail.length > 0 && isAuthErrorText(stderrTail);
+}
+
+function parseRateLimitInfo(params: Record<string, unknown>): KiroRateLimitInfo {
+  const message =
+    typeof params.message === "string" && params.message.trim()
+      ? params.message.trim()
+      : typeof params.error === "string" && params.error.trim()
+        ? params.error.trim()
+        : undefined;
+  const reason =
+    typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+  const retryAfterMs =
+    typeof params.retryAfterMs === "number" && Number.isFinite(params.retryAfterMs)
+      ? params.retryAfterMs
+      : typeof params.retryAfter === "number" && Number.isFinite(params.retryAfter)
+        ? params.retryAfter * 1_000
+        : undefined;
+  let resetsAt: string | undefined;
+  if (typeof params.resetsAt === "string" && params.resetsAt.trim()) {
+    resetsAt = params.resetsAt.trim();
+  } else if (typeof params.resetAt === "string" && params.resetAt.trim()) {
+    resetsAt = params.resetAt.trim();
+  } else if (retryAfterMs !== undefined && retryAfterMs > 0) {
+    resetsAt = new Date(Date.now() + retryAfterMs).toISOString();
+  }
+  return {
+    ...(message ? { message } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
 function classifyStartupError(error: unknown, stderr = ""): KiroTransportError {
   if (error instanceof KiroExecutableError) {
     return new KiroTransportError("notInstalled", error.message, { cause: error });
   }
-  const text = `${errorText(error)}\n${stderr}`.toLowerCase();
-  if (
-    text.includes("auth_required") ||
-    text.includes("authentication") ||
-    text.includes("not logged in") ||
-    text.includes("not log in") ||
-    text.includes("sign in") ||
-    text.includes("unauthorized")
-  ) {
+  if (isAuthErrorText(`${errorText(error)}\n${stderr}`)) {
     return new KiroTransportError(
       "authenticationRequired",
       "Kiro CLI authentication is required (run `kiro-cli login`)",
@@ -248,9 +318,12 @@ function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS
   }
 }
 
-function resolveTransportEnvironment(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
-  if (!overrides) return { ...process.env };
-  const merged: NodeJS.ProcessEnv = { ...process.env };
+export function resolveTransportEnvironment(
+  overrides: NodeJS.ProcessEnv | undefined,
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...base };
+  if (!overrides) return merged;
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) {
       delete merged[key];
@@ -299,6 +372,12 @@ export class KiroAcpTransport {
     if (this.#sessionId) throw new Error("Kiro ACP inspection cannot reuse an open Session");
     try {
       const initialize = await this.#ensureInitialized();
+      if (isUnauthenticatedInitialize(initialize, this.#stderrTail)) {
+        throw new KiroTransportError(
+          "authenticationRequired",
+          "Kiro CLI authentication is required (run `kiro-cli login`)",
+        );
+      }
       const kiro = initialize.agentCapabilities?._meta?.kiro;
       if (
         isRecord(kiro) &&
@@ -359,6 +438,35 @@ export class KiroAcpTransport {
     } catch (error) {
       await this.close().catch(() => undefined);
       throw classifyStartupError(error, this.#stderrTail);
+    }
+  }
+
+  /** Session-free read-only account usage query via `_kiro/account/getUsage`. */
+  async queryAccountUsage(): Promise<unknown> {
+    if (this.#sessionId) {
+      throw new Error("Kiro account usage probe cannot reuse an open Session");
+    }
+    try {
+      const initialize = await this.#ensureInitialized();
+      if (isUnauthenticatedInitialize(initialize, this.#stderrTail)) {
+        throw new KiroTransportError(
+          "authenticationRequired",
+          "Kiro CLI authentication is required (run `kiro-cli login`)",
+        );
+      }
+      const connection = this.#connection;
+      if (!connection) {
+        throw new KiroTransportError("unavailable", "Kiro ACP is unavailable");
+      }
+      return await withTimeout(
+        connection.request("_kiro/account/getUsage", {}),
+        this.#commandTimeoutMs,
+        "Kiro account usage",
+      );
+    } catch (error) {
+      throw classifyStartupError(error, this.#stderrTail);
+    } finally {
+      await this.close().catch(() => undefined);
     }
   }
 
@@ -666,10 +774,22 @@ export class KiroAcpTransport {
     const active: ActivePrompt = { onEvent, onPermission, onQuestion };
     this.#activePrompt = active;
     try {
-      return await connection.prompt({
+      const response = await connection.prompt({
         sessionId: this.#sessionId,
         prompt: [{ type: "text", text }],
       });
+      // Drain same-chunk extension notifications (e.g. `_kiro/error/rate_limit`) that travel
+      // through the ACP SDK's async middleware chain right ahead of a failing prompt reply.
+      const meta = isRecord(response) && isRecord(response._meta) ? response._meta : undefined;
+      const kiroMeta = meta && isRecord(meta.kiro) ? meta.kiro : undefined;
+      if (
+        isRecord(response) &&
+        ((response as { stopReason?: unknown }).stopReason === "error" ||
+          typeof kiroMeta?.failureReason === "string")
+      ) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      return response;
     } finally {
       if (this.#activePrompt === active) this.#activePrompt = null;
     }
@@ -726,7 +846,7 @@ export class KiroAcpTransport {
       ...(this.#options.command ? { command: this.#options.command } : {}),
       environment,
     });
-    const invocation = kiroInvocation(executable);
+    const invocation = kiroInvocation(executable, process.platform, environment);
 
     const child = spawn(invocation.command, invocation.arguments, {
       cwd: this.#options.cwd,
@@ -762,7 +882,7 @@ export class KiroAcpTransport {
           sessionUpdate: (params) => this.#handleUpdate(params),
           requestPermission: (params) => this.#handlePermission(params),
           extMethod: (method, params) => this.#handleExtMethod(method, params),
-          extNotification: () => this.#handleExtNotification(),
+          extNotification: (method, params) => this.#handleExtNotification(method, params),
         }) satisfies Client,
       stream,
     );
@@ -794,7 +914,7 @@ export class KiroAcpTransport {
             },
           },
         },
-        clientInfo: { name: "codexhost", version: "0.1.6" },
+        clientInfo: { ...KIRO_ACP_CLIENT_INFO },
       }),
       this.#commandTimeoutMs,
       "Kiro ACP initialize",
@@ -829,6 +949,20 @@ export class KiroAcpTransport {
     }
     for (const listener of this.#configUpdates) listener.update(params);
     const update = params.update;
+    const matchesSession = !this.#sessionId || params.sessionId === this.#sessionId;
+    if (update.sessionUpdate === "config_option_update") {
+      if (this.#replay === null && matchesSession && Array.isArray(update.configOptions)) {
+        this.#options.onConfigOptions?.(update.configOptions);
+      }
+      return;
+    }
+    if (update.sessionUpdate === "current_mode_update") {
+      const modeId = (update as { currentModeId?: unknown }).currentModeId;
+      if (this.#replay === null && matchesSession && typeof modeId === "string" && modeId.trim()) {
+        this.#options.onModeUpdate?.(modeId.trim());
+      }
+      return;
+    }
     const meta =
       isRecord(update) && isRecord((update as Record<string, unknown>)._meta)
         ? ((update as Record<string, unknown>)._meta as Record<string, unknown>)
@@ -851,6 +985,21 @@ export class KiroAcpTransport {
                 ? kiroMeta.messageId
                 : undefined,
           metadata: { isReplay },
+        };
+      }
+    } else if (update.sessionUpdate === "agent_thought_chunk") {
+      const text = update.content?.type === "text" ? update.content.text : "";
+      if (text) {
+        event = {
+          type: "agent.thought",
+          text,
+          messageId:
+            typeof kiroMeta?.replayId === "string"
+              ? kiroMeta.replayId
+              : typeof kiroMeta?.messageId === "string"
+                ? kiroMeta.messageId
+                : undefined,
+          metadata: meta,
         };
       }
     } else if (update.sessionUpdate === "user_message_chunk") {
@@ -887,6 +1036,15 @@ export class KiroAcpTransport {
         metadata: meta,
       };
     } else if (update.sessionUpdate === "session_info_update") {
+      const rawTitle = (update as { title?: unknown }).title ?? kiroMeta?.title;
+      if (
+        this.#replay === null &&
+        matchesSession &&
+        typeof rawTitle === "string" &&
+        rawTitle.trim()
+      ) {
+        this.#options.onTitle?.(rawTitle.trim());
+      }
       if (kiroMeta?.kind === "summarization_completed") {
         const summarization = isRecord(kiroMeta.summarization)
           ? (kiroMeta.summarization as Record<string, unknown>)
@@ -939,8 +1097,18 @@ export class KiroAcpTransport {
     throw new Error(`Unsupported Kiro client extension method: ${method}`);
   }
 
-  async #handleExtNotification(): Promise<void> {
-    // Ignored extension notifications
+  async #handleExtNotification(method: string, params: Record<string, unknown>): Promise<void> {
+    if (method === "_kiro/error/rate_limit") {
+      const info = parseRateLimitInfo(isRecord(params) ? params : {});
+      this.#options.onRateLimit?.(info);
+      if (this.#activePrompt) {
+        this.#activePrompt.onEvent({
+          type: "error.rate_limit",
+          info,
+          metadata: isRecord(params) ? params : undefined,
+        });
+      }
+    }
   }
 
   #fault(error: KiroTransportError): void {

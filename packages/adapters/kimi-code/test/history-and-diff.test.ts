@@ -108,6 +108,45 @@ describe("Kimi Code History & Diff", () => {
         /outside KIMI_CODE_HOME/,
       );
     });
+
+    it("rejects sessionDir equal to KIMI_CODE_HOME itself", async () => {
+      const sessionId = "root-session";
+      const indexContent =
+        JSON.stringify({
+          sessionId,
+          sessionDir: tempDir,
+        }) + "\n";
+      await writeFile(path.join(tempDir, "session_index.jsonl"), indexContent, "utf8");
+      await writeFile(
+        path.join(tempDir, "state.json"),
+        JSON.stringify({ id: sessionId, version: 2 }),
+        "utf8",
+      );
+
+      await expect(locateKimiSession(sessionId, { kimiCodeHome: tempDir })).rejects.toThrow(
+        /outside KIMI_CODE_HOME/,
+      );
+    });
+
+    it("allows ..-prefixed session directories inside KIMI_CODE_HOME", async () => {
+      const sessionId = "dotdot-session";
+      const sessionDir = path.join(tempDir, "..session");
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(
+        path.join(tempDir, "session_index.jsonl"),
+        JSON.stringify({ sessionId, sessionDir }) + "\n",
+        "utf8",
+      );
+      await writeFile(
+        path.join(sessionDir, "state.json"),
+        JSON.stringify({ id: sessionId, version: 2 }),
+        "utf8",
+      );
+
+      const located = await locateKimiSession(sessionId, { kimiCodeHome: tempDir });
+      expect(located?.sessionDir).toBe(sessionDir);
+      expect(located?.state.id).toBe(sessionId);
+    });
   });
 
   describe("parseKimiWireLog", () => {

@@ -1280,3 +1280,61 @@ it("preserves sidebar identity and tree display projections as cached across rec
     await manager.dispose();
   }
 });
+
+it("advances updatedAt monotonically on handleSessionAdded even after sequenced sessionListMetadata is seeded", async () => {
+  const sessionId = SessionId("previously-opened");
+  const list = vi.fn(async () => ok([{ ...row(sessionId), updatedAt: 1000 }]));
+  const manager = new SessionManager({ session: { list } } as unknown as SessionRemotes);
+
+  await manager.refreshList();
+  // Opening the session seeds a sequenced sessionListMetadata projection, so later
+  // cached list blocks from api-session/added cannot overwrite it.
+  manager.handleControlFrame({
+    type: "baseline",
+    value: {
+      projections: {
+        [sessionId]: {
+          asOfSeq: 5,
+          values: {
+            sessionListMetadata: { blank: false, lastPromptAt: 1000 },
+          },
+        },
+      },
+    },
+  } as Parameters<SessionManager["handleControlFrame"]>[0]);
+
+  const notifications = vi.fn();
+  const unsubscribe = manager.subscribe(notifications);
+  const flushMicrotasks = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  try {
+    // Newer background catalog update must advance updatedAt and notify subscribers.
+    manager.handleSessionAdded({
+      ...row(sessionId),
+      updatedAt: 2500,
+      projections: {
+        kind: "cached",
+        asOfSeq: 0,
+        values: {
+          sessionListMetadata: { blank: false, lastPromptAt: 2500 },
+        },
+      },
+    });
+    await flushMicrotasks();
+    expect(notifications).toHaveBeenCalledTimes(1);
+    expect(manager.getListSnapshot().items[0]?.updatedAt).toBe(2500);
+
+    // Older out-of-order upsert must not regress updatedAt or fire redundant notifications.
+    notifications.mockClear();
+    manager.handleSessionAdded({ ...row(sessionId), updatedAt: 1500 });
+    await flushMicrotasks();
+    expect(notifications).not.toHaveBeenCalled();
+    expect(manager.getListSnapshot().items[0]?.updatedAt).toBe(2500);
+  } finally {
+    unsubscribe();
+    await manager.dispose();
+  }
+});

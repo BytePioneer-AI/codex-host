@@ -1,7 +1,12 @@
 /** SSH remote peer connection fields, test feedback, and focused remote setup view. */
 import { useId, useState, type ReactNode } from "react";
+import { AlertCircle, ChevronRight, Download, X } from "lucide-react";
 import type { RemotePeerColor } from "@codexhost/shared-contracts";
-import { Checkbox, SelectField } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Checkbox,
+  SelectField,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { CheckMarkIcon } from "./RemoteHostIcon.tsx";
 import type { RemotePeersTranslate } from "./RemotePeerPairing.tsx";
 import type { RemotePeerSshConfigHost, RemotePeerSshTestResult } from "./ssh-peer-contracts.ts";
@@ -24,39 +29,9 @@ function SetupHeroIcon({ phase }: { phase: SshSetupPhase }) {
     return <span className={css.sshSetupHeroSpinner} aria-hidden="true" />;
   }
   if (phase === "error") {
-    return (
-      <svg
-        width={18}
-        height={18}
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <circle cx="8" cy="8" r="6.25" />
-        <path d="M8 5v3.5M8 11h.01" />
-      </svg>
-    );
+    return <AlertCircle size={18} strokeWidth={1.7} aria-hidden="true" />;
   }
-  return (
-    <svg
-      width={18}
-      height={18}
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.55"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M8 2.5v7.25M5.25 7.25 8 10l2.75-2.75" />
-      <path d="M3 11.25v1a1.25 1.25 0 0 0 1.25 1.25h7.5A1.25 1.25 0 0 0 13 12.25v-1" />
-    </svg>
-  );
+  return <Download size={18} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 type StepVisualState = "pending" | "active" | "done" | "error";
@@ -69,17 +44,7 @@ function SetupStepBadge({ stepNumber, state }: { stepNumber: number; state: Step
       ) : state === "active" ? (
         <span className={css.sshSetupStepSpinner} />
       ) : state === "error" ? (
-        <svg
-          width={11}
-          height={11}
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.1"
-          strokeLinecap="round"
-        >
-          <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-        </svg>
+        <X size={11} strokeWidth={2} />
       ) : (
         stepNumber
       )}
@@ -217,18 +182,7 @@ export function RemotePeerSshSetupView({
 function AdvancedChevron({ expanded }: { expanded: boolean }) {
   return (
     <span className={css.sshAdvancedChevron} data-expanded={expanded} aria-hidden="true">
-      <svg
-        width={12}
-        height={12}
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M6 3.75L10.25 8 6 12.25" />
-      </svg>
+      <ChevronRight size={13} strokeWidth={1.7} />
     </span>
   );
 }
@@ -311,6 +265,7 @@ export function RemotePeerSshForm({
           </label>
           <SelectField
             id={configSelectId}
+            className={css.raisedSelect}
             value={selectedConfigAlias}
             disabled={disabled}
             options={[
@@ -342,7 +297,7 @@ export function RemotePeerSshForm({
         </label>
         <input
           id={hostId}
-          className={css.input}
+          className={settingsControlStyles.input}
           value={host}
           disabled={disabled}
           placeholder={t("remotePeers.ssh.hostPlaceholder")}
@@ -361,7 +316,7 @@ export function RemotePeerSshForm({
           </label>
           <input
             id={userId}
-            className={css.input}
+            className={settingsControlStyles.input}
             value={user}
             disabled={disabled}
             placeholder={t("remotePeers.ssh.userPlaceholder")}
@@ -376,7 +331,7 @@ export function RemotePeerSshForm({
           </label>
           <input
             id={portId}
-            className={css.input}
+            className={settingsControlStyles.input}
             type="text"
             inputMode="numeric"
             value={port}
@@ -396,7 +351,7 @@ export function RemotePeerSshForm({
         <input
           id={passwordId}
           type="password"
-          className={css.input}
+          className={settingsControlStyles.input}
           value={password}
           disabled={disabled}
           placeholder={t("remotePeers.ssh.passwordOptionalPlaceholder")}
@@ -448,7 +403,7 @@ export function RemotePeerSshForm({
             <div className={css.sshAdvancedPanel}>
               <input
                 id={identityFileId}
-                className={css.input}
+                className={settingsControlStyles.input}
                 aria-label={t("remotePeers.ssh.identityFile")}
                 value={identityFile}
                 disabled={disabled}

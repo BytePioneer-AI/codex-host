@@ -1,4 +1,9 @@
-import type { WebRelayProtocol } from "@codexhost/shared-contracts";
+import type {
+  WebAccessState,
+  WebRelayProtocol,
+  WebRelayState,
+  WebRelayV2Node,
+} from "@codexhost/shared-contracts";
 import {
   OFFICIAL_RELAY_V2_URL,
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
@@ -45,12 +50,62 @@ export function relayV2DialUrl(settings: RelaySettings): string | undefined {
 }
 
 export function relayV2WebEntryUrl(settings: RelaySettings): string {
+  // Pin official Relay v2 strictly to the official HTTPS entry URL so saved self-hosted
+  // overrides can never hijack official links or node directory requests.
+  if (relayKind(settings) === "official") {
+    return OFFICIAL_RELAY_V2_WEB_ENTRY_URL;
+  }
   if (settings.relayV2WebEntryUrl) return settings.relayV2WebEntryUrl;
-  if (relayKind(settings) === "self-hosted" && settings.relayV2Url) {
+  if (settings.relayV2Url) {
     return settings.relayV2Url
       .replace(/^wss:/i, "https:")
       .replace(/^ws:/i, "http:")
       .replace(/\/+$/, "");
   }
   return OFFICIAL_RELAY_V2_WEB_ENTRY_URL;
+}
+
+/** Projects saved relay configuration and live runtime state into the `WebAccessState["relay"]` DTO. */
+export function projectRelayAccess(params: {
+  saved: RelaySettings & {
+    relayEnabled: boolean;
+    relayRegistrations: Record<string, { hostname?: string | undefined }>;
+  };
+  authenticated: boolean;
+  state: WebRelayState;
+  v2Nodes?: WebRelayV2Node[] | undefined;
+  quotaUntil?: string | undefined;
+}): NonNullable<WebAccessState["relay"]> {
+  const { saved, authenticated, state, v2Nodes, quotaUntil } = params;
+  const officialHostname = saved.relayRegistrations[OFFICIAL_RELAY_HOST]?.hostname;
+  const customHostname = saved.relayHost
+    ? saved.relayRegistrations[saved.relayHost]?.hostname
+    : undefined;
+  const hasV2 =
+    saved.relayProtocol !== undefined ||
+    saved.relayV2Url !== undefined ||
+    saved.relayV2Pin !== undefined ||
+    saved.relayV2AccessKey !== undefined ||
+    saved.relayV2WebEntryUrl !== undefined;
+  return {
+    state,
+    enabled: saved.relayEnabled && authenticated,
+    kind: relayKind(saved),
+    ...(hasV2 ? { protocol: relayProtocol(saved) } : {}),
+    officialHost: OFFICIAL_RELAY_HOST,
+    ...(saved.relayHost ? { customHost: saved.relayHost } : {}),
+    ...(officialHostname ? { officialHostname } : {}),
+    ...(customHostname ? { customHostname } : {}),
+    ...(hasV2
+      ? {
+          v2OfficialUrl: OFFICIAL_RELAY_V2_URL,
+          v2OfficialWebEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+          ...(saved.relayV2Url ? { v2CustomUrl: saved.relayV2Url } : {}),
+          ...(saved.relayV2Pin ? { v2CustomPin: saved.relayV2Pin } : {}),
+          ...(saved.relayV2AccessKey ? { v2AccessKeyConfigured: true } : {}),
+          ...(v2Nodes ? { v2Nodes } : {}),
+        }
+      : {}),
+    ...(quotaUntil ? { quotaUntil } : {}),
+  };
 }

@@ -35,6 +35,8 @@ export interface GroupPreviewImageState {
   readonly url?: string | undefined;
   readonly rpcSource?: GroupAttachmentImageSource | undefined;
   readonly name: string;
+  readonly galleryKey?: string | undefined;
+  readonly filePath?: string | undefined;
   readonly returnFocusTarget?: HTMLElement | null;
 }
 
@@ -202,6 +204,7 @@ export function GroupLinkMenu({
                       : {}),
                     ...(menuImageRpcSource !== undefined ? { rpcSource: menuImageRpcSource } : {}),
                     name: fileNameOfPath(targetPath),
+                    ...(targetPath ? { filePath: targetPath } : {}),
                     ...(returnFocusTarget === undefined ? {} : { returnFocusTarget }),
                   });
                 }}

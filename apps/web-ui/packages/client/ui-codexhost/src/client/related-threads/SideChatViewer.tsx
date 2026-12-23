@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { SideChatActions } from "./SideChatActions.tsx";
+import { SideChatActions, SideChatDeleteDialog } from "./SideChatActions.tsx";
 import type { RelatedThreadSummary, RelatedThreadTarget } from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
@@ -248,6 +248,8 @@ function SideChatListView({
   readonly onNewSideChat: () => void;
   readonly t: SideChatViewerProps["t"];
 }): ReactNode {
+  // Refreshing page one can unmount the selected row while deletion is pending.
+  const [selected, setSelected] = useState<RelatedThreadSummary | null>(null);
   const hasActive = items.some((item) => isActiveRelatedStatus(item.status));
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -338,12 +340,20 @@ function SideChatListView({
                       <span>{trailingTime}</span>
                     </span>
                   </button>
-                  <SideChatActions item={item} store={store} t={t} />
+                  <SideChatActions item={item} onDelete={setSelected} t={t} />
                 </div>
               );
             })}
           </div>
 
+          {selected && (
+            <SideChatDeleteDialog
+              item={items.find((item) => item.childId === selected.childId) ?? selected}
+              store={store}
+              t={t}
+              onClose={() => setSelected(null)}
+            />
+          )}
           {nextCursor ? (
             <button
               type="button"

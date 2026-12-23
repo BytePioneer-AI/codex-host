@@ -438,7 +438,8 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.deleteSideChat {
+button.deleteSideChat,
+button.deleteSideChat:hover:not(:disabled) {
   background: var(--dsw-alias-state-error-primary);
   color: var(--dsw-alias-state-error-foreground);
 }

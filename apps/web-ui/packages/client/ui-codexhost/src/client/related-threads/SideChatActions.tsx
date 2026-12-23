@@ -13,11 +13,58 @@ import css from "./RelatedThreadViewer.module.css";
 
 export function SideChatActions({
   item,
+  onDelete,
+  t,
+}: Pick<SideChatViewerProps, "t"> & {
+  item: RelatedThreadSummary;
+  onDelete: (item: RelatedThreadSummary) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Menu
+      open={open}
+      onClose={() => setOpen(false)}
+      portal
+      compact
+      align="end"
+      side="bottom"
+      items={[
+        {
+          id: "delete",
+          label: t("sidechat.delete"),
+          danger: true,
+          icon: <IconTrashOutlineRegular size={16} />,
+        },
+      ]}
+      onSelect={() => {
+        setOpen(false);
+        onDelete(item);
+      }}
+      anchor={
+        <button
+          type="button"
+          className={css.sideChatMore}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={t("sidechat.more", { title: item.title })}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <Ellipsis size={16} strokeWidth={1.7} />
+        </button>
+      }
+    />
+  );
+}
+
+export function SideChatDeleteDialog({
+  item,
   store,
   t,
-}: Pick<SideChatViewerProps, "store" | "t"> & { item: RelatedThreadSummary }) {
-  const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  onClose,
+}: Pick<SideChatViewerProps, "store" | "t"> & {
+  item: RelatedThreadSummary;
+  onClose: () => void;
+}) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const blocked =
@@ -27,7 +74,7 @@ export function SideChatActions({
         ? t("sidechat.deleteUnknown")
         : null;
   const close = () => {
-    if (!pending) setConfirming(false);
+    if (!pending) onClose();
   };
   const remove = async () => {
     if (pending || blocked) return;
@@ -35,87 +82,48 @@ export function SideChatActions({
     setError(null);
     try {
       await store.deleteSideChat(item);
-      setConfirming(false);
+      onClose();
     } catch (reason) {
       setError(
         reason instanceof RelatedThreadsApiError && reason.code === "related-thread/not-idle"
           ? t("sidechat.deleteUnknown")
-          : reason instanceof Error
-            ? reason.message
-            : String(reason),
+          : t("sidechat.deleteFailed"),
       );
     } finally {
       setPending(false);
     }
   };
   return (
-    <>
-      <Menu
-        open={open}
-        onClose={() => setOpen(false)}
-        portal
-        compact
-        align="end"
-        side="bottom"
-        items={[
-          {
-            id: "delete",
-            label: t("sidechat.delete"),
-            danger: true,
-            icon: <IconTrashOutlineRegular size={16} />,
-          },
-        ]}
-        onSelect={() => {
-          setOpen(false);
-          setError(null);
-          setConfirming(true);
-        }}
-        anchor={
-          <button
-            type="button"
-            className={css.sideChatMore}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            aria-label={t("sidechat.more", { title: item.title })}
-            onClick={() => setOpen((v) => !v)}
-          >
-            <Ellipsis size={16} strokeWidth={1.7} />
-          </button>
-        }
-      />
-      {confirming && (
-        <Modal
-          open
-          phoneSidebar
-          onClose={close}
-          closeLabel={t("sidechat.cancel")}
-          title={t("sidechat.deleteTitle", { title: item.title })}
-          description={t(
-            item.harnessId === "codex" ? "sidechat.deleteCodex" : "sidechat.deleteExternal",
-          )}
-          footer={
-            <>
-              <Button variant="outline" disabled={pending} onClick={close}>
-                {t("sidechat.cancel")}
-              </Button>
-              <Button
-                variant="primary"
-                className={css.deleteSideChat}
-                disabled={pending || !!blocked}
-                onClick={() => void remove()}
-              >
-                {t("sidechat.confirmDelete")}
-              </Button>
-            </>
-          }
-        >
-          {(blocked || error) && (
-            <div role="alert" className={css.sideChatDeleteError}>
-              {blocked ?? error}
-            </div>
-          )}
-        </Modal>
+    <Modal
+      open
+      phoneSidebar
+      onClose={close}
+      closeLabel={t("sidechat.cancel")}
+      title={t("sidechat.deleteTitle", { title: item.title })}
+      description={t(
+        item.harnessId === "codex" ? "sidechat.deleteCodex" : "sidechat.deleteExternal",
       )}
-    </>
+      footer={
+        <>
+          <Button variant="outline" disabled={pending} onClick={close}>
+            {t("sidechat.cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            className={css.deleteSideChat}
+            disabled={pending || !!blocked}
+            onClick={() => void remove()}
+          >
+            {t("sidechat.confirmDelete")}
+          </Button>
+        </>
+      }
+    >
+      {(blocked || error) && (
+        <div role="alert" className={css.sideChatDeleteError}>
+          {blocked ?? error}
+        </div>
+      )}
+    </Modal>
   );
 }

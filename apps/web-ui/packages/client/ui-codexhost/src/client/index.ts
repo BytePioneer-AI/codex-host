@@ -552,7 +552,6 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
-  registerRealtimeVoice(ctx);
   let activeGroupStore: GroupStoreCore | undefined;
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
     retainSession: (sessionId) => {
@@ -1019,6 +1018,7 @@ export function apply(ctx: ClientContext): void {
         DesktopScreenshotButton,
       ),
     );
+    registerRealtimeVoice(scope);
     scope.slots.inject("conversation.input.notice", () =>
       scope.slots.register(
         {

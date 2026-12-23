@@ -1,0 +1,48 @@
+.controls {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+
+.button {
+  flex: none;
+  width: 28px;
+  padding: 0;
+}
+
+.indicator {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .button[data-phase="connecting"] svg {
+    animation: spin calc(4 * var(--dsw-duration-normal)) linear infinite;
+  }
+
+  .indicator svg {
+    animation: wave calc(4 * var(--dsw-duration-slow)) var(--dsw-ease-in) infinite alternate;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes wave {
+  from {
+    transform: scaleY(0.82);
+  }
+
+  to {
+    transform: scaleY(1.1);
+  }
+}

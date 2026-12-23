@@ -2,6 +2,8 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import { realtimeVoiceApi } from "./api.ts";
 
 type Phase = "idle" | "connecting" | "connected";
+type VoiceState = Readonly<{ phase: Phase; microphoneMuted: boolean; speakerMuted: boolean }>;
+const idleState: VoiceState = { phase: "idle", microphoneMuted: false, speakerMuted: false };
 type Call = {
   sessionId: string;
   voiceSessionId: string;
@@ -14,18 +16,18 @@ type Call = {
 
 export class RealtimeVoice {
   #call: Call | undefined;
-  #phase: Phase = "idle";
+  #state = idleState;
   readonly #listeners = new Set<() => void>();
 
-  snapshot = (): Phase => this.#phase;
+  snapshot = (): VoiceState => this.#state;
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   };
 
-  #publish(phase: Phase): void {
-    this.#phase = phase;
+  #publish(change: Partial<VoiceState>): void {
+    this.#state = { ...this.#state, ...change };
     for (const listener of this.#listeners) listener();
   }
 
@@ -37,10 +39,26 @@ export class RealtimeVoice {
     }
   }
 
+  toggleMicrophone = (): void => {
+    if (this.#state.phase !== "connected") return;
+    const tracks = this.#call?.mic?.getAudioTracks();
+    if (!tracks?.length) return;
+    const microphoneMuted = !this.#state.microphoneMuted;
+    for (const track of tracks) track.enabled = !microphoneMuted;
+    this.#publish({ microphoneMuted });
+  };
+
+  toggleSpeaker = (): void => {
+    const player = this.#call?.player;
+    if (this.#state.phase !== "connected" || !player) return;
+    player.muted = !this.#state.speakerMuted;
+    this.#publish({ speakerMuted: player.muted });
+  };
+
   async #start(sessionId: string, onError: (error: unknown) => void): Promise<void> {
     const call: Call = { sessionId, voiceSessionId: randomUUID() };
     this.#call = call;
-    this.#publish("connecting");
+    this.#publish({ phase: "connecting" });
     const fail = (error?: unknown) => {
       if (this.#call !== call) return;
       this.stop();
@@ -65,7 +83,10 @@ export class RealtimeVoice {
         if (this.#call !== call) return;
         if (peer.connectionState === "connected") {
           clearTimeout(call.timer);
-          this.#publish("connected");
+          this.#publish({ phase: "connected" });
+        } else if (peer.connectionState === "disconnected" && this.#state.phase === "connected") {
+          call.timer = setTimeout(fail, 25_000);
+          this.#publish({ phase: "connecting" });
         } else if (peer.connectionState === "failed" || peer.connectionState === "closed") {
           fail();
         }
@@ -122,6 +143,6 @@ export class RealtimeVoice {
     if (call.requested) {
       void realtimeVoiceApi.stop(call.sessionId, call.voiceSessionId).catch(() => undefined);
     }
-    this.#publish("idle");
+    this.#publish(idleState);
   };
 }

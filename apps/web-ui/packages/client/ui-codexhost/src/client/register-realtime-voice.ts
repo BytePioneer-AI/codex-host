@@ -1,6 +1,10 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { RealtimeVoiceButton, type RealtimeVoiceFace } from "./RealtimeVoiceButton.tsx";
+import {
+  RealtimeVoiceButton,
+  RealtimeVoiceEndAction,
+  type RealtimeVoiceFace,
+} from "./RealtimeVoiceButton.tsx";
 import { RealtimeVoice } from "./realtime-voice.ts";
 
 export function registerRealtimeVoice(ctx: Context): void {
@@ -25,7 +29,7 @@ export function registerRealtimeVoice(ctx: Context): void {
     return scope?.get("conversation")?.input.for(scope);
   };
   const toggleRealtimeVoice = (id: SessionId) => {
-    if (realtimeVoice.snapshot() === "idle" && !canUseRealtimeVoice(id)) return;
+    if (realtimeVoice.snapshot().phase === "idle" && !canUseRealtimeVoice(id)) return;
     realtimeVoice.toggle(id, (error) => {
       const text =
         error instanceof Error && error.name === "NotAllowedError"
@@ -43,48 +47,30 @@ export function registerRealtimeVoice(ctx: Context): void {
     };
   }, "ui-codexhost: release realtime voice");
 
-  ctx.inject(["conversation"], (scope) => {
-    scope.effect(
-      () =>
-        scope.inputTriggers.registerSource({
-          trigger: "/",
-          submitAliases: ["\\"],
-          name: "codexhost-realtime-voice",
-          launcher: "command",
-          showGroupTitle: false,
-          candidates: async ({ sessionId }, { query }) => {
-            if (!canUseRealtimeVoice(sessionId) || !"voice".startsWith(query.toLowerCase()))
-              return [];
-            return [{ name: "voice", label: tVoice("realtimeVoice.start"), showAlias: true }];
-          },
-          onPick: ({ session }) => {
-            toggleRealtimeVoice(session.sessionId);
-            return { text: "" };
-          },
-          matchEnter: async ({ sessionId }, line, _signal, envelope) => {
-            if (line !== "/voice" || !canUseRealtimeVoice(sessionId)) return undefined;
-            if (envelope.attachments) throw new Error(tVoice("realtimeVoice.attachments"));
-            input(sessionId)?.setDraft("");
-            toggleRealtimeVoice(sessionId);
-            return "handled";
-          },
+  ctx.slots.inject("conversation.input.right", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.right",
+        id: "codexhost.realtime-voice",
+        locale: "codexhostImport",
+        inject: (): RealtimeVoiceFace => ({
+          realtimeVoice,
+          canUseRealtimeVoice,
+          toggleRealtimeVoice,
         }),
-      "ui-codexhost: realtime voice command",
-    );
-    scope.slots.inject("conversation.input.right", () =>
-      scope.slots.register(
-        {
-          name: "conversation.input.right",
-          id: "codexhost.realtime-voice",
-          locale: "codexhostImport",
-          inject: (): RealtimeVoiceFace => ({
-            realtimeVoice,
-            canUseRealtimeVoice,
-            toggleRealtimeVoice,
-          }),
-        },
-        RealtimeVoiceButton,
-      ),
-    );
-  });
+      },
+      RealtimeVoiceButton,
+    ),
+  );
+  ctx.slots.inject("conversation.input.emptyAction", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.emptyAction",
+        id: "codexhost.realtime-voice-end",
+        locale: "codexhostImport",
+        inject: () => ({ realtimeVoice }),
+      },
+      RealtimeVoiceEndAction,
+    ),
+  );
 }

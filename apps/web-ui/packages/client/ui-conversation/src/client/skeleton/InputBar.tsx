@@ -1072,6 +1072,66 @@ export const InputBar = memo(function InputBar({
     }
   };
 
+  const primaryControl = (
+    <Tooltip
+      portal
+      label={primaryStops ? t("input.stop") : primaryLabel}
+      shortcutKeys={primaryStops ? stopKeys : undefined}
+      side="top"
+      delayMs={500}
+      disabled={primaryDisabled}
+    >
+      <button
+        type="button"
+        className={css.primary}
+        data-primary-mode={primaryStops ? "stop" : primaryResumes ? "resume" : "send"}
+        aria-label={primaryLabel}
+        disabled={primaryDisabled}
+        onMouseDown={keepPrimaryFocus}
+        onClick={onPrimary}
+      >
+        <span className={css.primaryGlyphStack} aria-hidden="true">
+          <svg
+            className={clsx(css.primaryGlyph, css.primaryGlyphSend)}
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            aria-hidden="true"
+          >
+            <path
+              d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"
+              fill="currentColor"
+            />
+          </svg>
+          <svg
+            className={clsx(css.primaryGlyph, css.primaryGlyphStop)}
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            aria-hidden="true"
+          >
+            <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+          </svg>
+          <svg
+            className={clsx(css.primaryGlyph, css.primaryGlyphResume)}
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            aria-hidden="true"
+          >
+            <path
+              d="M4.7 1.85a1 1 0 0 0-1.5.86v10.58a1 1 0 0 0 1.5.86l9.1-5.29a1 1 0 0 0 0-1.72z"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      </button>
+    </Tooltip>
+  );
+
   // Claim ghost hint: rendered by CSS as generated content after the last
   // paragraph while the claim's args are blank (a hint implies a single-line
   // token draft). The translated per-command hint wins over the claim's own.
@@ -1390,63 +1450,17 @@ export const InputBar = memo(function InputBar({
                       </button>
                     </Tooltip>
                   )}
-                  <Tooltip
-                    portal
-                    label={primaryStops ? t("input.stop") : primaryLabel}
-                    shortcutKeys={primaryStops ? stopKeys : undefined}
-                    side="top"
-                    delayMs={500}
-                    disabled={primaryDisabled}
-                  >
-                    <button
-                      type="button"
-                      className={css.primary}
-                      data-primary-mode={primaryStops ? "stop" : primaryResumes ? "resume" : "send"}
-                      aria-label={primaryLabel}
-                      disabled={primaryDisabled}
-                      onMouseDown={keepPrimaryFocus}
-                      onClick={onPrimary}
-                    >
-                      <span className={css.primaryGlyphStack} aria-hidden="true">
-                        <svg
-                          className={clsx(css.primaryGlyph, css.primaryGlyphSend)}
-                          viewBox="0 0 16 16"
-                          width="14"
-                          height="14"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z"
-                            fill="currentColor"
-                          />
-                        </svg>
-                        <svg
-                          className={clsx(css.primaryGlyph, css.primaryGlyphStop)}
-                          viewBox="0 0 16 16"
-                          width="14"
-                          height="14"
-                          aria-hidden="true"
-                        >
-                          <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
-                        </svg>
-                        <svg
-                          className={clsx(css.primaryGlyph, css.primaryGlyphResume)}
-                          viewBox="0 0 16 16"
-                          width="14"
-                          height="14"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M4.7 1.85a1 1 0 0 0-1.5.86v10.58a1 1 0 0 0 1.5.86l9.1-5.29a1 1 0 0 0 0-1.72z"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </span>
-                    </button>
-                  </Tooltip>
+                  {empty && live && sessionId !== undefined && primaryAction === undefined
+                    ? renderSlot(
+                        "conversation.input.emptyAction",
+                        {
+                          defaultAction: primaryControl,
+                          keepDefaultAction: primaryStops,
+                          className: css.primary,
+                        },
+                        { fallback: primaryControl },
+                      )
+                    : primaryControl}
                 </div>
               </div>
             </div>

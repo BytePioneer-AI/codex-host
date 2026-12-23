@@ -12,6 +12,8 @@ import {
   IconWarningOutlineRegular,
   Modal,
   SegmentedControl,
+  Tag,
+  settingsControlStyles,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
@@ -282,11 +284,12 @@ export function RelayMigrationModal({
       footer={
         phase === "confirm" ? (
           <>
-            <Button variant="outline" onClick={onClose}>
+            <Button variant="ghost" onClick={onClose}>
               {t("connectDevices.cancel")}
             </Button>
             <Button
-              variant="primary"
+              variant="tinted"
+              className={settingsControlStyles.tintedAction}
               disabled={!canStart}
               aria-busy={inspecting}
               onClick={() => void handleStart()}
@@ -303,18 +306,22 @@ export function RelayMigrationModal({
                 {t("connectDevices.relay.v2Migrate.retry")}
               </Button>
             )}
-            <Button variant="primary" onClick={onClose}>
+            <Button
+              variant="tinted"
+              className={settingsControlStyles.tintedAction}
+              onClick={onClose}
+            >
               {t("connectDevices.relay.v2Migrate.done")}
             </Button>
           </>
         )
       }
     >
-      <div className={css.v2MigrateBody} data-relay-v2-migration-phase={phase}>
+      <div className={css.stack} data-relay-v2-migration-phase={phase}>
         {phase === "confirm" && (
           <>
             {relay.kind === "self-hosted" && (
-              <div className={css.v2MigrateSection}>
+              <div className={css.stackSm}>
                 <SegmentedControl<WebRelayKind>
                   id={targetControlId}
                   label={t("connectDevices.relay.v2Migrate.selfHostedTargetLabel")}
@@ -332,11 +339,11 @@ export function RelayMigrationModal({
                   onChange={setTargetKind}
                 />
                 {needsSelfHostedTarget && (
-                  <div className={css.relayFields}>
-                    <label className={`${css.relayField} ${css.notice}`}>
+                  <div className={css.stackSm}>
+                    <label className={`${css.routeText} ${css.notice}`}>
                       {t("connectDevices.selfRelay.v2Url")}
                       <input
-                        className={css.input}
+                        className={settingsControlStyles.input}
                         value={v2UrlInput}
                         placeholder="https://relay.example.com:8443#accessKey=chrv2_…"
                         onChange={(event) => handleV2UrlChange(event.target.value)}
@@ -345,11 +352,11 @@ export function RelayMigrationModal({
                         spellCheck={false}
                       />
                     </label>
-                    <label className={`${css.relayField} ${css.notice}`}>
+                    <label className={`${css.routeText} ${css.notice}`}>
                       {t("connectDevices.selfRelay.v2AccessKey")}
                       <input
                         type="password"
-                        className={css.input}
+                        className={settingsControlStyles.input}
                         value={v2AccessKey}
                         placeholder={t(
                           relay.v2AccessKeyConfigured
@@ -363,10 +370,10 @@ export function RelayMigrationModal({
                       />
                     </label>
                     {showPinInput && (
-                      <label className={`${css.relayField} ${css.notice}`}>
+                      <label className={`${css.routeText} ${css.notice}`}>
                         {t("connectDevices.selfRelay.v2Pin")}
                         <input
-                          className={css.input}
+                          className={settingsControlStyles.input}
                           value={v2Pin}
                           placeholder="base64url SPKI SHA-256 (43 chars)"
                           onChange={(event) => setV2Pin(event.target.value)}
@@ -381,10 +388,10 @@ export function RelayMigrationModal({
               </div>
             )}
 
-            <div className={css.v2MigrateSection}>
+            <div className={css.stackSm}>
               {inspecting ? (
-                <div className={css.v2MigrateLoading} role="status">
-                  <IconLoadingOutlineRegular size={14} className={css.v2MigrateSpinner} />
+                <div className={css.callout} role="status">
+                  <IconLoadingOutlineRegular size={14} className={css.spin} />
                   <span>{t("connectDevices.relay.v2Migrate.inspecting")}</span>
                 </div>
               ) : inspectError !== null ? (
@@ -392,7 +399,7 @@ export function RelayMigrationModal({
                   {inspectError}
                 </p>
               ) : inspectedPeers.length === 0 ? (
-                <p className={css.v2MigrateEmpty}>
+                <p className={css.callout}>
                   <IconInfoOutlineRegular size={14} aria-hidden="true" />
                   <span>{t("connectDevices.relay.v2Migrate.noPeers")}</span>
                 </p>
@@ -405,21 +412,26 @@ export function RelayMigrationModal({
                       })}
                     </span>
                   </div>
-                  <ul className={css.v2MigratePeerList} data-relay-v2-migration-peers>
+                  <ul className={css.subpanelList} data-relay-v2-migration-peers>
                     {inspectedPeers.map((peer) => (
-                      <li key={peer.peerId} className={css.v2MigratePeerRow}>
-                        <div className={css.v2MigratePeerMeta}>
-                          <span className={css.v2MigratePeerName}>{peer.name}</span>
+                      <li key={peer.peerId} className={css.subpanelRow}>
+                        <div className={css.rowFlex}>
+                          <span className={css.itemName}>{peer.name}</span>
                           {peer.version && (
-                            <span className={css.v2MigratePeerVersion}>v{peer.version}</span>
+                            <span className={`${css.meta} ${css.tabular}`}>v{peer.version}</span>
                           )}
                         </div>
-                        <span
-                          className={css.v2MigrateReadinessPill}
-                          data-readiness={peer.readiness}
+                        <Tag
+                          tone={
+                            peer.readiness === "online-v2-ready"
+                              ? "success"
+                              : peer.readiness === "online-needs-upgrade"
+                                ? "warning"
+                                : "neutral"
+                          }
                         >
                           {t(readinessLabelKey(peer.readiness))}
-                        </span>
+                        </Tag>
                       </li>
                     ))}
                   </ul>
@@ -428,7 +440,7 @@ export function RelayMigrationModal({
             </div>
 
             {!inspecting && (outdatedCount > 0 || onlineLegacyV1Count > 0) && (
-              <div className={css.v2MigrateOptions}>
+              <div className={css.stackSm}>
                 {outdatedCount > 0 && (
                   <label className={css.v2MigrateOptionRow}>
                     <Checkbox checked={upgradePeers} onChange={setUpgradePeers} />
@@ -461,15 +473,15 @@ export function RelayMigrationModal({
                     {stepStatus === "done" ? (
                       <IconCheckCircleOutlineRegular size={16} />
                     ) : stepStatus === "active" ? (
-                      <IconLoadingOutlineRegular size={15} className={css.v2MigrateSpinner} />
+                      <IconLoadingOutlineRegular size={15} className={css.spin} />
                     ) : (
                       <span className={css.v2MigrateStepDot} />
                     )}
                   </span>
-                  <div className={css.v2MigrateStepText}>
-                    <span className={css.v2MigrateStepTitle}>{t(step.labelKey)}</span>
+                  <div className={css.routeText}>
+                    <span>{t(step.labelKey)}</span>
                     {stepStatus === "active" && progressDetail && (
-                      <span className={css.v2MigrateStepDetail}>{progressDetail}</span>
+                      <span className={`${css.meta} ${css.tabular}`}>{progressDetail}</span>
                     )}
                   </div>
                 </li>
@@ -479,27 +491,26 @@ export function RelayMigrationModal({
         )}
 
         {phase === "done" && (
-          <div
-            className={css.v2MigrateSummary}
-            data-relay-v2-migration-summary={result?.status ?? "error"}
-          >
+          <div className={css.stack} data-relay-v2-migration-summary={result?.status ?? "error"}>
             {runError !== null || result?.status === "rolled-back" ? (
-              <div className={css.v2MigrateOutcomeCard} data-outcome="rolled-back" role="alert">
+              <div className={css.callout} data-outcome="rolled-back" role="alert">
                 <IconWarningOutlineRegular size={16} aria-hidden="true" />
-                <div className={css.v2MigrateOutcomeCopy}>
-                  <strong>{t("connectDevices.relay.v2Migrate.summary.rolledBack")}</strong>
-                  <span>{runError ?? result?.error}</span>
+                <div className={css.routeText}>
+                  <strong className={css.routeTitle}>
+                    {t("connectDevices.relay.v2Migrate.summary.rolledBack")}
+                  </strong>
+                  <span className={css.notice}>{runError ?? result?.error}</span>
                 </div>
               </div>
             ) : (
               <div
-                className={css.v2MigrateOutcomeCard}
+                className={css.callout}
                 data-outcome={result?.status ?? "migrated"}
                 role="status"
               >
                 <IconCheckCircleOutlineRegular size={16} aria-hidden="true" />
-                <div className={css.v2MigrateOutcomeCopy}>
-                  <strong>
+                <div className={css.routeText}>
+                  <strong className={css.routeTitle}>
                     {t(
                       result?.status === "partial"
                         ? "connectDevices.relay.v2Migrate.summary.partial"
@@ -507,24 +518,26 @@ export function RelayMigrationModal({
                     )}
                   </strong>
                   {result?.status === "partial" && (
-                    <span>{t("connectDevices.relay.v2Migrate.summary.partialHint")}</span>
+                    <span className={css.notice}>
+                      {t("connectDevices.relay.v2Migrate.summary.partialHint")}
+                    </span>
                   )}
                 </div>
               </div>
             )}
 
             {result && result.upgradedPeers.length > 0 && (
-              <div className={css.v2MigrateSummaryGroup}>
+              <div className={css.stackSm}>
                 <span className={css.v2MigrateListHeader}>
                   {t("connectDevices.relay.v2Migrate.summary.upgradedPeers", {
                     count: result.upgradedPeers.length,
                   })}
                 </span>
-                <ul className={css.v2MigratePeerList}>
+                <ul className={css.subpanelList}>
                   {result.upgradedPeers.map((peer) => (
-                    <li key={peer.peerId} className={css.v2MigratePeerRow}>
-                      <span className={css.v2MigratePeerName}>{peer.name}</span>
-                      <span className={css.v2MigratePeerVersion}>
+                    <li key={peer.peerId} className={css.subpanelRow}>
+                      <span className={css.itemName}>{peer.name}</span>
+                      <span className={`${css.meta} ${css.tabular}`}>
                         {peer.previousVersion && peer.updatedVersion
                           ? `v${peer.previousVersion} → v${peer.updatedVersion}`
                           : peer.updatedVersion
@@ -538,19 +551,19 @@ export function RelayMigrationModal({
             )}
 
             {result && result.migratedPeers.length > 0 && (
-              <div className={css.v2MigrateSummaryGroup}>
+              <div className={css.stackSm}>
                 <span className={css.v2MigrateListHeader}>
                   {t("connectDevices.relay.v2Migrate.summary.migratedPeers", {
                     count: result.migratedPeers.length,
                   })}
                 </span>
-                <ul className={css.v2MigratePeerList}>
+                <ul className={css.subpanelList}>
                   {result.migratedPeers.map((peer) => (
-                    <li key={peer.peerId} className={css.v2MigratePeerRow}>
-                      <span className={css.v2MigratePeerName}>{peer.name}</span>
-                      <span className={css.v2MigrateReadinessPill} data-readiness="online-v2-ready">
+                    <li key={peer.peerId} className={css.subpanelRow}>
+                      <span className={css.itemName}>{peer.name}</span>
+                      <Tag tone="success">
                         <IconCheckOutlineRegular size={12} aria-hidden="true" />
-                      </span>
+                      </Tag>
                     </li>
                   ))}
                 </ul>
@@ -558,19 +571,19 @@ export function RelayMigrationModal({
             )}
 
             {result && result.skippedOfflinePeers.length > 0 && (
-              <div className={css.v2MigrateSummaryGroup}>
+              <div className={css.stackSm}>
                 <span className={css.v2MigrateListHeader}>
                   {t("connectDevices.relay.v2Migrate.summary.skippedOffline", {
                     count: result.skippedOfflinePeers.length,
                   })}
                 </span>
-                <ul className={css.v2MigratePeerList}>
+                <ul className={css.subpanelList}>
                   {result.skippedOfflinePeers.map((peer) => (
-                    <li key={peer.peerId} className={css.v2MigratePeerRow}>
-                      <span className={css.v2MigratePeerName}>{peer.name}</span>
-                      <span className={css.v2MigrateReadinessPill} data-readiness="offline-skipped">
+                    <li key={peer.peerId} className={css.subpanelRow}>
+                      <span className={css.itemName}>{peer.name}</span>
+                      <Tag tone="neutral">
                         {t("connectDevices.relay.v2Migrate.summary.offlineSkippedBadge")}
-                      </span>
+                      </Tag>
                     </li>
                   ))}
                 </ul>
@@ -579,16 +592,16 @@ export function RelayMigrationModal({
             )}
 
             {result && result.failedPeers.length > 0 && (
-              <div className={css.v2MigrateSummaryGroup}>
+              <div className={css.stackSm}>
                 <span className={css.v2MigrateListHeader}>
                   {t("connectDevices.relay.v2Migrate.summary.failedPeers", {
                     count: result.failedPeers.length,
                   })}
                 </span>
-                <ul className={css.v2MigratePeerList}>
+                <ul className={css.subpanelList}>
                   {result.failedPeers.map((peer) => (
-                    <li key={peer.peerId} className={css.v2MigratePeerRowStack}>
-                      <span className={css.v2MigratePeerName}>{peer.name}</span>
+                    <li key={peer.peerId} className={`${css.subpanelRow} ${css.subpanelRowStack}`}>
+                      <span className={css.itemName}>{peer.name}</span>
                       {peer.error && <span className={css.error}>{peer.error}</span>}
                     </li>
                   ))}
@@ -597,7 +610,7 @@ export function RelayMigrationModal({
             )}
 
             {result?.localV2Url && result.status !== "rolled-back" && (
-              <div className={css.v2MigrateResultActions}>
+              <div className={css.actions}>
                 <Button
                   variant="outline"
                   size="sm"

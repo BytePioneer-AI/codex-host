@@ -18,13 +18,17 @@ import {
   HARNESS_COMMAND_MENTION_PATH_PREFIX,
   ROLE_DELEGATION_MENTION_PATH_PREFIX,
   delegationMentionPath,
+  disambiguateDelegationModelLabels,
   formatDelegationMentionLink,
+  formatDelegationModelRef,
   harnessCommandMentionPath,
   roleDelegationMentionPath,
+  sameHarnessModelRef,
 } from "@codexhost/shared-contracts";
 
 import type {
   HarnessCommandDescriptor,
+  HarnessInspection,
   HarnessPluginDescriptor,
   LibrarySkill,
 } from "@codexhost/shared-contracts";
@@ -105,11 +109,15 @@ export interface RendererDelegationTrigger {
  * (see {@link HASH_BOUNDARY}). A leading digit (`#123`) is treated as an
  * ordinary reference, and a trigger inside Markdown code stays text.
  */
-export function findDelegationTrigger(textBeforeCaret: string): RendererDelegationTrigger | null {
+export function findDelegationTrigger(
+  textBeforeCaret: string,
+  options?: { readonly allowLeadingDigit?: boolean },
+): RendererDelegationTrigger | null {
   const match = TRIGGER_PATTERN.exec(textBeforeCaret);
   if (!match) return null;
   const query = match[1] ?? "";
-  if (query.length > MAX_QUERY_LENGTH || /^\d/u.test(query)) return null;
+  if (query.length > MAX_QUERY_LENGTH) return null;
+  if (!options?.allowLeadingDigit && /^\d/u.test(query)) return null;
   const start = textBeforeCaret.length - query.length - 1;
   if (insideMarkdownCode(textBeforeCaret.slice(0, start))) return null;
   return { query, start };
@@ -273,9 +281,12 @@ function syncChipStyle(
       if (!cache.has(key)) cache.set(key, iconUrl(agent, ownerDocument, plugin));
       const url = cache.get(key);
       if (!url) return [];
-      const selector = `[agent-mention-path=${cssString(delegationMentionPath(agent))}]::before`;
+      // Match exact path AND delimiter-anchored prefix (`/...`) so `qoder` never matches `qoder-cn`.
+      const basePath = delegationMentionPath(agent);
+      const exactSelector = `[agent-mention-path=${cssString(basePath)}]::before`;
+      const prefixSelector = `[agent-mention-path^=${cssString(`${basePath}/`)}]::before`;
       return [
-        `${selector}{content:"";display:inline-block;width:16px;height:16px;` +
+        `${exactSelector},${prefixSelector}{content:"";display:inline-block;width:16px;height:16px;` +
           `margin-inline-end:3px;vertical-align:-3px;` +
           `background:url(${cssString(url)}) center/contain no-repeat;}`,
       ];
@@ -295,9 +306,124 @@ interface ActiveTrigger {
   char: string;
 }
 
+export interface RendererDelegationDrillThinking {
+  readonly id: string;
+  readonly label: string;
+  readonly isDefault: boolean;
+}
+
+export interface RendererDelegationDrillModel {
+  readonly ref: string;
+  readonly label: string;
+  readonly baseId: string;
+  readonly isDefault: boolean;
+  readonly thinkingOptions: readonly RendererDelegationDrillThinking[];
+}
+
+type RendererDrillCatalogState =
+  | { readonly status: "loading"; readonly promise: Promise<void> }
+  | { readonly status: "ready"; readonly models: readonly RendererDelegationDrillModel[] }
+  | { readonly status: "error"; readonly message: string };
+
+type RendererDrillState =
+  | {
+      readonly kind: "model";
+      readonly target: RendererDelegationTarget;
+      readonly scopeKey: string;
+    }
+  | {
+      readonly kind: "thinking";
+      readonly target: RendererDelegationTarget;
+      readonly scopeKey: string;
+      readonly model: RendererDelegationDrillModel;
+    };
+
+function buildRendererDrillModels(
+  inspection: HarnessInspection,
+):
+  | { readonly status: "ready"; readonly models: readonly RendererDelegationDrillModel[] }
+  | { readonly status: "error"; readonly message: string } {
+  if (inspection.status !== "ready") {
+    return { status: "error", message: inspection.error.message };
+  }
+  const { catalog, capabilities } = inspection;
+  const supportsThinking = capabilities.configuration.selectThinkingOption === true;
+  const thinkingLabelById = new Map<string, string>(
+    catalog.thinkingOptions.map((option) => [option.id, option.label] as const),
+  );
+  const models: RendererDelegationDrillModel[] = [];
+  const seenRefs = new Set<string>();
+  const resolveThinking = (
+    supportedIds: readonly string[] | undefined,
+  ): readonly RendererDelegationDrillThinking[] => {
+    // Only expose confirmed `supportedThinkingOptionIds`; do not extrapolate `activeModel`
+    // thinking options to unobserved models whose support is unverified.
+    if (!supportsThinking || !supportedIds || supportedIds.length === 0) return [];
+    const seen = new Set<string>();
+    const options: RendererDelegationDrillThinking[] = [];
+    for (const id of supportedIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      options.push({
+        id,
+        label: thinkingLabelById.get(id) ?? id,
+        isDefault: id === catalog.defaultThinkingOptionId,
+      });
+    }
+    return options;
+  };
+  for (const model of catalog.models) {
+    const thinkingOptions = resolveThinking(model.supportedThinkingOptionIds);
+    let primaryRef: string | undefined;
+    try {
+      primaryRef = formatDelegationModelRef(model.ref);
+    } catch {
+      primaryRef = undefined;
+    }
+    if (primaryRef !== undefined && !seenRefs.has(primaryRef)) {
+      seenRefs.add(primaryRef);
+      models.push({
+        ref: primaryRef,
+        label: model.label,
+        baseId: model.ref.id,
+        isDefault: sameHarnessModelRef(model.ref, catalog.defaultModel),
+        thinkingOptions,
+      });
+    }
+    if (model.fastModel !== undefined) {
+      let fastRef: string | undefined;
+      try {
+        fastRef = formatDelegationModelRef(model.fastModel);
+      } catch {
+        fastRef = undefined;
+      }
+      if (fastRef !== undefined && !seenRefs.has(fastRef)) {
+        seenRefs.add(fastRef);
+        const suffix = model.fastModel.serviceTier === "ultrafast" ? "Ultrafast" : "Fast";
+        models.push({
+          ref: fastRef,
+          label: `${model.label} · ${suffix}`,
+          baseId: model.fastModel.id,
+          isDefault: sameHarnessModelRef(model.fastModel, catalog.defaultModel),
+          thinkingOptions,
+        });
+      }
+    }
+  }
+  return { status: "ready", models: disambiguateDelegationModelLabels(models) };
+}
+
 export interface RendererDelegationMentionOptions {
   readRoles?(editor?: HTMLElement): readonly RendererDelegationRoleTarget[];
   readTargets(editor: HTMLElement): readonly RendererDelegationTarget[];
+  /** On-demand model/thinking inspection when drilling into a Harness row. */
+  inspectTarget?(
+    editor: HTMLElement,
+    target: RendererDelegationTarget,
+    options?: { readonly refresh?: boolean },
+  ): Promise<HarnessInspection>;
+  /** Context key (Host + Thread/Draft workspace) scoping the inspection cache (defaults to `"local"`). */
+  readTargetScopeKey?(editor: HTMLElement): string;
   /** Whether the editable element belongs to a Composer we manage. */
   isComposerEditor(editor: HTMLElement): boolean;
   readLocale(): RendererSettingsLocale;
@@ -355,7 +481,20 @@ export function filterDelegationSkills(
 type MenuEntry =
   | { kind: "role"; role: RendererDelegationRoleTarget }
   | { kind: "command"; command: HarnessCommandDescriptor; source: RendererDelegationCommandSource }
-  | { kind: "agent"; target: RendererDelegationTarget }
+  | { kind: "agent"; target: RendererDelegationTarget; drillable?: boolean }
+  | {
+      kind: "model";
+      target: RendererDelegationTarget;
+      model: RendererDelegationDrillModel;
+      drillable?: boolean;
+    }
+  | {
+      kind: "thinking";
+      target: RendererDelegationTarget;
+      model: RendererDelegationDrillModel;
+      thinking: RendererDelegationDrillThinking;
+    }
+  | { kind: "retryModels"; target: RendererDelegationTarget; scopeKey: string }
   | { kind: "librarySkill"; skill: LibrarySkill }
   | { kind: "retrySkills"; retry(): void };
 
@@ -415,6 +554,52 @@ export function installRendererDelegationMention(
   let lastTargets: readonly RendererDelegationTarget[] = [];
   let refreshFrame: number | null = null;
   let refreshPending = false;
+  let drillState: RendererDrillState | null = null;
+  const drillCatalogs = new Map<string, RendererDrillCatalogState>();
+  let drillEpoch = 0;
+
+  const drillCatalogKey = (scopeKey: string, agent: RendererAgent): string =>
+    `${scopeKey}\0${agent}`;
+
+  const ensureDrillCatalog = (
+    editor: HTMLElement,
+    target: RendererDelegationTarget,
+    scopeKey: string,
+    refreshCatalog = false,
+  ): RendererDrillCatalogState | null => {
+    const inspectTarget = options.inspectTarget;
+    if (!inspectTarget) return null;
+    const key = drillCatalogKey(scopeKey, target.agent);
+    const existing = drillCatalogs.get(key);
+    if (!refreshCatalog && existing) {
+      if (existing.status === "ready" || existing.status === "loading") return existing;
+    }
+    const requestEpoch = drillEpoch;
+    const promise = inspectTarget(editor, target, refreshCatalog ? { refresh: true } : undefined)
+      .then((inspection) => buildRendererDrillModels(inspection))
+      .catch((error: unknown) => ({
+        status: "error" as const,
+        message: error instanceof Error ? error.message : String(error),
+      }))
+      .then((result) => {
+        if (requestEpoch !== drillEpoch) return;
+        const current = drillCatalogs.get(key);
+        if (current?.status === "loading" && current.promise === promise) {
+          drillCatalogs.set(key, result);
+          if (
+            isMenuOpen() &&
+            drillState &&
+            drillState.scopeKey === scopeKey &&
+            drillState.target.agent === target.agent
+          ) {
+            scheduleRefresh(true);
+          }
+        }
+      });
+    const loading: RendererDrillCatalogState = { status: "loading", promise };
+    drillCatalogs.set(key, loading);
+    return loading;
+  };
 
   const syncChipStylesFor = (
     targets: readonly RendererDelegationTarget[],
@@ -439,6 +624,7 @@ export function installRendererDelegationMention(
   };
 
   const close = (): void => {
+    cancelScheduledRefresh();
     const wasActive =
       isMenuOpen() ||
       active !== null ||
@@ -447,6 +633,7 @@ export function installRendererDelegationMention(
       lastRenderKey !== null;
     active = null;
     openedFor = null;
+    drillState = null;
     entries = [];
     optionElements = [];
     highlightedIndex = -1;
@@ -606,6 +793,262 @@ export function installRendererDelegationMention(
     return content;
   };
 
+  const drillArrowButton = (label: string, onDrill: () => void): HTMLButtonElement => {
+    const button = ownerDocument.createElement("button");
+    button.type = "button";
+    button.tabIndex = -1;
+    button.setAttribute("data-codexhost-drill", "true");
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.className =
+      "shrink-0 rounded px-1.5 py-0.5 text-xs text-codex-description hover:bg-primary-ghost-hover";
+    button.textContent = "→";
+    button.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onDrill();
+    });
+    return button;
+  };
+
+  const breadcrumbBar = (
+    crumbs: readonly { readonly label: string; readonly onClick?: () => void }[],
+  ): HTMLElement => {
+    const bar = ownerDocument.createElement("div");
+    bar.className = `${HEADER_CLASS} flex items-center gap-1 border-b border-default pb-1.5 mb-1`;
+    bar.setAttribute("data-codexhost-breadcrumb", "true");
+    crumbs.forEach((crumb, index) => {
+      if (index > 0) {
+        const sep = ownerDocument.createElement("span");
+        sep.className = "text-codex-description opacity-60";
+        sep.textContent = "/";
+        bar.append(sep);
+      }
+      if (crumb.onClick) {
+        const button = ownerDocument.createElement("button");
+        button.type = "button";
+        button.tabIndex = -1;
+        button.setAttribute("data-codexhost-crumb", String(index));
+        button.className = "min-w-0 truncate hover:underline text-codex-description";
+        button.textContent = index === 0 ? `← ${crumb.label}` : crumb.label;
+        button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          crumb.onClick?.();
+        });
+        bar.append(button);
+      } else {
+        const current = ownerDocument.createElement("span");
+        current.className = "min-w-0 truncate font-medium text-default";
+        current.textContent = crumb.label;
+        bar.append(current);
+      }
+    });
+    return bar;
+  };
+
+  const renderDrilled = (
+    trigger: ActiveTrigger,
+    locale: RendererSettingsLocale,
+    state: RendererDrillState,
+    prevActiveIndex: number,
+  ): void => {
+    const rows: HTMLElement[] = [];
+    entries = [];
+    optionElements = [];
+    const needle = trigger.query.trim().toLowerCase();
+    const defaultLabelText = locale === "zh-CN" ? "默认" : "Default";
+    const selectThinkingText = locale === "zh-CN" ? "选择思考强度" : "Select thinking";
+
+    if (state.kind === "model") {
+      rows.push(
+        breadcrumbBar([
+          {
+            label: agentsTitle(locale),
+            onClick: () => stepBackDrill(),
+          },
+          { label: state.target.label },
+        ]),
+      );
+      const defaultModelTitle =
+        locale === "zh-CN"
+          ? `${state.target.label}（默认模型）`
+          : `${state.target.label} (default model)`;
+      const defaultModelDesc =
+        locale === "zh-CN" ? "使用委派默认或原生默认" : "Use delegation or native default";
+      if (
+        needle === "" ||
+        `${defaultModelTitle} ${defaultModelDesc} default`.toLowerCase().includes(needle)
+      ) {
+        rows.push(
+          optionRow(
+            { kind: "agent", target: state.target, drillable: false },
+            rowContent(
+              createRendererAgentIcon(state.target.agent, 16, ownerDocument, state.target.plugin),
+              defaultModelTitle,
+              defaultModelDesc,
+            ),
+          ),
+        );
+      }
+      const catalog = drillCatalogs.get(drillCatalogKey(state.scopeKey, state.target.agent));
+      if (!catalog || catalog.status === "loading") {
+        const hint = ownerDocument.createElement("div");
+        hint.className = `${ROW_CLASS} opacity-50`;
+        hint.setAttribute("aria-disabled", "true");
+        hint.setAttribute("data-codexhost-models-loading", "true");
+        hint.append(
+          rowContent(null, locale === "zh-CN" ? "正在加载模型目录…" : "Loading model catalog…", ""),
+        );
+        rows.push(hint);
+      } else if (catalog.status === "error") {
+        rows.push(
+          optionRow(
+            { kind: "retryModels", target: state.target, scopeKey: state.scopeKey },
+            rowContent(
+              null,
+              locale === "zh-CN" ? "重试加载模型目录" : "Retry model catalog",
+              catalog.message,
+            ),
+          ),
+        );
+      } else if (catalog.models.length === 0) {
+        if (needle === "") {
+          const hint = ownerDocument.createElement("div");
+          hint.className = `${ROW_CLASS} opacity-50`;
+          hint.setAttribute("aria-disabled", "true");
+          hint.append(
+            rowContent(
+              null,
+              locale === "zh-CN" ? "未广播可选模型" : "No selectable models advertised",
+              "",
+            ),
+          );
+          rows.push(hint);
+        }
+      } else {
+        for (const model of catalog.models) {
+          if (
+            needle !== "" &&
+            !`${model.label} ${model.ref} ${model.baseId}`.toLowerCase().includes(needle)
+          ) {
+            continue;
+          }
+          const canDrillThinking = model.thinkingOptions.length > 0;
+          const detailParts: string[] = [];
+          if (model.isDefault) detailParts.push(defaultLabelText);
+          if (model.ref !== model.label) detailParts.push(model.ref);
+          const content = rowContent(
+            createRendererAgentIcon(state.target.agent, 16, ownerDocument, state.target.plugin),
+            model.label,
+            detailParts.join(" · "),
+          );
+          content.setAttribute("data-model-ref", model.ref);
+          if (canDrillThinking) {
+            content.append(
+              drillArrowButton(selectThinkingText, () => {
+                drillIntoThinking(state.target, state.scopeKey, model);
+              }),
+            );
+          }
+          rows.push(
+            optionRow(
+              { kind: "model", target: state.target, model, drillable: canDrillThinking },
+              content,
+            ),
+          );
+        }
+      }
+    } else {
+      rows.push(
+        breadcrumbBar([
+          {
+            label: agentsTitle(locale),
+            onClick: () => exitAllDrill(),
+          },
+          {
+            label: state.target.label,
+            onClick: () => stepBackDrill(),
+          },
+          { label: state.model.label },
+        ]),
+      );
+      const defaultThinkingTitle = locale === "zh-CN" ? "默认思考强度" : "Default thinking";
+      const defaultThinkingDesc = locale === "zh-CN" ? "使用模型默认档位" : "Use model default";
+      if (
+        needle === "" ||
+        `${defaultThinkingTitle} ${defaultThinkingDesc} default`.toLowerCase().includes(needle)
+      ) {
+        rows.push(
+          optionRow(
+            { kind: "model", target: state.target, model: state.model, drillable: false },
+            rowContent(
+              createRendererAgentIcon(state.target.agent, 16, ownerDocument, state.target.plugin),
+              defaultThinkingTitle,
+              defaultThinkingDesc,
+            ),
+          ),
+        );
+      }
+      for (const option of state.model.thinkingOptions) {
+        if (needle !== "" && !`${option.label} ${option.id}`.toLowerCase().includes(needle)) {
+          continue;
+        }
+        const detailParts: string[] = [];
+        if (option.isDefault) detailParts.push(defaultLabelText);
+        if (option.id !== option.label) detailParts.push(option.id);
+        const content = rowContent(
+          createRendererAgentIcon(state.target.agent, 16, ownerDocument, state.target.plugin),
+          option.label,
+          detailParts.join(" · "),
+        );
+        content.setAttribute("data-thinking-id", option.id);
+        rows.push(
+          optionRow(
+            { kind: "thinking", target: state.target, model: state.model, thinking: option },
+            content,
+          ),
+        );
+      }
+    }
+
+    rowsRendered = rows.length;
+    activeIndex = Math.min(activeIndex, Math.max(0, entries.length - 1));
+    for (let index = 0; index < optionElements.length; index += 1) {
+      const item = optionElements[index];
+      if (item) applyOptionSelection(item, index === activeIndex);
+    }
+    highlightedIndex = optionElements[activeIndex] ? activeIndex : -1;
+
+    const anchor = options.anchorForEditor(trigger.editor) ?? trigger.editor;
+    const rect = anchor.getBoundingClientRect();
+    const viewportWidth = view.innerWidth;
+    const viewportHeight = view.innerHeight;
+    const width = Math.min(rect.width, viewportWidth - VIEWPORT_MARGIN * 2);
+    const left = Math.max(
+      VIEWPORT_MARGIN,
+      Math.min(rect.left, viewportWidth - width - VIEWPORT_MARGIN),
+    );
+
+    list.replaceChildren(...rows);
+    menu.style.width = `${width}px`;
+    menu.style.left = `${left}px`;
+    setMenuOpen(true);
+
+    const height = menu.getBoundingClientRect().height;
+    const above = rect.top >= height + MENU_GAP + VIEWPORT_MARGIN;
+    menu.style.top = above
+      ? `${rect.top - height - MENU_GAP}px`
+      : `${Math.min(viewportHeight - height - VIEWPORT_MARGIN, rect.bottom + MENU_GAP)}px`;
+    if (activeIndex !== prevActiveIndex) {
+      optionElements[activeIndex]?.scrollIntoView({ block: "nearest" });
+    }
+  };
   const render = (
     trigger: ActiveTrigger,
     locale: RendererSettingsLocale,
@@ -632,17 +1075,22 @@ export function installRendererDelegationMention(
     }
     if (targets.length > 0) {
       rows.push(sectionHeader(agentsTitle(locale)));
+      const canInspect = options.inspectTarget !== undefined;
+      const selectModelText = locale === "zh-CN" ? "选择模型" : "Select model";
       for (const target of targets) {
-        rows.push(
-          optionRow(
-            { kind: "agent", target },
-            rowContent(
-              createRendererAgentIcon(target.agent, 16, ownerDocument, target.plugin),
-              target.label,
-              "",
-            ),
-          ),
+        const content = rowContent(
+          createRendererAgentIcon(target.agent, 16, ownerDocument, target.plugin),
+          target.label,
+          "",
         );
+        if (canInspect) {
+          content.append(
+            drillArrowButton(selectModelText, () => {
+              drillIntoAgent(target);
+            }),
+          );
+        }
+        rows.push(optionRow({ kind: "agent", target, drillable: canInspect }, content));
       }
     }
     if (commands) {
@@ -769,7 +1217,17 @@ export function installRendererDelegationMention(
     if (!editor || !options.isComposerEditor(editor)) return null;
     // Rich-text inline code and code blocks keep `#` as text.
     if (node.parentElement?.closest("code, pre")) return null;
-    const found = findDelegationTrigger(text.data.slice(0, selection.anchorOffset));
+    const beforeCaret = text.data.slice(0, selection.anchorOffset);
+    // Keep `#123` ignored at the root menu, but allow digit-leading model/thinking
+    // filter queries (e.g. `#5` for GPT-5 / Opus 5.5) while drilled on the same token.
+    const foundDrilled =
+      drillState !== null && openedFor !== null && openedFor.node === text
+        ? findDelegationTrigger(beforeCaret, { allowLeadingDigit: true })
+        : null;
+    const found =
+      foundDrilled !== null && foundDrilled.start === openedFor?.start
+        ? foundDrilled
+        : findDelegationTrigger(beforeCaret);
     if (!found) return null;
     return {
       editor,
@@ -792,6 +1250,7 @@ export function installRendererDelegationMention(
     // Notify once per `#` token so a data refresh cannot re-trigger itself.
     if (openedFor?.node !== trigger.node || openedFor.start !== trigger.start) {
       openedFor = { node: trigger.node, start: trigger.start };
+      drillState = null;
       options.onOpen?.(trigger.editor);
     }
     const allTargets = options.readTargets(trigger.editor);
@@ -801,6 +1260,51 @@ export function installRendererDelegationMention(
       avatarUrl: resolveRoleMentionAvatarUrl(role, view),
     }));
     syncChipStylesFor(allTargets, allRoles);
+
+    if (drillState !== null) {
+      const currentScopeKey = options.readTargetScopeKey?.(trigger.editor) ?? "local";
+      const stillAvailable =
+        currentScopeKey === drillState.scopeKey &&
+        allTargets.some((item) => item.agent === drillState?.target.agent);
+      if (!stillAvailable) {
+        drillState = null;
+      } else {
+        const locale = options.readLocale();
+        const catalog = drillCatalogs.get(
+          drillCatalogKey(drillState.scopeKey, drillState.target.agent),
+        );
+        const catalogKey =
+          !catalog || catalog.status === "loading"
+            ? "loading"
+            : catalog.status === "error"
+              ? `error\x1f${catalog.message}`
+              : `ready\x1f${catalog.models.map((m) => `${m.ref}\x1f${m.label}\x1f${m.isDefault}`).join("\x1e")}`;
+        const drillRenderKey = [
+          "drill",
+          locale,
+          drillState.kind,
+          drillState.scopeKey,
+          drillState.target.agent,
+          drillState.kind === "thinking" ? drillState.model.ref : "",
+          trigger.query,
+          catalogKey,
+        ].join("\x1d");
+        const sameQuery =
+          active !== null &&
+          active.query === trigger.query &&
+          active.node === trigger.node &&
+          active.start === trigger.start &&
+          active.editor === trigger.editor;
+        active = trigger;
+        if (sameQuery && isMenuOpen() && lastRenderKey === drillRenderKey) return;
+        const prevActiveIndex = isMenuOpen() ? activeIndex : 0;
+        if (!sameQuery) activeIndex = 0;
+        lastRenderKey = drillRenderKey;
+        renderDrilled(trigger, locale, drillState, prevActiveIndex);
+        if (rowsRendered === 0) close();
+        return;
+      }
+    }
     const roleAvatarBySlug = new Map(
       allRoles.map(({ role, avatarUrl }) => [role.slug, avatarUrl] as const),
     );
@@ -963,25 +1467,138 @@ export function installRendererDelegationMention(
     if (!pasted) ownerDocument.execCommand("insertText", false, carrier);
   };
 
+  const clearTriggerQueryForDrill = (trigger: ActiveTrigger): void => {
+    if (trigger.query.length === 0 || !trigger.node.isConnected) return;
+    const queryRange: NativeTextRange = {
+      node: trigger.node,
+      start: trigger.start + 1,
+      end: trigger.end,
+      expected: trigger.query,
+    };
+    inserting = true;
+    try {
+      if (!deleteNativeRange(trigger.editor, queryRange)) {
+        trigger.node.deleteData(trigger.start + 1, trigger.end - trigger.start - 1);
+        const selection = ownerDocument.getSelection();
+        if (selection) {
+          const caret = ownerDocument.createRange();
+          caret.setStart(trigger.node, trigger.start + 1);
+          caret.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(caret);
+        }
+      }
+      const next = readTrigger();
+      if (next) {
+        openedFor = { node: next.node, start: next.start };
+      }
+    } finally {
+      inserting = false;
+    }
+  };
+
+  const drillIntoAgent = (target: RendererDelegationTarget): void => {
+    const trigger = active;
+    if (!trigger || !options.inspectTarget) return;
+    const scopeKey = options.readTargetScopeKey?.(trigger.editor) ?? "local";
+    drillState = { kind: "model", target, scopeKey };
+    activeIndex = 0;
+    lastRenderKey = null;
+    ensureDrillCatalog(trigger.editor, target, scopeKey, false);
+    clearTriggerQueryForDrill(trigger);
+    refresh();
+  };
+
+  const drillIntoThinking = (
+    target: RendererDelegationTarget,
+    scopeKey: string,
+    model: RendererDelegationDrillModel,
+  ): void => {
+    const trigger = active;
+    if (!trigger || model.thinkingOptions.length === 0) return;
+    drillState = { kind: "thinking", target, scopeKey, model };
+    activeIndex = 0;
+    lastRenderKey = null;
+    clearTriggerQueryForDrill(trigger);
+    refresh();
+  };
+
+  const stepBackDrill = (): void => {
+    const trigger = active;
+    if (!trigger || !drillState) return;
+    if (drillState.kind === "thinking") {
+      drillState = { kind: "model", target: drillState.target, scopeKey: drillState.scopeKey };
+    } else {
+      drillState = null;
+    }
+    activeIndex = 0;
+    lastRenderKey = null;
+    clearTriggerQueryForDrill(trigger);
+    refresh();
+  };
+
+  const exitAllDrill = (): void => {
+    const trigger = active;
+    if (!trigger || !drillState) return;
+    drillState = null;
+    activeIndex = 0;
+    lastRenderKey = null;
+    clearTriggerQueryForDrill(trigger);
+    refresh();
+  };
+
+  const isDrillableEntry = (entry: MenuEntry | undefined): boolean =>
+    entry !== undefined &&
+    ((entry.kind === "agent" && entry.drillable === true) ||
+      (entry.kind === "model" && entry.drillable === true));
+
+  const drillEntry = (entry: MenuEntry): boolean => {
+    if (entry.kind === "agent" && entry.drillable === true) {
+      drillIntoAgent(entry.target);
+      return true;
+    }
+    if (entry.kind === "model" && entry.drillable === true && drillState) {
+      drillIntoThinking(entry.target, drillState.scopeKey, entry.model);
+      return true;
+    }
+    return false;
+  };
+
   const insertAgent = async (
     trigger: ActiveTrigger,
     range: NativeTextRange,
     target: RendererDelegationTarget,
+    selection?: {
+      readonly model?: RendererDelegationDrillModel;
+      readonly thinking?: RendererDelegationDrillThinking;
+    },
   ): Promise<void> => {
-    const path = delegationMentionPath(target.agent);
+    const pathOptions = {
+      ...(selection?.model ? { model: selection.model.ref } : {}),
+      ...(selection?.thinking ? { thinking: selection.thinking.id } : {}),
+    };
+    const path = delegationMentionPath(target.agent, pathOptions);
+    const labelParts = [target.label];
+    if (selection?.model) labelParts.push(selection.model.label);
+    if (selection?.thinking) labelParts.push(selection.thinking.label);
+    const chipLabel = labelParts.join(" · ");
     // Preferred: Desktop's own controller inserts an inline agent mention
     // exactly like its `@` menu, independent of the plain-text editor setting.
     if (
       insertNativeAgentMention(trigger.editor, range, {
-        name: target.label,
-        displayName: target.label,
+        name: chipLabel,
+        displayName: chipLabel,
         path,
       })
     ) {
       return;
     }
     if (!(await selectTriggerText(trigger))) return;
-    const carrier = `${formatDelegationMentionLink({ harnessId: target.agent, label: target.label })} `;
+    const carrier = `${formatDelegationMentionLink({
+      harnessId: target.agent,
+      ...pathOptions,
+      label: chipLabel,
+    })} `;
     const pasted = dispatchPlainTextPaste(trigger.editor, carrier);
     if (!pasted) ownerDocument.execCommand("insertText", false, carrier);
   };
@@ -1026,6 +1643,14 @@ export function installRendererDelegationMention(
       entry.retry();
       return;
     }
+    if (entry.kind === "retryModels") {
+      if (active) {
+        ensureDrillCatalog(active.editor, entry.target, entry.scopeKey, true);
+        lastRenderKey = null;
+        refresh();
+      }
+      return;
+    }
     const trigger = active;
     if (entry.kind === "librarySkill" && trigger && !options.readSkills?.(trigger.editor)) return;
     close();
@@ -1037,7 +1662,14 @@ export function installRendererDelegationMention(
     try {
       if (entry.kind === "role") await insertRole(trigger, range, entry.role);
       else if (entry.kind === "agent") await insertAgent(trigger, range, entry.target);
-      else if (entry.kind === "librarySkill") {
+      else if (entry.kind === "model") {
+        await insertAgent(trigger, range, entry.target, { model: entry.model });
+      } else if (entry.kind === "thinking") {
+        await insertAgent(trigger, range, entry.target, {
+          model: entry.model,
+          thinking: entry.thinking,
+        });
+      } else if (entry.kind === "librarySkill") {
         const mention = skillMention(entry.skill);
         if (!insertNativeAgentMention(trigger.editor, range, mention)) {
           if (!(await selectTriggerText(trigger))) return;
@@ -1057,6 +1689,8 @@ export function installRendererDelegationMention(
       refreshPending &&
       (event.key === "ArrowDown" ||
         event.key === "ArrowUp" ||
+        event.key === "ArrowRight" ||
+        event.key === "ArrowLeft" ||
         event.key === "Enter" ||
         event.key === "Tab" ||
         event.key === "Escape")
@@ -1064,14 +1698,35 @@ export function installRendererDelegationMention(
       flushScheduledRefresh();
     }
     if (!isMenuOpen() || !active) return;
-    // With nothing selectable, only Escape belongs to the menu.
-    if (entries.length === 0 && event.key !== "Escape") return;
+    // With nothing selectable, Escape, Shift+Tab, and ArrowLeft (when drilled) still belong to the menu.
+    if (
+      entries.length === 0 &&
+      event.key !== "Escape" &&
+      !(event.key === "Tab" && event.shiftKey) &&
+      !(event.key === "ArrowLeft" && drillState !== null && active.query === "")
+    ) {
+      return;
+    }
     const prevActiveIndex = activeIndex;
     let handled = true;
     if (event.key === "ArrowDown") activeIndex = (activeIndex + 1) % entries.length;
     else if (event.key === "ArrowUp") {
       activeIndex = (activeIndex - 1 + entries.length) % entries.length;
-    } else if (event.key === "Enter" || event.key === "Tab") {
+    } else if (event.key === "ArrowRight") {
+      const entry = entries[activeIndex];
+      if (!isDrillableEntry(entry) || !entry || !drillEntry(entry)) handled = false;
+    } else if (event.key === "ArrowLeft") {
+      if (drillState !== null && active.query === "") stepBackDrill();
+      else handled = false;
+    } else if (event.key === "Tab" && event.shiftKey) {
+      // Shift+Tab dismisses the menu cleanly without picking or drilling (aligns with #1062 / Web UI).
+      close();
+    } else if (event.key === "Tab") {
+      const entry = entries[activeIndex];
+      if (entry) {
+        if (!isDrillableEntry(entry) || !drillEntry(entry)) void choose(entry);
+      }
+    } else if (event.key === "Enter") {
       const entry = entries[activeIndex];
       if (entry) void choose(entry);
     } else if (event.key === "Escape") close();
@@ -1114,6 +1769,8 @@ export function installRendererDelegationMention(
   view.addEventListener("scroll", onViewportChange, true);
 
   const dispose = (): void => {
+    drillEpoch += 1;
+    drillCatalogs.clear();
     cancelScheduledRefresh();
     view.removeEventListener("keydown", onKeyDown, true);
     ownerDocument.removeEventListener("input", onInput, true);

@@ -337,6 +337,7 @@ describe("Credential import controls", () => {
     imports: () => unknown[],
     sources: unknown[] = [source],
     others: unknown[] = [],
+    providers: string[] = ["openai-codex"],
   ) => {
     const doc = new FakeDocument();
     const root = new FakeElement("div", doc);
@@ -357,9 +358,7 @@ describe("Credential import controls", () => {
       }
       return {
         sources,
-        targets: [
-          { harnessId: "pi", providers: ["openai-codex" as const], imports: imports(), others },
-        ],
+        targets: [{ harnessId: "pi", providers, imports: imports(), others }],
       };
     });
     const controls = mountCredentialImports(
@@ -378,6 +377,22 @@ describe("Credential import controls", () => {
     await controls.refresh();
     expect(controls.button("claude-code", "person@example.com")).toBeNull();
     expect(controls.button("codex", source.label)).not.toBeNull();
+    scope.abort();
+  });
+
+  it("only offers removal when Pi can no longer import a still-current login", async () => {
+    const record = { name: "codex", source, importedAt: "2026-01-01T00:00:00Z" };
+    const providers: string[] = [];
+    const { controls, scope } = mount(() => [record], [source], [], providers);
+    const section = controls.section as unknown as FakeElement;
+    await controls.refresh();
+    expect(controls.button("codex", source.label)).toBeNull();
+    expect(elementWithClass(section, "settings-pi-accounts__import").hidden).toBe(true);
+    expect(visibleText(section)).not.toContain(credentialImportChinese.rowReimport);
+    expect(buttonNamed(section, credentialImportChinese.rowRemove).disabled).toBe(false);
+    providers.push(source.provider);
+    await controls.refresh();
+    expect(buttonNamed(section, credentialImportChinese.rowReimport).disabled).toBe(false);
     scope.abort();
   });
 
@@ -423,7 +438,12 @@ describe("Credential import controls", () => {
     buttonNamed(dialog, credentialImportChinese.remove).dispatch("click");
     await wait();
     expect(credentialImports).toHaveBeenLastCalledWith(
-      { action: "remove", name: "codex", confirmed: true },
+      {
+        action: "remove",
+        name: "codex",
+        confirmed: true,
+        expected: { sourceId: source.id, importedAt: "2026-01-01T00:00:00Z" },
+      },
       "pi",
     );
     expect(visibleText(section)).toContain(credentialImportChinese.sectionEmpty);

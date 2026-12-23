@@ -11,6 +11,7 @@
     "allow-window-minimize",
     "allow-window-toggle-maximize",
     "allow-window-close",
+    "allow-window-open-session",
     "allow-window-set-theme",
     "allow-window-chrome-state",
     "allow-show-page-menu",

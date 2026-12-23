@@ -20,6 +20,7 @@ function __codexhostDesktopShellInit(config) {
     loading,
     isWindows,
     isMacos,
+    supportsNativeDownloads,
     supportsSidebarBrowser,
     sidebarBrowserVersion,
     zoomLadder,
@@ -222,22 +223,44 @@ function __codexhostDesktopShellInit(config) {
   let localDropListener = null;
 
   if (!isEmbeddedPage) {
-    window.__codexhostDesktopHostSwitcher = Object.freeze({
-      getState: () => invoke("host_switch_state"),
-      navigate: (url, homeMeta) =>
-        invoke("host_switch_navigate", {
-          url: String(url ?? ""),
-          homeName:
-            typeof homeMeta?.homeName === "string" && homeMeta.homeName.trim().length > 0
-              ? homeMeta.homeName.trim()
-              : null,
-          homePlatform:
-            typeof homeMeta?.homePlatform === "string" && homeMeta.homePlatform.trim().length > 0
-              ? homeMeta.homePlatform.trim()
-              : null,
-        }),
-      returnHome: () => invoke("host_switch_return_home"),
-    });
+    if (supportsNativeDownloads !== false) {
+      window.__codexhostDesktopHostSwitcher = Object.freeze({
+        getState: () => invoke("host_switch_state"),
+        navigate: (url, homeMeta) =>
+          invoke("host_switch_navigate", {
+            url: String(url ?? ""),
+            homeName:
+              typeof homeMeta?.homeName === "string" && homeMeta.homeName.trim().length > 0
+                ? homeMeta.homeName.trim()
+                : null,
+            homePlatform:
+              typeof homeMeta?.homePlatform === "string" && homeMeta.homePlatform.trim().length > 0
+                ? homeMeta.homePlatform.trim()
+                : null,
+          }),
+        returnHome: () => invoke("host_switch_return_home"),
+      });
+    }
+
+    const openSessionBridge = (route, title) =>
+      invoke("window_open_session", {
+        route: String(route ?? ""),
+        title: typeof title === "string" && title.trim().length > 0 ? title.trim() : null,
+      });
+
+    const setWindowsBridge = (includeLocal) => {
+      window.__codexhostWindows = Object.freeze(
+        includeLocal && supportsNativeDownloads !== false
+          ? {
+              openSession: openSessionBridge,
+              allowForeground: () => invoke("window_allow_foreground"),
+            }
+          : {
+              openSession: openSessionBridge,
+            },
+      );
+    };
+    setWindowsBridge(false);
 
     // Native macOS menu bar selections are routed into the Web UI's shortcut
     // registry through this dispatcher. The menu only exists while the Web page
@@ -474,73 +497,192 @@ function __codexhostDesktopShellInit(config) {
         },
       });
 
-      const downloadListeners = new Set();
-      const pendingDownloadEvents = [];
-      const isTerminalDownloadPhase = (phase) =>
-        phase === "completed" || phase === "failed" || phase === "cancelled";
+      setWindowsBridge(true);
 
-      const dispatchDownloadEvent = (payload) => {
-        if (!payload || typeof payload !== "object" || typeof payload.id !== "string") return;
-        if (downloadListeners.size === 0) {
-          if (!isTerminalDownloadPhase(payload.phase)) {
-            const existingIdx = pendingDownloadEvents.findIndex(
-              (event) => event.id === payload.id && !isTerminalDownloadPhase(event.phase),
-            );
-            if (existingIdx !== -1) {
-              pendingDownloadEvents[existingIdx] = payload;
-              return;
-            }
-          }
-          pendingDownloadEvents.push(payload);
-          while (pendingDownloadEvents.length > 32) {
-            const evictIdx = pendingDownloadEvents.findIndex(
-              (event) => !isTerminalDownloadPhase(event.phase),
-            );
-            if (evictIdx !== -1) pendingDownloadEvents.splice(evictIdx, 1);
-            else pendingDownloadEvents.shift();
-          }
-          return;
-        }
-        for (const listener of [...downloadListeners]) {
+      // The app root exists in static HTML even when the app modules never load,
+      // so a Web UI subscription to onRoute is what confirms the document can
+      // take routes. A queued route waits for that subscription; after a bounded
+      // grace it is declined so the shell performs a full navigation fallback
+      // instead of leaving the user on a page that cannot accept it. Five seconds
+      // covers slow app startup and module loading without stranding a failed
+      // document for long.
+      const HOST_ROUTE_SUBSCRIBE_TIMEOUT_MS = 5000;
+      const hostRouteListeners = new Set();
+      let pendingHostRoute = null;
+      let pendingHostRouteTimer = null;
+
+      const clearPendingHostRouteTimer = () => {
+        if (pendingHostRouteTimer === null) return;
+        const canceller =
+          typeof window.clearTimeout === "function"
+            ? window.clearTimeout
+            : typeof clearTimeout === "function"
+              ? clearTimeout
+              : null;
+        if (canceller) canceller.call(window, pendingHostRouteTimer);
+        pendingHostRouteTimer = null;
+      };
+
+      const resolveHostRouteDispatch = (revision, accepted) => {
+        invoke("resolve_host_route_dispatch", { revision, accepted })?.catch(() => {});
+      };
+
+      const deliverHostRoute = (route) => {
+        for (const listener of [...hostRouteListeners]) {
           try {
-            listener(payload);
+            listener(route);
           } catch {}
         }
       };
 
-      window.__codexhostDispatchDownloadEvent = dispatchDownloadEvent;
-      window.__codexhostDownloads = Object.freeze({
-        start: async (params) => {
-          await invoke("download_start", {
-            id: String(params?.id ?? ""),
-            sessionId: String(params?.sessionId ?? ""),
-            path: String(params?.path ?? ""),
-            suggestedName:
-              typeof params?.suggestedName === "string" && params.suggestedName.length > 0
-                ? params.suggestedName
-                : null,
-          });
-        },
-        cancel: async (id) => Boolean(await invoke("download_cancel", { id: String(id ?? "") })),
-        reveal: async (id) => {
-          await invoke("download_reveal", { id: String(id ?? "") });
-        },
-        subscribe: (listener) => {
-          if (typeof listener !== "function") return () => {};
-          downloadListeners.add(listener);
-          if (pendingDownloadEvents.length > 0) {
-            const queued = pendingDownloadEvents.splice(0, pendingDownloadEvents.length);
-            for (const event of queued) {
-              try {
-                listener(event);
-              } catch {}
+      const declinePendingHostRoute = () => {
+        if (pendingHostRoute === null) return;
+        const { revision } = pendingHostRoute;
+        pendingHostRoute = null;
+        clearPendingHostRouteTimer();
+        resolveHostRouteDispatch(revision, false);
+      };
+
+      const armPendingHostRouteTimer = () => {
+        if (pendingHostRoute === null || hostRouteListeners.size > 0) return;
+        if (pendingHostRouteTimer !== null) return;
+        const scheduler =
+          typeof window.setTimeout === "function"
+            ? window.setTimeout
+            : typeof setTimeout === "function"
+              ? setTimeout
+              : null;
+        if (!scheduler) return;
+        const queuedRevision = pendingHostRoute.revision;
+        pendingHostRouteTimer = scheduler.call(
+          window,
+          () => {
+            pendingHostRouteTimer = null;
+            if (pendingHostRoute !== null && pendingHostRoute.revision === queuedRevision) {
+              declinePendingHostRoute();
             }
+          },
+          HOST_ROUTE_SUBSCRIBE_TIMEOUT_MS,
+        );
+      };
+
+      const resolvePendingHostRoute = () => {
+        if (pendingHostRoute === null) return;
+        if (document.getElementById("root") === null) {
+          // Wait for the parser to finish before classifying a document without
+          // the app root as a standalone sign-in page. The subscription grace
+          // starts as soon as the route is queued so deferred module loading
+          // cannot push it past its deadline.
+          if (document.readyState === "loading") {
+            armPendingHostRouteTimer();
+            return;
+          }
+          declinePendingHostRoute();
+          return;
+        }
+        armPendingHostRouteTimer();
+      };
+
+      document.addEventListener("DOMContentLoaded", resolvePendingHostRoute, { once: true });
+      window.__codexhostDispatchHostRoute = (route, revision) => {
+        if (typeof route !== "string" || route.length === 0) return;
+        if (hostRouteListeners.size > 0) {
+          deliverHostRoute(route);
+          resolveHostRouteDispatch(revision, true);
+          return;
+        }
+        pendingHostRoute = { route, revision };
+        clearPendingHostRouteTimer();
+        resolvePendingHostRoute();
+      };
+      window.__codexhostHostNavigation = Object.freeze({
+        onRoute: (listener) => {
+          if (typeof listener !== "function") return () => {};
+          hostRouteListeners.add(listener);
+          if (pendingHostRoute !== null) {
+            const { route, revision } = pendingHostRoute;
+            pendingHostRoute = null;
+            clearPendingHostRouteTimer();
+            try {
+              listener(route);
+            } catch {}
+            resolveHostRouteDispatch(revision, true);
           }
           return () => {
-            downloadListeners.delete(listener);
+            hostRouteListeners.delete(listener);
           };
         },
       });
+
+      if (supportsNativeDownloads !== false) {
+        const downloadListeners = new Set();
+        const pendingDownloadEvents = [];
+        const isTerminalDownloadPhase = (phase) =>
+          phase === "completed" || phase === "failed" || phase === "cancelled";
+
+        const dispatchDownloadEvent = (payload) => {
+          if (!payload || typeof payload !== "object" || typeof payload.id !== "string") return;
+          if (downloadListeners.size === 0) {
+            if (!isTerminalDownloadPhase(payload.phase)) {
+              const existingIdx = pendingDownloadEvents.findIndex(
+                (event) => event.id === payload.id && !isTerminalDownloadPhase(event.phase),
+              );
+              if (existingIdx !== -1) {
+                pendingDownloadEvents[existingIdx] = payload;
+                return;
+              }
+            }
+            pendingDownloadEvents.push(payload);
+            while (pendingDownloadEvents.length > 32) {
+              const evictIdx = pendingDownloadEvents.findIndex(
+                (event) => !isTerminalDownloadPhase(event.phase),
+              );
+              if (evictIdx !== -1) pendingDownloadEvents.splice(evictIdx, 1);
+              else pendingDownloadEvents.shift();
+            }
+            return;
+          }
+          for (const listener of [...downloadListeners]) {
+            try {
+              listener(payload);
+            } catch {}
+          }
+        };
+
+        window.__codexhostDispatchDownloadEvent = dispatchDownloadEvent;
+        window.__codexhostDownloads = Object.freeze({
+          start: async (params) => {
+            await invoke("download_start", {
+              id: String(params?.id ?? ""),
+              sessionId: String(params?.sessionId ?? ""),
+              path: String(params?.path ?? ""),
+              suggestedName:
+                typeof params?.suggestedName === "string" && params.suggestedName.length > 0
+                  ? params.suggestedName
+                  : null,
+            });
+          },
+          cancel: async (id) => Boolean(await invoke("download_cancel", { id: String(id ?? "") })),
+          reveal: async (id) => {
+            await invoke("download_reveal", { id: String(id ?? "") });
+          },
+          subscribe: (listener) => {
+            if (typeof listener !== "function") return () => {};
+            downloadListeners.add(listener);
+            if (pendingDownloadEvents.length > 0) {
+              const queued = pendingDownloadEvents.splice(0, pendingDownloadEvents.length);
+              for (const event of queued) {
+                try {
+                  listener(event);
+                } catch {}
+              }
+            }
+            return () => {
+              downloadListeners.delete(listener);
+            };
+          },
+        });
+      }
 
       if (supportsSidebarBrowser) {
         const sidebarBrowserListeners = new Set();
@@ -718,6 +860,9 @@ function __codexhostDesktopShellInit(config) {
       delete window.__codexhostNotifications;
       delete window.__codexhostCodexDesktop;
       delete window.__codexhostFonts;
+      setWindowsBridge(false);
+      delete window.__codexhostDispatchHostRoute;
+      delete window.__codexhostHostNavigation;
       delete window.__codexhostDispatchDownloadEvent;
       delete window.__codexhostDownloads;
       delete window.__codexhostDispatchSidebarBrowserEvent;

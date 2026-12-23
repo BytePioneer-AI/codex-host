@@ -17,6 +17,7 @@ import type {
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
 import {
   harnessModelRefSchema,
+  harnessThinkingOptionIdSchema,
   hostTurnIdSchema,
   nativeCheckpointRefSchema,
   nativeSessionRefSchema,
@@ -25,6 +26,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { OpenCodeMessageWithParts } from "../src/history.js";
 import {
+  OPENCODE_DEFAULT_VARIANT_ID,
   encodeOpenCodeModelRef,
   encodeOpenCodeVariant,
   type OpenCodeNativeModelRef,
@@ -2361,6 +2363,242 @@ describe("OpenCode HarnessAdapter", () => {
         ]),
       },
     });
+    await adapter.close();
+  });
+
+  it("distinguishes unspecified, clear (ocv.default), literal default, and native ocv.* on create, live select, restore, and fork", async () => {
+    const base = providerCatalog();
+    const baseProvider = base.all[0]!;
+    const baseModel = baseProvider.models["model-1"]!;
+    const multiModelCatalog: OpenCodeProviderCatalog = {
+      all: [
+        {
+          ...baseProvider,
+          models: {
+            "model-1": {
+              ...baseModel,
+              variants: { default: {}, high: {}, "ocv.default": {} },
+            },
+            "model-2": {
+              ...baseModel,
+              id: "model-2",
+              api: { ...baseModel.api, id: "model-2" },
+              name: "Model Two",
+              variants: { low: {} },
+            },
+          },
+        },
+      ],
+      connected: [baseProvider.id],
+      default: { [baseProvider.id]: "model-1" },
+    };
+    const model1 = encodeOpenCodeModelRef({ providerID: "provider-1", modelID: "model-1" });
+    const model2 = encodeOpenCodeModelRef({ providerID: "provider-1", modelID: "model-2" });
+
+    // 1. Unspecified thinking preserves server-assigned native default variant.
+    const transportUnspecified = new FakeOpenCodeTransport();
+    transportUnspecified.providers = async () => multiModelCatalog;
+    transportUnspecified.createSession = async (input = {}) => {
+      transportUnspecified.createSessionCalls.push(input);
+      const session = nativeSession("session-unspec");
+      session.model = {
+        providerID: input.model?.providerID ?? "provider-1",
+        id: input.model?.modelID ?? "model-1",
+        variant: input.variant ?? "high",
+      };
+      transportUnspecified.sessions.set(session.id, session);
+      transportUnspecified.messages.set(session.id, []);
+      return session;
+    };
+    const adapterUnspec = adapterFor(transportUnspecified);
+    const createdUnspec = await adapterUnspec.open({ kind: "create", cwd, model: model1 });
+    if (!createdUnspec.ok) throw new Error(createdUnspec.error.message);
+    expect(transportUnspecified.createSessionCalls.at(-1)).toEqual({
+      model: { providerID: "provider-1", modelID: "model-1" },
+    });
+    expect(transportUnspecified.metadataUpdates).toHaveLength(0);
+    expect(createdUnspec.value.initialState.effectiveThinkingOptionId).toBe("high");
+    await createdUnspec.value.close();
+    await adapterUnspec.close();
+
+    // 2. Explicit ocv.default clears variant even when server returns a native default variant.
+    const transportClear = new FakeOpenCodeTransport();
+    transportClear.providers = async () => multiModelCatalog;
+    transportClear.createSession = async (input = {}) => {
+      transportClear.createSessionCalls.push(input);
+      const session = nativeSession("session-clear");
+      session.model = {
+        providerID: input.model?.providerID ?? "provider-1",
+        id: input.model?.modelID ?? "model-1",
+        variant: input.variant ?? "high",
+      };
+      transportClear.sessions.set(session.id, session);
+      transportClear.messages.set(session.id, []);
+      return session;
+    };
+    const adapterClear = adapterFor(transportClear);
+    const createdClear = await adapterClear.open({
+      kind: "create",
+      cwd,
+      model: model1,
+      thinkingOptionId: OPENCODE_DEFAULT_VARIANT_ID,
+    });
+    if (!createdClear.ok) throw new Error(createdClear.error.message);
+    expect(transportClear.createSessionCalls.at(-1)).toEqual({
+      model: { providerID: "provider-1", modelID: "model-1" },
+    });
+    expect(transportClear.metadataUpdates.at(-1)?.metadata).toEqual({
+      "codexhost.selection.v1": { providerID: "provider-1", modelID: "model-1" },
+    });
+    expect(createdClear.value.initialState.effectiveThinkingOptionId).toBe("ocv.default");
+    await createdClear.value.execute(turn("cleared-turn", "hello"));
+    expect(transportClear.promptCalls.at(-1)).not.toHaveProperty("variant");
+    await createdClear.value.close();
+    await adapterClear.close();
+
+    // 3. Explicit literal "default" sends variant: "default" and round-trips through live select,
+    //    escaped native "ocv.default", resume, and fork history derivation.
+    const transportLiteral = new FakeOpenCodeTransport();
+    transportLiteral.providers = async () => multiModelCatalog;
+    const adapter = adapterFor(transportLiteral);
+    const createdLiteral = await adapter.open({
+      kind: "create",
+      cwd,
+      model: model1,
+      thinkingOptionId: harnessThinkingOptionIdSchema.parse("default"),
+    });
+    if (!createdLiteral.ok) throw new Error(createdLiteral.error.message);
+    expect(transportLiteral.createSessionCalls.at(-1)).toEqual({
+      model: { providerID: "provider-1", modelID: "model-1" },
+      variant: "default",
+    });
+    expect(createdLiteral.value.initialState.effectiveThinkingOptionId).toBe("default");
+
+    // Live switch to escaped native "ocv.default", then clear via ocv.default, then back to literal "default".
+    const escapedNativeDefault = encodeOpenCodeVariant("ocv.default");
+    expect(escapedNativeDefault).toBe("ocv.esc:ocv.default");
+    await expect(
+      createdLiteral.value.execute({
+        type: "thinking.select",
+        thinkingOptionId: escapedNativeDefault,
+      }),
+    ).resolves.toEqual({ ok: true, value: { completed: true } });
+    expect(transportLiteral.metadataUpdates.at(-1)?.metadata).toEqual({
+      "codexhost.selection.v1": {
+        providerID: "provider-1",
+        modelID: "model-1",
+        variant: "ocv.default",
+      },
+    });
+    await expect(
+      createdLiteral.value.execute({
+        type: "thinking.select",
+        thinkingOptionId: OPENCODE_DEFAULT_VARIANT_ID,
+      }),
+    ).resolves.toEqual({ ok: true, value: { completed: true } });
+    expect(transportLiteral.metadataUpdates.at(-1)?.metadata).toEqual({
+      "codexhost.selection.v1": { providerID: "provider-1", modelID: "model-1" },
+    });
+    await expect(
+      createdLiteral.value.execute({
+        type: "thinking.select",
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("default"),
+      }),
+    ).resolves.toEqual({ ok: true, value: { completed: true } });
+    expect(transportLiteral.metadataUpdates.at(-1)?.metadata).toEqual({
+      "codexhost.selection.v1": {
+        providerID: "provider-1",
+        modelID: "model-1",
+        variant: "default",
+      },
+    });
+    const nativeRef = createdLiteral.value.initialState.nativeRef!;
+    transportLiteral.messages.set("session-1", [
+      userMessage("user-1", "one"),
+      assistantMessage("assistant-1", "user-1"),
+    ]);
+    await createdLiteral.value.close();
+
+    // Resume preserves literal "default" variant.
+    const resumed = await adapter.open({ kind: "resume", nativeRef, cwd });
+    if (!resumed.ok) throw new Error(resumed.error.message);
+    expect(resumed.value.initialState.effectiveThinkingOptionId).toBe("default");
+    await resumed.value.close();
+
+    // Fork preserves literal "default" variant in native metadata and derived state.
+    const forked = await adapter.open({
+      kind: "fork",
+      sourceRef: nativeRef,
+      checkpoint: nativeCheckpointRefSchema.parse({
+        harnessId: "opencode",
+        nativeSessionId: "session-1",
+        checkpointId: "assistant-1",
+        formatVersion: 1,
+      }),
+      cwd,
+    });
+    if (!forked.ok) throw new Error(forked.error.message);
+    expect(forked.value.initialState.effectiveThinkingOptionId).toBe("default");
+    expect(transportLiteral.sessions.get("session-fork")?.metadata).toMatchObject({
+      "codexhost.selection.v1": {
+        providerID: "provider-1",
+        modelID: "model-1",
+        variant: "default",
+      },
+    });
+    await forked.value.close();
+
+    // Reject cross-model, arbitrary, and un-normalized legacy variants on both create and live select.
+    const createCount = transportLiteral.createSessionCalls.length;
+    for (const rejectedId of [
+      "low", // supported by model-2 only
+      "arbitrary-variant",
+      "ocv.aGlnaA",
+    ]) {
+      await expect(
+        adapter.open({
+          kind: "create",
+          cwd,
+          model: model1,
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse(rejectedId),
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+    }
+    // Literal "default" is rejected on model-2 which does not advertise a "default" variant.
+    await expect(
+      adapter.open({
+        kind: "create",
+        cwd,
+        model: model2,
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("default"),
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+    expect(transportLiteral.createSessionCalls).toHaveLength(createCount);
+
+    const model2Session = await adapter.open({ kind: "create", cwd, model: model2 });
+    if (!model2Session.ok) throw new Error(model2Session.error.message);
+    for (const rejectedId of ["high", "default", "arbitrary-variant", "ocv.bG93"]) {
+      await expect(
+        model2Session.value.execute({
+          type: "thinking.select",
+          thinkingOptionId: harnessThinkingOptionIdSchema.parse(rejectedId),
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+    }
+    await model2Session.value.close();
+
+    // Unsupported native variant on a resumed session is omitted rather than fabricating a valid option.
+    transportLiteral.sessions.get("session-1")!.metadata = {
+      "codexhost.selection.v1": {
+        providerID: "provider-1",
+        modelID: "model-1",
+        variant: "removed-variant",
+      },
+    };
+    const resumedUnsupported = await adapter.open({ kind: "resume", nativeRef, cwd });
+    if (!resumedUnsupported.ok) throw new Error(resumedUnsupported.error.message);
+    expect(resumedUnsupported.value.initialState.effectiveThinkingOptionId).toBeUndefined();
+    await resumedUnsupported.value.close();
     await adapter.close();
   });
 });

@@ -1,10 +1,9 @@
 /** Controls are mounted only for authenticated local access to a background Web. */
 import { useEffect, useState, type ReactNode } from "react";
-import { Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SettingsRow, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebAccessState, WebBackgroundState } from "@codexhost/shared-contracts";
 import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
-import css from "./ConnectDevicesSection.module.css";
 
 type Translate = PropsLocale<"codexhostImport">["t"];
 
@@ -82,37 +81,35 @@ export function AutostartControl({
   const adapter = useConnectDevicesAdapter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const issue =
+    error ?? (state.autostart.status === "invalid" ? state.autostart.reason : undefined);
   return (
-    <div className={css.manageRow} data-background-controls>
-      <div className={css.manageText}>
-        <span className={css.manageTitle}>{t("connectDevices.autostart")}</span>
-        {state.autostart.status === "invalid" && (
-          <span className={css.error}>{state.autostart.reason}</span>
-        )}
-        {error !== undefined && (
-          <span role="alert" className={css.error}>
-            {error}
-          </span>
-        )}
-      </div>
-      <Switch
-        label={t("connectDevices.autostart")}
-        checked={state.autostart.status === "on"}
-        disabled={busy || disabled}
-        onChange={(enabled) => {
-          setBusy(true);
-          setError(undefined);
-          void adapter.accessToken
-            .autostart(enabled)
-            .then(async () => {
-              restored(await adapter.accessToken.get());
-            })
-            .catch((cause: unknown) => {
-              setError(cause instanceof Error ? cause.message : String(cause));
-            })
-            .finally(() => setBusy(false));
-        }}
-      />
-    </div>
+    <SettingsRow
+      data-background-controls=""
+      title={t("connectDevices.autostart")}
+      description={issue}
+      descriptionTone={issue !== undefined ? "error" : "default"}
+      descriptionRole={error !== undefined ? "alert" : undefined}
+      control={
+        <Switch
+          label={t("connectDevices.autostart")}
+          checked={state.autostart.status === "on"}
+          disabled={busy || disabled}
+          onChange={(enabled) => {
+            setBusy(true);
+            setError(undefined);
+            void adapter.accessToken
+              .autostart(enabled)
+              .then(async () => {
+                restored(await adapter.accessToken.get());
+              })
+              .catch((cause: unknown) => {
+                setError(cause instanceof Error ? cause.message : String(cause));
+              })
+              .finally(() => setBusy(false));
+          }}
+        />
+      }
+    />
   );
 }

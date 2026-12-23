@@ -1,16 +1,30 @@
 import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 
-export { KiroAdapter, KiroSession, KIRO_SESSION_CAPABILITIES } from "./kiro-adapter.js";
+export {
+  KiroAdapter,
+  KiroSession,
+  KIRO_SESSION_CAPABILITIES,
+  normalizeKiroRuntimeError,
+} from "./kiro-adapter.js";
 export type {
   KiroAdapterDependencies,
   KiroAdapterOptions,
   KiroAcpTransportLike,
 } from "./kiro-adapter.js";
 
-export { KiroAcpTransport, KiroTransportError } from "./acp-transport.js";
+export { KiroAccountQuota, projectKiroAccountUsage } from "./account.js";
+export type { KiroAccountQuotaOptions } from "./account.js";
+
+export {
+  KIRO_ACP_CLIENT_INFO,
+  KiroAcpTransport,
+  KiroTransportError,
+  isUnauthenticatedInitialize,
+} from "./acp-transport.js";
 export type {
   KiroAcpTransportOptions,
   KiroForkOpenInput,
+  KiroRateLimitInfo,
   KiroRollbackOpenInput,
   KiroOpenInput,
   KiroOpenResult,

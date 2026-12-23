@@ -5284,4 +5284,309 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       },
     );
   });
+
+  it("enforces official-only HTTPS catalog, retired nodes, close-reason failover, and atomic card migration on ready", async () => {
+    const {
+      parseNodesCatalog,
+      resolveFailoverCandidateUrls,
+      probeHostOnCandidateNodes,
+      migrateSavedHostRelayUrl,
+      resetNodesCatalogCacheForTests,
+    } = await import("./boot.js");
+    const { CLOSE_CODE_FORBIDDEN, CLOSE_CODE_TOO_MANY } = await import("./mux.js");
+
+    resetNodesCatalogCacheForTests();
+    const catalog = parseNodesCatalog({
+      version: 1,
+      nodes: [
+        { id: "us-1", url: "https://ws.chost.dev/", region: "us-west", tier: "official" },
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", region: "hk", tier: "official" },
+        { id: "comm-1", url: "https://c1.n.chost.dev", region: "jp", tier: "community" },
+        { id: "unknown-1", url: "https://u1.n.chost.dev", region: "jp", tier: "partner" },
+        { id: "plain-1", url: "http://plain.n.chost.dev", region: "jp", tier: "official" },
+        { id: "retired-1", url: "https://old-sg.n.chost.dev", region: "sg", healthy: false },
+      ],
+    });
+    assert.deepEqual(
+      catalog.map((n) => n.id),
+      ["us-1", "hk-1", "retired-1"],
+    );
+
+    // Official node only probes healthy official siblings.
+    assert.deepEqual(resolveFailoverCandidateUrls("https://ws.chost.dev", catalog), [
+      "https://hk-1.n.chost.dev",
+    ]);
+    // Retired non-default official URL is recognized without re-selecting retired-1.
+    assert.deepEqual(resolveFailoverCandidateUrls("https://old-sg.n.chost.dev", catalog), [
+      "https://ws.chost.dev",
+      "https://hk-1.n.chost.dev",
+    ]);
+    // Explicitly unhealthy default ws.chost.dev is NEVER unconditionally re-injected.
+    const unhealthyDefaultCatalog = parseNodesCatalog({
+      nodes: [
+        { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: false },
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+        { id: "retired-1", url: "https://old-sg.n.chost.dev", tier: "official", healthy: false },
+      ],
+    });
+    assert.deepEqual(
+      resolveFailoverCandidateUrls("https://old-sg.n.chost.dev", unhealthyDefaultCatalog),
+      ["https://hk-1.n.chost.dev"],
+    );
+    // Pinned or unknown private relay never probes public nodes.
+    assert.deepEqual(
+      resolveFailoverCandidateUrls("https://ws.chost.dev", catalog, { pin: "abc" }),
+      [],
+    );
+    assert.deepEqual(resolveFailoverCandidateUrls("https://private.example.com", catalog), []);
+
+    // Compact encoding omits `&r=` ONLY for default ws.chost.dev; non-default official node keeps `&r=`.
+    const testHostId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const testKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    const defaultFrag = encodeCompactRelayV2Fragment({
+      hostId: testHostId,
+      key: testKey,
+      relayUrl: "https://ws.chost.dev",
+      webEntryUrl: "https://app.chost.dev",
+    });
+    assert.ok(defaultFrag && !defaultFrag.includes("&r="));
+    const hkFrag = encodeCompactRelayV2Fragment({
+      hostId: testHostId,
+      key: testKey,
+      relayUrl: "https://hk-1.n.chost.dev",
+      webEntryUrl: "https://app.chost.dev",
+    });
+    assert.ok(hkFrag && hkFrag.includes("&r=hk-1.n.chost.dev"));
+
+    // Mux preserves 4429 close reasons & 4403 disabled without triggering failover on daily/too-many/4403.
+    const muxEvents = [];
+    for (const tc of [
+      { code: CLOSE_CODE_TOO_MANY, reason: "monthly_quota_draining", wantEligible: true },
+      { code: CLOSE_CODE_TOO_MANY, reason: "monthly_quota_exceeded", wantEligible: true },
+      { code: CLOSE_CODE_TOO_MANY, reason: "daily_quota_exceeded", wantEligible: false },
+      { code: CLOSE_CODE_TOO_MANY, reason: "too_many", wantEligible: false },
+      { code: CLOSE_CODE_FORBIDDEN, reason: "disabled", wantEligible: false },
+    ]) {
+      const seen = [];
+      class CloseWs {
+        constructor() {
+          this.readyState = 1;
+          queueMicrotask(() => {
+            this.readyState = 3;
+            this.onclose?.({ code: tc.code, reason: tc.reason });
+          });
+        }
+        close() {}
+      }
+      const s = new RelayV2MuxSession({
+        relayUrl: "https://ws.chost.dev",
+        hostId: testHostId,
+        key: testKey,
+        WebSocketImpl: CloseWs,
+        onStateChange: (ev) => seen.push(ev),
+      });
+      s.start();
+      await new Promise((r) => setTimeout(r, 20));
+      const errEv = seen.find((e) => e.state === "error");
+      assert.ok(errEv, `expected error event for ${tc.code} ${tc.reason}`);
+      assert.equal(errEv.closeReason, tc.reason);
+      assert.equal(errEv.nodeFailoverEligible, tc.wantEligible);
+      muxEvents.push(errEv);
+      s.close();
+    }
+    assert.equal(muxEvents.length, 5);
+
+    // Probe with keepWinnerSocket reuses the winning WebSocket directly without closing it.
+    let closedUrls = [];
+    class FakeProbeWs {
+      constructor(url) {
+        this.url = url;
+        queueMicrotask(() => {
+          if (url.includes("hk-1.n.chost.dev")) {
+            this.onmessage?.({
+              data: JSON.stringify({ type: "paired", cdnBaseUrl: "https://cdn.example.test" }),
+            });
+          } else {
+            this.onclose?.({ code: 4404 });
+          }
+        });
+      }
+      close() {
+        closedUrls.push(this.url);
+      }
+    }
+    const kept = await probeHostOnCandidateNodes({
+      candidateUrls: ["https://ws.chost.dev", "https://hk-1.n.chost.dev"],
+      hostId: testHostId,
+      WebSocketImpl: FakeProbeWs,
+      timeoutMs: 500,
+      keepWinnerSocket: true,
+    });
+    assert.equal(kept?.url, "https://hk-1.n.chost.dev");
+    assert.equal(kept?.pairedCdnBaseUrl, "https://cdn.example.test");
+    assert.ok(kept?.ws instanceof FakeProbeWs);
+    assert.ok(!closedUrls.some((u) => u.includes("hk-1.n.chost.dev")));
+
+    // In-place migration preserves label & avoids duplicate saved cards.
+    const store = new Map();
+    const prevStorage = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    try {
+      store.set(
+        "codexhost.relayV2.hosts.v1",
+        JSON.stringify([
+          {
+            hostId: testHostId,
+            relayUrl: "https://ws.chost.dev",
+            key: "k1",
+            label: "Office Mac",
+            customLabel: true,
+          },
+        ]),
+      );
+      store.set(
+        "codexhost.relayV2.activeHost.v1",
+        JSON.stringify({ hostId: testHostId, relayUrl: "https://ws.chost.dev" }),
+      );
+      const migrated = migrateSavedHostRelayUrl(
+        testHostId,
+        "https://ws.chost.dev",
+        "https://hk-1.n.chost.dev",
+      );
+      assert.equal(migrated?.relayUrl, "https://hk-1.n.chost.dev");
+      assert.equal(migrated?.label, "Office Mac");
+      const saved = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(saved.length, 1);
+      assert.equal(saved[0].relayUrl, "https://hk-1.n.chost.dev");
+      const active = JSON.parse(store.get("codexhost.relayV2.activeHost.v1"));
+      assert.equal(active.relayUrl, "https://hk-1.n.chost.dev");
+    } finally {
+      globalThis.localStorage = prevStorage;
+    }
+
+    // ShellApp failover: card must NOT be overwritten on `paired` alone; only updated after E2EE `ready`.
+    resetNodesCatalogCacheForTests();
+    const storage2 = new Map();
+    const prevStorage2 = globalThis.localStorage;
+    const prevFetch = globalThis.fetch;
+    globalThis.localStorage = {
+      getItem: (k) => (storage2.has(k) ? storage2.get(k) : null),
+      setItem: (k, v) => storage2.set(k, String(v)),
+      removeItem: (k) => storage2.delete(k),
+    };
+    let catalogFetches = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/v2/nodes.json")) {
+        catalogFetches += 1;
+        return {
+          ok: true,
+          json: async () => ({
+            version: 1,
+            nodes: [
+              { id: "us-1", url: "https://ws.chost.dev", tier: "official", healthy: true },
+              { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true },
+            ],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    try {
+      const initialCard = {
+        hostId: testHostId,
+        relayUrl: "https://ws.chost.dev",
+        key: testKey,
+        label: "Studio Mac",
+        customLabel: true,
+        trustDomain: "official",
+      };
+      storage2.set("codexhost.relayV2.hosts.v1", JSON.stringify([initialCard]));
+      storage2.set(
+        "codexhost.relayV2.activeHost.v1",
+        JSON.stringify({ hostId: testHostId, relayUrl: "https://ws.chost.dev" }),
+      );
+
+      let hkShouldAuthFail = true;
+      let hkSocketCount = 0;
+      class FailoverWs {
+        constructor(url) {
+          this.url = url;
+          this.readyState = 1;
+          this.binaryType = "arraybuffer";
+          queueMicrotask(() => {
+            if (url.includes("ws.chost.dev")) {
+              this.readyState = 3;
+              this.onclose?.({ code: CLOSE_CODE_TOO_MANY, reason: "monthly_quota_draining" });
+              return;
+            }
+            if (url.includes("hk-1.n.chost.dev")) {
+              hkSocketCount += 1;
+              this.onopen?.({});
+              this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+            }
+          });
+        }
+        send(data) {
+          if (hkShouldAuthFail) {
+            queueMicrotask(() => {
+              this.readyState = 3;
+              this.onclose?.({ code: CLOSE_CODE_UNAUTHORIZED, reason: "bad psk" });
+            });
+            return;
+          }
+          void acceptClientHandshake({
+            hostId: testHostId,
+            psk: testKey,
+            clientHello: new Uint8Array(data),
+            meta: { protocol: 2, appVersion: "0.49.0", hostId: testHostId },
+          }).then(({ serverHello }) => {
+            this.onmessage?.({
+              data: serverHello.buffer.slice(
+                serverHello.byteOffset,
+                serverHello.byteOffset + serverHello.byteLength,
+              ),
+            });
+          });
+        }
+        close(code = 1000, reason = "") {
+          this.readyState = 3;
+          this.onclose?.({ code, reason });
+        }
+      }
+
+      const app = new ShellApp({ root: null, WebSocketImpl: FailoverWs });
+      app.render = () => {};
+      // 1) Candidate pairs but fails E2EE auth -> original card on ws.chost.dev MUST remain untouched!
+      app.connect({ ...initialCard });
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(catalogFetches, 1);
+      assert.equal(hkSocketCount, 1, "expected winning probe socket to be reused directly");
+      const afterFailedHs = JSON.parse(storage2.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(afterFailedHs[0].relayUrl, "https://ws.chost.dev");
+      assert.equal(app.activeProfile.relayUrl, "https://ws.chost.dev");
+      app.session?.close();
+
+      // 2) Candidate pairs AND completes E2EE handshake -> card atomically updates to hk-1!
+      hkShouldAuthFail = false;
+      hkSocketCount = 0;
+      app.connect({ ...initialCard });
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        hkSocketCount,
+        1,
+        "expected winning probe socket to be reused without redialing",
+      );
+      const afterSuccess = JSON.parse(storage2.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(afterSuccess[0].relayUrl, "https://hk-1.n.chost.dev");
+      assert.equal(app.activeProfile.relayUrl, "https://hk-1.n.chost.dev");
+      app.session?.close();
+    } finally {
+      globalThis.localStorage = prevStorage2;
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

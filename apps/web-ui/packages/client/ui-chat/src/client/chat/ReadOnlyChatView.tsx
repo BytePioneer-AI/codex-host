@@ -32,6 +32,7 @@ import type {
   ScopedStandardSourceBinding,
   StandardSourceBinding,
 } from "@deepseek-ai/dsh-client-ui-slots";
+import type { MarkdownLinkResolver } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { EMPTY_CHAT_SNAPSHOT, type ChatSnapshot } from "../contract/snapshot.ts";
 import type {
@@ -44,6 +45,7 @@ import type { ChatStoreState, TurnProcessViewEntry } from "../contract/store.ts"
 import type { NS } from "../locale.ts";
 import { usePreviewScroll } from "./use-preview-scroll.ts";
 import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
+import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatRows.tsx";
 import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
@@ -102,6 +104,7 @@ export interface ReadOnlyChatInjected {
     opts?: RenderOpts,
   ) => ReactNode;
   readonly presentation: ObservableSnapshot<ChatPresentationPolicy>;
+  readonly resolveLink?: MarkdownLinkResolver | undefined;
   readonly openExternalLink: (url: string) => void;
   readonly openFile?: ChatNodeOwnerProps["openFile"];
   readonly openLinkInSidebar?: (url: string) => boolean;
@@ -259,6 +262,7 @@ function BoundTranscript({
   ScopeBindingProvider,
   renderDeclaredSlot,
   presentation,
+  resolveLink,
   openExternalLink,
   openLinkInSidebar,
   openFile = NOOP_FILE,
@@ -507,6 +511,7 @@ function BoundTranscript({
 
   const listRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
+  useAssistantReplyHoverReveal(columnRef, readOnlyId);
   usePreviewScroll(
     listRef,
     columnRef,
@@ -552,6 +557,7 @@ function BoundTranscript({
                   openExternalLink={openExternalLink}
                   openLinkInSidebar={openLinkInSidebar}
                   hideLocalFileActions={true}
+                  resolveLink={resolveLink}
                   openFile={openFile}
                   t={t}
                 >

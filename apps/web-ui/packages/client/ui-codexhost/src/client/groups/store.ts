@@ -10,6 +10,7 @@ import { ensureGroupChatRuntime } from "./chat-runtime.ts";
 import { GroupStoreCore, type GroupStoreCallbacks } from "./store-core.ts";
 
 export {
+  effectiveActiveRoomId,
   GroupStoreCore,
   mergeRoomSnapshot,
   type GroupChatRuntime,

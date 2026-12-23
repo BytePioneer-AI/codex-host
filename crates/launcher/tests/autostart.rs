@@ -17,10 +17,12 @@ fn cli_contract_and_status_are_read_only_in_isolated_home() {
             .as_nanos()
     ));
     fs::create_dir(&root).unwrap();
-    let source = std::path::Path::new(env!("CARGO_BIN_EXE_codexhost"));
+    let source = root.join("target/debug/codexhost");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_codexhost"), &source).unwrap();
     let installed = root.join("bin/codexhost");
     fs::create_dir(installed.parent().unwrap()).unwrap();
-    fs::copy(source, &installed).unwrap();
+    fs::copy(&source, &installed).unwrap();
     let command_at = |executable: &std::path::Path, args: &[&str]| {
         let mut command = Command::new(executable);
         command
@@ -33,7 +35,7 @@ fn cli_contract_and_status_are_read_only_in_isolated_home() {
             .args(args);
         command
     };
-    let command = |args: &[&str]| command_at(source, args);
+    let command = |args: &[&str]| command_at(&source, args);
     let path = root.join("Library/LaunchAgents/ai.bytepioneer.codexhost.autostart.plist");
     let off = command(&["autostart", "status"]).output().unwrap();
     assert!(off.status.success());

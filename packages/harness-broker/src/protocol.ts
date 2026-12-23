@@ -18,6 +18,7 @@ export const HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE = "externalClien
 export const harnessBrokerMethodSchema = z.enum([
   "adapter.inspect",
   "adapter.normalizeStoredModelRef",
+  "adapter.normalizeStoredThinkingOptionId",
   "adapter.inspectAccount",
   "adapter.inspectAccounts",
   "adapter.auth.handle",
@@ -52,6 +53,12 @@ export const harnessBrokerHelloSchema = z
     maxResponseBytes: z.number().int().min(512).max(Number.MAX_SAFE_INTEGER).optional(),
   })
   .strict();
+
+export const harnessBrokerHelloValueSchema = z.object({
+  ready: z.literal(true),
+  supportsRestoreSelection: z.boolean().optional(),
+});
+export type HarnessBrokerHelloValue = z.infer<typeof harnessBrokerHelloValueSchema>;
 
 export const harnessBrokerRequestSchema = z
   .object({

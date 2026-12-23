@@ -210,7 +210,7 @@ export const groupProjectlessWorkspaceSchema = z.object({
 
 const groupSteerTargetSchema = z.strictObject({
   memberId: groupMemberIdSchema,
-  expectedTurnId: nonblankString,
+  expectedTurnId: nonblankString.optional(),
 });
 
 export const groupPendingWakeSchema = z.object({
@@ -268,9 +268,9 @@ const groupRoomObjectSchema = z
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
     pendingWakes: z.array(groupPendingWakeSchema).optional(),
-    /** Live group-owned Turns only. Never persisted. */
+    /** Active member Turns available for steering or interruption. Never persisted. */
     steerTargets: z
-      .array(groupSteerTargetSchema.extend({ private: z.boolean().optional() }))
+      .array(groupSteerTargetSchema.required().extend({ private: z.boolean().optional() }))
       .optional(),
     remote: groupRoomRemoteHostSchema.optional(),
   })

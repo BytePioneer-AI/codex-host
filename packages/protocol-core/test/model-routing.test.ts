@@ -356,19 +356,20 @@ describe("external Harness transport model routing", () => {
     expect(decodeGrokTransportSelection(legacyCarrier)).toEqual({ model, thinkingOptionId });
   });
 
-  it("round-trips request-scoped OpenCode configuration", () => {
+  it.each(["ocv.aGlnaA", " 中文@/:=,% "])("round-trips OpenCode Thinking %s", (id) => {
     const model = harnessModelRefSchema.parse({
       id: "模型 @/: A",
       serviceTier: "ultrafast",
     });
     const permissionModeId = harnessPermissionModeIdSchema.parse("ask");
-    const thinkingOptionId = harnessThinkingOptionIdSchema.parse("ocv.aGlnaA");
+    const thinkingOptionId = harnessThinkingOptionIdSchema.parse(id);
     const transportModelId = encodeExternalTransportSelection("opencode", {
       model,
       permissionModeId,
       thinkingOptionId,
     });
 
+    expect(transportModelId).toMatch(/^codexhost\/plugin-v1@[0-9a-f]+$/u);
     expect(decodeOpenCodeTransportSelection(transportModelId)).toEqual({
       model,
       permissionModeId,

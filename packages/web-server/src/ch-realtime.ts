@@ -1,4 +1,5 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
+import { DELEGATED_THREAD_ACTIVITY_METHOD } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 
@@ -238,10 +239,11 @@ export class ChRealtime {
     } else if (event.type === "changed") {
       if (
         event.method === "codexhost/thread/usage/updated" ||
-        event.method === "thread/tokenUsage/updated"
+        event.method === "thread/tokenUsage/updated" ||
+        event.method === "thread/compacted"
       ) {
         if (this.online && this.watched.has(event.threadId)) this.callbacks.usage(event.threadId);
-        return;
+        if (event.method !== "thread/compacted") return;
       }
       if (event.method === "thread/closed") return;
       if (event.method === "turn/started" || event.method === "turn/completed")
@@ -262,6 +264,11 @@ export class ChRealtime {
           this.timers.delete(event.threadId);
         }
         this.callbacks.deleted?.(event.threadId);
+      } else if (event.method === DELEGATED_THREAD_ACTIVITY_METHOD) {
+        this.callbacks.catalogInvalidated?.();
+        this.catalogReason = "changed";
+        this.schedule("", DEFAULT_DEBOUNCE_MS);
+        return;
       } else if (this.watched.has(event.threadId)) {
         if (event.method === "turn/started") {
           this.mergeTrigger(event.threadId, { turnStarted: true });

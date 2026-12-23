@@ -423,23 +423,24 @@ describe("DelegationWatchService", () => {
   });
 
   it("keeps mailbox messages for a busy Thread and delivers them with due notices as one Turn", async () => {
+    const senderId = "line）%";
     const fake = runtime({
       coord: { status: "running" },
-      line: { status: "running", title: "权限主包" },
+      [senderId]: { status: "running", title: "权限主包" },
       child: { status: "running" },
     });
     const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
     await service.watch({ threadId: "child", notifyThreadId: "coord", timeoutMs: 60_000 });
     fake.sendFailures.push(busy());
     await expect(
-      service.mail({ threadId: "coord", message: "first", from: "line" }),
+      service.mail({ threadId: "coord", message: "first", from: senderId }),
     ).resolves.toMatchObject({ delivery: "mailbox", status: "running" });
     // Something is already waiting, so the second message joins it without a send attempt.
     await service.mail({ threadId: "coord", message: "second\nline two" });
     await expect(service.watches()).resolves.toMatchObject({
       watches: [
         { threadId: "child", state: "watching" },
-        { threadId: "coord", state: "pendingDelivery", message: "first", from: "line" },
+        { threadId: "coord", state: "pendingDelivery", message: "first", from: senderId },
         { threadId: "coord", state: "pendingDelivery", message: "second\nline two" },
       ],
     });
@@ -456,7 +457,7 @@ describe("DelegationWatchService", () => {
       [
         "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
         "",
-        "--- From [权限主包](thread://line), sent 2 s ago ---",
+        "--- From [权限主包](thread://line%EF%BC%89%25), sent 2 s ago ---",
         "first",
         "",
         "--- From an unidentified sender, sent 2 s ago ---",

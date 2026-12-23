@@ -15,6 +15,7 @@ import {
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
+  MONO_FONT_VARIABLE,
   normalizeAccentColor,
   normalizeFontName,
   resolveAccentColorTokens,
@@ -64,6 +65,7 @@ function bootThemeBodyScript(
   if (codeStack !== undefined) {
     extraLines.push(
       `  document.documentElement.dataset.dshCodeFont = ${safeScriptJson(normalizedCodeFont)}`,
+      `  document.documentElement.style.setProperty(${safeScriptJson(MONO_FONT_VARIABLE)}, ${safeScriptJson(codeStack)})`,
       `  document.documentElement.style.setProperty(${safeScriptJson(CODE_FONT_VARIABLE)}, ${safeScriptJson(codeStack)})`,
     );
   }

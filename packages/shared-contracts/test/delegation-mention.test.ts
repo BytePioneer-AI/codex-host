@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  EXPLICIT_DELEGATION_CONFIG_GUIDANCE,
   delegationMentionPath,
+  disambiguateDelegationModelLabels,
+  formatDelegationModelRef,
+  isValidDelegationMentionConfigSuffix,
   remoteDelegationMentionPath,
   roleDelegationMentionPath,
   formatDelegationMentionLink,
@@ -9,7 +13,9 @@ import {
   harnessCommandReferences,
   parseDelegationMentionFooter,
   restoreDelegationMentionCarriers,
+  restoreDelegationMentionCarriersForEdit,
   restoreHarnessCommandMentions,
+  sanitizeDelegationMentionLabel,
   stripDelegationMentionFooter,
   stripDelegationMentions,
 } from "../src/index.js";
@@ -166,6 +172,229 @@ describe("delegation mention carrier", () => {
       expect(stripDelegationMentionFooter(untouched)).toBe(untouched);
       expect(restoreDelegationMentionCarriers(untouched)).toBe(untouched);
     }
+  });
+
+  it.each([
+    "high effort",
+    "  高强度  ",
+    "/",
+    "@",
+    "：",
+    ":",
+    "effort=high,thinking=true",
+    "%",
+    "%2F",
+    ".",
+    "..",
+    "()",
+    "`",
+    "'\"",
+    "😀".repeat(64),
+  ])("round-trips native Thinking %j through local and remote paths exactly once", (thinking) => {
+    const local = { harnessId: "pi", label: "Pi", thinking };
+    const remote = { ...local, hostId: "remote-peer:studio", label: "Studio" };
+    for (const mention of [local, remote]) {
+      const link = formatDelegationMentionLink(mention);
+      const suffix = link.slice(link.indexOf("/t/"), -1);
+      expect(suffix).toMatch(/^\/t\/[A-Za-z0-9._~%-]+$/u);
+      expect(isValidDelegationMentionConfigSuffix(suffix)).toBe(true);
+      expect(decodeURIComponent(suffix.slice(3))).toBe(thinking);
+      expect(stripDelegationMentions(link).mentions).toEqual([mention]);
+    }
+  });
+
+  it.each(["", "  ", "\u3000", "a\nb", "a\u0085b", "\uD800", "\uDC00", "😀".repeat(64) + "a"])(
+    "rejects invalid Thinking %j before encoding local and remote paths",
+    (thinking) => {
+      expect(() => delegationMentionPath("pi", { thinking })).toThrow(/Invalid.*Thinking/u);
+      expect(() => remoteDelegationMentionPath("remote-peer:studio", "pi", { thinking })).toThrow(
+        /Invalid.*Thinking/u,
+      );
+    },
+  );
+
+  it("encodes, strips, deduplicates, and round-trips Model and Thinking on local and remote carriers", () => {
+    const opusFast = formatDelegationModelRef({ id: "claude-opus-4-6", serviceTier: "priority" });
+    expect(opusFast).toBe("claude-opus-4-6~fast");
+    expect(formatDelegationModelRef({ id: "gpt-5.4", serviceTier: "ultrafast" })).toBe(
+      "gpt-5.4~ultrafast",
+    );
+
+    const opusMention = formatDelegationMentionLink({
+      harnessId: "claude-code",
+      model: "claude-opus-4-6",
+      thinking: "xhigh",
+      label: "Claude Code · Opus 5.5 · Extra High",
+    });
+    const sonnetMention = formatDelegationMentionLink({
+      harnessId: "claude-code",
+      model: "claude-sonnet-4-6",
+      thinking: "medium",
+      label: "Claude Code · Sonnet 4.6 · Medium",
+    });
+    const ollamaMention = formatDelegationMentionLink({
+      harnessId: "qoder",
+      model: "ollama/qwen2.5:32b",
+      label: "Qoder · qwen2.5:32b",
+    });
+    const qoderCnMention = formatDelegationMentionLink({
+      harnessId: "qoder-cn",
+      model: "qwen3:latest",
+      thinking: "high",
+      label: "Qoder CN · qwen3 · High",
+    });
+    const remoteModelMention = formatDelegationMentionLink({
+      hostId: "remote-peer:peer-studio",
+      harnessId: "pi",
+      model: "codex-alice/gpt-5.4~fast",
+      thinking: "high",
+      label: "Mac Studio · Pi · GPT-5.4 · Fast · High",
+    });
+
+    expect(opusMention).toBe(
+      "[@Claude Code · Opus 5.5 · Extra High](subagent://codexhost.claude-code/m/claude-opus-4-6/t/xhigh)",
+    );
+    expect(ollamaMention).toBe(
+      "[@Qoder · qwen2.5:32b](subagent://codexhost.qoder/m/ollama%2Fqwen2.5%3A32b)",
+    );
+    expect(remoteModelMention).toBe(
+      "[@Mac Studio · Pi · GPT-5.4 · Fast · High](subagent://codexhost-remote/remote-peer%3Apeer-studio/pi/m/codex-alice%2Fgpt-5.4~fast/t/high)",
+    );
+
+    // Distinct configs on the same Harness survive deduplication; identical triples deduplicate.
+    const stripped = stripDelegationMentions(
+      `Review with ${opusMention}, tests with ${sonnetMention}, repeat ${opusMention}, check ${ollamaMention} vs ${qoderCnMention}, and ${remoteModelMention}`,
+    );
+    expect(stripped.text).toBe(
+      "Review with @Claude Code · Opus 5.5 · Extra High, tests with @Claude Code · Sonnet 4.6 · Medium, repeat @Claude Code · Opus 5.5 · Extra High, check @Qoder · qwen2.5:32b vs @Qoder CN · qwen3 · High, and @Mac Studio · Pi · GPT-5.4 · Fast · High",
+    );
+    expect(stripped.mentions).toEqual([
+      {
+        harnessId: "claude-code",
+        model: "claude-opus-4-6",
+        thinking: "xhigh",
+        label: "Claude Code · Opus 5.5 · Extra High",
+      },
+      {
+        harnessId: "claude-code",
+        model: "claude-sonnet-4-6",
+        thinking: "medium",
+        label: "Claude Code · Sonnet 4.6 · Medium",
+      },
+      {
+        harnessId: "qoder",
+        model: "ollama/qwen2.5:32b",
+        label: "Qoder · qwen2.5:32b",
+      },
+      {
+        harnessId: "qoder-cn",
+        model: "qwen3:latest",
+        thinking: "high",
+        label: "Qoder CN · qwen3 · High",
+      },
+      {
+        hostId: "remote-peer:peer-studio",
+        harnessId: "pi",
+        model: "codex-alice/gpt-5.4~fast",
+        thinking: "high",
+        label: "Mac Studio · Pi · GPT-5.4 · Fast · High",
+      },
+    ]);
+
+    // Invalid model/thinking or disallowed combinations throw or remain untouched.
+    expect(() =>
+      formatDelegationMentionLink({ roleSlug: "reviewer", model: "gpt-5", label: "Reviewer" }),
+    ).toThrow();
+    expect(() =>
+      remoteDelegationMentionPath("remote-peer:ok", undefined, { model: "gpt-5" }),
+    ).toThrow();
+    expect(() => delegationMentionPath("codex", { model: "bad\ntick" })).toThrow();
+    for (const invalid of [
+      "[@bad](subagent://codexhost.codex/m/%ZZ)",
+      "[@bad](subagent://codexhost.codex/t/bad%00space)",
+      "[@bad](subagent://codexhost.codex/x/unknown)",
+    ]) {
+      expect(stripDelegationMentions(invalid)).toEqual({ text: invalid, mentions: [] });
+    }
+
+    // Verified footer with explicit Model and Thinking round-trips for display and edit.
+    const dualFooter = [
+      "[codexhost delegation] The user mentioned @Claude Code · Opus 5.5 · Extra High (Harness `claude-code`, Model `claude-opus-4-6`, Thinking `xhigh`), @Claude Code · Sonnet 4.6 · Medium (Harness `claude-code`, Model `claude-sonnet-4-6`, Thinking `medium`).",
+      "Use the codexhost-delegation skill to delegate this request to each mentioned Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.",
+      EXPLICIT_DELEGATION_CONFIG_GUIDANCE,
+    ].join(" ");
+    const dualPrompt = `让 @Claude Code · Opus 5.5 · Extra High 审架构，让 @Claude Code · Sonnet 4.6 · Medium 补单测\n\n${dualFooter}`;
+    expect(parseDelegationMentionFooter(dualPrompt)).toEqual({
+      request:
+        "让 @Claude Code · Opus 5.5 · Extra High 审架构，让 @Claude Code · Sonnet 4.6 · Medium 补单测",
+      mentions: [
+        {
+          harnessId: "claude-code",
+          model: "claude-opus-4-6",
+          thinking: "xhigh",
+          label: "Claude Code · Opus 5.5 · Extra High",
+        },
+        {
+          harnessId: "claude-code",
+          model: "claude-sonnet-4-6",
+          thinking: "medium",
+          label: "Claude Code · Sonnet 4.6 · Medium",
+        },
+      ],
+    });
+    expect(restoreDelegationMentionCarriersForEdit(dualPrompt)).toBe(
+      `让 ${opusMention} 审架构，让 ${sonnetMention} 补单测`,
+    );
+  });
+
+  it("disambiguates colliding sanitized model labels and validates config suffixes", () => {
+    // Models whose raw labels collide directly or after bracket/paren sanitization get unique labels.
+    expect(
+      disambiguateDelegationModelLabels([
+        { ref: "provider-a/m1", label: "Model A (1m)" },
+        { ref: "provider-b/m2", label: "Model A [1m]" },
+        { ref: "provider-c/m3", label: "Unique Model" },
+      ]),
+    ).toEqual([
+      { ref: "provider-a/m1", label: "Model A (1m) · provider-a/m1" },
+      { ref: "provider-b/m2", label: "Model A [1m] · provider-b/m2" },
+      { ref: "provider-c/m3", label: "Unique Model" },
+    ]);
+
+    // Adversarial refs whose sanitized forms still collide fall back to ordinal suffixes
+    // without colliding with another entry that already uses `#2`.
+    const adversarial = disambiguateDelegationModelLabels([
+      { ref: "p/a(1)", label: "Same" },
+      { ref: "p/a[1]", label: "Same" },
+      { ref: "z", label: "Same · p/a 1 #2" },
+    ]);
+    expect(adversarial).toEqual([
+      { ref: "p/a(1)", label: "Same · p/a(1)" },
+      { ref: "p/a[1]", label: "Same · p/a[1] #3" },
+      { ref: "z", label: "Same · p/a 1 #2" },
+    ]);
+    expect(
+      new Set(adversarial.map((item) => sanitizeDelegationMentionLabel(item.label))).size,
+    ).toBe(3);
+
+    // Valid vs invalid `/m/...` `/t/...` suffixes.
+    expect(isValidDelegationMentionConfigSuffix("")).toBe(true);
+    expect(isValidDelegationMentionConfigSuffix("/m/codex-alice%2Fgpt-5.4~fast/t/xhigh")).toBe(
+      true,
+    );
+    expect(isValidDelegationMentionConfigSuffix("/m/%ZZ")).toBe(false);
+    expect(isValidDelegationMentionConfigSuffix("/m/%60bad")).toBe(true);
+    expect(isValidDelegationMentionConfigSuffix("/t/bad%20id")).toBe(true);
+    for (const suffix of [
+      "/t/raw id",
+      "/t/%20",
+      "/t/%C2%85",
+      "/t/%ED%A0%80",
+      "/t/" + "a".repeat(129),
+    ]) {
+      expect(isValidDelegationMentionConfigSuffix(suffix)).toBe(false);
+    }
+    expect(isValidDelegationMentionConfigSuffix("/x/unknown")).toBe(false);
   });
 });
 

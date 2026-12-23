@@ -1,0 +1,64 @@
+# codexhost iOS
+
+A lightweight SwiftUI + `WKWebView` iOS shell (iOS 17.0+) for switching between paired codexhost computers via TestFlight. It loads each computer's live Web UI rather than bundling static frontend assets, uses zero third-party Swift dependencies, and isolates each paired computer in its own persistent `WKWebsiteDataStore`.
+
+## Architecture
+
+- **`Core/` (`CodexHostCore` SwiftPM package)**: Pure Foundation + CryptoKit library testable on macOS (`swift test`) and iOS. Owns origin parsing/normalization, transport security classification, all 4 pairing link formats (direct `#token=`, Relay v2 full `#v=2&...`, Tier 1C compact `#2.<payload>`, and legacy compact `#<base32>.<key>`), `POST /api/auth/login` cookie validation, pure-Swift X.509 DER SPKI pin verification, Relay v2 pinned-IP transport policy & HTTP/1.1 response parsing, 401/network/renderer recovery state machines, Web theme parsing, and document-start bridge & content-rule generation.
+- **`App/` (iOS 17.0+ application target)**:
+  - **Per-host isolation**: Each paired computer receives a fixed `UUID` mapped to `WKWebsiteDataStore(forIdentifier:)`. Metadata (`HostProfile`) is persisted as backup-excluded JSON under Application Support without plaintext secrets; access tokens live in Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). Deleting a computer removes its Keychain entry and clears its `WKWebsiteDataStore`.
+  - **Three-layer origin boundary**:
+    1. `WKNavigationDelegate` allows only the paired origin (plus same-origin `blob:` in subframes); external HTTP(S) links and `window.open` hand off to Safari.
+    2. `WKContentRuleList` blocks third-party subresources while permitting only the paired origin and configured Relay v2 origin.
+    3. `WKWebsiteDataStore.proxyConfigurations` routes unapproved hosts into a local `127.0.0.1` reject `NWListener` (`allowFailover = false`, `excludedDomains` limited to approved hosts), complemented by a document-start WebSocket origin/port guard.
+  - **Relay v2 TLS SPKI pinning & native relay transport**: `didReceive challenge` verifies the leaf certificate's DER `SubjectPublicKeyInfo` SHA-256 base64url digest strictly when both host and port match the configured HTTPS relay origin. For Relay v2 sessions and the official entry (`https://app.chost.dev`), the shell also exposes `window.__codexhostNativeRelayTransport` (v1), backed exclusively by `Network.framework` (`NWConnection` + `NWProtocolTLS` + `NWProtocolWebSocket`) with `sec_protocol_options_set_verify_block` leaf SPKI verification, pre-subscription WebSocket event buffering, anti-SSRF allowlisting (`RelayTransportPolicy`), and foreground resume cancellation of stale sockets.
+  - **Haptics bridge**: Exposes `window.__codexhostMobileHaptics` (v1) mapped to `UIImpactFeedbackGenerator`, `UISelectionFeedbackGenerator`, and `UINotificationFeedbackGenerator`, and triggers native haptic feedback on QR scan success and computer switches.
+  - **Software keyboard alignment**: `WKWebView` pins its bottom edge to `view.keyboardLayoutGuide.topAnchor` with `contentInsetAdjustmentBehavior = .never`, `bounces = false`, and `contentOffset` locked to `.zero` so WebKit does not push the document out of view when focusing the composer.
+  - **Host switcher bridge**: Injects `window.__CODEXHOST_NATIVE_SHELL__ = true`, `window.__codexhostMobileHostSwitcher`, and a compatibility alias `window.__codexhostAndroidHostSwitcher` for older desktop servers. If `registerMounted()` is not called within 1800ms of commit, a native top switch-computer pill appears as fallback.
+  - **Auth & resilience**: Native `POST /api/auth/login` runs without redirects or an `Origin` header (15s timeout), accepts HTTP `codexhost_token` / `codexhost_token_<12-hex>` and HTTPS `__Host-codexhost_token` + `Secure` (host-only, `HttpOnly`, `Path=/`, unexpired), and enforces a 5-second post-commit circuit breaker on `401` refresh loops. `NWPathMonitor` retries cold-start offline launches automatically while keeping already-opened WebViews mounted across transient network switches; WebContent process evictions recover automatically with a 10-second foreground stability window.
+
+## Local unit tests
+
+Run the pure SwiftPM core test suite on macOS (works with Command Line Tools without full Xcode):
+
+```sh
+swift test --package-path apps/ios-shell/Core
+```
+
+## Generating the Xcode project & TestFlight builds
+
+Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) and generate `CodexHost.xcodeproj` from `project.yml`:
+
+```sh
+xcodegen generate --spec apps/ios-shell/project.yml
+```
+
+Build for the iOS Simulator (unsigned):
+
+```sh
+xcodebuild build \
+  -project apps/ios-shell/CodexHost.xcodeproj \
+  -scheme CodexHost \
+  -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO
+```
+
+TestFlight distribution is automated by `.github/workflows/ios-testflight.yml` (`workflow_dispatch` with `upload_testflight=true`), syncing `MARKETING_VERSION` from the repository root `package.json` and `CURRENT_PROJECT_VERSION` from `github.run_number`.
+
+## Required GitHub Secrets for TestFlight upload
+
+- `APPLE_API_KEY_P8_BASE64`: Base64-encoded App Store Connect API `.p8` private key
+- `APPLE_API_KEY_ID`: App Store Connect API Key ID
+- `APPLE_API_ISSUER_ID`: App Store Connect API Issuer ID
+- `APPLE_TEAM_ID`: Apple Developer Team ID
+
+An App Store Connect app record with bundle ID `ai.bytepioneer.codexhost.ios` must exist before the first TestFlight upload.
+
+## Device verification checklist
+
+- QR scan pairing (`AVCaptureSession`) and manual address/token entry across direct HTTP/HTTPS and Relay v2 links; verify the privacy shield covers credentials when switching apps.
+- Direct login cookie persistence, token rotation / `401` re-authentication, and revocation prompt.
+- Switching between two paired computers and verifying isolated cookies/storage; deleting a computer clears its Keychain item and WebView data store.
+- Repeated software keyboard open/close cycles (including Chinese IME candidate bar), composer bottom alignment, microphone permission prompt on same-origin voice input, attachment upload, and file download share sheet.
+- External link Safari handoff, third-party subresource blocking, offline cold-start auto-retry, transient network handoff while connected, and background WebContent process recovery.

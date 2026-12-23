@@ -34,6 +34,9 @@ export const UI_FONT_FAMILY_VARIABLE = "--dsw-font-family";
 /** Root variable present only while a custom interface font is active. */
 export const UI_FONT_OVERRIDE_VARIABLE = "--dsh-ui-font-family";
 
+/** Root variable carrying the canonical monospace / code font stack override. */
+export const MONO_FONT_FAMILY_VARIABLE = "--dsw-font-mono";
+
 /** Root variable carrying the code font stack override. */
 export const CODE_FONT_FAMILY_VARIABLE = "--ds-font-family-code";
 
@@ -75,9 +78,11 @@ export class ThemePresenter {
       delete root.dataset.dshUiFont;
     }
     if (snapshot.codeFontFamily !== undefined) {
+      root.style.setProperty(MONO_FONT_FAMILY_VARIABLE, snapshot.codeFontFamily);
       root.style.setProperty(CODE_FONT_FAMILY_VARIABLE, snapshot.codeFontFamily);
       root.dataset.dshCodeFont = snapshot.codeFont;
     } else {
+      root.style.removeProperty(MONO_FONT_FAMILY_VARIABLE);
       root.style.removeProperty(CODE_FONT_FAMILY_VARIABLE);
       delete root.dataset.dshCodeFont;
     }

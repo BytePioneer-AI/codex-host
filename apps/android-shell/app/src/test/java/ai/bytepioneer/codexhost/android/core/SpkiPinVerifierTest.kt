@@ -4,9 +4,15 @@ import java.math.BigInteger
 import java.security.KeyPairGenerator
 import java.security.Principal
 import java.security.PublicKey
+import java.security.cert.Certificate
+import java.security.cert.CertificateException
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Date
+import javax.net.ssl.SSLSession
+import javax.net.ssl.SSLSessionContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,12 +95,105 @@ class SpkiPinVerifierTest {
         )
     }
 
+    @Test fun `pinned trust manager and hostname verifier enforce strict leaf SPKI validity and host matching`() {
+        val relayOrigin = Origin.parse("https://203.0.113.10:18443")!!
+        val officialRelayOrigin = Origin.parse("https://ws.chost.dev")!!
+        val officialNodeOrigin = Origin.parse("https://hk-1.n.chost.dev")!!
+        val pinA = SpkiPinVerifier.computePin(certA)
+        val trustManager = SpkiPinVerifier.createPinnedTrustManager(pinA)
+
+        trustManager.checkServerTrusted(arrayOf(certA), "ECDHE_ECDSA")
+        assertTrue(runCatching { trustManager.checkServerTrusted(arrayOf(certB), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateException)
+        assertTrue(runCatching { trustManager.checkServerTrusted(emptyArray(), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateException)
+        assertTrue(runCatching { trustManager.checkClientTrusted(arrayOf(certA), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateException)
+
+        val expiredCertA = stubCertificate(keyA, validityError = CertificateExpiredException("expired"))
+        val futureCertA = stubCertificate(keyA, validityError = CertificateNotYetValidException("not yet valid"))
+        assertTrue(runCatching { trustManager.checkServerTrusted(arrayOf(expiredCertA), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateExpiredException)
+        assertTrue(runCatching { trustManager.checkServerTrusted(arrayOf(futureCertA), "ECDHE_ECDSA") }.exceptionOrNull() is CertificateNotYetValidException)
+
+        assertTrue(SpkiPinVerifier.allowsCustomPinTrust(relayOrigin))
+        assertTrue(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("https://198.51.100.42:8443")!!))
+        assertTrue(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("https://relay.example.com:8443")!!))
+        assertFalse(SpkiPinVerifier.allowsCustomPinTrust(officialRelayOrigin))
+        assertFalse(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("https://WS.CHOST.DEV:443")!!))
+        assertFalse(SpkiPinVerifier.allowsCustomPinTrust(officialNodeOrigin))
+        assertFalse(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("https://HK-1.N.CHOST.DEV:443")!!))
+        assertFalse(SpkiPinVerifier.allowsCustomPinTrust(Origin.parse("http://203.0.113.10")!!))
+        assertFalse(
+            SpkiPinVerifier.shouldProceedPinnedSslError(
+                errorUrl = "https://ws.chost.dev/",
+                certificate = certA,
+                relayOrigin = officialRelayOrigin,
+                expectedPin = pinA,
+            ),
+        )
+        assertFalse(
+            SpkiPinVerifier.shouldProceedPinnedSslError(
+                errorUrl = "https://hk-1.n.chost.dev/",
+                certificate = certA,
+                relayOrigin = officialNodeOrigin,
+                expectedPin = pinA,
+            ),
+        )
+
+        val verifier = SpkiPinVerifier.createPinnedHostnameVerifier(relayOrigin, pinA)
+        assertTrue(verifier.verify("203.0.113.10", stubSession(arrayOf(certA))))
+        assertFalse(verifier.verify("203.0.113.10", stubSession(arrayOf(certB))))
+        assertFalse(verifier.verify("app.chost.dev", stubSession(arrayOf(certA))))
+
+        assertTrue(runCatching { SpkiPinVerifier.createPinnedTrustManager("bad-pin") }.isFailure)
+        assertTrue(
+            runCatching {
+                SpkiPinVerifier.createPinnedHostnameVerifier(officialRelayOrigin, pinA)
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                SpkiPinVerifier.createPinnedHostnameVerifier(officialNodeOrigin, pinA)
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                SpkiPinVerifier.createPinnedHostnameVerifier(Origin.parse("http://203.0.113.10")!!, pinA)
+            }.isFailure,
+        )
+    }
+
+    private fun stubSession(certs: Array<Certificate>): SSLSession = object : SSLSession {
+        override fun getPeerCertificates(): Array<Certificate> = certs
+        override fun getId(): ByteArray = byteArrayOf()
+        override fun getSessionContext(): SSLSessionContext? = null
+        override fun getCreationTime(): Long = 0
+        override fun getLastAccessedTime(): Long = 0
+        override fun invalidate() = Unit
+        override fun isValid(): Boolean = true
+        override fun putValue(name: String?, value: Any?) = Unit
+        override fun getValue(name: String?): Any? = null
+        override fun removeValue(name: String?) = Unit
+        override fun getValueNames(): Array<String> = emptyArray()
+        override fun getLocalCertificates(): Array<Certificate>? = null
+        @Suppress("DEPRECATION")
+        override fun getPeerCertificateChain(): Array<javax.security.cert.X509Certificate> = emptyArray()
+        override fun getPeerPrincipal(): Principal? = null
+        override fun getLocalPrincipal(): Principal? = null
+        override fun getCipherSuite(): String = "TLS_AES_256_GCM_SHA384"
+        override fun getProtocol(): String = "TLSv1.3"
+        override fun getPeerHost(): String = "203.0.113.10"
+        override fun getPeerPort(): Int = 18443
+        override fun getPacketBufferSize(): Int = 16384
+        override fun getApplicationBufferSize(): Int = 16384
+    }
+
     private fun generateEcPublicKey(): PublicKey =
         KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
         }.generateKeyPair().public
 
-    private fun stubCertificate(publicKey: PublicKey): X509Certificate = object : X509Certificate() {
+    private fun stubCertificate(
+        publicKey: PublicKey,
+        validityError: CertificateException? = null,
+    ): X509Certificate = object : X509Certificate() {
         override fun getPublicKey(): PublicKey = publicKey
         override fun getEncoded(): ByteArray = byteArrayOf()
         override fun verify(key: PublicKey?) = Unit
@@ -104,8 +203,12 @@ class SpkiPinVerifierTest {
         override fun getCriticalExtensionOIDs(): MutableSet<String> = mutableSetOf()
         override fun getNonCriticalExtensionOIDs(): MutableSet<String> = mutableSetOf()
         override fun getExtensionValue(oid: String?): ByteArray? = null
-        override fun checkValidity() = Unit
-        override fun checkValidity(date: Date?) = Unit
+        override fun checkValidity() {
+            validityError?.let { throw it }
+        }
+        override fun checkValidity(date: Date?) {
+            validityError?.let { throw it }
+        }
         override fun getVersion(): Int = 3
         override fun getSerialNumber(): BigInteger = BigInteger.ONE
         @Suppress("DEPRECATION")

@@ -298,7 +298,8 @@ it("keeps a newer main session when a cached related child verifies late, and op
   });
   const ready = createSnapshotStore<SessionId | undefined>(undefined);
   const aside: string[] = [];
-  let settled: Promise<void> | undefined;
+  let settled: ReturnType<typeof navigateRelatedLink> | undefined;
+  const parentOpening = Promise.withResolvers<void>();
   h.service.setRelatedThreadRedirect((target, signal) => {
     assert.notEqual(target.kind, "unavailable");
     if (target.kind === "unavailable") return;
@@ -307,7 +308,8 @@ it("keeps a newer main session when a cached related child verifies late, and op
       showUnavailable: () => assert.fail("unexpected related navigation notice"),
       openRelated: (verified, navigation) => {
         h.service.openSession(SessionId(verified.parentId), navigation);
-        waitForRelatedParent(
+        parentOpening.resolve();
+        return waitForRelatedParent(
           verified.parentId,
           ready,
           navigation,
@@ -322,7 +324,7 @@ it("keeps a newer main session when a cached related child verifies late, and op
   h.service.openSession(child);
   h.service.openSession(other);
   gate.resolve();
-  await settled;
+  assert.equal(await settled, "cancelled");
   ready.set(parent);
   assert.deepEqual(h.retainedMain, [home, other]);
   assert.deepEqual(aside, []);
@@ -334,10 +336,11 @@ it("keeps a newer main session when a cached related child verifies late, and op
 
   ready.set(undefined);
   h.service.openSession(child);
-  await settled;
+  await parentOpening.promise;
   assert.deepEqual(h.retainedMain, [home, other, parent]);
   assert.deepEqual(aside, []);
   ready.set(parent);
+  assert.equal(await settled, "related");
   assert.deepEqual(aside, [child]);
   assert.ok(!h.service.recentVisits.entries.getSnapshot().some((x) => x.sessionId === child));
 });

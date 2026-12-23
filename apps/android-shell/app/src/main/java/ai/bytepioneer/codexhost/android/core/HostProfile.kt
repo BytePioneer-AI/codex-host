@@ -66,6 +66,10 @@ internal data class HostProfile(
 
 @Serializable
 internal class StoredHost(val profile: HostProfile, val token: String?) {
+    fun sameConnectionAs(other: StoredHost): Boolean =
+        profile.id == other.profile.id && profile.origin == other.profile.origin &&
+            profile.relayV2 == other.profile.relayV2 && token == other.token
+
     fun serialize(): String = Json.encodeToString(this)
 
     companion object {

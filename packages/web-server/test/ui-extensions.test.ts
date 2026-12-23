@@ -16,12 +16,6 @@ import { it, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 
-import {
-  commandInvocation,
-  resolveHarnessExecutable,
-  withNodeRuntimeOnPath,
-} from "@codexhost/harness-discovery";
-
 import { DataDir } from "../src/store.ts";
 import { extensionInstallSpec } from "../src/ui-extension-install.ts";
 import { WebUiExtensions, type WebUiExtensionsOptions } from "../src/ui-extensions.ts";
@@ -465,7 +459,7 @@ it("reports composition failures separately from saved enablement and safe mode"
 
 it("uses real offline npm to install a local archive without running lifecycle scripts", async (t) => {
   const data = dataDir(t);
-  const fixture = data.path("fixture");
+  const fixture = data.path("package");
   mkdirSync(fixture);
   const marker = data.path("lifecycle-ran");
   writeFileSync(
@@ -498,27 +492,11 @@ it("uses real offline npm to install a local archive without running lifecycle s
       else process.env[key] = previous;
     });
   }
-  const environment = withNodeRuntimeOnPath(process.env);
-  const npm = resolveHarnessExecutable(
-    { id: "npm", command: process.platform === "win32" ? "npm.cmd" : "npm" },
-    { environment },
-  );
-  assert.ok(npm);
-  const invocation = commandInvocation(
-    npm.executable,
-    ["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", fixture],
-    environment,
-  );
-  const packed = await promisify(execFile)(invocation.command, invocation.arguments, {
-    cwd: fixture,
-    env: environment,
-    timeout: 30_000,
-    windowsHide: true,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-  });
-  const { filename } = item(JSON.parse(packed.stdout) as Array<{ filename: string }>);
+  // npm 10 can run prepare during pack even with --ignore-scripts.
+  const archive = data.path("theme.tgz");
+  await promisify(execFile)("tar", ["-czf", archive, "-C", data.path("."), "package"]);
   const store = new WebUiExtensions(data, { validate: () => undefined });
-  await store.install(join(fixture, filename));
+  await store.install(archive);
   assert.equal(existsSync(marker), false, "npm lifecycle hooks must never execute");
   assert.equal(item(store.state().extensions).id, PACKAGE);
   assert.deepEqual(item(store.state().extensions).enabledTargets, []);

@@ -103,6 +103,8 @@ function DeleteSessionForm({
       })
       .catch((reason: unknown) => {
         setDeleting(false);
+        // A partial deletion invalidates the preview. Retry from the original scope choice.
+        setSelection(null);
         setError(reason instanceof Error ? reason.message : String(reason));
       });
   };
@@ -130,7 +132,7 @@ function DeleteSessionForm({
             <Button
               variant="primary"
               className={browserCss.deleteAction}
-              disabled={deleting || blocked || error !== null}
+              disabled={deleting || blocked}
               onClick={() => confirm(includeChildren)}
             >
               {t(deleting ? "delete.session.pending" : "delete.session.side.confirm")}
@@ -150,9 +152,9 @@ function DeleteSessionForm({
         {chats.some((chat) => chat.external) && (
           <p className={browserCss.deleteStatus}>{t("delete.session.side.external")}</p>
         )}
-        {(blocked || error !== null) && (
+        {blocked && (
           <div className={browserCss.renameError} role="alert">
-            {blocked ? t("delete.session.side.blocked") : t("delete.session.side.failed")}
+            {t("delete.session.side.blocked")}
           </div>
         )}
       </Modal>

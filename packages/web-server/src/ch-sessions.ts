@@ -2843,7 +2843,6 @@ export class ChSessions {
     this.messageSearch.deleteSession(id);
     this.publishedCatalog?.delete(id);
     this.headCatalog?.headIds.delete(id);
-    this.publishedRunning.delete(id);
     this.events.emit("api-session/removed", id);
   }
 
@@ -4656,7 +4655,8 @@ export class ChSessions {
           ? { archivedSessionIds: this.workspaces.archivedSessionIds() }
           : {};
       });
-    registerSessionDeletion(rpc, this.host, this.drafts, (id) => this.deleteSession(id));
+    const forget = (id: string) => this.forgetDeleted(id);
+    registerSessionDeletion(rpc, this.host, this.drafts, (id) => this.deleteSession(id), forget);
     streams.register("session/control", async (_args, sink) => {
       const projections: Record<string, unknown> = {};
       for (const draft of this.drafts.values())

@@ -189,7 +189,8 @@ export const zh = {
   "delete.session.side.active": "（运行中）",
   "delete.session.side.archived": "（已归档）",
   "delete.session.side.blocked": "请先停止运行中的侧边聊天，再重新发起删除。",
-  "delete.session.side.failed": "无法完成删除。请刷新并核对剩余会话和侧边聊天。",
+  "delete.session.side.failed":
+    "删除未完成，部分侧边聊天可能已删除。重试时会重新检查剩余侧边聊天。",
   "delete.session.pending": "正在删除…",
   "delete.session.runningHint": "存在正在运行的会话，删除将中断当前任务。",
   "delete.session.children.title": "删除父会话",
@@ -546,7 +547,7 @@ export const en = {
   "delete.session.side.archived": " (archived)",
   "delete.session.side.blocked": "Stop running Side Chats before starting deletion again.",
   "delete.session.side.failed":
-    "Deletion could not be completed. Refresh and check the remaining sessions and Side Chats.",
+    "Deletion stopped. Some Side Chats may already be deleted. Retrying will check the remaining Side Chats again.",
   "delete.session.pending": "Deleting…",
   "delete.session.runningHint": "Active work is running and will be stopped.",
   "delete.session.children.title": "Delete parent session",

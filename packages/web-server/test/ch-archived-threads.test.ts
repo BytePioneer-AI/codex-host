@@ -964,15 +964,22 @@ it("deletes local threads via thread/delete, clears archived/pinned state, and r
 });
 
 it("checks every local parent and revalidates confirmed Side Chats before deleting any", async (t) => {
-  const { host, root, call, rpc } = setup(t, nativeCodex(new FakeChHost()));
+  const { host, root, call, rpc, events } = setup(t, nativeCodex(new FakeChHost()));
+  const removed: unknown[] = [];
+  events.emit = (event, id) => {
+    if (event === "api-session/removed") removed.push(id);
+  };
   const side = host.add("side", root);
   side.attachedToThreadId = "active";
   const other = host.add("native-other", root, "other");
   other.attachedToThreadId = "archived";
   other.modelProvider = "openai";
   host.archivedIds.add(other.id);
+  let refuse = true;
   const base = host.request.bind(host);
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (refuse && method === "thread/delete" && params.threadId === other.id)
+      throw new Error("Side Chat started after preview");
     if (method === "thread/list" && params.attachedToThreadId && !params.cursor)
       return { data: [], nextCursor: "second" } as T;
     return base<T>(method, params);
@@ -1015,7 +1022,15 @@ it("checks every local parent and revalidates confirmed Side Chats before deleti
   parent.ephemeral = true;
   assert.equal((await confirm()).ok, false);
   parent.ephemeral = false;
-  assert.deepEqual(await call(method, request), []);
+  // A legacy connection has no deletion events. Clean up each acknowledged ID even on partial failure.
+  assert.equal((await confirm()).ok, false);
+  assert.deepEqual(removed, [side.id]);
+  assert.ok(host.threads.has(other.id));
+  refuse = false;
+  const remaining = await call(method, { sessionIds });
+  assert.deepEqual(remaining, preview.slice(1));
+  assert.deepEqual(await call(method, { sessionIds, confirmed: remaining }), []);
+  assert.deepEqual(removed, [side.id, other.id]);
   assert.deepEqual([...host.threads.keys()], ["active", "archived", "official"]);
 });
 

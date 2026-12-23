@@ -131,6 +131,7 @@ export function registerSessionDeletion(
   host: ChHostClient,
   drafts: ReadonlyMap<string, { canonicalId?: string }>,
   deleteSession: (id: string) => Promise<void>,
+  forgetDeleted: (id: string) => void,
 ) {
   for (const method of ["workspace/deleteSession", "session/delete"] as const)
     rpc.register(method, async (args) => {
@@ -170,7 +171,11 @@ export function registerSessionDeletion(
         changed();
       pending.delete(item.childId);
     }
-    for (const { childId } of confirmed) await host.request("thread/delete", { threadId: childId });
+    for (const { childId } of confirmed) {
+      await host.request("thread/delete", { threadId: childId });
+      // Legacy connections don't receive thread/deleted. A later deletion may still fail.
+      forgetDeleted(childId);
+    }
     return [];
   });
 }

@@ -65,9 +65,11 @@ export function SideChatDeleteDialog({
   store,
   t,
   onClose,
+  onDeleted,
 }: Pick<SideChatViewerProps, "store" | "t"> & {
   item: RelatedThreadSummary;
   onClose: () => void;
+  onDeleted?: (childId: string) => void;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +88,7 @@ export function SideChatDeleteDialog({
     setError(null);
     try {
       await store.deleteSideChat(item);
+      onDeleted?.(item.childId);
       onClose();
     } catch (reason) {
       const code = reason instanceof RelatedThreadsApiError ? reason.code : null;

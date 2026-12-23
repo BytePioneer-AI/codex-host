@@ -1597,12 +1597,11 @@ export class RelatedThreadsService {
   ): Promise<RelatedSideChatActionResponse> {
     this.assertOnline();
     const parsed = relatedSideChatTargetSchema.safeParse(raw);
-    if (!parsed.success) {
+    if (!parsed.success)
       throw new RpcError(
         "related-thread/invalid-request",
         `Invalid relatedThreads/sideChat/${action} request.`,
       );
-    }
     const { hostId, parentId, childId, verified } = await this.verifySideChatTarget(parsed.data);
     if (action === "delete") {
       const status = mapThreadStatus(verified.thread.status);
@@ -1611,6 +1610,7 @@ export class RelatedThreadsService {
       const external = verified.owner.owner === "external";
       const archived = verified.thread.archived ?? false;
       await deleteSideChat(this.host, { parentId, childId, external, archived }, "delete");
+      this.closeDeletedChild(childId);
       this.scheduleCatalogChanged(parentId, "sidechat", childId);
     } else {
       await interruptAttachedSideChat({ host: this.host, parentId, ...verified });
@@ -1695,6 +1695,26 @@ export class RelatedThreadsService {
     clearTimeout(watched.retryTimer);
     delete watched.timer;
     delete watched.retryTimer;
+  }
+
+  private closeDeletedChild(childId: string): void {
+    this.knownChildren.delete(childId);
+    this.purgeImageTokensForThread(childId, true);
+    const watched = this.watched.get(childId);
+    if (!watched) return;
+    this.clearFollowTimers(watched);
+    watched.controller.abort();
+    for (const f of watched.followers) {
+      if (f.sink.closed) continue;
+      f.sink.push({
+        type: "unavailable",
+        code: "related-thread/deleted",
+        message: "This related Thread was deleted.",
+      });
+      f.sink.end();
+    }
+    watched.followers.clear();
+    this.watched.delete(childId);
   }
 
   private async ensureFollowThread(watched: WatchedChild): Promise<void> {
@@ -1873,47 +1893,27 @@ export class RelatedThreadsService {
           event.method === "thread/deleted" ||
           event.method === "turn/started" ||
           event.method === "turn/completed")
-      ) {
-        if (event.method === "thread/deleted") this.knownChildren.delete(event.threadId);
+      )
         this.scheduleCatalogChanged(knownChild.parentId, knownChild.kind, event.threadId);
-      }
-      if (event.method === "thread/deleted" || event.method === "thread/archived") {
-        this.purgeImageTokensForThread(event.threadId, event.method === "thread/deleted");
-      }
+      if (event.method === "thread/archived") this.purgeImageTokensForThread(event.threadId, false);
       if (
         event.method === "thread/archived" ||
         event.method === "thread/deleted" ||
         event.method === "thread/unarchived"
       ) {
         for (const entry of this.watched.values()) {
-          const affected = [...entry.followers].filter(
-            (follower) => follower.parentId === event.threadId,
-          );
+          const affected = [...entry.followers].filter((f) => f.parentId === event.threadId);
           if (!affected.length) continue;
           for (const follower of affected) follower.revision++;
           void this.queueSnapshots(entry, affected);
         }
       }
-      const watched = this.watched.get(event.threadId);
-      if (!watched) return;
-      if (event.method === "thread/closed") return;
       if (event.method === "thread/deleted") {
-        this.clearFollowTimers(watched);
-        watched.controller.abort();
-        for (const follower of watched.followers) {
-          if (!follower.sink.closed) {
-            follower.sink.push({
-              type: "unavailable",
-              code: "related-thread/deleted",
-              message: "This related Thread was deleted.",
-            } satisfies RelatedThreadFollowFrame);
-            follower.sink.end();
-          }
-        }
-        watched.followers.clear();
-        this.watched.delete(event.threadId);
+        this.closeDeletedChild(event.threadId);
         return;
       }
+      const watched = this.watched.get(event.threadId);
+      if (!watched || event.method === "thread/closed") return;
       if (
         watched.followers.size > 0 &&
         [...watched.followers].some((follower) => follower.kind === "sidechat") &&

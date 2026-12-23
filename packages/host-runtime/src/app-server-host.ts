@@ -363,6 +363,7 @@ import {
   hasKnownSideChatBoundary,
   ownTurns,
   releaseInjectedText,
+  isDeferredPendingRecord,
   withInjectedText,
   withRoleOnlyInjectedText,
   type InjectedTurnText,
@@ -12402,9 +12403,11 @@ export class AppServerHost {
   ): Promise<void> {
     const { hostThreadId: threadId } = location.record;
     const checkOnly = mode === "check";
-    // Only a ready Side Chat is listed, so only it can block: Desktop deletes those first.
+    // Any listed Side Chat (ready or deferred with injected context) must be deleted first.
     const attached = (await this.#repository.listSummaries()).find(
-      ({ attachedToThreadId, state }) => attachedToThreadId === threadId && state === "ready",
+      (record) =>
+        record.attachedToThreadId === threadId &&
+        (record.state === "ready" || isDeferredPendingRecord(record)),
     );
     if (attached) {
       const message = `Cannot delete a Thread while attached Thread ${attached.hostThreadId} exists`;

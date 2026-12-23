@@ -235,6 +235,7 @@ function SideChatListView({
   locale,
   onSelect,
   onNewSideChat,
+  onDeleted,
   t,
 }: {
   readonly sessionId: string;
@@ -246,6 +247,7 @@ function SideChatListView({
   readonly locale: string;
   readonly onSelect: (target: RelatedThreadTarget) => void;
   readonly onNewSideChat: () => void;
+  readonly onDeleted: (childId: string) => void;
   readonly t: SideChatViewerProps["t"];
 }): ReactNode {
   // Refreshing page one can unmount the selected row while deletion is pending.
@@ -354,6 +356,7 @@ function SideChatListView({
               store={store}
               t={t}
               onClose={() => setSelected(null)}
+              onDeleted={onDeleted}
             />
           )}
           {nextCursor ? (
@@ -1007,6 +1010,9 @@ export function SideChatViewer({
           locale={getLocale()}
           onSelect={(target) => navigate({ mode: "detail", target })}
           onNewSideChat={() => navigate({ mode: "new" })}
+          onDeleted={(childId) =>
+            setPinnedAuto((prev) => (prev?.target.childId === childId ? null : prev))
+          }
           t={t}
         />
       ) : (

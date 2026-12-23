@@ -731,7 +731,7 @@ export class ExternalThreadRuntime {
   async deleteThread(hostThreadId: ExternalThread["id"], ready = () => true, checkOnly = false) {
     return this.#withLifecycle(hostThreadId, async () => {
       const t = this.#threads.get(hostThreadId);
-      if (t?.record.attachedToThreadId && t.session.readBackgroundWork) {
+      if (t?.record.attachedToThreadId && !t.sessionUnavailable && t.session.readBackgroundWork) {
         if (!ready() || !this.#idleForRestore(t)) return false;
         // A Broker read can fail or yield while new work arrives. Require a definite idle reply.
         if ((await t.session.readBackgroundWork().catch(() => true)) !== false) return false;
@@ -741,8 +741,9 @@ export class ExternalThreadRuntime {
       if (t) {
         t.sessionUnavailable = true;
         t.stateObserver.fault(new Error("External Thread is being deleted"));
-        await this.#lifecycle.release(hostThreadId, t.session, t.outputTask);
-        this.#detach(hostThreadId);
+        await this.#lifecycle.release(hostThreadId, t.session, t.outputTask, () => {
+          if (this.#threads.get(hostThreadId) === t) this.#detach(hostThreadId);
+        });
       }
       await this.#repository.removeThread(hostThreadId);
       this.remove(hostThreadId);

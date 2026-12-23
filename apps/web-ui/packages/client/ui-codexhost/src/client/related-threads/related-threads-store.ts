@@ -388,9 +388,24 @@ export class RelatedThreadsStore {
     await (this.transport.deleteSideChat ?? deleteSideChat)(item);
     if (this.disposed) return;
     const { parentId, childId } = item;
+    const address = relatedThreadAddress(item);
     this.dismissSideChatFallbackNotice(childId);
-    if (this.knownSummaries.delete(relatedThreadAddress(item))) {
+    if (this.knownSummaries.delete(address)) {
       for (const listener of this.summaryListeners) listener();
+    }
+    const viewer = this.viewers.get(address);
+    if (viewer && !viewer.disposed) {
+      viewer.stopStream?.();
+      delete viewer.stopStream;
+      viewer.streamEnded = true;
+      viewer.snapshot = {
+        ...viewer.snapshot,
+        status: "unavailable",
+        error: "This related Thread was deleted.",
+        errorCode: "related-thread/deleted",
+        liveSupported: false,
+      };
+      this.emitViewer(viewer);
     }
     const entry = this.catalogs.get(catalogKey(parentId, "sidechat"));
     if (!entry) return;

@@ -97,6 +97,7 @@ import {
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import { GroupRoomLocks } from "./group-room-locks.js";
 import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
 import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
 import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
@@ -186,6 +187,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     turnId: string,
     context: string,
     imagePaths: readonly string[],
+    beforeSend: () => void,
   ): Promise<boolean | "unconfirmed">;
   startRemoteTurn?(input: {
     hostId: RemotePeerHostId;
@@ -460,7 +462,7 @@ function normalizeComparableGroupText(
 }
 
 export class GroupRoomHost {
-  readonly #locks: Map<string, Promise<unknown>>;
+  readonly #locks: GroupRoomLocks;
   readonly #backfillAbort = new AbortController();
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
@@ -508,7 +510,7 @@ export class GroupRoomHost {
   #closed = false;
 
   constructor(private readonly options: GroupRoomHostOptions) {
-    this.#locks = options.roomLocks ?? new Map();
+    this.#locks = new GroupRoomLocks(options.roomLocks);
   }
 
   backfillFormerSeatThreads(): Promise<void> {
@@ -993,13 +995,7 @@ export class GroupRoomHost {
   }
 
   #lock<T>(roomId: string, work: () => Promise<T>): Promise<T> {
-    const result = (this.#locks.get(roomId) ?? Promise.resolve()).catch(() => undefined).then(work);
-    this.#locks.set(roomId, result);
-    const clean = () => {
-      if (this.#locks.get(roomId) === result) this.#locks.delete(roomId);
-    };
-    void result.then(clean, clean);
-    return result;
+    return this.#locks.run(roomId, "normal", work);
   }
 
   async #room(roomId: string): Promise<GroupRoom> {
@@ -1932,7 +1928,8 @@ export class GroupRoomHost {
   }
 
   update({ roomId, ...patch }: GroupsUpdateParams) {
-    return this.#lock(roomId, async () => {
+    const interruptsRelays = patch.relayPaused === true || patch.allowAgentMentions === false;
+    return this.#locks.run(roomId, interruptsRelays ? "control" : "normal", async () => {
       const room = await this.#room(roomId);
       const previousLeaderId = room.leaderMemberId;
       const explicitUnmentionedChange =
@@ -2024,7 +2021,6 @@ export class GroupRoomHost {
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
-      const interruptsRelays = patch.relayPaused === true || patch.allowAgentMentions === false;
       if (interruptsRelays) this.#pausingRelayRooms.add(roomId);
       let saved: GroupRoom;
       try {
@@ -2060,7 +2056,7 @@ export class GroupRoomHost {
   }
 
   stop({ roomId }: GroupsStopParams): Promise<GroupsStopResult> {
-    return this.#lock(roomId, async () => {
+    return this.#locks.run(roomId, "control", async () => {
       const room = await this.#room(roomId);
       this.#stoppingRooms.add(roomId);
       room.relayPaused = true;
@@ -2110,10 +2106,12 @@ export class GroupRoomHost {
     expectedTurnId?: string,
   ): Promise<GroupSteerStatus> {
     const flight = this.#steerableFlight(room.roomId, member);
+    const turnId = flight?.turnId;
+    const { steerTurn } = this.options;
     if (
-      !flight?.turnId ||
-      !this.options.steerTurn ||
-      (expectedTurnId !== undefined && expectedTurnId !== flight.turnId) ||
+      !turnId ||
+      !steerTurn ||
+      (expectedTurnId !== undefined && expectedTurnId !== turnId) ||
       Boolean(flight.isPrivate) !== (message.visibleToMemberIds !== undefined) ||
       member.steeredSeqs?.includes(message.seq)
     )
@@ -2137,8 +2135,10 @@ export class GroupRoomHost {
     }
     if (this.#steerableFlight(room.roomId, member) === flight) {
       // Completion can race the acknowledgement. Classify follow-ups only after it settles.
-      flight.steering = this.options
-        .steerTurn(member, flight.turnId, context, imagePaths)
+      flight.steering = this.#locks
+        .steer(room.roomId, (beforeSend) =>
+          steerTurn(member, turnId, context, imagePaths, beforeSend),
+        )
         .then((result) => {
           if (result === true) (flight.groupSteers ??= []).push(context);
           return result;

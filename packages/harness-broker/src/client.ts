@@ -65,7 +65,7 @@ import {
 
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
 import { createBrokerSessionImportCapability } from "./session-import-client.js";
-import { brokerHostCommandSchema, sessionExecuteParamsSchema } from "./validation.js";
+import { brokerRequestOrder, BrokerRequestQueue } from "./request-queue.js";
 import {
   defaultHarnessBrokerDescriptorPath,
   harnessBrokerLaunchAgentLabel,
@@ -73,7 +73,6 @@ import {
 } from "./paths.js";
 import {
   HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
-  HARNESS_BROKER_MAX_PENDING_REQUESTS,
   HARNESS_BROKER_MAX_RESPONSE_BYTES,
   HARNESS_BROKER_RETIRING_ERROR_CODE,
   HARNESS_BROKER_PROTOCOL_VERSION,
@@ -323,19 +322,6 @@ async function startBrokerLaunchAgent(
 // long model step; it must outlive the default request deadline.
 const HARNESS_BROKER_STEER_TIMEOUT_MS = 5 * 60_000;
 
-// Stop and interaction answers must reach the adapter while a steer still waits for native
-// consumption; keeping them in the serial request queue would stall a user-visible Stop.
-function isUrgentSessionExecute(method: HarnessBrokerMethod, params: unknown): boolean {
-  if (method !== "session.execute") return false;
-  const parsed = sessionExecuteParamsSchema.safeParse(params);
-  if (!parsed.success) return false;
-  const command = brokerHostCommandSchema.safeParse(parsed.data.command);
-  return (
-    command.success &&
-    (command.data.type === "turn.cancel" || command.data.type === "interaction.respond")
-  );
-}
-
 class BrokerConnection {
   #onClose: (() => void) | undefined;
 
@@ -350,7 +336,7 @@ class BrokerConnection {
   // Responses that arrive after their caller gave up. They are ignored instead of faulting
   // the whole connection, so one slow native reply cannot kill every Session on it.
   readonly #abandoned = new Set<string>();
-  #requestQueue: Promise<void> = Promise.resolve();
+  readonly #requestQueue = new BrokerRequestQueue();
   #requestCount = 0;
   #inputSequence = 1;
   #outputSequence = 0;
@@ -461,33 +447,22 @@ class BrokerConnection {
     timeoutMs = HARNESS_BROKER_REQUEST_TIMEOUT_MS,
   ): Promise<unknown> {
     if (this.#closed) throw new Error("Aqua Harness broker connection is closed");
-    if (this.#requestCount >= HARNESS_BROKER_MAX_PENDING_REQUESTS) {
-      throw new Error("Aqua Harness broker request limit exceeded");
+    const order = brokerRequestOrder(method, params);
+    if (this.#requestCount >= this.#requestQueue.clientLimit(order)) {
+      const message = "Aqua Harness broker request limit exceeded";
+      // A confirmed steer refused before writing the frame is safe to keep in the group queue.
+      if (typeof order === "object" && order.confirmation)
+        return { ok: false, error: unavailable(message) };
+      throw new Error(message);
     }
     this.#requestCount += 1;
-    if (
-      method === "adapter.auth.handle" ||
-      method === "adapter.auth.preflightMutation" ||
-      isUrgentSessionExecute(method, params)
-    ) {
-      // Interactive auth and Stop RPCs run off the serial queue so they never wait behind the
-      // request they are meant to interrupt.
-      try {
-        return await this.#sendRequest(method, params, timeoutMs);
-      } finally {
-        this.#requestCount -= 1;
-      }
-    }
-    const previous = this.#requestQueue;
-    const next = Promise.withResolvers<void>();
-    this.#requestQueue = next.promise;
     try {
-      // The server is serial too; queue waiting must not consume the request's budget.
-      await previous;
-      return await this.#sendRequest(method, params, timeoutMs);
+      // Queue time must not consume the request's timeout.
+      return await this.#requestQueue.run(order, () =>
+        this.#sendRequest(method, params, timeoutMs),
+      );
     } finally {
       this.#requestCount -= 1;
-      next.resolve();
     }
   }
 

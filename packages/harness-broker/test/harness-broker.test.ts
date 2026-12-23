@@ -1472,7 +1472,7 @@ describe("macOS Aqua Harness broker", () => {
     }
   });
 
-  it("delivers a Stop while a steer still waits for native consumption", async () => {
+  it.each(["ordinary", "confirmed"])("delivers Stop during a %s steer", async (mode) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
     roots.push(root);
     const descriptorPath = path.join(root, "broker-v1.json");
@@ -1484,6 +1484,7 @@ describe("macOS Aqua Harness broker", () => {
     native.supportsSteer = true;
     const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
     const adapter = new BrokeredHarnessAdapter({ descriptorPath });
+    const gate = deferred();
     try {
       const opened = await adapter.open({ kind: "create", cwd: root });
       if (!opened.ok) throw new Error(opened.error.message);
@@ -1496,7 +1497,8 @@ describe("macOS Aqua Harness broker", () => {
         input: [{ type: "text", text: "ping" }],
       });
 
-      const gate = Promise.withResolvers<undefined>();
+      const other = await adapter.open({ kind: "create", cwd: root });
+      if (!other.ok) throw new Error(other.error.message);
       vi.spyOn(session, "execute").mockImplementationOnce(async (command: HostCommand) => {
         if (command.type !== "turn.steer") throw new Error("expected steer");
         await gate.promise;
@@ -1505,13 +1507,47 @@ describe("macOS Aqua Harness broker", () => {
       let steerSettled = false;
       const steer = opened.value.execute({
         type: "turn.steer",
+        ...(mode === "confirmed" ? { requireConfirmation: true as const } : {}),
         turnId,
         input: [{ type: "text", text: "wait for the step boundary" }],
       });
-      void steer.finally(() => {
+      const markSettled = () => {
         steerSettled = true;
-      });
+      };
+      void steer.then(markSettled, markSettled);
       await vi.waitFor(() => expect(session.execute).toHaveBeenCalledTimes(1));
+
+      let queued: Promise<PromiseSettledResult<unknown>[]> | undefined;
+      if (mode === "confirmed") {
+        // Reads on this Session must wait, without blocking another Session sharing the socket.
+        let firstSettled = false;
+        const first = opened.value.readCapabilities!().then(() => {
+          firstSettled = true;
+        });
+        let otherSettled = false;
+        const read = other.value.readCapabilities!().then(() => {
+          otherSettled = true;
+        });
+        await vi.waitFor(() => expect(otherSettled).toBe(true));
+        await read;
+        expect(firstSettled).toBe(false);
+        queued = Promise.allSettled([
+          first,
+          ...Array.from({ length: HARNESS_BROKER_MAX_PENDING_REQUESTS - 2 }, () =>
+            opened.value.readCapabilities!(),
+          ),
+        ]);
+
+        // Admission failed locally. No frame was sent, so the Host can safely keep this queued.
+        await expect(
+          opened.value.execute({
+            type: "turn.steer",
+            turnId,
+            requireConfirmation: true,
+            input: [{ type: "text", text: "next correction" }],
+          }),
+        ).resolves.toMatchObject({ ok: false, error: { code: "unavailable" } });
+      }
 
       // The serial queue must not hold the Stop behind the waiting steer.
       await expect(opened.value.execute({ type: "turn.cancel", turnId })).resolves.toEqual({
@@ -1520,10 +1556,17 @@ describe("macOS Aqua Harness broker", () => {
       });
       expect(steerSettled).toBe(false);
 
-      gate.resolve(undefined);
+      gate.resolve();
       await expect(steer).resolves.toEqual({ ok: true, value: { accepted: true } });
+      if (queued) {
+        const results = await queued;
+        expect(results[0]?.status).toBe("fulfilled");
+        expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+      }
+      await other.value.close();
       await opened.value.close();
     } finally {
+      gate.resolve();
       await adapter.close();
       await server.close();
     }

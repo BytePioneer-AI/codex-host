@@ -166,7 +166,7 @@ export interface NativeSteerInput {
   text: string;
   clientUserMessageId?: string;
   /** Room context is already packed. Do not rewrite it as a direct delegation request. */
-  group?: { imagePaths?: readonly string[] };
+  group?: { imagePaths?: readonly string[]; beforeSend?: () => void };
 }
 
 /**
@@ -199,6 +199,7 @@ export async function insertNativeSteer(
     },
   ];
   host.beforeExecute?.();
+  input.group?.beforeSend?.();
   const displayed: HostTextInput[] = [{ type: "text", text: restored }];
   const projectionDone = Promise.withResolvers<undefined>();
   thread.pendingSteerProjections.add(projectionDone.promise);

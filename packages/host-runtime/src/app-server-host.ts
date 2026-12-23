@@ -2214,8 +2214,7 @@ export class AppServerHost {
         maintenanceOperation(() =>
           this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
         ),
-      steerTurn: (member, turnId, context, imagePaths) =>
-        maintenanceOperation(() => this.#steerGroupTurn(member, turnId, context, imagePaths)),
+      steerTurn: (...args) => maintenanceOperation(() => this.#steerGroupTurn(...args)),
       startRemoteTurn: (input) =>
         maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
       inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
@@ -6581,34 +6580,33 @@ export class AppServerHost {
     turnId: string,
     context: string,
     imagePaths: readonly string[],
+    beforeSend: () => void,
   ): Promise<boolean | "unconfirmed"> {
     const { threadId, hostId } = member;
-    if (hostId !== undefined)
+    if (hostId !== undefined) {
+      beforeSend();
       return this.#remoteGroupMembers.steerTurn(member, turnId, context, imagePaths);
+    }
     const thread = this.#externalRuntime.get(threadId);
     if (!thread) {
       if (this.#liveActiveOfficialTurnId(threadId) !== turnId) return false;
       let sent = false;
       try {
-        const response = await this.#requestOfficial(
+        const input = [
+          { type: "text", text: context },
+          ...imagePaths.map((path) => ({ type: "localImage", path })),
+        ];
+        const { error, result } = await this.#requestOfficial(
           "turn/steer",
-          {
-            threadId,
-            expectedTurnId: turnId,
-            input: [
-              { type: "text", text: context },
-              ...imagePaths.map((path) => ({ type: "localImage", path })),
-            ],
-          },
+          { threadId, expectedTurnId: turnId, input },
           true,
           () => {
+            beforeSend();
             sent = true;
           },
         );
-        if (response.error) return false;
-        return isRecord(response.result) && response.result.turnId === turnId
-          ? true
-          : "unconfirmed";
+        if (error) return false;
+        return isRecord(result) && result.turnId === turnId ? true : "unconfirmed";
       } catch (error) {
         if (!sent) throw error;
         this.#diagnose(error);
@@ -6627,7 +6625,7 @@ export class AppServerHost {
       try {
         await this.#insertExternalInput(
           thread,
-          { turnId: thread.activeTurnId, text: context, group: { imagePaths } },
+          { turnId: thread.activeTurnId, text: context, group: { imagePaths, beforeSend } },
           true,
         );
         return true;

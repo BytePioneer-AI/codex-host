@@ -121,14 +121,20 @@ export const BashRow = memo(function BashRow({
       BASH_ICON
     );
   const summary = actions
-    ?.map(({ kind, target }) => t(`shell.${kind}`, { target }))
-    .join(t("shell.join"));
-  const normalSummary = terminal?.description ?? summary ?? model.summary;
-  const failedCommand = state === "error" ? block.args.text("command") : undefined;
+    ? actions.map(({ kind, target }) => t(`shell.${kind}`, { target })).join(t("shell.join")) +
+      (actions[0]?.partial ? t("shell.more") : "")
+    : undefined;
+  const command = block.args.text?.("command");
+  const displayCommand = command && commandBody(command);
+  const normalSummary =
+    terminal?.description ??
+    summary ??
+    (displayCommand && displayCommand !== command ? displayCommand : model.summary);
+  const failedCommand = state === "error" ? command : undefined;
   const settlementLine =
     state === "error"
       ? failedCommand
-        ? commandBody(failedCommand)
+        ? displayCommand
         : (model.errorSummary ?? normalSummary)
       : state === "stopped"
         ? t("bash.stopped")

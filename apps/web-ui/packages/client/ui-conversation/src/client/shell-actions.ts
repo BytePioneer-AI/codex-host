@@ -1,6 +1,7 @@
 import type { ToolCallBlock } from "./contract/records.ts";
 
 type ShellKind =
+  | "location"
   | "read"
   | "search"
   | "directory"
@@ -13,6 +14,7 @@ type ShellKind =
   | "contains"
   | "files";
 interface Action {
+  partial?: boolean;
   kind: ShellKind;
   target: string;
 }
@@ -58,6 +60,7 @@ export function commandBody(command: string): string {
 }
 
 const kinds = new Map<string, ShellKind>([
+  ["set-location", "location"],
   ["get-content", "read"],
   ["gc", "read"],
   ["select-string", "search"],
@@ -71,7 +74,48 @@ const kinds = new Map<string, ShellKind>([
   ["get-appxpackage", "application"],
 ]);
 
-// Accept a small, literal-only grammar. An unsupported stage invalidates the entire summary.
+// Only split at top-level separators. Stop before script blocks and dynamic syntax.
+function literalSteps(body: string) {
+  const steps: string[] = [];
+  let start = 0;
+  let quote = "";
+  let depth = 0;
+  let i = 0;
+  for (; i < body.length; i++) {
+    const ch = body[i]!;
+    if (/[\x60\r\n]/.test(ch) || (ch === "$" && quote === '"')) break;
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') {
+      if (body[i - 1] === "@") break;
+      quote = ch;
+    } else if (/[{}#&<>$]/.test(ch) || body.startsWith("||", i)) break;
+    else if (ch === "(") depth++;
+    else if (ch === ")") {
+      if (!depth) break;
+      depth--;
+    } else if (!depth && ch === ";") {
+      steps.push(body.slice(start, i).trim());
+      start = i + 1;
+      if (steps.length === 8) break;
+    }
+  }
+  // The last step is only safe when the scanner consumed the entire body.
+  if (i === body.length && !depth && !quote && body.slice(start).trim())
+    steps.push(body.slice(start).trim());
+  else if (body.slice(start).trim()) steps.push("");
+  return steps;
+}
+
+function literalAction(step: string) {
+  const range = step.match(
+    /^\(\s*((?:get-content|gc)\s+[^()]+)\)\s*\[\s*-?\d+(?:\s*\.\.\s*-?\d+)?\s*\]$/i,
+  );
+  if (range && !/[;|]/.test(step)) return parseStep(range[1]!);
+  if (/[();]/.test(step)) return;
+  return parseStep(step);
+}
+
 function parseStep(step: string): Action | undefined {
   const [head, ...stages] = step.split("|");
   if (
@@ -109,6 +153,7 @@ function parseStep(step: string): Action | undefined {
       continue;
     }
     const key = word.toLowerCase();
+    if (kind === "directory" && key === "-name") continue;
     if (["-recurse", "-file", "-directory", "-force", "-raw", "-simplematch"].includes(key))
       continue;
     const value = words.shift();
@@ -188,8 +233,12 @@ export function shellActions(name: string, block: ToolCallBlock): Action[] | und
   }
   const command = block.args.text("command");
   if (!command || command.length > 4096 || !block.args.complete?.("command")) return;
-  const body = commandBody(command);
-  if (/[\r\n&<>$\x60{}()#]|\|\||['"][^'"]*[;|][^'"]*['"]/.test(body)) return;
-  const steps = body.split(";").map(parseStep);
-  if (steps.length <= 8 && steps.every((step): step is Action => step !== undefined)) return steps;
+  const steps = literalSteps(commandBody(command));
+  const actions = steps.map(literalAction).filter((a): a is Action => !!a);
+  const operations = actions.filter((a) => a.kind !== "location");
+  if (operations.length) {
+    if (actions.length !== steps.length) operations[0]!.partial = true;
+    return operations;
+  }
+  if (actions.length && actions.length === steps.length) return actions;
 }

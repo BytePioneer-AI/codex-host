@@ -9,7 +9,6 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import {
-  CLIENT_THREAD_SECTION_MUTATIONS,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_TREE_DETACH_METHOD,
@@ -24,7 +23,8 @@ import {
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
   desktopProjectPathKey,
-  clientThreadSectionMutationResultSchema,
+  type DraftWorktreeSelection,
+  type WorktreeCreateResult,
   clientThreadTreeDetachResultSchema,
   webThreadMarkdownRequestSchema,
   webThreadTreeDetachRequestSchema,
@@ -88,6 +88,13 @@ import {
   nativeUserInput,
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
+import {
+  ensureDraftWorktree,
+  registerDraftWorktreeRpc,
+  shouldReopenDraftAfterStartError,
+} from "./ch-draft-worktree.ts";
+import { registerThreadSectionRpc } from "./ch-thread-section-rpc.ts";
+import { readSessionWorktreeInfoSync } from "./ch-worktree.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
@@ -189,6 +196,12 @@ interface Draft {
   explicitSelection?: boolean;
   /** Custom Thread section the started Thread joins (New conversation from a section heading). */
   sectionId?: string;
+  /** Draft worktree creation configuration; default absent means Local (current workspace). */
+  worktree?: DraftWorktreeSelection;
+  /** Created managed worktree retained across retries if thread/start or project assignment fails. */
+  createdWorktree?: WorktreeCreateResult;
+  /** Selection parameters used when `createdWorktree` was allocated. */
+  createdWorktreeSelection?: { readonly base?: string; readonly branch?: string };
 }
 
 interface OwnerConfigurationSnapshot {
@@ -1791,6 +1804,7 @@ export class ChSessions {
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("harnessIdentity", { id: harnessId, name });
+    view.log.setProjection("worktreeInfo", readSessionWorktreeInfoSync(view.thread.cwd));
     const trigger = options?.trigger;
     const fromRealtime = trigger !== undefined;
     const statusChanged = !wasLoaded || previousStatus !== view.thread.status.type;
@@ -2010,6 +2024,7 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
+      worktreeInfo: readSessionWorktreeInfoSync(row.cwd),
       sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
     };
     return {
@@ -2111,10 +2126,14 @@ export class ChSessions {
                     : null,
                 draftRoleSlug: draft.roleSlug ?? null,
                 draftSelectionExplicit: draft.explicitSelection === true,
+                draftWorktree: draft.worktree ?? { mode: "local" as const },
               }
-            : draft.roleSlug !== undefined || includeClearedRole
-              ? { draftRoleSlug: draft.roleSlug ?? null }
-              : {}),
+            : {
+                ...(draft.roleSlug !== undefined || includeClearedRole
+                  ? { draftRoleSlug: draft.roleSlug ?? null }
+                  : {}),
+                ...(draft.worktree !== undefined ? { draftWorktree: draft.worktree } : {}),
+              }),
           harnessIdentity: {
             id: draft.selection.provider,
             name,
@@ -2404,28 +2423,42 @@ export class ChSessions {
   private async commit(draft: Draft, prompt: string): Promise<string> {
     if (draft.canonicalId) return draft.canonicalId;
     if (!draft.creating) {
-      const creating = this.startThread(draft, prompt);
+      let threadStartAttempted = false;
+      const creating = this.startThread(draft, prompt, () => {
+        threadStartAttempted = true;
+      });
       draft.creating = creating;
-      // Only a failed project assignment reopens the draft: the retry reuses the started Thread.
-      creating.catch(() => {
-        if (draft.started && draft.creating === creating) delete draft.creating;
+      // Reopen the draft if worktree preparation failed before thread/start ran, or if a
+      // started Thread only failed project assignment (retry reuses draft.started).
+      creating.catch((error: unknown) => {
+        if (
+          shouldReopenDraftAfterStartError(draft, error, threadStartAttempted) &&
+          draft.creating === creating
+        )
+          delete draft.creating;
       });
     }
     // No automatic retry after creation failure: the Host may already have allocated an identity.
     return draft.creating;
   }
 
-  private async startThread(draft: Draft, prompt: string): Promise<string> {
+  private async startThread(
+    draft: Draft,
+    prompt: string,
+    onThreadStartAttempt?: () => void,
+  ): Promise<string> {
     if (!draft.started) {
+      const targetCwd = await ensureDraftWorktree(this.host, draft, prompt);
       const plugin = (await this.catalog.list()).some(
         (item) => item.id === draft.selection.provider,
       );
+      onThreadStartAttempt?.();
       const result = await this.host.request<{ thread: ChThread }>("thread/start", {
         historyMode: "paginated",
         ...(draft.roleSlug ? { roleSlug: draft.roleSlug } : {}),
         ...(draft.projectId ? { projectId: draft.projectId } : {}),
-        ...(draft.cwd
-          ? { cwd: draft.cwd }
+        ...(targetCwd
+          ? { cwd: targetCwd }
           : { projectlessWorkspace: { prompt: prompt.slice(0, 16_384) } }),
         ...(draft.roleSlug && draft.thinkingCleared && !draft.selection.reasoningEffort
           ? { thinkingOptionId: null }
@@ -2500,7 +2533,10 @@ export class ChSessions {
       this.workspaces.updateNativeProjectMember(thread.id, draft.projectId);
     } else if (draft.cwd) {
       this.workspaces.selectReferenceWorkspace(draft.cwd);
-      this.workspaces.attachReferencedSession(thread.id, thread.cwd);
+      this.workspaces.attachReferencedSession(
+        thread.id,
+        draft.createdWorktree ? draft.cwd : thread.cwd,
+      );
       this.workspaces.addDraftReference(thread.id, draft.cwd);
     } else {
       this.workspaces.addDraftReference(thread.id, undefined);
@@ -3328,66 +3364,19 @@ export class ChSessions {
         return { pinnedSessionIds: this.workspaces.pinnedSessionIds() };
       });
     }
-    for (const [method, mutation] of [
-      ["workspace/createThreadSection", CLIENT_THREAD_SECTION_MUTATIONS.create],
-      ["workspace/updateThreadSection", CLIENT_THREAD_SECTION_MUTATIONS.update],
-      ["workspace/deleteThreadSection", CLIENT_THREAD_SECTION_MUTATIONS.delete],
-    ] as const) {
-      rpc.register(method, async (args) => {
-        const params = mutation.params.safeParse(requestOf(args));
-        if (!params.success)
-          throw new RpcError("workspace/section-invalid", "Invalid Thread section request.");
-        const value = await this.host
-          .request(mutation.method, params.data)
-          .catch((error: unknown) => {
-            if (error instanceof RpcError) {
-              const { code, details } = error;
-              const hostCode = "hostCode" in details ? details.hostCode : undefined;
-              // Only the shared channel can prove a disconnect happened before the write was sent.
-              if (
-                (code === "host/disconnected" &&
-                  !("requestNotSent" in details && details.requestNotSent === true)) ||
-                code === "host/resync" ||
-                code === "remote/offline" ||
-                (code === "host/rejected" && (hostCode === -32093 || hostCode === -32094))
-              )
-                return { status: "unknown" };
-            }
-            throw error;
-          });
-        const result = clientThreadSectionMutationResultSchema.safeParse(value);
-        if (
-          method === "workspace/deleteThreadSection" &&
-          result.success &&
-          result.data.status === "confirmed"
-        ) {
-          this.workspaces.pruneDeletedSection(result.data.sectionId);
-        }
-        // An invalid response also cannot confirm or reject an already-submitted write.
-        await this.refreshAfterCurrent().catch(() => undefined);
-        return result.success ? result.data : { status: "unknown" };
-      });
-    }
-    rpc.register("workspace/setDraftSection", (args) => {
-      const input = requestOf<{ sessionId?: unknown; sectionId?: unknown }>(args);
-      const { sessionId, sectionId } = input;
-      if (
-        typeof sessionId !== "string" ||
-        !sessionId ||
-        (sectionId !== null && (typeof sectionId !== "string" || !sectionId))
-      )
-        throw new RpcError("workspace/section-invalid", "Invalid draft section.");
-      const draft = this.drafts.get(sessionId);
-      if (!draft || draft.creating || draft.started || draft.canonicalId)
-        throw new RpcError(
-          "workspace/section-unavailable",
-          "This conversation has already started or is no longer a draft.",
-        );
-      if (sectionId !== null && !this.workspaces.hasThreadSection(sectionId))
-        throw new RpcError("workspace/section-unavailable", "This section is unavailable.");
-      if (sectionId === null) delete draft.sectionId;
-      else draft.sectionId = sectionId;
-      return { sectionId };
+    registerThreadSectionRpc(rpc, {
+      host: this.host,
+      workspaces: this.workspaces,
+      drafts: this.drafts,
+      refreshAfterCurrent: () => this.refreshAfterCurrent(),
+    });
+    registerDraftWorktreeRpc(rpc, {
+      host: this.host,
+      drafts: this.drafts,
+      controls: this.controls,
+      emitDraftUpdated: async (draft) => {
+        this.events.emit("api-session/added", await this.draftSummary(draft, false));
+      },
     });
     rpc.register("workspace/moveSessionToSection", async (args) => {
       const input = requestOf<{

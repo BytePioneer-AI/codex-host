@@ -56,6 +56,7 @@ import {
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
 } from "./group-chat-pure.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
+import { WORKTREE_CREATE_METHOD, WORKTREE_INSPECT_METHOD } from "./worktree.js";
 import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
 import {
   THREAD_HANDOFF_CAPABILITIES_METHOD,
@@ -220,6 +221,8 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  WORKTREE_INSPECT_METHOD,
+  WORKTREE_CREATE_METHOD,
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",

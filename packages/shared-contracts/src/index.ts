@@ -951,3 +951,4 @@ export {
 export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
+export * from "./worktree.js";

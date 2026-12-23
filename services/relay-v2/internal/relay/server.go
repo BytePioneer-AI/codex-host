@@ -67,6 +67,7 @@ type Server struct {
 	stats      *StatsLedger
 	policy     *PolicyManager
 	nodes      *NodeCatalog
+	apns       *APNSGateway
 	statusPath string
 	stopFlush  chan struct{}
 	flushDone  chan struct{}
@@ -163,6 +164,12 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.nodes = nodesCatalog
+
+	apnsGateway, err := NewAPNSGateway(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.apns = apnsGateway
 
 	if cfg.DataDir != "" {
 		s.stopFlush = make(chan struct{})
@@ -567,6 +574,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v2/nodes.json":
 		s.handleNodes(w, r)
 		return
+	case p == "/v2/push/apns":
+		s.handleAPNSPush(w, r)
+		return
 	case p == "/v2/host":
 		s.handleHost(w, r)
 		return
@@ -763,6 +773,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		Regions:           s.nodes.Regions(),
 		QuotaDraining:     s.isMonthlyQuotaDraining(),
 		QuotaExceeded:     s.isMonthlyQuotaExceeded(),
+		APNSPushSupported: s.apns != nil,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

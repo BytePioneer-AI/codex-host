@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   ios-shell:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

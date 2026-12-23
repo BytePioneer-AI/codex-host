@@ -2,8 +2,10 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
+  useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -13,6 +15,7 @@ import { ListChecks } from "lucide-react";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
+  stripGroupMentionLinks,
 } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type {
@@ -25,6 +28,8 @@ import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   clampMultiClickSelection,
+  IconCheckOutlineRegular,
+  IconCopyOutlineRegular,
   isInsideAnnotationMark,
   ResponseAnnotationChip,
   selectionAnswerClassName,
@@ -244,6 +249,7 @@ export interface GroupTimelineRowProps {
   readonly collapseCodeLabel: string;
   readonly onJumpThread: (threadId: string) => void;
   readonly onReply: (message: GroupMessage) => void;
+  readonly onCopyMessage?: ((text: string) => boolean | Promise<boolean> | void) | undefined;
   readonly onOpenExternalLink: (href: string) => void;
   readonly onOpenFileLink: (path: string, options?: GroupOpenFileOptions) => void;
   readonly onOpenAttachmentContextMenu: (
@@ -287,6 +293,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   collapseCodeLabel,
   onJumpThread,
   onReply,
+  onCopyMessage,
   onOpenExternalLink,
   onOpenFileLink,
   onOpenAttachmentContextMenu,
@@ -319,6 +326,48 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       clampMultiClickSelection(answerRef.current, isInsideAnnotationMark);
     }
   }, []);
+  const [copiedSeq, setCopiedSeq] = useState<number | null>(null);
+  const copied = copiedSeq === msg.seq;
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+  const triggerCopy = useCallback(
+    (text: string) => {
+      if (!text) return;
+      const targetSeq = msg.seq;
+      const run = async (): Promise<boolean> => {
+        if (onCopyMessage) {
+          const outcome = await onCopyMessage(text);
+          return outcome !== false;
+        }
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      };
+      void run().then((ok) => {
+        if (!ok || !mountedRef.current) return;
+        setCopiedSeq(targetSeq);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          if (mountedRef.current) setCopiedSeq((cur) => (cur === targetSeq ? null : cur));
+          copyTimerRef.current = null;
+        }, 1600);
+      });
+    },
+    [msg.seq, onCopyMessage],
+  );
   const avatarMember = useMemo(
     () =>
       memberVisual ?? {
@@ -645,10 +694,33 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             </div>
           )
         )}
-        {(clock || receiptNodes) && (
+        {(clock || receiptNodes || (interactionAnswer === undefined && hasText)) && (
           <div className={css.userMeta}>
-            {clock}
+            {clock && <span>{clock}</span>}
             {receiptNodes}
+            {interactionAnswer === undefined && hasText && (
+              <Tooltip
+                label={copied ? t("timeline.copied") : t("timeline.copy")}
+                side="bottom"
+                portal
+              >
+                <button
+                  type="button"
+                  className={css.msgActionBtn}
+                  aria-label={copied ? t("timeline.copied") : t("timeline.copy")}
+                  data-group-msg-copy=""
+                  onClick={() =>
+                    triggerCopy(stripGroupMentionLinks(userParsed?.body ?? msg.content))
+                  }
+                >
+                  {copied ? (
+                    <IconCheckOutlineRegular size={13} />
+                  ) : (
+                    <IconCopyOutlineRegular size={13} />
+                  )}
+                </button>
+              </Tooltip>
+            )}
           </div>
         )}
       </div>
@@ -781,6 +853,27 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           )}
         </div>
         <div className={css.agentFooter}>
+          {msg.content.trim().length > 0 && (
+            <Tooltip
+              label={copied ? t("timeline.copied") : t("timeline.copy")}
+              side="bottom"
+              portal
+            >
+              <button
+                type="button"
+                className={css.msgActionBtn}
+                aria-label={copied ? t("timeline.copied") : t("timeline.copy")}
+                data-group-msg-copy=""
+                onClick={() => triggerCopy(stripGroupMentionLinks(msg.content))}
+              >
+                {copied ? (
+                  <IconCheckOutlineRegular size={13} />
+                ) : (
+                  <IconCopyOutlineRegular size={13} />
+                )}
+              </button>
+            </Tooltip>
+          )}
           <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom" portal>
             <button
               type="button"

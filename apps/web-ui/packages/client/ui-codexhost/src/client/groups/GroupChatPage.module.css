@@ -2043,6 +2043,12 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.msgActionBtn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 1.5px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
 /* ==================== Live Process Awareness (1-Line Progress + Streaming) ==================== */
 
 .liveStack {

@@ -24,6 +24,8 @@ mod tray;
 mod visibility;
 mod web_content_recovery;
 mod window_state;
+#[cfg(any(target_os = "windows", test))]
+mod windows_badge;
 #[cfg(target_os = "windows")]
 mod windows_file_drop;
 mod zoom;
@@ -1223,6 +1225,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
     };
     hibernate::visibility_changed(app, visible);
     if visible {
+        let was_visible = notifications::is_window_visible_for_badge(&window);
         #[cfg(target_os = "macos")]
         {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -1231,6 +1234,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let shown = window.show().is_ok();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        notifications::sync_badge_after_window_show(app, was_visible, shown);
         app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
@@ -2428,7 +2432,7 @@ async fn notification_set_enabled(
     if changed {
         schedule_notification_persist(&shell);
         if !enabled {
-            notifications::set_badge_count(&app, 0);
+            notifications::sync_badge(&app);
         }
         #[cfg(target_os = "macos")]
         sync_dock_policy_with_notification_mode(&app);
@@ -2448,7 +2452,7 @@ async fn notification_set_mode(
     if changed {
         schedule_notification_persist(&shell);
         if mode == NotificationMode::Banner {
-            notifications::set_badge_count(&app, 0);
+            notifications::sync_badge(&app);
         }
         #[cfg(target_os = "macos")]
         sync_dock_policy_with_notification_mode(&app);
@@ -2466,9 +2470,7 @@ async fn notification_set_badge_count(
     count: u64,
 ) -> Result<bool, String> {
     require_live_web_window(&webview, &shell)?;
-    let active = shell.notifications.lock().unwrap().badge_enabled();
-    notifications::set_badge_count(&app, if active { count } else { 0 });
-    Ok(active)
+    Ok(notifications::update_badge_count(&app, &shell, count))
 }
 
 #[tauri::command]
@@ -2510,10 +2512,7 @@ async fn notification_send(
         .await
         .map_err(|error| format!("Notification delivery task failed: {error}"))??;
     }
-    if preview_badge {
-        notifications::set_badge_count(&app, 1);
-    }
-    Ok(true)
+    Ok((preview_badge && notifications::set_badge_count(&app, 1)) || allowed)
 }
 
 #[tauri::command]

@@ -270,6 +270,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-chat-anchor-key={flowKey}
       data-chat-flow-key={flowKey}
       data-chat-node-key={routedNode.key}
+      data-chat-seq={routedNode.anchorSeq}
       data-message-id={messageId}
       data-chat-group-part={groupPart}
       data-chat-flow-kind={routedNode.kind}

@@ -103,6 +103,7 @@ function createInteractiveMockHost(options?: {
   externalForkUnsupported?: boolean;
   rejectInjectItems?: boolean;
   rejectModelSelect?: boolean;
+  legacyDelete?: boolean;
 }) {
   const threads = new Map<string, MockThread>();
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -257,6 +258,11 @@ function createInteractiveMockHost(options?: {
         return {} as T;
       }
 
+      if (method === "codexhost/thread/sideChat/delete") {
+        if (options?.legacyDelete)
+          throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+        return { deleted: threads.delete(String(params.threadId)) } as T;
+      }
       if (method === "thread/delete") {
         threads.delete(String(params.threadId));
         return {} as T;
@@ -342,8 +348,13 @@ function createInteractiveMockHost(options?: {
 it("composeSideChatPrompt formats structured quotes cleanly before the question", () => {
   const composed = composeSideChatPrompt("Why does this branch loop?", [
     { text: "line 1\nline 2", source: "main.ts:10" },
+    { text: "retry()", annotation: "Check backoff cap" },
+    { text: "noop()", annotation: "   " },
   ]);
-  assert.equal(composed, "> **main.ts:10**\n> line 1\n> line 2\n\nWhy does this branch loop?");
+  assert.equal(
+    composed,
+    "> **main.ts:10**\n> line 1\n> line 2\n\n> retry()\n\nComment: Check backoff cap\n\n> noop()\n\nWhy does this branch loop?",
+  );
 });
 
 it("creates an attached Codex Side Chat with custom model, streams replies on send, and interrupts active turn", async () => {
@@ -636,6 +647,76 @@ it("degrades gracefully to a summary-seeded attached external Side Chat on cross
         }),
       (error: unknown) =>
         error instanceof RpcError && error.code === "related-thread/cross-harness-unsupported",
+    );
+  } finally {
+    service.close();
+  }
+});
+
+it("never retries an external Side Chat deletion through an older Host's generic delete", async () => {
+  const mock = createInteractiveMockHost({ legacyDelete: true });
+  mock.add("parent");
+  mock.add("external", { owner: "external", attachedToThreadId: "parent" });
+  const rpc = new RpcRegistry();
+  const service = new RelatedThreadsService({ host: mock.host });
+  service.register(rpc, new CapturingStreams());
+  try {
+    await assert.rejects(
+      callRpc(rpc, "codexhost/relatedThreads/sideChat/delete", {
+        hostId: "local",
+        parentId: "parent",
+        childId: "external",
+      }),
+      { code: "side-chat/guard-unavailable" },
+    );
+    assert.equal(
+      mock.requests.some((r) => r.method === "thread/delete"),
+      false,
+    );
+  } finally {
+    service.close();
+  }
+});
+
+it("deletes only an idle persistent Side Chat owned by this parent", async () => {
+  const mock = createInteractiveMockHost();
+  mock.add("parent");
+  mock.add("other");
+  mock.add("ordinary");
+  mock.add("sub", { parentThreadId: "parent", threadSource: "subAgentThreadSpawn" });
+  mock.add("temp", { attachedToThreadId: "parent", ephemeral: true });
+  mock.add("wrong", { attachedToThreadId: "other" });
+  mock.add("busy", { attachedToThreadId: "parent", status: { type: "active" } });
+  mock.add("uncertain", { attachedToThreadId: "parent", status: { type: "unknown" } });
+  const rpc = new RpcRegistry();
+  const service = new RelatedThreadsService({ host: mock.host });
+  service.register(rpc, new CapturingStreams());
+  const remove = (childId: string) =>
+    callRpc(rpc, "codexhost/relatedThreads/sideChat/delete", {
+      hostId: "local",
+      parentId: "parent",
+      childId,
+    });
+  try {
+    for (const id of ["parent", "ordinary", "sub", "temp", "wrong", "busy", "uncertain"]) {
+      await assert.rejects(
+        () => remove(id),
+        (error: unknown) => error instanceof RpcError && error.code.startsWith("related-thread/"),
+      );
+    }
+    for (const owner of ["external", "codex"] as const) {
+      mock.add(owner, { owner, attachedToThreadId: "parent" });
+      await remove(owner);
+    }
+    assert.deepEqual(
+      mock.requests.filter((r) => r.method.endsWith("/delete")),
+      [
+        {
+          method: "codexhost/thread/sideChat/delete",
+          params: { threadId: "external", parentId: "parent", archived: false, mode: "delete" },
+        },
+        { method: "thread/delete", params: { threadId: "codex" } },
+      ],
     );
   } finally {
     service.close();

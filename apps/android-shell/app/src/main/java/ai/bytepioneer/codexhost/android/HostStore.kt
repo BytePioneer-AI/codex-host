@@ -43,6 +43,14 @@ internal class HostStore private constructor(context: Context) {
 
     fun get(id: String): StoredHost? = synchronized(lock) { getLocked(id) }
 
+    // Serialize the final check and asynchronous socket enqueue with pairing changes.
+    fun startIfCurrent(snapshot: StoredHost, start: (String) -> Unit): Boolean = synchronized(lock) {
+        val current = getLocked(snapshot.profile.id) ?: return@synchronized false
+        if (!current.sameConnectionAs(snapshot)) return@synchronized false
+        start(current.profile.name)
+        true
+    }
+
     fun profileFor(link: PairingLink): HostProfile = synchronized(lock) {
         hostsLocked().firstOrNull { it.profile.matches(link) }?.profile?.withUpdatedLink(link)
             ?: HostProfile(
@@ -57,8 +65,7 @@ internal class HostStore private constructor(context: Context) {
         val changed = synchronized(lock) {
             val old = getLocked(profile.id)
             writeLocked(profile, token)
-            old != null && (old.token != token || old.profile.origin != profile.origin ||
-                old.profile.relayV2 != profile.relayV2)
+            old != null && !old.sameConnectionAs(StoredHost(profile, token))
         }
         if (changed) DirectNotificationService.stop(app, profile.id)
     }

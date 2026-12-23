@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { WireEvent } from "./session-log.ts";
 
 export const SEARCH_INDEX_FILENAME = "search-index-v1.sqlite";
-export const SEARCH_INDEX_SCHEMA_VERSION = "2";
+export const SEARCH_INDEX_SCHEMA_VERSION = "3";
 export const MAX_INDEXED_MESSAGE_BYTES = 16 * 1024;
 export const MAX_SEARCH_SNIPPET_CODE_POINTS = 240;
 
@@ -43,6 +43,11 @@ export interface IndexedSessionMessage {
   readonly messageId?: string;
   readonly body: string;
   readonly createdAt: number;
+  readonly truncated?: boolean;
+}
+
+export interface SyncSessionOptions {
+  readonly recordEmptySource?: boolean;
 }
 
 export interface SessionMessageSearchHit {
@@ -50,10 +55,23 @@ export interface SessionMessageSearchHit {
   readonly snippet: string;
   readonly role: IndexedMessageRole;
   readonly messageId?: string;
+  readonly seq?: number;
   readonly matchKind: "message";
   readonly sessionTitle?: string;
   readonly archived?: boolean;
   readonly updatedAt?: number;
+}
+
+export interface SessionFindInMessageHit {
+  readonly seq: number;
+  readonly messageId?: string;
+  readonly role: IndexedMessageRole;
+  readonly matchCount: number;
+}
+
+export interface SessionFindInResult {
+  readonly items: readonly SessionFindInMessageHit[];
+  readonly totalMatches: number;
 }
 
 export interface SessionMessageSearchResult {
@@ -83,6 +101,20 @@ export function normalizeMessageBody(raw: string): string {
 /** Lowercased, whitespace-folded search representation shared by indexing and querying. */
 export function foldSearchText(raw: string): string {
   return normalizeMessageBody(raw).toLowerCase();
+}
+
+/** Count non-overlapping case-insensitive literal substring occurrences in folded text. */
+export function countLiteralMatches(foldedBody: string, foldedNeedle: string): number {
+  if (foldedNeedle.length === 0 || foldedBody.length < foldedNeedle.length) return 0;
+  let count = 0;
+  let pos = 0;
+  while (pos <= foldedBody.length - foldedNeedle.length) {
+    const idx = foldedBody.indexOf(foldedNeedle, pos);
+    if (idx < 0) break;
+    count += 1;
+    pos = idx + foldedNeedle.length;
+  }
+  return count;
 }
 
 /**
@@ -135,13 +167,24 @@ function extractPlainTextBlocks(content: unknown): string {
  * Extract indexable plain-text `user/message` and `assistant/message` records from an
  * in-memory `SessionLog` event list. Images, tool calls/outputs, and reasoning drafts are excluded.
  */
-export function extractIndexableMessages(events: readonly WireEvent[]): IndexedSessionMessage[] {
+export function extractIndexableMessages(
+  events: readonly WireEvent[],
+  options: { readonly maxBytes?: number; readonly preserveLineBreaks?: boolean } = {},
+): IndexedSessionMessage[] {
+  const maxBytes = options.maxBytes ?? MAX_INDEXED_MESSAGE_BYTES;
+  const preserveLineBreaks = options.preserveLineBreaks === true;
   const result: IndexedSessionMessage[] = [];
   for (const event of events) {
     if (event.type === "user/message") {
       if (!isRecord(event.data)) continue;
       const rawText = stripPrivateGroupMessages(extractPlainTextBlocks(event.data.content));
-      const normalized = truncateUtf8Safe(normalizeMessageBody(rawText), MAX_INDEXED_MESSAGE_BYTES);
+      const baseText = preserveLineBreaks
+        ? rawText.replaceAll("\0", "").trim()
+        : normalizeMessageBody(rawText);
+      const truncated = Number.isFinite(maxBytes) && Buffer.byteLength(baseText, "utf8") > maxBytes;
+      const normalized = Number.isFinite(maxBytes)
+        ? truncateUtf8Safe(baseText, maxBytes)
+        : baseText;
       if (normalized.length === 0) continue;
       const messageId =
         typeof event.data.id === "string" && event.data.id.length > 0 ? event.data.id : undefined;
@@ -151,11 +194,18 @@ export function extractIndexableMessages(events: readonly WireEvent[]): IndexedS
         ...(messageId !== undefined ? { messageId } : {}),
         body: normalized,
         createdAt: Number.isFinite(event.time) ? event.time : 0,
+        ...(truncated ? { truncated: true } : {}),
       });
     } else if (event.type === "assistant/message") {
       if (!isRecord(event.data) || !isRecord(event.data.message)) continue;
       const rawText = stripPrivateGroupMessages(extractPlainTextBlocks(event.data.message.content));
-      const normalized = truncateUtf8Safe(normalizeMessageBody(rawText), MAX_INDEXED_MESSAGE_BYTES);
+      const baseText = preserveLineBreaks
+        ? rawText.replaceAll("\0", "").trim()
+        : normalizeMessageBody(rawText);
+      const truncated = Number.isFinite(maxBytes) && Buffer.byteLength(baseText, "utf8") > maxBytes;
+      const normalized = Number.isFinite(maxBytes)
+        ? truncateUtf8Safe(baseText, maxBytes)
+        : baseText;
       if (normalized.length === 0) continue;
       const messageId =
         typeof event.data.message.id === "string" && event.data.message.id.length > 0
@@ -167,10 +217,43 @@ export function extractIndexableMessages(events: readonly WireEvent[]): IndexedS
         ...(messageId !== undefined ? { messageId } : {}),
         body: normalized,
         createdAt: Number.isFinite(event.time) ? event.time : 0,
+        ...(truncated ? { truncated: true } : {}),
       });
     }
   }
   return result;
+}
+
+/**
+ * Find all case-insensitive literal substring matches directly in untruncated in-memory
+ * `SessionLog` events, preserving full bodies past `MAX_INDEXED_MESSAGE_BYTES` and literal
+ * Markdown punctuation inside code blocks/spans.
+ */
+export function findInSessionEvents(
+  events: readonly WireEvent[],
+  query: string,
+): SessionFindInResult {
+  const needle = foldSearchText(query);
+  if (needle.length === 0) return { items: [], totalMatches: 0 };
+  const messages = extractIndexableMessages(events, {
+    maxBytes: Number.POSITIVE_INFINITY,
+    preserveLineBreaks: true,
+  });
+  const items: SessionFindInMessageHit[] = [];
+  let totalMatches = 0;
+  for (const msg of messages) {
+    const searchable = foldSearchText(stripMarkdownForSearch(msg.body));
+    const matchCount = countLiteralMatches(searchable, needle);
+    if (matchCount <= 0) continue;
+    items.push({
+      seq: msg.seq,
+      ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+      role: msg.role,
+      matchCount,
+    });
+    totalMatches += matchCount;
+  }
+  return { items, totalMatches };
 }
 
 /**
@@ -300,7 +383,8 @@ function createSchema(db: DatabaseSync): void {
       session_title TEXT NOT NULL DEFAULT '',
       archived INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL,
-      message_count INTEGER NOT NULL
+      message_count INTEGER NOT NULL,
+      has_truncated INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS message (
@@ -393,7 +477,11 @@ function verifyExistingSchema(db: DatabaseSync): boolean {
 
   const sourceColumns = db.prepare("PRAGMA table_info(source)").all() as Array<{ name?: string }>;
   const sourceColNames = new Set(sourceColumns.map((col) => col.name));
-  if (!sourceColNames.has("session_title") || !sourceColNames.has("archived")) {
+  if (
+    !sourceColNames.has("session_title") ||
+    !sourceColNames.has("archived") ||
+    !sourceColNames.has("has_truncated")
+  ) {
     return false;
   }
 
@@ -425,12 +513,133 @@ function verifyExistingSchema(db: DatabaseSync): boolean {
 interface QueryCandidateRow {
   readonly session_id: string;
   readonly message_id: string | null;
+  readonly seq: number;
   readonly role: string;
   readonly body: string;
   readonly created_at: number;
   readonly session_title: string;
   readonly archived: number;
   readonly updated_at: number;
+}
+
+function stripMarkdownProse(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/gu, "$2")
+    .replace(/(^|[\s([{"'])(\*|_)(?=\S)([^*_]+?)(?<=\S)\2(?=[\s.,!?;:)\]}"']|$)/gu, "$1$3")
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gmu, "");
+}
+
+/**
+ * Strip common Markdown formatting from prose while preserving literal punctuation inside
+ * fenced code blocks and inline code spans (so `` `**literal**` `` matches rendered text).
+ */
+export function stripMarkdownForSearch(text: string): string {
+  const out: string[] = [];
+  let proseStart = 0;
+  let i = 0;
+
+  const flushProse = (end: number): void => {
+    if (end > proseStart) {
+      out.push(stripMarkdownProse(text.slice(proseStart, end)));
+    }
+  };
+
+  while (i < text.length) {
+    const ch = text[i];
+    // Fenced code blocks: ```...``` or ~~~...~~~ (at start of string, line start, or space-folded).
+    if (
+      (ch === "`" || ch === "~") &&
+      text[i + 1] === ch &&
+      text[i + 2] === ch &&
+      (i === 0 || text[i - 1] === "\n" || text[i - 1] === " " || text[i - 1] === "\t")
+    ) {
+      let fenceLen = 3;
+      while (i + fenceLen < text.length && text[i + fenceLen] === ch) fenceLen += 1;
+      const fence = ch.repeat(fenceLen);
+      const bodyStart = i + fenceLen;
+      const nlIdx = text.indexOf("\n", bodyStart);
+      if (nlIdx >= 0) {
+        // Multi-line fenced block: skip optional info string line up to '\n'.
+        const closeSearchStart = nlIdx + 1;
+        const closeIdx = text.indexOf(fence, closeSearchStart);
+        if (closeIdx >= 0) {
+          flushProse(i);
+          out.push(text.slice(closeSearchStart, closeIdx));
+          i = closeIdx + fenceLen;
+          proseStart = i;
+          continue;
+        }
+      } else {
+        // Space-folded fenced block (e.g. from stored single-line SQLite body).
+        const closeIdx = text.indexOf(fence, bodyStart);
+        if (closeIdx > bodyStart) {
+          flushProse(i);
+          let inner = text.slice(bodyStart, closeIdx);
+          const foldedLangMatch = inner.match(/^[a-zA-Z0-9_+-]+[ \t]+([\s\S]*)$/u);
+          if (foldedLangMatch?.[1] !== undefined) {
+            inner = foldedLangMatch[1];
+          }
+          out.push(inner);
+          i = closeIdx + fenceLen;
+          proseStart = i;
+          continue;
+        }
+      }
+    }
+
+    // Inline code spans: one or more backticks matched by an equal-length closing backtick run.
+    if (ch === "`") {
+      let tickLen = 1;
+      while (i + tickLen < text.length && text[i + tickLen] === "`") tickLen += 1;
+      let searchPos = i + tickLen;
+      let closeIdx = -1;
+      while (searchPos < text.length) {
+        const candidate = text.indexOf("`", searchPos);
+        if (candidate < 0) break;
+        let runLen = 1;
+        while (candidate + runLen < text.length && text[candidate + runLen] === "`") runLen += 1;
+        if (runLen === tickLen) {
+          closeIdx = candidate;
+          break;
+        }
+        searchPos = candidate + runLen;
+      }
+      if (closeIdx >= 0) {
+        flushProse(i);
+        let codeContent = text.slice(i + tickLen, closeIdx);
+        // CommonMark strips one leading and one trailing space when both are present and content isn't all spaces.
+        if (
+          codeContent.length >= 2 &&
+          codeContent.startsWith(" ") &&
+          codeContent.endsWith(" ") &&
+          codeContent.trim().length > 0
+        ) {
+          codeContent = codeContent.slice(1, -1);
+        }
+        out.push(codeContent);
+        i = closeIdx + tickLen;
+        proseStart = i;
+        continue;
+      }
+      i += tickLen;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  flushProse(text.length);
+  return out.join("");
+}
+
+interface SingleSessionMessageRow {
+  readonly seq: number;
+  readonly message_id: string | null;
+  readonly role: string;
+  readonly body: string;
+  readonly folded: string;
 }
 
 export class SessionMessageSearchIndex {
@@ -553,8 +762,9 @@ export class SessionMessageSearchIndex {
     messages: readonly IndexedSessionMessage[],
     updatedAt = Date.now(),
     metadata: IndexedSessionMetadata = {},
-  ): void {
-    this.syncSession(sessionId, messages, updatedAt, metadata, "replace");
+    options: SyncSessionOptions = {},
+  ): boolean {
+    return this.syncSession(sessionId, messages, updatedAt, metadata, "replace", options);
   }
 
   /**
@@ -566,8 +776,8 @@ export class SessionMessageSearchIndex {
     messages: readonly IndexedSessionMessage[],
     updatedAt = Date.now(),
     metadata: IndexedSessionMetadata = {},
-  ): void {
-    this.syncSession(sessionId, messages, updatedAt, metadata, "merge");
+  ): boolean {
+    return this.syncSession(sessionId, messages, updatedAt, metadata, "merge", {});
   }
 
   private syncSession(
@@ -576,13 +786,18 @@ export class SessionMessageSearchIndex {
     updatedAt: number,
     metadata: IndexedSessionMetadata,
     mode: "replace" | "merge",
-  ): void {
-    if (this.closed || sessionId.length === 0) return;
+    options: SyncSessionOptions,
+  ): boolean {
+    if (this.closed || sessionId.length === 0) return false;
 
     const prepared = messages
       .map((msg) => {
         const cleaned = stripPrivateGroupMessages(msg.body);
-        const body = truncateUtf8Safe(normalizeMessageBody(cleaned), MAX_INDEXED_MESSAGE_BYTES);
+        const normalized = normalizeMessageBody(cleaned);
+        const truncated =
+          msg.truncated === true ||
+          Buffer.byteLength(normalized, "utf8") > MAX_INDEXED_MESSAGE_BYTES;
+        const body = truncateUtf8Safe(normalized, MAX_INDEXED_MESSAGE_BYTES);
         return {
           seq: msg.seq,
           role: msg.role,
@@ -592,18 +807,22 @@ export class SessionMessageSearchIndex {
           body,
           folded: body.toLowerCase(),
           createdAt: Number.isFinite(msg.createdAt) ? msg.createdAt : updatedAt,
+          truncated,
         };
       })
       .filter((msg) => msg.body.length > 0);
+    const hasTruncatedFlag = prepared.some((msg) => msg.truncated) ? 1 : 0;
 
-    // Avoid creating a fresh SQLite file when there is nothing to index yet.
+    // Avoid creating a fresh SQLite file when there is nothing to index yet, unless the caller
+    // explicitly wants to record an empty-body session as fully indexed (e.g. tool-only/image-only).
     if (
       prepared.length === 0 &&
+      options.recordEmptySource !== true &&
       this.db === undefined &&
       !this.isMemory &&
       !existsSync(this.dbPath)
     ) {
-      return;
+      return true;
     }
 
     const sessionTitle =
@@ -635,23 +854,50 @@ export class SessionMessageSearchIndex {
     const run = (db: DatabaseSync): void => {
       if (prepared.length === 0) {
         const existing = db
-          .prepare("SELECT session_title, archived, updated_at FROM source WHERE session_id = ?")
+          .prepare(
+            "SELECT content_hash, session_title, archived, updated_at, message_count, has_truncated FROM source WHERE session_id = ?",
+          )
           .get(sessionId) as
           | {
+              content_hash?: string;
               session_title?: string;
               archived?: number;
               updated_at?: number;
+              message_count?: number;
+              has_truncated?: number;
             }
           | undefined;
-        if (existing === undefined) return;
         if (mode === "merge") {
+          if (existing !== undefined) updateSourceMetaIfChanged(db, existing);
+          return;
+        }
+        if (existing === undefined && options.recordEmptySource !== true) {
+          return;
+        }
+        const emptyHash = hashMessages([]);
+        if (
+          existing !== undefined &&
+          existing.content_hash === emptyHash &&
+          existing.message_count === 0 &&
+          existing.has_truncated === 0
+        ) {
           updateSourceMetaIfChanged(db, existing);
           return;
         }
         db.exec("BEGIN IMMEDIATE");
         try {
           db.prepare("DELETE FROM message WHERE session_id = ?").run(sessionId);
-          db.prepare("DELETE FROM source WHERE session_id = ?").run(sessionId);
+          db.prepare(
+            `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count, has_truncated)
+             VALUES (?, ?, ?, ?, ?, 0, 0)
+             ON CONFLICT(session_id) DO UPDATE SET
+               content_hash = excluded.content_hash,
+               session_title = excluded.session_title,
+               archived = excluded.archived,
+               updated_at = excluded.updated_at,
+               message_count = 0,
+               has_truncated = 0`,
+          ).run(sessionId, emptyHash, sessionTitle, archivedFlag, normalizedUpdatedAt);
           db.exec("COMMIT");
         } catch (error) {
           try {
@@ -673,7 +919,7 @@ export class SessionMessageSearchIndex {
       const contentHash = mode === "merge" ? `merge:${rawHash}` : rawHash;
       const existing = db
         .prepare(
-          "SELECT content_hash, session_title, archived, updated_at FROM source WHERE session_id = ?",
+          "SELECT content_hash, session_title, archived, updated_at, has_truncated FROM source WHERE session_id = ?",
         )
         .get(sessionId) as
         | {
@@ -681,9 +927,15 @@ export class SessionMessageSearchIndex {
             session_title?: string;
             archived?: number;
             updated_at?: number;
+            has_truncated?: number;
           }
         | undefined;
-      if (existing?.content_hash === contentHash) {
+      if (
+        existing?.content_hash === contentHash &&
+        (mode === "merge"
+          ? existing.has_truncated === 1 || hasTruncatedFlag === 0
+          : existing.has_truncated === hasTruncatedFlag)
+      ) {
         updateSourceMetaIfChanged(db, existing);
         return;
       }
@@ -693,14 +945,15 @@ export class SessionMessageSearchIndex {
         if (mode === "replace") {
           db.prepare("DELETE FROM message WHERE session_id = ?").run(sessionId);
           db.prepare(
-            `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count)
-             VALUES (?, ?, ?, ?, ?, ?)
+            `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count, has_truncated)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(session_id) DO UPDATE SET
                content_hash = excluded.content_hash,
                session_title = excluded.session_title,
                archived = excluded.archived,
                updated_at = excluded.updated_at,
-               message_count = excluded.message_count`,
+               message_count = excluded.message_count,
+               has_truncated = excluded.has_truncated`,
           ).run(
             sessionId,
             contentHash,
@@ -708,6 +961,7 @@ export class SessionMessageSearchIndex {
             archivedFlag,
             normalizedUpdatedAt,
             prepared.length,
+            hasTruncatedFlag,
           );
 
           const insertMessage = db.prepare(
@@ -727,10 +981,17 @@ export class SessionMessageSearchIndex {
           }
         } else {
           db.prepare(
-            `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count)
-             VALUES (?, ?, ?, ?, ?, 0)
+            `INSERT INTO source(session_id, content_hash, session_title, archived, updated_at, message_count, has_truncated)
+             VALUES (?, ?, ?, ?, ?, 0, ?)
              ON CONFLICT(session_id) DO NOTHING`,
-          ).run(sessionId, contentHash, sessionTitle, archivedFlag, normalizedUpdatedAt);
+          ).run(
+            sessionId,
+            contentHash,
+            sessionTitle,
+            archivedFlag,
+            normalizedUpdatedAt,
+            hasTruncatedFlag,
+          );
 
           interface ExistingMessageRow {
             readonly id: number;
@@ -811,7 +1072,8 @@ export class SessionMessageSearchIndex {
             .get(sessionId) as { cnt: number };
           db.prepare(
             `UPDATE source
-             SET content_hash = ?, session_title = ?, archived = ?, updated_at = ?, message_count = ?
+             SET content_hash = ?, session_title = ?, archived = ?, updated_at = ?, message_count = ?,
+                 has_truncated = MAX(has_truncated, ?)
              WHERE session_id = ?`,
           ).run(
             contentHash,
@@ -819,6 +1081,7 @@ export class SessionMessageSearchIndex {
             archivedFlag,
             normalizedUpdatedAt,
             countRow.cnt,
+            hasTruncatedFlag,
             sessionId,
           );
         }
@@ -834,9 +1097,10 @@ export class SessionMessageSearchIndex {
     };
 
     const db = this.ensureDb();
-    if (db === undefined) return;
+    if (db === undefined) return false;
     try {
       run(db);
+      return true;
     } catch (error) {
       if (isCorruptionError(error)) {
         this.warn("rebuilding after write corruption", error);
@@ -844,14 +1108,15 @@ export class SessionMessageSearchIndex {
         if (rebuilt !== undefined) {
           try {
             run(rebuilt);
-            return;
+            return true;
           } catch (retryError) {
             this.warn("write retry after rebuild failed", retryError);
-            return;
+            return false;
           }
         }
       }
       this.warn(`upsert failed for ${sessionId}`, error);
+      return false;
     }
   }
 
@@ -982,7 +1247,7 @@ export class SessionMessageSearchIndex {
             JOIN source s ON s.session_id = m.session_id
             WHERE ${clauses}
           )
-          SELECT session_id, message_id, role, body, created_at, session_title, archived, updated_at
+          SELECT session_id, message_id, seq, role, body, created_at, session_title, archived, updated_at
           FROM ranked
           WHERE rn = 1
           ORDER BY created_at DESC, seq DESC
@@ -1019,7 +1284,7 @@ export class SessionMessageSearchIndex {
           JOIN source s ON s.session_id = m.session_id
           WHERE message_fts MATCH ? ${shortClauses}
         )
-        SELECT session_id, message_id, role, body, created_at, session_title, archived, updated_at
+        SELECT session_id, message_id, seq, role, body, created_at, session_title, archived, updated_at
         FROM ranked
         WHERE rn = 1
         ORDER BY rank ASC, created_at DESC, seq DESC
@@ -1070,6 +1335,7 @@ export class SessionMessageSearchIndex {
             ...(typeof row.message_id === "string" && row.message_id.length > 0
               ? { messageId: row.message_id }
               : {}),
+            ...(Number.isFinite(row.seq) ? { seq: row.seq } : {}),
             matchKind: "message",
             ...(typeof row.session_title === "string" && row.session_title.length > 0
               ? { sessionTitle: row.session_title }
@@ -1095,6 +1361,116 @@ export class SessionMessageSearchIndex {
     }
 
     return { items: hits, hasMore };
+  }
+
+  /**
+   * Check whether a session has been completely indexed via `replaceSession` (not just a
+   * partial tail `mergeSession`).
+   */
+  isSessionFullyIndexed(sessionId: string): boolean {
+    if (this.closed || sessionId.length === 0) return false;
+    if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) {
+      return false;
+    }
+    const db = this.ensureDb();
+    if (db === undefined) return false;
+    try {
+      const row = db
+        .prepare("SELECT content_hash FROM source WHERE session_id = ?")
+        .get(sessionId) as { content_hash?: unknown } | undefined;
+      return typeof row?.content_hash === "string" && !row.content_hash.startsWith("merge:");
+    } catch (error) {
+      if (isCorruptionError(error)) {
+        this.warn("rebuilding after session index check corruption", error);
+        this.resetForCorruption();
+        return false;
+      }
+      this.warn(`session index check failed for ${sessionId}`, error);
+      return false;
+    }
+  }
+
+  /**
+   * True when at least one indexed message in `sessionId` exceeded `MAX_INDEXED_MESSAGE_BYTES`
+   * and was truncated in SQLite (so single-session find should scan untruncated events instead).
+   */
+  sessionHasTruncatedMessages(sessionId: string): boolean {
+    if (this.closed || sessionId.length === 0) return false;
+    if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) {
+      return false;
+    }
+    const db = this.ensureDb();
+    if (db === undefined) return true;
+    try {
+      const row = db
+        .prepare("SELECT has_truncated FROM source WHERE session_id = ?")
+        .get(sessionId) as { has_truncated?: unknown } | undefined;
+      return row?.has_truncated === 1;
+    } catch (error) {
+      if (isCorruptionError(error)) {
+        this.warn("rebuilding after session truncation check corruption", error);
+        this.resetForCorruption();
+        return true;
+      }
+      this.warn(`session truncation check failed for ${sessionId}`, error);
+      return true;
+    }
+  }
+
+  /**
+   * Find all case-insensitive literal substring matches within a single session in ascending
+   * `seq` order, returning per-message occurrence counts and the session-wide total.
+   */
+  findInSession(sessionId: string, query: string): SessionFindInResult {
+    if (this.closed || sessionId.length === 0) return { items: [], totalMatches: 0 };
+    const needle = foldSearchText(query);
+    if (needle.length === 0) return { items: [], totalMatches: 0 };
+    if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) {
+      return { items: [], totalMatches: 0 };
+    }
+
+    const db = this.ensureDb();
+    if (db === undefined) {
+      throw new Error(`Session message search index is unavailable for ${sessionId}`);
+    }
+
+    try {
+      const rows = db
+        .prepare(
+          `SELECT seq, message_id, role, body, folded
+           FROM message
+           WHERE session_id = ?
+           ORDER BY seq ASC`,
+        )
+        .all(sessionId) as unknown as SingleSessionMessageRow[];
+
+      const items: SessionFindInMessageHit[] = [];
+      let totalMatches = 0;
+      for (const row of rows) {
+        const searchable = foldSearchText(stripMarkdownForSearch(row.body));
+        const matchCount = countLiteralMatches(searchable, needle);
+        if (matchCount <= 0) continue;
+        const role: IndexedMessageRole = row.role === "user" ? "user" : "assistant";
+        items.push({
+          seq: row.seq,
+          ...(typeof row.message_id === "string" && row.message_id.length > 0
+            ? { messageId: row.message_id }
+            : {}),
+          role,
+          matchCount,
+        });
+        totalMatches += matchCount;
+      }
+      return { items, totalMatches };
+    } catch (error) {
+      if (isCorruptionError(error)) {
+        this.warn("rebuilding after single-session find corruption", error);
+        this.resetForCorruption();
+        throw new Error(`Session message search index corrupted for ${sessionId}`);
+      }
+      this.warn(`single-session find failed for ${sessionId}`, error);
+      throw error;
+    }
   }
 
   /** Close the underlying SQLite handle cleanly (required before deleting temp dirs on Windows). */

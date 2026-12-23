@@ -197,7 +197,7 @@ pub(crate) fn is_preview_media_path(path: &str) -> bool {
     ) {
         return true;
     }
-    if path.starts_with("/role-avatars/") {
+    if path.starts_with("/role-avatars/") || path.starts_with("/group-avatars/") {
         return true;
     }
     if path.starts_with("/harness-icons/") && path != "/harness-icons/presentation.json" {

@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const SKILL_VERSION = 19;
+const SKILL_VERSION = 20;
 export const DELEGATION_SKILL_NAME = "codexhost-delegation";
 const SKILL_RELATIVE_PATH = path.join("skills", DELEGATION_SKILL_NAME, "SKILL.md");
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
@@ -43,6 +43,10 @@ const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "34b5b56407818aa394d91fc3362c2e28a88bdb16242e43bf612dced6872e8c72",
   // v18, before the schedule CLI guidance.
   "4d975a4b3867966dcfb6a3994f4865287100839dcbfd7a1c2c085ce6df4b246f",
+  // v18, before group create / member add|remove / delete CLI guidance.
+  "bfc3b04a3c2565b544b47b68621b0e5cbd44e232f67d0a07669adc264cd0639e",
+  // v19, before combining schedule CLI guidance with group create CLI guidance.
+  "abd89de252afffd71efff7fc370fb607dccf2ea8c3e0fc5e9471abdb98d0240e",
 ];
 
 export const CODEXHOST_DELEGATION_SKILL = `---
@@ -128,6 +132,14 @@ when it continues.
 
 Report the result returned by read or a completed wait, together with the target
 agent, status, and a labeled task link. Keep internal tracking IDs in tool calls.
+
+For multi-agent Group Chats (shared room context and @mentions, as distinct from
+independent \`delegate start\` child Threads), use \`codexhost group create\` with
+\`--name\`, \`--cwd\`, and repeated \`--member\` specs (Role slug, Harness ID, or
+existing Thread) instead of automating the desktop UI, then \`group member
+add|remove\`, \`group post\`, \`group read\`, and \`group delete --archive-threads\` to
+manage or clean up the room. Run \`codexhost group --help\` and
+\`codexhost group create --help\` for exact options and syntax.
 
 For scheduled reminders or recurring tasks, use \`codexhost schedule --help\`.
 In a direct 1:1 session, \`codexhost schedule create\` binds to the current Thread

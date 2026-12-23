@@ -25,6 +25,7 @@ import {
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
   PEER_WATCH_NUDGE_METHOD,
+  EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   STORAGE_OPEN_FOLDER_METHOD,
   WATCH_SETS_HOST_LIST_METHOD,
@@ -203,11 +204,14 @@ export async function serveChClientGateway(
         });
         return;
       }
-      if (input.method === RELATED_THREADS_HOST_READ_METHOD) {
+      if (
+        input.method === RELATED_THREADS_HOST_READ_METHOD ||
+        input.method === EXTERNAL_SIDE_CHAT_DELETE_METHOD
+      ) {
         await reply(403, {
           error: {
             code: -32601,
-            message: "Related Thread Host read is internal to the Web server",
+            message: "Related Thread Host method is internal to the Web server",
           },
         });
         return;

@@ -1,4 +1,5 @@
 /** In-memory projection of the CH protocol onto the existing Web UI wire format. */
+import { hasBrowserSurface, mcpResultText } from "./ch-mcp-result.ts";
 import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
@@ -166,19 +167,6 @@ function hasFileChangePath(item: Extract<HostItem, { type: "fileChange" }>): boo
   return item.changes.some((change) => change.path.trim() !== "");
 }
 
-/** The text an MCP result or error carries; non-text blocks keep their JSON form. */
-function mcpResultText(item: ChItem): string {
-  if (isRecord(item.error) && typeof item.error.message === "string") return item.error.message;
-  if (!isRecord(item.result) || !Array.isArray(item.result.content)) return "";
-  return item.result.content
-    .map((block) =>
-      isRecord(block) && block.type === "text" && typeof block.text === "string"
-        ? block.text
-        : JSON.stringify(block),
-    )
-    .join("\n");
-}
-
 const BROWSER_ACCESS_HOST_UNAVAILABLE = "The browser access host is unavailable";
 const BROWSER_ACCESS_DESKTOP_HINT =
   "Browser tools require the official Codex Desktop. In the standalone desktop app, open CodexHost Settings → General → Open official Codex Desktop (or run `codexhost launch` on the host machine to attach the official Desktop), then retry.";
@@ -343,6 +331,7 @@ function itemOf(
         itemId,
         toolName: String(item.tool ?? ""),
         namespace: String(item.server ?? ""),
+        ...(hasBrowserSurface(item) ? { browserUse: true } : {}),
         arguments: item.arguments ?? {},
         output: { content: [{ type: "text", text: withBrowserAccessHint(mcpResultText(item)) }] },
       };
@@ -625,7 +614,10 @@ function compactItemToolOutput(item: ChItem): ChItem {
         if (resultText.length > TOOL_OUTPUT_PREVIEW || rawLength > TOOL_OUTPUT_PREVIEW) {
           next = {
             ...(next ?? item),
-            result: { content: [{ type: "text", text: previewToolText(resultText) }] },
+            result: {
+              ...(hasBrowserSurface(item) ? { _meta: { "codex/browserUse": true } } : {}),
+              content: [{ type: "text", text: previewToolText(resultText) }],
+            },
           };
         }
       }

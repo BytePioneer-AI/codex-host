@@ -1024,7 +1024,12 @@ export const GroupTimeline = memo(function GroupTimeline({
 
             {!isFilterActive && messages.length === 0 && !effectiveHasLiveEntries && (
               <div className={css.emptyTimeline}>
-                <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
+                <GroupAvatarStack
+                  members={room.members}
+                  avatar={room.avatar}
+                  hostId={room.remote?.hostId}
+                  size="md"
+                />
                 <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
                 <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
               </div>

@@ -119,6 +119,12 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&cfg.AdminHostStats, "admin-host-stats", false, "opt-in per-host operational metrics and disable/enable controls on --admin-listen only")
 	fs.StringVar(&cfg.StatusPath, "status-path", "", "optional path on main listener for aggregate-only HTML status page (e.g. /status-secret)")
 	fs.StringVar(&cfg.StatusToken, "status-token", "", "optional token protecting the status page via HTTP Basic Auth or ?token= cookie")
+	fs.StringVar(&cfg.APNSKeyPath, "apns-key-path", "", "path to Apple APNs ECDSA P-256 .p8 private key file")
+	fs.StringVar(&cfg.APNSKeyID, "apns-key-id", "", "10-character Apple APNs Key ID")
+	fs.StringVar(&cfg.APNSTeamID, "apns-team-id", "", "10-character Apple Developer Team ID")
+	fs.StringVar(&cfg.APNSTopic, "apns-topic", cfg.APNSTopic, "APNs bundle identifier topic")
+	fs.BoolVar(&cfg.APNSAllowSandbox, "apns-allow-sandbox", cfg.APNSAllowSandbox, "allow APNs sandbox environment requests")
+	fs.StringVar(&cfg.APNSAuthToken, "apns-auth-token", "", "optional bearer token protecting POST /v2/push/apns")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {

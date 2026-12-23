@@ -36,8 +36,9 @@ en/
   index.md        # 英文首页，layout: home
   docs/           # 英文文档（16 篇），与中文保持相同相对路径
 public/
-  logo.svg
-  favicon.svg
+  app-icon.png
+  favicon-32.png
+  favicon.ico
   images/hero-desktop-phone.png
 ```
 

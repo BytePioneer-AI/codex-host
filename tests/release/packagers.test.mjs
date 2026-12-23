@@ -6,6 +6,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   MACOS_APP_ENTITLEMENTS_PATH,
+  MACOS_ELECTRON_ENTITLEMENTS_PATH,
+  MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH,
   MACOS_SHELL_APP_RELATIVE,
   MACOS_SHELL_SIGNATURE_PATH,
   createMacosShellInfoPlist,
@@ -18,20 +20,29 @@ const root = path.resolve(import.meta.dirname, "../..");
 
 describe("platform packagers", () => {
   it("signs macOS app and DMG with hardened runtime, minimal entitlements, and ad-hoc fallback", async () => {
-    const [source, nodeEntitlements, appEntitlements] = await Promise.all([
-      readFile(path.join(root, "scripts/release/macos/package.sh"), "utf8"),
-      readFile(path.join(root, "scripts/release/macos/entitlements-node.plist"), "utf8"),
-      readFile(path.join(root, "scripts/release/macos/entitlements-app.plist"), "utf8"),
-    ]);
+    const [source, nodeEntitlements, appEntitlements, electronEntitlements, helperEntitlements] =
+      await Promise.all([
+        readFile(path.join(root, "scripts/release/macos/package.sh"), "utf8"),
+        readFile(path.join(root, "scripts/release/macos/entitlements-node.plist"), "utf8"),
+        readFile(path.join(root, "scripts/release/macos/entitlements-app.plist"), "utf8"),
+        readFile(path.join(root, "scripts/release/macos/entitlements-electron.plist"), "utf8"),
+        readFile(
+          path.join(root, "scripts/release/macos/entitlements-electron-helper.plist"),
+          "utf8",
+        ),
+      ]);
     expect(source).toContain('CONTENTS="$APP_PATH/Contents"');
     expect(source).toContain('RESOURCES="$CONTENTS/Resources"');
     expect(source).toContain('"$CONTENTS/Helpers/CodexHost.app"');
+    expect(source).toContain('/usr/bin/ditto "$entry" "$CONTENTS/Helpers/CodexHost.app"');
     expect(source).toContain('SIGN_IDENTITY="${CODEXHOST_MACOS_SIGN_IDENTITY:--}"');
     expect(source).toContain("--options runtime");
     expect(source).toContain("--timestamp");
     expect(source).toContain("--entitlements");
     expect(source).toContain("entitlements-node.plist");
     expect(source).toContain("entitlements-app.plist");
+    expect(source).toContain("entitlements-electron.plist");
+    expect(source).toContain("entitlements-electron-helper.plist");
     expect(source).toContain("pty.node");
     expect(source).toContain("spawn-helper");
     expect(source).toContain("koffi.node");
@@ -75,79 +86,105 @@ describe("platform packagers", () => {
     expect(nodeEntitlements).not.toContain("com.apple.security.get-task-allow");
     expect(appEntitlements).toContain("<key>com.apple.security.device.audio-input</key>");
     expect(appEntitlements).not.toContain("com.apple.security.get-task-allow");
+    expect(electronEntitlements).toContain("<key>com.apple.security.cs.allow-jit</key>");
+    expect(electronEntitlements).toContain(
+      "<key>com.apple.security.cs.allow-unsigned-executable-memory</key>",
+    );
+    expect(electronEntitlements).toContain(
+      "<key>com.apple.security.cs.disable-library-validation</key>",
+    );
+    expect(electronEntitlements).toContain("<key>com.apple.security.device.audio-input</key>");
+    expect(electronEntitlements).not.toContain("com.apple.security.get-task-allow");
+    expect(helperEntitlements).toContain("<key>com.apple.security.cs.allow-jit</key>");
+    expect(helperEntitlements).toContain(
+      "<key>com.apple.security.cs.allow-unsigned-executable-memory</key>",
+    );
+    expect(helperEntitlements).toContain(
+      "<key>com.apple.security.cs.disable-library-validation</key>",
+    );
+    expect(helperEntitlements).not.toContain("com.apple.security.device.audio-input");
+    expect(helperEntitlements).not.toContain("com.apple.security.get-task-allow");
     if (process.platform === "darwin") {
-      execFileSync(
-        "/usr/bin/plutil",
-        ["-lint", path.join(root, "scripts/release/macos/entitlements-node.plist")],
-        { stdio: "pipe" },
-      );
-      execFileSync(
-        "/usr/bin/plutil",
-        ["-lint", path.join(root, "scripts/release/macos/entitlements-app.plist")],
-        { stdio: "pipe" },
-      );
+      for (const plist of [
+        "scripts/release/macos/entitlements-node.plist",
+        "scripts/release/macos/entitlements-app.plist",
+        "scripts/release/macos/entitlements-electron.plist",
+        "scripts/release/macos/entitlements-electron-helper.plist",
+      ]) {
+        execFileSync("/usr/bin/plutil", ["-lint", path.join(root, plist)], { stdio: "pipe" });
+      }
     }
   });
 
-  it("signs macOS shell bundle and npm platform package with hardened runtime when given a Developer ID identity", async () => {
-    const shellCalls = [];
-    const shellAppPath = "/tmp/fixture/libexec/CodexHost.app";
-    signMacosShellBundle(shellAppPath, {
-      signIdentity: "DEADBEEF0123456789ABCDEF0123456789ABCDEF",
-      execFile: (command, args) => shellCalls.push([command, args]),
-    });
-    expect(shellCalls).toEqual([
-      [
-        "/usr/bin/codesign",
-        [
-          "--force",
-          "--options",
-          "runtime",
-          "--timestamp",
-          "--entitlements",
-          MACOS_APP_ENTITLEMENTS_PATH,
-          "--sign",
-          "DEADBEEF0123456789ABCDEF0123456789ABCDEF",
-          path.join(shellAppPath, "Contents", "MacOS", "CodexHost"),
-        ],
-      ],
-      [
-        "/usr/bin/codesign",
-        [
-          "--force",
-          "--options",
-          "runtime",
-          "--timestamp",
-          "--entitlements",
-          MACOS_APP_ENTITLEMENTS_PATH,
-          "--sign",
-          "DEADBEEF0123456789ABCDEF0123456789ABCDEF",
-          shellAppPath,
-        ],
-      ],
-      ["/usr/bin/codesign", ["--verify", "--deep", "--strict", shellAppPath]],
-    ]);
-
+  it("signs macOS Electron shell bundle bottom-up and signs lightweight npm platform package without shell binaries", async () => {
     const work = await mkdtemp(path.join(os.tmpdir(), "codexhost-npm-sign-test-"));
     try {
+      const shellAppPath = path.join(work, "libexec", "CodexHost.app");
+      for (const relative of [
+        "Contents/Resources/app/native/codexhost_macos_bridge.node",
+        "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib",
+        "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
+        "Contents/Frameworks/CodexHost Helper.app/Contents/MacOS/CodexHost Helper",
+        "Contents/MacOS/CodexHost",
+      ]) {
+        const full = path.join(shellAppPath, relative);
+        await mkdir(path.dirname(full), { recursive: true });
+        await writeFile(full, "fixture");
+      }
+
+      const identity = "DEADBEEF0123456789ABCDEF0123456789ABCDEF";
+      const shellCalls = [];
+      signMacosShellBundle(shellAppPath, {
+        signIdentity: identity,
+        execFile: (command, args) => shellCalls.push([command, args]),
+      });
+
+      const signedOrder = shellCalls
+        .filter(([, args]) => args.includes("--sign"))
+        .map(
+          ([, args]) => path.relative(shellAppPath, args.at(-1)).split(path.sep).join("/") || ".",
+        );
+      expect(signedOrder).toEqual([
+        "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib",
+        "Contents/Resources/app/native/codexhost_macos_bridge.node",
+        "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
+        "Contents/Frameworks/Electron Framework.framework",
+        "Contents/Frameworks/CodexHost Helper.app",
+        "Contents/MacOS/CodexHost",
+        ".",
+      ]);
+      // Helper app receives helper entitlements (without microphone); main app receives Electron entitlements.
+      const helperCall = shellCalls.find(([, args]) =>
+        args.at(-1).endsWith("CodexHost Helper.app"),
+      );
+      expect(helperCall[1]).toContain(MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH);
+      const mainAppCall = shellCalls.find(
+        ([, args]) => args.includes("--sign") && args.at(-1) === shellAppPath,
+      );
+      expect(mainAppCall[1]).toContain(MACOS_ELECTRON_ENTITLEMENTS_PATH);
+      expect(shellCalls.at(-1)).toEqual([
+        "/usr/bin/codesign",
+        ["--verify", "--deep", "--strict", shellAppPath],
+      ]);
+
+      const npmWork = path.join(work, "npm-pkg");
       const fixtureFiles = [
         "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
         "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
         "app/web-modules/node_modules/@koromix/koffi-darwin-arm64/koffi.node",
         "libexec/codexhost-shim",
         "libexec/codexhost-updater",
-        "libexec/CodexHost.app/Contents/MacOS/CodexHost",
         "bin/codexhost",
       ];
       for (const relative of fixtureFiles) {
-        const full = path.join(work, relative);
+        const full = path.join(npmWork, relative);
         await mkdir(path.dirname(full), { recursive: true });
         await writeFile(full, "fixture");
       }
 
       const skippedCalls = [];
       const skipped = await signMacosNpmPackage({
-        packageRoot: work,
+        packageRoot: npmWork,
         signIdentity: "-",
         execFile: (command, args) => skippedCalls.push([command, args]),
       });
@@ -156,29 +193,27 @@ describe("platform packagers", () => {
 
       const npmCalls = [];
       const signed = await signMacosNpmPackage({
-        packageRoot: work,
-        signIdentity: "DEADBEEF0123456789ABCDEF0123456789ABCDEF",
+        packageRoot: npmWork,
+        signIdentity: identity,
         execFile: (command, args) => npmCalls.push([command, args]),
       });
       expect(signed.signed).toBe(true);
       const signedTargets = npmCalls
         .filter(([, args]) => args.includes("--sign"))
-        .map(([, args]) => path.relative(work, args.at(-1)).split(path.sep).join("/"));
+        .map(([, args]) => path.relative(npmWork, args.at(-1)).split(path.sep).join("/"));
       expect(signedTargets).toEqual([
         "app/web-modules/node_modules/@koromix/koffi-darwin-arm64/koffi.node",
         "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
         "app/web-modules/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
         "libexec/codexhost-shim",
         "libexec/codexhost-updater",
-        "libexec/CodexHost.app/Contents/MacOS/CodexHost",
-        "libexec/CodexHost.app",
         "bin/codexhost",
       ]);
       // Native .node libraries must not receive --options runtime, whereas executables must.
       expect(npmCalls[0][1]).not.toContain("--options");
       expect(npmCalls[2][1]).toContain("--options");
       expect(npmCalls[2][1]).toContain("runtime");
-      expect(npmCalls.at(-1)[1]).toContain("--entitlements");
+      expect(npmCalls.at(-1)[1]).toContain(MACOS_APP_ENTITLEMENTS_PATH);
     } finally {
       await rm(work, { recursive: true, force: true });
     }
@@ -191,7 +226,7 @@ describe("platform packagers", () => {
       try {
         await stageMacosShellBundle({
           sourceExecutable: "/usr/bin/true",
-          iconSource: path.join(root, "apps/desktop-shell/src-tauri/icons/AppIcon.icns"),
+          iconSource: path.join(root, "apps/desktop-shell/icons/AppIcon.icns"),
           destinationRoot: work,
           version: "0.29.0",
         });
@@ -316,6 +351,10 @@ describe("platform packagers", () => {
     expect(workflow).toContain("--skip-build");
     expect(workflow).toContain("--pack");
     expect(workflow).toContain("codexhost-cli-*-${{ matrix.target }}.tgz");
+    expect(workflow).toContain("Fetch and unpack prebuilt Electron runtime skeleton");
+    expect(workflow).toContain("--electron-runtime-dir");
+    expect(workflow).toContain("--electron-runtime-manifest");
+    expect(workflow).not.toContain("apps/desktop-shell/src-tauri");
     expect(workflow).toContain("Build installer package");
     expect(workflow).toContain("if: runner.os != 'Linux'");
     expect(workflow).toContain("target: linux-x64");
@@ -432,5 +471,6 @@ describe("platform packagers", () => {
     );
     expect(installer).toContain("ArchitecturesAllowed=x64compatible");
     expect(installer).toContain("ArchitecturesAllowed=arm64");
+    expect(installer).toContain('Type: filesandordirs; Name: "{app}\\libexec\\codexhost-shell"');
   });
 });

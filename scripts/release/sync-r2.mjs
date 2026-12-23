@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import { isElectronRuntimeR2Prefix } from "./electron-runtime.mjs";
 import {
   RELEASE_MANIFEST_FILENAME,
   RELEASE_MANIFEST_SCHEMA_VERSION,
@@ -33,6 +34,7 @@ function normalizeR2Prefix(prefix = DEFAULT_R2_PREFIX) {
 
 function extractVersionTagFromPrefix(entryPrefix, basePrefix) {
   if (typeof entryPrefix !== "string" || !entryPrefix.startsWith(basePrefix)) return null;
+  if (isElectronRuntimeR2Prefix(entryPrefix)) return null;
   const remainder = entryPrefix.slice(basePrefix.length);
   if (!remainder.endsWith("/")) return null;
   const tagName = remainder.slice(0, -1);
@@ -178,8 +180,8 @@ export function shouldUpdateLatestManifest({ npmTag, version, prerelease }) {
 
 /**
  * Selects old `<prefix>v*\/` prefixes to prune, keeping the newest `keep` version prefixes
- * plus `currentTag` and `latestTag` (when present). Never returns `<prefix>latest/` or any
- * non-`<prefix>v*\/` prefix.
+ * plus `currentTag` and `latestTag` (when present). Never returns `<prefix>latest/`,
+ * `electron-runtime` prefixes, or any non-`<prefix>v*\/` prefix.
  */
 export function selectR2PrefixesToPrune(
   prefixes,
@@ -187,8 +189,10 @@ export function selectR2PrefixesToPrune(
 ) {
   if (!Array.isArray(prefixes) || prefixes.length === 0) return [];
   const basePrefix = normalizeR2Prefix(prefix);
+  if (isElectronRuntimeR2Prefix(basePrefix)) return [];
   const uniqueEntries = new Map();
   for (const entryPrefix of prefixes) {
+    if (isElectronRuntimeR2Prefix(entryPrefix)) continue;
     const tagName = extractVersionTagFromPrefix(entryPrefix, basePrefix);
     if (!tagName) continue;
     if (!uniqueEntries.has(entryPrefix)) {
@@ -207,6 +211,7 @@ export function selectR2PrefixesToPrune(
     .filter(
       (entryPrefix) =>
         !protectedPrefixes.has(entryPrefix) &&
+        !isElectronRuntimeR2Prefix(entryPrefix) &&
         extractVersionTagFromPrefix(entryPrefix, basePrefix) !== null,
     );
 }

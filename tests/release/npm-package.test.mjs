@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { buildDesktopShellRuntimeManifest } from "../../scripts/release/electron-runtime.mjs";
 import {
   NPM_MINIMUM_NODE_VERSION,
   NPM_NODE_ENGINE,
@@ -62,6 +63,17 @@ async function createNpmPackageFixture(root, target) {
       await writeFile(
         absolute,
         `${JSON.stringify(createNpmPackageManifest({ version: "0.1.0", target }), null, 2)}\n`,
+      );
+      continue;
+    }
+    if (relative === "app/desktop-shell-runtime.json") {
+      await writeFile(
+        absolute,
+        `${JSON.stringify(
+          buildDesktopShellRuntimeManifest(target, { size: 123456, sha256: "a".repeat(64) }),
+          null,
+          2,
+        )}\n`,
       );
       continue;
     }
@@ -385,7 +397,7 @@ describe("npm package release", () => {
       "TypeScript build",
       "Renderer build",
       "Rust release build",
-      "Desktop shell release build",
+      "Desktop shell JS build",
     ]);
     const rust = commands.find((command) => command.label === "Rust release build");
     expect(rust.args).toContain("codexhost-launcher");
@@ -400,9 +412,8 @@ describe("npm package release", () => {
       "C:\\node\\node.exe",
     ).find((command) => command.label === "Rust release build");
     expect(windowsRust.args).toContain("codexhost-screenshot");
-    const shell = commands.find((command) => command.label === "Desktop shell release build");
-    expect(shell.args).toContain("apps/desktop-shell/src-tauri/Cargo.toml");
-    expect(shell.args).toContain("aarch64-apple-darwin");
+    const shell = commands.find((command) => command.label === "Desktop shell JS build");
+    expect(shell.args).toEqual(["apps/desktop-shell/scripts/build.mjs", "--js-only"]);
     const reusedJs = npmReleaseBuildCommands(
       releaseTarget("linux-x64"),
       "linux",
@@ -411,6 +422,14 @@ describe("npm package release", () => {
       { skipJsBuild: true },
     );
     expect(reusedJs.map((command) => command.label)).toEqual(["Rust release build"]);
+    const reusedMacJs = npmReleaseBuildCommands(
+      releaseTarget("macos-arm64"),
+      "darwin",
+      {},
+      "/usr/bin/node",
+      { skipJsBuild: true },
+    );
+    expect(reusedMacJs.map((command) => command.label)).toEqual(["Rust release build"]);
   });
 
   it("links Linux native binaries at the glibc baseline instead of the build host's glibc", () => {
@@ -1124,24 +1143,45 @@ describe("npm package release", () => {
       expect(paths).not.toContain("runtime/node");
       expect(paths).toContain("bin/codexhost");
       expect(paths).toContain("libexec/codexhost-shim");
-      expect(paths).toContain("libexec/CodexHost.app/Contents/Info.plist");
-      expect(paths).toContain("libexec/CodexHost.app/Contents/MacOS/CodexHost");
-      expect(paths).toContain("libexec/CodexHost.app/Contents/PkgInfo");
-      expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/AppIcon.icns");
-      expect(paths).toContain("libexec/CodexHost.app/Contents/_CodeSignature/CodeResources");
-      expect(paths).not.toContain("libexec/codexhost-shell");
-      expect(expectedNpmPackagePaths(releaseTarget("windows-x64"))).toContain(
-        "libexec/codexhost-node-repl.exe",
-      );
-      expect(expectedNpmPackagePaths(releaseTarget("windows-x64"))).toContain(
-        "libexec/codexhost-screenshot.exe",
-      );
-      expect(expectedNpmPackagePaths(releaseTarget("windows-x64"))).toContain(
-        "libexec/codexhost-shell.exe",
-      );
-      expect(expectedNpmPackagePaths(releaseTarget("linux-x64"))).not.toContain(
-        "libexec/codexhost-shell",
-      );
+      expect(paths).toContain("app/desktop-shell-runtime.json");
+      expect(paths).toContain("app/desktop-shell/main.cjs");
+      expect(paths).toContain("app/desktop-shell/preload/main-preload.cjs");
+      expect(paths).toContain("app/desktop-shell/preload/extension-window-preload.cjs");
+      expect(paths).toContain("app/desktop-shell/runtime-installer.mjs");
+      expect(paths).toContain("app/desktop-shell/ui/loading.html");
+      expect(paths).toContain("app/desktop-shell/icons/tray-macos.png");
+      // npm platform packages must NEVER embed Electron or desktop shell binaries.
+      expect(paths.some((p) => p.includes("CodexHost.app"))).toBe(false);
+      expect(paths.some((p) => p.includes("codexhost-shell"))).toBe(false);
+      expect(paths.some((p) => p.includes("Electron"))).toBe(false);
+      const winPaths = expectedNpmPackagePaths(releaseTarget("windows-x64"));
+      expect(winPaths).toContain("libexec/codexhost-node-repl.exe");
+      expect(winPaths).toContain("libexec/codexhost-screenshot.exe");
+      expect(winPaths).toContain("app/desktop-shell-runtime.json");
+      expect(winPaths).toContain("app/desktop-shell/main.cjs");
+      expect(winPaths).toContain("app/desktop-shell/runtime-installer.mjs");
+      expect(winPaths.some((p) => p.includes("codexhost-shell"))).toBe(false);
+      const linuxPaths = expectedNpmPackagePaths(releaseTarget("linux-x64"));
+      expect(linuxPaths).not.toContain("app/desktop-shell-runtime.json");
+      expect(linuxPaths.some((p) => p.includes("desktop-shell"))).toBe(false);
+      expect(linuxPaths).not.toContain("libexec/codexhost-shell");
+
+      // Explicitly reject desktop shell binaries if accidentally added to an npm package.
+      for (const forbidden of [
+        "libexec/CodexHost.app/Contents/MacOS/CodexHost",
+        "libexec/codexhost-shell/codexhost-shell.exe",
+        "app/desktop-shell/default_app.asar",
+        "app/desktop-shell/en-US.pak",
+        "app/desktop-shell/codexhost_macos_bridge.node",
+      ]) {
+        const badBinary = path.join(root, ...forbidden.split("/"));
+        await mkdir(path.dirname(badBinary), { recursive: true });
+        await writeFile(badBinary, "binary");
+        await expect(
+          validateNpmPackage({ packageRoot: root, target, root: "/repo/source" }),
+        ).rejects.toThrow("must not embed desktop shell binaries");
+        await rm(badBinary);
+      }
       expect(paths).not.toContain("libexec/codexhost-node-repl");
       expect(paths).not.toContain("libexec/codexhost-screenshot");
       expect(paths).toContain("libexec/codexhost-updater");

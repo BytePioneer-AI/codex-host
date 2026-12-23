@@ -59,7 +59,7 @@ describe("release Payload", () => {
       "C:\\node\\node.exe",
       "C:\\node\\node.exe",
       "cargo",
-      "cargo",
+      "C:\\node\\node.exe",
     ]);
     expect(commands[0].args).toEqual(["C:\\node\\npm-cli.js", "run", "build:typescript"]);
     expect(commands[2].args).toContain("aarch64-pc-windows-msvc");
@@ -67,10 +67,8 @@ describe("release Payload", () => {
     expect(commands[2].args).toContain("codexhost-shim");
     expect(commands[2].args).toContain("codexhost-updater");
     expect(commands[2].args).toContain("codexhost-screenshot");
-    expect(commands[3].args).toContain("apps/desktop-shell/src-tauri/Cargo.toml");
-    expect(commands[3].args).toContain("--release");
-    expect(commands[3].args).toContain("--locked");
-    expect(commands[3].args).toContain("aarch64-pc-windows-msvc");
+    expect(commands[3].label).toBe("Desktop shell JS build");
+    expect(commands[3].args).toEqual(["apps/desktop-shell/scripts/build.mjs", "--js-only"]);
     expect(() => npmReleaseCommand(["--version"], "win32", {})).toThrow("npm_execpath");
 
     const linux = releaseBuildCommands(releaseTarget("linux-x64"), "linux");
@@ -141,10 +139,18 @@ describe("release Payload", () => {
       expect(paths).toContain("libexec/CodexHost.app/Contents/Info.plist");
       expect(paths).toContain("libexec/CodexHost.app/Contents/MacOS/CodexHost");
       expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/AppIcon.icns");
+      expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/app/bootstrap.cjs");
+      expect(paths).toContain("libexec/CodexHost.app/Contents/Resources/app/shell/main.cjs");
       expect(paths).toContain("libexec/CodexHost.app/Contents/_CodeSignature/CodeResources");
       expect(paths).not.toContain("libexec/codexhost-shell");
       expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
-        "libexec/codexhost-shell.exe",
+        "libexec/codexhost-shell/codexhost-shell.exe",
+      );
+      expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
+        "libexec/codexhost-shell/resources/app/bootstrap.cjs",
+      );
+      expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
+        "libexec/codexhost-shell/resources/app/shell/main.cjs",
       );
       const linuxPaths = expectedPayloadPaths(releaseTarget("linux-arm64"));
       expect(linuxPaths).toContain("runtime/node");
@@ -235,11 +241,50 @@ describe("release Payload", () => {
     }
   });
 
-  it("rejects symbolic links and repository source paths", async () => {
+  it("allows valid relative symlinks inside macOS CodexHost.app while rejecting escapes, absolute links, and symlinks elsewhere", async () => {
     const root = await temporaryDirectory();
     const target = releaseTarget("macos-arm64");
     try {
       await createPayload(root, target);
+
+      // Valid internal relative symlink inside libexec/CodexHost.app/** (Electron .framework layout)
+      const fwDir = path.join(
+        root,
+        "libexec/CodexHost.app/Contents/Frameworks/Electron Framework.framework",
+      );
+      await mkdir(path.join(fwDir, "Versions", "A"), { recursive: true });
+      await writeFile(path.join(fwDir, "Versions", "A", "Electron Framework"), "fw");
+      await symlink("A", path.join(fwDir, "Versions", "Current"));
+      await symlink("Versions/Current/Electron Framework", path.join(fwDir, "Electron Framework"));
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).resolves.toContain("libexec/CodexHost.app/Contents/MacOS/CodexHost");
+
+      // Absolute symlink inside CodexHost.app -> MUST fail
+      const absLink = path.join(fwDir, "abs-link");
+      await symlink(path.join(fwDir, "Versions", "A", "Electron Framework"), absLink);
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("absolute symbolic link");
+      await rm(absLink);
+
+      // Escaping relative symlink inside CodexHost.app -> MUST fail
+      const escapeLink = path.join(fwDir, "escape-link");
+      await symlink("../../../../../app/host-runtime.mjs", escapeLink);
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("escapes libexec/CodexHost.app");
+      await rm(escapeLink);
+
+      // Broken relative symlink inside CodexHost.app -> MUST fail
+      const brokenLink = path.join(fwDir, "broken-link");
+      await symlink("Versions/A/DoesNotExist", brokenLink);
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("broken symbolic link");
+      await rm(brokenLink);
+
+      // Symlink anywhere outside CodexHost.app -> MUST fail
       await rm(path.join(root, "app/renderer-extension.js"));
       await symlink(
         path.join(root, "app/host-runtime.mjs"),

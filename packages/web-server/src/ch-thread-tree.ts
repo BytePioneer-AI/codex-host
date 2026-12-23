@@ -149,7 +149,8 @@ export class ChThreadTree {
     );
   }
 
-  private async readArchivedIds(): Promise<ReadonlySet<string>> {
+  /** Complete Host archived-ID set across every archived catalog cursor page. */
+  async readArchivedIds(): Promise<ReadonlySet<string>> {
     const ids = new Set<string>();
     const seen = new Set<string>();
     let archived: string | undefined;

@@ -719,6 +719,35 @@ it("skips registered descendants whose status became active after their row was 
   assert.deepEqual([...host.archivedIds].sort(), ["grandchild", "root", "sibling"]);
 });
 
+it("confirms an unloaded archived native Codex descendant before publishing archive counts", async (t) => {
+  const { host, add, list } = fixture(t);
+  nativeCodex(host);
+  add("native-root");
+  add("native-child");
+  host.parents = { "native-child": "native-root" };
+  host.archivedIds.add("native-child");
+  host.pageIds = new Set(["native-root"]);
+  const page = await list();
+  const root = page.items.find((row) => row.sessionId === "native-root");
+  assert.equal(root?.projections.values.threadTreeArchiveDescendantCount, 0);
+  assert.equal(root?.projections.values.threadTreeDescendantCount, 1);
+});
+
+it("counts live grandchildren through an unloaded archived native Codex bridge", async (t) => {
+  const { host, add, list } = fixture(t);
+  nativeCodex(host);
+  add("native-root");
+  add("native-bridge");
+  add("native-leaf");
+  host.parents = { "native-bridge": "native-root", "native-leaf": "native-bridge" };
+  host.archivedIds.add("native-bridge");
+  host.pageIds = new Set(["native-root"]);
+  const page = await list();
+  const root = page.items.find((row) => row.sessionId === "native-root");
+  assert.equal(root?.projections.values.threadTreeArchiveDescendantCount, 1);
+  assert.equal(root?.projections.values.threadTreeDescendantCount, 2);
+});
+
 it("archives unloaded idle descendants from a paginated tree scope", async (t) => {
   const { host, add, list, call, mutations } = fixture(t);
   for (const id of ["root", "child", "grandchild"]) add(id);

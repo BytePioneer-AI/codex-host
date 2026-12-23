@@ -11,6 +11,7 @@ import {
   nativeSessionRefSchema,
   nativeTurnRefSchema,
   threadRoleSnapshotSchema,
+  threadScheduleRefSchema,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -101,6 +102,10 @@ const storedThreadCoreV1Shape = {
   inheritedTurnCount: z.number().int().nonnegative().optional().catch(undefined),
   /** Role identity captured at Thread creation, independent of future Role edits. */
   roleSnapshot: threadRoleSnapshotSchema.optional().catch(undefined),
+  /** Schedule provenance when created by a scheduled run. */
+  scheduleRef: threadScheduleRefSchema.optional().catch(undefined),
+  /** Optional sidebar visibility hint (e.g. false for per-run scheduled Threads). */
+  showInSidebar: z.boolean().optional().catch(undefined),
   /** Text not yet delivered; the next Turn carries it. */
   pendingInjectedText: z
     .array(z.string())
@@ -395,6 +400,8 @@ export interface CreateProvisionalThreadInput {
   projectId?: StoredThreadRecordV1["projectId"];
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
   roleSnapshot?: StoredThreadRecordV1["roleSnapshot"];
+  scheduleRef?: StoredThreadRecordV1["scheduleRef"];
+  showInSidebar?: StoredThreadRecordV1["showInSidebar"];
   pendingInjectedText?: StoredThreadRecordV1["pendingInjectedText"];
   forkSource?: { hostThreadId: HostThreadId; hostTurnId: HostTurnId };
   attachedToThreadId?: HostThreadId;

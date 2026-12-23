@@ -331,6 +331,13 @@ export const groupInteractionAnswerSchema = z.object({
   items: z.array(groupInteractionAnswerItemSchema).min(1).max(32),
 });
 
+export const groupMessageScheduleSchema = z.object({
+  id: nonblankString,
+  name: z.string(),
+  runId: nonblankString,
+  runNumber: positiveInteger,
+});
+
 export const groupMessageSchema = z.object({
   roomId: groupRoomIdSchema,
   seq: positiveInteger,
@@ -352,6 +359,7 @@ export const groupMessageSchema = z.object({
   visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
   durationMs: nonnegativeInteger.optional(),
+  schedule: groupMessageScheduleSchema.optional().catch(undefined),
   createdAt: timestamp,
 });
 

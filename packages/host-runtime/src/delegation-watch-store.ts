@@ -46,6 +46,8 @@ const entrySchema = z.object({
   reason: optionalText,
   message: optionalText,
   from: optionalText,
+  dedupeKey: optionalText,
+  coalescedCount: z.number().int().positive().optional(),
 });
 export const watchEntry = (value: unknown) => entrySchema.parse(value) as ThreadWatchEntry;
 const watchSchema = entrySchema

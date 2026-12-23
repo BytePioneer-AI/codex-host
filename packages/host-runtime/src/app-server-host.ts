@@ -1,7 +1,6 @@
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { formatUpdateError } from "@codexhost/update-manager";
-import { harnessInspectionChangedParamsSchema } from "@codexhost/shared-contracts";
 import { HarnessEnablement } from "./harness-enablement.js";
 import {
   SHARED_DELEGATION_METHOD,
@@ -199,6 +198,14 @@ import {
 } from "./group-remote-members.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
+import type { ScheduleEngine } from "./schedule-engine.js";
+import {
+  createHostScheduleEngine,
+  dispatchProxiedOrLocalControlRequest,
+  officialDelegationPermissionSettings,
+} from "./schedule-host-bridge.js";
+import { handleScheduleRequest, isScheduleMethod } from "./schedule-requests.js";
+import { handleSharedHostNotification } from "./shared-host-notifications.js";
 import {
   createCachedMemberHarnessInspector,
   type CachedMemberHarnessInspector,
@@ -799,7 +806,8 @@ export interface AppServerHostOptions {
   consoleOpener?: HostConsoleOpener;
   webOpener?: HostWebOpener;
   desktopShellOpener?: HostDesktopShellOpener;
-  watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind">;
+  watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind"> &
+    Partial<Pick<DelegationControlRegistry, "mail">>;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
   /** Shared by all Hosts of one runtime; defaults to the bundled snapshot only. */
   modelPrices?: ModelPriceCatalog;
@@ -1484,6 +1492,7 @@ export class AppServerHost {
   readonly #roleCatalog: RoleCatalogService;
   #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
+  readonly #schedules: ScheduleEngine;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
@@ -2240,13 +2249,7 @@ export class AppServerHost {
           ? this.#remoteGroupMembers.activeTurn(id)
           : (this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id)),
       isBlocked: (id) =>
-        id.includes("\0")
-          ? this.#remoteGroupMembers.isBlocked(id)
-          : [...this.#pendingDesktopApprovals.values()].some(({ thread }) => thread.id === id) ||
-            [...this.#pendingDesktopQuestions.values()].some(({ thread }) => thread.id === id) ||
-            [...this.#officialBlockingRequests.values()].includes(id) ||
-            this.#client.hasNativeInteractions(id) ||
-            this.#pendingDelegationQuestions(id).length > 0,
+        id.includes("\0") ? this.#remoteGroupMembers.isBlocked(id) : this.#isLocalThreadBlocked(id),
       memberConfig: this.#groupMemberConfigAccess(),
       memberUsage: this.#groupMemberUsageAccess(),
       memberInteractions: this.#groupMemberInteractionsAccess(),
@@ -2263,6 +2266,18 @@ export class AppServerHost {
         if (event.threadId.includes("\0")) return;
         this.clientEvents.groupTurnNotification(event);
       },
+      diagnose: (error) => this.#diagnose(error),
+    });
+    this.#schedules = createHostScheduleEngine({
+      repository: this.#repository,
+      delegationCoordinator: this.#delegationCoordinator,
+      groups: this.#groups,
+      ...(options.watchRebindRegistry?.mail
+        ? { mailDirectThread: (mailInput) => options.watchRebindRegistry!.mail!(mailInput) }
+        : {}),
+      isThreadWaiting: (id) => this.#isLocalThreadBlocked(id),
+      clientEvents: this.clientEvents,
+      writeNotification: (message) => this.#writer.json(message),
       diagnose: (error) => this.#diagnose(error),
     });
     let suppressDelegationNotification: DelegationTurnNotificationFilter | undefined;
@@ -2607,21 +2622,22 @@ export class AppServerHost {
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
       notifyRolesChanged: () => this.#notifyRolesChanged(),
-      handleGroupRequest: async (request) => {
-        if (!groupProxy) {
-          await this.#writer.json(await handleGroupRoomRequest(request, this.#groups));
-          return;
-        }
-        const forwarded = await groupProxy.request(request.method, requestObject(request));
-        await this.#writer.json(
-          rpcEnvelope(
-            request,
-            forwarded.error === undefined
-              ? { result: forwarded.result ?? null }
-              : { error: forwarded.error },
-          ),
-        );
-      },
+      handleGroupRequest: (request) =>
+        dispatchProxiedOrLocalControlRequest(
+          request,
+          groupProxy,
+          requestObject,
+          (req) => handleGroupRoomRequest(req, this.#groups),
+          (value) => this.#writer.json(value),
+        ),
+      handleScheduleRequest: (request) =>
+        dispatchProxiedOrLocalControlRequest(
+          request,
+          groupProxy,
+          requestObject,
+          (req) => handleScheduleRequest(req, this.#schedules),
+          (value) => this.#writer.json(value),
+        ),
       writeJson: (value) => this.#writer.json(value),
       dispatchReply: (request, run, threadId) => this.#dispatchDesktopReply(request, run, threadId),
       waitForPlugins: () => this.#waitForPlugins(),
@@ -2846,8 +2862,24 @@ export class AppServerHost {
     this.#remoteGroupMembers.observeRemotePeerEvent(parsed.data);
   }
 
+  /** True while a schedule-originated Turn is executing on `threadId`. */
+  isScheduleOriginatedTurn(threadId: string): boolean {
+    return this.#schedules.isScheduleOriginatedTurn(threadId);
+  }
+
+  #isLocalThreadBlocked(id: string): boolean {
+    return (
+      [...this.#pendingDesktopApprovals.values()].some(({ thread }) => thread.id === id) ||
+      [...this.#pendingDesktopQuestions.values()].some(({ thread }) => thread.id === id) ||
+      [...this.#officialBlockingRequests.values()].includes(id) ||
+      this.#client.hasNativeInteractions(id) ||
+      this.#pendingDelegationQuestions(id).length > 0
+    );
+  }
+
   async #closeOfficialRuntime(): Promise<void> {
     this.#remoteGroupMembers.close();
+    this.#schedules.close();
     this.#groups.close();
     this.#unsubscribeGroupTurns();
     this.#unsubscribeRoleLookup?.();
@@ -3247,66 +3279,29 @@ export class AppServerHost {
           .catch((closeError: unknown) => this.#diagnose(closeError));
       }
     }
-    const seatBackfill =
+    const isPrimaryHost =
       !this.#closeRequested &&
       this.#options.sharedThreads?.options.delegateCreates !== true &&
-      this.#options.remoteControlGroupRooms?.primary !== false
-        ? this.#groups.backfillFormerSeatThreads().catch((error) => this.#diagnose(error))
-        : undefined;
+      this.#options.remoteControlGroupRooms?.primary !== false;
+    const seatBackfill = isPrimaryHost
+      ? this.#groups.backfillFormerSeatThreads().catch((error) => this.#diagnose(error))
+      : undefined;
+    if (isPrimaryHost) await this.#schedules.start().catch((error) => this.#diagnose(error));
     if (!this.#closeRequested && !this.#options.hostExtensions) void this.hostExtensions?.start();
     // Load statistics plugins before native subscription negotiation; Session plugins continue
     // independently and must not hold up the official initialization.
     void this.#waitForPlugins().then(() => this.#attachUsageStatistics());
     this.#options.sharedThreads?.start((message) => {
-      if (message.method === HARNESS_ACCOUNTS_CHANGED_METHOD) {
-        // A Desktop sharing the owner's Account cache was already notified by its own
-        // subscription and wrote the notification once; the forwarded copy is a duplicate.
-        if (this.#options.accountInspections) return;
-        // A Desktop with a private cache (another process, SSH) missed that refresh: drop its
-        // stale snapshot and forward the notification once.
-        const params = message.params;
-        const harnessId =
-          params &&
-          typeof params === "object" &&
-          "harnessId" in params &&
-          typeof (params as { harnessId?: unknown }).harnessId === "string"
-            ? (params as { harnessId: HarnessId }).harnessId
-            : undefined;
-        this.#accountInspections.invalidate(harnessId);
-        this.clientEvents.harnessAccountsChanged(harnessId);
-        void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
-        return;
-      }
-      if (message.method === HARNESS_INSPECTION_CHANGED_METHOD) {
-        const parsed = harnessInspectionChangedParamsSchema.safeParse(message.params);
-        if (parsed.success && parsed.data.directoryChanged) {
-          this.#memberHarnessInspector?.invalidate(parsed.data.harnessId);
-          this.clientEvents.harnessInspectionChanged(parsed.data.harnessId, true);
-        }
-      }
-      if (message.method === SHARED_SECTIONS_CHANGED_METHOD) {
-        this.clientEvents.sectionsChanged();
-        return;
-      }
-      if (message.method === GROUPS_CHANGED_EVENT) {
-        const roomId =
-          message.params &&
-          typeof message.params === "object" &&
-          "roomId" in message.params &&
-          typeof (message.params as { roomId?: unknown }).roomId === "string"
-            ? (message.params as { roomId: string }).roomId
-            : undefined;
-        this.clientEvents.groupsChanged(roomId);
-        void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
-        return;
-      }
-      if (message.method === ROLES_CHANGED_EVENT) {
-        this.clientEvents.rolesChanged();
-        void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
-        return;
-      }
-      if (!this.#shouldForwardSharedOfficialAnnouncement(message)) return;
-      void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
+      handleSharedHostNotification(message, {
+        sharedSectionsChangedMethod: SHARED_SECTIONS_CHANGED_METHOD,
+        hasSharedAccountInspections: Boolean(this.#options.accountInspections),
+        accountInspections: this.#accountInspections,
+        memberHarnessInspector: this.#memberHarnessInspector,
+        clientEvents: this.clientEvents,
+        shouldForwardOfficial: (msg) => this.#shouldForwardSharedOfficialAnnouncement(msg),
+        writeJson: (msg) => this.#writer.json(msg),
+        diagnose: (error) => this.#diagnose(error),
+      });
     });
     this.#scheduleSectionReconciliation();
     if (this.#closeRequested) await this.#closeOfficialRuntime();
@@ -3323,6 +3318,7 @@ export class AppServerHost {
     } finally {
       this.#desktopInputEnded = true;
       this.#remoteGroupMembers.close();
+      this.#schedules.close();
       this.#groups.close();
       this.#unsubscribeGroupTurns();
       this.#unsubscribeRoleLookup?.();
@@ -4466,6 +4462,7 @@ export class AppServerHost {
         isModelPriceOverridesMethod(request.method) ||
         isRoleMethod(request.method) ||
         isGroupMethod(request.method) ||
+        isScheduleMethod(request.method) ||
         isHostExtensionManagementMethod(request.method) ||
         isStorageRpcMethod(request.method)
       )
@@ -7102,8 +7099,7 @@ export class AppServerHost {
       cwd,
       ...(parent.projectId ? { projectId: parent.projectId } : {}),
       ...nativeSelection,
-      approvalPolicy: "never",
-      sandbox: "danger-full-access",
+      ...officialDelegationPermissionSettings(input.permissionModeId),
       ephemeral: false,
       historyMode: "paginated",
       ...(role ? { developerInstructions: roleInstructions(role) } : {}),

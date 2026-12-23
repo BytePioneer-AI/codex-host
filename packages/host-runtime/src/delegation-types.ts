@@ -7,6 +7,7 @@ import type {
   HarnessAccountInspectResult,
   PeerDelegationHostsResult,
   SessionsRecycleResult,
+  ThreadScheduleRef,
 } from "@codexhost/shared-contracts";
 import type {
   HarnessInspection,
@@ -167,6 +168,12 @@ export interface DelegationStartInput {
   model?: HarnessModelRef | string;
   officialModelArgument?: string;
   thinkingOptionId?: HarnessThinkingOptionId;
+  /** Optional explicit Permission Mode; omitted keeps unattended-full-access delegation defaults. */
+  permissionModeId?: string;
+  /** Optional sidebar visibility hint persisted on newly created External Threads. */
+  showInSidebar?: boolean;
+  /** Optional schedule provenance persisted on newly created External Threads. */
+  scheduleRef?: ThreadScheduleRef;
   /** Absolute URIs of where the work came from; children inherit them. */
   refs?: string[];
 }
@@ -272,6 +279,8 @@ export interface ThreadMailInput {
   callerThreadId?: string;
   threadId: string;
   message: string;
+  /** Optional deduplication key; pending undelivered mailbox entries with the same key coalesce in place. */
+  dedupeKey?: string;
   /** Watch the Turn that delivers this message, notifying this Thread or client. */
   watch?: { notifyThreadId: string; timeoutMs: number };
 }
@@ -284,6 +293,10 @@ export interface ThreadSendMailboxResult {
   /** The recipient's status when the message was kept. */
   status: DelegationThreadStatus;
   delivery: "mailbox";
+  /** True when the message coalesced into an existing undelivered mailbox entry with the same dedupeKey. */
+  coalesced?: boolean;
+  /** Number of updates merged into this mailbox entry when deduplicated. */
+  coalescedCount?: number;
   /** Present when a watch was requested; it is registered once the message is delivered. */
   watch?:
     | { state: "afterDelivery"; notifyThreadId: string; timeoutMs: number }
@@ -476,6 +489,10 @@ export interface ThreadWatchEntry {
   message?: string;
   /** Mailbox message sender: a Thread ID or `client:<name>`; absent when unidentified. */
   from?: string;
+  /** Optional deduplication key for coalescing pending mailbox updates. */
+  dedupeKey?: string;
+  /** Number of updates merged into this mailbox entry. */
+  coalescedCount?: number;
 }
 
 export interface ThreadWatchListResult {

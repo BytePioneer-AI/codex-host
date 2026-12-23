@@ -27,6 +27,12 @@ import {
   type ThreadHandoffWatchRebindFailure,
   type WatchSetProgress,
 } from "@codexhost/shared-contracts";
+import {
+  assertMailboxCapacityForUpdate,
+  findCoalesceableMailboxEntry,
+  formatMailboxSections,
+  formatWatchDuration,
+} from "./delegation-mailbox.js";
 
 import {
   AUTOMATIC_THREAD_DELIVERY,
@@ -99,8 +105,6 @@ const UNREADABLE_GRACE_MS = 60_000;
 const REMOTE_UNREADABLE_GRACE_MS = 90_000;
 /** After a restart, how long restored watches wait for their Host sessions to register again. */
 const DEFAULT_RESTORE_GRACE_MS = 5 * 60_000;
-const MAILBOX_HEADER =
-  "[codexhost mailbox] Messages sent to you while you were busy, oldest first:";
 
 type ReadRange = Pick<ThreadReadInput, "view" | "from" | "to" | "watchTurnIds">;
 function observationRange(rows: Watch[]): ReadRange {
@@ -207,12 +211,6 @@ function threadLink(threadId: string): string {
   return `codex://threads/${encodeThreadLinkComponent(threadId)}`;
 }
 
-function duration(milliseconds: number): string {
-  return milliseconds < 60_000
-    ? `${Math.round(milliseconds / 1_000)} s`
-    : `${Math.round(milliseconds / 60_000)} min`;
-}
-
 function reportedSkips(watch: Watch): Pick<ThreadWatchResult, "skipQuestions"> {
   return watch.skipQuestions?.length ? { skipQuestions: [...watch.skipQuestions] } : {};
 }
@@ -241,7 +239,7 @@ function noticeNote(watch: Watch, graceMs: { local: number; remote: number }): s
       return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}'. Answer it yourself with 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>' and run \`${afterAnswer}\` again whenever the task, context, or reasonable technical judgment is enough to proceed. Only when it genuinely requires the user's own decision or additional authorization, do not ask the user the same Question again in a message or with a tool (they can already see and answer it in that Thread); briefly tell the user it is waiting there and ${rearm}`;
     }
     case "timedOut":
-      return `Not stopped after ${duration(watch.timeoutMs)}; run 'codexhost thread watch' again to keep waiting.`;
+      return `Not stopped after ${formatWatchDuration(watch.timeoutMs)}; run 'codexhost thread watch' again to keep waiting.`;
     case "unreadable": {
       const effectiveGraceMs = watch.hostId ? graceMs.remote : graceMs.local;
       return `Could not be read for ${Math.round(effectiveGraceMs / 1_000)} s, so its state is unknown (${watch.lastReadError ?? "unknown error"}).`;
@@ -255,31 +253,15 @@ function noticeNote(watch: Watch, graceMs: { local: number; remote: number }): s
   }
 }
 
-/** How a mailbox sender is named in the delivered Turn. */
-function senderLabel({ from, senderTitle }: Watch): string {
-  if (!from) return "an unidentified sender";
-  const client = originClientName(from);
-  if (client !== undefined) return `client ${client}`;
-  const label = threadWatchLabel(senderTitle, from).replace(/[[\]\n]/gu, " ");
-  return `[${label}](thread://${encodeThreadLinkComponent(from)})`;
-}
-
 /** Mailbox messages first, oldest first, then any watch notices due at the same time. */
 function deliveryText(
   pending: readonly Watch[],
   graceMs: { local: number; remote: number },
 ): string {
   const notices = pending.filter((watch) => watch.message === undefined);
-  const messages = pending
-    .filter((watch) => watch.message !== undefined)
-    .sort((left, right) => Date.parse(left.registeredAt) - Date.parse(right.registeredAt));
+  const messages = pending.filter((watch) => watch.message !== undefined);
   if (messages.length === 0) return notification(notices, graceMs);
-  const now = Date.now();
-  const sections = messages.map((mail) => {
-    const age = duration(Math.max(0, now - Date.parse(mail.registeredAt)));
-    return `--- From ${senderLabel(mail)}, sent ${age} ago ---\n${mail.message}`;
-  });
-  const text = [MAILBOX_HEADER, "", sections.join("\n\n")].join("\n");
+  const text = formatMailboxSections(messages);
   return notices.length > 0 ? `${text}\n\n${notification(notices, graceMs)}` : text;
 }
 
@@ -937,11 +919,12 @@ export class DelegationWatchService {
     threadId: string;
     message: string;
     from?: string;
+    dedupeKey?: string;
     watch?: { notifyThreadId: string; timeoutMs: number };
   }): Promise<ThreadSendResult | ThreadSendMailboxResult> {
     await this.#ready;
     if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
-    const { threadId, message, from } = input;
+    const { threadId, message, from, dedupeKey } = input;
     if (typeof message !== "string" || !message.trim())
       throw new DelegationControlError("INVALID_ARGUMENT", "Message must not be empty");
     // As with `send --watch`, a watch that cannot be registered does not hold the message back.
@@ -981,25 +964,50 @@ export class DelegationWatchService {
     // Rejects unknown Threads, so a message is never kept for a missing recipient.
     const recipient = await this.#api.read({ threadId, view: "result" });
     const senderTitle = await this.#senderTitle(from);
-    this.#assertMailboxCapacity(threadId, message);
+    const existing = findCoalesceableMailboxEntry(this.#watches, threadId, dedupeKey);
+    this.#assertMailboxCapacity(threadId, message, existing);
     const now = Date.now();
-    await this.#add(
-      {
-        id: randomUUID(),
-        threadId,
-        notifyThreadId: threadId,
-        state: "pendingDelivery",
-        registeredAt: new Date(now).toISOString(),
-        timeoutMs: DELIVERY_WINDOW_MS,
-        deadline: now + DELIVERY_WINDOW_MS,
-        deliveryDeadline: now + DELIVERY_WINDOW_MS,
-        message,
-        ...(from ? { from } : {}),
-        ...(senderTitle ? { senderTitle } : {}),
-        ...(watch ? { watchAfterDelivery: { ...watch } } : {}),
-      },
-      "Could not keep the message",
-    );
+    let coalesced = false;
+    let coalescedCount: number | undefined;
+    if (existing) {
+      existing.message = message;
+      existing.registeredAt = new Date(now).toISOString();
+      existing.deadline = now + DELIVERY_WINDOW_MS;
+      existing.deliveryDeadline = now + DELIVERY_WINDOW_MS;
+      existing.coalescedCount = (existing.coalescedCount ?? 1) + 1;
+      if (from) existing.from = from;
+      if (senderTitle) existing.senderTitle = senderTitle;
+      if (watch) existing.watchAfterDelivery = { ...watch };
+      coalesced = true;
+      coalescedCount = existing.coalescedCount;
+      try {
+        await this.#persist(existing, true);
+      } catch (error) {
+        throw new DelegationControlError(
+          "INTERNAL_ERROR",
+          `Could not update the queued message: ${errorMessage(error)}`,
+        );
+      }
+    } else {
+      await this.#add(
+        {
+          id: randomUUID(),
+          threadId,
+          notifyThreadId: threadId,
+          state: "pendingDelivery",
+          registeredAt: new Date(now).toISOString(),
+          timeoutMs: DELIVERY_WINDOW_MS,
+          deadline: now + DELIVERY_WINDOW_MS,
+          deliveryDeadline: now + DELIVERY_WINDOW_MS,
+          message,
+          ...(from ? { from } : {}),
+          ...(senderTitle ? { senderTitle } : {}),
+          ...(dedupeKey ? { dedupeKey, coalescedCount: 1 } : {}),
+          ...(watch ? { watchAfterDelivery: { ...watch } } : {}),
+        },
+        "Could not keep the message",
+      );
+    }
     this.nudge(threadId);
     const deferred = watch ? { state: "afterDelivery" as const, ...watch } : refused;
     return {
@@ -1007,6 +1015,7 @@ export class DelegationWatchService {
       harnessId: recipient.harnessId,
       status: recipient.status,
       delivery: "mailbox",
+      ...(coalesced && coalescedCount !== undefined ? { coalesced: true, coalescedCount } : {}),
       ...(deferred ? { watch: deferred } : {}),
       next: {
         read: `codexhost thread read ${threadId}`,
@@ -2069,7 +2078,7 @@ export class DelegationWatchService {
     return true;
   }
 
-  #assertMailboxCapacity(threadId: string, message: string): void {
+  #assertMailboxCapacity(threadId: string, message: string, replacingEntry?: Watch): void {
     const queued = this.#watches.filter(
       (entry) =>
         entry.state === "pendingDelivery" &&
@@ -2081,26 +2090,14 @@ export class DelegationWatchService {
       ...queued.filter((entry) => entry.delivering),
       ...this.#expirePending(queued.filter((entry) => !entry.delivering)),
     ];
-    const messageBytes = Buffer.byteLength(message, "utf8");
-    const currentMessages = active.length;
-    if (currentMessages >= MAX_MAILBOX_MESSAGES_PER_THREAD) {
-      throw new DelegationControlError(
-        "MAILBOX_FULL",
-        `Mailbox for Thread ${threadId} already has ${MAX_MAILBOX_MESSAGES_PER_THREAD} pending messages`,
-        { maxMessages: MAX_MAILBOX_MESSAGES_PER_THREAD, currentMessages },
-      );
-    }
-    let currentBytes = 0;
-    for (const entry of active) {
-      currentBytes += Buffer.byteLength(entry.message ?? "", "utf8");
-    }
-    if (currentBytes + messageBytes > MAX_MAILBOX_BYTES_PER_THREAD) {
-      throw new DelegationControlError(
-        "MAILBOX_FULL",
-        `Mailbox for Thread ${threadId} would exceed its ${MAX_MAILBOX_BYTES_PER_THREAD}-byte pending limit`,
-        { maxBytes: MAX_MAILBOX_BYTES_PER_THREAD, currentBytes, messageBytes },
-      );
-    }
+    assertMailboxCapacityForUpdate({
+      activeEntries: active,
+      threadId,
+      message,
+      maxMessages: MAX_MAILBOX_MESSAGES_PER_THREAD,
+      maxBytes: MAX_MAILBOX_BYTES_PER_THREAD,
+      replacingEntry,
+    });
   }
 
   #markUndeliverable(watch: Watch, reason: string, outcome: "permanent" | "unknown"): void {

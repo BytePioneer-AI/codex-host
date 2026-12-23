@@ -15,6 +15,7 @@ import {
   parseConnectionLink,
   PeerHostPolicyError,
   validateRelayV2UrlPolicy,
+  withRelayV2Url,
   type PeerDnsLookup,
   type PeerHostStore,
   type PeerRecord,
@@ -393,6 +394,12 @@ export class PeerHostManager {
       pin: record.relayV2.pin,
       allowLoopback: this.allowLoopback,
       dnsLookup: this.dnsLookup,
+      onConnectionStateChanged: () => {
+        if (this.relayV2Tunnels.get(peerId) !== createdTunnel) return;
+        const client = this.clients.get(peerId);
+        if (!client || client.state !== "connected") return;
+        this.changed(client.hostId);
+      },
       ...(isOfficialPeer
         ? {
             resolveFallbackRelayUrls: (failedUrl) => this.resolveRelayV2FallbackUrls(failedUrl),
@@ -403,17 +410,7 @@ export class PeerHostManager {
               const client = this.clients.get(peerId);
               if (!client || !client.record.relayV2) return;
               if (client.record.relayV2.relayUrl === nextRelayUrl) return;
-              const nextRelayV2: c.RemotePeerRelayV2Config = {
-                ...client.record.relayV2,
-                relayUrl: nextRelayUrl,
-                trustDomain: "official",
-              };
-              client.record = {
-                ...client.record,
-                relayV2: nextRelayV2,
-                origin: formatRelayV2PeerOrigin(nextRelayV2),
-                updatedAt: new Date().toISOString(),
-              };
+              client.record = withRelayV2Url(client.record, nextRelayUrl, "official");
               this.store.save(this.records());
               this.changed(client.hostId);
             },

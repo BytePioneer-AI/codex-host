@@ -17,6 +17,15 @@ export const DEFAULT_LOCAL_HTTP_CONNECT_TIMEOUT_MS = 5_000;
 export const DEFAULT_PRIMARY_TRANSIENT_RETRY_DELAY_MS = 300;
 export const SUBSTANTIVE_INBOUND_FRAME_BYTES = 1024;
 
+export function resolveDialAttemptTimeoutMs(
+  totalTimeoutMs: number,
+  startedAt: number,
+  remainingAttempts: number,
+): number {
+  const remainingMs = totalTimeoutMs - (Date.now() - startedAt);
+  return Math.max(100, Math.floor(remainingMs / Math.max(1, remainingAttempts)));
+}
+
 export const CLOSE_UNAUTHORIZED = 4401;
 export const CLOSE_FORBIDDEN = 4403;
 export const CLOSE_OFFLINE = 4404;

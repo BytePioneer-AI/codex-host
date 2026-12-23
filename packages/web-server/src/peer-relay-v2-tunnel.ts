@@ -71,6 +71,7 @@ import {
   isTransientRelayDialError,
   rawDataToBuffer,
   RelayV2KeepaliveController,
+  resolveDialAttemptTimeoutMs,
   resolvePeerRelayV2DialTransports,
   sanitizeLocalHeaders,
   toHttpPolicyUrl,
@@ -124,6 +125,7 @@ export interface PeerRelayV2TunnelOptions {
   readonly resolveFallbackRelayUrls?:
     ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined;
   readonly onRelayUrlChanged?: ((nextRelayUrl: string) => void) | undefined;
+  readonly onConnectionStateChanged?: ((connected: boolean) => void) | undefined;
   readonly resumeGraceMs?: number | undefined;
   readonly replayRingMaxBytes?: number | undefined;
   readonly keepaliveIntervalMs?: number | undefined;
@@ -149,6 +151,7 @@ export class PeerRelayV2Tunnel {
   private tunnelSessionId: string | undefined;
   private readonly outboundRing: RelayV2ReplayRing;
   private transportReady = false;
+  private lastNotifiedConnected = false;
   private disconnectedAt = 0;
   private connectInFlight: Promise<void> | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
@@ -222,6 +225,14 @@ export class PeerRelayV2Tunnel {
       this.ws?.readyState === WebSocket.OPEN &&
       this.cipher !== undefined
     );
+  }
+
+  private notifyConnectionState(): void {
+    if (this.closed) return;
+    const next = this.connected;
+    if (next === this.lastNotifiedConnected) return;
+    this.lastNotifiedConnected = next;
+    this.options.onConnectionStateChanged?.(next);
   }
 
   private currentLastRecvSeq(): bigint {
@@ -497,14 +508,15 @@ export class PeerRelayV2Tunnel {
     let sawOfflineClose = false;
     for (let i = 0; i < transports.length; i += 1) {
       const transport = transports[i];
-      const hasMoreAttempts = i + 1 < transports.length;
+      const remainingAttempts = transports.length - i;
+      const hasMoreAttempts = remainingAttempts > 1;
       let sawTransportError = false;
       let sawTransientError = false;
       try {
         await this.dialSingleRelay(connectUrl, {
           ...dialOptions,
           transport,
-          timeoutMs: remainingTimeout(),
+          timeoutMs: resolveDialAttemptTimeoutMs(totalTimeoutMs, startedAt, remainingAttempts),
           deferDropOnError: hasMoreAttempts || (!isFallback && this.primaryRetryDelayMs >= 0),
           onOfflineClose: () => {
             sawOfflineClose = true;
@@ -935,6 +947,7 @@ export class PeerRelayV2Tunnel {
             // Attach synchronously so server-replayed encrypted frames arriving in the same TCP
             // chunk right after ResumeOk are never dropped before Promise microtasks flush.
             this.attachActiveSession(ws, this.cipher);
+            this.notifyConnectionState();
             resolve();
             return;
           }
@@ -988,6 +1001,7 @@ export class PeerRelayV2Tunnel {
           this.tunnelSessionId = result.meta.tunnelSessionId;
           this.transportReady = true;
           this.attachActiveSession(ws, result.cipher);
+          this.notifyConnectionState();
           resolve();
         } catch (err) {
           if (err instanceof RelayV2CryptoError && err.code === "auth") {
@@ -1062,6 +1076,7 @@ export class PeerRelayV2Tunnel {
           draining ? drainDelayMs : preserve ? RESUME_FIRST_RECONNECT_DELAY_MS : undefined,
         );
       }
+      this.notifyConnectionState();
     };
 
     ws.on("message", (data: RawData, isBinary: boolean) => {

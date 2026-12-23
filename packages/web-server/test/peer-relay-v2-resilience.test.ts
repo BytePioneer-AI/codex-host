@@ -17,12 +17,15 @@ import {
 import { PeerRelayV2Tunnel } from "../src/peer-relay-v2-tunnel.ts";
 import {
   completeServerHandshake,
+  createResumeOk,
   MUX_HTTP_REQ_HEAD,
   MUX_HTTP_RES_BODY,
   MUX_HTTP_RES_END,
   MUX_HTTP_RES_HEAD,
   MUX_PING,
   MUX_PONG,
+  PACKET_RESUME_HELLO,
+  parseResumeHello,
   type RelayV2Cipher,
 } from "../src/remote-relay-v2/crypto.ts";
 import { DataDir } from "../src/store.ts";
@@ -497,5 +500,206 @@ describe("PeerRelayV2Tunnel resilience & fake-online fixes", () => {
     pongHeld = true;
     await until(() => !tunnel.connected, 1_500);
     assert.equal(serverWs?.readyState !== WebSocket.OPEN || !tunnel.connected, true);
+  });
+
+  it("reserves handshake budget for direct fallback when proxy stalls until timeout", async (t) => {
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    t.after(() => wss.close());
+    await once(wss, "listening");
+    const relayUrl = `http://127.0.0.1:${String((wss.address() as { port: number }).port)}`;
+
+    const serverSockets: WebSocket[] = [];
+    wss.on("connection", (ws) => {
+      serverSockets.push(ws);
+      ws.send(JSON.stringify({ type: "paired" }));
+      ws.once("message", (data, isBinary) => {
+        if (!isBinary) return;
+        const hs = completeServerHandshake({
+          clientHelloFrame: rawToBuffer(data),
+          hostId: TEST_HOST_ID,
+          pskCandidates: [TEST_TOKEN],
+          appVersion: "0.56.1",
+        });
+        // Delay >100ms to prove fallback was not starved down to the 100ms floor.
+        setTimeout(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(hs.serverHelloFrame, { binary: true });
+          }
+        }, 180).unref();
+      });
+    });
+
+    const observed: Array<{ hasAgent: boolean; hasCreateConnection: boolean }> = [];
+    const tunnel = new PeerRelayV2Tunnel({
+      relayUrl,
+      hostId: TEST_HOST_ID,
+      token: TEST_TOKEN,
+      allowLoopback: true,
+      handshakeTimeoutMs: 1_000,
+      resumeGraceMs: 0,
+      keepaliveIntervalMs: 0,
+      env: {
+        NODE_USE_ENV_PROXY: "1",
+        HTTP_PROXY: "http://127.0.0.1:8080",
+      },
+      wsFactory: (url, opts: ClientOptions) => {
+        const hasAgent = opts.agent !== undefined;
+        const hasCreateConnection = typeof opts.createConnection === "function";
+        observed.push({ hasAgent, hasCreateConnection });
+        if (hasAgent) {
+          // Hang silently until the proxy attempt times out.
+          const stub = new EventEmitter() as unknown as WebSocket;
+          (stub as unknown as { readyState: number }).readyState = WebSocket.CONNECTING;
+          (stub as unknown as { terminate: () => void }).terminate = () => {
+            (stub as unknown as { readyState: number }).readyState = WebSocket.CLOSED;
+          };
+          return stub;
+        }
+        return new WebSocket(url, opts);
+      },
+    });
+    t.after(() => tunnel.close());
+
+    await tunnel.ensureConnected();
+    assert.equal(tunnel.connected, true);
+    assert.deepEqual(observed, [
+      { hasAgent: true, hasCreateConnection: false },
+      { hasAgent: false, hasCreateConnection: true },
+    ]);
+
+    // Subsequent reconnects should remember the healthy direct transport first.
+    serverSockets.at(-1)?.terminate();
+    await until(() => !tunnel.connected);
+    await tunnel.ensureConnected();
+    assert.equal(tunnel.connected, true);
+    assert.deepEqual(observed[2], { hasAgent: false, hasCreateConnection: true });
+  });
+
+  it("notifies connection state changes on resumeGrace disconnect and ResumeOk recovery, and wires them into PeerHostManager.onChange", async (t) => {
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    t.after(() => wss.close());
+    await once(wss, "listening");
+    const relayUrl = `http://127.0.0.1:${String((wss.address() as { port: number }).port)}`;
+
+    let serverWs: WebSocket | undefined;
+    let savedResumeKey: Buffer | undefined;
+    let savedSessionId: string | undefined;
+    let sawResumeHello = false;
+    wss.on("connection", (ws) => {
+      serverWs = ws;
+      ws.send(JSON.stringify({ type: "paired" }));
+      ws.on("message", (data, isBinary) => {
+        if (!isBinary) return;
+        const buf = rawToBuffer(data);
+        if (!savedResumeKey) {
+          const hs = completeServerHandshake({
+            clientHelloFrame: buf,
+            hostId: TEST_HOST_ID,
+            pskCandidates: [TEST_TOKEN],
+            appVersion: "0.56.1",
+          });
+          savedResumeKey = hs.resumeKey;
+          savedSessionId = hs.tunnelSessionId;
+          ws.send(hs.serverHelloFrame, { binary: true });
+          return;
+        }
+        assert.equal(buf[0], PACKET_RESUME_HELLO);
+        const parsed = parseResumeHello(buf);
+        assert.equal(parsed.tunnelSessionId, savedSessionId);
+        sawResumeHello = true;
+        ws.send(
+          createResumeOk({
+            resumeKey: savedResumeKey,
+            tunnelSessionId: savedSessionId!,
+            clientLastRecvSeq: parsed.lastRecvSeq,
+            hostLastRecvSeq: 0n,
+            clientNonce: parsed.clientNonce,
+          }),
+          { binary: true },
+        );
+      });
+    });
+
+    const states: boolean[] = [];
+    const tunnel = new PeerRelayV2Tunnel({
+      relayUrl,
+      hostId: TEST_HOST_ID,
+      token: TEST_TOKEN,
+      allowLoopback: true,
+      resumeGraceMs: 5_000,
+      keepaliveIntervalMs: 0,
+      env: {},
+      onConnectionStateChanged: (connected) => states.push(connected),
+    });
+    t.after(() => tunnel.close());
+
+    await tunnel.ensureConnected();
+    assert.deepEqual(states, [true]);
+
+    // Drop the underlying socket into resumeGrace and wait for automatic ResumeOk recovery.
+    serverWs?.terminate();
+    await until(() => sawResumeHello && tunnel.connected, 4_000);
+    assert.deepEqual(states, [true, false, true]);
+
+    // Also verify PeerHostManager.createRelayV2Tunnel wires the callback into onChange only when connected.
+    const dir = mkdtempSync(join(tmpdir(), "codexhost-relay-notify-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const manager = new PeerHostManager(
+      new PeerHostStore(new DataDir(dir)),
+      async () => [],
+      new EventHub(),
+      { allowLoopback: true },
+    );
+    t.after(() => manager.close());
+
+    const record: PeerRecord = {
+      peerId: "22222222-2222-4333-8444-555555555555",
+      name: "Relay-Notify",
+      origin: `relay-v2://${TEST_HOST_ID}@${new URL(relayUrl).host}`,
+      token: TEST_TOKEN,
+      enabled: true,
+      transportKind: "relay-v2",
+      relayV2: {
+        relayUrl,
+        hostId: TEST_HOST_ID,
+        trustDomain: "self-hosted",
+      },
+      createdAt: "2026-12-23T00:00:00.000Z",
+      updatedAt: "2026-12-23T00:00:00.000Z",
+    };
+
+    const changedHostIds: Array<string | undefined> = [];
+    manager.onChange = (hostId) => changedHostIds.push(hostId);
+
+    const managedTunnel = (
+      manager as unknown as { createRelayV2Tunnel: (r: PeerRecord) => PeerRelayV2Tunnel }
+    ).createRelayV2Tunnel(record);
+    t.after(() => managedTunnel.close());
+    const client = new PeerHostClient(record, () => {}, {
+      managedLoopbackPort: () => managedTunnel.livePort(),
+      isTransportConnected: () => managedTunnel.connected,
+    });
+    t.after(() => client.close());
+    (manager as unknown as { relayV2Tunnels: Map<string, PeerRelayV2Tunnel> }).relayV2Tunnels.set(
+      record.peerId,
+      managedTunnel,
+    );
+    (manager as unknown as { clients: Map<string, PeerHostClient> }).clients.set(
+      record.peerId,
+      client,
+    );
+
+    // While PeerHostClient is still connecting, tunnel connection state changes do not spam onChange.
+    savedResumeKey = undefined;
+    savedSessionId = undefined;
+    sawResumeHello = false;
+    await managedTunnel.ensureConnected();
+    assert.equal(changedHostIds.length, 0);
+
+    // Once PeerHostClient is connected, disconnect + resume recovery both notify onChange(client.hostId).
+    client.state = "connected";
+    serverWs?.terminate();
+    await until(() => sawResumeHello && managedTunnel.connected, 4_000);
+    assert.deepEqual(changedHostIds, [client.hostId, client.hostId]);
   });
 });

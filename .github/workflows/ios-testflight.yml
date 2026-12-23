@@ -1,0 +1,126 @@
+name: iOS TestFlight
+
+on:
+  pull_request:
+    paths:
+      - "apps/ios-shell/**"
+      - ".github/workflows/ios-testflight.yml"
+  push:
+    paths:
+      - "apps/ios-shell/**"
+      - ".github/workflows/ios-testflight.yml"
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: "Archive, sign, and upload build to TestFlight"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ios-shell:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run CodexHostCore unit tests
+        run: swift test --package-path apps/ios-shell/Core
+
+      - name: Read app version from root package.json
+        id: version
+        run: |
+          APP_VERSION=$(python3 -c "import json; v = json.load(open('package.json'))['version']; print(v.split('-', 1)[0].split('+', 1)[0])")
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec apps/ios-shell/project.yml
+
+      - name: Build iOS Simulator target
+        run: |
+          xcodebuild build \
+            -project apps/ios-shell/CodexHost.xcodeproj \
+            -scheme CodexHost \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            MARKETING_VERSION="${{ steps.version.outputs.app_version }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Archive and upload to TestFlight
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_testflight == true
+        env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          for var in APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required secret: ${var}"
+              exit 1
+            fi
+          done
+
+          KEY_PATH="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
+          ARCHIVE_PATH="${RUNNER_TEMP}/CodexHost.xcarchive"
+          EXPORT_DIR="${RUNNER_TEMP}/export"
+          EXPORT_OPTIONS_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
+
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+
+          python3 - "$EXPORT_OPTIONS_PLIST" "$APPLE_TEAM_ID" <<'PY'
+          import plistlib, sys
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(
+                  {
+                      "method": "app-store-connect",
+                      "destination": "upload",
+                      "signingStyle": "automatic",
+                      "teamID": sys.argv[2],
+                      "uploadSymbols": True,
+                  },
+                  f,
+              )
+          PY
+          plutil -lint "$EXPORT_OPTIONS_PLIST"
+
+          xcodebuild archive \
+            -project apps/ios-shell/CodexHost.xcodeproj \
+            -scheme CodexHost \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            MARKETING_VERSION="$APP_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID"
+
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportOptionsPlist "$EXPORT_OPTIONS_PLIST" \
+            -exportPath "$EXPORT_DIR" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID"
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}"/AuthKey_*.p8 "${RUNNER_TEMP}/ExportOptions.plist" "${RUNNER_TEMP}/CodexHost.xcarchive" "${RUNNER_TEMP}/export"

@@ -4,6 +4,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import { githubStarApi } from "./api.ts";
+import { isNativeShell } from "./shell-notifications.ts";
 import css from "./SidebarStarCard.module.css";
 
 const REPOSITORY_SLUG = "BytePioneer-AI/codex-host";
@@ -77,7 +78,7 @@ export function SidebarStarCard({
   }, []);
 
   useEffect(() => {
-    if (window.__codexhostAndroidHostSwitcher !== undefined) return;
+    if (isNativeShell()) return;
     let active = true;
     let controller: AbortController | null = null;
 
@@ -153,8 +154,7 @@ export function SidebarStarCard({
     };
   }, [connection]);
 
-  const rendered =
-    wide && !compact && visible && window.__codexhostAndroidHostSwitcher === undefined;
+  const rendered = wide && !compact && visible && !isNativeShell();
 
   useEffect(() => {
     if (!rendered || !documentVisible || shownReportedRef.current) return;

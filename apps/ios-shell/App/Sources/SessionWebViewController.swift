@@ -1,0 +1,973 @@
+import CodexHostCore
+import Foundation
+import Network
+import UIKit
+import WebKit
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+
+    init(target: WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+@MainActor
+final class SessionWebViewController: UIViewController {
+    enum SessionStatus: Equatable {
+        case connecting
+        case connected
+        case error
+    }
+
+    var onOpenHostSwitcher: (() -> Void)?
+    var onPairAgain: ((UUID) -> Void)?
+    var onStatusChange: ((SessionStatus) -> Void)?
+    var onThemeChange: ((WebChromeTheme?) -> Void)?
+
+    private let store: KeychainHostStore
+    private let authClient = AuthSessionClient()
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "ai.bytepioneer.codexhost.ios.network-monitor")
+
+    private var hostID: UUID
+    private var currentHostName: String = ""
+    private var selectedOrigin: Origin?
+    private var activeRelayV2: RelayV2Profile?
+    private var activeRelayOrigin: Origin?
+
+    private var webView: WKWebView?
+    private var connectTask: Task<Void, Never>?
+    private var fallbackPillTask: Task<Void, Never>?
+    private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+
+    private var isOnline = true
+    private var bridgeMounted = false
+    private var coverActive = true
+    private var opened = false
+    private var failed = false
+    private var revoked = false
+    private var retryWhenOnline = false
+    private var reconnectOnResume = false
+    private var autoRecoveredRendererCrash = false
+    private var pageFinishedAtMs: Int64?
+    private var authRecovery: SessionAuthRecovery = .ready
+    private var sessionStatus: SessionStatus = .connecting {
+        didSet {
+            updatePillStatusDot()
+            onStatusChange?(sessionStatus)
+        }
+    }
+    private var useLightSystemBars = false
+
+    // MARK: - Native Chrome & Cover Subviews
+
+    private let webContainer = UIView()
+    private let fallbackPillButton = UIButton(type: .system)
+    private let pillDotView = UIView()
+    private let pillTitleLabel = UILabel()
+
+    private let coverView = UIView()
+    private let coverStack = UIStackView()
+    private let coverSpinner = UIActivityIndicatorView(style: .large)
+    private let coverTitleLabel = UILabel()
+    private let coverMessageLabel = UILabel()
+    private let coverPrimaryButton = UIButton(type: .system)
+    private let coverSwitchButton = UIButton(type: .system)
+
+    init(hostID: UUID, store: KeychainHostStore) {
+        self.hostID = hostID
+        self.store = store
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        pathMonitor.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        useLightSystemBars ? .darkContent : .lightContent
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.systemBackground
+        setupLayout()
+        startNetworkMonitoring()
+        observeAppLifecycle()
+        connect()
+    }
+
+    func switchHost(to nextID: UUID) {
+        if nextID == hostID && !revoked && !failed {
+            return
+        }
+        hostID = nextID
+        revoked = false
+        opened = false
+        failed = false
+        retryWhenOnline = false
+        reconnectOnResume = false
+        autoRecoveredRendererCrash = false
+        pageFinishedAtMs = nil
+        authRecovery = .ready
+        connect()
+    }
+
+    func updateHostNameIfNeeded(_ name: String) {
+        guard name != currentHostName else { return }
+        currentHostName = name
+        pillTitleLabel.text = name
+        let script = NativeBridgeScript.makeHostNameUpdateScript(name)
+        webView?.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    func reconnectAfterRepair() {
+        revoked = false
+        autoRecoveredRendererCrash = false
+        connect(forceRefresh: true)
+    }
+
+    // MARK: - Layout Setup
+
+    private func setupLayout() {
+        webContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webContainer)
+
+        NSLayoutConstraint.activate([
+            webContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webContainer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+
+        setupFallbackPill()
+        setupCoverView()
+    }
+
+    private func setupFallbackPill() {
+        fallbackPillButton.translatesAutoresizingMaskIntoConstraints = false
+        fallbackPillButton.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
+        fallbackPillButton.layer.cornerRadius = 16
+        fallbackPillButton.layer.borderWidth = 0.5
+        fallbackPillButton.layer.borderColor = UIColor.separator.cgColor
+        fallbackPillButton.layer.shadowColor = UIColor.black.cgColor
+        fallbackPillButton.layer.shadowOpacity = 0.12
+        fallbackPillButton.layer.shadowRadius = 6
+        fallbackPillButton.layer.shadowOffset = CGSize(width: 0, height: 2)
+        fallbackPillButton.isHidden = true
+        fallbackPillButton.addTarget(self, action: #selector(handleOpenSwitcherTap), for: .touchUpInside)
+
+        pillDotView.translatesAutoresizingMaskIntoConstraints = false
+        pillDotView.layer.cornerRadius = 4
+        pillDotView.isUserInteractionEnabled = false
+
+        pillTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        pillTitleLabel.font = .preferredFont(forTextStyle: .footnote)
+        pillTitleLabel.textColor = .label
+        pillTitleLabel.lineBreakMode = .byTruncatingTail
+        pillTitleLabel.isUserInteractionEnabled = false
+
+        let chevron = UIImageView(image: UIImage(systemName: "chevron.up.chevron.down"))
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        chevron.tintColor = .secondaryLabel
+        chevron.contentMode = .scaleAspectFit
+        chevron.isUserInteractionEnabled = false
+
+        let contentStack = UIStackView(arrangedSubviews: [pillDotView, pillTitleLabel, chevron])
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.axis = .horizontal
+        contentStack.alignment = .center
+        contentStack.spacing = 6
+        contentStack.isUserInteractionEnabled = false
+
+        fallbackPillButton.addSubview(contentStack)
+        view.addSubview(fallbackPillButton)
+
+        NSLayoutConstraint.activate([
+            pillDotView.widthAnchor.constraint(equalToConstant: 8),
+            pillDotView.heightAnchor.constraint(equalToConstant: 8),
+            chevron.widthAnchor.constraint(equalToConstant: 11),
+            chevron.heightAnchor.constraint(equalToConstant: 11),
+            contentStack.topAnchor.constraint(equalTo: fallbackPillButton.topAnchor, constant: 6),
+            contentStack.bottomAnchor.constraint(equalTo: fallbackPillButton.bottomAnchor, constant: -6),
+            contentStack.leadingAnchor.constraint(equalTo: fallbackPillButton.leadingAnchor, constant: 12),
+            contentStack.trailingAnchor.constraint(equalTo: fallbackPillButton.trailingAnchor, constant: -12),
+            fallbackPillButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            fallbackPillButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            fallbackPillButton.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.72),
+        ])
+        updatePillStatusDot()
+    }
+
+    private func setupCoverView() {
+        coverView.translatesAutoresizingMaskIntoConstraints = false
+        coverView.backgroundColor = .systemBackground
+        view.addSubview(coverView)
+
+        coverStack.translatesAutoresizingMaskIntoConstraints = false
+        coverStack.axis = .vertical
+        coverStack.alignment = .center
+        coverStack.spacing = 12
+        coverView.addSubview(coverStack)
+
+        coverSpinner.hidesWhenStopped = true
+
+        coverTitleLabel.font = .preferredFont(forTextStyle: .headline)
+        coverTitleLabel.textColor = .label
+        coverTitleLabel.textAlignment = .center
+        coverTitleLabel.numberOfLines = 2
+
+        coverMessageLabel.font = .preferredFont(forTextStyle: .subheadline)
+        coverMessageLabel.textColor = .secondaryLabel
+        coverMessageLabel.textAlignment = .center
+        coverMessageLabel.numberOfLines = 0
+
+        var primaryConfig = UIButton.Configuration.filled()
+        primaryConfig.title = "Retry"
+        primaryConfig.cornerStyle = .medium
+        coverPrimaryButton.configuration = primaryConfig
+        coverPrimaryButton.addTarget(self, action: #selector(handlePrimaryCoverAction), for: .touchUpInside)
+
+        var switchConfig = UIButton.Configuration.tinted()
+        switchConfig.title = "Switch Computer"
+        switchConfig.cornerStyle = .medium
+        coverSwitchButton.configuration = switchConfig
+        coverSwitchButton.addTarget(self, action: #selector(handleOpenSwitcherTap), for: .touchUpInside)
+
+        let buttonRow = UIStackView(arrangedSubviews: [coverPrimaryButton, coverSwitchButton])
+        buttonRow.axis = .horizontal
+        buttonRow.spacing = 12
+
+        coverStack.addArrangedSubview(coverSpinner)
+        coverStack.addArrangedSubview(coverTitleLabel)
+        coverStack.addArrangedSubview(coverMessageLabel)
+        coverStack.addArrangedSubview(buttonRow)
+
+        NSLayoutConstraint.activate([
+            coverView.topAnchor.constraint(equalTo: view.topAnchor),
+            coverView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            coverView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            coverView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            coverStack.centerXAnchor.constraint(equalTo: coverView.centerXAnchor),
+            coverStack.centerYAnchor.constraint(equalTo: coverView.centerYAnchor),
+            coverStack.leadingAnchor.constraint(greaterThanOrEqualTo: coverView.leadingAnchor, constant: 28),
+            coverStack.trailingAnchor.constraint(lessThanOrEqualTo: coverView.trailingAnchor, constant: -28),
+        ])
+    }
+
+    // MARK: - Network & Lifecycle
+
+    private func startNetworkMonitoring() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.handleNetworkPathUpdate(online: satisfied)
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
+    }
+
+    private func handleNetworkPathUpdate(online: Bool) {
+        isOnline = online
+        if online {
+            if SessionNetworkRecovery.shouldAutoRetryOnNetworkAvailable(
+                opened: opened,
+                retryWhenOnline: retryWhenOnline,
+                connecting: connectTask != nil,
+                revoked: revoked,
+                online: isOnline
+            ) {
+                connect()
+            }
+        } else {
+            switch SessionNetworkRecovery.onNetworkLost(opened: opened, online: false, revoked: revoked) {
+            case .ignore, .keepLiveWebView:
+                break
+            case .showOfflineAndAwaitNetwork:
+                connectTask?.cancel()
+                connectTask = nil
+                showError(
+                    title: currentHostName.isEmpty ? "Offline" : currentHostName,
+                    message: "No network connection. Will reconnect automatically when back online.",
+                    retryOnNetwork: true
+                )
+            }
+        }
+    }
+
+    private func observeAppLifecycle() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleWillEnterForeground() {
+        if reconnectOnResume && !revoked {
+            reconnectOnResume = false
+            connect()
+        } else if SessionNetworkRecovery.shouldAutoRetryOnNetworkAvailable(
+            opened: opened,
+            retryWhenOnline: retryWhenOnline,
+            connecting: connectTask != nil,
+            revoked: revoked,
+            online: isOnline
+        ) {
+            connect()
+        }
+    }
+
+    // MARK: - Connection Flow
+
+    private func connect(forceRefresh: Bool = false) {
+        connectTask?.cancel()
+        connectTask = nil
+        fallbackPillTask?.cancel()
+        fallbackPillTask = nil
+
+        bridgeMounted = false
+        fallbackPillButton.isHidden = true
+        failed = false
+        retryWhenOnline = false
+        reconnectOnResume = false
+        authRecovery = .ready
+        teardownWebView()
+
+        guard let profile = store.get(id: hostID) else {
+            showError(title: "Computer Not Found", message: "The selected computer is no longer saved on this device.")
+            return
+        }
+
+        currentHostName = profile.name
+        pillTitleLabel.text = profile.name
+
+        guard let origin = profile.parsedOrigin else {
+            showError(title: profile.name, message: "Saved computer address is invalid.")
+            return
+        }
+
+        let relayV2 = profile.relayV2
+        let relayOrigin = relayV2?.relayOrigin
+        if relayV2 != nil && relayOrigin == nil {
+            showError(title: profile.name, message: "Saved relay address is invalid.")
+            return
+        }
+
+        selectedOrigin = origin
+        activeRelayV2 = relayV2
+        activeRelayOrigin = relayOrigin
+
+        guard let token = store.token(for: hostID), isValidToken(token) else {
+            showRevoked()
+            return
+        }
+
+        if !isOnline {
+            showError(
+                title: profile.name,
+                message: "No network connection. Will reconnect automatically when back online.",
+                retryOnNetwork: true
+            )
+            return
+        }
+
+        showConnectingCover(title: profile.name, message: profile.displayAddress)
+
+        let targetHostID = hostID
+        connectTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.connectTask = nil }
+
+            let allowedOrigins = [origin, relayOrigin].compactMap { $0 }
+            guard let dataStore = await BrowserBoundary.makeIsolatedDataStore(
+                for: targetHostID,
+                allowedOrigins: allowedOrigins
+            ) else {
+                self.showError(
+                    title: profile.name,
+                    message: "Unable to initialize isolated network boundary."
+                )
+                return
+            }
+
+            if Task.isCancelled { return }
+
+            if relayV2 == nil {
+                let hasCookie = await AuthSessionClient.hasValidCookie(for: origin, in: dataStore)
+                if !hasCookie || forceRefresh {
+                    let outcome = await self.authClient.login(origin: origin, token: token)
+                    if Task.isCancelled { return }
+
+                    switch outcome {
+                    case .authenticated(let cookie):
+                        let applied = await AuthSessionClient.applyCookie(cookie, origin: origin, to: dataStore)
+                        if !applied {
+                            self.showError(title: profile.name, message: "Failed to store sign-in cookie.")
+                            return
+                        }
+                        self.authRecovery = .loadingWithFreshCookie
+                    case .tokenExpiredOrInvalid:
+                        self.store.clearToken(for: targetHostID)
+                        await AuthSessionClient.clearCookies(in: dataStore)
+                        self.showRevoked()
+                        return
+                    case .rateLimited:
+                        self.showError(title: profile.name, message: "Too many sign-in attempts. Please wait a moment and retry.")
+                        return
+                    case .unavailable:
+                        self.showError(
+                            title: profile.name,
+                            message: self.isOnline ? "Unable to reach this computer." : "No network connection.",
+                            retryOnNetwork: true
+                        )
+                        return
+                    case .rejected:
+                        self.showError(title: profile.name, message: "The computer rejected the sign-in response.")
+                        return
+                    }
+                }
+            }
+
+            if Task.isCancelled { return }
+
+            let contentRuleList = await BrowserBoundary.compileContentRuleList(
+                hostID: targetHostID,
+                allowedOrigins: allowedOrigins
+            )
+            if Task.isCancelled { return }
+
+            let webView = self.buildWebView(
+                dataStore: dataStore,
+                allowedOrigins: allowedOrigins,
+                contentRuleList: contentRuleList,
+                observeAuthStatus401: relayV2 == nil
+            )
+
+            let destinationString = relayV2?.buildUrl(
+                entryOrigin: origin,
+                key: token,
+                name: profile.name
+            ) ?? "\(origin.address)/"
+
+            guard let destinationURL = URL(string: destinationString) else {
+                self.showError(title: profile.name, message: "Unable to construct destination URL.")
+                return
+            }
+
+            webView.load(URLRequest(url: destinationURL))
+        }
+    }
+
+    private func buildWebView(
+        dataStore: WKWebsiteDataStore,
+        allowedOrigins: [Origin],
+        contentRuleList: WKContentRuleList?,
+        observeAuthStatus401: Bool
+    ) -> WKWebView {
+        let controller = WKUserContentController()
+        let bridgeSource = NativeBridgeScript.makeDocumentStartScript(
+            initialHostName: currentHostName,
+            allowedOrigins: allowedOrigins,
+            observeAuthStatus401: observeAuthStatus401
+        )
+        let userScript = WKUserScript(
+            source: bridgeSource,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        controller.addUserScript(userScript)
+        controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.messageHandlerName)
+        if let contentRuleList {
+            controller.add(contentRuleList)
+        }
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = dataStore
+        config.userContentController = controller
+        config.allowsInlineMediaPlayback = true
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.isOpaque = false
+        webView.backgroundColor = view.backgroundColor
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
+
+        // Prevent WebKit from shifting the root document when focusing inputs with the software keyboard.
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.bounces = false
+        webView.scrollView.alwaysBounceVertical = false
+        webView.scrollView.alwaysBounceHorizontal = false
+        webView.scrollView.delegate = self
+
+        webContainer.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: webContainer.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: webContainer.bottomAnchor),
+        ])
+        webView.isHidden = true
+        self.webView = webView
+        return webView
+    }
+
+    private func teardownWebView() {
+        guard let existing = webView else { return }
+        existing.stopLoading()
+        existing.navigationDelegate = nil
+        existing.uiDelegate = nil
+        existing.scrollView.delegate = nil
+        existing.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeBridgeScript.messageHandlerName
+        )
+        existing.removeFromSuperview()
+        webView = nil
+    }
+
+    // MARK: - Cover & Pill UI
+
+    private func showConnectingCover(title: String, message: String) {
+        sessionStatus = .connecting
+        coverActive = true
+        coverView.isHidden = false
+        coverSpinner.startAnimating()
+        coverTitleLabel.text = title
+        coverMessageLabel.text = message
+        coverPrimaryButton.isHidden = true
+        coverSwitchButton.isHidden = false
+    }
+
+    private func showError(title: String, message: String, retryOnNetwork: Bool = false) {
+        failed = true
+        retryWhenOnline = retryOnNetwork
+        sessionStatus = .error
+        coverActive = true
+        fallbackPillTask?.cancel()
+        fallbackPillButton.isHidden = true
+        coverView.isHidden = false
+        coverSpinner.stopAnimating()
+        coverTitleLabel.text = title
+        coverMessageLabel.text = message
+        var primaryConfig = coverPrimaryButton.configuration ?? UIButton.Configuration.filled()
+        primaryConfig.title = "Retry"
+        coverPrimaryButton.configuration = primaryConfig
+        coverPrimaryButton.isHidden = false
+        coverSwitchButton.isHidden = false
+    }
+
+    private func showRevoked() {
+        revoked = true
+        failed = true
+        retryWhenOnline = false
+        sessionStatus = .error
+        coverActive = true
+        teardownWebView()
+        fallbackPillTask?.cancel()
+        fallbackPillButton.isHidden = true
+        coverView.isHidden = false
+        coverSpinner.stopAnimating()
+        coverTitleLabel.text = currentHostName.isEmpty ? "Access Token Expired" : currentHostName
+        coverMessageLabel.text = "This computer rejected the saved token. Scan a new pairing QR code to reconnect."
+        var primaryConfig = coverPrimaryButton.configuration ?? UIButton.Configuration.filled()
+        primaryConfig.title = "Pair Again"
+        coverPrimaryButton.configuration = primaryConfig
+        coverPrimaryButton.isHidden = false
+        coverSwitchButton.isHidden = false
+    }
+
+    private func revealWebView() {
+        coverActive = false
+        coverSpinner.stopAnimating()
+        coverView.isHidden = true
+        webView?.isHidden = false
+        scheduleFallbackPillIfUnmounted()
+    }
+
+    private func scheduleFallbackPillIfUnmounted() {
+        fallbackPillTask?.cancel()
+        guard !bridgeMounted else { return }
+        fallbackPillTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_800))
+            guard let self, !Task.isCancelled, !self.bridgeMounted, !self.coverActive, !self.failed else {
+                return
+            }
+            self.fallbackPillButton.isHidden = false
+        }
+    }
+
+    private func updatePillStatusDot() {
+        switch sessionStatus {
+        case .connected:
+            pillDotView.backgroundColor = .systemGreen
+        case .connecting:
+            pillDotView.backgroundColor = .systemOrange
+        case .error:
+            pillDotView.backgroundColor = .systemRed
+        }
+    }
+
+    private func applyChromeTheme(_ theme: WebChromeTheme) {
+        let color = UIColor(
+            red: CGFloat(theme.backgroundColor.red) / 255.0,
+            green: CGFloat(theme.backgroundColor.green) / 255.0,
+            blue: CGFloat(theme.backgroundColor.blue) / 255.0,
+            alpha: 1.0
+        )
+        view.backgroundColor = color
+        webView?.backgroundColor = color
+        useLightSystemBars = theme.lightSystemBars
+        setNeedsStatusBarAppearanceUpdate()
+        onThemeChange?(theme)
+    }
+
+    private func handleUnauthorizedResponse() {
+        guard activeRelayV2 == nil, !revoked, !failed else { return }
+        if authRecovery.canRefreshAfterUnauthorized(nowMs: Self.monotonicNowMs()) {
+            connect(forceRefresh: true)
+        } else {
+            showError(title: currentHostName, message: "Authentication failed repeatedly. Try reconnecting or pairing again.")
+        }
+    }
+
+    @objc private func handleOpenSwitcherTap() {
+        onOpenHostSwitcher?()
+    }
+
+    @objc private func handlePrimaryCoverAction() {
+        if revoked {
+            onPairAgain?(hostID)
+        } else {
+            autoRecoveredRendererCrash = false
+            connect(forceRefresh: false)
+        }
+    }
+
+    private static func monotonicNowMs() -> Int64 {
+        Int64(ProcessInfo.processInfo.systemUptime * 1_000.0)
+    }
+}
+
+// MARK: - UIScrollViewDelegate
+
+extension SessionWebViewController: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === webView?.scrollView && scrollView.contentOffset != .zero {
+            scrollView.contentOffset = .zero
+        }
+    }
+}
+
+// MARK: - WKScriptMessageHandler
+
+extension SessionWebViewController: WKScriptMessageHandler {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard message.name == NativeBridgeScript.messageHandlerName,
+              let body = message.body as? [String: Any],
+              let action = body["action"] as? String else {
+            return
+        }
+
+        switch action {
+        case "registerMounted":
+            bridgeMounted = true
+            fallbackPillTask?.cancel()
+            fallbackPillButton.isHidden = true
+        case "openHostSwitcher":
+            onOpenHostSwitcher?()
+        case "updateSystemBarsTheme":
+            let rawColor = body["backgroundColor"] as? String
+            let isDark = body["isDark"] as? Bool
+            if let theme = WebChromeThemeParser.parse(rawColor: rawColor, darkHint: isDark) {
+                applyChromeTheme(theme)
+            }
+        case "authUnauthorized":
+            handleUnauthorizedResponse()
+        default:
+            break
+        }
+    }
+}
+
+// MARK: - WKNavigationDelegate
+
+extension SessionWebViewController: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard webView === self.webView, !failed, let selectedOrigin else {
+            decisionHandler(.cancel)
+            return
+        }
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+
+        let target = url.absoluteString
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+
+        if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: isMainFrame) {
+            if navigationAction.shouldPerformDownload {
+                decisionHandler(.download)
+            } else {
+                decisionHandler(.allow)
+            }
+            return
+        }
+
+        if isMainFrame && Origin.parse(target) != nil {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+        decisionHandler(.cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        guard webView === self.webView, !failed, let selectedOrigin else {
+            decisionHandler(.cancel)
+            return
+        }
+
+        if let httpResponse = navigationResponse.response as? HTTPURLResponse,
+           let url = httpResponse.url,
+           Origin.parse(url.absoluteString) == selectedOrigin,
+           navigationResponse.isForMainFrame {
+            if activeRelayV2 == nil && httpResponse.statusCode == 401 {
+                decisionHandler(.cancel)
+                handleUnauthorizedResponse()
+                return
+            }
+            if httpResponse.statusCode == 429 {
+                decisionHandler(.cancel)
+                showError(title: currentHostName, message: "Too many requests. Please wait a moment and retry.")
+                return
+            }
+        }
+
+        if !navigationResponse.canShowMIMEType {
+            if let url = navigationResponse.response.url,
+               selectedOrigin.allowsWebRequest(
+                   target: url.absoluteString,
+                   isMainFrame: false,
+                   extraSubresourceOrigins: activeRelayOrigin.map { [$0] } ?? []
+               ) {
+                decisionHandler(.download)
+                return
+            }
+            decisionHandler(.cancel)
+            return
+        }
+
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === self.webView, !failed, let selectedOrigin else { return }
+        if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {
+            return
+        }
+        authRecovery = authRecovery.onPageVisible(nowMs: Self.monotonicNowMs())
+        retryWhenOnline = false
+        reconnectOnResume = false
+        sessionStatus = .connected
+        revealWebView()
+
+        if !opened {
+            opened = true
+            try? store.markOpened(id: hostID)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView, !failed, opened else { return }
+        if pageFinishedAtMs == nil {
+            pageFinishedAtMs = Self.monotonicNowMs()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleNavigationFailure(webView: webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleNavigationFailure(webView: webView, error: error)
+    }
+
+    private func handleNavigationFailure(webView: WKWebView, error: Error) {
+        guard webView === self.webView, !failed, !opened else { return }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
+            // Frame load interrupted by policy change (e.g., external Safari handoff or download).
+            return
+        }
+        showError(
+            title: currentHostName,
+            message: isOnline ? "Unable to load this computer session." : "No network connection.",
+            retryOnNetwork: true
+        )
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let (disposition, credential) = BrowserBoundary.evaluateServerTrust(
+            challenge: challenge,
+            relayOrigin: activeRelayOrigin,
+            expectedPin: activeRelayV2?.pin
+        )
+        completionHandler(disposition, credential)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        let stableSession = SessionNetworkRecovery.isRendererSessionStable(
+            pageFinishedAtMs: pageFinishedAtMs,
+            nowMs: Self.monotonicNowMs()
+        )
+        teardownWebView()
+        if stableSession {
+            autoRecoveredRendererCrash = false
+        }
+        let isForeground = UIApplication.shared.applicationState == .active
+        switch SessionNetworkRecovery.onWebContentProcessTerminated(
+            isForeground: isForeground,
+            autoRecoveredCrash: autoRecoveredRendererCrash,
+            stableSession: stableSession
+        ) {
+        case .reconnectOnResume:
+            reconnectOnResume = true
+            showConnectingCover(title: currentHostName, message: "Reconnecting…")
+        case .reconnectNow:
+            autoRecoveredRendererCrash = true
+            connect()
+        case .showError:
+            showError(title: currentHostName, message: "Session process terminated unexpectedly.")
+        }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+}
+
+// MARK: - WKUIDelegate
+
+extension SessionWebViewController: WKUIDelegate {
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard let url = navigationAction.request.url else { return nil }
+        let target = url.absoluteString
+        if let selectedOrigin, selectedOrigin.allowsWebNavigation(target: target, isMainFrame: true) {
+            webView.load(navigationAction.request)
+        } else if Origin.parse(target) != nil {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        guard webView === self.webView,
+              !failed,
+              !coverActive,
+              type == .microphone,
+              let selectedOrigin,
+              BrowserBoundary.matchesSecurityOrigin(origin, expected: selectedOrigin) else {
+            decisionHandler(.deny)
+            return
+        }
+        decisionHandler(.grant)
+    }
+}
+
+// MARK: - WKDownloadDelegate
+
+extension SessionWebViewController: WKDownloadDelegate {
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let sanitized = suggestedFilename
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = sanitized.isEmpty ? "download" : sanitized
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codexhost-downloads-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let destination = folder.appendingPathComponent(filename)
+            downloadDestinations[ObjectIdentifier(download)] = destination
+            completionHandler(destination)
+        } catch {
+            completionHandler(nil)
+        }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        guard let fileURL = downloadDestinations.removeValue(forKey: key) else { return }
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            popover.permittedArrowDirections = []
+        }
+        present(activity, animated: true)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        let key = ObjectIdentifier(download)
+        if let fileURL = downloadDestinations.removeValue(forKey: key) {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+        }
+    }
+}

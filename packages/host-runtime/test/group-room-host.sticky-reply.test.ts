@@ -59,7 +59,10 @@ afterEach(async () => {
 function createGroupUnitHost(
   store: ReturnType<typeof createFixture>["mappingStore"],
   hooks: Partial<
-    Pick<ConstructorParameters<typeof GroupRoomHost>[0], "steerTurn" | "changed" | "roomLocks">
+    Pick<
+      ConstructorParameters<typeof GroupRoomHost>[0],
+      "steerTurn" | "changed" | "roomLocks" | "interruptTurn" | "isBlocked"
+    >
   > = {},
 ) {
   const activeTurns = new Map<string, string>();
@@ -101,6 +104,7 @@ function createGroupUnitHost(
 async function workingGroup(
   onSteer: (beforeSend: () => void) => Promise<boolean | "unconfirmed">,
   maxAgentHops = 10,
+  hooks: Parameters<typeof createGroupUnitHost>[1] = {},
 ) {
   const fixture = createFixture();
   fixtures.push(fixture);
@@ -109,6 +113,7 @@ async function workingGroup(
   const roomLocks = new Map<string, Promise<unknown>>();
   const { host, activeTurns, delivered } = createGroupUnitHost(fixture.mappingStore, {
     roomLocks,
+    ...hooks,
     steerTurn: (_member, _turnId, _context, _paths, beforeSend) => onSteer(beforeSend),
     changed: (roomId) => changed.push(roomId),
   });
@@ -131,7 +136,10 @@ async function workingGroup(
   await fromUser("start");
   await vi.waitFor(async () => {
     const snapshot = (await host.get({ roomId })).room;
-    expect(snapshot?.steerTargets).toHaveLength(1);
+    expect(snapshot?.steerTargets).toEqual([
+      { memberId: sender!.memberId, expectedTurnId: "sender-active" },
+      { memberId, expectedTurnId: activeTurns.get(threadId) },
+    ]);
     expect(snapshot?.members[1]?.lastDeliveredSeq).toBe(1);
   });
   const turnId = activeTurns.get(threadId)!;
@@ -139,7 +147,7 @@ async function workingGroup(
     host.steerWake({ roomId, memberId, triggerSeq, expectedTurnId: turnId });
   const finish = (final: (inputs?: readonly string[]) => string = () => GROUP_NO_REPLY_MARKER) => {
     activeTurns.delete(threadId);
-    host.turnCompleted(threadId, turnId, final, { status: "completed" });
+    host.turnCompleted(threadId, delivered.at(-1)!.turnId, final, { status: "completed" });
   };
   return {
     host,
@@ -148,6 +156,7 @@ async function workingGroup(
     roomId,
     memberId,
     delivered,
+    activeTurns,
     changed,
     fromAgent,
     fromUser,
@@ -162,7 +171,9 @@ it("invalidates live steer targets when a turn completes silently without pendin
     changed.length = 0;
     finish();
     await vi.waitFor(() => expect(changed).toContain(roomId));
-    expect((await host.get({ roomId })).room?.steerTargets).toBeUndefined();
+    expect((await host.get({ roomId })).room?.steerTargets).toMatchObject([
+      { expectedTurnId: "sender-active" },
+    ]);
   } finally {
     host.close();
   }
@@ -186,6 +197,54 @@ it("interrupting coalesced relays preserves the user trigger without granting it
   }
 });
 
+it("lets an Agent interrupt a teammate awaiting approval and suppresses its partial reply", async () => {
+  const interrupted: string[] = [];
+  const { host, fromAgent, delivered, finish, store, roomId } = await workingGroup(
+    async () => true,
+    10,
+    {
+      isBlocked: () => true,
+      interruptTurn: async (_, turnId) => {
+        interrupted.push(turnId);
+      },
+    },
+  );
+  try {
+    await fromAgent("@!target correction");
+    expect(interrupted).toEqual([delivered[0]!.turnId]);
+    expect(delivered).toHaveLength(1);
+    finish(() => "@sender partial reply");
+    await vi.waitFor(() => expect(delivered[1]?.context).toContain("correction"));
+    const { messages } = await store.readGroupMessages(roomId, {});
+    expect(messages.map((m) => m.content)).not.toContainEqual(
+      expect.stringContaining("partial reply"),
+    );
+    expect((await host.get({ roomId })).room?.pendingWakes).toBeUndefined();
+  } finally {
+    host.close();
+  }
+});
+
+it("keeps the interrupt idle check when more work arrives without a terminal event", async () => {
+  const { host, fromAgent, fromUser, activeTurns, delivered } = await workingGroup(
+    async () => false,
+    10,
+    { interruptTurn: async () => {} },
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await fromAgent("@!target correction");
+    await fromUser("later");
+    activeTurns.delete(delivered[0]!.threadId);
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(delivered[1]?.context).toContain("correction"));
+  } finally {
+    vi.useRealTimers();
+    host.close();
+  }
+});
+
 it("charges only a new delivery when a busy teammate declines a steer", async () => {
   const { host, fromAgent, finish, delivered } = await workingGroup(async () => false, 2);
   try {
@@ -195,8 +254,12 @@ it("charges only a new delivery when a busy teammate declines a steer", async ()
     expect(followup.room.relayPaused).toBe(false);
     expect(followup.room.pendingWakes).toHaveLength(1);
     finish();
-    await vi.waitFor(() => expect(delivered[1]?.context).toContain("third"));
-    expect(delivered[1]?.context).toContain("first");
+    await vi.waitFor(() => expect(delivered[1]?.context).toContain("second"));
+    expect(delivered[1]?.context).not.toMatch(/first|third/u);
+    finish();
+    await vi.waitFor(() => expect(delivered[2]?.context).toContain("third"));
+    expect(delivered[2]?.context).toContain("first");
+    expect(delivered[2]?.context).not.toContain("second");
   } finally {
     host.close();
   }

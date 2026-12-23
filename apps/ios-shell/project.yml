@@ -20,7 +20,6 @@ settings:
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: false
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
-    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
 targets:
   CodexHost:
@@ -29,6 +28,7 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: App/Sources
+      - path: Shared
       - path: App/Resources/Assets.xcassets
     settings:
       base:
@@ -37,9 +37,37 @@ targets:
         INFOPLIST_FILE: App/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: false
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: App/Resources/CodexHost.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - package: CodexHostCore
         product: CodexHostCore
+      - target: CodexHostLiveActivity
+        embed: true
+
+  CodexHostLiveActivity:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: LiveActivityExtension
+        excludes:
+          - Info.plist
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.bytepioneer.codexhost.ios.LiveActivity
+        PRODUCT_NAME: CodexHostLiveActivity
+        INFOPLIST_FILE: LiveActivityExtension/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: true
+        APPLICATION_EXTENSION_API_ONLY: true
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+
 schemes:
   CodexHost:
     build:

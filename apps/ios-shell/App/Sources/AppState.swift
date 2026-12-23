@@ -2,21 +2,47 @@ import CodexHostCore
 import Combine
 import Foundation
 
+struct PendingNotificationClick: Equatable, Identifiable {
+    let id: UUID
+    let hostProfileID: UUID
+    let deepLink: NotificationDeepLink
+
+    init(id: UUID = UUID(), hostProfileID: UUID, deepLink: NotificationDeepLink) {
+        self.id = id
+        self.hostProfileID = hostProfileID
+        self.deepLink = deepLink
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     let store: KeychainHostStore
+    let pushManager: PushNotificationManager
 
     @Published private(set) var hosts: [HostProfile] = []
     @Published private(set) var pairingRevision = 0
-    @Published var activeHostID: UUID?
+    @Published var activeHostID: UUID? {
+        didSet {
+            pushManager.setActiveHost(activeHost)
+        }
+    }
     @Published var isShowingPairSheet = false
+    @Published var isShowingNotificationSettings = false
+    @Published var pendingNotificationClick: PendingNotificationClick?
     @Published var repairHostID: UUID?
     @Published var repairSeedAddress: String = ""
     @Published var repairSeedName: String = ""
 
-    init(store: KeychainHostStore = KeychainHostStore()) {
+    init(
+        store: KeychainHostStore = KeychainHostStore(),
+        pushManager: PushNotificationManager = .shared
+    ) {
         self.store = store
+        self.pushManager = pushManager
         reloadHosts()
+        pushManager.attachDeepLinkHandler { [weak self] deepLink in
+            self?.handleNotificationDeepLink(deepLink)
+        }
     }
 
     var activeHost: HostProfile? {
@@ -74,6 +100,9 @@ final class AppState: ObservableObject {
     func renameHost(id: UUID, name: String) throws {
         _ = try store.rename(id: id, name: name)
         reloadHosts()
+        if activeHostID == id {
+            pushManager.setActiveHost(activeHost)
+        }
     }
 
     func deleteHost(id: UUID) async throws {
@@ -81,6 +110,41 @@ final class AppState: ObservableObject {
         reloadHosts()
         if activeHostID == id {
             activeHostID = nil
+        }
+    }
+
+    func handleOpenURL(_ url: URL) {
+        guard let deepLink = NotificationDeepLink.parse(url: url) else { return }
+        handleNotificationDeepLink(deepLink)
+    }
+
+    func handleNotificationDeepLink(_ deepLink: NotificationDeepLink) {
+        reloadHosts()
+        let targetHostID: UUID?
+        if let matched = HostProfile.findMatch(hostId: deepLink.hostId, in: hosts) {
+            targetHostID = matched.id
+            openHost(matched.id)
+        } else if let currentActive = activeHostID {
+            targetHostID = currentActive
+        } else if hosts.count == 1, let onlyHost = hosts.first {
+            targetHostID = onlyHost.id
+            openHost(onlyHost.id)
+        } else {
+            targetHostID = nil
+        }
+
+        guard let targetHostID else { return }
+        if !deepLink.sessionId.isEmpty || !deepLink.roomId.isEmpty {
+            pendingNotificationClick = PendingNotificationClick(
+                hostProfileID: targetHostID,
+                deepLink: deepLink
+            )
+        }
+    }
+
+    func consumePendingNotificationClick(id: UUID) {
+        if pendingNotificationClick?.id == id {
+            pendingNotificationClick = nil
         }
     }
 }

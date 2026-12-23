@@ -19,9 +19,17 @@ struct SessionContainerView: View {
                 hostName: appState.activeHost?.name ?? "",
                 reconnectNonce: appState.pairingRevision,
                 store: appState.store,
+                pushManager: appState.pushManager,
+                pendingNotificationClick: appState.pendingNotificationClick,
                 onOpenHostSwitcher: {
                     appState.reloadHosts()
                     isShowingSwitcher = true
+                },
+                onOpenNotificationSettings: {
+                    appState.isShowingNotificationSettings = true
+                },
+                onConsumeNotificationClick: { clickID in
+                    appState.consumePendingNotificationClick(id: clickID)
                 },
                 onPairAgain: { id in
                     appState.presentRepairHost(id)
@@ -81,7 +89,11 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
     let hostName: String
     let reconnectNonce: Int
     let store: KeychainHostStore
+    let pushManager: PushNotificationManager
+    let pendingNotificationClick: PendingNotificationClick?
     let onOpenHostSwitcher: () -> Void
+    let onOpenNotificationSettings: () -> Void
+    let onConsumeNotificationClick: (UUID) -> Void
     let onPairAgain: (UUID) -> Void
     let onStatusChange: (SessionWebViewController.SessionStatus) -> Void
     let onThemeChange: (WebChromeTheme?) -> Void
@@ -101,11 +113,18 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> SessionWebViewController {
-        let controller = SessionWebViewController(hostID: hostID, store: store)
+        let controller = SessionWebViewController(
+            hostID: hostID,
+            store: store,
+            pushManager: pushManager
+        )
         controller.onOpenHostSwitcher = onOpenHostSwitcher
+        controller.onOpenNotificationSettings = onOpenNotificationSettings
+        controller.onConsumeNotificationClick = onConsumeNotificationClick
         controller.onPairAgain = onPairAgain
         controller.onStatusChange = onStatusChange
         controller.onThemeChange = onThemeChange
+        controller.setPendingNotificationClick(pendingNotificationClick)
         return controller
     }
 
@@ -115,6 +134,8 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: SessionWebViewController, context: Context) {
         uiViewController.onOpenHostSwitcher = onOpenHostSwitcher
+        uiViewController.onOpenNotificationSettings = onOpenNotificationSettings
+        uiViewController.onConsumeNotificationClick = onConsumeNotificationClick
         uiViewController.onPairAgain = onPairAgain
         uiViewController.onStatusChange = onStatusChange
         uiViewController.onThemeChange = onThemeChange
@@ -131,5 +152,7 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
         if !hostName.isEmpty {
             uiViewController.updateHostNameIfNeeded(hostName)
         }
+
+        uiViewController.setPendingNotificationClick(pendingNotificationClick)
     }
 }

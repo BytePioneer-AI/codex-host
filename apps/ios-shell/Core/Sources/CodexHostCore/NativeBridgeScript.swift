@@ -2,11 +2,13 @@ import Foundation
 
 public enum NativeBridgeScript {
     public static let messageHandlerName = "codexhostHostSwitcher"
+    public static let notificationsMessageHandlerName = "codexhostNotifications"
 
     /// Generates a document-start script for the main frame that installs:
     /// - `window.__CODEXHOST_NATIVE_SHELL__ = true`
     /// - `window.__codexhostMobileHostSwitcher` and backward-compatible `window.__codexhostAndroidHostSwitcher`
     /// - `window.__codexhostMobileHaptics` (v1)
+    /// - `window.__codexhostMobileNotifications` (v1)
     /// - Optional `window.__codexhostNativeRelayTransport` (v1, Relay v2 or official entry only)
     /// - Optional same-origin/port WebSocket guard complementing host-level `ProxyConfiguration`
     /// - Auth-status 401 observer (for direct sessions) so native shell can refresh expired cookies
@@ -15,7 +17,8 @@ public enum NativeBridgeScript {
         initialHostName: String,
         allowedOrigins: [Origin],
         observeAuthStatus401: Bool = true,
-        enableNativeRelayTransport: Bool = false
+        enableNativeRelayTransport: Bool = false,
+        initialNotificationRegistrationJSON: String? = nil
     ) -> String {
         let encodedHostName = jsonStringLiteral(initialHostName)
         let allowedWsOriginsJson = jsonStringArrayLiteral(
@@ -29,8 +32,13 @@ public enum NativeBridgeScript {
             }
         )
         let handlerName = jsonStringLiteral(messageHandlerName)
+        let notificationsHandlerName = jsonStringLiteral(notificationsMessageHandlerName)
         let observeAuthFlag = observeAuthStatus401 ? "true" : "false"
         let relayTransportSnippet = enableNativeRelayTransport ? makeRelayTransportSnippet() : ""
+        let notificationsSnippet = makeMobileNotificationsSnippet(
+            notificationsHandlerName: notificationsHandlerName,
+            initialRegistrationJSON: initialNotificationRegistrationJSON
+        )
 
         return """
         (function () {
@@ -104,6 +112,8 @@ public enum NativeBridgeScript {
           } catch (_e) {
             window.__codexhostMobileHaptics = hapticsBridge;
           }
+
+        \(notificationsSnippet)
 
         \(relayTransportSnippet)
 
@@ -301,6 +311,161 @@ public enum NativeBridgeScript {
             }
           }
         })();
+        """
+    }
+
+    private static func makeMobileNotificationsSnippet(
+        notificationsHandlerName: String,
+        initialRegistrationJSON: String?
+    ) -> String {
+        let initialRegLiteral: String
+        if let initialRegistrationJSON, !initialRegistrationJSON.isEmpty {
+            initialRegLiteral = "(function(){try{return JSON.parse(\(jsonStringLiteral(initialRegistrationJSON)));}catch(_e){return null;}})()"
+        } else {
+            initialRegLiteral = "null"
+        }
+        return """
+          if (!window.__codexhostMobileNotifications) {
+            var notifHandlerName = \(notificationsHandlerName);
+            var latestRegistration = \(initialRegLiteral);
+            var pendingNotificationClick = null;
+            var registrationListeners = [];
+            var testRequestListeners = [];
+            var notificationClickListeners = [];
+
+            function postNotificationToNative(payload) {
+              try {
+                var handlers = window.webkit && window.webkit.messageHandlers;
+                if (handlers && handlers[notifHandlerName] && typeof handlers[notifHandlerName].postMessage === "function") {
+                  handlers[notifHandlerName].postMessage(payload);
+                }
+              } catch (_e) {}
+            }
+
+            window.__codexhostDispatchNotificationEvent = function (ev) {
+              if (!ev || typeof ev !== "object") return;
+              if (ev.type === "registration") {
+                latestRegistration = ev.payload || null;
+                if (latestRegistration !== null) {
+                  var regSnapshot = registrationListeners.slice();
+                  for (var i = 0; i < regSnapshot.length; i++) {
+                    try { regSnapshot[i](latestRegistration); } catch (_e) {}
+                  }
+                }
+                return;
+              }
+              if (ev.type === "testRequest") {
+                var testPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+                var testSnapshot = testRequestListeners.slice();
+                for (var j = 0; j < testSnapshot.length; j++) {
+                  try { testSnapshot[j](testPayload); } catch (_e) {}
+                }
+                return;
+              }
+              if (ev.type === "notificationClick") {
+                var clickPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+                if (notificationClickListeners.length > 0) {
+                  pendingNotificationClick = null;
+                  var clickSnapshot = notificationClickListeners.slice();
+                  for (var k = 0; k < clickSnapshot.length; k++) {
+                    try { clickSnapshot[k](clickPayload); } catch (_e) {}
+                  }
+                } else {
+                  pendingNotificationClick = clickPayload;
+                }
+              }
+            };
+
+            var notificationsBridge = Object.freeze({
+              version: 1,
+              openSettings: function () {
+                postNotificationToNative({ action: "openSettings" });
+              },
+              onRegistrationChange: function (listener) {
+                if (typeof listener !== "function") {
+                  return function () {};
+                }
+                registrationListeners.push(listener);
+                if (latestRegistration !== null) {
+                  try { listener(latestRegistration); } catch (_e) {}
+                }
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  var idx = registrationListeners.indexOf(listener);
+                  if (idx >= 0) registrationListeners.splice(idx, 1);
+                };
+              },
+              onTestRequest: function (listener) {
+                if (typeof listener !== "function") {
+                  return function () {};
+                }
+                testRequestListeners.push(listener);
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  var idx = testRequestListeners.indexOf(listener);
+                  if (idx >= 0) testRequestListeners.splice(idx, 1);
+                };
+              },
+              reportTestResult: function (result) {
+                var ok = !!(result && result.ok);
+                var sent = result && typeof result.sent === "number" && isFinite(result.sent) ? Math.trunc(result.sent) : 0;
+                var reason = result && typeof result.reason === "string" ? result.reason : "";
+                var payload = { action: "reportTestResult", ok: ok, sent: sent };
+                if (reason) payload.reason = reason;
+                postNotificationToNative(payload);
+              },
+              onNotificationClick: function (listener) {
+                if (typeof listener !== "function") {
+                  return function () {};
+                }
+                notificationClickListeners.push(listener);
+                if (pendingNotificationClick !== null) {
+                  var queued = pendingNotificationClick;
+                  pendingNotificationClick = null;
+                  try { listener(queued); } catch (_e) {}
+                }
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  var idx = notificationClickListeners.indexOf(listener);
+                  if (idx >= 0) notificationClickListeners.splice(idx, 1);
+                };
+              },
+              updateForegroundState: function (state) {
+                if (!state || typeof state !== "object") return;
+                var payload = {
+                  action: "updateForegroundState",
+                  activeSessionId: typeof state.activeSessionId === "string" ? state.activeSessionId : "",
+                  activeRoomId: typeof state.activeRoomId === "string" ? state.activeRoomId : "",
+                  unreadCount: typeof state.unreadCount === "number" && isFinite(state.unreadCount) ? Math.max(0, Math.trunc(state.unreadCount)) : 0,
+                  runningCount: typeof state.runningCount === "number" && isFinite(state.runningCount) ? Math.max(0, Math.trunc(state.runningCount)) : 0,
+                  pendingCount: typeof state.pendingCount === "number" && isFinite(state.pendingCount) ? Math.max(0, Math.trunc(state.pendingCount)) : 0,
+                  phase: typeof state.phase === "string" ? state.phase : "idle",
+                  title: typeof state.title === "string" ? state.title : "",
+                  subtitle: typeof state.subtitle === "string" ? state.subtitle : "",
+                  sessionId: typeof state.sessionId === "string" ? state.sessionId : "",
+                  roomId: typeof state.roomId === "string" ? state.roomId : ""
+                };
+                postNotificationToNative(payload);
+              }
+            });
+
+            try {
+              Object.defineProperty(window, "__codexhostMobileNotifications", {
+                value: notificationsBridge,
+                writable: false,
+                configurable: false,
+                enumerable: true
+              });
+            } catch (_e) {
+              window.__codexhostMobileNotifications = notificationsBridge;
+            }
+          }
         """
     }
 
@@ -540,6 +705,18 @@ public enum NativeBridgeScript {
 
     public static func makeRelayEventDispatchScript(payloadJSON: String) -> String {
         "window.__codexhostDispatchRelayEvent && window.__codexhostDispatchRelayEvent(\(payloadJSON));"
+    }
+
+    public static func makeNotificationRegistrationDispatchScript(payloadJSON: String) -> String {
+        "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"registration\",payload:\(payloadJSON)});"
+    }
+
+    public static func makeNotificationTestRequestDispatchScript(deviceId: String) -> String {
+        "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"testRequest\",payload:{deviceId:\(jsonStringLiteral(deviceId))}});"
+    }
+
+    public static func makeNotificationClickDispatchScript(payloadJSON: String) -> String {
+        "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"notificationClick\",payload:\(payloadJSON)});"
     }
 
     /// Generates a WebKit `WKContentRuleList` JSON blocking third-party subresources while allowing

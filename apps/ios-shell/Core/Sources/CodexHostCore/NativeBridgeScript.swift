@@ -74,12 +74,16 @@ public enum NativeBridgeScript {
             registerMounted: function () {
               postToNative({ action: "registerMounted" });
             },
-            updateSystemBarsTheme: function (backgroundColor, isDark) {
-              postToNative({
+            updateSystemBarsTheme: function (backgroundColor, isDark, themeSource) {
+              var payload = {
                 action: "updateSystemBarsTheme",
                 backgroundColor: typeof backgroundColor === "string" ? backgroundColor : "",
                 isDark: !!isDark
-              });
+              };
+              if (themeSource === "light" || themeSource === "dark" || themeSource === "system") {
+                payload.themeSource = themeSource;
+              }
+              postToNative(payload);
             }
           });
 
@@ -200,17 +204,30 @@ public enum NativeBridgeScript {
               return "";
             }
 
+            function readThemeSource() {
+              var root = document.documentElement;
+              var source = root && root.getAttribute("data-ds-theme-source");
+              if (source === "light" || source === "dark" || source === "system") return source;
+              var dataTheme = root && root.getAttribute("data-theme");
+              if (dataTheme === "light" || dataTheme === "dark") return dataTheme;
+              var body = document.body;
+              if (body && body.hasAttribute("data-ds-dark-theme")) return "dark";
+              return "system";
+            }
+
             function detectDark() {
               var root = document.documentElement;
               var body = document.body;
               if (body && body.hasAttribute("data-ds-dark-theme")) return true;
+              var rootScheme = root && root.style && root.style.colorScheme;
+              if (rootScheme === "dark") return true;
+              if (rootScheme === "light") return false;
               var source = root && root.getAttribute("data-ds-theme-source");
               if (source === "dark") return true;
               if (source === "light") return false;
               var dataTheme = root && root.getAttribute("data-theme");
               if (dataTheme === "dark") return true;
               if (dataTheme === "light") return false;
-              if (body && document.getElementById("root")) return false;
               return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
             }
 
@@ -221,6 +238,8 @@ public enum NativeBridgeScript {
                   var bodyBg = window.getComputedStyle(body).backgroundColor;
                   if (isVisibleColor(bodyBg)) return bodyBg;
                 }
+                var metaColor = readMetaThemeColor();
+                if (metaColor) return metaColor;
                 var root = document.documentElement;
                 if (root) {
                   var rootBg = window.getComputedStyle(root).backgroundColor;
@@ -234,10 +253,11 @@ public enum NativeBridgeScript {
               scheduled = false;
               var color = readBackgroundColor();
               var dark = detectDark();
-              var key = color + "|" + (dark ? "1" : "0");
+              var themeSource = readThemeSource();
+              var key = color + "|" + (dark ? "1" : "0") + "|" + themeSource;
               if (key === lastPayload) return;
               lastPayload = key;
-              bridge.updateSystemBarsTheme(color, dark);
+              bridge.updateSystemBarsTheme(color, dark, themeSource);
             }
 
             function scheduleSync() {

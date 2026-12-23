@@ -219,9 +219,13 @@ final class SessionWebViewController: UIViewController {
     private func setupLayout() {
         webContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(webContainer)
+        // Extend the WebView edge-to-edge into both top and bottom safe areas so
+        // the web app's viewport-fit=cover CSS owns safe-area clearance cleanly
+        // without leaving a dead band below the composer when the keyboard is closed.
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
 
         NSLayoutConstraint.activate([
-            webContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webContainer.topAnchor.constraint(equalTo: view.topAnchor),
             webContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webContainer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
@@ -648,6 +652,7 @@ final class SessionWebViewController: UIViewController {
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.isOpaque = false
         webView.backgroundColor = view.backgroundColor
+        webView.underPageBackgroundColor = view.backgroundColor
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
@@ -781,6 +786,7 @@ final class SessionWebViewController: UIViewController {
         )
         view.backgroundColor = color
         webView?.backgroundColor = color
+        webView?.underPageBackgroundColor = color
         useLightSystemBars = theme.lightSystemBars
         setNeedsStatusBarAppearanceUpdate()
         onThemeChange?(theme)
@@ -858,7 +864,12 @@ extension SessionWebViewController: WKScriptMessageHandler {
         case "updateSystemBarsTheme":
             let rawColor = body["backgroundColor"] as? String
             let isDark = body["isDark"] as? Bool
-            if let theme = WebChromeThemeParser.parse(rawColor: rawColor, darkHint: isDark) {
+            let rawThemeSource = body["themeSource"] as? String
+            if let theme = WebChromeThemeParser.parse(
+                rawColor: rawColor,
+                darkHint: isDark,
+                themeSource: rawThemeSource
+            ) {
                 applyChromeTheme(theme)
             }
         case "authUnauthorized":

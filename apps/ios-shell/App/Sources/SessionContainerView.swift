@@ -41,7 +41,7 @@ struct SessionContainerView: View {
                     chromeTheme = theme
                 }
             )
-            .ignoresSafeArea(.container, edges: .all)
+            .ignoresSafeArea()
         }
         .preferredColorScheme(preferredScheme)
         .sheet(isPresented: $isShowingSwitcher) {
@@ -80,7 +80,14 @@ struct SessionContainerView: View {
 
     private var preferredScheme: ColorScheme? {
         guard let chromeTheme else { return nil }
-        return chromeTheme.lightSystemBars ? .light : .dark
+        switch chromeTheme.themeSource {
+        case .system:
+            return nil
+        case .light:
+            return .light
+        case .dark:
+            return .dark
+        }
     }
 }
 

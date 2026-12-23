@@ -188,17 +188,13 @@ private struct LockScreenLiveActivityView: View {
 
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(style.tintColor)
-                    .frame(width: 7, height: 7)
-
                 Image(systemName: style.symbolName)
-                    .font(.caption.weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(style.tintColor)
 
                 Text(attributes.hostName.isEmpty ? "codexhost" : attributes.hostName)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.72))
+                    .foregroundStyle(Color.white.opacity(0.76))
                     .lineLimit(1)
 
                 Spacer(minLength: 8)
@@ -236,14 +232,6 @@ private struct LockScreenLiveActivityView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(
-                    state.phase == "needs_you" ? style.tintColor.opacity(0.32) : Color.clear,
-                    lineWidth: 1
-                )
-                .padding(1)
-        )
     }
 }
 

@@ -235,14 +235,7 @@ function findReferenceExternalBuild(builds, nowMs) {
   return (
     activeValid.find((build) => APPROVED_EXTERNAL_STATES.has(build.externalBuildState)) ??
     activeValid.find((build) => IN_REVIEW_EXTERNAL_STATES.has(build.externalBuildState)) ??
-    activeValid.find(
-      (build) =>
-        Boolean(build.externalBuildState) &&
-        build.externalBuildState !== "READY_FOR_BETA_SUBMISSION" &&
-        build.externalBuildState !== "EXPIRED" &&
-        build.externalBuildState !== "BETA_REJECTED",
-    ) ??
-    activeValid[0]
+    null
   );
 }
 
@@ -417,6 +410,11 @@ function createAscClient({
         nowSec: Math.floor(nowImpl() / 1000),
       });
       const url = requestPath.startsWith("http") ? requestPath : `${baseUrl}${requestPath}`;
+      if (new URL(url).origin !== new URL(baseUrl).origin) {
+        throw new Error(
+          `Refusing to send App Store Connect credentials to unexpected origin: ${url}`,
+        );
+      }
       const headers = {
         Authorization: `Bearer ${jwt}`,
         Accept: "application/json",
@@ -465,12 +463,23 @@ async function lookupAppId(client, bundleId) {
   return app.id;
 }
 
-async function fetchRecentBuilds(client, appId) {
-  const { body } = await client.request(
-    "GET",
-    `/v1/builds?filter[app]=${encodeURIComponent(appId)}&include=preReleaseVersion,buildBetaDetail&sort=-uploadedDate&limit=20`,
-  );
-  return parseAscBuildsPayload(body);
+async function fetchAllBuilds(client, appId) {
+  const allBuilds = [];
+  const seenUrls = new Set();
+  let nextPath = `/v1/builds?filter[app]=${encodeURIComponent(appId)}&include=preReleaseVersion,buildBetaDetail&sort=-uploadedDate&limit=200`;
+
+  while (nextPath) {
+    if (seenUrls.has(nextPath)) {
+      throw new Error(`Pagination cycle detected while listing App Store Connect builds`);
+    }
+    seenUrls.add(nextPath);
+    const { body } = await client.request("GET", nextPath);
+    allBuilds.push(...parseAscBuildsPayload(body));
+    const rawNext = body?.links?.next;
+    nextPath = typeof rawNext === "string" && rawNext.trim() ? rawNext.trim() : null;
+  }
+
+  return allBuilds;
 }
 
 export async function planTestFlightRun({
@@ -543,7 +552,7 @@ export async function planTestFlightRun({
   });
 
   const appId = await lookupAppId(client, bundleId);
-  const builds = await fetchRecentBuilds(client, appId);
+  const builds = await fetchAllBuilds(client, appId);
   const plan = decideTestFlightPlan({
     trigger,
     packageVersion,
@@ -568,11 +577,11 @@ function buildLocalizedWhatsNew({ marketingVersion, buildNumber, reason }) {
     return [
       [
         "zh-Hans",
-        `TestFlight 例行续期构建（v${marketingVersion} #${buildNumber}），功能与当前公测版本保持一致，自动延续 90 天测试有效期。`,
+        `TestFlight 例行续期构建（v${marketingVersion} #${buildNumber}），用于延续 90 天测试有效期。`,
       ],
       [
         "en-US",
-        `Routine TestFlight renewal build (v${marketingVersion} #${buildNumber}) extending the 90-day beta window with no functional changes.`,
+        `Routine TestFlight renewal build (v${marketingVersion} #${buildNumber}) to extend the 90-day beta window.`,
       ],
     ];
   }
@@ -631,7 +640,7 @@ export async function distributeTestFlightBuild({
 
   while (true) {
     pollAttempt += 1;
-    const builds = await fetchRecentBuilds(client, appId);
+    const builds = await fetchAllBuilds(client, appId);
     const matched = builds.find(
       (build) =>
         build.buildNumber === targetBuildNumber &&
@@ -788,18 +797,16 @@ export async function distributeTestFlightBuild({
   };
 
   let betaDetail = await readBetaDetail();
-  if (attachedGroups.length > 0) {
-    const settleDelayMs = Math.min(pollIntervalMs, 3_000);
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      if (
-        betaDetail.externalBuildState &&
-        !TRANSIENT_EXTERNAL_STATES.has(betaDetail.externalBuildState)
-      ) {
-        break;
-      }
-      await sleepImpl(settleDelayMs);
-      betaDetail = await readBetaDetail();
+  const settleDelayMs = Math.min(pollIntervalMs, 3_000);
+  const settleDeadlineMs = nowImpl() + pollTimeoutMs;
+  while (TRANSIENT_EXTERNAL_STATES.has(betaDetail.externalBuildState)) {
+    if (nowImpl() >= settleDeadlineMs) {
+      throw new Error(
+        `Timed out waiting for externalBuildState to settle for build v${targetVersion} (#${targetBuildNumber}); last state=${betaDetail.externalBuildState}`,
+      );
     }
+    await sleepImpl(settleDelayMs);
+    betaDetail = await readBetaDetail();
   }
   let submittedForReview = false;
 

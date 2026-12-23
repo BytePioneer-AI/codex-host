@@ -347,6 +347,45 @@ describe("decideTestFlightPlan", () => {
       reason: "renewal-due",
       daysUntilExpiration: null,
     });
+
+    const unsubmittedOnlyBuilds = [
+      {
+        id: "b-30",
+        buildNumber: "30",
+        marketingVersion: "0.59.0",
+        processingState: "VALID",
+        expired: false,
+        expirationDate: isoAfterDays(80),
+        usesNonExemptEncryption: false,
+        internalBuildState: "IN_BETA_TESTING",
+        externalBuildState: "READY_FOR_BETA_SUBMISSION",
+      },
+      {
+        id: "b-19",
+        buildNumber: "19",
+        marketingVersion: "0.56.1",
+        processingState: "VALID",
+        expired: true,
+        expirationDate: isoAfterDays(-2),
+        usesNonExemptEncryption: false,
+        internalBuildState: "EXPIRED",
+        externalBuildState: "EXPIRED",
+      },
+    ];
+    const recoveryPlan = decideTestFlightPlan({
+      trigger: "schedule",
+      packageVersion: "0.59.0",
+      runNumber: 5,
+      builds: unsubmittedOnlyBuilds,
+      nowMs: NOW_MS,
+    });
+    expect(recoveryPlan).toMatchObject({
+      shouldUpload: true,
+      marketingVersion: "0.59.0",
+      buildNumber: "31",
+      reason: "renewal-due",
+      daysUntilExpiration: null,
+    });
   });
 
   it("handles workflow_dispatch upload toggle and versionMode choices", () => {
@@ -487,6 +526,100 @@ describe("planTestFlightRun & CLI plan", () => {
     expect(outputText).toContain("build_number=51\n");
     expect(outputText).toContain("reason=not-expiring-soon\n");
     expect(outputText).toContain("days_until_expiration=70\n");
+  });
+
+  it("follows links.next pagination to find approved external builds and max build number beyond page 1", async () => {
+    const page2Url = "https://api.appstoreconnect.apple.com/v1/builds?cursor=page2";
+    const requestedUrls = [];
+    const fetchImpl = async (url) => {
+      requestedUrls.push(url);
+      if (url.includes(`/v1/apps?filter[bundleId]=${encodeURIComponent(DEFAULT_BUNDLE_ID)}`)) {
+        return makeResponse(200, { data: [{ id: "app-paged" }] });
+      }
+      if (url === page2Url) {
+        return makeResponse(
+          200,
+          buildAscBuildsJson([
+            {
+              id: "b-99",
+              buildNumber: "99",
+              marketingVersion: "0.56.1",
+              expirationDate: isoAfterDays(15),
+              externalBuildState: "IN_BETA_TESTING",
+            },
+          ]),
+        );
+      }
+      if (url.includes("/v1/builds?filter[app]=app-paged")) {
+        return makeResponse(200, {
+          ...buildAscBuildsJson([
+            {
+              id: "b-80",
+              buildNumber: "80",
+              marketingVersion: "0.58.0",
+              expirationDate: isoAfterDays(85),
+              externalBuildState: "READY_FOR_BETA_SUBMISSION",
+            },
+          ]),
+          links: { next: page2Url },
+        });
+      }
+      return makeResponse(404, { errors: [{ detail: "unexpected" }] });
+    };
+
+    const plan = await planTestFlightRun({
+      trigger: "schedule",
+      packageVersion: "0.59.0",
+      runNumber: 12,
+      keyId: TEST_KEY_ID,
+      issuerId: TEST_ISSUER_ID,
+      privateKeyPem: EPHEMERAL_EC_PAIR.privateKey,
+      fetchImpl,
+      nowImpl: () => NOW_MS,
+      log: () => {},
+    });
+
+    expect(requestedUrls).toContain(page2Url);
+    expect(plan).toMatchObject({
+      shouldUpload: true,
+      shouldRunMacos: true,
+      marketingVersion: "0.56.1",
+      buildNumber: "100",
+      reason: "renewal-due",
+      daysUntilExpiration: 15,
+    });
+  });
+
+  it("refuses cross-origin pagination links without leaking credentials", async () => {
+    const requestedUrls = [];
+    const fetchImpl = async (url) => {
+      requestedUrls.push(url);
+      if (url.includes(`/v1/apps?filter[bundleId]=${encodeURIComponent(DEFAULT_BUNDLE_ID)}`)) {
+        return makeResponse(200, { data: [{ id: "app-bad-next" }] });
+      }
+      if (url.includes("/v1/builds?filter[app]=app-bad-next")) {
+        return makeResponse(200, {
+          ...buildAscBuildsJson([]),
+          links: { next: "https://evil.example/v1/builds?cursor=page2" },
+        });
+      }
+      return makeResponse(500, {});
+    };
+
+    await expect(
+      planTestFlightRun({
+        trigger: "schedule",
+        packageVersion: "0.59.0",
+        runNumber: 12,
+        keyId: TEST_KEY_ID,
+        issuerId: TEST_ISSUER_ID,
+        privateKeyPem: EPHEMERAL_EC_PAIR.privateKey,
+        fetchImpl,
+        nowImpl: () => NOW_MS,
+        log: () => {},
+      }),
+    ).rejects.toThrow("unexpected origin");
+    expect(requestedUrls.some((url) => url.includes("evil.example"))).toBe(false);
   });
 });
 
@@ -654,7 +787,7 @@ describe("distributeTestFlightBuild", () => {
     ).toBe(true);
   });
 
-  it("skips review submission on review-free renewal (IN_BETA_TESTING) and writes step summary via CLI", async () => {
+  it("skips review submission when build is already IN_BETA_TESTING and writes step summary via CLI", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "ios-tf-dist-"));
     cleanupDirs.push(dir);
     const summaryPath = path.join(dir, "summary.md");
@@ -760,6 +893,11 @@ describe("distributeTestFlightBuild", () => {
       (c) => c.method === "PATCH" && c.path === "/v1/betaBuildLocalizations/loc-zh",
     );
     expect(zhPatch?.body.data.attributes.whatsNew).toContain("例行续期");
+    expect(zhPatch?.body.data.attributes.whatsNew).not.toContain("功能与当前公测版本保持一致");
+    const enPatch = calls.find(
+      (c) => c.method === "PATCH" && c.path === "/v1/betaBuildLocalizations/loc-en",
+    );
+    expect(enPatch?.body.data.attributes.whatsNew).not.toMatch(/no functional changes/i);
 
     const summary = await readFile(summaryPath, "utf8");
     expect(summary).toContain("`0.56.1` (Build `89`)");
@@ -808,4 +946,77 @@ describe("distributeTestFlightBuild", () => {
       expect(sleeps).toEqual([]);
     },
   );
+
+  it("waits on transient externalBuildState even with no external groups and throws on timeout", async () => {
+    const sleeps = [];
+    let currentMs = NOW_MS;
+    const fetchImpl = async (url, init = {}) => {
+      const parsed = new URL(url);
+      const method = init.method ?? "GET";
+      if (method === "GET" && parsed.pathname === "/v1/apps") {
+        return makeResponse(200, { data: [{ id: "app-1" }] });
+      }
+      if (method === "GET" && parsed.pathname === "/v1/builds") {
+        return makeResponse(
+          200,
+          buildAscBuildsJson([
+            {
+              id: "build-stuck",
+              buildNumber: "91",
+              marketingVersion: "0.57.0",
+              processingState: "VALID",
+              usesNonExemptEncryption: false,
+              externalBuildState: "WAITING_FOR_EXPORT_COMPLIANCE",
+            },
+          ]),
+        );
+      }
+      if (method === "GET" && parsed.pathname === "/v1/builds/build-stuck/betaBuildLocalizations") {
+        return makeResponse(200, {
+          data: [
+            { id: "loc-zh", attributes: { locale: "zh-Hans", whatsNew: "" } },
+            { id: "loc-en", attributes: { locale: "en-US", whatsNew: "" } },
+          ],
+        });
+      }
+      if (method === "PATCH" && parsed.pathname.startsWith("/v1/betaBuildLocalizations/")) {
+        return makeResponse(200, { data: { id: "ok" } });
+      }
+      if (method === "GET" && parsed.pathname === "/v1/apps/app-1/betaGroups") {
+        return makeResponse(200, { data: [] });
+      }
+      if (method === "GET" && parsed.pathname === "/v1/builds/build-stuck/buildBetaDetail") {
+        return makeResponse(200, {
+          data: {
+            id: "detail-stuck",
+            attributes: {
+              internalBuildState: "IN_BETA_TESTING",
+              externalBuildState: "WAITING_FOR_EXPORT_COMPLIANCE",
+            },
+          },
+        });
+      }
+      return makeResponse(500, {});
+    };
+
+    await expect(
+      distributeTestFlightBuild({
+        marketingVersion: "0.57.0",
+        buildNumber: "91",
+        keyId: TEST_KEY_ID,
+        issuerId: TEST_ISSUER_ID,
+        privateKeyPem: EPHEMERAL_EC_PAIR.privateKey,
+        fetchImpl,
+        sleepImpl: async (ms) => {
+          sleeps.push(ms);
+          currentMs += ms;
+        },
+        nowImpl: () => currentMs,
+        pollIntervalMs: 1_000,
+        pollTimeoutMs: 2_500,
+        log: () => {},
+      }),
+    ).rejects.toThrow("last state=WAITING_FOR_EXPORT_COMPLIANCE");
+    expect(sleeps).toEqual([1_000, 1_000, 1_000]);
+  });
 });

@@ -24,6 +24,7 @@ import {
   StateDot,
   Toast,
   Tooltip,
+  triggerMobileHapticImpact,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ResponseAnnotationLabels,
@@ -971,7 +972,10 @@ export const InputBar = memo(function InputBar({
   };
   const onStop = (): void => {
     dismissTouchDraftFocus();
-    stop?.();
+    if (stop !== undefined) {
+      triggerMobileHapticImpact("medium");
+      stop();
+    }
   };
   const onPrimary = (): void => {
     if (primaryStops) {
@@ -981,6 +985,7 @@ export const InputBar = memo(function InputBar({
     if (primaryResumes) {
       if (!primaryDisabled) {
         dismissTouchDraftFocus();
+        triggerMobileHapticImpact("light");
         void resumeInterruptedTurn(resumableTurnId).catch((error: unknown) => {
           console.warn("Could not resume interrupted task", error);
           if (shownSessionRef.current !== sessionId) return;
@@ -1014,6 +1019,7 @@ export const InputBar = memo(function InputBar({
     if (keyboard === undefined) return; // absent machine: the button is disabled
     if (!empty && !disabled && !machineBusy && !attachmentReplaceBlocked) {
       dismissTouchDraftFocus();
+      triggerMobileHapticImpact("light");
       keyboard.submit(primarySubmitMode, "click");
     }
   };

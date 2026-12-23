@@ -12,12 +12,14 @@ import type {
   HarnessExecutionPolicy,
   HostThreadSnapshot,
 } from "@codexhost/harness-adapter";
-import { harnessPermissionModeIdSchema } from "@codexhost/shared-contracts";
+import { catalogModelForRef, harnessPermissionModeIdSchema } from "@codexhost/shared-contracts";
 import type { OpenCodeAdapterOptions } from "../opencode-adapter.js";
 import { openCodeCommandCatalog } from "../opencode-adapter.js";
 import {
+  OPENCODE_DEFAULT_VARIANT_ID,
   decodeOpenCodeModelRef,
-  decodeOpenCodeVariant,
+  normalizeStoredOpenCodeThinkingOptionId,
+  resolveOpenCodeVariantSelection,
   type OpenCodeModelCatalogSnapshot,
 } from "../model-catalog.js";
 import { OPENCODE_PERMISSION_MODE_CATALOG } from "../permission-modes.js";
@@ -26,6 +28,8 @@ import { V2Connection } from "./connection.js";
 import { readHistory } from "./history.js";
 import { listV2SessionCandidates, resolveV2SessionCandidate } from "./session-import.js";
 import {
+  V2RequestError,
+  effectiveV2Variant,
   errorResult,
   failure,
   harnessId,
@@ -38,6 +42,9 @@ import { V2Session, v2Capabilities } from "./session.js";
 export class V2Adapter implements HarnessAdapter {
   readonly harnessId = harnessId;
   readonly commandCatalog = openCodeCommandCatalog;
+  readonly normalizeStoredThinkingOptionId: NonNullable<
+    HarnessAdapter["normalizeStoredThinkingOptionId"]
+  > = (id, catalog, model) => normalizeStoredOpenCodeThinkingOptionId(id, catalog, model);
   readonly #connections = new Set<V2Connection>();
   readonly #sessions = new Set<V2Session>();
   #closed = false;
@@ -155,10 +162,10 @@ export class V2Adapter implements HarnessAdapter {
       const models = await this.#catalog(client, input.cwd);
       let info: SessionInfo;
       if (input.kind === "create") {
-        const model = selectedModel(input, models);
+        const selected = selectedModel(input, models);
         info = await client.session.create({
           location: { directory: input.cwd },
-          ...(model ? { model } : {}),
+          ...(selected ? { model: selected.model } : {}),
           permissions: v2Permissions(
             [],
             input.permissionModeId ??
@@ -168,6 +175,13 @@ export class V2Adapter implements HarnessAdapter {
           ),
         });
         created = info.id;
+        if (
+          selected?.selection.kind === "clear" &&
+          effectiveV2Variant(info.model?.variant, selected.entry) !== OPENCODE_DEFAULT_VARIANT_ID
+        ) {
+          await client.session.switchModel({ sessionID: info.id, model: selected.model });
+          info = await client.session.get({ sessionID: info.id });
+        }
       } else {
         const ref = input.kind === "resume" ? input.nativeRef : input.sourceRef;
         info = await client.session.get({ sessionID: ref.nativeSessionId });
@@ -303,18 +317,36 @@ function selectedModel(
 ) {
   const selected = input.model ?? catalog.defaultModel;
   if (!selected) {
-    if (input.thinkingOptionId) throw new Error("Thinking selection requires a Model");
+    if (input.thinkingOptionId)
+      throw new V2RequestError("Thinking selection requires a Model", "invalidRequest");
     return undefined;
   }
-  const entry = catalog.models.find((model) => model.ref.id === selected.id);
-  if (!entry) throw new Error("OpenCode Model is not available");
+  const entry = catalogModelForRef(catalog, selected);
+  if (!entry) throw new V2RequestError("OpenCode Model is not available", "invalidRequest");
   if (input.thinkingOptionId && !entry.supportedThinkingOptionIds?.includes(input.thinkingOptionId))
-    throw new Error("OpenCode Thinking option is not available for this Model");
+    throw new V2RequestError(
+      "OpenCode Thinking option is not available for this Model",
+      "invalidRequest",
+    );
   const model = decodeOpenCodeModelRef(selected, index);
-  const variant = input.thinkingOptionId
-    ? decodeOpenCodeVariant(input.thinkingOptionId)
-    : undefined;
-  return { providerID: model.providerID, id: model.modelID, ...(variant ? { variant } : {}) };
+  let selection: ReturnType<typeof resolveOpenCodeVariantSelection>;
+  try {
+    selection = resolveOpenCodeVariantSelection(input.thinkingOptionId);
+  } catch (error) {
+    throw new V2RequestError(
+      error instanceof Error ? error.message : String(error),
+      "invalidRequest",
+    );
+  }
+  return {
+    entry,
+    selection,
+    model: {
+      providerID: model.providerID,
+      id: model.modelID,
+      ...(selection.kind === "variant" ? { variant: selection.variant } : {}),
+    },
+  };
 }
 
 function historyContent(snapshot: HostThreadSnapshot, identities = true) {

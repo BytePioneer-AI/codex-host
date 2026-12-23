@@ -1,4 +1,14 @@
-/* Styles for dissolve-group modal and member conversation archive controls. */
+/* Styles for rename-group and dissolve-group confirmation modals. */
+
+.renameField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.renameInput {
+  width: 100%;
+}
 
 .deleteBody {
   display: flex;
@@ -8,17 +18,25 @@
 
 .dangerConfirmBtn {
   background: var(--dsw-alias-state-error-primary);
-  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dangerConfirmBtn:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-state-error-primary) 88%,
+      var(--dsw-alias-label-primary)
+    );
+  }
 }
 
 .archiveBox {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-2);
+  padding-top: 12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
 .archiveHeader {
@@ -30,8 +48,9 @@
 }
 
 .archiveHeading {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: var(--dsw-font-xs-strong-13-font-size);
+  line-height: var(--dsw-font-xs-strong-13-line-height);
+  font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
 
@@ -45,20 +64,20 @@
 .quickActionBtn {
   height: 22px;
   padding: 0 6px;
-  border-radius: 6px;
-  font-size: 11.5px;
+  border-radius: var(--dsw-radius-xs);
+  font-size: var(--dsw-font-xxs-12-font-size);
   color: var(--dsw-alias-label-secondary);
 }
 
 .quickActionBtnPrimary {
-  color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-link);
 }
 
 .candidateList {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 280px;
+  max-height: 240px;
   overflow-y: auto;
 }
 
@@ -67,15 +86,16 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 8px;
-  padding: 5px 6px;
-  border-radius: 7px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
-  font-size: 12.5px;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
   color: var(--dsw-alias-label-primary);
 }
 
 .candidateRowSelected {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, transparent);
+  background: var(--dsw-alias-settings-subpanel-fill);
 }
 
 .candidateLabel {
@@ -92,42 +112,21 @@
   flex-shrink: 0;
 }
 
-.badge {
-  flex-shrink: 0;
-  font-size: 11px;
-  line-height: 1.4;
-  padding: 1px 7px;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-
-.badgeNeutral {
-  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 14%, transparent);
-  color: var(--dsw-alias-label-secondary);
-}
-
-.badgeWarn {
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
-  color: var(--dsw-alias-state-warn-label);
-}
-
-.badgeDanger {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
-  color: var(--dsw-alias-state-error-primary);
-}
-
 .remoteHint {
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .archivingStatus {
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   color: var(--dsw-alias-label-secondary);
 }
 
 .errorText {
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
   color: var(--dsw-alias-state-error-primary);
 }
 
@@ -137,6 +136,6 @@
     min-width: 44px;
     height: auto;
     padding: 0 12px;
-    font-size: 13px;
+    font-size: var(--dsw-font-xs-13-font-size);
   }
 }

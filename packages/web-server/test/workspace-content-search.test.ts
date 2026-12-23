@@ -8,7 +8,7 @@ import { WebFileReferences } from "../src/file-references.ts";
 import { RpcRegistry } from "../src/transport.ts";
 import { searchWorkspaceContent } from "../src/workspace-content-search.ts";
 
-test("searchWorkspaceContent finds matches, excludes .git/node_modules/binary/symlinks, and enforces maxResults", async () => {
+test("searchWorkspaceContent finds matches including symlinked files, excludes .git/node_modules/binary, and enforces maxResults", async () => {
   const root = await mkdtemp(join(tmpdir(), "ch-content-search-"));
   const outside = await mkdtemp(join(tmpdir(), "ch-content-outside-"));
   try {
@@ -33,7 +33,7 @@ test("searchWorkspaceContent finds matches, excludes .git/node_modules/binary/sy
       Buffer.from([0x43, 0x00, 0x6f, 0x64, 0x65, 0x78]),
     );
     await writeFile(join(outside, "secret.txt"), "CodexWorkbench outside\n", "utf8");
-    await symlink(join(outside, "secret.txt"), join(root, "src", "linked.txt")).catch(() => {});
+    await symlink(join(outside, "secret.txt"), join(root, "src", "linked.txt"));
 
     const all = await searchWorkspaceContent(root, "CodexWorkbench");
     assert.equal(all.truncated, false);
@@ -43,12 +43,15 @@ test("searchWorkspaceContent finds matches, excludes .git/node_modules/binary/sy
         { path: "src/alpha.ts", line: 2, column: 11 },
         { path: "src/beta.ts", line: 1, column: 16 },
         { path: "src/beta.ts", line: 2, column: 17 },
+        { path: "src/linked.txt", line: 1, column: 1 },
       ],
     );
 
     const sensitive = await searchWorkspaceContent(root, "CodexWorkbench", { caseSensitive: true });
-    assert.equal(sensitive.matches.length, 1);
-    assert.equal(sensitive.matches[0]?.path, "src/alpha.ts");
+    assert.deepEqual(
+      sensitive.matches.map((m) => m.path),
+      ["src/alpha.ts", "src/linked.txt"],
+    );
 
     const capped = await searchWorkspaceContent(root, "CodexWorkbench", { maxResults: 2 });
     assert.equal(capped.matches.length, 2);
@@ -173,4 +176,32 @@ test("long-line previews retain the match and never split a Unicode code point",
     assert.ok(preview.includes("needle"));
     assert.ok(preview.isWellFormed());
   }
+});
+
+test("searchWorkspaceContent follows symlinked directories, prevents symlink cycles, and skips broken symlinks", async (t) => {
+  const outer = await mkdtemp(join(tmpdir(), "ch-content-symlink-dir-"));
+  const root = join(outer, "workspace");
+  const extDir = join(outer, "ext");
+  t.after(() => rm(outer, { recursive: true, force: true }));
+
+  await mkdir(join(root, "src"), { recursive: true });
+  await mkdir(join(extDir, "nested"), { recursive: true });
+  await writeFile(join(root, "src", "local.ts"), "const marker = 'SymlinkNeedle';\n", "utf8");
+  await writeFile(
+    join(extDir, "nested", "external.ts"),
+    "export const hit = 'SymlinkNeedle';\n",
+    "utf8",
+  );
+
+  await symlink(extDir, join(root, "linked-dir"));
+  await symlink(extDir, join(extDir, "loop-self"));
+  await symlink(root, join(root, "loop-root"));
+  await symlink(join(outer, "missing.txt"), join(root, "broken.txt"));
+
+  const result = await searchWorkspaceContent(root, "SymlinkNeedle");
+  assert.equal(result.truncated, false);
+  assert.deepEqual(
+    result.matches.map((m) => m.path),
+    ["src/local.ts", "linked-dir/nested/external.ts"],
+  );
 });

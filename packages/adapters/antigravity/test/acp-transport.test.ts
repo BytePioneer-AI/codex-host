@@ -34,6 +34,7 @@ const send = (value, written) => process.stdout.write(JSON.stringify({jsonrpc:'2
 const result = (id, value) => send({id, result:value});
 const update = (update, sessionId='native', written) => send({method:'session/update',params:{sessionId,update}}, written);
 let promptId;
+const parkedPromptIds = [];
 let orphanPid;
 const replies={};
 if (scenario === 'wait-term' || scenario === 'orphan-hang') setInterval(() => {}, 1000);
@@ -107,6 +108,33 @@ readline.createInterface({input:process.stdin}).on('line', (line) => {
       }
       return;
     }
+    if (scenario === 'park-prompt') {
+      update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'before-park'}});
+      return;
+    }
+    if (scenario === 'park-replace') {
+      const text = req.params.prompt[0]?.text ?? '';
+      if (previousPromptId !== undefined) {
+        result(previousPromptId,{stopReason:'end_turn',usage:{inputTokens:10,outputTokens:5,totalTokens:15}});
+      }
+      update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:req.id + ':' + text}});
+      if (text === 'finish') {
+        setTimeout(() => result(req.id,{stopReason:'end_turn',usage:{inputTokens:20,outputTokens:8,totalTokens:28}}), 20);
+      }
+      return;
+    }
+    if (scenario === 'park-multi') {
+      const text = req.params.prompt[0]?.text ?? '';
+      parkedPromptIds.push(req.id);
+      update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:req.id + ':' + text}});
+      if (text === 'finish') {
+        for (const id of parkedPromptIds.splice(0, parkedPromptIds.length - 1)) {
+          result(id,{stopReason:'end_turn'});
+        }
+        setTimeout(() => result(req.id,{stopReason:'end_turn',usage:{totalTokens:30}}), 20);
+      }
+      return;
+    }
     if (scenario === 'exit-prompt') return setTimeout(() => process.exit(8), 10);
     if (scenario === 'stall-prompt' || scenario === 'close-stalled') return;
     if (scenario === 'same-write-permission') {
@@ -155,6 +183,17 @@ readline.createInterface({input:process.stdin}).on('line', (line) => {
   }
   if (req.method === 'antigravity/idle-notify' && !req.id) {
     return update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'background note'}});
+  }
+  if (req.method === 'antigravity/finish-prompt' && !req.id) {
+    return result(promptId,{stopReason:'end_turn'});
+  }
+  if (req.method === 'antigravity/wake-interactions' && !req.id) {
+    send({id:'wake-permission',method:'session/request_permission',params:{sessionId:'native',toolCall:{toolCallId:'wake-cmd',name:'run_command',kind:'execute',args:{command:'echo wake'}},options:[{optionId:'allow',name:'Allow',kind:'allow_once'}]}});
+    send({id:'wake-question',method:'elicitation/create',params:{sessionId:'native',toolCallId:'wake-ask',mode:'form',message:'Continue wake?',requestedSchema:{type:'object',properties:{confirm:{type:'string',title:'Confirm'}}}}});
+    return;
+  }
+  if (req.method === 'antigravity/crash' && !req.id) {
+    return process.exit(7);
   }
 });
 `,
@@ -838,5 +877,308 @@ describe("native ACP stdio transport", () => {
     );
     await stalled.close();
     await pending;
+  });
+  it("routes updates to the session handler after parkActivePrompt() without triggering the parked handler", async () => {
+    const value = transport("park-prompt");
+    await open(value);
+    expect(value.parkActivePrompt()).toBe(false);
+    expect(value.hasParkedPrompt()).toBe(false);
+
+    const promptEvents: AntigravityAcpEvent[] = [];
+    const sessionEvents: AntigravityAcpEvent[] = [];
+    const onResponse = vi.fn();
+    value.setSessionEventHandler((event) => sessionEvents.push(event));
+
+    const pending = value.prompt([{ type: "text", text: "wait" }], {
+      ...handler(promptEvents),
+      onResponse,
+    });
+    await vi.waitFor(() =>
+      expect(promptEvents).toContainEqual({ type: "agent.text", text: "before-park" }),
+    );
+
+    expect(value.parkActivePrompt()).toBe(true);
+    expect(value.hasParkedPrompt()).toBe(true);
+    expect(value.parkActivePrompt()).toBe(false);
+
+    const child = fixture.children.at(-1);
+    child?.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", method: "antigravity/idle-notify", params: {} }) + "\n",
+    );
+    await vi.waitFor(() =>
+      expect(sessionEvents).toContainEqual({ type: "agent.text", text: "background note" }),
+    );
+    expect(promptEvents).toEqual([{ type: "agent.text", text: "before-park" }]);
+    expect(onResponse).not.toHaveBeenCalled();
+
+    await value.close();
+    await expect(pending).rejects.toMatchObject({ kind: "unavailable" });
+    expect(value.hasParkedPrompt()).toBe(false);
+    expect(value.parkActivePrompt()).toBe(false);
+  });
+  it("allows a concurrent prompt to supersede a parked prompt without cross-turn leakage", async () => {
+    const value = transport("park-replace");
+    await open(value);
+
+    const turn1Events: AntigravityAcpEvent[] = [];
+    const turn2Events: AntigravityAcpEvent[] = [];
+    const onResponse1 = vi.fn();
+    const onResponse2 = vi.fn();
+
+    const first = value.prompt([{ type: "text", text: "turn-1" }], {
+      ...handler(turn1Events),
+      onResponse: onResponse1,
+    });
+    await vi.waitFor(() => expect(turn1Events).toHaveLength(1));
+    const firstChunk = turn1Events[0];
+    expect(firstChunk).toEqual({
+      type: "agent.text",
+      text: expect.stringMatching(/^\d+:turn-1$/),
+    });
+    const firstWireId = (
+      firstChunk as Extract<AntigravityAcpEvent, { type: "agent.text" }>
+    ).text.split(":")[0];
+
+    expect(value.parkActivePrompt()).toBe(true);
+    expect(value.hasParkedPrompt()).toBe(true);
+
+    const second = value.prompt([{ type: "text", text: "finish" }], {
+      ...handler(turn2Events),
+      onResponse: onResponse2,
+    });
+    const firstResult = await first;
+    expect(firstResult).toMatchObject({ stopReason: "end_turn", usage: { totalTokens: 15 } });
+    await vi.waitFor(() => expect(value.hasParkedPrompt()).toBe(false));
+    expect(onResponse1).not.toHaveBeenCalled();
+
+    const secondResult = await second;
+    expect(secondResult).toMatchObject({ stopReason: "end_turn", usage: { totalTokens: 28 } });
+    expect(onResponse2).toHaveBeenCalledTimes(1);
+    expect(turn2Events).toHaveLength(1);
+    const secondChunk = turn2Events[0] as Extract<AntigravityAcpEvent, { type: "agent.text" }>;
+    expect(secondChunk.text).toMatch(/^\d+:finish$/);
+    expect(secondChunk.text.split(":")[0]).not.toBe(firstWireId);
+    expect(turn1Events).toEqual([firstChunk]);
+  });
+  it("tracks multiple consecutive parked prompts and clears hasParkedPrompt() once all settle", async () => {
+    const value = transport("park-multi");
+    await open(value);
+
+    const turn1Events: AntigravityAcpEvent[] = [];
+    const turn2Events: AntigravityAcpEvent[] = [];
+    const turn3Events: AntigravityAcpEvent[] = [];
+    const onResponse1 = vi.fn();
+    const onResponse2 = vi.fn();
+    const onResponse3 = vi.fn();
+
+    const first = value.prompt([{ type: "text", text: "turn-1" }], {
+      ...handler(turn1Events),
+      onResponse: onResponse1,
+    });
+    await vi.waitFor(() => expect(turn1Events).toHaveLength(1));
+    expect(value.parkActivePrompt()).toBe(true);
+    expect(value.hasParkedPrompt()).toBe(true);
+
+    const second = value.prompt([{ type: "text", text: "turn-2" }], {
+      ...handler(turn2Events),
+      onResponse: onResponse2,
+    });
+    await vi.waitFor(() => expect(turn2Events).toHaveLength(1));
+    expect(value.parkActivePrompt()).toBe(true);
+    expect(value.hasParkedPrompt()).toBe(true);
+
+    const third = value.prompt([{ type: "text", text: "finish" }], {
+      ...handler(turn3Events),
+      onResponse: onResponse3,
+    });
+    const [r1, r2, r3] = await Promise.all([first, second, third]);
+    expect(r1.stopReason).toBe("end_turn");
+    expect(r2.stopReason).toBe("end_turn");
+    expect(r3).toMatchObject({ stopReason: "end_turn", usage: { totalTokens: 30 } });
+    expect(value.hasParkedPrompt()).toBe(false);
+    expect(onResponse1).not.toHaveBeenCalled();
+    expect(onResponse2).not.toHaveBeenCalled();
+    expect(onResponse3).toHaveBeenCalledTimes(1);
+    expect(turn3Events).toEqual([
+      { type: "agent.text", text: expect.stringMatching(/^\d+:finish$/) },
+    ]);
+  });
+  it("silently clears a parked prompt when it completes naturally without invoking onResponse", async () => {
+    const onParkedPromptSettled = vi.fn();
+    const value = transport("park-prompt", { onParkedPromptSettled });
+    await open(value);
+
+    const promptEvents: AntigravityAcpEvent[] = [];
+    const onResponse = vi.fn();
+    const pending = value.prompt([{ type: "text", text: "timer" }], {
+      ...handler(promptEvents),
+      onResponse,
+    });
+    await vi.waitFor(() =>
+      expect(promptEvents).toContainEqual({ type: "agent.text", text: "before-park" }),
+    );
+    expect(value.parkActivePrompt()).toBe(true);
+    expect(value.hasParkedPrompt()).toBe(true);
+
+    const child = fixture.children.at(-1);
+    child?.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", method: "antigravity/finish-prompt", params: {} }) + "\n",
+    );
+
+    await expect(pending).resolves.toEqual({ stopReason: "end_turn" });
+    await vi.waitFor(() => expect(value.hasParkedPrompt()).toBe(false));
+    expect(onResponse).not.toHaveBeenCalled();
+    expect(onParkedPromptSettled).toHaveBeenCalledTimes(1);
+  });
+  it("routes post-park wake permission and elicitation callbacks to the session handler", async () => {
+    const value = transport("park-prompt");
+    await open(value);
+
+    const promptEvents: AntigravityAcpEvent[] = [];
+    const promptPermission = vi.fn<AntigravityActivePromptHandler["onPermission"]>(async () => ({
+      outcome: { outcome: "cancelled" as const },
+    }));
+    const promptElicitation = vi.fn<AntigravityActivePromptHandler["onElicitation"]>(async () => ({
+      action: "cancel" as const,
+    }));
+    const sessionPermission = vi.fn<AntigravityActivePromptHandler["onPermission"]>(async () => ({
+      outcome: { outcome: "selected" as const, optionId: "allow" },
+    }));
+    const sessionElicitation = vi.fn<AntigravityActivePromptHandler["onElicitation"]>(async () => ({
+      action: "accept" as const,
+      content: { confirm: "yes" },
+    }));
+    value.setSessionInteractionHandler({
+      onPermission: sessionPermission,
+      onElicitation: sessionElicitation,
+    });
+
+    const pending = value.prompt([{ type: "text", text: "timer" }], {
+      ...handler(promptEvents),
+      onPermission: promptPermission,
+      onElicitation: promptElicitation,
+    });
+    await vi.waitFor(() =>
+      expect(promptEvents).toContainEqual({ type: "agent.text", text: "before-park" }),
+    );
+    expect(value.parkActivePrompt()).toBe(true);
+
+    const child = fixture.children.at(-1);
+    child?.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", method: "antigravity/wake-interactions", params: {} }) +
+        "\n",
+    );
+
+    await vi.waitFor(() => {
+      expect(sessionPermission).toHaveBeenCalledOnce();
+      expect(sessionElicitation).toHaveBeenCalledOnce();
+    });
+    expect(promptPermission).not.toHaveBeenCalled();
+    expect(promptElicitation).not.toHaveBeenCalled();
+    await vi.waitFor(async () =>
+      expect(await replies(value)).toMatchObject({
+        "wake-permission": { outcome: { outcome: "selected", optionId: "allow" } },
+        "wake-question": { action: "accept", content: { confirm: "yes" } },
+      }),
+    );
+
+    await value.close();
+    await expect(pending).rejects.toMatchObject({ kind: "unavailable" });
+  });
+  it.each(["close", "closeSession", "fault"] as const)(
+    "cleans parked prompts on %s without unhandled promise rejections or idle settle notification",
+    async (ending) => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const onFault = vi.fn();
+        const onParkedPromptSettled = vi.fn();
+        const value = transport("park-prompt", { onFault, onParkedPromptSettled });
+        await open(value);
+
+        const promptEvents: AntigravityAcpEvent[] = [];
+        const onResponse = vi.fn();
+        // Deliberately leave the parked prompt promise without a caller-side .catch().
+        void value.prompt([{ type: "text", text: "wait" }], {
+          ...handler(promptEvents),
+          onResponse,
+        });
+        await vi.waitFor(() =>
+          expect(promptEvents).toContainEqual({ type: "agent.text", text: "before-park" }),
+        );
+        expect(value.parkActivePrompt()).toBe(true);
+        expect(value.hasParkedPrompt()).toBe(true);
+
+        if (ending === "close") {
+          await value.close();
+        } else if (ending === "closeSession") {
+          await value.closeSession();
+        } else {
+          const child = fixture.children.at(-1);
+          child?.stdin.write(
+            JSON.stringify({ jsonrpc: "2.0", method: "antigravity/crash", params: {} }) + "\n",
+          );
+          await vi.waitFor(() => expect(onFault).toHaveBeenCalledOnce());
+        }
+
+        expect(value.hasParkedPrompt()).toBe(false);
+        expect(onResponse).not.toHaveBeenCalled();
+        expect(onParkedPromptSettled).not.toHaveBeenCalled();
+        await delay(30);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
+  it("does not invoke onParkedPromptSettled when park-replace resolves the older prompt under an active prompt", async () => {
+    const onParkedPromptSettled = vi.fn();
+    const value = transport("park-replace", { onParkedPromptSettled });
+    await open(value);
+
+    const turn1Events: AntigravityAcpEvent[] = [];
+    const turn2Events: AntigravityAcpEvent[] = [];
+    const first = value.prompt([{ type: "text", text: "turn-1" }], handler(turn1Events));
+    await vi.waitFor(() => expect(turn1Events).toHaveLength(1));
+    expect(value.parkActivePrompt()).toBe(true);
+
+    const second = value.prompt([{ type: "text", text: "finish" }], handler(turn2Events));
+    await Promise.all([first, second]);
+    expect(value.hasParkedPrompt()).toBe(false);
+    expect(onParkedPromptSettled).not.toHaveBeenCalled();
+  });
+  it("binds wire IDs to their originating chain when parked synchronously before write flush", async () => {
+    const value = transport("park-replace");
+    await open(value);
+
+    const turn1Events: AntigravityAcpEvent[] = [];
+    const turn2Events: AntigravityAcpEvent[] = [];
+    const onResponse1 = vi.fn();
+    const onResponse2 = vi.fn();
+
+    const first = value.prompt([{ type: "text", text: "turn-1" }], {
+      ...handler(turn1Events),
+      onResponse: onResponse1,
+    });
+    expect(value.parkActivePrompt()).toBe(true);
+    const second = value.prompt([{ type: "text", text: "finish" }], {
+      ...handler(turn2Events),
+      onResponse: onResponse2,
+    });
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult).toMatchObject({ stopReason: "end_turn", usage: { totalTokens: 15 } });
+    expect(secondResult).toMatchObject({ stopReason: "end_turn", usage: { totalTokens: 28 } });
+    expect(value.hasParkedPrompt()).toBe(false);
+    expect(onResponse1).not.toHaveBeenCalled();
+    expect(onResponse2).toHaveBeenCalledTimes(1);
+    expect(turn1Events).toEqual([]);
+    expect(turn2Events).toContainEqual({
+      type: "agent.text",
+      text: expect.stringMatching(/^\d+:finish$/),
+    });
   });
 });

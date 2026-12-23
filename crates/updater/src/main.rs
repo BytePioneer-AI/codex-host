@@ -16,11 +16,13 @@ mod windows_install;
 
 use std::env;
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use codexhost_platform::{PlatformError, process_snapshot_with_recorded_executable};
 use codexhost_platform::{process_executable_path, process_exists, same_observed_executable_with};
 
 use install::install;
@@ -30,6 +32,7 @@ use status::Rollback;
 use status::{RecoveryOutcomes, ServiceRecovery, write_status};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(180);
+const OWNERSHIP_TIMEOUT: Duration = Duration::from_secs(10);
 const UPDATER_LOG_FILE: &str = "updater.log";
 fn same_executable(left: &Path, right: &Path) -> bool {
     let normalize = |path: &Path| {
@@ -51,18 +54,71 @@ fn matches_wait_executable(
     same_observed_executable_with(expected, observed, allow_linux_deleted_suffix)
 }
 
+struct ObservedWaitExecutable {
+    path: PathBuf,
+    recorded_unlinked: bool,
+}
+
+fn resolve_wait_executable(wait_pid: u32) -> Result<ObservedWaitExecutable, Box<dyn Error>> {
+    match process_executable_path(wait_pid) {
+        Ok(path) => Ok(ObservedWaitExecutable {
+            path,
+            recorded_unlinked: false,
+        }),
+        #[cfg(target_os = "macos")]
+        Err(error @ PlatformError::NotFound(_)) => {
+            // On macOS, an in-place package replacement unlinks the running Launcher's
+            // inode so proc_pidpath fails with ENOENT while the process is still alive.
+            // process_snapshot_with_recorded_executable reads KERN_PROCARGS2 only when
+            // proc_pidpath reports ENOENT and the start time stays stable, but that path
+            // lives on the target's writable user stack; callers MUST independently
+            // prove lock ownership via active-update-v1.lock before accepting it.
+            let recorded =
+                process_snapshot_with_recorded_executable(wait_pid).map_err(|_| error)?;
+            Ok(ObservedWaitExecutable {
+                path: recorded.executable,
+                recorded_unlinked: true,
+            })
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn wait_for_launcher_exit(request: &UpdateRequest) -> Result<(), Box<dyn Error>> {
+    wait_for_launcher_exit_with_ownership_timeout(request, OWNERSHIP_TIMEOUT)
+}
+
+fn wait_for_launcher_exit_with_ownership_timeout(
+    request: &UpdateRequest,
+    ownership_timeout: Duration,
+) -> Result<(), Box<dyn Error>> {
     if !process_exists(request.wait_pid) {
         return Err("Launcher exited before the background Updater started".into());
     }
-    let actual = process_executable_path(request.wait_pid)?;
-    if !matches_wait_executable(&request.wait_executable, &actual, cfg!(target_os = "linux"))? {
+    let observed = resolve_wait_executable(request.wait_pid)?;
+    if !matches_wait_executable(
+        &request.wait_executable,
+        &observed.path,
+        cfg!(target_os = "linux"),
+    )? {
         return Err(format!(
             "refusing update because PID {} is not the expected Launcher",
             request.wait_pid
         )
         .into());
     }
+    let ownership_confirmed = if observed.recorded_unlinked {
+        // KERN_PROCARGS2 is user-writable, so require the private active-update-v1.lock
+        // to be transferred to this Updater PID for this exact status_path before
+        // acknowledging handoff.
+        handoff::wait_for_ownership(&request.status_path, ownership_timeout)?;
+        if !process_exists(request.wait_pid) {
+            return Err("Launcher exited before the background Updater started".into());
+        }
+        true
+    } else {
+        false
+    };
     // This is the handoff acknowledgement: the owner must remain alive until
     // its identity has been checked, not merely until this process was spawned.
     write_status(
@@ -73,7 +129,10 @@ fn wait_for_launcher_exit(request: &UpdateRequest) -> Result<(), Box<dyn Error>>
         &RecoveryOutcomes::default(),
     )?;
     if request.service_managed {
-        return handoff::wait_for_ownership(&request.status_path, Duration::from_secs(10));
+        if ownership_confirmed {
+            return Ok(());
+        }
+        return handoff::wait_for_ownership(&request.status_path, ownership_timeout);
     }
     let started = Instant::now();
     while process_exists(request.wait_pid) {
@@ -387,6 +446,231 @@ mod tests {
         assert!(error.to_string().contains("not the expected Launcher"));
         assert_eq!(std::fs::read_to_string(status_path).unwrap(), "prepared");
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_unlinked_launcher_handoff_requires_matching_recorded_path_and_lock_ownership() {
+        use std::fs;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::path::PathBuf;
+        use std::process::{Child, Command, Stdio};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        use super::wait_for_launcher_exit_with_ownership_timeout;
+
+        const TEST: &str = "tests::macos_unlinked_launcher_handoff_requires_matching_recorded_path_and_lock_ownership";
+        const HELPER: &str = "CODEXHOST_TEST_MACOS_UNLINKED_LAUNCHER";
+        const READY: &str = "codexhost-unlinked-launcher-ready";
+
+        if std::env::var_os(HELPER).is_some() {
+            println!("{READY}");
+            std::io::stdout().flush().expect("flush readiness");
+            let _ = std::io::stdin().read_to_end(&mut Vec::new());
+            return;
+        }
+
+        struct Fixture {
+            child: Option<Child>,
+            root: PathBuf,
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                if let Some(child) = self.child.as_mut() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                let _ = fs::remove_dir_all(&self.root);
+            }
+        }
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "codexhost-macos-unlinked-handoff-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut fixture = Fixture {
+            child: None,
+            root: root.canonicalize().unwrap(),
+        };
+
+        let package_dir = fixture.root.join("pkg");
+        let launcher = package_dir.join("bin/codexhost");
+        let other_launcher = fixture.root.join("other-codexhost");
+        let state_dir = fixture.root.join("updates");
+        let op_dir = state_dir.join("update-1.2.3-fixture");
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        fs::create_dir_all(&op_dir).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &launcher).unwrap();
+        fs::write(&other_launcher, b"other").unwrap();
+
+        let child = fixture.child.insert(
+            Command::new(&launcher)
+                .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+                .env(HELPER, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let ready = BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.ends_with(READY));
+        assert!(ready, "unlinked launcher fixture never became ready");
+        let wait_pid = child.id();
+
+        // Simulate in-place npm package replacement: atomically move the old package
+        // directory aside, remove it, and install a new directory tree at the same path.
+        let displaced = fixture.root.join(".pkg-old");
+        fs::rename(&package_dir, &displaced).unwrap();
+        fs::remove_dir_all(&displaced).unwrap();
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        fs::write(&launcher, b"replaced-codexhost").unwrap();
+        assert!(
+            codexhost_platform::process_executable_path(wait_pid).is_err(),
+            "proc_pidpath must fail with ENOENT after package directory replacement"
+        );
+        let launcher_alias = fixture.root.join("codexhost-link");
+        std::os::unix::fs::symlink(&launcher, &launcher_alias).unwrap();
+
+        let status_path = op_dir.join("status-v1.json");
+        let lock_path = state_dir.join("active-update-v1.lock");
+        let make_request = |wait_executable: PathBuf, service_managed: bool| UpdateRequest {
+            schema_version: 1,
+            version: "1.2.3".into(),
+            wait_pid,
+            wait_executable: wait_executable.clone(),
+            runtime_descriptor_path: fixture.root.join("runtime.json"),
+            restart_target: Default::default(),
+            restart_desktop_shell: false,
+            data_directory: Some(fixture.root.join("data")),
+            service_managed,
+            status_path: status_path.clone(),
+            installation: Installation::Npm(NpmInstallation {
+                node_path: wait_executable.clone(),
+                npm_cli_path: wait_executable.clone(),
+                npm_launcher_path: wait_executable,
+                npm_package_root: fixture.root.clone(),
+                npm_config_sha256: None,
+            }),
+        };
+
+        // 1. Wrong expected executable must be rejected even with a transferred lock.
+        fs::write(&status_path, "prepared").unwrap();
+        fs::write(
+            &lock_path,
+            serde_json::to_vec(&serde_json::json!({
+                "ownerPid": std::process::id(),
+                "statusPath": status_path,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let wrong_exe_err = wait_for_launcher_exit_with_ownership_timeout(
+            &make_request(other_launcher, true),
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(
+            wrong_exe_err
+                .to_string()
+                .contains("not the expected Launcher"),
+            "unexpected error: {wrong_exe_err}"
+        );
+        assert_eq!(fs::read_to_string(&status_path).unwrap(), "prepared");
+
+        // 2. Matching recorded path WITHOUT lock transferred to this Updater PID must be
+        // rejected before writing waiting-for-exit (guards against KERN_PROCARGS2 spoofing).
+        fs::remove_file(&lock_path).unwrap();
+        let missing_lock_err = wait_for_launcher_exit_with_ownership_timeout(
+            &make_request(launcher.clone(), true),
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(
+            missing_lock_err.to_string().contains("timeout"),
+            "expected lock timeout without ownership transfer, got: {missing_lock_err}"
+        );
+        assert_eq!(fs::read_to_string(&status_path).unwrap(), "prepared");
+
+        // Lock pointing to another operation must also be rejected before acknowledgement.
+        let other_status = op_dir.join("other-status-v1.json");
+        fs::write(&other_status, "prepared").unwrap();
+        fs::write(
+            &lock_path,
+            serde_json::to_vec(&serde_json::json!({
+                "ownerPid": std::process::id(),
+                "statusPath": other_status,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let wrong_op_err = wait_for_launcher_exit_with_ownership_timeout(
+            &make_request(launcher.clone(), true),
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(
+            wrong_op_err
+                .to_string()
+                .contains("different update operation"),
+            "unexpected error: {wrong_op_err}"
+        );
+        assert_eq!(fs::read_to_string(&status_path).unwrap(), "prepared");
+
+        // 3. Matching recorded path (direct or via symlink) WITH transferred lock ownership
+        // succeeds and writes waiting-for-exit.
+        fs::write(
+            &lock_path,
+            serde_json::to_vec(&serde_json::json!({
+                "ownerPid": std::process::id(),
+                "statusPath": status_path,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        for expected in [launcher.clone(), launcher_alias] {
+            fs::write(&status_path, "prepared").unwrap();
+            wait_for_launcher_exit_with_ownership_timeout(
+                &make_request(expected, true),
+                Duration::from_millis(50),
+            )
+            .expect("unlinked macOS service-managed launcher with transferred lock must succeed");
+            let status: serde_json::Value =
+                serde_json::from_slice(&fs::read(&status_path).unwrap()).unwrap();
+            assert_eq!(status["phase"], "waiting-for-exit");
+        }
+
+        // 4. Non-service-managed unlinked launcher also succeeds once lock is transferred and exits cleanly.
+        fs::write(&status_path, "prepared").unwrap();
+        let watcher_status = status_path.clone();
+        let mut child_for_exit = fixture.child.take().unwrap();
+        let killer = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if let Ok(text) = fs::read_to_string(&watcher_status)
+                    && text.contains("waiting-for-exit")
+                {
+                    let _ = child_for_exit.kill();
+                    let _ = child_for_exit.wait();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child_for_exit.kill();
+            let _ = child_for_exit.wait();
+        });
+        wait_for_launcher_exit_with_ownership_timeout(
+            &make_request(launcher, false),
+            Duration::from_millis(50),
+        )
+        .expect("unlinked macOS non-service launcher must complete exit wait cleanly");
+        killer.join().unwrap();
     }
 
     #[cfg(unix)]

@@ -9,10 +9,16 @@ import {
   Globe,
   Server,
   Shield,
-  SlidersHorizontal,
   Wifi,
 } from "lucide-react";
-import { Button, DisclosureRow, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  Menu,
+  SettingsGroup,
+  SettingsRow,
+  Tag,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
   WebAccessState,
@@ -141,7 +147,7 @@ export function ConnectionCard({
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
   const [extrasOpen, setExtrasOpen] = useState(false);
   const group = useId();
-  const methodHeadingId = useId();
+  const extrasPanelId = useId();
   const choices = addresses.filter((entry) =>
     entry.kind === "relay" ? method === relayMethod : entry.kind === method,
   );
@@ -279,7 +285,7 @@ export function ConnectionCard({
         <span className={css.routeText}>
           <span className={css.routeTitle}>
             <span>{t(LABEL[kind])}</span>
-            {active && <span className={css.activeBadge}>{t("connectDevices.relay.inUse")}</span>}
+            {active && <Tag tone="success">{t("connectDevices.relay.inUse")}</Tag>}
           </span>
           {(kind === "lan" ||
             kind === "tailscale-https" ||
@@ -294,7 +300,12 @@ export function ConnectionCard({
     const checked = method === kind;
     const active = routeActive(kind);
     return (
-      <label key={kind} className={css.route} data-connect-route={kind}>
+      <label
+        key={kind}
+        className={css.extraRoute}
+        data-connect-route={kind}
+        data-selected={checked}
+      >
         <input
           type="radio"
           name={group}
@@ -305,7 +316,7 @@ export function ConnectionCard({
         <span className={css.routeText}>
           <span className={css.routeTitle}>
             <span>{t(LABEL[kind])}</span>
-            {active && <span className={css.activeBadge}>{t("connectDevices.relay.inUse")}</span>}
+            {active && <Tag tone="success">{t("connectDevices.relay.inUse")}</Tag>}
             <span className={css.routeAddress}>{routeHost(kind)}</span>
           </span>
         </span>
@@ -315,18 +326,18 @@ export function ConnectionCard({
 
   const addressBlock =
     selected !== undefined || (relayV2Connected && link !== undefined) ? (
-      <div className={css.addressBlock}>
+      <div className={css.stackSm}>
         {ready && !isRelay(method) && hint === undefined && (
           <p className={css.ready}>
             <CheckCircle2 size={15} strokeWidth={1.7} />
             <span>{t("connectDevices.readyHint")}</span>
           </p>
         )}
-        <div className={css.addressRow}>
+        <div className={css.actions}>
           {relayV2Connected && link !== undefined ? (
             <a
               aria-label={t("connectDevices.relay.openLink")}
-              className={`${css.input} ${css.relayAccessLink}`}
+              className={`${settingsControlStyles.input} ${css.addressInput} ${css.relayAccessLink}`}
               href={link}
               target="_blank"
               rel="noreferrer"
@@ -350,14 +361,24 @@ export function ConnectionCard({
                 <button
                   aria-label={t("connectDevices.address")}
                   type="button"
-                  className={`${css.input} ${css.addressTrigger}`}
+                  className={`${settingsControlStyles.trigger} ${css.addressTrigger}`}
                   disabled={busy}
                   aria-haspopup="menu"
                   aria-expanded={addressMenu}
                   onClick={() => setAddressMenu(!addressMenu)}
                 >
-                  <span>{new URL(selected.url).host}</span>
-                  <ChevronDown size={14} strokeWidth={1.7} />
+                  <span className={settingsControlStyles.triggerLabel}>
+                    {new URL(selected.url).host}
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    strokeWidth={1.7}
+                    className={
+                      addressMenu
+                        ? settingsControlStyles.chevronOpen
+                        : settingsControlStyles.chevron
+                    }
+                  />
                 </button>
               }
               items={choices.map((entry) => ({
@@ -373,7 +394,7 @@ export function ConnectionCard({
           ) : selected !== undefined ? (
             <input
               aria-label={t("connectDevices.address")}
-              className={css.input}
+              className={`${settingsControlStyles.input} ${css.addressInput}`}
               value={new URL(selected.url).host}
               readOnly
             />
@@ -381,6 +402,7 @@ export function ConnectionCard({
           {link !== undefined && (
             <Button
               variant="primary"
+              className={css.inlineAction}
               disabled={busy}
               onClick={() => {
                 void adapter.copyText(link).then(
@@ -416,215 +438,257 @@ export function ConnectionCard({
     ) : null;
 
   return (
-    <section className={css.connectionCard}>
-      <div className={css.methodBar}>
-        <div className={css.routes} role="radiogroup" aria-labelledby={methodHeadingId}>
-          <div className={css.methodHeader}>
-            <span id={methodHeadingId} className={css.fieldTitle}>
-              {t("connectDevices.connectVia")}
-            </span>
+    <div className={css.groups}>
+      <SettingsGroup
+        cardClassName={css.plainGroupCard}
+        title={
+          <span className={css.groupTitleRow}>
+            <span>{t("connectDevices.connectVia")}</span>
             {statusLabel !== undefined && (
-              <span className={css.status} data-active={statusActive === true}>
-                {statusLabel}
-              </span>
+              <Tag tone={statusActive === true ? "success" : "neutral"} className={css.statusTag}>
+                <span
+                  className={css.statusDot}
+                  data-active={statusActive === true}
+                  aria-hidden="true"
+                />
+                <span>{statusLabel}</span>
+              </Tag>
             )}
-          </div>
-          <div className={css.methodGrid}>{primaryMethods.map(primaryOption)}</div>
-        </div>
-      </div>
-      <div
-        key={tailscaleChosen ? "tailscale" : method}
-        className={css.connectionMain}
-        data-has-qr={link !== undefined}
+          </span>
+        }
       >
-        {link !== undefined && (
-          <div className={css.scan}>
-            <button
-              type="button"
-              className={css.qrButton}
-              aria-label={t(revealed ? "connectDevices.hideQr" : "connectDevices.viewQr")}
-              aria-pressed={revealed}
-              disabled={busy}
-              onClick={() => setRevealedLink(revealed ? undefined : link)}
-            >
-              <span className={css.qrFrame} data-revealed={revealed}>
-                <QrCode
-                  value={link}
-                  label={t("connectDevices.qrLabel")}
-                  className={revealed ? css.qr : `${css.qr} ${css.qrObscured}`}
-                />
-                <span className={css.qrCover} data-revealed={revealed} aria-hidden="true">
-                  <Shield size={18} strokeWidth={1.7} className={css.qrCoverIcon} />
-                  <span>{t("connectDevices.viewQr")}</span>
-                  <small>{t("connectDevices.qrSensitive")}</small>
+        <div
+          className={css.methodGrid}
+          role="radiogroup"
+          aria-label={t("connectDevices.connectVia")}
+        >
+          {primaryMethods.map(primaryOption)}
+        </div>
+      </SettingsGroup>
+
+      <SettingsGroup aria-label={t(LABEL[method])}>
+        <div
+          key={tailscaleChosen ? "tailscale" : method}
+          className={css.connectionMain}
+          data-has-qr={link !== undefined}
+        >
+          {link !== undefined && (
+            <div className={css.scan}>
+              <button
+                type="button"
+                className={css.qrButton}
+                aria-label={t(revealed ? "connectDevices.hideQr" : "connectDevices.viewQr")}
+                aria-pressed={revealed}
+                disabled={busy}
+                onClick={() => setRevealedLink(revealed ? undefined : link)}
+              >
+                <span className={css.qrFrame} data-revealed={revealed}>
+                  <QrCode
+                    value={link}
+                    label={t("connectDevices.qrLabel")}
+                    className={revealed ? css.qr : `${css.qr} ${css.qrObscured}`}
+                  />
+                  <span className={css.qrCover} data-revealed={revealed} aria-hidden="true">
+                    <Shield size={18} strokeWidth={1.7} className={css.qrCoverIcon} />
+                    <span>{t("connectDevices.viewQr")}</span>
+                    <small>{t("connectDevices.qrSensitive")}</small>
+                  </span>
                 </span>
-              </span>
-              {revealed && <span className={css.qrAction}>{t("connectDevices.hideQr")}</span>}
-            </button>
-          </div>
-        )}
-        <div className={css.connectionDetails}>
-          {tailscaleChosen && hasTailscaleIp && (
-            <div className={css.subRoutes} role="radiogroup" aria-label="Tailscale">
-              <label className={css.subRoute}>
-                <input
-                  type="radio"
-                  name={`${group}-tailscale`}
-                  checked={method === "tailscale-https"}
-                  disabled={busy}
-                  onChange={() => choose("tailscale-https")}
-                />
-                {t("connectDevices.tailscaleViaHttps")}
-              </label>
-              <label className={css.subRoute} data-connect-route="tailscale">
-                <input
-                  type="radio"
-                  name={`${group}-tailscale`}
-                  checked={method === "tailscale"}
-                  disabled={busy}
-                  onChange={() => choose("tailscale")}
-                />
-                {t("connectDevices.tailscaleViaIp")}
-              </label>
+                {revealed && <span className={css.qrAction}>{t("connectDevices.hideQr")}</span>}
+              </button>
             </div>
           )}
-          {isRelay(method) && relay !== undefined && (
-            <RelayControl
-              key={method}
-              kind={method === "relay" ? "official" : "self-hosted"}
-              relay={relay}
-              protocol={activeRelayProtocol}
-              busy={busy}
-              onChange={onRelay}
-              onRefresh={onRefresh}
-              onProbeNodes={onProbeRelayNodes}
-              onOpenV2Migration={onOpenV2Migration}
-              v2MigrationPeerHint={v2MigrationPeerHint}
-              t={t}
-            >
-              {addressBlock}
-            </RelayControl>
-          )}
-          {!isRelay(method) && (!ready || hint !== undefined) && (
-            <div
-              className={css.connectionHelp}
-              data-tailscale-status={
-                https && tailscale.status !== "serving" ? tailscale.status : undefined
-              }
-            >
-              {hint !== undefined ? (
-                <p className={css.ready}>
-                  <CheckCircle2 size={15} strokeWidth={1.7} />
-                  <span>{t(hint)}</span>
-                </p>
-              ) : restarting ? (
-                <p role="status" className={css.notice}>
-                  {t("connectDevices.restarting")}
-                </p>
-              ) : https ? (
-                <>
-                  <p className={css.notice}>
-                    {t(
-                      tailscale.status === "not-serving"
-                        ? "connectDevices.httpsSetup"
-                        : tailscale.status === "serving"
-                          ? "connectDevices.refreshHint"
-                          : `connectDevices.tailscale.${tailscale.status}`,
-                    )}
-                  </p>
-                  {tailscale.status === "occupied" && (
-                    <p className={css.meta}>{tailscale.target}</p>
-                  )}
-                  {tailscale.status === "error" && <p className={css.error}>{tailscale.message}</p>}
-                  {tailscale.status === "not-installed" && (
-                    <a
-                      className={css.link}
-                      href="https://tailscale.com/download"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {t("connectDevices.remote.tailscaleLink")}
-                    </a>
-                  )}
-                  {tailscale.status === "https-disabled" && (
-                    <a
-                      className={css.link}
-                      href="https://login.tailscale.com/admin/dns"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {t("connectDevices.openTailscale")}
-                    </a>
-                  )}
-                  {tailscale.status === "not-serving" && (
-                    <p className={css.meta}>{t("connectDevices.httpsPersistence")}</p>
-                  )}
-                </>
-              ) : (
-                <>
-                  <p className={css.notice}>
-                    {t(
-                      canEnable
-                        ? "connectDevices.lanSummary"
-                        : background === undefined
-                          ? "connectDevices.localListener"
-                          : "connectDevices.noAddress",
-                    )}
-                  </p>
-                  {canEnable && <p className={css.meta}>{t("connectDevices.enableImpact")}</p>}
-                </>
-              )}
-              {!ready && !restarting && (
-                <div className={css.actions}>
-                  {canEnable && (
-                    <Button
-                      variant="primary"
-                      disabled={busy}
-                      aria-busy={busy}
-                      onClick={() => onEnable(https ? "https" : "direct")}
-                    >
-                      {t(
-                        busy
-                          ? "connectDevices.preparing"
-                          : https
-                            ? "connectDevices.enableTailscale"
-                            : "connectDevices.enableLan",
-                      )}
-                    </Button>
-                  )}
-                  {(https || !canEnable) && (
-                    <Button variant="outline" disabled={busy} onClick={onRefresh}>
-                      {t("connectDevices.refresh")}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {(!isRelay(method) || relay === undefined) && addressBlock}
-          {method === "self-hosted-relay" &&
-            relay !== undefined &&
-            activeRelayProtocol !== "v2" && (
-              <SelfHostedRelayHelp t={t} protocol={activeRelayProtocol} />
+          <div className={css.connectionDetails}>
+            {tailscaleChosen && hasTailscaleIp && (
+              <div className={css.subRoutes} role="radiogroup" aria-label="Tailscale">
+                <label className={css.subRoute}>
+                  <input
+                    type="radio"
+                    name={`${group}-tailscale`}
+                    checked={method === "tailscale-https"}
+                    disabled={busy}
+                    onChange={() => choose("tailscale-https")}
+                  />
+                  {t("connectDevices.tailscaleViaHttps")}
+                </label>
+                <label className={css.subRoute} data-connect-route="tailscale">
+                  <input
+                    type="radio"
+                    name={`${group}-tailscale`}
+                    checked={method === "tailscale"}
+                    disabled={busy}
+                    onChange={() => choose("tailscale")}
+                  />
+                  {t("connectDevices.tailscaleViaIp")}
+                </label>
+              </div>
             )}
+            {isRelay(method) && relay !== undefined && (
+              <RelayControl
+                key={method}
+                kind={method === "relay" ? "official" : "self-hosted"}
+                relay={relay}
+                protocol={activeRelayProtocol}
+                busy={busy}
+                onChange={onRelay}
+                onRefresh={onRefresh}
+                onProbeNodes={onProbeRelayNodes}
+                onOpenV2Migration={onOpenV2Migration}
+                v2MigrationPeerHint={v2MigrationPeerHint}
+                t={t}
+              >
+                {addressBlock}
+              </RelayControl>
+            )}
+            {!isRelay(method) && (!ready || hint !== undefined) && (
+              <div
+                className={css.stackSm}
+                data-tailscale-status={
+                  https && tailscale.status !== "serving" ? tailscale.status : undefined
+                }
+              >
+                {hint !== undefined ? (
+                  <p className={css.ready}>
+                    <CheckCircle2 size={15} strokeWidth={1.7} />
+                    <span>{t(hint)}</span>
+                  </p>
+                ) : restarting ? (
+                  <p role="status" className={css.notice}>
+                    {t("connectDevices.restarting")}
+                  </p>
+                ) : https ? (
+                  <>
+                    <p className={css.notice}>
+                      {t(
+                        tailscale.status === "not-serving"
+                          ? "connectDevices.httpsSetup"
+                          : tailscale.status === "serving"
+                            ? "connectDevices.refreshHint"
+                            : `connectDevices.tailscale.${tailscale.status}`,
+                      )}
+                    </p>
+                    {tailscale.status === "occupied" && (
+                      <p className={css.meta}>{tailscale.target}</p>
+                    )}
+                    {tailscale.status === "error" && (
+                      <p className={css.error}>{tailscale.message}</p>
+                    )}
+                    {tailscale.status === "not-installed" && (
+                      <a
+                        className={css.link}
+                        href="https://tailscale.com/download"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {t("connectDevices.remote.tailscaleLink")}
+                      </a>
+                    )}
+                    {tailscale.status === "https-disabled" && (
+                      <a
+                        className={css.link}
+                        href="https://login.tailscale.com/admin/dns"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {t("connectDevices.openTailscale")}
+                      </a>
+                    )}
+                    {tailscale.status === "not-serving" && (
+                      <p className={css.meta}>{t("connectDevices.httpsPersistence")}</p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className={css.notice}>
+                      {t(
+                        canEnable
+                          ? "connectDevices.lanSummary"
+                          : background === undefined
+                            ? "connectDevices.localListener"
+                            : "connectDevices.noAddress",
+                      )}
+                    </p>
+                    {canEnable && <p className={css.meta}>{t("connectDevices.enableImpact")}</p>}
+                  </>
+                )}
+                {!ready && !restarting && (
+                  <div className={css.actions}>
+                    {canEnable && (
+                      <Button
+                        variant="tinted"
+                        className={settingsControlStyles.tintedAction}
+                        disabled={busy}
+                        aria-busy={busy}
+                        onClick={() => onEnable(https ? "https" : "direct")}
+                      >
+                        {t(
+                          busy
+                            ? "connectDevices.preparing"
+                            : https
+                              ? "connectDevices.enableTailscale"
+                              : "connectDevices.enableLan",
+                        )}
+                      </Button>
+                    )}
+                    {(https || !canEnable) && (
+                      <Button
+                        variant="outline"
+                        className={css.inlineAction}
+                        disabled={busy}
+                        onClick={onRefresh}
+                      >
+                        {t("connectDevices.refresh")}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            {(!isRelay(method) || relay === undefined) && addressBlock}
+            {method === "self-hosted-relay" &&
+              relay !== undefined &&
+              activeRelayProtocol !== "v2" && (
+                <SelfHostedRelayHelp t={t} protocol={activeRelayProtocol} />
+              )}
+          </div>
         </div>
-      </div>
-      {extras.length > 0 && (
-        <div className={css.moreMethods}>
-          <DisclosureRow
-            icon={<SlidersHorizontal size={14} strokeWidth={1.7} />}
+        {extras.length > 0 && (
+          <SettingsRow
             title={t("connectDevices.otherMethods")}
-            open={extrasOpen}
-            expandable
-            expandOnRowClick
-            onToggle={() => setExtrasOpen((open) => !open)}
-            rowClassName={css.moreMethodsRow}
-            titleClassName={css.moreMethodsTitle}
-          >
-            <div className={css.extraRoutes}>{extras.map(advancedOption)}</div>
-          </DisclosureRow>
-        </div>
-      )}
-    </section>
+            mainClassName={css.expandableRowMain}
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest("button, a, input")) return;
+              setExtrasOpen((open) => !open);
+            }}
+            control={
+              <Button
+                variant="ghost"
+                size="sm"
+                className={css.chevronBtn}
+                aria-expanded={extrasOpen}
+                aria-controls={extrasPanelId}
+                aria-label={t("connectDevices.otherMethods")}
+                onClick={() => setExtrasOpen((open) => !open)}
+              >
+                <ChevronDown
+                  size={15}
+                  strokeWidth={1.7}
+                  className={
+                    extrasOpen ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron
+                  }
+                />
+              </Button>
+            }
+            expanded={
+              extrasOpen ? (
+                <div id={extrasPanelId} className={css.extraRoutes}>
+                  {extras.map(advancedOption)}
+                </div>
+              ) : undefined
+            }
+          />
+        )}
+      </SettingsGroup>
+    </div>
   );
 }

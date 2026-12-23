@@ -53,6 +53,8 @@ def capture(db):
         conn.row_factory = sqlite3.Row
         rows = []
         native_rows = {}
+        original_ids = dict(conn.execute('SELECT display_identity, MIN(id) FROM messages WHERE session_id IN (' + ','.join('?' for _ in lineage) + ') AND display_identity IS NOT NULL GROUP BY display_identity',
+            tuple(lineage)).fetchall())
         for msg in display:
             row = conn.execute('SELECT * FROM messages WHERE id = ?', (msg['_row_id'],)).fetchone()
             if row is None:
@@ -61,11 +63,7 @@ def capture(db):
             if owner not in native_rows:
                 native_rows[owner] = {r['id']: r for r in db.get_messages(owner, include_inactive=True)}
             raw = dict(native_rows[owner][row['id']])
-            original = row['id']
-            if row['display_identity'] is not None:
-                original = conn.execute('SELECT MIN(id) FROM messages WHERE session_id IN (' + ','.join('?' for _ in lineage) + ') AND display_identity = ?',
-                    (*lineage, row['display_identity'])).fetchone()[0] or row['id']
-            raw['original_id'] = original
+            raw['original_id'] = original_ids.get(row['display_identity']) or row['id']
             if raw['role'] == 'user': raw['user_text'] = user_text(raw)
             elif raw['role'] == 'assistant':
                 visible = _history_to_messages([raw])

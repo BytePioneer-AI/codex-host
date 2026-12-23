@@ -2,8 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   THREAD_SECTION_CAPABILITY,
   desktopProjectPathKey,
@@ -15,6 +14,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { nativeProjectRootOwners } from "./ch-project-groups.ts";
+import { expandHomePath } from "./data-paths.ts";
 import { type DataDir, requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
 
@@ -176,7 +176,7 @@ function mergeDisplayOrder(
 }
 
 function workspacePath(path: string): string {
-  const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
+  const expanded = expandHomePath(path);
   if (!isAbsolute(expanded))
     throw new RpcError("workspace/invalid-path", `Workspace path must be absolute: ${path}`, {
       path,

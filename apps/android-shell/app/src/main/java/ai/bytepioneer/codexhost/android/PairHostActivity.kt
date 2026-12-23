@@ -164,6 +164,7 @@ internal class PairHostActivity : NativeActivity() {
                 val link = PairingLinkParser.parse(text)
                 showTab(false)
                 if (link != null) {
+                    MobileHaptics.notification(window.decorView, "success")
                     address.setText(link.manualAddress)
                     token.setText(link.token)
                 }

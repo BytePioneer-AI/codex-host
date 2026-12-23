@@ -4,7 +4,7 @@
  * Selection follows the persisted preference, never the resolved active theme.
  */
 import clsx from "clsx";
-import { IconCheckOutlineMedium } from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconCheckOutlineMedium, SettingsRow } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ThemePreference } from "../theme-settings.ts";
 import type { ThemeKey } from "./locales.ts";
@@ -73,8 +73,7 @@ function ThemePreview({ id }: { readonly id: ThemePreference }) {
 export function AppearanceRow({ t, setTheme, useStore }: AppearanceRowComponentProps) {
   const preference = useStore((s) => s.preference);
   return (
-    <div className={css.group}>
-      <div className={css.title}>{t("appearance.title")}</div>
+    <SettingsRow title={t("appearance.title")} layout="vertical">
       <div className={css.cubeRow}>
         {OPTIONS.map(({ id, labelKey }) => {
           const selected = preference === id;
@@ -101,6 +100,6 @@ export function AppearanceRow({ t, setTheme, useStore }: AppearanceRowComponentP
           );
         })}
       </div>
-    </div>
+    </SettingsRow>
   );
 }

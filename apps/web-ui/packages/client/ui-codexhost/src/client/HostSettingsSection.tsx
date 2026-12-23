@@ -32,11 +32,29 @@ export {
 
 const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   --settings-bg: transparent;
-  --settings-sidebar: var(--dsw-alias-bg-module-platform, light-dark(#f7f7f8, #191919));
-  --settings-panel: var(--dsw-alias-bg-layer-2, light-dark(#ffffff, #232323));
+  --settings-sidebar: var(--dsw-specific-settings-nav-fill, var(--dsw-alias-bg-module-platform, light-dark(#f7f7f8, #191919)));
+  --settings-panel: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-2, light-dark(#ffffff, #232323)));
+  --settings-card-radius: var(--dsw-alias-settings-card-radius, 12px);
+  --settings-card-shadow: var(
+    --dsw-elevation-settings-card,
+    0 0 0 0.5px light-dark(rgb(13 13 13 / 10%), rgb(255 255 255 / 10%)),
+    0 1px 2px light-dark(rgb(0 0 0 / 4%), transparent)
+  );
+  --settings-control-fill: var(--dsw-alias-settings-control-fill, light-dark(#ffffff, #2c2c30));
+  --settings-control-shadow: var(
+    --dsw-elevation-settings-control,
+    0 0 0 0.5px light-dark(rgb(13 13 13 / 14%), rgb(255 255 255 / 10%)),
+    0 1px 1px light-dark(rgb(0 0 0 / 4%), transparent)
+  );
+  --settings-control-shadow-hover: var(
+    --dsw-elevation-settings-control-hover,
+    0 0 0 0.5px light-dark(rgb(13 13 13 / 24%), rgb(255 255 255 / 18%)),
+    0 1px 1px light-dark(rgb(0 0 0 / 4%), transparent)
+  );
+  --settings-subpanel-fill: var(--dsw-alias-settings-subpanel-fill, light-dark(#fafafa, #1c1c1f));
   --settings-surface: var(--dsw-alias-bg-module-platform, light-dark(#f6f6f6, #292929));
   --settings-surface-hover: var(--dsw-alias-interactive-bg-hover, light-dark(#eeeeee, #303030));
-  --settings-inset: var(--dsw-alias-bg-module-platform, light-dark(#f3f3f3, #161616));
+  --settings-inset: var(--dsw-alias-settings-subpanel-fill, var(--dsw-alias-bg-module-platform, light-dark(#f3f3f3, #161616)));
   --settings-text: var(--dsw-alias-label-primary, light-dark(#0d0d0d, #ececec));
   --settings-muted: var(--dsw-alias-label-secondary, light-dark(#676767, #a3a3a3));
   --settings-subtle: var(--dsw-alias-label-tertiary, light-dark(#8a8a8a, #777777));
@@ -48,6 +66,9 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   --settings-primary: var(--dsw-alias-button-primary-fill, light-dark(#171717, #f4f4f4));
   --settings-primary-hover: var(--dsw-alias-button-primary-hover, light-dark(#2f2f2f, #ffffff));
   --settings-primary-text: var(--dsw-alias-label-primary-foreground, light-dark(#ffffff, #171717));
+  --settings-tinted-fill: var(--dsw-alias-button-tinted-fill, color-mix(in srgb, var(--settings-focus) 10%, transparent));
+  --settings-tinted-hover: var(--dsw-alias-button-tinted-hover, color-mix(in srgb, var(--settings-focus) 16%, transparent));
+  --settings-tinted-label: var(--dsw-alias-button-tinted-label, var(--settings-focus));
   --settings-skeleton: var(--dsw-alias-bg-skeleton, light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 8%)));
   --settings-danger: var(--dsw-alias-state-error-primary, light-dark(#b42318, #f87171));
   --settings-danger-bg: color-mix(in srgb, var(--dsw-alias-state-error-primary, #b42318) 8%, transparent);
@@ -57,22 +78,45 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   font-family: inherit;
 }
 
+.settings-page__content {
+  width: 100%;
+  max-width: 660px;
+  margin-inline: auto;
+  padding: 8px 0 24px;
+  box-sizing: border-box;
+}
+
+.settings-page__content[data-page="connections"],
+.settings-page__content[data-page="accounts"],
+.settings-page__content[data-page="usage-statistics"],
+.settings-page__content[data-page="resources"],
+.settings-page__content[data-page="delegation"],
+.settings-page__content[data-page="sponsor"] {
+  max-width: 820px;
+}
+
 .settings-section-label,
 .settings-account-header .settings-section-label,
-.settings-delegation__head .settings-section-label {
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 32px;
-  letter-spacing: -0.02em;
+.settings-delegation__head .settings-section-label,
+.about-header .settings-section-label,
+.sponsor-header .settings-section-label,
+.console-usage-header .settings-section-label {
+  margin: 0;
   padding: 0;
+  font-size: var(--dsw-font-l-20-font-size, 20px);
+  font-weight: 600;
+  line-height: var(--dsw-font-l-20-line-height, 28px);
+  letter-spacing: var(--dsw-tracking-heading, -0.02em);
 }
 
 .settings-page-description,
 .settings-account-header .settings-page-description,
-.settings-delegation__head .settings-page-description {
-  margin: 6px 0 24px;
-  font-size: 13px;
-  line-height: 20px;
+.settings-delegation__head .settings-page-description,
+.about-header .settings-page-description,
+.sponsor-header .settings-page-description {
+  margin: 6px 0 28px;
+  font-size: var(--dsw-font-xs-13-font-size, 13px);
+  line-height: var(--dsw-font-xs-13-line-height, 20px);
   color: var(--settings-muted);
 }
 
@@ -85,11 +129,20 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px 16px;
-  margin-bottom: 24px;
+  margin-bottom: 28px;
+}
+
+.about-header,
+.sponsor-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  margin-bottom: 4px;
 }
 
 .settings-delegation__head {
-  margin-bottom: 24px;
+  margin-bottom: 28px;
 }
 
 .settings-connection-page-header .settings-page-description,
@@ -97,29 +150,47 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-delegation__head .settings-page-description,
 .settings-update-header .settings-page-description,
 .settings-about-header .settings-page-description,
-.settings-resources-header .settings-page-description {
-  margin-bottom: 0;
+.settings-resources-header .settings-page-description,
+.about-header .settings-page-description,
+.sponsor-header .settings-page-description {
+  margin: 6px 0 0;
 }
 
 .settings-command-button,
 .settings-update-link {
   min-height: 32px;
   padding: 0 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  font-size: var(--dsw-font-xs-13-font-size, 13px);
   font-weight: 500;
 }
 
 @media (max-width: 640px) {
+  :host {
+    --settings-panel: var(
+      --dsh-settings-mobile-surface,
+      var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-2, light-dark(#ffffff, #232323)))
+    );
+  }
+
+  .settings-page__content {
+    padding: 0 0 12px;
+  }
+
   .settings-section-label,
   .settings-account-header .settings-section-label,
-  .settings-delegation__head .settings-section-label {
+  .settings-delegation__head .settings-section-label,
+  .about-header .settings-section-label,
+  .sponsor-header .settings-section-label,
+  .console-usage-header .settings-section-label {
     display: none;
   }
 
   .settings-page-description,
   .settings-account-header .settings-page-description,
-  .settings-delegation__head .settings-page-description {
+  .settings-delegation__head .settings-page-description,
+  .about-header .settings-page-description,
+  .sponsor-header .settings-page-description {
     margin: 0 0 16px;
   }
 
@@ -132,12 +203,19 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
     margin-bottom: 16px;
   }
 
+  .about-header,
+  .sponsor-header {
+    margin-bottom: 0;
+  }
+
   .settings-connection-page-header .settings-page-description,
   .settings-account-header .settings-page-description,
   .settings-delegation__head .settings-page-description,
   .settings-update-header .settings-page-description,
   .settings-about-header .settings-page-description,
-  .settings-resources-header .settings-page-description {
+  .settings-resources-header .settings-page-description,
+  .about-header .settings-page-description,
+  .sponsor-header .settings-page-description {
     margin: 0;
   }
 }
@@ -147,6 +225,11 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
     --settings-bg: Canvas;
     --settings-sidebar: Canvas;
     --settings-panel: Canvas;
+    --settings-card-shadow: 0 0 0 1px ButtonBorder;
+    --settings-control-fill: ButtonFace;
+    --settings-control-shadow: 0 0 0 1px ButtonBorder;
+    --settings-control-shadow-hover: 0 0 0 1px Highlight;
+    --settings-subpanel-fill: Canvas;
     --settings-surface: Canvas;
     --settings-surface-hover: Highlight;
     --settings-inset: Canvas;
@@ -161,6 +244,9 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
     --settings-primary: ButtonFace;
     --settings-primary-hover: Highlight;
     --settings-primary-text: ButtonText;
+    --settings-tinted-fill: ButtonFace;
+    --settings-tinted-hover: Highlight;
+    --settings-tinted-label: ButtonText;
     --settings-skeleton: Canvas;
     --settings-warning: CanvasText;
     --settings-warning-bg: Canvas;

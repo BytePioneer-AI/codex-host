@@ -27,6 +27,7 @@ import type { WorkspaceFileWatchFrame } from "@deepseek-ai/dsh-api-workspace-fil
 import type { FileReferenceCandidate } from "@deepseek-ai/dsh-file-reference/types";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { DirectoryNode } from "./directory-node.ts";
+export { childPath } from "./root.ts";
 
 /**
  * Observe one directory without recursively watching its descendants.
@@ -107,20 +108,6 @@ export function createList(remote: WorkspaceFilesListRemote): ListWorkspaceDirec
       value: { entries: result.value.entries, truncated: result.value.truncated },
     };
   };
-}
-
-/**
- * The absolute path of one child entry.
- *
- * Joined with `/` whatever the parent's separators: the Host resolves mixed
- * separators, and the tree only needs a stable key.
- * @param parent - absolute path of the listed directory.
- * @param name - the entry's basename.
- * @returns the child's absolute path.
- */
-export function childPath(parent: string, name: string): string {
-  if (parent === ".") return name;
-  return `${parent.replace(/[/\\]+$/, "")}/${name}`;
 }
 
 /** The tree's injected business face, as the body receives it. */

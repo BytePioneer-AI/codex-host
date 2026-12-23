@@ -677,8 +677,13 @@ function clientSafeError(
 export interface PeerStartIdempotency {
   findDelegationByRequest?: (requestId: string) => Promise<PersistedDelegationLookup | null>;
   runSerialized?: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
-  getCachedStart?: (key: string) => { configHash: string; result: unknown } | undefined;
-  setCachedStart?: (key: string, entry: { configHash: string; result: unknown }) => void;
+  getCachedStart?: (
+    key: string,
+  ) => { configHash: string; rawConfigHash?: string; result: unknown } | undefined;
+  setCachedStart?: (
+    key: string,
+    entry: { configHash: string; rawConfigHash?: string; result: unknown },
+  ) => void;
   getPersistedStart?: (requestId: string) => Promise<PersistedPeerStartRecord | undefined>;
   savePersistedStart?: (record: PersistedPeerStartRecord) => Promise<void>;
   deletePersistedStart?: (requestId: string) => Promise<void>;
@@ -898,6 +903,13 @@ export async function dispatchPeerDelegationRequest(
     onRemoteThreadStarted?: (threadId: string, hopCount: number) => void;
     diagnose?: (error: unknown) => void;
     idempotency?: PeerStartIdempotency;
+    normalizeStartSelection?: (input: DelegationStartInput) => Promise<
+      | {
+          model: DelegationStartInput["model"];
+          thinkingOptionId: DelegationStartInput["thinkingOptionId"];
+        }
+      | undefined
+    >;
     roleHarness?: (slug: string, input: DelegationStartInput) => Promise<string | undefined>;
     environment?: NodeJS.ProcessEnv;
   } = {},
@@ -975,7 +987,14 @@ export async function dispatchPeerDelegationRequest(
           typeof startRest.requestId === "string" && startRest.requestId.trim()
             ? startRest.requestId
             : undefined;
-        const configHash = peerStartConfigHash({
+        const identity =
+          requestId && (startRest.model !== undefined || startRest.thinkingOptionId !== undefined)
+            ? await options.normalizeStartSelection?.({
+                ...startRest,
+                parentThreadId,
+              } as DelegationStartInput)
+            : undefined;
+        const baseConfigHashInput = {
           parentThreadId,
           harnessId: startRest.harnessId,
           ...(typeof startRest.roleSlug === "string" ? { roleSlug: startRest.roleSlug } : {}),
@@ -983,19 +1002,38 @@ export async function dispatchPeerDelegationRequest(
           cwd: startRest.cwd,
           worktree,
           base,
+        };
+        // Structured canonical digest keeps literal `~fast` Model IDs distinct from priority tiers.
+        const configHash = peerStartConfigHash({
+          ...baseConfigHashInput,
+          model: identity?.model ?? startRest.model,
+          thinkingOptionId: identity?.thinkingOptionId ?? startRest.thinkingOptionId,
+        });
+        // Preserve compatibility with pre-normalization formatVersion: 1 records written with
+        // either CLI strings or MCP Model Ref objects verbatim.
+        const legacyConfigHash = peerStartConfigHash({
+          ...baseConfigHashInput,
           model: startRest.model,
           thinkingOptionId: startRest.thinkingOptionId,
         });
+        const rawConfigHash = legacyConfigHash !== configHash ? legacyConfigHash : undefined;
+        const matchesConfigHash = (storedHash: string, storedRawHash?: string) =>
+          storedHash === configHash ||
+          storedHash === legacyConfigHash ||
+          (storedRawHash !== undefined &&
+            (storedRawHash === configHash || storedRawHash === legacyConfigHash));
         const runStart = async () => {
           const startedAt = new Date().toISOString();
           let adoptableWorktree: { path: string; branch: string; base: string } | undefined;
           let rerunBaseSha: string | undefined;
           let existingCreatedAt = startedAt;
           let hadPriorPersistedRecord = false;
+          let effectiveConfigHash = configHash;
+          let effectiveRawConfigHash = rawConfigHash;
           if (requestId) {
             const cached = options.idempotency?.getCachedStart?.(requestId);
             if (cached) {
-              if (cached.configHash !== configHash) {
+              if (!matchesConfigHash(cached.configHash, cached.rawConfigHash)) {
                 throw new DelegationControlError(
                   "INVALID_ARGUMENT",
                   "Request ID is already associated with another Delegation configuration",
@@ -1008,13 +1046,15 @@ export async function dispatchPeerDelegationRequest(
               hadPriorPersistedRecord = true;
               if (
                 persistedRecord.parentThreadId !== parentThreadId ||
-                persistedRecord.configHash !== configHash
+                !matchesConfigHash(persistedRecord.configHash, persistedRecord.rawConfigHash)
               ) {
                 throw new DelegationControlError(
                   "INVALID_ARGUMENT",
                   "Request ID is already associated with another Delegation configuration",
                 );
               }
+              effectiveConfigHash = persistedRecord.configHash;
+              effectiveRawConfigHash = persistedRecord.rawConfigHash;
               existingCreatedAt = persistedRecord.createdAt;
               if (persistedRecord.state === "completed" && persistedRecord.result !== undefined) {
                 const threadId =
@@ -1026,7 +1066,8 @@ export async function dispatchPeerDelegationRequest(
                     : undefined;
                 if (threadId) options.onRemoteThreadStarted?.(threadId, hopCount);
                 options.idempotency?.setCachedStart?.(requestId, {
-                  configHash,
+                  configHash: effectiveConfigHash,
+                  ...(effectiveRawConfigHash ? { rawConfigHash: effectiveRawConfigHash } : {}),
                   result: persistedRecord.result,
                 });
                 return persistedRecord.result;
@@ -1075,7 +1116,8 @@ export async function dispatchPeerDelegationRequest(
                   formatVersion: 1,
                   requestId,
                   parentThreadId,
-                  configHash,
+                  configHash: effectiveConfigHash,
+                  ...(effectiveRawConfigHash ? { rawConfigHash: effectiveRawConfigHash } : {}),
                   state: "completed",
                   ...(persistedRecord.worktree ? { worktree: persistedRecord.worktree } : {}),
                   result: jsonValueSchema.parse(recovered),
@@ -1093,7 +1135,11 @@ export async function dispatchPeerDelegationRequest(
                     )
                     .catch(() => undefined);
                 }
-                options.idempotency?.setCachedStart?.(requestId, { configHash, result: recovered });
+                options.idempotency?.setCachedStart?.(requestId, {
+                  configHash: effectiveConfigHash,
+                  ...(effectiveRawConfigHash ? { rawConfigHash: effectiveRawConfigHash } : {}),
+                  result: recovered,
+                });
                 return recovered;
               }
               if (persistedRecord.worktree) {
@@ -1160,7 +1206,11 @@ export async function dispatchPeerDelegationRequest(
                   );
                 }
                 options.onRemoteThreadStarted?.(replayed.threadId, hopCount);
-                options.idempotency?.setCachedStart?.(requestId, { configHash, result: replayed });
+                options.idempotency?.setCachedStart?.(requestId, {
+                  configHash: effectiveConfigHash,
+                  ...(effectiveRawConfigHash ? { rawConfigHash: effectiveRawConfigHash } : {}),
+                  result: replayed,
+                });
                 return replayed;
               }
               // Write-ahead pending record BEFORE creating any worktree or starting any Thread.
@@ -1168,7 +1218,8 @@ export async function dispatchPeerDelegationRequest(
                 formatVersion: 1,
                 requestId,
                 parentThreadId,
-                configHash,
+                configHash: effectiveConfigHash,
+                ...(effectiveRawConfigHash ? { rawConfigHash: effectiveRawConfigHash } : {}),
                 state: "pending",
                 createdAt: existingCreatedAt,
                 updatedAt: startedAt,
@@ -1241,7 +1292,10 @@ export async function dispatchPeerDelegationRequest(
                           formatVersion: 1,
                           requestId,
                           parentThreadId,
-                          configHash,
+                          configHash: effectiveConfigHash,
+                          ...(effectiveRawConfigHash
+                            ? { rawConfigHash: effectiveRawConfigHash }
+                            : {}),
                           state: "pending",
                           worktree: wt,
                           createdAt: existingCreatedAt,
@@ -1303,7 +1357,8 @@ export async function dispatchPeerDelegationRequest(
               formatVersion: 1,
               requestId,
               parentThreadId,
-              configHash,
+              configHash: effectiveConfigHash,
+              ...(effectiveRawConfigHash ? { rawConfigHash: effectiveRawConfigHash } : {}),
               state: "completed",
               ...(plannedWorktree ? { worktree: plannedWorktree } : {}),
               result: jsonValueSchema.parse(created),
@@ -1318,7 +1373,11 @@ export async function dispatchPeerDelegationRequest(
                 )
                 .catch(() => undefined);
             }
-            options.idempotency?.setCachedStart?.(requestId, { configHash, result: created });
+            options.idempotency?.setCachedStart?.(requestId, {
+              configHash: effectiveConfigHash,
+              ...(effectiveRawConfigHash ? { rawConfigHash: effectiveRawConfigHash } : {}),
+              result: created,
+            });
           }
           return created;
         };

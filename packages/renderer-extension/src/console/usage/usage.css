@@ -1,4 +1,11 @@
-/* Usage statistics */
+/*
+ * Usage statistics dashboard styles — AffectUI Clean single-layer card grammar.
+ *
+ * Visual language inspired by MIT-licensed open-source primitives:
+ * - AffectUI Clean (Card, ChangeSummary, FilterMenu, SegmentedControl, Skeleton/Spinner)
+ *   Copyright (c) 2026 Florian Höller (adfects) · MIT License · https://github.com/flohoeller/affectui
+ * - TUFFUI (DeliveryHeatmap, ProgressBar) & Beautiful UI LoadingState (MIT License)
+ */
 
 .settings-page__content {
   /* Categorical slots in fixed order, validated for CVD separation in both modes. */
@@ -8,14 +15,44 @@
   --usage-series-4: light-dark(#eda100, #c98500);
   --usage-series-5: light-dark(#e87ba4, #d55181);
   --usage-series-other: light-dark(#a8a7a2, #6b6a66);
-  /* One hue, light to dark, for magnitude. */
+  /* One hue, light to dark, for Cost Waterfall bars, hourly bars & 7x24 heatmap. */
   --usage-seq: light-dark(#2a78d6, #3987e5);
+
+  /* AffectUI Clean surface, hairline shadow stroke, and ink ramp tokens. */
+  --usage-card-bg: light-dark(#ffffff, var(--settings-panel));
+  --usage-card-ring: light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 10%));
+  --usage-card-drop-1: light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 32%));
+  --usage-card-drop-2: light-dark(rgb(0 0 0 / 5%), rgb(0 0 0 / 28%));
+  --usage-card-shadow:
+    0 0 0 0.5px var(--usage-card-ring), 0 1px 1px -1px var(--usage-card-drop-1),
+    0 1px 2px 0 var(--usage-card-drop-2);
+  --usage-control-ring: light-dark(rgb(0 0 0 / 9%), rgb(255 255 255 / 12%));
+  --usage-control-ring-hover: light-dark(rgb(0 0 0 / 16%), rgb(255 255 255 / 20%));
+  --usage-control-drop-1: light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 28%));
+  --usage-control-drop-2: light-dark(rgb(0 0 0 / 4%), rgb(0 0 0 / 24%));
+  --usage-control-shadow:
+    0 0 0 0.5px var(--usage-control-ring), 0 1px 1px -0.5px var(--usage-control-drop-1),
+    0 1px 2px 0 var(--usage-control-drop-2);
+  --usage-control-shadow-hover:
+    0 0 0 0.5px var(--usage-control-ring-hover), 0 1px 2px 0 var(--usage-control-drop-1);
+  --usage-divider: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 7%));
+  --usage-wash: light-dark(rgb(0 0 0 / 2.2%), rgb(255 255 255 / 3%));
+  --usage-track-bg: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 5%));
+  --usage-chip-bg: light-dark(rgb(0 0 0 / 5.5%), rgb(255 255 255 / 8%));
+  --usage-chip-bg-hover: light-dark(rgb(0 0 0 / 9%), rgb(255 255 255 / 13%));
+  --usage-ink: light-dark(rgb(0 0 0 / 88%), rgb(255 255 255 / 92%));
+  --usage-ink-secondary: light-dark(rgb(0 0 0 / 58%), rgb(255 255 255 / 60%));
+  --usage-ink-weak: light-dark(rgb(0 0 0 / 42%), rgb(255 255 255 / 44%));
+  --usage-slot-bg: light-dark(rgb(0 0 0 / 4.5%), rgb(255 255 255 / 5.5%));
+  --usage-guide-bg: light-dark(rgb(0 0 0 / 3.2%), rgb(255 255 255 / 4.5%));
+  --usage-grid-line: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 6%));
 }
 
 .console-usage {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
+  color: var(--usage-ink);
   transition: opacity 140ms ease;
 }
 
@@ -23,26 +60,34 @@
   opacity: 0.72;
 }
 
+/* Header row: crisp semibold title on left, quiet actions on right */
 .console-usage-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
+  margin-bottom: 12px;
 }
 
 .console-usage-header .settings-section-label {
   margin: 0;
+  color: var(--usage-ink);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .console-usage-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .console-usage-updated {
+  margin-right: 4px;
+  color: var(--usage-ink-weak);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -50,19 +95,56 @@
 .console-usage-icon-button {
   display: inline-grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  color: var(--settings-muted);
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 8px;
+  color: var(--usage-ink-secondary);
+  background: var(--usage-card-bg);
+  border: 0;
+  border-radius: 7px;
+  box-shadow: var(--usage-control-shadow);
   cursor: pointer;
+  transition:
+    color 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
 }
 
 .console-usage-icon-button:hover {
-  color: var(--settings-text);
-  background: var(--settings-hover);
+  color: var(--usage-ink);
+  box-shadow: var(--usage-control-shadow-hover);
+}
+
+.console-usage-receipt-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 11px;
+  color: var(--settings-primary-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--settings-primary);
+  border: 0;
+  border-radius: 7px;
+  box-shadow:
+    0 0 0 0.5px light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 14%)),
+    0 1px 2px 0 rgb(0 0 0 / 12%);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    opacity 120ms ease;
+}
+
+.console-usage-receipt-trigger:hover:not(:disabled) {
+  background: var(--settings-primary-hover);
+}
+
+.console-usage-receipt-trigger:disabled {
+  opacity: 0.42;
+  cursor: default;
 }
 
 /* Short fixed menus open under the right edge of their button, without a search field. */
@@ -75,78 +157,378 @@
 }
 
 .console-usage-toolbar .console-usage-combo__button {
+  height: 30px;
   min-height: 30px;
   font-size: 12px;
+}
+
+/* Compact 1-row filter bar: time segmented control on left, 3 equal-height ComboBoxes on right */
+.console-usage-filter-stack {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 14px;
+  min-width: 0;
 }
 
 .console-usage-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  margin: 12px 0;
+  min-width: 0;
+}
+
+.console-usage-filter-combos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .console-usage-slot {
   display: contents;
 }
 
+.console-usage-harness-row {
+  display: flex;
+  min-width: 0;
+}
+
+.console-usage-harness-row:empty,
+.console-usage-harness-row[hidden] {
+  display: none;
+}
+
+.console-usage-harness-row .console-usage-segmented {
+  max-width: 100%;
+}
+
+/* On-demand active filter chips row (AffectUI FilterMenu style; zero height when empty) */
 .console-usage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.console-usage-chips:empty {
+  display: none;
+}
+
+.console-usage-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  height: 24px;
+  padding: 0 6px 0 8px;
+  color: var(--usage-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--usage-chip-bg);
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.console-usage-filter-chip:hover {
+  background: var(--usage-chip-bg-hover);
+}
+
+.console-usage-filter-chip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-usage-filter-chip__x {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--usage-ink-weak);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.console-usage-filter-chip:hover .console-usage-filter-chip__x {
+  color: var(--usage-ink);
+}
+
+.console-usage-clear-filters {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 7px;
+  color: var(--usage-ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.console-usage-clear-filters:hover {
+  color: var(--usage-ink);
+  background: var(--usage-wash);
+}
+
+/* AffectUI Clean Segmented Control (tray variant + sliding active pill thumb) */
+.console-usage-segmented {
+  position: relative;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
+  padding: 2px;
+  background: var(--usage-track-bg);
+  border-radius: 8px;
 }
 
-/* Segmented control: a quiet track with a raised selected segment. */
-.console-usage-segmented {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 3px;
-  background: var(--settings-surface);
-  border-radius: 10px;
+.console-usage-segmented__thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  opacity: 0;
+  background: var(--usage-card-bg);
+  border-radius: 6px;
+  box-shadow: var(--usage-control-shadow);
+  pointer-events: none;
+  will-change: transform, width, height;
+}
+
+.console-usage-segmented__thumb.is-animated {
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .console-usage-segment {
-  min-height: 28px;
-  padding: 4px 12px;
-  color: var(--settings-muted);
+  position: relative;
+  z-index: 1;
+  height: 26px;
+  padding: 0 10px;
+  color: var(--usage-ink-secondary);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 26px;
   white-space: nowrap;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  border: 0;
+  border-radius: 6px;
   cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
 }
 
-.console-usage-segment:hover {
-  color: var(--settings-text);
-  background: var(--settings-hover);
+.console-usage-segment:hover:not([aria-pressed="true"]) {
+  color: var(--usage-ink);
+  background: var(--usage-wash);
 }
 
 .console-usage-segment[aria-pressed="true"] {
-  color: var(--settings-text);
-  background: var(--settings-panel);
-  border-color: var(--settings-border);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+  color: var(--usage-ink);
+  background: var(--usage-card-bg);
+  box-shadow: var(--usage-control-shadow);
+}
+
+.console-usage-segmented.has-sliding-thumb .console-usage-segment[aria-pressed="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.console-usage-card .console-usage-segment {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+  line-height: 24px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-usage-segmented__thumb.is-animated,
+  .console-usage-tabs__indicator.is-animated {
+    transition: none;
+  }
+}
+
+/* Single-layer AffectUI Clean Card (strokes are shadows, zero double-boxed gray trays) */
+.console-usage-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--usage-card-bg);
+  border-radius: 10px;
+  box-shadow: var(--usage-card-shadow);
+}
+
+.console-usage-card__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--usage-divider);
+}
+
+.console-usage-card__header.is-inset {
+  border-bottom: 0;
+  padding: 14px 18px 4px;
+  min-height: auto;
+}
+
+.console-usage-card__title {
+  margin: 0;
+  overflow: hidden;
+  color: var(--usage-ink);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-usage-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.console-usage-card__body {
+  min-width: 0;
+  padding: 14px 18px 16px;
+}
+
+/* AffectUI Clean Underline Tabs inside Card Header (with sliding indicator) */
+.console-usage-tabs {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 18px;
+  max-width: 100%;
+  margin-bottom: -1px;
+}
+
+.console-usage-tabs__indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  opacity: 0;
+  background: var(--usage-ink);
+  border-radius: 2px 2px 0 0;
+  pointer-events: none;
+  will-change: transform, width;
+}
+
+.console-usage-tabs__indicator.is-animated {
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.console-usage-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  padding: 0 2px;
+  color: var(--usage-ink-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.console-usage-tab::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background: transparent;
+  border-radius: 2px 2px 0 0;
+  transition: background-color 140ms ease;
+}
+
+.console-usage-tab:hover {
+  color: var(--usage-ink);
+}
+
+.console-usage-tab[aria-selected="true"] {
+  color: var(--usage-ink);
+}
+
+.console-usage-tab[aria-selected="true"]::after {
+  background: var(--usage-ink);
+}
+
+.console-usage-tabs.has-sliding-thumb .console-usage-tab::after {
+  background: transparent;
+}
+
+.console-usage-tab__count {
+  color: var(--usage-ink-weak);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-usage-tab[aria-selected="true"] .console-usage-tab__count {
+  color: var(--usage-ink-secondary);
+}
+
+.console-usage-tab__dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--settings-focus);
 }
 
 .console-usage-segment:focus-visible,
+.console-usage-tab:focus-visible,
 .console-usage-combo__button:focus-visible,
 .console-usage-chip:focus-visible,
+.console-usage-filter-chip:focus-visible,
+.console-usage-clear-filters:focus-visible,
 .console-usage-link:focus-visible,
 .console-usage-sort:focus-visible,
 .console-usage-more:focus-visible,
 .console-usage-icon-button:focus-visible,
+.console-usage-receipt-trigger:focus-visible,
 .console-usage-legend__item:focus-visible,
-.console-usage-chart-wrap:focus-visible {
+.console-usage-chart-wrap:focus-visible,
+.console-usage-heatmap:focus-visible,
+.console-usage-hours:focus-visible {
   outline: 2px solid var(--settings-focus);
   outline-offset: 2px;
 }
 
-/* Searchable dropdown */
+/* Searchable ComboBox (AffectUI hairline-shadow white trigger matching segmented control height) */
 .console-usage-combo {
   position: relative;
 }
@@ -159,41 +541,57 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 240px;
-  min-height: 34px;
-  padding: 4px 30px 4px 12px;
+  max-width: 190px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 26px 0 10px;
   overflow: hidden;
-  color: var(--settings-text);
+  color: var(--usage-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
-  background: var(--settings-panel)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
-    no-repeat right 10px center;
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  background: var(--usage-card-bg)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    no-repeat right 8px center;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: var(--usage-control-shadow);
   cursor: pointer;
+  transition:
+    box-shadow 120ms ease,
+    background-color 120ms ease;
+}
+
+.console-usage-combo__button:hover {
+  box-shadow: var(--usage-control-shadow-hover);
 }
 
 .console-usage-combo__button.is-filtered {
-  border-color: color-mix(in srgb, var(--settings-focus) 50%, var(--settings-border));
+  background-color: var(--usage-wash);
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--usage-ink) 24%, transparent),
+    0 1px 2px 0 rgb(0 0 0 / 5%);
 }
 
 .console-usage-combo__popup {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 5px);
   left: 0;
   z-index: 20;
   display: grid;
   gap: 6px;
   box-sizing: border-box;
-  width: min(360px, calc(100vw - 32px));
-  padding: 8px;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
+  width: min(340px, calc(100vw - 32px));
+  padding: 6px;
+  background: var(--usage-card-bg);
+  border: 0;
   border-radius: 10px;
-  box-shadow: 0 10px 30px rgb(0 0 0 / 14%);
+  box-shadow:
+    0 0 0 0.5px light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 14%)),
+    0 10px 28px -4px rgb(0 0 0 / 18%),
+    0 2px 6px rgb(0 0 0 / 6%);
 }
 
 .console-usage-combo__popup[hidden] {
@@ -203,13 +601,14 @@
 .console-usage-combo__search {
   width: 100%;
   min-height: 30px;
-  padding: 4px 8px;
-  color: var(--settings-text);
+  padding: 4px 9px;
+  color: var(--usage-ink);
   font: inherit;
-  font-size: 13px;
-  background: var(--settings-inset);
-  border: 1px solid var(--settings-border);
-  border-radius: 7px;
+  font-size: 12.5px;
+  background: var(--usage-track-bg);
+  border: 0;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 0.5px var(--usage-divider);
   box-sizing: border-box;
 }
 
@@ -226,7 +625,7 @@
   display: grid;
   gap: 1px;
   padding: 6px 8px;
-  font-size: 13px;
+  font-size: 12.5px;
   word-break: break-all;
   border-radius: 6px;
   cursor: pointer;
@@ -238,23 +637,24 @@
 
 .console-usage-combo__list li.is-active,
 .console-usage-combo__list li:hover {
-  background: var(--settings-hover);
+  background: var(--usage-wash);
 }
 
 .console-usage-combo__list li[role="option"] {
   position: relative;
-  padding-left: 26px;
+  padding-left: 24px;
 }
 
 .console-usage-combo__list li[aria-selected="true"] {
-  color: var(--settings-focus);
+  color: var(--usage-ink);
   font-weight: 600;
 }
 
 .console-usage-combo__list li[aria-selected="true"]::before {
   position: absolute;
   top: 6px;
-  left: 9px;
+  left: 8px;
+  color: var(--settings-focus);
   content: "✓";
 }
 
@@ -263,34 +663,45 @@
 }
 
 .console-usage-combo__list .console-usage-combo__empty {
-  color: var(--settings-muted);
+  color: var(--usage-ink-weak);
   cursor: default;
 }
 
+/* Toggle chip inside card header (e.g., Unpriced only) */
 .console-usage-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 28px;
-  padding: 2px 10px;
-  color: var(--settings-text);
+  height: 26px;
+  padding: 0 9px;
+  color: var(--usage-ink);
   font: inherit;
   font-size: 12px;
-  background: color-mix(in srgb, var(--settings-focus) 10%, var(--settings-panel));
-  border: 1px solid color-mix(in srgb, var(--settings-focus) 30%, var(--settings-border));
-  border-radius: 999px;
+  font-weight: 500;
+  background: var(--usage-chip-bg);
+  border: 0;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 0.5px light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 16%));
   cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
 }
 
 .console-usage-chip[aria-pressed="false"] {
-  color: var(--settings-muted);
-  background: var(--settings-panel);
-  border-color: var(--settings-border);
+  color: var(--usage-ink-secondary);
+  background: transparent;
+  box-shadow: inset 0 0 0 0.5px var(--usage-divider);
+}
+
+.console-usage-chip[aria-pressed="false"]:hover {
+  color: var(--usage-ink);
+  background: var(--usage-wash);
 }
 
 .console-usage-link {
   padding: 0;
-  color: var(--settings-focus);
+  color: var(--usage-ink-secondary);
   font: inherit;
   font-size: 12px;
   text-align: left;
@@ -300,146 +711,115 @@
 }
 
 .console-usage-link:hover {
+  color: var(--usage-ink);
   text-decoration: underline;
 }
 
-/* Tiles */
+/* Unified Hero Card: 3-column hairline KPI strip + embedded Swiss Trend chart */
 .console-usage-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
 }
 
 .console-usage-tile {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
-  padding: 14px 16px;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  padding: 16px 18px;
+}
+
+.console-usage-tile + .console-usage-tile {
+  border-left: 1px solid var(--usage-divider);
 }
 
 .console-usage-tile__label {
-  color: var(--settings-muted);
+  color: var(--usage-ink-weak);
   font-size: 12px;
-}
-
-.console-usage-tile__label small {
-  margin-left: 6px;
-  color: var(--settings-subtle);
-  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
 }
 
 .console-usage-tile strong {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 6px;
-  row-gap: 2px;
-  font-size: 22px;
+  color: var(--usage-ink);
+  font-size: 26px;
   font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.console-usage-tile__detail {
+.console-usage-tile__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  margin-top: 2px;
+  color: var(--usage-ink-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-usage-tile__meta-item,
+.console-usage-tile__part {
   white-space: nowrap;
 }
 
-.console-usage-tile__detail,
-.console-usage-delta {
-  color: var(--settings-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.console-usage-tile__breakdown {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 4px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.console-usage-tile__part {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 0;
-}
-
-.console-usage-tile__part-label {
-  color: var(--settings-muted);
-  font-size: 11px;
-}
-
-.console-usage-tile__part-value {
-  color: var(--settings-text);
-  overflow-wrap: anywhere;
-}
-
-.console-usage-delta {
-  color: var(--settings-subtle);
-  cursor: help;
+.console-usage-tile__sep {
+  color: var(--usage-ink-weak);
 }
 
 .console-usage-tile__warn {
   color: var(--settings-warning);
 }
 
-/* Panels */
-.console-usage-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
-  gap: 12px;
-}
-
-.console-usage .console-panel {
-  margin-bottom: 0;
-}
-
-.console-panel__title small {
-  font-weight: 400;
-  font-size: 12px;
+.console-usage-hero__trend {
+  border-top: 1px solid var(--usage-divider);
+  min-width: 0;
 }
 
 .console-usage-panel-controls {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
 }
 
-.console-usage-zone {
-  font-size: 12px;
-}
-
-/* Trend chart */
+/* Swiss Trend Chart inside Hero Card */
 .console-usage-trend {
   display: grid;
-  gap: 8px;
+  gap: 10px;
+  min-width: 0;
 }
 
 .console-usage-legend {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--usage-divider);
 }
 
 .console-usage-legend__item {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 0;
-  color: var(--settings-muted);
+  min-width: 0;
+  padding: 2px 6px;
+  color: var(--usage-ink-secondary);
   font: inherit;
   font-size: 12px;
-  background: none;
+  background: transparent;
   border: 0;
+  border-radius: 5px;
+  transition:
+    color 110ms ease,
+    background-color 110ms ease;
 }
 
 button.console-usage-legend__item {
@@ -447,15 +827,38 @@ button.console-usage-legend__item {
 }
 
 button.console-usage-legend__item:hover {
-  color: var(--settings-text);
+  color: var(--usage-ink);
+  background: var(--usage-wash);
+}
+
+.console-usage-legend__item.is-active {
+  color: var(--usage-ink);
+  background: var(--usage-chip-bg);
+}
+
+.console-usage-legend__name {
+  white-space: nowrap;
+}
+
+.console-usage-legend__value {
+  color: var(--usage-ink-weak);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.console-usage-legend__item:hover .console-usage-legend__value,
+.console-usage-legend__item.is-active .console-usage-legend__value {
+  color: var(--usage-ink-secondary);
 }
 
 .console-usage-swatch {
   display: inline-block;
   flex: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
 }
 
 .console-usage-chart-wrap {
@@ -476,32 +879,32 @@ button.console-usage-legend__item:hover {
 }
 
 .console-usage-chart__axis {
-  stroke: var(--settings-border);
+  stroke: var(--usage-divider);
   stroke-width: 1;
 }
 
 .console-usage-chart__grid {
-  stroke: var(--settings-divider);
+  stroke: var(--usage-grid-line);
   stroke-width: 1;
-  stroke-dasharray: 3 3;
 }
 
 .console-usage-chart__bar {
-  stroke: var(--settings-panel);
-  stroke-width: 1;
+  stroke: var(--usage-card-bg);
+  stroke-width: 0.5;
   paint-order: stroke;
 }
 
 .console-usage-chart__column {
-  transition: opacity 80ms;
+  transition: opacity 120ms ease;
 }
 
 .console-usage-chart__column.is-dimmed {
-  opacity: 0.3;
+  opacity: 0.32;
 }
 
+.console-usage-chart-wrap.has-active .console-usage-chart__column:not(.is-active, .is-dimmed),
 .console-usage-chart-wrap:hover .console-usage-chart__column:not(.is-active, .is-dimmed) {
-  opacity: 0.6;
+  opacity: 0.55;
 }
 
 .console-usage-chart__column.is-active {
@@ -509,8 +912,8 @@ button.console-usage-legend__item:hover {
 }
 
 .console-usage-chart__label {
-  fill: var(--settings-muted);
-  font-size: 11px;
+  fill: var(--usage-ink-weak);
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -518,18 +921,21 @@ button.console-usage-legend__item:hover {
   position: absolute;
   top: 0;
   left: 0;
-  z-index: 5;
+  z-index: 10;
   display: grid;
   gap: 3px;
-  min-width: 170px;
+  min-width: 176px;
   padding: 8px 10px;
-  color: var(--settings-text);
+  color: var(--usage-ink);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
+  background: var(--usage-card-bg);
+  border: 0;
   border-radius: 8px;
-  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+  box-shadow:
+    0 0 0 0.5px light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 14%)),
+    0 8px 24px -4px rgb(0 0 0 / 16%),
+    0 2px 6px rgb(0 0 0 / 6%);
   pointer-events: none;
 }
 
@@ -538,15 +944,28 @@ button.console-usage-legend__item:hover {
 }
 
 .console-usage-tooltip__date {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 2px;
   font-weight: 600;
+}
+
+.console-usage-tooltip__badge {
+  padding: 1px 6px;
+  color: var(--usage-ink-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  background: var(--usage-track-bg);
+  border-radius: 999px;
 }
 
 .console-usage-tooltip__row {
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  color: var(--settings-muted);
+  color: var(--usage-ink-secondary);
 }
 
 .console-usage-tooltip__name {
@@ -556,16 +975,16 @@ button.console-usage-legend__item:hover {
 }
 
 .console-usage-tooltip__row.is-strong {
-  color: var(--settings-text);
+  color: var(--usage-ink);
   font-weight: 600;
 }
 
 .console-usage-tooltip__divider {
   margin: 3px 0;
-  border-top: 1px solid var(--settings-divider);
+  border-top: 1px solid var(--usage-divider);
 }
 
-/* Time of day */
+/* Monochrome Graphite DeliveryHeatmap inside single-layer AffectUI card */
 .console-usage-hourly {
   position: relative;
   min-width: 0;
@@ -574,127 +993,317 @@ button.console-usage-legend__item:hover {
 .console-usage-hours {
   display: grid;
   grid-template-columns: repeat(24, minmax(0, 1fr));
-  align-items: end;
-  gap: 2px;
+  align-items: stretch;
+  gap: 4px;
   height: 140px;
-  border-bottom: 1px solid var(--settings-border);
+  padding: 2px 0 0;
+  border-radius: 6px;
 }
 
 .console-usage-hours__column {
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
   height: 100%;
+  padding: 2px;
+  border-radius: 6px;
+  transition: background-color 100ms ease;
 }
 
+.console-usage-hours__column.is-col-active,
+.console-usage-hours__column.is-cell-active,
 .console-usage-hours__column:hover {
-  background: var(--settings-hover);
+  background: var(--usage-guide-bg);
+}
+
+.console-usage-hours__slot {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--usage-slot-bg);
+  border-radius: 4px;
 }
 
 .console-usage-hours__bar {
   width: 100%;
   background: var(--usage-seq);
   border-radius: 3px 3px 0 0;
+  transition: height 180ms ease;
 }
 
 .console-usage-hours__axis {
   display: flex;
   justify-content: space-between;
-  margin-top: 4px;
-  color: var(--settings-muted);
-  font-size: 11px;
+  margin-top: 6px;
+  color: var(--usage-ink-weak);
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
-.console-usage-heatmap {
-  display: grid;
-  grid-template-columns: auto repeat(24, minmax(14px, 1fr));
-  gap: 2px;
-  align-items: center;
+.console-usage-heatmap-scroll {
+  min-width: 0;
   max-width: 100%;
   overflow-x: auto;
 }
 
+.console-usage-heatmap {
+  display: grid;
+  grid-template-columns: auto repeat(24, minmax(18px, 1fr)) minmax(76px, 92px);
+  gap: 3px 2px;
+  align-items: center;
+  min-width: 560px;
+  border-radius: 6px;
+}
+
+.console-usage-heatmap__dotcol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  padding: 3px 2px 4px;
+  border-radius: 5px 5px 0 0;
+  transition: background-color 90ms ease;
+}
+
+.console-usage-heatmap__dot {
+  display: block;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: var(--usage-slot-bg);
+}
+
+.console-usage-heatmap__dot.is-lit {
+  background: var(--usage-seq);
+}
+
+.console-usage-heatmap__dot.is-lit.is-tier-1 {
+  opacity: 0.24;
+}
+
+.console-usage-heatmap__dot.is-lit.is-tier-2 {
+  opacity: 0.4;
+}
+
+.console-usage-heatmap__dot.is-lit.is-tier-3 {
+  opacity: 0.58;
+}
+
+.console-usage-heatmap__dot.is-lit.is-tier-4 {
+  opacity: 0.76;
+}
+
+.console-usage-heatmap__dot.is-lit.is-tier-5 {
+  opacity: 0.94;
+}
+
 .console-usage-heatmap__hour,
-.console-usage-heatmap__day {
-  color: var(--settings-muted);
-  font-size: 10px;
+.console-usage-heatmap__day,
+.console-usage-heatmap__rail-head {
+  color: var(--usage-ink-weak);
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
+.console-usage-heatmap__hour {
+  padding: 2px 0 4px;
+  text-align: center;
+  line-height: 1;
+  transition:
+    color 90ms ease,
+    background-color 90ms ease;
+}
+
+.console-usage-heatmap__hour.is-col-active {
+  color: var(--usage-ink);
+  font-weight: 600;
+}
+
 .console-usage-heatmap__day {
-  padding-right: 6px;
+  padding-right: 8px;
+  color: var(--usage-ink-secondary);
+  white-space: nowrap;
+}
+
+.console-usage-heatmap__rail-head {
+  padding-left: 10px;
+  text-align: right;
   white-space: nowrap;
 }
 
 .console-usage-heatmap__cell {
-  aspect-ratio: 1;
-  min-width: 14px;
-  min-height: 10px;
-  background: var(--settings-surface);
-  border-radius: 2px;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  height: 21px;
+  padding: 2px;
+  border-radius: 4px;
+  transition: background-color 90ms ease;
 }
 
-.console-usage-heatmap__cell:hover {
-  outline: 2px solid var(--settings-text);
-  outline-offset: -1px;
+.console-usage-heatmap__cell::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background: var(--usage-slot-bg);
+  border-radius: 3px;
+  pointer-events: none;
 }
 
-.console-usage-heatmap__cell.is-level-1 {
-  background: color-mix(in srgb, var(--usage-seq) 20%, var(--settings-surface));
+.console-usage-heatmap__dotcol.is-col-active,
+.console-usage-heatmap__hour.is-col-active,
+.console-usage-heatmap__cell.is-col-active {
+  background: var(--usage-guide-bg);
 }
 
-.console-usage-heatmap__cell.is-level-2 {
-  background: color-mix(in srgb, var(--usage-seq) 38%, var(--settings-surface));
+.console-usage-heatmap__cell.is-cell-active::before,
+.console-usage-heatmap__cell:hover::before {
+  outline: 1.5px solid color-mix(in srgb, var(--usage-seq) 58%, transparent);
+  outline-offset: 0;
 }
 
-.console-usage-heatmap__cell.is-level-3 {
-  background: color-mix(in srgb, var(--usage-seq) 56%, var(--settings-surface));
+.console-usage-heatmap__fill {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  border-radius: 2.5px;
+  background: transparent;
 }
 
-.console-usage-heatmap__cell.is-level-4 {
-  background: color-mix(in srgb, var(--usage-seq) 76%, var(--settings-surface));
+.console-usage-heatmap__cell.is-level-1 .console-usage-heatmap__fill {
+  background: color-mix(in srgb, var(--usage-seq) 20%, var(--usage-card-bg));
 }
 
-.console-usage-heatmap__cell.is-level-5 {
-  background: var(--usage-seq);
+.console-usage-heatmap__cell.is-level-2 .console-usage-heatmap__fill {
+  background: color-mix(in srgb, var(--usage-seq) 38%, var(--usage-card-bg));
 }
 
-/* Tables */
+.console-usage-heatmap__cell.is-level-3 .console-usage-heatmap__fill {
+  background: color-mix(in srgb, var(--usage-seq) 58%, var(--usage-card-bg));
+}
+
+.console-usage-heatmap__cell.is-level-4 .console-usage-heatmap__fill {
+  background: color-mix(in srgb, var(--usage-seq) 78%, var(--usage-card-bg));
+}
+
+.console-usage-heatmap__cell.is-level-5 .console-usage-heatmap__fill {
+  background: color-mix(in srgb, var(--usage-seq) 94%, var(--usage-card-bg));
+}
+
+.console-usage-heatmap__rail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 21px;
+  padding-left: 10px;
+  border-radius: 4px;
+  transition: background-color 90ms ease;
+}
+
+.console-usage-heatmap__rail.is-cell-active,
+.console-usage-heatmap__rail:hover {
+  background: var(--usage-guide-bg);
+}
+
+.console-usage-heatmap__rail-track {
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  background: var(--usage-slot-bg);
+  border-radius: 999px;
+}
+
+.console-usage-heatmap__rail-fill {
+  display: block;
+  height: 100%;
+  background: color-mix(in srgb, var(--usage-seq) 80%, var(--usage-card-bg));
+  border-radius: 999px;
+}
+
+.console-usage-heatmap__rail-pct {
+  min-width: 2.8em;
+  color: var(--usage-ink-weak);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* AffectUI Clean Hairline Tables (Breakdown Cost Waterfall & Sessions) */
 .console-usage-table-wrap {
   display: grid;
-  gap: 6px;
+  gap: 0;
   min-width: 0;
 }
 
 .console-usage-table-scroll {
   min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
 }
 
 .console-usage-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
 }
 
 .console-usage-table th,
 .console-usage-table td {
-  padding: 6px 8px;
+  padding: 10px 10px;
   text-align: right;
   white-space: nowrap;
-  border-top: 1px solid var(--settings-border);
+}
+
+.console-usage-table th.console-usage-table__action,
+.console-usage-table td.console-usage-table__action {
+  width: 1%;
+  padding-left: 8px;
+}
+
+.console-usage-table th:first-child,
+.console-usage-table td:first-child {
+  padding-left: 16px;
+}
+
+.console-usage-table th:last-child,
+.console-usage-table td:last-child {
+  padding-right: 16px;
 }
 
 .console-usage-table thead th {
-  color: var(--settings-muted);
+  padding-top: 9px;
+  padding-bottom: 9px;
+  color: var(--usage-ink-weak);
+  font-size: 11.5px;
   font-weight: 500;
+  background: transparent;
+  border-bottom: 1px solid var(--usage-divider);
+}
+
+.console-usage-table thead th:first-child,
+.console-usage-table tfoot th {
+  text-align: left;
+}
+
+.console-usage-table tbody th,
+.console-usage-table tbody td {
+  color: var(--usage-ink);
+  border-top: 1px solid var(--usage-divider);
+  transition: background-color 110ms ease;
+}
+
+.console-usage-table tbody tr:first-child > th,
+.console-usage-table tbody tr:first-child > td {
   border-top: 0;
 }
 
 .console-usage-table tbody th {
-  min-width: 160px;
-  max-width: 260px;
+  min-width: 170px;
+  max-width: 320px;
   text-align: left;
   font-weight: 500;
   white-space: normal;
@@ -702,13 +1311,43 @@ button.console-usage-legend__item:hover {
   word-break: normal;
 }
 
-/* Native credits can contain several Harness names. Bound only this text, not
-   every numeric column, so a long value cannot widen and clip the entire table. */
+.console-usage-table tbody tr:hover > th,
+.console-usage-table tbody tr:hover > td {
+  background: var(--usage-wash);
+}
+
+.console-usage-table tbody tr.is-selected > th,
+.console-usage-table tbody tr.is-selected > td {
+  background: color-mix(in srgb, var(--settings-focus) 6%, var(--usage-card-bg));
+}
+
+/* Clean hairline-separated totals footer with zero gray block */
+.console-usage-table tfoot th,
+.console-usage-table tfoot td {
+  padding-top: 11px;
+  padding-bottom: 11px;
+  color: var(--usage-ink);
+  font-size: 12px;
+  font-weight: 600;
+  background: transparent;
+  border-top: 1px solid var(--usage-divider);
+}
+
+.console-usage-table tfoot th {
+  color: var(--usage-ink-secondary);
+}
+
+.console-usage-table-empty {
+  padding: 24px 16px;
+  text-align: center;
+}
+
+/* Native credits */
 .console-usage-cost {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 3px;
+  gap: 2px;
   max-width: 240px;
   vertical-align: middle;
 }
@@ -716,6 +1355,10 @@ button.console-usage-legend__item:hover {
 .console-usage-cost__primary {
   font-weight: 500;
   white-space: nowrap;
+}
+
+.console-usage-table tfoot .console-usage-cost__primary {
+  font-weight: 600;
 }
 
 .console-usage-cost__credit {
@@ -727,7 +1370,7 @@ button.console-usage-legend__item:hover {
 }
 
 .console-usage-cost__credit.is-secondary {
-  color: var(--settings-muted);
+  color: var(--usage-ink-weak);
   font-size: 11px;
 }
 
@@ -741,18 +1384,6 @@ button.console-usage-legend__item:hover {
 .console-usage-cost__amount {
   grid-column: 2;
   white-space: nowrap;
-}
-
-.console-usage-table thead th:first-child {
-  text-align: left;
-}
-
-.console-usage-table tbody tr:hover {
-  background: var(--settings-hover);
-}
-
-.console-usage-table tbody tr.is-selected {
-  background: color-mix(in srgb, var(--settings-focus) 8%, transparent);
 }
 
 .console-usage-sort {
@@ -769,23 +1400,29 @@ button.console-usage-legend__item:hover {
 
 .console-usage-sort:hover,
 th[aria-sort] .console-usage-sort {
-  color: var(--settings-text);
+  color: var(--usage-ink);
 }
 
 .console-usage-sort__mark {
-  color: var(--settings-subtle);
+  color: var(--usage-ink-weak);
   font-size: 10px;
 }
 
 th[aria-sort] .console-usage-sort__mark {
-  color: var(--settings-focus);
+  color: var(--usage-ink);
 }
 
+/* Cost Waterfall share column (graphite bar on 5% track) */
 .console-usage-table th.console-usage-table__share,
 .console-usage-table td.console-usage-table__share {
-  width: 22%;
+  width: 18%;
   min-width: 120px;
   text-align: left;
+}
+
+.console-usage-table tfoot td.console-usage-table__share {
+  color: var(--usage-ink-weak);
+  font-weight: 500;
 }
 
 .console-usage-share {
@@ -798,7 +1435,7 @@ th[aria-sort] .console-usage-sort__mark {
   flex: 1;
   height: 6px;
   overflow: hidden;
-  background: var(--settings-surface);
+  background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 7%));
   border-radius: 999px;
 }
 
@@ -810,8 +1447,8 @@ th[aria-sort] .console-usage-sort__mark {
 }
 
 .console-usage-share__value {
-  min-width: 3.5em;
-  color: var(--settings-muted);
+  min-width: 3.4em;
+  color: var(--usage-ink-secondary);
   text-align: right;
 }
 
@@ -846,7 +1483,7 @@ th[aria-sort] .console-usage-sort__mark {
 }
 
 .console-usage-copy {
-  color: var(--settings-subtle);
+  color: var(--usage-ink-weak);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
 }
@@ -855,15 +1492,15 @@ th[aria-sort] .console-usage-sort__mark {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 3px;
-  width: 28em;
+  gap: 2px;
+  width: clamp(180px, 19vw, 250px);
   max-width: 100%;
 }
 
 .console-usage-copy.is-title {
   min-width: 0;
   overflow: hidden;
-  color: inherit;
+  color: var(--usage-ink);
   font-family: inherit;
   font-size: inherit;
   text-overflow: ellipsis;
@@ -872,7 +1509,7 @@ th[aria-sort] .console-usage-sort__mark {
 
 .console-usage-session .console-usage-row-filter {
   overflow: hidden;
-  color: var(--settings-muted);
+  color: var(--usage-ink-weak);
   font-size: 11px;
   font-weight: 400;
   text-overflow: ellipsis;
@@ -889,37 +1526,82 @@ th[aria-sort] .console-usage-sort__mark {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  padding: 8px 16px 10px;
+  border-top: 1px solid var(--usage-divider);
 }
 
 .console-usage-more {
   justify-self: start;
-  padding: 2px 8px;
-  color: var(--settings-muted);
+  padding: 6px 12px;
+  color: var(--usage-ink-secondary);
   font: inherit;
   font-size: 12px;
+  font-weight: 500;
   background: none;
   border: 0;
   border-radius: 6px;
   cursor: pointer;
+  transition:
+    color 110ms ease,
+    background-color 110ms ease;
+}
+
+.console-usage-table-wrap > .console-usage-more {
+  margin: 6px 10px 8px;
 }
 
 .console-usage-more:hover {
-  color: var(--settings-text);
-  background: var(--settings-hover);
+  color: var(--usage-ink);
+  background: var(--usage-wash);
 }
 
+/* Quiet secondary price links — no longer shouting blue across every row */
 .console-usage-unpriced {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .console-usage-unpriced .console-link {
   margin-left: 0;
   padding: 0;
+  color: var(--usage-ink-weak);
+  font-size: 11.5px;
+  font-weight: 400;
   border: 0;
   background: none;
   cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.console-usage-table tbody tr:hover .console-usage-unpriced .console-link,
+.console-usage-unpriced .console-link:hover,
+.console-usage-unpriced .console-link:focus-visible {
+  color: var(--usage-ink);
+}
+
+.console-usage-unpriced .console-link.is-unpriced-cta {
+  color: var(--settings-focus);
+  font-weight: 500;
+}
+
+/* Quiet hairline session receipt trigger */
+.console-usage-session-receipt {
+  color: var(--usage-ink-secondary);
+  background: var(--usage-card-bg);
+  border: 0;
+  border-radius: 6px;
+  box-shadow: var(--usage-control-shadow);
+  transition:
+    color 110ms ease,
+    box-shadow 110ms ease,
+    background-color 110ms ease;
+}
+
+.console-usage-session-receipt:hover {
+  color: var(--usage-ink);
+  background: var(--usage-card-bg);
+  box-shadow: var(--usage-control-shadow-hover);
 }
 
 /* Loading, cold-indexing card & warm incremental sync bar
@@ -930,7 +1612,7 @@ th[aria-sort] .console-usage-sort__mark {
   display: inline-block;
   flex: none;
   vertical-align: middle;
-  color: var(--usage-series-1);
+  color: var(--usage-ink-secondary);
   animation: console-usage-spin var(--usage-spinner-speed) linear infinite;
 }
 
@@ -942,12 +1624,11 @@ th[aria-sort] .console-usage-sort__mark {
 
 .console-usage-loading {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
   container-type: inline-size;
 }
 
-/* affectUI Loading wrapper: 150ms delay prevents skeleton flash on <100ms warm cache hits. */
 .console-usage-loading.is-delayed {
   animation: console-usage-loading-in 260ms ease 150ms both;
 }
@@ -965,11 +1646,12 @@ th[aria-sort] .console-usage-sort__mark {
   align-items: center;
   gap: 16px 24px;
   min-width: 0;
-  padding: 18px 20px;
+  padding: 16px 18px;
   overflow: hidden;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 14px;
+  background: var(--usage-card-bg);
+  border: 0;
+  border-radius: 10px;
+  box-shadow: var(--usage-card-shadow);
 }
 
 .console-usage-index-card__info {
@@ -987,7 +1669,7 @@ th[aria-sort] .console-usage-sort__mark {
 }
 
 .console-usage-index-card__title {
-  color: var(--settings-text);
+  color: var(--usage-ink);
   font-size: 14px;
   font-weight: 500;
   line-height: 1.35;
@@ -998,7 +1680,7 @@ th[aria-sort] .console-usage-sort__mark {
   align-items: baseline;
   gap: 3px;
   margin-top: 4px;
-  color: var(--settings-text);
+  color: var(--usage-ink);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1014,14 +1696,14 @@ th[aria-sort] .console-usage-sort__mark {
 }
 
 .console-usage-index-card__pct-unit {
-  color: var(--settings-muted);
+  color: var(--usage-ink-secondary);
   font-size: 16px;
   font-weight: 500;
 }
 
 .console-usage-index-card__meta {
   margin: 2px 0 0;
-  color: var(--settings-muted);
+  color: var(--usage-ink-secondary);
   font-size: 13px;
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
@@ -1029,7 +1711,7 @@ th[aria-sort] .console-usage-sort__mark {
 
 .console-usage-index-card__privacy {
   margin: 0;
-  color: var(--settings-subtle);
+  color: var(--usage-ink-weak);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -1054,7 +1736,7 @@ th[aria-sort] .console-usage-sort__mark {
   width: 4px;
   height: 4px;
   border-radius: 999px;
-  background: light-dark(rgb(15 23 42 / 16%), rgb(255 255 255 / 16%));
+  background: light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 14%));
   transition:
     opacity 220ms ease,
     background-color 220ms ease,
@@ -1062,17 +1744,17 @@ th[aria-sort] .console-usage-sort__mark {
 }
 
 .console-usage-matrix__dot[data-state="done"] {
-  background: color-mix(in srgb, var(--usage-series-1) 58%, light-dark(#64748b, #cbd5e1));
-  opacity: 0.72;
+  background: var(--usage-seq);
+  opacity: 0.55;
 }
 
 .console-usage-matrix__dot[data-state="active"] {
-  background: var(--usage-series-1);
+  background: var(--usage-seq);
   animation: console-usage-dot-active 920ms ease-in-out var(--dot-delay, 0ms) infinite;
 }
 
 .console-usage-matrix__dot[data-state="sweep"] {
-  background: var(--usage-series-1);
+  background: var(--usage-seq);
   opacity: 0.16;
   animation: console-usage-dot-sweep 1350ms ease-in-out var(--dot-delay, 0ms) infinite;
 }
@@ -1116,21 +1798,21 @@ th[aria-sort] .console-usage-sort__mark {
   }
 }
 
-/* TUFFUI ProgressBar: clip-path reveal keeps diagonal stripes crisp during transitions. */
+/* TUFFUI ProgressBar */
 .console-usage-progress {
   position: relative;
   width: 100%;
   height: 4px;
   overflow: hidden;
   border-radius: 999px;
-  background: light-dark(rgb(15 23 42 / 8%), rgb(255 255 255 / 9%));
+  background: var(--usage-slot-bg);
 }
 
 .console-usage-progress__fill {
   position: absolute;
   inset: 0;
   border-radius: 999px;
-  background-color: var(--usage-series-1);
+  background-color: var(--usage-seq);
   background-image: repeating-linear-gradient(
     -45deg,
     rgb(255 255 255 / 18%) 0 3px,
@@ -1169,10 +1851,10 @@ th[aria-sort] .console-usage-sort__mark {
 .console-usage-sync {
   display: grid;
   gap: 7px;
-  padding: 9px 12px;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
+  padding: 10px 14px;
+  background: var(--usage-card-bg);
   border-radius: 10px;
+  box-shadow: var(--usage-card-shadow);
 }
 
 .console-usage-sync__row {
@@ -1188,7 +1870,7 @@ th[aria-sort] .console-usage-sort__mark {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  color: var(--settings-muted);
+  color: var(--usage-ink-secondary);
   font-size: 12px;
   line-height: 1.35;
 }
@@ -1203,7 +1885,7 @@ th[aria-sort] .console-usage-sort__mark {
 
 .console-usage-sync__pct {
   flex: none;
-  color: var(--settings-text);
+  color: var(--usage-ink);
   font-size: 12px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -1217,14 +1899,14 @@ th[aria-sort] .console-usage-sort__mark {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  color: var(--settings-muted);
+  color: var(--usage-ink-secondary);
   font-size: 12px;
   line-height: 1.4;
 }
 
 /* affectUI Clean Skeleton: synchronized sheen sweep + 1lh line boxes. */
 .console-usage-skel {
-  --usage-skel-fill: light-dark(rgb(15 23 42 / 6.5%), rgb(255 255 255 / 6.5%));
+  --usage-skel-fill: light-dark(rgb(0 0 0 / 5.5%), rgb(255 255 255 / 6.5%));
   --usage-skel-sheen: light-dark(rgb(255 255 255 / 72%), rgb(255 255 255 / 9%));
   position: relative;
   display: block;
@@ -1269,26 +1951,45 @@ th[aria-sort] .console-usage-sort__mark {
   grid-template-columns: repeat(12, minmax(0, 1fr));
   align-items: end;
   gap: 8px;
-  height: 96px;
+  height: 112px;
   padding-top: 8px;
+}
+
+.console-usage-skel-heatmap {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px 0;
 }
 
 .console-usage-skel-list {
   display: grid;
   gap: 0;
-  padding: 0;
   overflow: hidden;
 }
 
 .console-usage-skel-row {
   display: grid;
-  gap: 6px;
-  padding: 13px 16px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
   font-size: 13px;
 }
 
 .console-usage-skel-row + .console-usage-skel-row {
-  border-top: 1px solid var(--settings-border);
+  border-top: 1px solid var(--usage-divider);
+}
+
+@media (max-width: 720px) {
+  .console-usage-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .console-usage-tile + .console-usage-tile {
+    border-left: 0;
+    border-top: 1px solid var(--usage-divider);
+  }
 }
 
 @media (max-width: 640px), (pointer: coarse) {
@@ -1297,29 +1998,61 @@ th[aria-sort] .console-usage-sort__mark {
   }
 }
 
+@media (pointer: coarse) {
+  .console-usage-icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .console-usage-combo__button,
+  .console-usage-toolbar .console-usage-combo__button,
+  .console-usage-segment,
+  .console-usage-chip {
+    min-height: 44px;
+    height: 44px;
+  }
+}
+
 @media (max-width: 640px) {
-  .console-usage-tile__breakdown {
-    grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  .console-usage-tile {
+    padding: 14px 14px;
+  }
+
+  .console-usage-card__header {
+    padding: 0 14px;
+  }
+
+  .console-usage-card__header.is-inset {
+    padding: 12px 14px 4px;
+  }
+
+  .console-usage-card__body {
+    padding: 12px 14px 14px;
+  }
+
+  .console-usage-tabs {
+    gap: 14px;
   }
 
   .console-usage-table thead th:first-child,
-  .console-usage-table tbody th {
+  .console-usage-table tbody th,
+  .console-usage-table tfoot th {
     position: sticky;
     left: 0;
     z-index: 1;
-    background: var(--settings-panel);
+    background: var(--usage-card-bg);
   }
 
-  .console-usage-table tbody tr:hover th {
-    background: color-mix(in srgb, var(--settings-text) 5%, var(--settings-panel));
+  .console-usage-table tbody tr:hover > th {
+    background: color-mix(in srgb, var(--usage-ink) 2.2%, var(--usage-card-bg));
   }
 
-  .console-usage-table tbody tr.is-selected th {
-    background: color-mix(in srgb, var(--settings-focus) 8%, var(--settings-panel));
+  .console-usage-table tbody tr.is-selected > th {
+    background: color-mix(in srgb, var(--settings-focus) 6%, var(--usage-card-bg));
   }
 
   .console-usage-session {
-    width: min(20em, 56vw);
+    width: min(18em, 52vw);
   }
 }
 
@@ -1346,7 +2079,9 @@ th[aria-sort] .console-usage-sort__mark {
     opacity: 0.34;
   }
 
-  .console-usage-progress__fill {
+  .console-usage-progress__fill,
+  .console-usage-hours__bar,
+  .console-usage-chart__column {
     transition: none;
   }
 
@@ -1358,10 +2093,16 @@ th[aria-sort] .console-usage-sort__mark {
 }
 
 @media (forced-colors: active) {
+  .console-usage-card {
+    border: 1px solid CanvasText;
+  }
+
   .console-usage-chart__bar,
   .console-usage-hours__bar,
   .console-usage-share__fill,
-  .console-usage-heatmap__cell,
+  .console-usage-heatmap__fill,
+  .console-usage-heatmap__dot.is-lit,
+  .console-usage-heatmap__rail-fill,
   .console-usage-progress__fill,
   .console-usage-matrix__dot {
     forced-color-adjust: none;

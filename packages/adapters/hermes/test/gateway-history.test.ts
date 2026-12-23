@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { GATEWAY_HISTORY_SCRIPT } from "../src/gateway-history-script.js";
 import { HermesGatewayHistory, projectGatewayHistory } from "../src/gateway-history.js";
 import { readHermesSessions } from "../src/gateway-session-list.js";
 
@@ -82,6 +83,100 @@ describe("Hermes durable gateway history", () => {
       }),
     ).rejects.toThrow("another session");
   });
+});
+
+const systemPython = ["python3", "python"].find(
+  (command) =>
+    spawnSync(command, ["-I", "-c", "import sys; assert sys.version_info >= (3, 9)"], {
+      stdio: "ignore",
+      timeout: 3000,
+      windowsHide: true,
+    }).status === 0,
+);
+
+describe("Hermes history capture", () => {
+  it.skipIf(!systemPython)(
+    "reads the original ids of a compressed session with one query",
+    async () => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "hermes-capture-test-"));
+      const harness = `
+import io, json, os, sqlite3, sys, types
+
+path = os.path.join(sys.argv[1], "state.db")
+conn = sqlite3.connect(path)
+conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, display_identity TEXT, compacted INTEGER DEFAULT 0, _compressed_summary INTEGER DEFAULT 0)")
+conn.executemany("INSERT INTO messages (id, session_id, role, content, display_identity) VALUES (?, ?, 'user', 'text', ?)",
+    [(1, "other", "a"), (2, "root", "a"), (3, "root", "b"), (4, "tip", "a"), (5, "tip", "b"), (6, "tip", "c"), (7, "tip", None)])
+conn.commit()
+conn.close()
+
+def messages(session_id):
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY id", (session_id,))]
+
+class SessionDB:
+    db_path = path
+    def __init__(self, read_only=False): pass
+    def close(self): pass
+    def resolve_resume_session_id(self, session_id): return session_id
+    def export_session(self, session_id): return {"messages": messages(session_id)}
+    def get_messages(self, session_id, include_inactive=False): return messages(session_id)
+    def get_compression_lineage(self, session_id): return ["root", session_id]
+    def get_resume_conversations(self, session_id): return None, [{"_row_id": row["id"]} for row in messages(session_id)]
+
+def module(name, **values):
+    sys.modules[name] = types.ModuleType(name)
+    vars(sys.modules[name]).update(values)
+
+module("hermes_state_ids", new_session_id=None)
+module("hermes_state", SessionDB=SessionDB, _default_db_path=None)
+module("hermes_state_sessions", INTERNAL_LISTING_SOURCES=())
+module("tui_gateway")
+module("tui_gateway.server", _history_to_messages=lambda rows: [{"text": row["content"]} for row in rows])
+module("agent")
+module("agent.context_compressor", user_originated_turn_view=lambda row: row)
+
+queries = []
+connect = sqlite3.connect
+def traced(*args, **kwargs):
+    conn = connect(*args, **kwargs)
+    conn.set_trace_callback(queries.append)
+    return conn
+sqlite3.connect = traced
+
+sys.stdin = io.StringIO(json.dumps({"operation": "read", "sessionId": "tip"}))
+exec(${JSON.stringify(GATEWAY_HISTORY_SCRIPT)}, {})
+print(json.dumps(sum("MIN(id)" in query for query in queries)), file=sys.__stdout__)
+`;
+      try {
+        const result = spawnSync(systemPython!, ["-I", "-c", harness, home], {
+          encoding: "utf8",
+          timeout: 10_000,
+          windowsHide: true,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const [snapshot, queries] = result.stdout
+          .trim()
+          .split(/\r?\n/u)
+          .map((line) => JSON.parse(line));
+        expect(
+          snapshot.rows.map((row: { id: number; original_id: number }) => [
+            row.id,
+            row.original_id,
+          ]),
+        ).toEqual([
+          [4, 2],
+          [5, 3],
+          [6, 6],
+          [7, 7],
+        ]);
+        expect(queries).toBe(1);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 // Optional real installed SDK exercise; no downloaded code or user state is used

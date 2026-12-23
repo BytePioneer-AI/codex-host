@@ -214,6 +214,7 @@ export {
   loadedSessionsSchema,
   type LoadedSession,
 } from "./loaded-sessions.js";
+export * from "./worktree-storage.js";
 export {
   SESSIONS_RECYCLE_METHOD,
   sessionRecycleHarnessOutcomeSchema,
@@ -551,12 +552,8 @@ export type {
   NativeTurnRefV1,
 } from "./native-refs.js";
 export {
-  MACOS_SIGNING_REMOVE_METHOD,
-  MACOS_SIGNING_SETUP_METHOD,
-  MACOS_SIGNING_STATUS_METHOD,
   UPDATE_ERROR_MAX_LENGTH,
   UPDATE_SEMVER_PATTERN,
-  macosLocalSigningStatusSchema,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
   updateCheckResultSchema,
@@ -572,7 +569,6 @@ export {
   updateServiceRecoverySchema,
 } from "./updates.js";
 export type {
-  MacOsLocalSigningStatus,
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
   UpdateCheckResult,
@@ -608,8 +604,15 @@ export {
   DELEGATION_MENTION_PATH_PREFIX,
   REMOTE_DELEGATION_MENTION_PATH_PREFIX,
   HARNESS_COMMAND_MENTION_PATH_PREFIX,
+  EXPLICIT_DELEGATION_CONFIG_GUIDANCE,
   delegationMentionPath,
   remoteDelegationMentionPath,
+  formatDelegationModelRef,
+  disambiguateDelegationModelLabels,
+  isValidDelegationMentionConfigSuffix,
+  isValidDelegationModel,
+  isValidDelegationThinking,
+  sanitizeDelegationMentionLabel,
   ROLE_DELEGATION_MENTION_PATH_PREFIX,
   roleDelegationMentionPath,
   harnessCommandMentionPath,
@@ -624,6 +627,7 @@ export {
   projectDelegationMentionParts,
   restoreDelegationMentionParts,
   type DelegationMention,
+  type DelegationMentionPathOptions,
   type DelegationMentionRewrite,
   type ParsedDelegationMentionFooter,
   type HarnessCommandReference,

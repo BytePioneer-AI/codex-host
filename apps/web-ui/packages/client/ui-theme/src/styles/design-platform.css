@@ -207,6 +207,17 @@ body {
   --dsw-alias-button-primary-dimmed: var(--dsw-static-neutral-bluish-100);
   --dsw-alias-button-primary-fill: var(--dsw-alias-brand-primary);
   --dsw-alias-button-primary-hover: #1f4e94;
+  --dsw-alias-button-tinted-fill: color-mix(
+    in srgb,
+    var(--dsw-alias-button-primary-fill) 10%,
+    transparent
+  );
+  --dsw-alias-button-tinted-hover: color-mix(
+    in srgb,
+    var(--dsw-alias-button-primary-fill) 15%,
+    transparent
+  );
+  --dsw-alias-button-tinted-label: var(--dsw-alias-link);
   --dsw-alias-button-tool-bar-fill-invisible: rgba(31, 31, 31, 0.36);
   --dsw-alias-button-tool-bar-fill: rgba(84, 85, 87, 0.5);
   --dsw-alias-button-tool-bar-hover: rgba(84, 85, 87, 0.6);
@@ -238,11 +249,11 @@ body {
   --dsw-alias-menu-icon: var(--dsw-static-neutral-bluish-800);
   --dsw-alias-link: #2c67c5;
   --dsw-alias-markdown-citation: var(--dsw-static-neutral-bluish-100);
-  --dsw-alias-markdown-code-block-banner: var(--dsw-static-neutral-bluish-50);
-  --dsw-alias-markdown-code-block: var(--dsw-static-neutral-bluish-50);
+  --dsw-alias-markdown-code-block-banner: var(--dsw-static-neutral-100);
+  --dsw-alias-markdown-code-block: var(--dsw-static-neutral-100);
   --dsw-alias-markdown-code-segment-selected: var(--dsw-static-neutral-bluish-00);
   --dsw-alias-markdown-code-segment-unselected: var(--dsw-static-neutral-bluish-75);
-  --dsw-alias-markdown-inline-code: color-mix(in srgb, #1a1c1f 6%, transparent);
+  --dsw-alias-markdown-inline-code: color-mix(in srgb, #1a1c1f 8.5%, transparent);
   --dsw-alias-markdown-placeholder: var(--dsw-static-neutral-bluish-60);
   --dsw-alias-markdown-tag: var(--dsw-static-neutral-bluish-75);
   --dsw-alias-scrollbar-bg-l1: var(--dsw-static-neutral-200);
@@ -261,6 +272,7 @@ body {
   --dsw-alias-file-diff-deleted-marker: rgb(186, 39, 35);
   --dsw-alias-state-error-primary: var(--dsw-static-red-600);
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
+  --dsw-alias-state-error-foreground: var(--dsw-static-neutral-bluish-00);
   --dsw-alias-state-idle-primary: var(--dsw-static-neutral-300);
   --dsw-alias-state-success-primary: var(--dsw-static-green-500);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
@@ -285,12 +297,15 @@ body {
   --dsw-specific-input-stroke: rgba(0, 0, 0, 0.04);
   --dsw-specific-input-stroke-focus: rgba(0, 0, 0, 0.055);
   --dsw-specific-login-input: var(--dsw-static-neutral-bluish-50);
-  --dsw-menu-surface-fill: rgba(255, 255, 255, 0.96);
-  --dsw-alias-menu-group-header-fill: rgba(255, 255, 255, 0.96);
+  --dsw-menu-surface-fill: rgba(255, 255, 255, 0.84);
+  --dsw-alias-menu-group-header-fill: rgba(255, 255, 255, 0.88);
   --dsw-specific-menu: var(--dsw-menu-surface-fill);
   --dsw-specific-selector: var(--dsw-static-neutral-bluish-60);
+  --dsw-alias-settings-control-fill: var(--dsw-alias-bg-layer-2);
+  --dsw-alias-settings-subpanel-fill: var(--dsw-static-neutral-50);
+  --dsw-specific-settings-nav-fill: rgb(247, 247, 247);
   --dsw-specific-sidebar-fill: var(--dsw-static-neutral-bluish-50);
-  --dsw-specific-sidebar-text-primary: color-mix(in oklab, #1a1c1f 88%, transparent);
+  --dsw-specific-sidebar-text-primary: color-mix(in oklab, #1a1c1f 82%, transparent);
   --dsw-specific-sidebar-text-selected: #1a1c1f;
   --dsw-specific-sidebar-text-secondary: color-mix(in oklab, #1a1c1f 62%, transparent);
   --dsw-specific-sidebar-text-muted: color-mix(in oklab, #1a1c1f 50%, transparent);
@@ -346,6 +361,17 @@ body[data-ds-dark-theme] {
   --dsw-alias-button-primary-dimmed: var(--dsw-static-neutral-bluish-700);
   --dsw-alias-button-primary-fill: var(--dsw-alias-brand-primary);
   --dsw-alias-button-primary-hover: #539af8;
+  --dsw-alias-button-tinted-fill: color-mix(
+    in srgb,
+    var(--dsw-alias-button-primary-fill) 16%,
+    transparent
+  );
+  --dsw-alias-button-tinted-hover: color-mix(
+    in srgb,
+    var(--dsw-alias-button-primary-fill) 23%,
+    transparent
+  );
+  --dsw-alias-button-tinted-label: var(--dsw-alias-link);
   --dsw-alias-button-tool-bar-fill-invisible: rgba(31, 31, 31, 0.36);
   --dsw-alias-button-tool-bar-fill: rgba(84, 85, 87, 0.5);
   --dsw-alias-button-tool-bar-hover: rgba(84, 85, 87, 0.6);
@@ -381,7 +407,7 @@ body[data-ds-dark-theme] {
   --dsw-alias-markdown-code-block: var(--dsw-static-neutral-bluish-900);
   --dsw-alias-markdown-code-segment-selected: var(--dsw-static-neutral-bluish-800);
   --dsw-alias-markdown-code-segment-unselected: var(--dsw-static-neutral-bluish-900);
-  --dsw-alias-markdown-inline-code: rgba(255, 255, 255, 0.105);
+  --dsw-alias-markdown-inline-code: rgba(255, 255, 255, 0.125);
   --dsw-alias-markdown-placeholder: var(--dsw-static-neutral-bluish-850);
   --dsw-alias-markdown-tag: var(--dsw-static-neutral-bluish-850);
   --dsw-alias-scrollbar-bg-l1: var(--dsw-static-neutral-700);
@@ -400,6 +426,7 @@ body[data-ds-dark-theme] {
   --dsw-alias-file-diff-deleted-marker: rgb(250, 66, 62);
   --dsw-alias-state-error-primary: var(--dsw-static-red-400);
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
+  --dsw-alias-state-error-foreground: var(--dsw-static-neutral-bluish-950);
   --dsw-alias-state-idle-primary: var(--dsw-static-neutral-600);
   --dsw-alias-state-success-primary: var(--dsw-static-green-500);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
@@ -428,6 +455,9 @@ body[data-ds-dark-theme] {
   --dsw-alias-menu-group-header-fill: rgba(38, 38, 38, 0.96);
   --dsw-specific-menu: var(--dsw-menu-surface-fill);
   --dsw-specific-selector: var(--dsw-static-neutral-bluish-800);
+  --dsw-alias-settings-control-fill: var(--dsw-alias-bg-layer-3);
+  --dsw-alias-settings-subpanel-fill: var(--dsw-alias-bg-layer-1);
+  --dsw-specific-settings-nav-fill: var(--dsw-specific-sidebar-fill);
   --dsw-specific-sidebar-fill: var(--dsw-static-neutral-bluish-900);
   --dsw-specific-sidebar-text-primary: color-mix(in oklab, #ffffff 82%, transparent);
   --dsw-specific-sidebar-text-selected: #ffffff;
@@ -452,9 +482,11 @@ html[data-platform="darwin"]:not([data-tauri-shell]) body[data-ds-dark-theme] {
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   body {
     --dsw-menu-surface-fill: rgb(255, 255, 255);
+    --dsw-alias-menu-group-header-fill: rgb(255, 255, 255);
   }
 
   body[data-ds-dark-theme] {
     --dsw-menu-surface-fill: rgb(38, 38, 38);
+    --dsw-alias-menu-group-header-fill: rgb(38, 38, 38);
   }
 }

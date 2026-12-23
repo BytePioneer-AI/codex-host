@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { expandHomePath } from "./data-paths.ts";
 import { RpcError } from "./transport.ts";
 import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
 
@@ -44,7 +44,7 @@ export function nativeProjectCommands(
   return {
     create: (path) =>
       mutate(async () => {
-        const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
+        const expanded = expandHomePath(path);
         if (!isAbsolute(expanded) || !(await stat(expanded).catch(() => undefined))?.isDirectory())
           throw new RpcError("workspace/invalid-path", "Choose an existing absolute folder.", {
             path,

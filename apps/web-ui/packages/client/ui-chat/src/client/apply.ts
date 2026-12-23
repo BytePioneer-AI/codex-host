@@ -10,7 +10,11 @@ import type {
   ConversationMessageRevealRequest,
   GroupKey,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import {
+  allowNativeForegroundHandoff,
+  createSnapshotStore,
+  type ObservableSnapshot,
+} from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-browser/client";
@@ -325,6 +329,7 @@ export function apply(ctx: Context): void {
                   if (!meta.ok) throw new Error(meta.error.message);
                   absolutePath = meta.value.absolutePath;
                 }
+                await allowNativeForegroundHandoff();
                 const result = await ctx.remote.session.openWorkspacePath({
                   sessionId,
                   path: absolutePath,

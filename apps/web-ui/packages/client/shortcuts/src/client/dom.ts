@@ -23,9 +23,12 @@ export function detectEnvironment(
 } {
   const desktop = document.documentElement.dataset.platform;
   const isTauriShell = document.documentElement.hasAttribute("data-tauri-shell");
+  const view = document.defaultView ?? globalThis;
+  const hasDesktopBridge =
+    typeof view === "object" && view !== null && ("dshDesktop" in view || "dshDesktopBoot" in view);
   const device = desktop ?? navigator.platform;
   return {
-    runtime: desktop === undefined || isTauriShell ? "web" : "desktop",
+    runtime: desktop === undefined || isTauriShell || !hasDesktopBridge ? "web" : "desktop",
     platform: /darwin|mac|iphone|ipad/iu.test(device)
       ? "macos"
       : /win/iu.test(device)

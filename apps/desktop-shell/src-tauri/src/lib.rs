@@ -16,6 +16,7 @@ mod notifications;
 mod open_url;
 mod preview_window;
 mod readiness;
+mod session_window;
 mod sidebar_webview;
 mod startup_log;
 mod system_fonts;
@@ -27,6 +28,7 @@ mod window_state;
 mod windows_file_drop;
 mod zoom;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -132,6 +134,12 @@ struct HostSwitchStatePayload {
     home_origin: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingHostSwitch {
+    pub(crate) origin: Url,
+    pub(crate) is_home: bool,
+}
+
 struct View {
     page: Page,
     idle: hibernate::IdleTimer,
@@ -142,6 +150,9 @@ struct View {
     installed_home_origin: Option<String>,
     home_nav_seq: u64,
     active_origin: Option<Url>,
+    pending_switch: Option<PendingHostSwitch>,
+    session_origins: HashMap<String, Url>,
+    recording_shortcut_windows: HashSet<String>,
     home_meta: Option<HomeComputerMeta>,
     pending_route: Option<String>,
     host_route_revision: u64,
@@ -150,6 +161,84 @@ struct View {
 }
 
 impl View {
+    fn pending_origin(&self) -> Option<&Url> {
+        self.pending_switch.as_ref().map(|pending| &pending.origin)
+    }
+
+    fn has_pending_remote_switch(&self) -> bool {
+        self.pending_switch
+            .as_ref()
+            .is_some_and(|pending| !pending.is_home)
+    }
+
+    /// Reconcile `active_origin` when a top-level document commits (`PageLoadEvent::Started`).
+    /// Keeps `active_origin` untouched while a host switch is merely in flight so failed
+    /// navigations never revoke IPC privileges from the currently loaded page.
+    fn commit_page_load_origin(&mut self, loaded_url: &Url) {
+        if !matches!(self.page, Page::Web) {
+            self.pending_switch = None;
+            return;
+        }
+        if let Some(pending) = self.pending_switch.take()
+            && is_live_web_document(loaded_url, &pending.origin)
+        {
+            if pending.is_home
+                || self
+                    .home_login
+                    .as_ref()
+                    .is_some_and(|home| is_same_web_origin(loaded_url, home))
+            {
+                self.active_origin = None;
+            } else {
+                self.active_origin = Some(pending.origin);
+            }
+            return;
+        }
+        if self
+            .home_login
+            .as_ref()
+            .is_some_and(|home| is_live_web_document(loaded_url, home))
+        {
+            self.active_origin = None;
+        }
+    }
+
+    /// Clear an in-flight host switch when provisional navigation fails before commit.
+    /// Returns `true` only when a matching pending switch was rolled back.
+    #[cfg(any(target_os = "macos", test))]
+    fn rollback_pending_switch(&mut self, failing_url: Option<&Url>) -> bool {
+        let Some(pending) = self.pending_switch.as_ref() else {
+            return false;
+        };
+        if let Some(url) = failing_url
+            && !is_same_web_origin(url, &pending.origin)
+        {
+            return false;
+        }
+        self.pending_switch = None;
+        true
+    }
+
+    pub(crate) fn origin_for_window(&self, label: &str) -> Option<&Url> {
+        if label == MAIN {
+            self.active_origin.as_ref()
+        } else {
+            self.session_origins
+                .get(label)
+                .or(self.active_origin.as_ref())
+        }
+    }
+
+    pub(crate) fn page_for_window(&self, label: &str) -> &Page {
+        if label == MAIN {
+            &self.page
+        } else if self.session_origins.contains_key(label) {
+            &Page::Web
+        } else {
+            &self.page
+        }
+    }
+
     fn authorize_main_web(&self, label: &str, url: &Url) -> Result<(), String> {
         if label != MAIN {
             return Err("Desktop shell commands are only available on the main window".into());
@@ -168,7 +257,7 @@ impl View {
 }
 
 #[cfg(target_os = "macos")]
-struct TrafficLightGuard(*mut std::ffi::c_void);
+pub(crate) struct TrafficLightGuard(*mut std::ffi::c_void);
 
 #[cfg(target_os = "macos")]
 unsafe impl Send for TrafficLightGuard {}
@@ -187,7 +276,9 @@ impl Drop for TrafficLightGuard {
 }
 
 #[cfg(target_os = "macos")]
-fn install_macos_traffic_lights(window: &tauri::WebviewWindow) -> Option<TrafficLightGuard> {
+pub(crate) fn install_macos_traffic_lights(
+    window: &tauri::WebviewWindow,
+) -> Option<TrafficLightGuard> {
     unsafe extern "C" {
         fn codexhost_macos_install_traffic_lights(
             ns_window_ptr: *mut std::ffi::c_void,
@@ -199,6 +290,181 @@ fn install_macos_traffic_lights(window: &tauri::WebviewWindow) -> Option<Traffic
         unsafe { codexhost_macos_install_traffic_lights(window.ns_window().ok()?, 16.0, 24.0) };
     (!guard.is_null()).then_some(TrafficLightGuard(guard))
 }
+#[cfg(target_os = "macos")]
+struct NavigationFailureGuard {
+    observer: *mut std::ffi::c_void,
+}
+
+#[cfg(target_os = "macos")]
+unsafe impl Send for NavigationFailureGuard {}
+
+#[cfg(target_os = "macos")]
+impl Drop for NavigationFailureGuard {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn codexhost_macos_remove_navigation_failure_observer(
+                observer_ptr: *mut std::ffi::c_void,
+            );
+        }
+        if !self.observer.is_null() {
+            // Teardown (detaching callback, restoring delegate, and freeing `ctx`)
+            // runs strictly on the macOS main thread inside ObjC to avoid UAF/data races.
+            unsafe {
+                codexhost_macos_remove_navigation_failure_observer(self.observer);
+            }
+            self.observer = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn drop_macos_navigation_failure_ctx(ctx: *mut std::ffi::c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    // SAFETY: `ctx` was allocated with `Box::into_raw(Box::new(app))` and is freed
+    // exactly once on the macOS main thread after the callback is detached.
+    unsafe {
+        drop(Box::from_raw(ctx.cast::<AppHandle>()));
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_macos_navigation_failure(
+    ctx: *mut std::ffi::c_void,
+    failing_url: *const std::ffi::c_char,
+    reason: *const std::ffi::c_char,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    // SAFETY: Both callback invocation and `drop_macos_navigation_failure_ctx` execute
+    // serially on the macOS main thread.
+    let app = unsafe { &*ctx.cast::<AppHandle>() };
+    let failing = if failing_url.is_null() {
+        None
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(failing_url) }
+            .to_str()
+            .ok()
+    };
+    let reason_text = if reason.is_null() {
+        "Navigation failed"
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(reason) }
+            .to_str()
+            .unwrap_or("Navigation failed")
+    };
+    handle_host_switch_navigation_failure(app, failing, reason_text);
+}
+
+#[cfg(target_os = "macos")]
+fn observe_macos_navigation_failure(
+    wkview_ptr: *mut std::ffi::c_void,
+    app: AppHandle,
+) -> Option<NavigationFailureGuard> {
+    type FailureCallback = extern "C" fn(
+        ctx: *mut std::ffi::c_void,
+        failing_url: *const std::ffi::c_char,
+        reason: *const std::ffi::c_char,
+    );
+    type DropCtxCallback = extern "C" fn(ctx: *mut std::ffi::c_void);
+    unsafe extern "C" {
+        fn codexhost_macos_observe_navigation_failure(
+            wkview_ptr: *mut std::ffi::c_void,
+            ctx: *mut std::ffi::c_void,
+            callback: FailureCallback,
+            drop_ctx: DropCtxCallback,
+        ) -> *mut std::ffi::c_void;
+    }
+    let ctx = Box::into_raw(Box::new(app)).cast::<std::ffi::c_void>();
+    let observer = unsafe {
+        codexhost_macos_observe_navigation_failure(
+            wkview_ptr,
+            ctx,
+            on_macos_navigation_failure,
+            drop_macos_navigation_failure_ctx,
+        )
+    };
+    if observer.is_null() {
+        unsafe {
+            drop(Box::from_raw(ctx.cast::<AppHandle>()));
+        }
+        return None;
+    }
+    Some(NavigationFailureGuard { observer })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn sanitize_host_switch_failure_reason(reason: &str) -> String {
+    let mut cleaned = String::new();
+    for word in reason.split_whitespace() {
+        if !cleaned.is_empty() {
+            cleaned.push(' ');
+        }
+        if let Some(scheme_pos) = word.find("://") {
+            let prefix = &word[..scheme_pos];
+            let rest = &word[scheme_pos + 3..];
+            if prefix.ends_with("http") || prefix.ends_with("https") {
+                let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+                cleaned.push_str(prefix);
+                cleaned.push_str("://");
+                cleaned.push_str(&rest[..host_end]);
+                continue;
+            }
+        }
+        cleaned.push_str(word.split(['?', '#']).next().unwrap_or(""));
+    }
+    let trimmed: String = cleaned
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(256)
+        .collect();
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        "Navigation failed".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn host_switch_failed_script(reason: &str) -> Option<String> {
+    let sanitized = sanitize_host_switch_failure_reason(reason);
+    let reason_json = serde_json::to_string(&sanitized).ok()?;
+    Some(format!(
+        "window.dispatchEvent(new CustomEvent(\"codexhost:host-switch-failed\", {{ detail: {{ reason: {reason_json} }} }}));"
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn handle_host_switch_navigation_failure(
+    app: &AppHandle,
+    failing_url: Option<&str>,
+    reason: &str,
+) -> bool {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return false;
+    };
+    if shell.launcher.is_stopping() {
+        return false;
+    }
+    let parsed_url = failing_url.and_then(|raw| Url::parse(raw).ok());
+    let rolled_back = {
+        let mut view = shell.view.lock().unwrap();
+        view.rollback_pending_switch(parsed_url.as_ref())
+    };
+    if !rolled_back {
+        return false;
+    }
+    if let Some(script) = host_switch_failed_script(reason)
+        && let Some(webview) = app.get_webview(MAIN)
+    {
+        let _ = webview.eval(&script);
+    }
+    true
+}
+
 struct Shell {
     launcher: Arc<Launcher>,
     view: Mutex<View>,
@@ -212,12 +478,17 @@ struct Shell {
     occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
     #[cfg(target_os = "macos")]
     traffic_lights_guard: Mutex<Option<TrafficLightGuard>>,
+    #[cfg(target_os = "macos")]
+    session_traffic_lights_guards: Mutex<HashMap<String, TrafficLightGuard>>,
+    #[cfg(target_os = "macos")]
+    navigation_failure_guard: Mutex<Option<NavigationFailureGuard>>,
     theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
     window_state: Arc<window_state::Store>,
     zoom: Arc<Mutex<ZoomController>>,
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
+    session_window_op: tauri::async_runtime::Mutex<()>,
     notifications: Arc<Mutex<NotificationController>>,
     notifications_persist: Arc<Mutex<Option<NotificationRecord>>>,
     downloads: Arc<download::DownloadManager>,
@@ -228,12 +499,21 @@ fn allow_navigation(
     page: &Page,
     home_login: Option<&Url>,
     active_origin: Option<&Url>,
+    pending_origin: Option<&Url>,
     url: &Url,
 ) -> Navigation {
     if matches!(page, Page::Dormant) && url.as_str() == "about:blank" {
         return Navigation::Embedded;
     }
     match classify(url, home_login, active_origin) {
+        // Permit an in-flight host switch target through `on_navigation` without
+        // granting it `active_origin` IPC/download privileges until it commits.
+        Navigation::Browser
+            if matches!(page, Page::Web)
+                && pending_origin.is_some_and(|pending| is_live_web_document(url, pending)) =>
+        {
+            Navigation::Web
+        }
         // A queued redirect from the previous service must not open a browser
         // while the window is switching back to the embedded loading page.
         Navigation::Web | Navigation::WebPreviewResource if !matches!(page, Page::Web) => {
@@ -251,12 +531,18 @@ fn allow_navigation(
 }
 
 fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
+    navigation_for_window(app, MAIN, url)
+}
+
+pub(crate) fn navigation_for_window(app: &AppHandle, label: &str, url: &Url) -> Navigation {
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
+    let pending_origin = (label == MAIN).then(|| view.pending_origin()).flatten();
     allow_navigation(
-        &view.page,
+        view.page_for_window(label),
         view.home_login.as_ref(),
-        view.active_origin.as_ref(),
+        view.origin_for_window(label),
+        pending_origin,
         url,
     )
 }
@@ -286,23 +572,28 @@ fn main_page_recovery_url(
 }
 
 fn new_window_action_for(app: &AppHandle, url: &Url) -> (NewWindowAction, Option<Url>) {
+    new_window_action_for_window(app, MAIN, url)
+}
+
+pub(crate) fn new_window_action_for_window(
+    app: &AppHandle,
+    label: &str,
+    url: &Url,
+) -> (NewWindowAction, Option<Url>) {
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
-    let action =
-        match classify_new_window(url, view.home_login.as_ref(), view.active_origin.as_ref()) {
-            NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
-                if !matches!(view.page, Page::Web) =>
-            {
-                NewWindowAction::Deny
-            }
-            decision => decision,
-        };
-    let preview_login = if view
-        .active_origin
-        .as_ref()
-        .is_some_and(|active| is_same_web_origin(url, active))
-    {
-        view.active_origin.clone()
+    let window_origin = view.origin_for_window(label);
+    let window_page = view.page_for_window(label);
+    let action = match classify_new_window(url, view.home_login.as_ref(), window_origin) {
+        NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
+            if !matches!(window_page, Page::Web) =>
+        {
+            NewWindowAction::Deny
+        }
+        decision => decision,
+    };
+    let preview_login = if window_origin.is_some_and(|active| is_same_web_origin(url, active)) {
+        window_origin.cloned()
     } else {
         view.home_login.clone()
     };
@@ -436,6 +727,7 @@ fn begin_web(app: &AppHandle, replace_page: bool) {
         let mut view = shell.view.lock().unwrap();
         view.page = Page::Loading(Status::Starting, None);
         view.active_origin = None;
+        view.pending_switch = None;
     }
     if replace_page {
         shell.sidebar_browser.close_all(app);
@@ -459,6 +751,7 @@ pub(crate) fn return_to_home(app: &AppHandle) {
     let (delegate_to_show_main, home) = {
         let mut view = shell.view.lock().unwrap();
         view.active_origin = None;
+        view.pending_switch = None;
         view.pending_route = None;
         view.web_content_recovery.clear_tripped();
         if !has_window || matches!(view.page, Page::Hibernated) {
@@ -515,7 +808,7 @@ fn should_navigate_home_after_sync(
     stopping: bool,
     page: &Page,
     home_login: Option<&Url>,
-    active_origin: Option<&Url>,
+    remote_active_or_pending: bool,
     target: &Url,
     expected_nav_seq: u64,
     current_nav_seq: u64,
@@ -523,7 +816,7 @@ fn should_navigate_home_after_sync(
     !stopping
         && expected_nav_seq == current_nav_seq
         && matches!(page, Page::Web)
-        && active_origin.is_none()
+        && !remote_active_or_pending
         && home_login.is_some_and(|home| is_same_web_origin(target, home))
 }
 
@@ -535,7 +828,7 @@ fn navigate_home_if_still_active(app: &AppHandle, url: Url, expected_nav_seq: u6
             shell.launcher.is_stopping(),
             &view.page,
             view.home_login.as_ref(),
-            view.active_origin.as_ref(),
+            view.active_origin.is_some() || view.has_pending_remote_switch(),
             &url,
             expected_nav_seq,
             view.home_nav_seq,
@@ -676,16 +969,18 @@ fn web_event(app: &AppHandle, event: WebEvent) {
     }
     let status = match event {
         WebEvent::Connected(ready) => {
-            let viewing_remote = matches!(view.page, Page::Web) && view.active_origin.is_some();
+            let viewing_or_switching_remote = matches!(view.page, Page::Web)
+                && (view.active_origin.is_some() || view.has_pending_remote_switch());
             view.home_login = Some(ready.login_url.clone());
             view.web_content_recovery.clear_tripped();
-            if viewing_remote && view.pending_route.is_none() {
+            if viewing_or_switching_remote && view.pending_route.is_none() {
                 drop(view);
                 sync_webview_home_origin(app, &ready.login_url, None);
                 return;
             }
             view.page = Page::Web;
             view.active_origin = None;
+            view.pending_switch = None;
             let mut url = ready.login_url.clone();
             if let Some(route) = view.pending_route.take() {
                 navigation::apply_host_route(&mut url, &route);
@@ -695,16 +990,22 @@ fn web_event(app: &AppHandle, event: WebEvent) {
             return;
         }
         WebEvent::Reconnecting => {
-            if matches!(view.page, Page::Web) && view.active_origin.is_some() {
+            if matches!(view.page, Page::Web)
+                && (view.active_origin.is_some() || view.has_pending_remote_switch())
+            {
                 return;
             }
+            view.pending_switch = None;
             view.page = Page::Loading(Status::Reconnecting, None);
             Status::Reconnecting
         }
         WebEvent::Error(message) => {
-            if matches!(view.page, Page::Web) && view.active_origin.is_some() {
+            if matches!(view.page, Page::Web)
+                && (view.active_origin.is_some() || view.has_pending_remote_switch())
+            {
                 return;
             }
+            view.pending_switch = None;
             view.page = Page::Loading(Status::Error, Some(message));
             Status::Error
         }
@@ -908,7 +1209,8 @@ fn sync_dock_policy_with_notification_mode(app: &AppHandle) {
         let main_hidden = handle
             .get_window(MAIN)
             .is_some_and(|main| !main.is_visible().unwrap_or(true));
-        let preview_open = preview_window::has_open_preview_windows(&handle);
+        let preview_open = preview_window::has_open_preview_windows(&handle)
+            || session_window::has_open_session_windows(&handle);
         if dock_policy_follows_notification_mode(main_hidden, preview_open) {
             apply_dock_policy_while_hidden(&handle);
         }
@@ -939,7 +1241,9 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
-        if !preview_window::has_open_preview_windows(app) {
+        if !preview_window::has_open_preview_windows(app)
+            && !session_window::has_open_session_windows(app)
+        {
             apply_dock_policy_while_hidden(app);
         }
     }
@@ -959,6 +1263,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         view.installed_home_origin = origin.clone();
         origin
     };
+    let initial_theme = *shell.theme.lock().unwrap();
     #[cfg(target_os = "macos")]
     let drop_path = shell.drop_path.clone();
 
@@ -966,7 +1271,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     let navigation_app = app.clone();
     let page_load_app = app.clone();
     let permission_app = app.clone();
-    let builder = WebviewWindowBuilder::new(
+    let mut builder = WebviewWindowBuilder::new(
         app,
         MAIN,
         WebviewUrl::App(initial_path.trim_start_matches('/').into()),
@@ -984,12 +1289,19 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         initial_home_origin.as_deref(),
         &home_origin_nonce,
     ));
+    if let Some(theme) = initial_theme {
+        builder = builder.theme(Some(theme));
+    }
     #[cfg(target_os = "windows")]
-    let builder = builder.decorations(false).shadow(true);
+    {
+        builder = builder.decorations(false).shadow(true);
+    }
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
     let window = builder
         .on_permission_request(move |_, kind| {
             let shell = permission_app.state::<Shell>();
@@ -1009,14 +1321,12 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
                 return;
             }
             hibernate::navigation_started(&page_load_app);
-            #[cfg(target_os = "macos")]
-            if let Err(error) = menu::set_accelerators_suppressed(&page_load_app, false) {
-                eprintln!("CodexHost: could not restore menu accelerators: {error}");
-            }
+            release_shortcut_recording_for_window(&page_load_app, MAIN);
             let recovery = {
                 let shell = page_load_app.state::<Shell>();
                 shell.sidebar_browser.close_all(&page_load_app);
-                let view = shell.view.lock().unwrap();
+                let mut view = shell.view.lock().unwrap();
+                view.commit_page_load_origin(payload.url());
                 main_page_recovery_url(
                     &view.page,
                     view.home_login.as_ref(),
@@ -1070,36 +1380,46 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         let _ = window.set_resizable(true);
     }
     #[cfg(target_os = "macos")]
-    if let Some(path) = drop_path {
+    {
         let initial_origin_c = initial_home_origin
             .as_deref()
             .and_then(|origin| std::ffi::CString::new(origin).ok());
+        let nav_app = app.clone();
         let install = window.with_webview(move |webview| {
-            unsafe extern "C" {
-                fn codexhost_install_file_drop(
-                    webview: *mut std::ffi::c_void,
-                    directory: *const std::ffi::c_char,
-                );
-                fn codexhost_sync_home_origin(
-                    webview: *mut std::ffi::c_void,
-                    home_origin: *const std::ffi::c_char,
-                    sync_script: *const std::ffi::c_char,
-                );
-            }
-            // Tauri provides the live WKWebView here. The receiver copies the directory path.
-            unsafe {
-                codexhost_install_file_drop(webview.inner(), path.as_ptr());
-                if let Some(origin_c) = initial_origin_c {
-                    codexhost_sync_home_origin(
-                        webview.inner(),
-                        origin_c.as_ptr(),
-                        std::ptr::null(),
+            if let Some(path) = drop_path {
+                unsafe extern "C" {
+                    fn codexhost_install_file_drop(
+                        webview: *mut std::ffi::c_void,
+                        directory: *const std::ffi::c_char,
+                    );
+                    fn codexhost_sync_home_origin(
+                        webview: *mut std::ffi::c_void,
+                        home_origin: *const std::ffi::c_char,
+                        sync_script: *const std::ffi::c_char,
                     );
                 }
+                // Tauri provides the live WKWebView here. The receiver copies the directory path.
+                unsafe {
+                    codexhost_install_file_drop(webview.inner(), path.as_ptr());
+                    if let Some(origin_c) = initial_origin_c {
+                        codexhost_sync_home_origin(
+                            webview.inner(),
+                            origin_c.as_ptr(),
+                            std::ptr::null(),
+                        );
+                    }
+                }
+            }
+            if let Some(shell) = nav_app.try_state::<Shell>()
+                && !shell.launcher.is_stopping()
+                && nav_app.get_window(MAIN).is_some()
+            {
+                let guard = observe_macos_navigation_failure(webview.inner(), nav_app.clone());
+                *shell.navigation_failure_guard.lock().unwrap() = guard;
             }
         });
         if install.is_err() {
-            eprintln!("CodexHost: could not enable macOS file drop staging");
+            eprintln!("CodexHost: could not initialize macOS WKWebView hooks");
         }
     }
     // Dropped folders' absolute paths (macOS reports them from the hook above).
@@ -1183,6 +1503,7 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         view.host_route_fallback = None;
         if matches!(view.page, Page::Web) {
             view.active_origin = None;
+            view.pending_switch = None;
             target = view.home_login.clone().map(|mut url| {
                 // The login redirect forces a fresh document load. The Web UI
                 // reads the section hash on mount, not on hashchange.
@@ -1269,6 +1590,7 @@ pub(crate) fn show_onboarding(app: &AppHandle) {
         None
     };
     view.active_origin = None;
+    view.pending_switch = None;
     view.pending_route = None;
     view.web_content_recovery.reset();
     drop(view);
@@ -1458,7 +1780,9 @@ fn window_minimize(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<(
         .window()
         .minimize()
         .map_err(|error| error.to_string())?;
-    schedule_window_hidden_refresh(webview.app_handle());
+    if webview.label() == MAIN {
+        schedule_window_hidden_refresh(webview.app_handle());
+    }
     Ok(())
 }
 
@@ -1482,6 +1806,15 @@ fn window_toggle_maximize(
 fn window_close(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<(), String> {
     require_window_chrome_window(&webview, &shell)?;
     webview.window().close().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn window_allow_foreground(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    require_live_web_window(&webview, &shell)?;
+    Ok(codexhost_platform::allow_set_foreground_any())
 }
 
 fn parse_window_theme(theme: &str) -> Result<Option<Theme>, String> {
@@ -1524,6 +1857,36 @@ fn window_chrome_state(
 }
 
 #[tauri::command]
+async fn window_open_session(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    route: String,
+    title: Option<String>,
+) -> Result<String, String> {
+    let current_url = require_shell_web_window(&webview, &shell)?;
+    let base_url = {
+        let view = shell.view.lock().unwrap();
+        let home_login = view
+            .home_login
+            .as_ref()
+            .ok_or_else(|| "Home computer login is not available".to_owned())?;
+        if is_same_web_origin(&current_url, home_login) {
+            home_login.clone()
+        } else {
+            current_url
+        }
+    };
+    let _guard = shell.session_window_op.lock().await;
+    let open_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        session_window::open(&open_app, &base_url, route.trim(), title.as_deref())
+    })
+    .await
+    .map_err(|error| format!("Could not open session window: {error}"))?
+}
+
+#[tauri::command]
 fn window_visibility_get(
     webview: tauri::Webview,
     shell: State<'_, Shell>,
@@ -1535,6 +1898,12 @@ fn window_visibility_get(
         window.is_minimized().unwrap_or(false),
         window_is_occluded(&window),
     );
+    if webview.label() != MAIN {
+        return Ok(WindowVisibilityState {
+            hidden,
+            revision: 0,
+        });
+    }
     let mut visibility = shell.visibility.lock().unwrap();
     let _ = visibility.update(hidden);
     Ok(visibility.state())
@@ -1576,9 +1945,20 @@ async fn apply_zoom_update(
         }
         next
     };
-    webview
-        .set_zoom(percent_to_scale(next_percent))
-        .map_err(|error| error.to_string())?;
+    let scale = percent_to_scale(next_percent);
+    webview.set_zoom(scale).map_err(|error| error.to_string())?;
+    let caller_label = webview.label();
+    let app = webview.app_handle();
+    if caller_label != MAIN
+        && let Some(main) = app.get_webview(MAIN)
+    {
+        let _ = main.set_zoom(scale);
+    }
+    for (label, secondary) in app.webview_windows() {
+        if label != caller_label && session_window::is_session_window_label(&label) {
+            let _ = secondary.set_zoom(scale);
+        }
+    }
     let (state, changed) = shell.zoom.lock().unwrap().commit(next_percent);
     if changed {
         let zoom = shell.zoom.clone();
@@ -1614,18 +1994,43 @@ async fn window_zoom_set(
     .await
 }
 
+pub(crate) fn release_shortcut_recording_for_window(app: &AppHandle, label: &str) {
+    let should_restore = {
+        let shell = app.state::<Shell>();
+        let mut view = shell.view.lock().unwrap();
+        let removed = view.recording_shortcut_windows.remove(label);
+        removed && view.recording_shortcut_windows.is_empty()
+    };
+    #[cfg(target_os = "macos")]
+    if should_restore && let Err(error) = menu::set_accelerators_suppressed(app, false) {
+        eprintln!("CodexHost: could not restore menu accelerators: {error}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = should_restore;
+}
+
 #[tauri::command]
 fn shortcut_recording_set(
     webview: tauri::Webview,
     shell: State<'_, Shell>,
     active: bool,
 ) -> Result<(), String> {
-    require_active_web_window(&webview, &shell)?;
+    require_shell_web_window(&webview, &shell)?;
+    let suppressed = {
+        let mut view = shell.view.lock().unwrap();
+        if active {
+            view.recording_shortcut_windows
+                .insert(webview.label().to_owned());
+        } else {
+            view.recording_shortcut_windows.remove(webview.label());
+        }
+        !view.recording_shortcut_windows.is_empty()
+    };
     #[cfg(target_os = "macos")]
-    return menu::set_accelerators_suppressed(webview.app_handle(), active);
+    return menu::set_accelerators_suppressed(webview.app_handle(), suppressed);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = active;
+        let _ = suppressed;
         Ok(())
     }
 }
@@ -1678,7 +2083,10 @@ fn host_switch_navigate(
             .clone()
             .ok_or_else(|| "Home computer login is not available".to_owned())?;
         if is_same_web_origin(&target, &home_login) {
-            view.active_origin = None;
+            view.pending_switch = Some(PendingHostSwitch {
+                origin: registered_origin,
+                is_home: true,
+            });
             home_login
         } else {
             if is_same_web_origin(&current_url, &home_login) {
@@ -1694,11 +2102,13 @@ fn host_switch_navigate(
                     }
                 }
             }
-            view.active_origin = Some(registered_origin);
+            view.pending_switch = Some(PendingHostSwitch {
+                origin: registered_origin,
+                is_home: false,
+            });
             target
         }
     };
-    shell.sidebar_browser.close_all(&app);
     navigate(&app, navigate_to);
     Ok(())
 }
@@ -1710,7 +2120,28 @@ fn host_switch_return_home(
     shell: State<'_, Shell>,
 ) -> Result<(), String> {
     require_active_web_window(&webview, &shell)?;
-    return_to_home(&app);
+    let navigate_home = {
+        let mut view = shell.view.lock().unwrap();
+        if matches!(view.page, Page::Web)
+            && let Some(home) = view.home_login.clone()
+            && let Ok(home_origin) = normalize_registered_origin(&home)
+        {
+            view.pending_switch = Some(PendingHostSwitch {
+                origin: home_origin,
+                is_home: true,
+            });
+            view.pending_route = None;
+            view.web_content_recovery.clear_tripped();
+            Some(home)
+        } else {
+            None
+        }
+    };
+    if let Some(home) = navigate_home {
+        navigate(&app, home);
+    } else {
+        return_to_home(&app);
+    }
     Ok(())
 }
 
@@ -1786,34 +2217,45 @@ fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<()
         .authorize_main_web(webview.label(), &url)
 }
 
-fn require_active_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
-    if webview.label() != MAIN {
-        return Err("Desktop shell commands are only available on the main window".into());
+fn is_shell_web_window_label(label: &str) -> bool {
+    label == MAIN || session_window::is_session_window_label(label)
+}
+
+fn require_shell_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
+    if !is_shell_web_window_label(webview.label()) {
+        return Err("Desktop shell commands are only available on CodexHost web windows".into());
     }
     let current_url = webview.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_active_web_command(
-        &view.page,
+        view.page_for_window(webview.label()),
         view.home_login.as_ref(),
-        view.active_origin.as_ref(),
+        view.origin_for_window(webview.label()),
         &current_url,
     )?;
     Ok(current_url)
+}
+
+fn require_active_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
+    if webview.label() != MAIN {
+        return Err("Desktop shell commands are only available on the main window".into());
+    }
+    require_shell_web_window(webview, shell)
 }
 
 pub(crate) fn require_window_chrome_window(
     webview: &tauri::Webview,
     shell: &Shell,
 ) -> Result<(), String> {
-    if webview.label() != MAIN {
-        return Err("Window chrome commands are only available on the main window".into());
+    if !is_shell_web_window_label(webview.label()) {
+        return Err("Window chrome commands are only available on CodexHost web windows".into());
     }
     let current_url = webview.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_window_chrome_command(
-        &view.page,
+        view.page_for_window(webview.label()),
         view.home_login.as_ref(),
-        view.active_origin.as_ref(),
+        view.origin_for_window(webview.label()),
         &current_url,
     )
 }
@@ -2091,6 +2533,7 @@ async fn open_codex_desktop(
     shell: State<'_, Shell>,
 ) -> Result<(), String> {
     require_live_web_window(&webview, &shell)?;
+    let _ = codexhost_platform::allow_set_foreground_any();
     launcher_action(shell.launcher.clone(), Launcher::open_codex).await
 }
 
@@ -2326,6 +2769,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 installed_home_origin: None,
                 home_nav_seq: 0,
                 active_origin: None,
+                pending_switch: None,
+                session_origins: HashMap::new(),
+                recording_shortcut_windows: HashSet::new(),
                 home_meta: None,
                 pending_route: options.route,
                 host_route_revision: 0,
@@ -2342,12 +2788,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             occlusion_observer: Mutex::new(None),
             #[cfg(target_os = "macos")]
             traffic_lights_guard: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            session_traffic_lights_guards: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "macos")]
+            navigation_failure_guard: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
             window_state: window_state::Store::load(&launcher.data_dir),
             zoom,
             zoom_op: tauri::async_runtime::Mutex::new(()),
             zoom_persist,
+            session_window_op: tauri::async_runtime::Mutex::new(()),
             notifications,
             notifications_persist,
             downloads: Arc::new(download::DownloadManager::new()),
@@ -2364,6 +2815,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_minimize,
             window_toggle_maximize,
             window_close,
+            window_open_session,
+            window_allow_foreground,
             window_set_theme,
             window_chrome_state,
             context_menu::show_page_menu,
@@ -2400,27 +2853,51 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
-                #[cfg(target_os = "macos")]
-                if matches!(event, WindowEvent::Destroyed)
-                    && preview_window::is_preview_window_label(window.label())
+                if matches!(event, WindowEvent::Focused(false))
+                    && session_window::is_session_window_label(window.label())
                 {
+                    release_shortcut_recording_for_window(window.app_handle(), window.label());
+                }
+                if matches!(event, WindowEvent::Destroyed) {
                     let app = window.app_handle();
-                    let main_visible = app
-                        .get_window(MAIN)
-                        .is_some_and(|main| main.is_visible().unwrap_or(false));
-                    if !main_visible
-                        && !preview_window::has_other_preview_windows(app, window.label())
+                    if session_window::is_session_window_label(window.label()) {
+                        let shell = app.state::<Shell>();
+                        shell
+                            .view
+                            .lock()
+                            .unwrap()
+                            .session_origins
+                            .remove(window.label());
+                        #[cfg(target_os = "macos")]
+                        {
+                            shell
+                                .session_traffic_lights_guards
+                                .lock()
+                                .unwrap()
+                                .remove(window.label());
+                        }
+                        context_menu::remove(app, window.label());
+                        release_shortcut_recording_for_window(app, window.label());
+                    }
+                    #[cfg(target_os = "macos")]
+                    if preview_window::is_preview_window_label(window.label())
+                        || session_window::is_session_window_label(window.label())
                     {
-                        apply_dock_policy_while_hidden(app);
+                        let main_visible = app
+                            .get_window(MAIN)
+                            .is_some_and(|main| main.is_visible().unwrap_or(false));
+                        if !main_visible
+                            && !preview_window::has_other_preview_windows(app, window.label())
+                            && !session_window::has_other_session_windows(app, window.label())
+                        {
+                            apply_dock_policy_while_hidden(app);
+                        }
                     }
                 }
                 return;
             }
-            #[cfg(target_os = "macos")]
-            if matches!(event, WindowEvent::Destroyed)
-                && let Err(error) = menu::set_accelerators_suppressed(window.app_handle(), false)
-            {
-                eprintln!("CodexHost: could not restore menu accelerators: {error}");
+            if matches!(event, WindowEvent::Destroyed) {
+                release_shortcut_recording_for_window(window.app_handle(), MAIN);
             }
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
@@ -2470,12 +2947,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         {
                             *shell.occlusion_observer.lock().unwrap() = None;
                             *shell.traffic_lights_guard.lock().unwrap() = None;
+                            *shell.navigation_failure_guard.lock().unwrap() = None;
                         }
                         shell.sidebar_browser.close_all(window.app_handle());
                         let wake = {
                             let mut view = shell.view.lock().unwrap();
                             view.memory_draft = false;
                             view.installed_home_origin = None;
+                            view.pending_switch = None;
                             view.wake_after_destroy.take()
                         };
                         if let Some(wake) = wake {
@@ -2573,6 +3052,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     *shell.occlusion_observer.lock().unwrap() = None;
                     *shell.traffic_lights_guard.lock().unwrap() = None;
+                    shell.session_traffic_lights_guards.lock().unwrap().clear();
+                    *shell.navigation_failure_guard.lock().unwrap() = None;
                 }
                 shell.view.lock().unwrap().idle.cancel();
                 shell.sidebar_browser.close_all(app);
@@ -2613,6 +3094,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
+
     use tauri::webview::{PermissionKind, PermissionResponse};
     use url::Url;
 
@@ -2859,6 +3342,74 @@ mod tests {
     }
 
     #[test]
+    fn declares_windows_foreground_handoff_only_for_local_loopback_web_ui() {
+        use std::str::FromStr;
+        use tauri::utils::acl::RemoteUrlPattern;
+
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/window-foreground.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-window-allow-foreground"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        let patterns: Vec<RemoteUrlPattern> = capabilities["remote"]["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| RemoteUrlPattern::from_str(url.as_str().unwrap()).unwrap())
+            .collect();
+        for allowed in [
+            "http://127.0.0.1:4400/",
+            "http://localhost:4400/",
+            "http://[::1]:4400/",
+        ] {
+            let url = Url::parse(allowed).unwrap();
+            assert!(
+                patterns.iter().any(|pattern| pattern.test(&url)),
+                "window-foreground must authorize {allowed}"
+            );
+        }
+        for denied in [
+            "https://peer.example/",
+            "http://peer.example:4400/",
+            "http://evil.example:4400/",
+        ] {
+            let url = Url::parse(denied).unwrap();
+            assert!(
+                !patterns.iter().any(|pattern| pattern.test(&url)),
+                "window-foreground must not authorize {denied}"
+            );
+        }
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "window-foreground"),
+            "tauri.conf.json must enable the window-foreground capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"window_allow_foreground\""),
+            "window_allow_foreground must be listed for the generated permission"
+        );
+        let init_script = include_str!("init_script.js");
+        assert!(
+            init_script.contains("allowForeground: () => invoke(\"window_allow_foreground\")")
+                && init_script.contains("setWindowsBridge(true);"),
+            "init_script.js must expose allowForeground on window.__codexhostWindows for local Web UI"
+        );
+        assert!(
+            init_script.contains("setWindowsBridge(false);"),
+            "init_script.js must strip allowForeground from window.__codexhostWindows on remote origin transitions"
+        );
+    }
+
+    #[test]
     fn parses_supported_window_themes() {
         assert_eq!(parse_window_theme("light"), Ok(Some(tauri::Theme::Light)));
         assert_eq!(parse_window_theme("dark"), Ok(Some(tauri::Theme::Dark)));
@@ -2939,6 +3490,9 @@ mod tests {
             installed_home_origin: None,
             home_nav_seq: 0,
             active_origin: None,
+            pending_switch: None,
+            session_origins: HashMap::new(),
+            recording_shortcut_windows: HashSet::new(),
             home_meta: None,
             pending_route: None,
             host_route_revision: 0,
@@ -3005,15 +3559,21 @@ mod tests {
         let loading = embedded(LOADING);
 
         assert_eq!(
-            allow_navigation(&Page::Onboarding, None, None, &onboarding),
+            allow_navigation(&Page::Onboarding, None, None, None, &onboarding),
             Navigation::Embedded
         );
         assert_eq!(
-            allow_navigation(&Page::Onboarding, None, None, &loading),
+            allow_navigation(&Page::Onboarding, None, None, None, &loading),
             Navigation::Block
         );
         assert_eq!(
-            allow_navigation(&Page::Loading(Status::Starting, None), None, None, &loading),
+            allow_navigation(
+                &Page::Loading(Status::Starting, None),
+                None,
+                None,
+                None,
+                &loading
+            ),
             Navigation::Embedded
         );
         assert_eq!(
@@ -3021,30 +3581,32 @@ mod tests {
                 &Page::Loading(Status::Starting, None),
                 None,
                 None,
+                None,
                 &onboarding
             ),
             Navigation::Block
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&login), None, &spa),
+            allow_navigation(&Page::Web, Some(&login), None, None, &spa),
             Navigation::Web
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&login), None, &onboarding),
+            allow_navigation(&Page::Web, Some(&login), None, None, &onboarding),
             Navigation::Block
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&login), None, &loading),
+            allow_navigation(&Page::Web, Some(&login), None, None, &loading),
             Navigation::Block
         );
         assert_eq!(
-            allow_navigation(&Page::Dormant, Some(&login), None, &onboarding),
+            allow_navigation(&Page::Dormant, Some(&login), None, None, &onboarding),
             Navigation::Block
         );
         assert_eq!(
             allow_navigation(
                 &Page::Dormant,
                 Some(&login),
+                None,
                 None,
                 &Url::parse("about:blank").unwrap()
             ),
@@ -3054,6 +3616,7 @@ mod tests {
             allow_navigation(
                 &Page::Web,
                 Some(&login),
+                None,
                 None,
                 &Url::parse("about:blank").unwrap()
             ),
@@ -3112,34 +3675,230 @@ mod tests {
         );
         assert!(authorize_window_chrome_command(&Page::Web, Some(&home), None, &remote).is_err());
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&home), Some(&remote), &unregistered),
+            allow_navigation(&Page::Web, Some(&home), Some(&remote), None, &unregistered),
             Navigation::Browser
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&home), Some(&remote), &remote),
+            allow_navigation(&Page::Web, Some(&home), Some(&remote), None, &remote),
             Navigation::Web
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&home), Some(&ssh_tunnel), &ssh_tunnel),
+            allow_navigation(
+                &Page::Web,
+                Some(&home),
+                Some(&ssh_tunnel),
+                None,
+                &ssh_tunnel
+            ),
             Navigation::Web
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&home), Some(&ssh_tunnel), &wrong_port),
+            allow_navigation(
+                &Page::Web,
+                Some(&home),
+                Some(&ssh_tunnel),
+                None,
+                &wrong_port
+            ),
             Navigation::Browser
         );
+    }
+
+    #[test]
+    fn promotes_pending_origin_only_on_commit_and_preserves_current_authorization_on_failure() {
+        let home = Url::parse("http://127.0.0.1:4400/?token=home-secret").unwrap();
+        let home_origin = Url::parse("http://127.0.0.1:4400/").unwrap();
+        let remote_b = Url::parse("https://peer-b.example.com/").unwrap();
+        let remote_c = Url::parse("https://peer-c.example.com/").unwrap();
+        let remote_c_token = Url::parse("https://peer-c.example.com/#token=secret").unwrap();
+        let remote_c_media = Url::parse("https://peer-c.example.com/api/file?path=x.png").unwrap();
+        let mut view = super::View {
+            page: Page::Web,
+            idle: Default::default(),
+            wake_after_destroy: None,
+            memory_draft: false,
+            pending_notification: None,
+            home_login: Some(home.clone()),
+            installed_home_origin: None,
+            home_nav_seq: 0,
+            active_origin: None,
+            pending_switch: Some(super::PendingHostSwitch {
+                origin: remote_b.clone(),
+                is_home: false,
+            }),
+            session_origins: HashMap::new(),
+            recording_shortcut_windows: HashSet::new(),
+            home_meta: None,
+            pending_route: None,
+            host_route_revision: 0,
+            host_route_fallback: None,
+            web_content_recovery: Default::default(),
+        };
+
+        // Pending target is allowed through `on_navigation` (document only), NOT IPC before commit.
+        assert_eq!(
+            allow_navigation(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                view.pending_origin(),
+                &remote_b
+            ),
+            Navigation::Web
+        );
+        assert!(
+            authorize_active_web_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                &home_origin
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_active_web_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                &remote_b
+            )
+            .is_err()
+        );
+
+        // Provisional failure rolls back pending_switch without affecting Home authorization.
+        assert!(!view.rollback_pending_switch(Some(&remote_c)));
+        assert!(view.pending_origin().is_some());
+        assert!(view.rollback_pending_switch(Some(&remote_b)));
+        assert!(view.pending_origin().is_none());
+        assert!(view.active_origin.is_none());
+        assert_eq!(
+            allow_navigation(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                view.pending_origin(),
+                &remote_b
+            ),
+            Navigation::Browser
+        );
+
+        // Committing a pending remote switch promotes it to active_origin.
+        view.pending_switch = Some(super::PendingHostSwitch {
+            origin: remote_b.clone(),
+            is_home: false,
+        });
+        view.commit_page_load_origin(&remote_b);
+        assert_eq!(view.active_origin.as_ref(), Some(&remote_b));
+        assert!(view.pending_switch.is_none());
+        assert!(
+            authorize_active_web_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                &remote_b
+            )
+            .is_ok()
+        );
+
+        // Switching from Remote B -> Remote C keeps Remote B authorized until C commits.
+        view.pending_switch = Some(super::PendingHostSwitch {
+            origin: remote_c.clone(),
+            is_home: false,
+        });
+        assert_eq!(
+            allow_navigation(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                view.pending_origin(),
+                &remote_c_token
+            ),
+            Navigation::Web
+        );
+        assert_eq!(
+            allow_navigation(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                view.pending_origin(),
+                &remote_c_media
+            ),
+            Navigation::Browser
+        );
+        assert!(
+            authorize_active_web_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                &remote_b
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_active_web_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                &remote_c
+            )
+            .is_err()
+        );
+
+        // If switching to C fails, Remote B keeps active_origin and full window-chrome access.
+        assert!(view.rollback_pending_switch(Some(&remote_c_token)));
+        assert_eq!(view.active_origin.as_ref(), Some(&remote_b));
+        assert!(
+            authorize_window_chrome_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.active_origin.as_ref(),
+                &remote_b
+            )
+            .is_ok()
+        );
+
+        // Switching from Remote B -> Home clears active_origin only when Home commits.
+        view.pending_switch = Some(super::PendingHostSwitch {
+            origin: home_origin.clone(),
+            is_home: true,
+        });
+        assert_eq!(view.active_origin.as_ref(), Some(&remote_b));
+        view.commit_page_load_origin(&home);
+        assert!(view.active_origin.is_none());
+        assert!(view.pending_switch.is_none());
+    }
+
+    #[test]
+    fn sanitizes_host_switch_failure_reason_and_builds_event_script() {
+        assert_eq!(
+            super::sanitize_host_switch_failure_reason("Could not connect to the server."),
+            "Could not connect to the server."
+        );
+        assert_eq!(
+            super::sanitize_host_switch_failure_reason(
+                "Failed loading https://peer.example.com:8443/?token=top-secret#token=abc"
+            ),
+            "Failed loading https://peer.example.com:8443"
+        );
+        assert_eq!(
+            super::sanitize_host_switch_failure_reason("   \n\t  "),
+            "Navigation failed"
+        );
+        let script = super::host_switch_failed_script("Connection refused").unwrap();
+        assert!(script.contains("codexhost:host-switch-failed"));
+        assert!(script.contains("\"Connection refused\""));
     }
 
     #[test]
     fn skips_deferred_home_navigation_if_window_left_home_before_sync_completed() {
         let home = Url::parse("http://127.0.0.1:4400/?token=home-secret").unwrap();
         let next_home = Url::parse("http://127.0.0.1:4401/?token=new-secret").unwrap();
-        let remote = Url::parse("https://peer.example.com/").unwrap();
 
         assert!(super::should_navigate_home_after_sync(
             false,
             &Page::Web,
             Some(&home),
-            None,
+            false,
             &home,
             1,
             1
@@ -3148,7 +3907,16 @@ mod tests {
             false,
             &Page::Web,
             Some(&home),
-            None,
+            true,
+            &home,
+            1,
+            1
+        ));
+        assert!(!super::should_navigate_home_after_sync(
+            false,
+            &Page::Web,
+            Some(&home),
+            false,
             &home,
             1,
             2
@@ -3157,7 +3925,7 @@ mod tests {
             true,
             &Page::Web,
             Some(&home),
-            None,
+            false,
             &home,
             1,
             1
@@ -3166,16 +3934,7 @@ mod tests {
             false,
             &Page::Loading(Status::Reconnecting, None),
             Some(&home),
-            None,
-            &home,
-            1,
-            1
-        ));
-        assert!(!super::should_navigate_home_after_sync(
             false,
-            &Page::Web,
-            Some(&home),
-            Some(&remote),
             &home,
             1,
             1
@@ -3184,7 +3943,7 @@ mod tests {
             false,
             &Page::Web,
             Some(&next_home),
-            None,
+            false,
             &home,
             1,
             1
@@ -3229,6 +3988,133 @@ mod tests {
         assert_eq!(
             main_page_recovery_url(&Page::Onboarding, Some(&login), None, &onboarding),
             None
+        );
+    }
+
+    #[test]
+    fn declares_session_window_chrome_capability_in_tauri_config() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/session-window-chrome.json"))
+                .unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["identifier"], "session-window-chrome");
+        assert_eq!(capabilities["webviews"], serde_json::json!(["session-*"]));
+        let registered = config["app"]["security"]["capabilities"]
+            .as_array()
+            .expect("app.security.capabilities array");
+        assert!(
+            registered
+                .iter()
+                .any(|entry| entry.as_str() == Some("session-window-chrome")),
+            "session-window-chrome must be registered in tauri.conf.json"
+        );
+    }
+
+    #[test]
+    fn session_window_retains_its_own_origin_when_main_switches_or_returns_home() {
+        let local = Url::parse("http://127.0.0.1:4400/").unwrap();
+        let remote = Url::parse("https://remote.example.test:4443/").unwrap();
+        let mut view = super::View {
+            page: Page::Web,
+            idle: Default::default(),
+            wake_after_destroy: None,
+            memory_draft: false,
+            pending_notification: None,
+            home_login: Some(local.clone()),
+            installed_home_origin: None,
+            home_nav_seq: 0,
+            active_origin: Some(remote.clone()),
+            pending_switch: None,
+            session_origins: HashMap::from([("session-1".to_string(), remote.clone())]),
+            recording_shortcut_windows: HashSet::new(),
+            home_meta: None,
+            pending_route: None,
+            host_route_revision: 0,
+            host_route_fallback: None,
+            web_content_recovery: Default::default(),
+        };
+
+        assert_eq!(view.origin_for_window(super::MAIN), Some(&remote));
+        assert_eq!(view.origin_for_window("session-1"), Some(&remote));
+
+        // Main window switches back to home (clears active_origin); session-1 keeps its remote origin.
+        view.active_origin = None;
+        assert_eq!(view.origin_for_window(super::MAIN), None);
+        assert_eq!(view.origin_for_window("session-1"), Some(&remote));
+        assert!(
+            authorize_active_web_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_window_chrome_command(
+                &view.page,
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            allow_navigation(
+                &view.page,
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                None,
+                &remote,
+            ),
+            Navigation::Web
+        );
+
+        // A session opened on home keeps its own pinned origin even if main switches to another remote.
+        let other_remote = Url::parse("https://other.example.test:4443/").unwrap();
+        view.session_origins
+            .insert("session-2".to_string(), local.clone());
+        view.active_origin = Some(other_remote.clone());
+        assert_eq!(view.origin_for_window("session-2"), Some(&local));
+        assert_eq!(view.origin_for_window("session-1"), Some(&remote));
+        assert_eq!(view.origin_for_window(super::MAIN), Some(&other_remote));
+
+        // Main window entering Loading/Error must not block already-open session windows.
+        view.page = Page::Loading(Status::Reconnecting, None);
+        assert!(matches!(
+            view.page_for_window(super::MAIN),
+            Page::Loading(_, _)
+        ));
+        assert!(matches!(view.page_for_window("session-1"), Page::Web));
+        assert!(
+            authorize_active_web_command(
+                view.page_for_window("session-1"),
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_window_chrome_command(
+                view.page_for_window("session-1"),
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                &remote,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            allow_navigation(
+                view.page_for_window("session-1"),
+                view.home_login.as_ref(),
+                view.origin_for_window("session-1"),
+                None,
+                &remote,
+            ),
+            Navigation::Web
         );
     }
 }

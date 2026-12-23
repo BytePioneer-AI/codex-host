@@ -179,7 +179,7 @@ function ArchiveConfirmForm({
             {t("cancel")}
           </Button>
           <Button
-            variant="outline"
+            variant="primary"
             className={browserCss.deleteAction}
             disabled={archiving}
             onClick={confirm}

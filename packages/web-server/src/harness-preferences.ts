@@ -2,12 +2,14 @@
 import {
   DEFAULT_IDLE_RELEASE_SETTINGS,
   HARNESS_PREFERENCES_GET_METHOD,
+  HARNESS_NORMALIZE_SELECTION_METHOD,
+  harnessStoredSelectionSchema,
+  type HarnessModelRef,
   HARNESS_PREFERENCES_PATCH_METHOD,
   harnessPreferenceSnapshotSchema,
   harnessPreferenceOperationSchema,
   harnessIdSchema,
-  harnessModelRefFromKey,
-  sameHarnessModelRef,
+  harnessModelRefKey,
   type HarnessModelServiceTier,
   type HarnessPreferenceOperation,
   type HarnessPreferenceSnapshot,
@@ -15,6 +17,35 @@ import {
 import type { ChHostClient } from "./ch-host-client.ts";
 import { type EventHub, type RpcRegistry } from "./transport.ts";
 import type { ModelGroup } from "./harnesses.ts";
+
+// Only the Host owning the catalog can interpret historical Adapter IDs.
+export async function normalizeWebSelection(
+  host: Pick<ChHostClient, "request">,
+  harnessId: string,
+  model: HarnessModelRef | undefined,
+  thinkingOptionId: string | undefined,
+  context?: { threadId?: string; cwd?: string | undefined },
+) {
+  if (harnessId !== "codex" && (model || thinkingOptionId)) {
+    try {
+      const result = harnessStoredSelectionSchema.parse(
+        await host.request(HARNESS_NORMALIZE_SELECTION_METHOD, {
+          ...context,
+          harnessId,
+          ...(model ? { model } : {}),
+          ...(thinkingOptionId ? { thinkingOptionId } : {}),
+        }),
+      );
+      return {
+        model: result.model ?? model,
+        thinkingOptionId: result.thinkingOptionId ?? thinkingOptionId,
+      };
+    } catch {
+      // Older Hosts support only the original selection methods.
+    }
+  }
+  return { model, thinkingOptionId };
+}
 
 export class WebHarnessPreferences {
   private unsubscribe: (() => void) | undefined;
@@ -115,6 +146,28 @@ export class WebHarnessPreferences {
       const favorites = external.values.favorites;
       const configurationFor = (harnessId: string) =>
         external.values.newThread?.byHarness[harnessId];
+      const findModel = (group: ModelGroup, key?: string) =>
+        key === undefined
+          ? undefined
+          : group.models.find((item) =>
+              [item.id, item.fastModel, item.ultrafastModel].includes(key),
+            );
+      // A pending migration (e.g. activeModel scope) still needs a usable projection.
+      const projected = new Map<string, Awaited<ReturnType<typeof normalizeWebSelection>>>();
+      await Promise.all(
+        catalog.groups.map(async (group) => {
+          const saved = configurationFor(group.id);
+          if (!saved?.thinkingOptionId) return;
+          const key = saved.model ? harnessModelRefKey(saved.model) : group.defaultModelId;
+          const model = findModel(group, key);
+          if (!model?.reasoning?.efforts.some((option) => option.id === saved.thinkingOptionId)) {
+            projected.set(
+              group.id,
+              await normalizeWebSelection(this.host, group.id, saved.model, saved.thinkingOptionId),
+            );
+          }
+        }),
+      );
       const preferred =
         catalog.groups.find(
           (group) => group.id === (projectHarnessId ?? external.values.newThread?.lastHarness),
@@ -123,24 +176,19 @@ export class WebHarnessPreferences {
         group: ModelGroup,
         fallbackModelId?: string,
       ): { provider: string; model: string; reasoningEffort?: string } | undefined => {
-        const configuration = configurationFor(group.id);
+        const configuration = projected.get(group.id) ?? configurationFor(group.id);
         const modelRef = configuration?.model;
         const model =
           // A remembered speed variant restores its base Model.
-          group.models.find((model) =>
-            [model.id, model.fastModel, model.ultrafastModel].some(
-              (key) =>
-                key !== undefined && sameHarnessModelRef(harnessModelRefFromKey(key), modelRef),
-            ),
-          ) ??
+          findModel(group, modelRef && harnessModelRefKey(modelRef)) ??
           group.models.find((model) => model.id === fallbackModelId) ??
           group.models[0];
         if (!model) return undefined;
-        const effort = model.reasoning?.efforts.some(
-          (option) => option.id === configuration?.thinkingOptionId,
-        )
-          ? configuration?.thinkingOptionId
-          : model.reasoning?.defaultEffort;
+        const effort =
+          model.deferredThinkingValidation ||
+          model.reasoning?.efforts.some((option) => option.id === configuration?.thinkingOptionId)
+            ? configuration?.thinkingOptionId
+            : model.reasoning?.defaultEffort;
         return {
           provider: group.id,
           model: model.id,
@@ -149,8 +197,9 @@ export class WebHarnessPreferences {
       };
       const rememberedSelections = Object.fromEntries(
         catalog.groups.flatMap((group) => {
-          if (!configurationFor(group.id)?.model) return [];
-          const selection = selectionFor(group);
+          const saved = configurationFor(group.id);
+          if (!saved?.model && !saved?.thinkingOptionId) return [];
+          const selection = selectionFor(group, group.defaultModelId);
           return selection ? ([[group.id, selection]] as const) : [];
         }),
       );

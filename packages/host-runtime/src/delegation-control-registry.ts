@@ -165,7 +165,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   readonly #remoteWaitPollIntervalsMs: readonly number[] | undefined;
   readonly #remoteOriginHops = new Map<string, number>();
   readonly #peerStartLocks = new Map<string, Promise<unknown>>();
-  readonly #peerStartCache = new Map<string, { configHash: string; result: unknown }>();
+  readonly #peerStartCache = new Map<
+    string,
+    { configHash: string; rawConfigHash?: string; result: unknown }
+  >();
   readonly #refs: ThreadRefsStore | undefined;
   readonly #environment: NodeJS.ProcessEnv | undefined;
 
@@ -424,6 +427,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   /** Handle an authenticated inbound Peer delegation request arriving over the local Client Channel. */
   async handlePeerDelegationChannelRequest(params: unknown): Promise<{ result: JsonValue }> {
     const result = await dispatchPeerDelegationRequest(this, params, {
+      normalizeStartSelection: async (input) =>
+        (await this.#registrationForStart(input)).normalizeStartSelection?.(input),
       roleHarness: async (slug, input) =>
         (await this.#registrationForStart(input)).roleHarness?.(slug),
       onRemoteThreadStarted: (threadId, hopCount) => {

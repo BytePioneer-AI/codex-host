@@ -246,6 +246,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: SessionRowScheduleOwnerProps;
     };
+    /** Same per-session identity presentation, owned by the Hero recent-sessions resume strip. */
+    "workspace.hero.recent.identity": {
+      kind: "list";
+      scope: "root";
+      owner: SessionRowScheduleOwnerProps;
+    };
     /** Persistent identity decoration, independent of transient activity and available on archived rows. */
     "sidebar.session.row.identity": {
       kind: "list";
@@ -803,4 +809,15 @@ export type WorkspacePickerProps = PropsRuntime<"conversation.hero.workspace"> &
   PropsRenderSlots<"conversation.hero.workspace.directoryFlow"> &
   Omit<WorkspacePickerInjected, "hooks"> &
   PropsHooks<WorkspacePickerInjected["hooks"]> &
+  PropsLocale<"workspace">;
+
+/** Injected callback for opening a recent Session from the Hero resume strip. */
+export type HeroRecentSessionsInjected = {
+  openSession: (id: SessionId) => void;
+};
+
+/** Full Hero recent-sessions strip props. */
+export type HeroRecentSessionsProps = PropsRuntime<"conversation.hero.recent"> &
+  PropsRenderSlots<"workspace.hero.recent.identity"> &
+  HeroRecentSessionsInjected &
   PropsLocale<"workspace">;

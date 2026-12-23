@@ -38,6 +38,7 @@ import type {
   HarnessAccountInspectResult,
   HarnessAccountSourceListResult,
   HarnessCommandCatalog,
+  HarnessInspection,
   HarnessInstallationState,
   HarnessInstallationTask,
   HarnessPluginListResult,
@@ -1007,6 +1008,21 @@ export const remotePeersApi = {
     input: RemotePeerDeleteWorkspaceParams,
   ): Promise<RemotePeerWorkspaceMutationResult> =>
     call<RemotePeerWorkspaceMutationResult>(REMOTE_PEERS_METHODS.deleteWorkspace, input),
+};
+
+export const harnessInspectApi = {
+  inspect: async (params: {
+    harnessId: string;
+    cwd?: string;
+    hostId?: string;
+    refresh?: boolean;
+  }): Promise<HarnessInspection> =>
+    call<HarnessInspection>("codexhost/harness/inspect", {
+      harnessId: params.harnessId,
+      ...(params.cwd ? { cwd: params.cwd } : {}),
+      ...(params.hostId && params.hostId !== "local" ? { hostId: params.hostId } : {}),
+      ...(params.refresh ? { refresh: true } : {}),
+    }),
 };
 
 export const remoteDelegationApi = {

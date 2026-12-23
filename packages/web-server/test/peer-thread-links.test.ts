@@ -214,8 +214,14 @@ it("translates outbound and inbound remote delegation mention links across peer 
     "[@本机 · Codex](subagent://codexhost-remote/local/codex) ",
     "[@本机](subagent://codexhost-remote/local) ",
     `[@Mac Studio · Pi](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi) `,
-    `[@Home Mini · Antigravity](subagent://codexhost-remote/${encodeURIComponent(hostIdC)}/antigravity) `,
-    `[@Unpaired](subagent://codexhost-remote/${encodeURIComponent(hostIdD)}/codex)`,
+    `[@Mac Studio · Pi · Fast](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/m/codex-alice%2Fgpt-5.4~fast/t/high) `,
+    `[@Home Mini · Antigravity](subagent://codexhost-remote/${encodeURIComponent(hostIdC)}/antigravity/m/gemini-3%3Apro) `,
+    `[@Unpaired](subagent://codexhost-remote/${encodeURIComponent(hostIdD)}/codex) `,
+    `[@BadPct](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/m/%ZZ) `,
+    `[@TickModel](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/m/%60) `,
+    `[@SpaceThinking](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/t/high%20effort) `,
+    `[@BadCtrl](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/m/%00) `,
+    `[@BlankThinking](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/t/%20)`,
   ].join("");
 
   assert.equal(
@@ -224,14 +230,21 @@ it("translates outbound and inbound remote delegation mention links across peer 
       `[@本机 · Codex](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-a-on-b")}/codex) `,
       `[@本机](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-a-on-b")}) `,
       "[@Mac Studio · Pi](subagent://codexhost.pi) ",
-      `[@Home Mini · Antigravity](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-c-on-b")}/antigravity) `,
-      `[@Unpaired](subagent://codexhost-remote/${encodeURIComponent(hostIdD)}/codex)`,
+      "[@Mac Studio · Pi · Fast](subagent://codexhost.pi/m/codex-alice%2Fgpt-5.4~fast/t/high) ",
+      `[@Home Mini · Antigravity](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-c-on-b")}/antigravity/m/gemini-3%3Apro) `,
+      `[@Unpaired](subagent://codexhost-remote/${encodeURIComponent(hostIdD)}/codex) `,
+      `[@BadPct](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/m/%ZZ) `,
+      "[@TickModel](subagent://codexhost.pi/m/%60) ",
+      "[@SpaceThinking](subagent://codexhost.pi/t/high%20effort) ",
+      `[@BadCtrl](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/m/%00) `,
+      `[@BlankThinking](subagent://codexhost-remote/${encodeURIComponent(hostIdB)}/pi/t/%20)`,
     ].join(""),
   );
 
   const inbound = [
-    `[@A](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-a-on-b")}/codex) `,
+    `[@A](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-a-on-b")}/codex/m/gpt-5.4~fast/t/xhigh) `,
     `[@C](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-c-on-b")}) `,
+    `[@BadInbound](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-a-on-b")}/codex/m/%ZZ) `,
     "[@Local](subagent://codexhost-remote/local)",
   ].join("");
   assert.equal(
@@ -241,8 +254,9 @@ it("translates outbound and inbound remote delegation mention links across peer 
         nodeId === "node-a" ? "local" : nodeId === "node-c" ? hostIdC : undefined,
     }),
     [
-      "[@A](subagent://codexhost-remote/local/codex) ",
+      "[@A](subagent://codexhost-remote/local/codex/m/gpt-5.4~fast/t/xhigh) ",
       `[@C](subagent://codexhost-remote/${encodeURIComponent(hostIdC)}) `,
+      `[@BadInbound](subagent://codexhost-remote/${encodeURIComponent("remote-peer:peer-a-on-b")}/codex/m/%ZZ) `,
       "[@Local](subagent://codexhost-remote/local)",
     ].join(""),
   );

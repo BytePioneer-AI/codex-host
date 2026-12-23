@@ -7,20 +7,16 @@
   max-width: 100%;
 }
 
-/* Keep the Harness in normal flow only while measuring intrinsic demand. */
-:global([data-phone-toolbar]:not([data-toolbar-measuring])) .harnessSeat {
-  position: absolute;
-  inset-block: 2px 6px;
-  right: calc(
-    var(--dsh-composer-edge-inset) + var(--dsh-composer-end-width, 44px) +
-      var(--dsh-composer-edge-gap)
-  );
-  z-index: 1;
-  align-items: center;
+:global([data-phone-toolbar]) .controls {
+  gap: 0;
+}
+
+:global([data-phone-toolbar]) .harnessSeat {
+  order: -2;
 }
 
 :global([data-phone-toolbar]) .harnessSeat .trigger {
-  width: var(--dsh-composer-harness-width);
+  width: 36px;
   padding: 0;
 }
 

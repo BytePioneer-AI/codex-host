@@ -8,7 +8,6 @@ import {
   lazy,
   Suspense,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -19,7 +18,6 @@ import {
 import {
   IconCloseOutlineMedium,
   IconMicrophoneOutlineMedium,
-  rankByName,
   shouldAutoFocusTextInput,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -254,13 +252,11 @@ function keepDesktopFocus(event: MouseEvent<HTMLButtonElement>): void {
 }
 
 export interface VoiceButtonFace extends VoiceInputFace {
-  registerSource: InputTriggerServiceContract["registerSource"];
+  registerSource?: InputTriggerServiceContract["registerSource"];
 }
 
 export function LazyVoiceInputButton({
   voice,
-  overflowActions = false,
-  registerSource,
   blocks,
   tray,
   sessionId,
@@ -288,46 +284,6 @@ export function LazyVoiceInputButton({
       (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
   );
   const locked = blocked || busy || sessionLocked;
-  const sourceId = useId();
-  const canStart = overflowActions && visible && !live && !locked;
-  const entry = useRef({ canStart, sessionId, t });
-  entry.current = { canStart, sessionId, t };
-  useLayoutEffect(() => {
-    if (!canStart) return;
-    return registerSource({
-      trigger: "/",
-      name: `voice-input:${sourceId}`,
-      launcher: "command",
-      launcherOrder: -9,
-      showGroupTitle: false,
-      candidates: async (session, request) => {
-        const current = entry.current;
-        if (
-          request.launcher !== "command" ||
-          !current.canStart ||
-          session.sessionId !== current.sessionId
-        )
-          return [];
-        return rankByName(
-          [
-            {
-              name: "voice-input",
-              label: current.t("voice.label"),
-              showAlias: false,
-              icon: IconMicrophoneOutlineMedium,
-            },
-          ],
-          request.query,
-        );
-      },
-      onPick: (pick) => {
-        const current = entry.current;
-        if (current.canStart && pick.session.sessionId === current.sessionId)
-          void voice.start(current.sessionId);
-        return "handled";
-      },
-    });
-  }, [canStart, registerSource, sourceId, voice]);
   useLayoutEffect(() => {
     voice.setAudioFormat(voiceStatus.audioFormat);
   }, [voice, voiceStatus.audioFormat]);
@@ -388,7 +344,7 @@ export function LazyVoiceInputButton({
     <span
       ref={entryRef}
       className={css.entry}
-      data-composer-overflow-action={!live || undefined}
+      data-toolbar-fixed={!live ? "voice" : undefined}
       data-composer-tray={stacked ? "stacked" : "inline"}
       data-live={live && !stacked ? "" : undefined}
     >

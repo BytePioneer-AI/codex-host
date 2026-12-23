@@ -32,6 +32,7 @@ const (
 	MinBillingDay            = 1
 	MaxBillingDay            = 28
 	AccessKeyPrefix          = "chrv2_"
+	DefaultAPNSTopic         = "ai.bytepioneer.codexhost.ios"
 )
 
 // InfoResponse is returned by GET /v2/info.
@@ -44,6 +45,7 @@ type InfoResponse struct {
 	Regions           []string `json:"regions"`
 	QuotaDraining     bool     `json:"quotaDraining,omitempty"`
 	QuotaExceeded     bool     `json:"quotaExceeded,omitempty"`
+	APNSPushSupported bool     `json:"apnsPushSupported,omitempty"`
 }
 
 // HealthzResponse is returned by GET /healthz when JSON is requested via Accept or ?format=json.

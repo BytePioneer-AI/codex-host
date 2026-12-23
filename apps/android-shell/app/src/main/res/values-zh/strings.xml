@@ -99,8 +99,8 @@
     <string name="notify_error">任务失败</string>
     <string name="notify_settings">通知</string>
     <string name="notify_master">后台通知</string>
-    <string name="notify_follow">跟随当前直连电脑（%1$s），任务完成、失败或需要操作时提醒；局域网 HTTP 会明文传输令牌，仅建议在可信网络使用。</string>
-    <string name="notify_no_host">暂无直连电脑</string>
+    <string name="notify_follow">跟随当前已连接电脑（%1$s，支持直连与加密中转），任务完成、失败或需要操作时提醒；局域网 HTTP 会明文传输令牌，仅建议在可信网络使用。</string>
+    <string name="notify_no_host">暂无可用连接</string>
     <string name="notify_system_settings">系统设置</string>
     <string name="notify_battery">电池优化白名单</string>
     <string name="notify_open_settings">去设置</string>

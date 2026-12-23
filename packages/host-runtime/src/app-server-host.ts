@@ -52,6 +52,12 @@ import { readOfficialImportTimes, type OfficialImportTimes } from "./official-im
 import { hasCompletedOfficialTurn, isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
+import {
+  archiveGroupMemberThread,
+  createDelegationGroupHandlers,
+  createRemoteGroupMemberHooks,
+  discardUnstartedExternalDraft,
+} from "./group-member-archive.js";
 import { readThreadHandoffHistoryPage } from "./thread-handoff.js";
 import {
   ExternalThreadPrewarms,
@@ -2193,11 +2199,13 @@ export class AppServerHost {
       verifyThreadSession: (id) => this.#verifyGroupThreadSession(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       discardUnstartedThread: (id) =>
-        maintenanceOperation(() => this.#discardUnstartedExternalDraft(id)),
-      getRemoteRole: (hostId, slug) => this.#remoteGroupMembers.getRole(hostId, slug),
-      getRemoteThread: (hostId, id) => this.#remoteGroupMembers.getThread(hostId, id),
-      createRemoteThread: (input) =>
-        maintenanceOperation(() => this.#remoteGroupMembers.createThread(input)),
+        maintenanceOperation(() => discardUnstartedExternalDraft(this.#groupArchiveContext(), id)),
+      knownHarnesses: () => ["codex", ...this.#externalAdapters.keys()],
+      archiveThread: (id, harnessId) =>
+        maintenanceOperation(() =>
+          archiveGroupMemberThread(this.#groupArchiveContext(), id, harnessId),
+        ),
+      ...createRemoteGroupMemberHooks(this.#remoteGroupMembers, maintenanceOperation),
       startTurn: (id, context, claimWake, imagePaths, firstWake) =>
         maintenanceOperation(() =>
           this.#startGroupTurn(id, context, claimWake, imagePaths, firstWake),
@@ -2213,15 +2221,6 @@ export class AppServerHost {
             : await this.handleClientRequest("turn/interrupt", params);
         if ("error" in reply) throw new Error(reply.error.message);
       },
-      startRemoteTurn: (input) =>
-        maintenanceOperation(() => this.#remoteGroupMembers.startTurn(input)),
-      inspectRemoteCwd: (hostId, cwd) => this.#remoteGroupMembers.inspectCwd(hostId, cwd),
-      trackRemoteMember: (hostId, id) => {
-        this.#remoteGroupMembers.trackMember(hostId, id);
-      },
-      untrackRemoteMember: (threadKey) => this.#remoteGroupMembers.untrackMember(threadKey),
-      cancelRemoteMonitor: (threadKey) => this.#remoteGroupMembers.cancelMonitor(threadKey),
-      cancelRemoteRoomMonitors: (roomId) => this.#remoteGroupMembers.cancelRoomMonitors(roomId),
       activeTurn: (id) =>
         id.includes("\0")
           ? this.#remoteGroupMembers.activeTurn(id)
@@ -2366,25 +2365,14 @@ export class AppServerHost {
           this.#waitForPlugins().then(() => this.#delegationCoordinator.exportThread(input)),
         ...(!groupProxy
           ? {
-              groups: {
-                listForThread: (threadId, callerThreadId) =>
-                  this.#groups.listForThread(threadId, callerThreadId),
-                read: (input, callerThreadId) => this.#groups.read(input, callerThreadId),
-                readMemoryFromCli: (input, callerThreadId) =>
-                  this.#groups.readMemoryFromCli(input, callerThreadId),
-                updateMemoryFromCli: (input, callerThreadId) =>
-                  this.#groups.updateMemoryFromCli(input, callerThreadId),
-                postFromCli: (input, handles, threadId) =>
-                  this.#groups.postFromCli(input, handles, threadId),
-                rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
-                resetMemberFromCli: (input, callerThreadId) =>
-                  this.#groups.resetMemberFromCli(input, callerThreadId),
-                resetMembers: (input) => this.#groups.resetMembers(input),
-                activeNativeThreadIds: () =>
+              groups: createDelegationGroupHandlers(
+                this.#groups,
+                () => this.#waitForPlugins(),
+                () =>
                   [...this.#activeOfficialTurns.keys()].filter((id) =>
                     this.#hasLiveActiveOfficialTurn(id),
                   ),
-              },
+              ),
             }
           : {}),
         wait: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.wait(input)),
@@ -5439,51 +5427,64 @@ export class AppServerHost {
     });
   }
 
-  /**
-   * Releases a never-started draft Thread (no Native Session identity, no persisted or live
-   * Turn, no failed Turn) when the owner leaves, e.g. a removed Group member. Threads that
-   * have run, even a Turn that failed before the Native identity existed, keep their record.
-   */
-  async #discardUnstartedExternalDraft(threadId: HostThreadId): Promise<boolean> {
-    const record = await this.#repository.find(threadId);
-    if (
-      !record ||
-      record.state !== "creating" ||
-      record.nativeSessionRef ||
-      record.importSourceRef ||
-      record.subagent ||
-      record.ephemeral ||
-      record.archived ||
-      (record.pendingInjectedText?.length ?? 0) > 0 ||
-      (record.failedTurns?.length ?? 0) > 0 ||
-      record.turnMappings.length > 0
-    )
-      return false;
-    const live = this.#externalRuntime.get(threadId);
-    if (
-      live &&
-      (this.#externalThreadBusy(live) ||
-        live.session.hasBackgroundWork?.() === true ||
-        live.turns.length > 0 ||
-        (live.pendingIdentityTurns?.length ?? 0) > 0)
-    )
-      return false;
-    if (this.#externalQueue.has(threadId)) return false;
-    try {
-      if (!(await this.#externalRuntime.deleteThread(threadId))) return false;
-    } catch (error) {
-      this.#diagnose(error);
-      return false;
-    }
-    this.#externalPrewarms.forget(threadId);
-    this.#announcedExternalThreadIds.delete(threadId);
-    this.#routeObservationTracker.forgetThread(threadId);
-    this.#queuedTurnStarts.delete(threadId);
-    await this.#writer
-      .json({ method: "thread/deleted", params: { threadId } })
-      .catch((error: unknown) => this.#diagnose(error));
-    this.clientEvents.changed(threadId, "thread/deleted");
-    return true;
+  /** Host dependencies for group-member draft discard and thread archiving helpers. */
+  #groupArchiveContext() {
+    return {
+      externalOnly: Boolean(this.#options.externalOnly),
+      runDesktopRequest: <T>(id: HostThreadId, work: () => Promise<T>) =>
+        this.#desktopRequests.run(id, work),
+      runExternalIdleOperation: <T>(id: HostThreadId, work: () => Promise<T>) =>
+        this.#externalRuntime.idleRelease.runOperation(id, work),
+      findRecord: (id: HostThreadId) => this.#repository.find(id),
+      getLive: (id: HostThreadId) => this.#externalRuntime.get(id),
+      isExternalBusy: (live: NonNullable<ReturnType<ExternalThreadRuntime["get"]>>) =>
+        this.#externalThreadBusy(live),
+      hasOpenDetachedCommands: (live: NonNullable<ReturnType<ExternalThreadRuntime["get"]>>) =>
+        hasOpenDetachedCommands(live),
+      hasRunningSubagents: (id: HostThreadId) => this.#hasRunningSubagents(id),
+      isExternalQueued: (id: HostThreadId) => this.#externalQueue.has(id),
+      deleteExternalThread: (id: HostThreadId) => this.#externalRuntime.deleteThread(id),
+      diagnose: (error: unknown) => this.#diagnose(error),
+      forgetExternalState: (id: HostThreadId) => {
+        this.#externalPrewarms.forget(id);
+        this.#announcedExternalThreadIds.delete(id);
+        this.#routeObservationTracker.forgetThread(id);
+        this.#queuedTurnStarts.delete(id);
+      },
+      setExternalArchived: (id: HostThreadId, archived: boolean) =>
+        this.#repository.setArchived(id, archived),
+      buildExternalThread: (
+        live: NonNullable<ReturnType<ExternalThreadRuntime["get"]>>,
+        saved: NonNullable<ReturnType<ExternalThreadRuntime["get"]>>["record"],
+      ) =>
+        externalThreadValue({
+          record: saved,
+          turns: ownTurns(saved, live.turns),
+          sessionId: live.sessionId,
+        }),
+      releaseArchivedLive: (live: NonNullable<ReturnType<ExternalThreadRuntime["get"]>>) =>
+        this.#externalRuntime.idleRelease.releaseArchived(live),
+      hasActiveOfficialTurn: (id: HostThreadId) => this.#liveActiveOfficialTurnId(id) !== undefined,
+      handleOfficialArchiveViaClient: (id: HostThreadId) =>
+        this.handleClientRequest("thread/archive", { threadId: id }),
+      requestOfficial: (method: string, params: JsonObject, waitForReady?: boolean) =>
+        this.#requestOfficial(method, params, waitForReady),
+      noteExternalThread: (id: HostThreadId) => this.#client.noteExternalThread(id),
+      emitThreadArchived: (id: HostThreadId) =>
+        this.#writer
+          .json({ method: "thread/archived", params: { threadId: id } })
+          .catch((error: unknown) => this.#diagnose(error)),
+      confirmNativeThreadArchivedState: (id: HostThreadId) =>
+        this.#confirmNativeThreadArchivedState(id),
+      forgetDeletedThread: (id: HostThreadId) =>
+        this.#forgetDeletedThread(id).catch((error: unknown) => this.#diagnose(error)),
+      notifyDeletedThread: async (id: HostThreadId) => {
+        await this.#writer
+          .json({ method: "thread/deleted", params: { threadId: id } })
+          .catch((error: unknown) => this.#diagnose(error));
+        this.clientEvents.changed(id, "thread/deleted");
+      },
+    };
   }
 
   /** The live owners behind the explicit recycle and the read-only Account snapshot list. */
@@ -6034,7 +6035,16 @@ export class AppServerHost {
           );
         }
         const live = this.#externalRuntime.get(threadId);
-        if (live) return this.#externalThreadBusy(live);
+        if (
+          (live &&
+            (this.#externalThreadBusy(live) ||
+              live.session.hasBackgroundWork?.() === true ||
+              hasOpenDetachedCommands(live))) ||
+          this.#hasRunningSubagents(threadId) ||
+          this.#externalQueue.has(threadId)
+        ) {
+          return true;
+        }
         return this.#liveActiveOfficialTurnId(threadId) !== undefined;
       },
       selectModel: async (

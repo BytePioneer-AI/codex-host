@@ -61,6 +61,12 @@ import { findInRemoteSession, searchRemoteSessions } from "./session-find-in.ts"
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
 import type { PeerThreadSource } from "./peer-thread-source.ts";
+import {
+  PeerHistoryRecovery,
+  captureCatalogFingerprints,
+  isTransientPeerHistoryError,
+  peerCatalogProjectionEntries,
+} from "./peer-history-recovery.ts";
 import { translateContentTextParts, translateThreadLinksForPeer } from "./peer-thread-links.ts";
 import { RemotePeerAttachments, type PeerAttachmentEndpoint } from "./remote-peer-attachments.ts";
 import { isDesktopSshHost, type DesktopSshFiles } from "./desktop-ssh-files.ts";
@@ -354,6 +360,7 @@ export class RemoteSessions {
     string,
     { hostId: string; dirty: boolean; cancelled: boolean; promise: Promise<void> }
   >();
+  private readonly peerHistoryRecovery = new PeerHistoryRecovery();
   private peerDetailRevision = 0;
   private readonly peerInteractionBootstrap = new Map<string, Entry>();
   private peerInteractionBootstrapsInFlight = 0;
@@ -1645,69 +1652,12 @@ export class RemoteSessions {
     entry.viewOrigin = seq + 2;
     return seq;
   }
-  private peerCatalogProjectionEntries(
-    entry: Entry,
-    nextSummary: ReturnType<RemoteSessions["summary"]>,
-  ): Array<[string, unknown]> {
-    const entries: Array<[string, unknown]> = [
-      ["title", nextSummary.projections.values.title],
-      ["remoteHost", nextSummary.projections.values.remoteHost],
-      [
-        "nativeConnection",
-        entry.online
-          ? nextSummary.projections.values.nativeConnection
-          : {
-              state: "reconnecting",
-              message: "Remote peer offline; check its connection.",
-            },
-      ],
-      ["nativeDiscovery", nextSummary.projections.values.nativeDiscovery],
-      ["attachmentInput", nextSummary.projections.values.attachmentInput],
-    ];
-    if (nextSummary.projections.values.roleSnapshot !== undefined) {
-      entries.push(["roleSnapshot", nextSummary.projections.values.roleSnapshot]);
-    }
-    if ("imageLimits" in nextSummary.projections.values) {
-      entries.push(["imageLimits", nextSummary.projections.values.imageLimits]);
-    }
-    if (entry.peerOwnershipAvailable && entry.peerTreeParent !== undefined) {
-      entries.push(["threadTreeParent", entry.peerTreeParent]);
-    } else if (entry.hadPeerTreeParent) {
-      entries.push(["threadTreeParent", null]);
-    }
-    if ("threadTreeDescendantCount" in nextSummary.projections.values) {
-      entries.push([
-        "threadTreeDescendantCount",
-        nextSummary.projections.values.threadTreeDescendantCount,
-      ]);
-    }
-    return entries;
-  }
-  private captureCatalogFingerprints(projections: Record<string, unknown>): Map<string, string> {
-    const fingerprints = new Map<string, string>();
-    for (const key of [
-      "title",
-      "roleSnapshot",
-      "remoteHost",
-      "nativeConnection",
-      "nativeDiscovery",
-      "attachmentInput",
-      "imageLimits",
-      "threadTreeParent",
-      "threadTreeDescendantCount",
-    ]) {
-      if (Object.hasOwn(projections, key)) {
-        fingerprints.set(key, JSON.stringify(projections[key]) ?? "undefined");
-      }
-    }
-    return fingerprints;
-  }
   private syncPeerCatalogProjections(
     id: string,
     entry: Entry,
     nextSummary: ReturnType<RemoteSessions["summary"]>,
   ): void {
-    const updates = this.peerCatalogProjectionEntries(entry, nextSummary);
+    const updates = peerCatalogProjectionEntries(entry, nextSummary);
     if (entry.view) {
       for (const [key, value] of updates) {
         entry.view.log.setProjection(key, value);
@@ -1750,7 +1700,7 @@ export class RemoteSessions {
           descendantCounts = this.computeDescendantCounts();
         }
         const seq = Math.max(entry.view.log.lastSeq, 0);
-        for (const [key, value] of this.peerCatalogProjectionEntries(
+        for (const [key, value] of peerCatalogProjectionEntries(
           entry,
           this.summary(id, entry, descendantCounts),
         )) {
@@ -1764,7 +1714,7 @@ export class RemoteSessions {
       }
       const seq = this.reserveRetiredProjectionSeq(entry);
       if (seq === undefined) continue;
-      const entries = this.peerCatalogProjectionEntries(
+      const entries = peerCatalogProjectionEntries(
         entry,
         this.summary(id, entry, descendantCounts),
       );
@@ -3120,6 +3070,7 @@ export class RemoteSessions {
     delete entry.queueReading;
     if (changed) entry.view?.log.setProjection("queueState", { previewOnly: true, stale: true });
     const id = remoteSessionId(entry.identity.hostId, entry.identity.threadId);
+    this.peerHistoryRecovery.cancel(id);
     this.clearPending(id);
     entry.view?.log.setProjection("nativeInteractionError", null);
     entry.view?.log.setProjection("nativePermissions", null);
@@ -3425,7 +3376,7 @@ export class RemoteSessions {
       try {
         for (;;) {
           const passConfigurationRevision = current.configurationRevision;
-          const before = JSON.stringify(this.summary(id, current));
+          let before = JSON.stringify(this.summary(id, current));
           const MAX_VIEW_REBUILDS = 4;
           let history: ChThreadHistory;
           let refreshForce = passForce;
@@ -3529,7 +3480,11 @@ export class RemoteSessions {
           }
           if (snapshotEpoch) current.epoch = snapshotEpoch;
           current.online = true;
+          const hadHistoryError =
+            current.historyError !== undefined ||
+            history.log.projections.remoteHistoryError != null;
           delete current.historyError;
+          this.peerHistoryRecovery.cancel(id);
           if (snapshot) {
             current.row = peerThreadRow({ ...snapshot.thread, turns: [] }, current);
             current.peerDetailRevision = ++this.peerDetailRevision;
@@ -3537,6 +3492,15 @@ export class RemoteSessions {
             if (current.row.status.type !== "active") delete current.peerInteractionsBootstrapped;
           }
           current.view = history;
+          if (hadHistoryError) {
+            history.log.setProjection("remoteHistoryError", null);
+            const clearedSummary = this.summary(id, current);
+            const serialized = JSON.stringify(clearedSummary);
+            if (serialized !== before) {
+              this.events.emit("api-session/added", clearedSummary);
+              before = serialized;
+            }
+          }
           if (!passSwr || history.log.hasFollowers) current.historyReadAt = Date.now();
           delete current.retiredCatalogProjections;
           current.viewHarnessId = viewHarnessId(current);
@@ -3675,7 +3639,7 @@ export class RemoteSessions {
           history.log.setProjection("harnessIdentity", remoteHarnessIdentity(current) ?? null);
           if (originAdvancedDuringRead && this.controls.size > 0) {
             const tailSeq = Math.max(history.log.lastSeq, 0);
-            for (const [key, value] of this.peerCatalogProjectionEntries(current, summary)) {
+            for (const [key, value] of peerCatalogProjectionEntries(current, summary)) {
               for (const sink of this.controls) {
                 sink.push({ type: "projection", sessionId: id, key, value, seq: tailSeq });
               }
@@ -3735,6 +3699,7 @@ export class RemoteSessions {
           };
           current.view?.log.setProjection("remoteHistoryError", current.historyError);
           this.events.emit("api-session/added", this.summary(id, current));
+          this.schedulePeerHistoryRecovery(id, current, error);
         }
         throw error;
       }
@@ -3783,6 +3748,10 @@ export class RemoteSessions {
       cachedView.log.follow(toolOutputSink(cachedView.log, sink), request);
       const onReconcileError = (error: unknown) => {
         if (sink.closed || this.closed) return;
+        if (isTransientPeerHistoryError(error) && entry!.online) {
+          this.schedulePeerHistoryRecovery(sessionId, entry!, error);
+          return;
+        }
         sink.fail(
           error instanceof RpcError ? error.code : "remote/read-failed",
           error instanceof Error
@@ -3841,6 +3810,7 @@ export class RemoteSessions {
     source?: PeerThreadSource,
   ): boolean {
     const id = remoteSessionId(hostId, threadId);
+    this.peerHistoryRecovery.cancel(id);
     this.cancelPeerGroupStatusRead(id);
     const existing = this.entries.get(id);
     if (existing) {
@@ -3958,6 +3928,24 @@ export class RemoteSessions {
       });
     entry.queueReading = loading;
   }
+  private schedulePeerHistoryRecovery(id: string, entry: Entry, error: unknown): void {
+    if (this.closed || !isTransientPeerHistoryError(error)) return;
+    const hostId = entry.identity.hostId;
+    if (!hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) return;
+    this.peerHistoryRecovery.schedule(id, async () => {
+      if (this.closed) return true;
+      const active = this.entries.get(id);
+      if (active !== entry || !active.online || !active.historyError) return true;
+      const peer = this.peerEndpoint(hostId);
+      if ((peer && peer.state !== "connected") || !this.peers?.source(hostId)) return true;
+      try {
+        await this.read(id, true);
+        return true;
+      } catch (retryError) {
+        return !isTransientPeerHistoryError(retryError);
+      }
+    });
+  }
   private refreshAfterDelivery(id: string, entry: Entry): void {
     if (!entry.view) return;
     // Queue receipts can confirm delivery even while history is unavailable.
@@ -3968,7 +3956,9 @@ export class RemoteSessions {
       .then(() => {
         if (!this.closed && this.entries.get(id) === entry) return this.read(id);
       })
-      .catch(() => undefined);
+      .catch((error) => {
+        this.schedulePeerHistoryRecovery(id, entry, error);
+      });
   }
   private loadUsage(
     id: string,
@@ -4094,7 +4084,7 @@ export class RemoteSessions {
     if (!entry.view) return;
     this.unfollowedSince.delete(entry.view);
     entry.viewOrigin = Math.max(entry.viewOrigin ?? 0, entry.view.log.lastSeq + 2);
-    entry.retiredCatalogProjections = this.captureCatalogFingerprints(entry.view.log.projections);
+    entry.retiredCatalogProjections = captureCatalogFingerprints(entry.view.log.projections);
     if (typeof entry.view.log.projections.threadTreeParent === "string") {
       entry.hadPeerTreeParent = true;
     }
@@ -5030,7 +5020,9 @@ export class RemoteSessions {
         entry.archived = false;
         this.syncArchives();
       }
-      await this.read(id).catch(() => undefined);
+      await this.read(id).catch((error) => {
+        if (entry) this.schedulePeerHistoryRecovery(id, entry, error);
+      });
       return method === "workspace/unarchiveSession"
         ? { archivedSessionIds: this.syncArchives() }
         : { accepted: true };
@@ -5257,7 +5249,9 @@ export class RemoteSessions {
       return { accepted: true };
     }
     // A failed read cannot turn an acknowledged mutation into a rejected write.
-    await this.read(id).catch(() => undefined);
+    await this.read(id).catch((error) => {
+      this.schedulePeerHistoryRecovery(id, entry, error);
+    });
     if (method === "workspace/archiveSession" || method === "workspace/unarchiveSession")
       return { archivedSessionIds: this.syncArchives() };
     return method === "session/rename"
@@ -5309,6 +5303,7 @@ export class RemoteSessions {
     }
     this.peerInteractionReads.clear();
     this.peerInteractionBootstrap.clear();
+    this.peerHistoryRecovery.cancelAll();
     this.cancelAllPeerGroupStatusReads();
     for (const entry of this.entries.values()) entry.view?.log.reconnectFollowers();
     this.peerArchivedIds.clear();

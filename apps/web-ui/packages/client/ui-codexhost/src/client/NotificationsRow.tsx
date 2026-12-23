@@ -19,6 +19,7 @@ import {
 import { refreshShellBadge, refreshShellBadgeSettings } from "./shell-badge.ts";
 import {
   getAndroidNotificationPort,
+  getMobileNotificationsBridge,
   getShellNotificationBridge,
   type ShellNotificationMode,
 } from "./shell-notifications.ts";
@@ -37,8 +38,9 @@ const BADGE_PREVIEW_MS = 3000;
  * @returns the row.
  */
 export function NotificationsRow(props: NotificationsRowProps): ReactNode {
+  const mobile = getMobileNotificationsBridge();
   const android = getAndroidNotificationPort();
-  if (!android) return <StandardNotificationsRow {...props} />;
+  if (!mobile && !android) return <StandardNotificationsRow {...props} />;
   return (
     <SettingsRow
       title={props.t("notifications.title")}
@@ -47,7 +49,10 @@ export function NotificationsRow(props: NotificationsRowProps): ReactNode {
         <button
           type="button"
           className={settingsControlStyles.button}
-          onClick={() => android.postMessage("settings")}
+          onClick={() => {
+            if (mobile) mobile.openSettings();
+            else android?.postMessage("settings");
+          }}
         >
           {props.t("notifications.android.manage")}
         </button>

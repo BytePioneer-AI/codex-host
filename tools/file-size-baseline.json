@@ -70,7 +70,7 @@
     "packages/renderer-extension/src/settings/contributors-pool.ts": 1705,
     "packages/renderer-extension/src/settings/harness-auth.ts": 2190,
     "packages/renderer-extension/src/settings/storage-worktrees-controls.ts": 1503,
-    "packages/web-server/src/ch-sessions.ts": 5282,
+    "packages/web-server/src/ch-sessions.ts": 5272,
     "packages/web-server/src/ch-thread-view.ts": 1731,
     "packages/web-server/src/groups.ts": 1916,
     "packages/web-server/src/main.ts": 1927,

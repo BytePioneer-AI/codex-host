@@ -1,5 +1,6 @@
 import CodexHostCore
 import SwiftUI
+import UIKit
 
 struct HostSwitcherSheet: View {
     @ObservedObject var appState: AppState
@@ -19,6 +20,10 @@ struct HostSwitcherSheet: View {
                     ForEach(appState.hosts) { host in
                         let isActive = host.id == activeHostID
                         Button {
+                            if !isActive {
+                                let feedback = UISelectionFeedbackGenerator()
+                                feedback.selectionChanged()
+                            }
                             onSelectHost(host.id)
                         } label: {
                             HStack(spacing: 12) {

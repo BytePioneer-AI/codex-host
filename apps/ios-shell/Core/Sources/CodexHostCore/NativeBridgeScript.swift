@@ -6,13 +6,16 @@ public enum NativeBridgeScript {
     /// Generates a document-start script for the main frame that installs:
     /// - `window.__CODEXHOST_NATIVE_SHELL__ = true`
     /// - `window.__codexhostMobileHostSwitcher` and backward-compatible `window.__codexhostAndroidHostSwitcher`
+    /// - `window.__codexhostMobileHaptics` (v1)
+    /// - Optional `window.__codexhostNativeRelayTransport` (v1, Relay v2 or official entry only)
     /// - Optional same-origin/port WebSocket guard complementing host-level `ProxyConfiguration`
     /// - Auth-status 401 observer (for direct sessions) so native shell can refresh expired cookies
     /// - DOM canvas background & dark-mode `MutationObserver` for status bar / backdrop sync
     public static func makeDocumentStartScript(
         initialHostName: String,
         allowedOrigins: [Origin],
-        observeAuthStatus401: Bool = true
+        observeAuthStatus401: Bool = true,
+        enableNativeRelayTransport: Bool = false
     ) -> String {
         let encodedHostName = jsonStringLiteral(initialHostName)
         let allowedWsOriginsJson = jsonStringArrayLiteral(
@@ -27,6 +30,7 @@ public enum NativeBridgeScript {
         )
         let handlerName = jsonStringLiteral(messageHandlerName)
         let observeAuthFlag = observeAuthStatus401 ? "true" : "false"
+        let relayTransportSnippet = enableNativeRelayTransport ? makeRelayTransportSnippet() : ""
 
         return """
         (function () {
@@ -75,6 +79,33 @@ public enum NativeBridgeScript {
           if (!window.__codexhostAndroidHostSwitcher) {
             window.__codexhostAndroidHostSwitcher = bridge;
           }
+
+          var hapticsBridge = Object.freeze({
+            version: 1,
+            impact: function (style) {
+              var s = style === "light" || style === "medium" || style === "heavy" ? style : "light";
+              postToNative({ action: "haptics", kind: "impact", style: s });
+            },
+            selection: function () {
+              postToNative({ action: "haptics", kind: "selection" });
+            },
+            notification: function (type) {
+              if (type !== "success" && type !== "warning" && type !== "error") return;
+              postToNative({ action: "haptics", kind: "notification", type: type });
+            }
+          });
+          try {
+            Object.defineProperty(window, "__codexhostMobileHaptics", {
+              value: hapticsBridge,
+              writable: false,
+              configurable: false,
+              enumerable: true
+            });
+          } catch (_e) {
+            window.__codexhostMobileHaptics = hapticsBridge;
+          }
+
+        \(relayTransportSnippet)
 
           if (allowedWsOrigins.size > 0 && typeof window.WebSocket === "function" && !window.__codexhostWsGuardInstalled) {
             window.__codexhostWsGuardInstalled = true;
@@ -273,8 +304,242 @@ public enum NativeBridgeScript {
         """
     }
 
+    private static func makeRelayTransportSnippet() -> String {
+        """
+          if (!window.__codexhostNativeRelayTransport) {
+            var fetchSeq = 0;
+            var wsSeq = 0;
+            var pendingFetches = new Map();
+            var wsSlots = new Map();
+
+            function deliverWsEvent(handlers, ev) {
+              if (!handlers || !ev) return;
+              try {
+                if (ev.type === "wsOpen") {
+                  if (typeof handlers.onOpen === "function") {
+                    handlers.onOpen({ protocol: typeof ev.protocol === "string" ? ev.protocol : "" });
+                  }
+                } else if (ev.type === "wsMessage") {
+                  if (typeof handlers.onMessage === "function") {
+                    if (ev.kind === "binary") {
+                      handlers.onMessage({ kind: "binary", base64Data: typeof ev.base64Data === "string" ? ev.base64Data : "" });
+                    } else {
+                      handlers.onMessage({ kind: "text", data: typeof ev.data === "string" ? ev.data : "" });
+                    }
+                  }
+                } else if (ev.type === "wsError") {
+                  if (typeof handlers.onError === "function") {
+                    handlers.onError({ message: typeof ev.message === "string" ? ev.message : "Relay WebSocket error" });
+                  }
+                } else if (ev.type === "wsClose") {
+                  if (typeof handlers.onClose === "function") {
+                    handlers.onClose({
+                      code: typeof ev.code === "number" ? ev.code : 1006,
+                      reason: typeof ev.reason === "string" ? ev.reason : "",
+                      wasClean: !!ev.wasClean
+                    });
+                  }
+                }
+              } catch (_e) {}
+            }
+
+            window.__codexhostDispatchRelayEvent = function (ev) {
+              if (!ev || typeof ev !== "object") return;
+              var id = typeof ev.id === "string" ? ev.id : "";
+              if (!id) return;
+
+              if (ev.type === "fetchResolve" || ev.type === "fetchReject") {
+                var pending = pendingFetches.get(id);
+                if (!pending) return;
+                pendingFetches.delete(id);
+                if (ev.type === "fetchResolve") {
+                  pending.resolve({
+                    status: typeof ev.status === "number" ? ev.status : 0,
+                    bodyText: typeof ev.bodyText === "string" ? ev.bodyText : ""
+                  });
+                } else {
+                  pending.reject(new Error(typeof ev.message === "string" ? ev.message : "Native relay fetch failed"));
+                }
+                return;
+              }
+
+              var slot = wsSlots.get(id);
+              if (!slot) return;
+              if (ev.type === "wsClose") {
+                slot.closed = true;
+              }
+              if (slot.subscribers.length > 0) {
+                var snapshot = slot.subscribers.slice();
+                if (slot.closed) {
+                  if (slot.cleanupTimer) {
+                    window.clearTimeout(slot.cleanupTimer);
+                    slot.cleanupTimer = null;
+                  }
+                  wsSlots.delete(id);
+                }
+                for (var i = 0; i < snapshot.length; i++) {
+                  deliverWsEvent(snapshot[i], ev);
+                }
+              } else {
+                slot.queue.push(ev);
+                if (slot.closed && !slot.cleanupTimer) {
+                  slot.cleanupTimer = window.setTimeout(function () {
+                    var current = wsSlots.get(id);
+                    if (current && current.closed && current.subscribers.length === 0) {
+                      wsSlots.delete(id);
+                    }
+                  }, 30000);
+                }
+              }
+            };
+
+            var relayBridge = Object.freeze({
+              version: 1,
+              supportsPinnedIp: true,
+              fetchJson: function (req) {
+                return new Promise(function (resolve, reject) {
+                  if (!req || typeof req !== "object" || typeof req.url !== "string") {
+                    reject(new TypeError("Invalid fetchJson request"));
+                    return;
+                  }
+                  if (req.pin !== undefined && req.pin !== null && typeof req.pin !== "string") {
+                    reject(new TypeError("Invalid pin"));
+                    return;
+                  }
+                  var id = "rf_" + (++fetchSeq);
+                  pendingFetches.set(id, { resolve: resolve, reject: reject });
+                  var payload = {
+                    action: "relayFetchJson",
+                    id: id,
+                    url: req.url
+                  };
+                  if (typeof req.pin === "string" && req.pin.length > 0) payload.pin = req.pin;
+                  if (typeof req.timeoutMs === "number" && isFinite(req.timeoutMs)) payload.timeoutMs = Math.round(req.timeoutMs);
+                  if (req.headers && typeof req.headers === "object") {
+                    var cleanHeaders = {};
+                    var keys = Object.keys(req.headers);
+                    for (var i = 0; i < keys.length; i++) {
+                      var k = keys[i];
+                      var v = req.headers[k];
+                      if (typeof v === "string") cleanHeaders[k] = v;
+                    }
+                    payload.headers = cleanHeaders;
+                  }
+                  postToNative(payload);
+                });
+              },
+              openWebSocket: function (req, handlers) {
+                var id = "rws_" + (++wsSeq);
+                var slot = {
+                  subscribers: [],
+                  queue: [],
+                  closed: false,
+                  cleanupTimer: null
+                };
+                if (handlers && typeof handlers === "object") {
+                  slot.subscribers.push(handlers);
+                }
+                wsSlots.set(id, slot);
+                var invalidPin = req && req.pin !== undefined && req.pin !== null && typeof req.pin !== "string";
+                var invalidProtocols = req && req.protocols !== undefined && req.protocols !== null &&
+                  (!Array.isArray(req.protocols) || req.protocols.some(function (p) { return typeof p !== "string"; }));
+                if (!req || typeof req !== "object" || typeof req.url !== "string" || invalidPin || invalidProtocols) {
+                  Promise.resolve().then(function () {
+                    window.__codexhostDispatchRelayEvent({ type: "wsError", id: id, message: "policy_violation" });
+                    window.__codexhostDispatchRelayEvent({ type: "wsClose", id: id, code: 1008, reason: "policy_violation", wasClean: false });
+                  });
+                  return id;
+                }
+                var payload = {
+                  action: "relayWsOpen",
+                  id: id,
+                  url: req.url
+                };
+                if (typeof req.pin === "string" && req.pin.length > 0) payload.pin = req.pin;
+                if (Array.isArray(req.protocols)) payload.protocols = req.protocols.slice();
+                postToNative(payload);
+                return id;
+              },
+              subscribeWebSocket: function (id, handlers) {
+                if (typeof id !== "string" || !handlers || typeof handlers !== "object") {
+                  return function () {};
+                }
+                var slot = wsSlots.get(id);
+                if (!slot) {
+                  return function () {};
+                }
+                if (slot.cleanupTimer) {
+                  window.clearTimeout(slot.cleanupTimer);
+                  slot.cleanupTimer = null;
+                }
+                slot.subscribers.push(handlers);
+                if (slot.queue.length > 0) {
+                  var buffered = slot.queue.splice(0, slot.queue.length);
+                  for (var i = 0; i < buffered.length; i++) {
+                    if (slot.subscribers.indexOf(handlers) < 0) break;
+                    deliverWsEvent(handlers, buffered[i]);
+                  }
+                }
+                if (slot.closed && slot.queue.length === 0) {
+                  wsSlots.delete(id);
+                }
+                var unsubscribed = false;
+                return function () {
+                  if (unsubscribed) return;
+                  unsubscribed = true;
+                  var idx = slot.subscribers.indexOf(handlers);
+                  if (idx >= 0) {
+                    slot.subscribers.splice(idx, 1);
+                  }
+                };
+              },
+              sendWebSocketText: function (id, data) {
+                if (typeof id !== "string" || typeof data !== "string" || !wsSlots.has(id)) return;
+                postToNative({
+                  action: "relayWsSendText",
+                  id: id,
+                  data: data
+                });
+              },
+              sendWebSocketBinary: function (id, base64Data) {
+                if (typeof id !== "string" || typeof base64Data !== "string" || !wsSlots.has(id)) return;
+                postToNative({
+                  action: "relayWsSendBinary",
+                  id: id,
+                  base64Data: base64Data
+                });
+              },
+              closeWebSocket: function (id, code, reason) {
+                if (typeof id !== "string") return;
+                var payload = {
+                  action: "relayWsClose",
+                  id: id
+                };
+                if (typeof code === "number" && isFinite(code)) payload.code = Math.trunc(code);
+                if (typeof reason === "string") payload.reason = reason;
+                postToNative(payload);
+              }
+            });
+            try {
+              Object.defineProperty(window, "__codexhostNativeRelayTransport", {
+                value: relayBridge,
+                writable: false,
+                configurable: false,
+                enumerable: true
+              });
+            } catch (_e) {
+              window.__codexhostNativeRelayTransport = relayBridge;
+            }
+          }
+        """
+    }
+
     public static func makeHostNameUpdateScript(_ hostName: String) -> String {
         "window.__codexhostUpdateNativeHostName && window.__codexhostUpdateNativeHostName(\(jsonStringLiteral(hostName)));"
+    }
+
+    public static func makeRelayEventDispatchScript(payloadJSON: String) -> String {
+        "window.__codexhostDispatchRelayEvent && window.__codexhostDispatchRelayEvent(\(payloadJSON));"
     }
 
     /// Generates a WebKit `WKContentRuleList` JSON blocking third-party subresources while allowing

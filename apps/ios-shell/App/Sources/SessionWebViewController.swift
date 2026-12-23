@@ -44,6 +44,8 @@ final class SessionWebViewController: UIViewController {
     private var activeRelayOrigin: Origin?
 
     private var webView: WKWebView?
+    private var relayTransport: NativeRelayTransport?
+    private var enteredBackground = false
     private var connectTask: Task<Void, Never>?
     private var fallbackPillTask: Task<Void, Never>?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
@@ -316,6 +318,28 @@ final class SessionWebViewController: UIViewController {
             name: UIApplication.willEnterForegroundNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleDidEnterBackground() {
+        enteredBackground = true
+    }
+
+    @objc private func handleDidBecomeActive() {
+        guard enteredBackground else { return }
+        enteredBackground = false
+        relayTransport?.handleDidBecomeActiveAfterBackground()
     }
 
     @objc private func handleWillEnterForeground() {
@@ -452,12 +476,28 @@ final class SessionWebViewController: UIViewController {
             )
             if Task.isCancelled { return }
 
+            let relayPolicy = RelayTransportPolicy(
+                entryOrigin: origin,
+                pairedRelayOrigin: relayOrigin,
+                pairedRelayPin: relayV2?.pin
+            )
+            let enableRelayTransport = relayPolicy.shouldExposeBridge
             let webView = self.buildWebView(
                 dataStore: dataStore,
                 allowedOrigins: allowedOrigins,
                 contentRuleList: contentRuleList,
-                observeAuthStatus401: relayV2 == nil
+                observeAuthStatus401: relayV2 == nil,
+                enableNativeRelayTransport: enableRelayTransport
             )
+            if enableRelayTransport {
+                self.relayTransport = NativeRelayTransport(policy: relayPolicy) { [weak self, weak webView] payloadJSON in
+                    Task { @MainActor [weak self, weak webView] in
+                        guard let self, let webView, self.webView === webView else { return }
+                        let script = NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: payloadJSON)
+                        webView.evaluateJavaScript(script, completionHandler: nil)
+                    }
+                }
+            }
 
             let destinationString = relayV2?.buildUrl(
                 entryOrigin: origin,
@@ -478,13 +518,15 @@ final class SessionWebViewController: UIViewController {
         dataStore: WKWebsiteDataStore,
         allowedOrigins: [Origin],
         contentRuleList: WKContentRuleList?,
-        observeAuthStatus401: Bool
+        observeAuthStatus401: Bool,
+        enableNativeRelayTransport: Bool
     ) -> WKWebView {
         let controller = WKUserContentController()
         let bridgeSource = NativeBridgeScript.makeDocumentStartScript(
             initialHostName: currentHostName,
             allowedOrigins: allowedOrigins,
-            observeAuthStatus401: observeAuthStatus401
+            observeAuthStatus401: observeAuthStatus401,
+            enableNativeRelayTransport: enableNativeRelayTransport
         )
         let userScript = WKUserScript(
             source: bridgeSource,
@@ -532,6 +574,8 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        relayTransport?.invalidateAll()
+        relayTransport = nil
         guard let existing = webView else { return }
         existing.stopLoading()
         existing.navigationDelegate = nil
@@ -705,6 +749,63 @@ extension SessionWebViewController: WKScriptMessageHandler {
             }
         case "authUnauthorized":
             handleUnauthorizedResponse()
+        case "haptics":
+            handleHapticsMessage(body)
+        case "relayFetchJson":
+            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            let pin = body["pin"] as? String
+            let timeoutMs = (body["timeoutMs"] as? NSNumber)?.intValue
+            let headers = body["headers"] as? [String: String]
+            relayTransport?.handleFetchJson(id: id, url: url, pin: pin, timeoutMs: timeoutMs, headers: headers)
+        case "relayWsOpen":
+            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            let pin = body["pin"] as? String
+            let protocols = body["protocols"] as? [String]
+            relayTransport?.handleWebSocketOpen(id: id, url: url, pin: pin, protocols: protocols)
+        case "relayWsSendText":
+            guard let id = body["id"] as? String, let data = body["data"] as? String else { return }
+            relayTransport?.handleWebSocketSendText(id: id, data: data)
+        case "relayWsSendBinary":
+            guard let id = body["id"] as? String, let base64Data = body["base64Data"] as? String else { return }
+            relayTransport?.handleWebSocketSendBinary(id: id, base64Data: base64Data)
+        case "relayWsClose":
+            guard let id = body["id"] as? String else { return }
+            let code = (body["code"] as? NSNumber)?.intValue
+            let reason = body["reason"] as? String
+            relayTransport?.handleWebSocketClose(id: id, code: code, reason: reason)
+        default:
+            break
+        }
+    }
+
+    private func handleHapticsMessage(_ body: [String: Any]) {
+        guard let kind = body["kind"] as? String else { return }
+        switch kind {
+        case "impact":
+            let style: UIImpactFeedbackGenerator.FeedbackStyle
+            switch body["style"] as? String {
+            case "medium": style = .medium
+            case "heavy": style = .heavy
+            default: style = .light
+            }
+            let generator = UIImpactFeedbackGenerator(style: style)
+            generator.prepare()
+            generator.impactOccurred()
+        case "selection":
+            let generator = UISelectionFeedbackGenerator()
+            generator.prepare()
+            generator.selectionChanged()
+        case "notification":
+            let type: UINotificationFeedbackGenerator.FeedbackType
+            switch body["type"] as? String {
+            case "success": type = .success
+            case "warning": type = .warning
+            case "error": type = .error
+            default: return
+            }
+            let generator = UINotificationFeedbackGenerator()
+            generator.prepare()
+            generator.notificationOccurred(type)
         default:
             break
         }

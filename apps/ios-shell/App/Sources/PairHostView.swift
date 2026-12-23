@@ -1,5 +1,6 @@
 import CodexHostCore
 import SwiftUI
+import UIKit
 
 struct PairHostView: View {
     enum Mode: String, CaseIterable, Identifiable {
@@ -165,6 +166,8 @@ struct PairHostView: View {
             return
         }
         errorMessage = nil
+        let feedback = UINotificationFeedbackGenerator()
+        feedback.notificationOccurred(.success)
         addressText = link.manualAddress
         tokenText = link.token
         if nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

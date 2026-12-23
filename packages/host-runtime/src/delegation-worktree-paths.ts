@@ -767,6 +767,38 @@ export async function isWorktreeContainerDirectory(
 }
 
 /**
+ * True when `cwd` is an actual linked Git worktree checkout located inside one of CodexHost's
+ * managed worktree pools (`<pool>/<repoSlug>-<hash>/<checkout>`).
+ */
+export async function isManagedWorktreeCheckout(
+  cwd: string,
+  environment: NodeJS.ProcessEnv = process.env,
+  options?: WorktreeGuardOptions,
+): Promise<boolean> {
+  if (!path.isAbsolute(cwd)) return false;
+  const linked = await readLinkedWorktreeInfo(cwd);
+  if (!linked) return false;
+  const statDir = options?.statDir ?? defaultStatDir;
+  const candidates = await pathKeyVariants(cwd);
+  const { poolRoots } = await collectManagedPoolsForPath(cwd, environment, statDir);
+  const managedRootKeySets = await Promise.all(poolRoots.map((root) => pathKeyVariants(root)));
+  for (const candidate of candidates) {
+    for (const rootKeys of managedRootKeySets) {
+      for (const rootKey of rootKeys) {
+        if (relativeDepthWithin(candidate, rootKey) >= 2) return true;
+      }
+    }
+    if (
+      isWithinConventionalManagedPool(candidate) &&
+      !isConventionalManagedPoolContainer(candidate)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Guard against auto-initializing Git at filesystem roots, user home, OS temp roots,
  * CodexHost's data directory, anywhere inside managed worktree roots/pools, or worktree containers
  * (comparing both resolved and realpath forms to catch symlinks like macOS `/tmp -> /private/tmp`).

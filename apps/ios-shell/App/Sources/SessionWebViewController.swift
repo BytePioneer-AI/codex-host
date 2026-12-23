@@ -1,6 +1,8 @@
 import CodexHostCore
+import Combine
 import Foundation
 import Network
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -28,11 +30,14 @@ final class SessionWebViewController: UIViewController {
     }
 
     var onOpenHostSwitcher: (() -> Void)?
+    var onOpenNotificationSettings: (() -> Void)?
+    var onConsumeNotificationClick: ((UUID) -> Void)?
     var onPairAgain: ((UUID) -> Void)?
     var onStatusChange: ((SessionStatus) -> Void)?
     var onThemeChange: ((WebChromeTheme?) -> Void)?
 
     private let store: KeychainHostStore
+    private let pushManager: PushNotificationManager
     private let authClient = AuthSessionClient()
     private let pathMonitor = NWPathMonitor()
     private let pathMonitorQueue = DispatchQueue(label: "ai.bytepioneer.codexhost.ios.network-monitor")
@@ -45,6 +50,13 @@ final class SessionWebViewController: UIViewController {
 
     private var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
+    private var registrationCancellable: AnyCancellable?
+    private var lastDispatchedRegistrationJSON: String?
+    private var pendingNotificationClick: PendingNotificationClick?
+
+    private var currentNotificationHostId: String {
+        activeRelayV2?.hostId ?? hostID.uuidString
+    }
     private var enteredBackground = false
     private var connectGeneration: UInt64 = 0
     private var connectTask: Task<Void, Never>?
@@ -73,6 +85,9 @@ final class SessionWebViewController: UIViewController {
     // MARK: - Native Chrome & Cover Subviews
 
     private let webContainer = UIView()
+    private let headerChromeModel = NativeHeaderChromeModel()
+    private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
+    private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
     private let fallbackPillButton = UIButton(type: .system)
     private let pillDotView = UIView()
     private let pillTitleLabel = UILabel()
@@ -85,9 +100,14 @@ final class SessionWebViewController: UIViewController {
     private let coverPrimaryButton = UIButton(type: .system)
     private let coverSwitchButton = UIButton(type: .system)
 
-    init(hostID: UUID, store: KeychainHostStore) {
+    init(
+        hostID: UUID,
+        store: KeychainHostStore,
+        pushManager: PushNotificationManager? = nil
+    ) {
         self.hostID = hostID
         self.store = store
+        self.pushManager = pushManager ?? .shared
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -112,6 +132,7 @@ final class SessionWebViewController: UIViewController {
         setupLayout()
         startNetworkMonitoring()
         observeAppLifecycle()
+        observePushRegistration()
         connect()
     }
 
@@ -143,21 +164,116 @@ final class SessionWebViewController: UIViewController {
         connect(forceRefresh: true)
     }
 
+    func setPendingNotificationClick(_ click: PendingNotificationClick?) {
+        pendingNotificationClick = click
+        deliverPendingNotificationClickIfReady()
+    }
+
+    private func observePushRegistration() {
+        registrationCancellable = pushManager.$registrationRevision
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let payloadJSON = self.pushManager.registrationPayloadJSON(forHostId: self.currentNotificationHostId)
+                self.dispatchNotificationRegistration(payloadJSON)
+            }
+
+        pushManager.onSendTestRequest = { [weak self] deviceId in
+            guard let self, let webView = self.webView, self.opened, !self.failed else {
+                return false
+            }
+            let script = NativeBridgeScript.makeNotificationTestRequestDispatchScript(deviceId: deviceId)
+            webView.evaluateJavaScript(script, completionHandler: nil)
+            return true
+        }
+    }
+
+    private func dispatchNotificationRegistration(_ payloadJSON: String, force: Bool = false) {
+        guard let webView, opened, !failed, !payloadJSON.isEmpty else { return }
+        if !force && lastDispatchedRegistrationJSON == payloadJSON {
+            return
+        }
+        lastDispatchedRegistrationJSON = payloadJSON
+        let script = NativeBridgeScript.makeNotificationRegistrationDispatchScript(payloadJSON: payloadJSON)
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private func deliverPendingNotificationClickIfReady() {
+        guard let click = pendingNotificationClick,
+              click.hostProfileID == hostID,
+              let webView,
+              opened,
+              !failed else {
+            return
+        }
+        pendingNotificationClick = nil
+        let clickID = click.id
+        Task { @MainActor [weak self] in
+            self?.onConsumeNotificationClick?(clickID)
+        }
+        let script = NativeBridgeScript.makeNotificationClickDispatchScript(
+            payloadJSON: click.deepLink.clickEventJSON()
+        )
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
     // MARK: - Layout Setup
 
     private func setupLayout() {
         webContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(webContainer)
+        // Extend the WebView edge-to-edge into both top and bottom safe areas so
+        // the web app's viewport-fit=cover CSS owns safe-area clearance cleanly
+        // without leaving a dead band below the composer when the keyboard is closed.
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
 
         NSLayoutConstraint.activate([
-            webContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webContainer.topAnchor.constraint(equalTo: view.topAnchor),
             webContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webContainer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
 
+        setupHeaderChromeOverlay()
         setupFallbackPill()
         setupCoverView()
+    }
+
+    private func setupHeaderChromeOverlay() {
+        headerChromeOverlayContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerChromeOverlayContainer)
+
+        NSLayoutConstraint.activate([
+            headerChromeOverlayContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            headerChromeOverlayContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerChromeOverlayContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerChromeOverlayContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        let hostingController = UIHostingController(
+            rootView: NativeHeaderChromeOverlayView(
+                model: headerChromeModel,
+                onAction: { [weak self] action in
+                    self?.handleHeaderChromeAction(action)
+                }
+            )
+        )
+        hostingController.safeAreaRegions = []
+        hostingController.view.translatesAutoresizingMaskIntoConstraints = false
+        hostingController.view.backgroundColor = .clear
+        hostingController.view.isOpaque = false
+
+        addChild(hostingController)
+        headerChromeOverlayContainer.addSubview(hostingController.view)
+        NSLayoutConstraint.activate([
+            hostingController.view.topAnchor.constraint(equalTo: headerChromeOverlayContainer.topAnchor),
+            hostingController.view.leadingAnchor.constraint(equalTo: headerChromeOverlayContainer.leadingAnchor),
+            hostingController.view.trailingAnchor.constraint(equalTo: headerChromeOverlayContainer.trailingAnchor),
+            hostingController.view.bottomAnchor.constraint(equalTo: headerChromeOverlayContainer.bottomAnchor),
+        ])
+        hostingController.didMove(toParent: self)
+        headerChromeHostingController = hostingController
     }
 
     private func setupFallbackPill() {
@@ -239,13 +355,13 @@ final class SessionWebViewController: UIViewController {
         coverMessageLabel.numberOfLines = 0
 
         var primaryConfig = UIButton.Configuration.filled()
-        primaryConfig.title = "Retry"
+        primaryConfig.title = L10n.Common.retry
         primaryConfig.cornerStyle = .medium
         coverPrimaryButton.configuration = primaryConfig
         coverPrimaryButton.addTarget(self, action: #selector(handlePrimaryCoverAction), for: .touchUpInside)
 
         var switchConfig = UIButton.Configuration.tinted()
-        switchConfig.title = "Switch Computer"
+        switchConfig.title = L10n.Session.switchComputer
         switchConfig.cornerStyle = .medium
         coverSwitchButton.configuration = switchConfig
         coverSwitchButton.addTarget(self, action: #selector(handleOpenSwitcherTap), for: .touchUpInside)
@@ -303,8 +419,8 @@ final class SessionWebViewController: UIViewController {
                 connectTask?.cancel()
                 connectTask = nil
                 showError(
-                    title: currentHostName.isEmpty ? "Offline" : currentHostName,
-                    message: "No network connection. Will reconnect automatically when back online.",
+                    title: currentHostName.isEmpty ? L10n.Session.offlineTitle : currentHostName,
+                    message: L10n.Session.offlineMessage,
                     retryOnNetwork: true
                 )
             }
@@ -360,6 +476,9 @@ final class SessionWebViewController: UIViewController {
     // MARK: - Connection Flow
 
     func teardownSession() {
+        registrationCancellable?.cancel()
+        registrationCancellable = nil
+        pushManager.onSendTestRequest = nil
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
         resetConnection()
@@ -375,6 +494,8 @@ final class SessionWebViewController: UIViewController {
         opened = false
         retryWhenOnline = false
         reconnectOnResume = false
+        lastDispatchedRegistrationJSON = nil
+        hideHeaderChromeImmediately()
         teardownWebView()
     }
 
@@ -387,7 +508,7 @@ final class SessionWebViewController: UIViewController {
         authRecovery = .ready
 
         guard let profile = store.get(id: hostID) else {
-            showError(title: "Computer Not Found", message: "The selected computer is no longer saved on this device.")
+            showError(title: L10n.Session.notFoundTitle, message: L10n.Session.notFoundMessage)
             return
         }
 
@@ -395,14 +516,14 @@ final class SessionWebViewController: UIViewController {
         pillTitleLabel.text = profile.name
 
         guard let origin = profile.parsedOrigin else {
-            showError(title: profile.name, message: "Saved computer address is invalid.")
+            showError(title: profile.name, message: L10n.Session.invalidOrigin)
             return
         }
 
         let relayV2 = profile.relayV2
         let relayOrigin = relayV2?.relayOrigin
         if relayV2 != nil && relayOrigin == nil {
-            showError(title: profile.name, message: "Saved relay address is invalid.")
+            showError(title: profile.name, message: L10n.Session.invalidRelay)
             return
         }
 
@@ -418,7 +539,7 @@ final class SessionWebViewController: UIViewController {
         if !isOnline {
             showError(
                 title: profile.name,
-                message: "No network connection. Will reconnect automatically when back online.",
+                message: L10n.Session.offlineMessage,
                 retryOnNetwork: true
             )
             return
@@ -444,7 +565,7 @@ final class SessionWebViewController: UIViewController {
             guard let dataStore else {
                 self.showError(
                     title: profile.name,
-                    message: "Unable to initialize isolated network boundary."
+                    message: L10n.Session.boundaryInit
                 )
                 return
             }
@@ -461,7 +582,7 @@ final class SessionWebViewController: UIViewController {
                         let applied = await AuthSessionClient.applyCookie(cookie, origin: origin, to: dataStore)
                         guard !Task.isCancelled, self.connectGeneration == generation else { return }
                         if !applied {
-                            self.showError(title: profile.name, message: "Failed to store sign-in cookie.")
+                            self.showError(title: profile.name, message: L10n.Session.cookieStore)
                             return
                         }
                         self.authRecovery = .loadingWithFreshCookie
@@ -472,17 +593,17 @@ final class SessionWebViewController: UIViewController {
                         self.showRevoked()
                         return
                     case .rateLimited:
-                        self.showError(title: profile.name, message: "Too many sign-in attempts. Please wait a moment and retry.")
+                        self.showError(title: profile.name, message: L10n.Session.rateLimited)
                         return
                     case .unavailable:
                         self.showError(
                             title: profile.name,
-                            message: self.isOnline ? "Unable to reach this computer." : "No network connection.",
+                            message: self.isOnline ? L10n.Session.hostUnreachable : L10n.Session.offlineShort,
                             retryOnNetwork: true
                         )
                         return
                     case .rejected:
-                        self.showError(title: profile.name, message: "The computer rejected the sign-in response.")
+                        self.showError(title: profile.name, message: L10n.Session.hostRejected)
                         return
                     }
                 }
@@ -524,7 +645,7 @@ final class SessionWebViewController: UIViewController {
             ) ?? "\(origin.address)/"
 
             guard let destinationURL = URL(string: destinationString) else {
-                self.showError(title: profile.name, message: "Unable to construct destination URL.")
+                self.showError(title: profile.name, message: L10n.Session.destinationUrl)
                 return
             }
 
@@ -540,11 +661,16 @@ final class SessionWebViewController: UIViewController {
         enableNativeRelayTransport: Bool
     ) -> WKWebView {
         let controller = WKUserContentController()
+        let initialNotificationRegistrationJSON = pushManager.registrationPayloadJSON(
+            forHostId: currentNotificationHostId
+        )
+        lastDispatchedRegistrationJSON = initialNotificationRegistrationJSON
         let bridgeSource = NativeBridgeScript.makeDocumentStartScript(
             initialHostName: currentHostName,
             allowedOrigins: allowedOrigins,
             observeAuthStatus401: observeAuthStatus401,
-            enableNativeRelayTransport: enableNativeRelayTransport
+            enableNativeRelayTransport: enableNativeRelayTransport,
+            initialNotificationRegistrationJSON: initialNotificationRegistrationJSON
         )
         let userScript = WKUserScript(
             source: bridgeSource,
@@ -553,6 +679,7 @@ final class SessionWebViewController: UIViewController {
         )
         controller.addUserScript(userScript)
         controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.messageHandlerName)
+        controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.notificationsMessageHandlerName)
         if let contentRuleList {
             controller.add(contentRuleList)
         }
@@ -567,6 +694,7 @@ final class SessionWebViewController: UIViewController {
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.isOpaque = false
         webView.backgroundColor = view.backgroundColor
+        webView.underPageBackgroundColor = view.backgroundColor
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
@@ -592,6 +720,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        hideHeaderChromeImmediately()
         relayTransport?.invalidateAll()
         relayTransport = nil
         guard let existing = webView else { return }
@@ -602,6 +731,9 @@ final class SessionWebViewController: UIViewController {
         existing.configuration.userContentController.removeScriptMessageHandler(
             forName: NativeBridgeScript.messageHandlerName
         )
+        existing.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeBridgeScript.notificationsMessageHandlerName
+        )
         existing.removeFromSuperview()
         webView = nil
     }
@@ -611,6 +743,7 @@ final class SessionWebViewController: UIViewController {
     private func showConnectingCover(title: String, message: String) {
         sessionStatus = .connecting
         coverActive = true
+        hideHeaderChromeImmediately()
         coverView.isHidden = false
         coverSpinner.startAnimating()
         coverTitleLabel.text = title
@@ -624,6 +757,7 @@ final class SessionWebViewController: UIViewController {
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
         coverActive = true
+        hideHeaderChromeImmediately()
         fallbackPillTask?.cancel()
         fallbackPillButton.isHidden = true
         coverView.isHidden = false
@@ -631,7 +765,7 @@ final class SessionWebViewController: UIViewController {
         coverTitleLabel.text = title
         coverMessageLabel.text = message
         var primaryConfig = coverPrimaryButton.configuration ?? UIButton.Configuration.filled()
-        primaryConfig.title = "Retry"
+        primaryConfig.title = L10n.Common.retry
         coverPrimaryButton.configuration = primaryConfig
         coverPrimaryButton.isHidden = false
         coverSwitchButton.isHidden = false
@@ -643,15 +777,16 @@ final class SessionWebViewController: UIViewController {
         retryWhenOnline = false
         sessionStatus = .error
         coverActive = true
+        hideHeaderChromeImmediately()
         teardownWebView()
         fallbackPillTask?.cancel()
         fallbackPillButton.isHidden = true
         coverView.isHidden = false
         coverSpinner.stopAnimating()
-        coverTitleLabel.text = currentHostName.isEmpty ? "Access Token Expired" : currentHostName
-        coverMessageLabel.text = "This computer rejected the saved token. Scan a new pairing QR code to reconnect."
+        coverTitleLabel.text = currentHostName.isEmpty ? L10n.Session.revokedTitle : currentHostName
+        coverMessageLabel.text = L10n.Session.revokedMessage
         var primaryConfig = coverPrimaryButton.configuration ?? UIButton.Configuration.filled()
-        primaryConfig.title = "Pair Again"
+        primaryConfig.title = L10n.Session.pairAgain
         coverPrimaryButton.configuration = primaryConfig
         coverPrimaryButton.isHidden = false
         coverSwitchButton.isHidden = false
@@ -695,11 +830,38 @@ final class SessionWebViewController: UIViewController {
             blue: CGFloat(theme.backgroundColor.blue) / 255.0,
             alpha: 1.0
         )
+        switch theme.themeSource {
+        case .light:
+            overrideUserInterfaceStyle = .light
+        case .dark:
+            overrideUserInterfaceStyle = .dark
+        case .system:
+            overrideUserInterfaceStyle = .unspecified
+        }
         view.backgroundColor = color
         webView?.backgroundColor = color
+        webView?.underPageBackgroundColor = color
         useLightSystemBars = theme.lightSystemBars
         setNeedsStatusBarAppearanceUpdate()
         onThemeChange?(theme)
+    }
+
+    private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
+        headerChromeOverlayContainer.hitRects = state.hitRects()
+        headerChromeModel.update(state)
+    }
+
+    private func hideHeaderChromeImmediately() {
+        headerChromeOverlayContainer.hitRects = []
+        headerChromeModel.hideImmediately()
+    }
+
+    private func handleHeaderChromeAction(_ action: NativeHeaderChromeAction) {
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.prepare()
+        generator.impactOccurred()
+        let script = NativeBridgeScript.makeHeaderChromeActionDispatchScript(actionId: action.rawValue)
+        webView?.evaluateJavaScript(script, completionHandler: nil)
     }
 
     private func handleUnauthorizedResponse() {
@@ -707,7 +869,7 @@ final class SessionWebViewController: UIViewController {
         if authRecovery.canRefreshAfterUnauthorized(nowMs: Self.monotonicNowMs()) {
             connect(forceRefresh: true)
         } else {
-            showError(title: currentHostName, message: "Authentication failed repeatedly. Try reconnecting or pairing again.")
+            showError(title: currentHostName, message: L10n.Session.authRepeated)
         }
     }
 
@@ -750,9 +912,17 @@ extension SessionWebViewController: WKScriptMessageHandler {
               message.frameInfo.isMainFrame,
               let selectedOrigin,
               BrowserBoundary.matchesSecurityOrigin(message.frameInfo.securityOrigin, expected: selectedOrigin),
-              message.name == NativeBridgeScript.messageHandlerName,
               let body = message.body as? [String: Any],
               let action = body["action"] as? String else {
+            return
+        }
+
+        if message.name == NativeBridgeScript.notificationsMessageHandlerName {
+            handleNotificationsMessage(action: action, body: body)
+            return
+        }
+
+        guard message.name == NativeBridgeScript.messageHandlerName else {
             return
         }
 
@@ -766,13 +936,26 @@ extension SessionWebViewController: WKScriptMessageHandler {
         case "updateSystemBarsTheme":
             let rawColor = body["backgroundColor"] as? String
             let isDark = body["isDark"] as? Bool
-            if let theme = WebChromeThemeParser.parse(rawColor: rawColor, darkHint: isDark) {
+            let rawThemeSource = body["themeSource"] as? String
+            if let theme = WebChromeThemeParser.parse(
+                rawColor: rawColor,
+                darkHint: isDark,
+                themeSource: rawThemeSource
+            ) {
                 applyChromeTheme(theme)
             }
         case "authUnauthorized":
             handleUnauthorizedResponse()
         case "haptics":
             handleHapticsMessage(body)
+        case "updateHeaderChrome":
+            guard !failed, !revoked else {
+                hideHeaderChromeImmediately()
+                return
+            }
+            if let state = NativeHeaderChromeParser.parse(body) {
+                applyHeaderChromeState(state)
+            }
         case "relayFetchJson":
             guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
@@ -795,6 +978,28 @@ extension SessionWebViewController: WKScriptMessageHandler {
             let code = (body["code"] as? NSNumber)?.intValue
             let reason = body["reason"] as? String
             relayTransport?.handleWebSocketClose(id: id, code: code, reason: reason)
+        default:
+            break
+        }
+    }
+
+    private func handleNotificationsMessage(action: String, body: [String: Any]) {
+        switch action {
+        case "openSettings":
+            onOpenNotificationSettings?()
+        case "reportTestResult":
+            let ok = body["ok"] as? Bool ?? false
+            let sent = (body["sent"] as? NSNumber)?.intValue ?? 0
+            let reason = body["reason"] as? String
+            pushManager.handleTestResult(ok: ok, sent: sent, reason: reason)
+        case "updateForegroundState":
+            let effectiveHostId = activeRelayV2?.hostId ?? hostID.uuidString
+            pushManager.handleForegroundStateUpdate(
+                body,
+                hostUUID: hostID,
+                hostId: effectiveHostId,
+                hostName: currentHostName
+            )
         default:
             break
         }
@@ -890,7 +1095,7 @@ extension SessionWebViewController: WKNavigationDelegate {
             }
             if httpResponse.statusCode == 429 {
                 decisionHandler(.cancel)
-                showError(title: currentHostName, message: "Too many requests. Please wait a moment and retry.")
+                showError(title: currentHostName, message: L10n.Session.tooManyRequests)
                 return
             }
         }
@@ -923,10 +1128,17 @@ extension SessionWebViewController: WKNavigationDelegate {
         sessionStatus = .connected
         revealWebView()
 
-        if !opened {
+        let firstOpen = !opened
+        if firstOpen {
             opened = true
             try? store.markOpened(id: hostID)
+            pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
         }
+        dispatchNotificationRegistration(
+            pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),
+            force: true
+        )
+        deliverPendingNotificationClickIfReady()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -956,7 +1168,7 @@ extension SessionWebViewController: WKNavigationDelegate {
         }
         showError(
             title: currentHostName,
-            message: isOnline ? "Unable to load this computer session." : "No network connection.",
+            message: isOnline ? L10n.Session.loadFailed : L10n.Session.offlineShort,
             retryOnNetwork: true
         )
     }
@@ -992,12 +1204,12 @@ extension SessionWebViewController: WKNavigationDelegate {
         ) {
         case .reconnectOnResume:
             reconnectOnResume = true
-            showConnectingCover(title: currentHostName, message: "Reconnecting…")
+            showConnectingCover(title: currentHostName, message: L10n.Session.reconnecting)
         case .reconnectNow:
             autoRecoveredRendererCrash = true
             connect()
         case .showError:
-            showError(title: currentHostName, message: "Session process terminated unexpectedly.")
+            showError(title: currentHostName, message: L10n.Session.processTerminated)
         }
     }
 

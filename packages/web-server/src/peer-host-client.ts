@@ -34,8 +34,10 @@ import {
   readPeerJson,
   retryTransientPeerRead,
 } from "./peer-request-error.ts";
+import { startSelectedRemoteThread } from "./remote-projectless.ts";
 import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
+import { buildPeerEventStreamQuery } from "./peer-host-views.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 300_000;
@@ -127,7 +129,8 @@ function peerChRpcTimeoutMs(
   }
   const method = "method" in body && typeof body.method === "string" ? body.method : undefined;
   if (!method) return undefined;
-  if (method === c.GROUPS_LIST_METHOD) return REMOTE_GROUPS_LIST_TIMEOUT_MS;
+  if (method === c.GROUPS_LIST_METHOD || method === c.SCHEDULES_LIST_METHOD)
+    return REMOTE_GROUPS_LIST_TIMEOUT_MS;
   const params = "params" in body ? body.params : undefined;
   return (
     c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)
@@ -613,6 +616,7 @@ export class PeerHostClient {
             supportsPeerPairing: capabilities?.peerPairing === 1,
             supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
             supportsSelfUpdate: capabilities?.selfUpdate === 1,
+            supportsProjectlessWorkspaces: capabilities?.projectlessWorkspaces === 1,
             supportsRelayV2: capabilities?.relayV2 === 1,
           }
         : {}),
@@ -963,18 +967,7 @@ export class PeerHostClient {
           this.changed(this.hostId);
         }
         if (this.life.signal.aborted) return;
-        const query = new URLSearchParams({
-          [c.THREAD_SECTION_CAPABILITY]: "1",
-          [c.GROUP_ROOMS_CAPABILITY]: "1",
-          [c.AGENT_ROLES_CAPABILITY]: "1",
-          [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
-          [c.HARNESS_ACCOUNTS_CHANGED_CAPABILITY]: "1",
-          [c.RELATED_THREADS_CHANGED_CAPABILITY]: "1",
-        });
-        if (this.cursor) {
-          query.set("epoch", this.cursor.epoch);
-          query.set("after", String(this.cursor.sequence));
-        }
+        const query = buildPeerEventStreamQuery(this.cursor);
         const response = await this.fetch(
           `/api/ch/v1/events?${query}`,
           "GET",
@@ -1479,26 +1472,12 @@ export class PeerHostClient {
         return rpc("codexhost/thread/usage/inspect", base);
       case "create":
         return rpc("thread/start", { cwd: op.cwd, historyMode: "paginated" });
-      case "startSelected": {
-        const result = (await rpc("thread/start", {
-          cwd: op.cwd,
-          historyMode: "paginated",
-          model: op.model,
-          ...(op.roleSlug ? { roleSlug: op.roleSlug } : {}),
-          ...(op.thinkingOptionId === null ? { thinkingOptionId: null } : {}),
-          ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
-          ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
-          ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
-        })) as { thread: { id: string } };
-        const owner = await rpc("codexhost/thread/inspect", { threadId: result.thread.id });
-        if ((owner.owner === "codex" ? "codex" : owner.harnessId) !== op.harnessId) {
-          await rpc("thread/archive", { threadId: result.thread.id }).catch(() => undefined);
-          throw Error("Selected Harness not confirmed");
-        }
-        return owner.owner === "external" && owner.nativeAutoTitle === true
-          ? { ...result, nativeAutoTitle: true }
-          : result;
-      }
+      case "startSelected":
+        return startSelectedRemoteThread(
+          rpc,
+          op,
+          this.manifest?.capabilities?.projectlessWorkspaces === 1,
+        );
       case "configure":
         return op.modelId
           ? rpc("codexhost/thread/model/select", {

@@ -3,6 +3,8 @@ import SwiftUI
 import UIKit
 
 struct HostSwitcherSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
     @ObservedObject var appState: AppState
     let activeHostID: UUID
     let sessionStatus: SessionWebViewController.SessionStatus
@@ -16,7 +18,7 @@ struct HostSwitcherSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Computers") {
+                Section(L10n.Switcher.sectionComputers) {
                     ForEach(appState.hosts) { host in
                         let isActive = host.id == activeHostID
                         Button {
@@ -32,11 +34,23 @@ struct HostSwitcherSheet: View {
                                     .frame(width: 9, height: 9)
 
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(host.name)
-                                        .font(.body.weight(isActive ? .semibold : .regular))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text(host.displayAddress)
+                                    HStack(spacing: 6) {
+                                        Text(host.name)
+                                            .font(.body.weight(isActive ? .semibold : .regular))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+
+                                        if isActive {
+                                            Text(L10n.Switcher.activeBadge)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(Color.accentColor)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                        }
+                                    }
+
+                                    Text(isActive ? "\(activeStatusLabel) · \(host.displayAddress)" : host.displayAddress)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -58,7 +72,7 @@ struct HostSwitcherSheet: View {
                                 renameDraft = host.name
                                 hostToRename = host
                             } label: {
-                                Label("Rename", systemImage: "pencil")
+                                Label(L10n.Common.rename, systemImage: "pencil")
                             }
                             .tint(.blue)
                         }
@@ -69,30 +83,38 @@ struct HostSwitcherSheet: View {
                     Button {
                         onAddHost()
                     } label: {
-                        Label("Add Computer", systemImage: "plus.circle")
+                        Label(L10n.Switcher.addComputer, systemImage: "plus.circle")
                     }
 
                     Button {
                         onShowAllHosts()
                     } label: {
-                        Label("All Computers", systemImage: "list.bullet")
+                        Label(L10n.Switcher.allComputers, systemImage: "list.bullet")
                     }
                 }
             }
-            .navigationTitle("Switch Computer")
+            .navigationTitle(L10n.Switcher.title)
             .navigationBarTitleDisplayMode(.inline)
-            .alert("Rename Computer", isPresented: Binding(
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.Common.done) {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .alert(L10n.HostList.renameTitle, isPresented: Binding(
                 get: { hostToRename != nil },
                 set: { if !$0 { hostToRename = nil } }
             )) {
-                TextField("Name", text: $renameDraft)
-                Button("Save") {
+                TextField(L10n.HostList.renamePlaceholder, text: $renameDraft)
+                Button(L10n.Common.save) {
                     if let target = hostToRename {
                         try? appState.renameHost(id: target.id, name: renameDraft)
                     }
                     hostToRename = nil
                 }
-                Button("Cancel", role: .cancel) {
+                Button(L10n.Common.cancel, role: .cancel) {
                     hostToRename = nil
                 }
             }
@@ -104,6 +126,14 @@ struct HostSwitcherSheet: View {
         case .connected: return .green
         case .connecting: return .orange
         case .error: return .red
+        }
+    }
+
+    private var activeStatusLabel: String {
+        switch sessionStatus {
+        case .connected: return L10n.Switcher.statusConnected
+        case .connecting: return L10n.Switcher.statusConnecting
+        case .error: return L10n.Switcher.statusError
         }
     }
 }

@@ -18,6 +18,7 @@ import type {
 import { LOCAL_CLI_CLIENT_NAME, type ExternalClientRegistry } from "./external-clients.js";
 import type { HostInventory } from "./host-inventory.js";
 import { GROUP_CLI_LIST, GROUP_CLI_MEMORY_READ, GROUP_CLI_READ } from "./group-cli.js";
+import { SCHEDULE_CLI_GET, SCHEDULE_CLI_LIST, SCHEDULE_CLI_RUNS } from "./schedule-cli.js";
 
 const MAX_POLL_MS = 60_000;
 const MAX_EVENTS_PER_READ = 100;
@@ -55,6 +56,9 @@ const READ_ROUTES = new Set([
   GROUP_CLI_LIST,
   GROUP_CLI_READ,
   GROUP_CLI_MEMORY_READ,
+  SCHEDULE_CLI_LIST,
+  SCHEDULE_CLI_GET,
+  SCHEDULE_CLI_RUNS,
   "/v1/thread/file",
   "/v1/thread/wait",
   "/v1/thread/watch-set",

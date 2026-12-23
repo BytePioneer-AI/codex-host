@@ -574,6 +574,7 @@ export async function runFullHostRuntime(
                   usageStatistics,
                   ...common,
                   remoteControlGroupRooms: { locks: roomLocks, primary: false },
+                  sharedSchedules: host.schedules,
                   hostExtensions: host.hostExtensions,
                   arguments: [],
                   desktopInput,

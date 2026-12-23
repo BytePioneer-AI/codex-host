@@ -185,6 +185,8 @@ export {
   type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 export * from "./group-chat.js";
+export * from "./schedules-pure.js";
+export * from "./schedules.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -740,6 +742,7 @@ export {
   remoteSessionOperationSchema,
   remoteSessionRequestBytes,
   REMOTE_CONTROLLER_REQUEST_MAX_BYTES,
+  REMOTE_PROJECTLESS_PROMPT_HINT_MAX_LENGTH,
   REMOTE_IDENTITY_MAX_LENGTH,
   type RemoteDeliveryReply,
   type RemoteQueueSnapshot,

@@ -8,6 +8,8 @@ export type {
   UpsertTurnMappingsMetadataBatch,
 } from "./mapping-store.js";
 export type { ReadGroupMessagesOptions } from "./group-rooms.js";
+export { SchedulesStore } from "./schedules.js";
+export type { ListScheduleRunsOptions } from "./schedules.js";
 export {
   delegationStatusSchema,
   storedDelegationRecordV1Schema,

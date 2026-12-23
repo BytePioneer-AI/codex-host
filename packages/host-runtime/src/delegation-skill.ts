@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const SKILL_VERSION = 19;
+const SKILL_VERSION = 20;
 export const DELEGATION_SKILL_NAME = "codexhost-delegation";
 const SKILL_RELATIVE_PATH = path.join("skills", DELEGATION_SKILL_NAME, "SKILL.md");
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
@@ -41,8 +41,12 @@ const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "112f34807620f49b327f32d34345c100f9bea5515602acdc71592f7021c0ebf4",
   // v17, before the pending-question relay guidance.
   "34b5b56407818aa394d91fc3362c2e28a88bdb16242e43bf612dced6872e8c72",
+  // v18, before the schedule CLI guidance.
+  "4d975a4b3867966dcfb6a3994f4865287100839dcbfd7a1c2c085ce6df4b246f",
   // v18, before group create / member add|remove / delete CLI guidance.
   "bfc3b04a3c2565b544b47b68621b0e5cbd44e232f67d0a07669adc264cd0639e",
+  // v19, before combining schedule CLI guidance with group create CLI guidance.
+  "abd89de252afffd71efff7fc370fb607dccf2ea8c3e0fc5e9471abdb98d0240e",
 ];
 
 export const CODEXHOST_DELEGATION_SKILL = `---
@@ -136,6 +140,15 @@ existing Thread) instead of automating the desktop UI, then \`group member
 add|remove\`, \`group post\`, \`group read\`, and \`group delete --archive-threads\` to
 manage or clean up the room. Run \`codexhost group --help\` and
 \`codexhost group create --help\` for exact options and syntax.
+
+For scheduled reminders or recurring tasks, use \`codexhost schedule --help\`.
+In a direct 1:1 session, \`codexhost schedule create\` binds to the current Thread
+by default; pass \`--target new --session-mode reuse|per-run\` when creating a
+dedicated or per-run Thread. In a Group Chat member session, always pass
+\`--target group --room <roomId>\` (with optional \`--to @handle\` or \`--to @all\`)
+instead of omitting \`--target\`. Use \`--in <duration>\` for relative one-shot
+reminders and \`--replace\` to update an existing schedule with the same name and
+target. Scheduled runs cannot create or mutate schedules.
 `;
 
 const CURRENT_DIGEST = createHash("sha256").update(CODEXHOST_DELEGATION_SKILL).digest("hex");

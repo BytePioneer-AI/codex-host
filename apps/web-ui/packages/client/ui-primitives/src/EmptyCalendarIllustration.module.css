@@ -1,0 +1,128 @@
+/* Adapted from affectUI Empty Calendar (MIT, Copyright (c) 2026 Florian Höller) */
+
+.root {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 320 / 220;
+  overflow: visible;
+  font-family: var(--dsw-font-family);
+}
+
+.art {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.card {
+  fill: var(--dsw-alias-bg-layer-2);
+  stroke: var(--dsw-alias-border-l2);
+}
+
+.edge {
+  stop-color: var(--dsw-alias-border-l2);
+}
+
+.title {
+  fill: var(--dsw-alias-label-secondary);
+}
+
+.badgeBg {
+  fill: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
+}
+
+.badgeText {
+  fill: var(--dsw-alias-state-warn-label);
+}
+
+.bar {
+  fill: var(--dsw-alias-settings-subpanel-fill);
+  /* ui-style-allow: affectui-empty-calendar slow ambient shimmer */
+  animation: empty-calendar-shimmer 2.4s ease-in-out infinite;
+}
+
+.btn {
+  fill: var(--dsw-alias-settings-subpanel-fill);
+  stroke: var(--dsw-alias-border-l2);
+}
+
+.btnInk {
+  stroke: var(--dsw-alias-label-tertiary);
+}
+
+.btnLabel {
+  fill: var(--dsw-alias-label-tertiary);
+}
+
+.blob {
+  transform-origin: 160px 152px;
+  /* ui-style-allow: affectui-empty-calendar slow breathing halo */
+  animation: empty-calendar-breathe 5s ease-in-out infinite;
+}
+
+.front {
+  transform-origin: 160px 90px;
+  transition: transform var(--dsw-duration-slow) var(--dsw-ease-out);
+}
+
+.front:hover {
+  transform: translate(0, -6px) rotate(1.8deg);
+}
+
+.back {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform var(--dsw-duration-slow) var(--dsw-ease-out);
+}
+
+.backLeft {
+  transform: translate(-22px, 0) rotate(-3deg);
+}
+
+.backLeft:hover {
+  transform: translate(-44px, 4px) rotate(-6.5deg);
+}
+
+.backRight {
+  transform: translate(22px, 0) rotate(3deg);
+}
+
+.backRight:hover {
+  transform: translate(44px, 4px) rotate(6.5deg);
+}
+
+@keyframes empty-calendar-shimmer {
+  0%,
+  100% {
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes empty-calendar-breathe {
+  0%,
+  100% {
+    opacity: 0.82;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar,
+  .blob {
+    animation: none;
+  }
+  .front,
+  .back {
+    transition: none;
+  }
+}

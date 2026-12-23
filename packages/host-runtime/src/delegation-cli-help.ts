@@ -19,6 +19,7 @@ With --archive-threads, archive eligible local member Threads created by this ro
   "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--format text|json|compact]
 Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
   "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
+During a 1:1 Turn only the target room's active leader may post while relay is unpaused. Only explicit posts become public. Agent mentions and relay limits still apply. JSON includes message.seq and awakenedMemberIds (including queued wakes).
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
   "group member add": `usage: codexhost group member add <roomId> (--member <spec> | --member-json <json> | --thread <threadId>) [--handle <@handle>] [--name <displayName>] [--note <text>] [--cwd <path>] [--model <id>] [--thinking <option-id>] [--permission-mode <id>] [--worktree true|false] [--include-recent-history [true|false]] [--format text|json|compact]
 Add a new Role, Harness, or existing Thread member to a Group Room. --member uses the same syntax as group create. Requires dispatch scope, or the managed session that created the room.`,
@@ -38,6 +39,26 @@ Replace or clear the shared room memory document (per-room UTF-8 byte limit: def
 List local Agent Role files directly from <codexhost-data-dir>/roles/ (honoring CODEXHOST_DATA_DIR, no running Host required). Reports the roles directory path, valid Roles (slug, name, harnessId, model, filePath), and any malformed or invalid-slug .md files with error details.`,
   "role check": `usage: codexhost role check [<slug-or-file>] [--format text|json|compact]
 Validate all Role .md files in <codexhost-data-dir>/roles/, or one specific Role by <slug> or .md file path. Exits 0 when every checked Role is valid, or 1 if the target is missing or any validation fails.`,
+  "schedule list": `usage: codexhost schedule list [--target-thread <id> | --room <roomId>] [--status <status>] [--format text|json|compact]
+List scheduled tasks on this Host, optionally filtered by target Thread, Group Room, or status (active|paused|completed|auto_paused).`,
+  "schedule get": `usage: codexhost schedule get <scheduleId> [--format text|json|compact]
+Read one scheduled task definition and status by UUID.`,
+  "schedule runs": `usage: codexhost schedule runs <scheduleId> [--limit <n>] [--format text|json|compact]
+Read recent run history records for a scheduled task (newest first, up to 500).`,
+  "schedule create": `usage: codexhost schedule create --name <text> (--prompt <text> | --prompt-file <path|->) (--at <ISO> | --in <duration> | --every <duration> | --daily <HH:MM> | --weekly <days@HH:MM> | --cron "<5-field>") [--tz <IANA>] [--target current|thread|new|group] [--thread <id>] [--room <id> [--to @handle]... [--to @all]] [--session-mode reuse|per-run] [--harness <id>] [--role <slug>] [--model <id>] [--thinking <id>] [--permission-mode <id>] [--cwd <path>] [--worktree <branch>] [--title-prefix <text>] [--show-in-sidebar true|false] [--busy queue|skip] [--max-runs <n>] [--silent-no-reply true|false] [--replace] [--format text|json|compact]
+Create a durable scheduled task. Inside a managed Thread session that is not in any active Group Room, omitting --target defaults to --target current; active Group Room members must specify --target explicitly. Minimum recurring interval is 5 minutes; --in accepts durations >= 1 minute for one-time delayed reminders. Pass --replace to idempotently update an existing schedule with the same name and target.`,
+  "schedule update": `usage: codexhost schedule update <scheduleId> [--name <text>] [--prompt <text> | --prompt-file <path|->] [--at <ISO> | --in <duration> | --every <duration> | --daily <HH:MM> | --weekly <days@HH:MM> | --cron "<5-field>"] [--tz <IANA>] [--busy queue|skip] [--max-runs <n|none>] [--silent-no-reply true|false] [--enabled true|false] [--format text|json|compact]
+Update fields of an existing scheduled task.`,
+  "schedule pause": `usage: codexhost schedule pause <scheduleId> [--format text|json|compact]
+Pause an active scheduled task.`,
+  "schedule resume": `usage: codexhost schedule resume <scheduleId> [--format text|json|compact]
+Resume a paused or auto-paused scheduled task.`,
+  "schedule delete": `usage: codexhost schedule delete <scheduleId> [--format text|json|compact]
+Delete a scheduled task and its run history.`,
+  "schedule run": `usage: codexhost schedule run <scheduleId> [--format text|json|compact]
+Trigger one immediate manual run of a scheduled task.`,
+  "schedule reset-binding": `usage: codexhost schedule reset-binding <scheduleId> [--format text|json|compact]
+Clear the reused Thread binding of a --target new schedule so the next run creates a fresh Thread.`,
 
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
@@ -215,6 +236,7 @@ export const DELEGATION_HELP = `usage:
   codexhost group reset <roomId>
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
+  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
   codexhost role list [--format text|json|compact]
   codexhost role check [<slug-or-file>] [--format text|json|compact]
   codexhost client add|list|set|remove
@@ -251,6 +273,7 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
       group === "harness" ||
       group === "thread" ||
       group === "group" ||
+      group === "schedule" ||
       group === "client"
     ) {
       const usages = Object.entries(COMMAND_HELP)

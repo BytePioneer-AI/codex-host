@@ -474,9 +474,13 @@
   flex: none;
   width: 28px;
   height: 28px;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   corner-shape: round;
+  -webkit-appearance: none;
+  appearance: none;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
@@ -540,9 +544,13 @@
   flex: none;
   width: 28px;
   height: 28px;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 999px;
   corner-shape: round;
+  -webkit-appearance: none;
+  appearance: none;
   background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-label-primary-foreground);
   cursor: pointer;

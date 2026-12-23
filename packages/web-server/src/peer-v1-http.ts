@@ -4,7 +4,7 @@ import type { WebNetworkAccessUrl } from "@codexhost/shared-contracts";
 import { compressResponse } from "./compression.ts";
 import { servePeerAttachments, type PeerAttachmentsDeps } from "./peer-attachments-http.ts";
 import { servePeerDelegation, type PeerDelegationHttpDeps } from "./peer-delegation-http.ts";
-import { peerEndpoint, PeerEndpointError } from "./peer-manifest.ts";
+import { DEFAULT_PEER_CAPABILITIES, peerEndpoint, PeerEndpointError } from "./peer-manifest.ts";
 import { servePeerPairing } from "./peer-pairing-http.ts";
 import { collectPeerShareOrigins } from "./peer-pairing.ts";
 import type { PeerHostManager } from "./peer-host-manager.ts";
@@ -176,12 +176,7 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
         terminals: peerTerminalsAvailable,
         delegation: peerDelegationAvailable,
         peerPairing: deps.peerPairingEnabled,
-        extensionUpdateTracking: true,
-        groupMemberSidebarVisibility: true,
-        groupSharedMemory: true,
-        groupLeaderMode: true,
-        groupSharedMemoryMaxBytes: true,
-        groupRoomAvatar: true,
+        ...DEFAULT_PEER_CAPABILITIES,
         selfUpdate: Boolean(deps.chHost.realtime),
         portForward: deps.hasAuth,
         nodeId: peerManager.selfNodeId(),

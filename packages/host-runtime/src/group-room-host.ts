@@ -32,6 +32,7 @@ import {
   type GroupMember,
   type GroupMemberInteractionEntry,
   type GroupMessage,
+  type GroupMessageScheduleMeta,
   type GroupPendingWake,
   type GroupResetEntry,
   type GroupRoom,
@@ -97,7 +98,6 @@ import type { TurnNotificationClassification } from "./client-channel-events.js"
 import {
   canAutoInitGitDirectory,
   inspectGitWorkingTree,
-  isLinkedGitWorktreeOf,
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
@@ -149,6 +149,7 @@ import {
   preferWake,
   retainWakes,
   wakeMessages,
+  wakeTriggers,
   recordWakeDelivery,
   type Wake,
 } from "./group-wakes.js";
@@ -297,6 +298,7 @@ interface Flight {
   cliPostedContents: string[];
   cliAwakenedMemberIds: Set<string>;
   isPrivate?: boolean;
+  scheduleOriginated?: boolean;
 }
 interface StickyReplyTarget {
   readonly roomId: string;
@@ -306,12 +308,23 @@ interface StickyReplyTarget {
   readonly turnId?: string | undefined;
   readonly isPrivate?: boolean | undefined;
 }
+import {
+  buildScheduledGroupPostParams,
+  type PostScheduledGroupMessageInput,
+} from "./group-room-schedules.js";
+import {
+  isLegacyPinnedGroupMember,
+  resolveGroupMemberWorkspaceCwd,
+} from "./group-room-workspace.js";
+
 interface PublishOptions {
   readonly viaCli?: boolean;
+  readonly directTurn?: boolean;
   readonly stickyReply?: boolean;
   readonly privateReply?: boolean;
   readonly creatorThreadId?: HostThreadId;
   readonly suppressMemberIds?: ReadonlySet<string>;
+  readonly schedule?: GroupMessageScheduleMeta;
   readonly onAppended?: () => void;
 }
 
@@ -2762,7 +2775,7 @@ export class GroupRoomHost {
         for (const entry of prepared) {
           const { room, member, nextDeliveredSeq } = entry;
           try {
-            const legacyPinned = this.#isLegacyPinnedMember(member);
+            const legacyPinned = isLegacyPinnedGroupMember(member);
             replaceSeatThread(member, input.targetThread, { createdByRoom: false });
             if (legacyPinned) member.cwdPinned = true;
             member.cwd = targetCwd;
@@ -3375,7 +3388,7 @@ export class GroupRoomHost {
     // Pause the seat's Thread across every room for the whole inspect/create/swap window: the
     // room lock above covers this room only, while another room holding the same Thread could
     // otherwise start a Turn on it before the seat moves off.
-    const legacyPinned = this.#isLegacyPinnedMember(member);
+    const legacyPinned = isLegacyPinnedGroupMember(member);
     const release = this.#pauseSeatThread(previousKey);
     try {
       const config = await this.#inspectIdleSeat(member);
@@ -3590,58 +3603,14 @@ export class GroupRoomHost {
     };
   }
 
-  /**
-   * Pre-`cwdPinned` room-created local seats stored their initial explicit cwd on the member.
-   * Only a seat whose current Thread is still the room-created one (no previous Threads) proves
-   * that cwd was chosen explicitly rather than inherited from an attached, rebound or reset Thread.
-   */
-  #isLegacyPinnedMember(member: GroupMember): boolean {
-    return (
-      member.hostId === undefined &&
-      member.cwdPinned === undefined &&
-      member.threadCreatedByRoom === true &&
-      (member.formerThreadIds?.length ?? 0) === 0 &&
-      member.cwd !== undefined
-    );
-  }
-
-  /**
-   * Workspace for a local seat. Remote seats keep their remote checkout; explicit cwd/worktree
-   * seats, qualifying legacy explicit-cwd seats and legacy linked worktrees keep their current
-   * checkout; other local seats follow the room's current defaultCwd.
-   */
-  async #memberWorkspaceCwd(
-    room: GroupRoom,
-    member: GroupMember,
-    currentCwd: string | undefined,
-  ): Promise<string | undefined> {
-    if (member.hostId !== undefined) return currentCwd ?? member.cwd;
-    if (member.cwdPinned === true) return currentCwd ?? member.cwd ?? room.defaultCwd;
-    if (
-      currentCwd !== undefined &&
-      (await isLinkedGitWorktreeOf(currentCwd, room.defaultCwd, this.options.environment))
-    ) {
-      return currentCwd;
-    }
-    if (this.#isLegacyPinnedMember(member)) {
-      if (
-        currentCwd !== undefined &&
-        member.cwd !== undefined &&
-        (await isLinkedGitWorktreeOf(currentCwd, member.cwd, this.options.environment))
-      ) {
-        return currentCwd;
-      }
-      return member.cwd ?? currentCwd ?? room.defaultCwd;
-    }
-    return room.defaultCwd;
-  }
-
   async #resolveMemberWorkspace(
     room: GroupRoom,
     member: GroupMember,
     currentCwd: string | undefined,
   ): Promise<{ cwd: string; pathKey: string }> {
-    const cwd = (await this.#memberWorkspaceCwd(room, member, currentCwd)) ?? room.defaultCwd;
+    const cwd =
+      (await resolveGroupMemberWorkspaceCwd(room, member, currentCwd, this.options.environment)) ??
+      room.defaultCwd;
     const { realPath, key } = await resolvePathComparison(cwd);
     // Adapters may collapse `..` before following symlinks. Keep ordinary aliases intact.
     const hasParentSegment = cwd
@@ -3685,16 +3654,48 @@ export class GroupRoomHost {
     });
   }
 
+  /** True while a schedule-originated Group Chat Turn is currently running on `threadId`. */
+  isScheduleOriginatedTurn(threadId: string): boolean {
+    return Boolean(this.#flights.get(threadId)?.scheduleOriginated);
+  }
+
+  postScheduledMessage(input: PostScheduledGroupMessageInput) {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.options.store.getGroupRoom(input.roomId);
+      if (!room) {
+        throw new DelegationControlError(
+          "THREAD_NOT_FOUND",
+          `Group Room not found: ${input.roomId}`,
+          { targetGone: true },
+        );
+      }
+      this.#syncRoomMembershipIndex(room);
+      return this.#publish(
+        room,
+        buildScheduledGroupPostParams(room, input),
+        undefined,
+        undefined,
+        undefined,
+        {
+          schedule: input.schedule,
+        },
+      );
+    });
+  }
+
   postFromCli(input: GroupsPostMessageParams, handles: readonly string[], threadId?: string) {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
       const prepared = prepareGroupCliPost(room, input, handles, threadId, {
         getFlight: (key) => this.#flights.get(key),
         isDirectInputDetached: (key) => this.#directInputDetachedThreads.has(key),
+        isHandoffPaused: (key) => this.#handoffPausedThreads.has(key),
+        hasActiveTurn: (key) => Boolean(this.options.activeTurn(key)),
       });
       if (prepared.kind === "notice") return this.#publishNotice(room, input);
       return this.#publish(room, prepared.params, prepared.member, prepared.flight, undefined, {
         viaCli: true,
+        directTurn: prepared.directTurn,
         ...(prepared.creatorThreadId !== undefined
           ? { creatorThreadId: prepared.creatorThreadId }
           : {}),
@@ -3953,10 +3954,12 @@ export class GroupRoomHost {
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       mentionedMemberIds: mentioned.map((m) => m.memberId),
       hopCount: hop,
+      ...(publishOptions?.directTurn ? { source: "direct_turn" as const } : {}),
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(visibleToMemberIds !== undefined ? { visibleToMemberIds } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
       ...(triggerSeq !== undefined ? { triggerSeq } : {}),
+      ...(publishOptions?.schedule ? { schedule: publishOptions.schedule } : {}),
       ...(sender
         ? {
             senderMemberId: sender.memberId,
@@ -4055,6 +4058,8 @@ export class GroupRoomHost {
         matchingFlight.cliAwakenedMemberIds.add(member.memberId);
       }
     }
+    const scheduleOriginated =
+      publishOptions?.schedule !== undefined || Boolean(matchingFlight?.scheduleOriginated);
     const steerResults: Array<{ memberId: string; status: GroupSteerStatus }> = [];
     for (const member of targets) {
       const wake: Wake = {
@@ -4067,6 +4072,7 @@ export class GroupRoomHost {
         relayGeneration,
         triggerSeq: message.seq,
         ...(isPrivateUserMessage ? { private: true } : {}),
+        ...(scheduleOriginated ? { scheduleOriginated: true } : {}),
       };
       if (steerIds.has(member.memberId)) {
         const extra = isAgentSender && maxAgentHops > 0 && !needsWake(member);
@@ -4427,6 +4433,9 @@ export class GroupRoomHost {
       let claimed = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const startedWallMs = this.#nowMs();
+      const wakeIsScheduleOriginated =
+        Boolean(wake.scheduleOriginated) ||
+        [...wakeTriggers(wake)].some((trigger) => trigger.scheduleOriginated);
       const flight: Flight = {
         wake: { ...wake },
         bindingGeneration: prepared.bindingGeneration,
@@ -4438,6 +4447,7 @@ export class GroupRoomHost {
         cliPostedContents: [],
         cliAwakenedMemberIds: new Set(),
         ...(prepared.isPrivate ? { isPrivate: true } : {}),
+        ...(wakeIsScheduleOriginated ? { scheduleOriginated: true } : {}),
       };
       this.#flights.set(threadId, flight);
       const claimWake = () => {

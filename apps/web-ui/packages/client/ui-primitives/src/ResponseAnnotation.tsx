@@ -316,7 +316,7 @@ export function ResponseAnnotationPopover({
   open?: boolean;
   onOpenChange?: ((open: boolean) => void) | undefined;
   onActivate?: (() => void) | undefined;
-  onUpdate?: ((annotation: string | undefined) => void) | undefined;
+  onUpdate?: ((annotation: string | undefined) => boolean | void) | undefined;
   onRemove?: (() => void) | undefined;
   editDisabled?: boolean | undefined;
   index?: number | undefined;
@@ -434,7 +434,7 @@ export function ResponseAnnotationPopover({
                 labels={labels}
                 disabled={editDisabled}
                 onSave={(next) => {
-                  if (next !== annotation.annotation) onUpdate(next);
+                  if (next !== annotation.annotation && onUpdate(next) === false) return;
                   close();
                 }}
                 onCancel={close}

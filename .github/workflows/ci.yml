@@ -12,6 +12,8 @@ on:
           - ubuntu-22.04
           - macos-26
           - windows-latest
+  schedule:
+    - cron: "0 18 * * *"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
@@ -20,6 +22,9 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
 
 permissions:
   contents: read
@@ -30,10 +35,10 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
 
-# Superseded PR runs are disposable; main runs provide per-commit release evidence.
+# Superseded PR and push runs cancel in place; manual and scheduled runs stay isolated.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   # Classify changed files so docs-only commits and Draft PRs skip heavy lanes,
@@ -54,7 +59,7 @@ jobs:
         run: echo "is_draft=true" >> "$GITHUB_OUTPUT"
 
       - name: Checkout
-        if: steps.draft.outputs.is_draft != 'true' && github.event_name != 'workflow_dispatch'
+        if: steps.draft.outputs.is_draft != 'true' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -71,7 +76,7 @@ jobs:
             exit 0
           fi
 
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "schedule" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
             echo "ts=true" >> "$GITHUB_OUTPUT"
@@ -123,7 +128,7 @@ jobs:
             echo "web=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if echo "$NON_DOCS" | grep -qE '^(crates/|Cargo\.(toml|lock)|scripts/release/|\.github/workflows/ci\.yml)'; then
+          if echo "$NON_DOCS" | grep -qE '^(crates/|apps/desktop-shell/|Cargo\.(toml|lock)|scripts/release/|\.github/workflows/(ci|release-packages)\.yml)'; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -271,16 +276,16 @@ jobs:
           path: ${{ runner.temp }}/web-gui-smoke
           if-no-files-found: ignore
 
-  # Release and repository maintenance require these existing Check job names.
-  # Native Rust checks and packaging smoke tests run on main, manual dispatch, or
-  # PRs touching Rust/release files; cross-OS TS tests run on main and manual dispatch.
+  # Release and repository maintenance reference these Check job names.
+  # Cross-platform native/matrix checks run on Rust/desktop-shell/release/workflow changes,
+  # daily scheduled checks, and manual dispatch.
   check:
     name: Check ${{ matrix.os }}
     needs: changes
     if: >-
       needs.changes.outputs.skip != 'true' &&
       needs.changes.outputs.docs_only != 'true' &&
-      (needs.changes.outputs.rust == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      (needs.changes.outputs.rust == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -373,7 +378,7 @@ jobs:
     if: >-
       needs.changes.outputs.skip != 'true' &&
       needs.changes.outputs.docs_only != 'true' &&
-      (needs.changes.outputs.rust == 'true' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.platform == 'all'))
+      (needs.changes.outputs.rust == 'true' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.platform == 'all'))
     runs-on: ubuntu-22.04-arm
     steps:
       - name: Checkout

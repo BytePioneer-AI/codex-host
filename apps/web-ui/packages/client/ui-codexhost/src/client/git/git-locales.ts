@@ -143,6 +143,18 @@ export const zh = {
   "repos.addingAction": "添加中…",
   "repos.addedNotice": "已添加仓库 {name}",
   "repos.removedNotice": "已从列表移除仓库 {name}",
+  "worktrees.sectionTitle": "工作树",
+  "worktrees.badgeMain": "主目录",
+  "worktrees.badgeCurrent": "当前",
+  "worktrees.badgeManaged": "受管",
+  "worktrees.switchTooltip": "切换 Git 面板到「{name}」（{path}）",
+  "worktrees.removeAction": "清理受管工作树",
+  "worktrees.removeConfirm": "确认清理受管工作树「{name}」？分支提交会保留在仓库中。",
+  "worktrees.removeDirtyConfirm":
+    "工作树「{name}」存在未提交或未跟踪的改动，强制清理将丢弃这些改动。",
+  "worktrees.removeButton": "确认清理",
+  "worktrees.removeForceButton": "强制清理",
+  "worktrees.removedNotice": "已清理工作树 {name}",
 
   "filter.placeholder": "按文件名过滤…",
   "filter.clear": "清除过滤",
@@ -444,6 +456,19 @@ export const en = {
   "repos.addingAction": "Adding…",
   "repos.addedNotice": "Added repository {name}",
   "repos.removedNotice": "Removed repository {name}",
+  "worktrees.sectionTitle": "Worktrees",
+  "worktrees.badgeMain": "Main",
+  "worktrees.badgeCurrent": "Current",
+  "worktrees.badgeManaged": "Managed",
+  "worktrees.switchTooltip": 'Inspect "{name}" ({path}) in Git panel',
+  "worktrees.removeAction": "Clean up managed worktree",
+  "worktrees.removeConfirm":
+    'Remove managed worktree "{name}"? Commits on its branch remain in the repository.',
+  "worktrees.removeDirtyConfirm":
+    'Worktree "{name}" has uncommitted or untracked changes. Force removing will discard them.',
+  "worktrees.removeButton": "Remove",
+  "worktrees.removeForceButton": "Force remove",
+  "worktrees.removedNotice": "Removed worktree {name}",
 
   "filter.placeholder": "Filter by file name…",
   "filter.clear": "Clear filter",

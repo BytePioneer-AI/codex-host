@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
   type FocusEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import clsx from "clsx";
 import {
@@ -57,6 +58,7 @@ const REMOVED_CARD: QuestionCardSnapshot = {
   waitState: "counting",
   countdown: undefined,
   channel: "none",
+  submitting: false,
   closed: true,
 };
 
@@ -188,10 +190,13 @@ function AnswerField(props: AnswerFieldProps) {
  */
 export function QuestionComposer(props: QuestionComposerProps) {
   const question = props.matched;
+  const cards = props.useQuestionList((list) => list);
+  const activeIndex = cards.findIndex((card) => card.key === question.key);
   const review = useMemo(() => planReviewOf(question.questions), [question]);
   const approval = useMemo(() => approvalReviewOf(question.questions), [question]);
+  let content: ReactNode;
   if (review !== undefined) {
-    return (
+    content = (
       <PlanReviewPanel
         key={question.key}
         pending={question}
@@ -200,21 +205,61 @@ export function QuestionComposer(props: QuestionComposerProps) {
         renderSlot={props.renderSlot}
       />
     );
-  }
-  if (approval !== undefined) {
-    return (
+  } else if (approval !== undefined) {
+    content = (
       <ApprovalReviewPanel key={question.key} pending={question} review={approval} t={props.t} />
     );
+  } else {
+    content = (
+      <QuestionFlow
+        key={question.key}
+        pending={question}
+        t={props.t}
+        useStore={props.useStore}
+        useQuestionCard={props.useQuestionCard}
+        actions={props.actions}
+      />
+    );
   }
+  const showSwitcher = question.review === undefined && activeIndex >= 0 && cards.length > 1;
+  const previous = showSwitcher ? cards[activeIndex - 1] : undefined;
+  const next = showSwitcher ? cards[activeIndex + 1] : undefined;
   return (
-    <QuestionFlow
-      key={question.key}
-      pending={question}
-      t={props.t}
-      useStore={props.useStore}
-      useQuestionCard={props.useQuestionCard}
-      actions={props.actions}
-    />
+    <>
+      {showSwitcher && (
+        <div className={css.switcher} role="group" aria-label={props.t("switcher.label")}>
+          <button
+            type="button"
+            className={css.iconButton}
+            aria-label={props.t("switcher.prev")}
+            disabled={previous === undefined}
+            onClick={() => {
+              if (previous !== undefined) props.activateQuestion(previous.key);
+            }}
+          >
+            <IconChevronLeftOutlineRegular size={14} />
+          </button>
+          <span className={css.switcherProgress} aria-live="polite">
+            {props.t("switcher.position", {
+              current: activeIndex + 1,
+              total: cards.length,
+            })}
+          </span>
+          <button
+            type="button"
+            className={css.iconButton}
+            aria-label={props.t("switcher.next")}
+            disabled={next === undefined}
+            onClick={() => {
+              if (next !== undefined) props.activateQuestion(next.key);
+            }}
+          >
+            <IconChevronRightOutlineRegular size={14} />
+          </button>
+        </div>
+      )}
+      {content}
+    </>
   );
 }
 
@@ -305,9 +350,12 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   const [error, setError] = useState<Feedback | null>(null);
   const card = useQuestionCard(pending.key, (snapshot) => snapshot ?? REMOVED_CARD);
   const canSubmit = card.channel !== "none";
+  // An answer submission belongs to the request, so it stays in flight across a
+  // card switch that unmounts this panel; local busy only covers cancelling.
+  const submitting = card.submitting || busy === "answer";
   // The answer surface freezes while a submission is in flight, and for good on
   // a review card: its call has already settled.
-  const locked = busy !== null || review !== undefined;
+  const locked = submitting || busy === "cancel" || review !== undefined;
   // A waterfall submission is only "sent": the gateway drops an outcome that
   // arrives after another Client settled the event, without telling anyone.
   // The draft therefore survives until the projection closes the card, and a
@@ -437,6 +485,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   }, [pending]);
 
   const dismissFlow = (): void => {
+    if (locked) return;
     // A tool-call-keyed panel only leaves the seat; nothing is sent and nothing
     // is persisted, and the tool call row brings it back.
     if (pending.dismissal === "hide") {
@@ -488,6 +537,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   const completed = (item: QuestionDraftAnswer): boolean => answered(item) || item.skipped;
 
   const submitDrafts = (values: QuestionDraftAnswer[]): void => {
+    if (submitting) return;
     const missing = values.findIndex((item) => !completed(item));
     if (missing >= 0) {
       replaceProgress(missing, values);
@@ -535,6 +585,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   };
 
   const continueFlow = (): void => {
+    if (submitting) return;
     if (!answered(draft)) {
       setError({ key: "error.unanswered" });
       return;
@@ -568,6 +619,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   };
 
   const skipQuestion = (): void => {
+    if (submitting) return;
     engage();
     const nextDrafts = drafts.map((item, itemIndex) =>
       itemIndex === index ? { selected: [], custom: "", skipped: true } : item,
@@ -636,7 +688,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
               aria-label={t(minimized ? "nav.maximize" : "nav.minimize")}
               title={t(minimized ? "nav.maximize" : "nav.minimize")}
               aria-expanded={!minimized}
-              disabled={busy !== null}
+              disabled={locked}
               onClick={() => {
                 setMinimized((current) => !current);
               }}
@@ -648,7 +700,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
               className={css.iconButton}
               aria-label={t(pending.dismissal === "hide" ? "nav.close" : "nav.cancel")}
               title={t(pending.dismissal === "hide" ? "nav.close" : "nav.cancel")}
-              disabled={busy !== null}
+              disabled={locked}
               onClick={dismissFlow}
             >
               <IconCloseOutlineRegular />
@@ -820,7 +872,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
                   type="button"
                   className={css.iconButton}
                   aria-label={t("nav.prev")}
-                  disabled={index === 0 || busy !== null}
+                  disabled={index === 0 || locked}
                   onClick={() => {
                     replaceProgress(index - 1, drafts);
                     setError(null);
@@ -835,7 +887,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
                   type="button"
                   className={css.iconButton}
                   aria-label={t("nav.next")}
-                  disabled={index === questions.length - 1 || busy !== null}
+                  disabled={index === questions.length - 1 || locked}
                   onClick={() => {
                     replaceProgress(index + 1, drafts);
                     setError(null);
@@ -851,19 +903,17 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
             {/* A review card has nothing to send: the pager alone walks the record. */}
             {review === undefined && (
               <div className={css.footerActions}>
-                <Button variant="ghost" disabled={busy !== null} onClick={skipQuestion}>
+                <Button variant="ghost" disabled={locked} onClick={skipQuestion}>
                   {t("action.skip")}
                 </Button>
                 <Button
                   variant="primary"
                   disabled={
-                    busy !== null ||
-                    !answered(draft) ||
-                    (index === questions.length - 1 && !canSubmit)
+                    locked || !answered(draft) || (index === questions.length - 1 && !canSubmit)
                   }
                   onClick={continueFlow}
                 >
-                  {busy === "answer"
+                  {submitting
                     ? t("submitting")
                     : index === questions.length - 1
                       ? t("submit")

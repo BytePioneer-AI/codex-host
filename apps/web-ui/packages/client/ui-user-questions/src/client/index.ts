@@ -17,26 +17,21 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { ComposerChainProps } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
-import type { PendingInteractionPublisher } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TypertClientEventListener } from "@deepseek-ai/dsh-typert-protocol";
 import type {
-  AskUserQuestionItem,
   PendingUserQuestion,
   UserQuestionProjectionView,
 } from "@deepseek-ai/dsh-user-questions/types";
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from "@deepseek-ai/dsh-client-locale/client";
-import type {
-  UserQuestionPanels,
-  UserQuestionRecord,
-} from "@deepseek-ai/dsh-client-ui-tool/client";
+import type { UserQuestionPanels } from "@deepseek-ai/dsh-client-ui-tool/client";
 import type { ToolCallId } from "@deepseek-ai/dsh-llm";
-import { brandString } from "@deepseek-ai/dsh-brand";
 import {
   createWaterfallRequest,
   PendingQuestion,
   type QuestionRpcChannel,
 } from "./contract/slots.ts";
+import { QuestionCards, questionPrecedence } from "./cards.ts";
 import { createQuestionDraftStore } from "./draft-store.ts";
 import { QuestionComposer } from "./QuestionComposer.tsx";
 import { questionReplyDefinition } from "./question-reply.ts";
@@ -78,169 +73,6 @@ export const inject = [
   "locale",
   "uiConversation",
 ];
-
-/** One card and the composer seat it moves in and out of. */
-interface QuestionCard {
-  readonly pending: PendingQuestion;
-  /** Withdraw the panel from the composer seat; the request and its countdown stand. */
-  readonly hide: () => void;
-  /** Publish the panel last, so it wins the seat against any other pending question. */
-  readonly reveal: () => void;
-  /** Drop the card for good: the projection no longer lists its call. */
-  readonly remove: () => void;
-  /** Track forwarded requests through claim opening and waterfall settlement. */
-  readonly trackRequest: (completion: Promise<void>) => () => void;
-  /** Whether the forwarded request is still opening or waiting for settlement. */
-  readonly hasRequest: () => boolean;
-}
-
-/**
- * Cards published to the Session pending-interaction registry, keyed by
- * `PendingQuestion.key`. A tool-call-keyed card is shared by the forwarded
- * waterfall and the Session projection.
- *
- * A card outlives its seat. Closing the panel only unpublishes it, which keeps
- * the request answerable from its tool call row, so this registry — not the
- * pending-interaction registry — decides when a request is over.
- */
-class QuestionCards {
-  readonly #cards = new Map<string, QuestionCard>();
-
-  constructor(private readonly publish: PendingInteractionPublisher<PendingQuestion>) {}
-
-  byCallId(sessionId: SessionId, callId: string): QuestionCard | undefined {
-    return this.#cards.get(PendingQuestion.keyOf(sessionId, callId));
-  }
-
-  /** Observable state for one card while the registry owns it. */
-  source(key: string): PendingQuestion | undefined {
-    return this.#cards.get(key)?.pending;
-  }
-
-  values(): readonly QuestionCard[] {
-    return [...this.#cards.values()];
-  }
-
-  /** Keys of every card registered for one Session. */
-  keysFor(sessionId: SessionId): readonly string[] {
-    return this.values()
-      .filter((card) => card.pending.sessionId === sessionId)
-      .map((card) => card.pending.key);
-  }
-
-  /**
-   * Return the card of a tool call, creating and publishing it when absent.
-   * A request without a call id always gets a fresh card.
-   */
-  ensure(
-    sessionId: SessionId,
-    questions: readonly AskUserQuestionItem[],
-    callId: ToolCallId | undefined,
-  ): QuestionCard {
-    if (callId !== undefined) {
-      const existing = this.byCallId(sessionId, callId);
-      if (existing !== undefined) return existing;
-    }
-    return this.#create(
-      new PendingQuestion(sessionId, questions, callId, () => this.keysFor(sessionId)),
-    );
-  }
-
-  /** Publish one carrier into the composer seat and register the card that owns it. */
-  #create(pending: PendingQuestion): QuestionCard {
-    const requests = new Set<Promise<void>>();
-    const delegate = async (): Promise<void> => {
-      pending.delegate();
-      await Promise.all(requests);
-    };
-    // Republishing is how a revealed card reaches the seat: the registry keeps
-    // the last entry of equal precedence, and it rejects a duplicate key.
-    let unpublish: (() => void) | undefined = this.publish(pending, delegate);
-    const card: QuestionCard = {
-      pending,
-      hide: () => {
-        unpublish?.();
-        unpublish = undefined;
-      },
-      reveal: () => {
-        unpublish?.();
-        unpublish = this.publish(pending, delegate);
-      },
-      remove: () => {
-        /* v8 ignore next -- a card leaves the registry once; no caller holds a card the registry already replaced. */
-        if (this.#cards.get(pending.key) !== card) return;
-        this.#cards.delete(pending.key);
-        pending.close();
-        unpublish?.();
-        unpublish = undefined;
-      },
-      trackRequest: (completion) => {
-        requests.add(completion);
-        return () => {
-          requests.delete(completion);
-        };
-      },
-      hasRequest: () => requests.size > 0,
-    };
-    // A review card has no request left to park: closing it drops the card, and
-    // the tool call row builds another one from the same transcript record.
-    pending.attachSeat({ hide: pending.review === undefined ? card.hide : card.remove });
-    this.#cards.set(pending.key, card);
-    return card;
-  }
-
-  /**
-   * Show the panel of one answerable tool call.
-   * @param sessionId - Session the tool call belongs to.
-   * @param callId - `ask_user_question` call whose panel to show, as its
-   * transcript row spells it.
-   * @returns whether a card for that call is still answerable.
-   */
-  reveal(sessionId: SessionId, callId: string): boolean {
-    const card = this.byCallId(sessionId, callId);
-    if (card === undefined) return false;
-    card.reveal();
-    return true;
-  }
-
-  /**
-   * Show one settled tool call's recorded answers as a read-only card. A call
-   * that somehow still holds a card is shown as it stands, so a live request is
-   * never replaced by a stale copy of itself.
-   * @param sessionId - Session the tool call belongs to.
-   * @param callId - `ask_user_question` call whose record to show, as its
-   * transcript row spells it.
-   * @param record - the call's questions and recorded answers.
-   * @returns true; a record always produces a card.
-   */
-  review(sessionId: SessionId, callId: string, record: UserQuestionRecord): boolean {
-    const card =
-      this.byCallId(sessionId, callId) ??
-      this.#create(
-        new PendingQuestion(
-          sessionId,
-          record.questions,
-          brandString<ToolCallId>(callId),
-          () => this.keysFor(sessionId),
-          record.answers,
-        ),
-      );
-    card.reveal();
-    return true;
-  }
-
-  /**
-   * Hand every live waterfall back at plugin teardown. The pending-interaction
-   * registry only drains what it currently holds, and a hidden card is not in
-   * it, so its Host request would wait for its own abort instead.
-   */
-  dispose(): void {
-    for (const card of this.values()) {
-      card.pending.delegate();
-      card.remove();
-    }
-  }
-}
 
 /** Present one forwarded request through its card until the waterfall settles. */
 async function answerQuestion(
@@ -432,10 +264,9 @@ function publishContinuedQuestions(ctx: ClientContext, cards: QuestionCards): ()
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-user-questions: dictionaries");
   const questionDraftStore = createQuestionDraftStore();
-  const registerPendingInteraction = ctx.uiSession.registerPendingInteraction<PendingQuestion>(
-    (pending) => (pending.kind === "approval" ? 0 : pending.kind === "plan-review" ? 2 : 1),
-  );
-  const cards = new QuestionCards(registerPendingInteraction);
+  const registerPendingInteraction =
+    ctx.uiSession.registerPendingInteraction<PendingQuestion>(questionPrecedence);
+  const cards = new QuestionCards(registerPendingInteraction, questionPrecedence);
   ctx.effect(
     () => () => {
       cards.dispose();
@@ -456,7 +287,13 @@ export function apply(ctx: ClientContext): void {
           pendingInteraction instanceof PendingQuestion ? pendingInteraction : null,
         locale: NS,
         store: questionDraftStore,
-        inject: () => ({ keyedHooks: { questionCard: (key: string) => cards.source(key) } }),
+        inject: (sessionId) => ({
+          hooks: { questionList: cards.listFor(sessionId) },
+          keyedHooks: { questionCard: (key: string) => cards.source(key) },
+          activateQuestion: (key: string) => {
+            cards.activate(key);
+          },
+        }),
         children: { "conversation.plan-review.actions": { kind: "list", scope: "session" } },
       },
       QuestionComposer,

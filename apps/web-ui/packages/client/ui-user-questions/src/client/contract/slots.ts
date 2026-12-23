@@ -1,5 +1,6 @@
 /** Question composer props and one pending Remote waterfall response. */
 import type {
+  HostObservable,
   InjectFace,
   PropsLocale,
   PropsRenderSlots,
@@ -297,6 +298,8 @@ export interface QuestionCardSnapshot {
   readonly countdown: { readonly remainingMs: number; readonly running: boolean } | undefined;
   /** Channel a submission would use right now. */
   readonly channel: "waterfall" | "rpc" | "none";
+  /** Whether an answer submission is in flight for this request. */
+  readonly submitting: boolean;
   /** Set once the card left the registry; the mounted composer clears its draft on this. */
   readonly closed: boolean;
 }
@@ -344,6 +347,8 @@ export class PendingQuestion {
   #engaged = false;
   #held = false;
   #closed = false;
+  #answering = false;
+  #answerVia: "waterfall" | "rpc" | undefined;
   readonly #siblings: (() => readonly string[]) | undefined;
   readonly #listeners = new Set<() => void>();
   #snapshot: QuestionCardSnapshot;
@@ -446,6 +451,7 @@ export class PendingQuestion {
           }
         : undefined,
       channel,
+      submitting: this.#answering,
       closed: this.#closed,
     };
   }
@@ -546,6 +552,12 @@ export class PendingQuestion {
   setState(state: UserQuestionState): void {
     if (this.#state === state) return;
     this.#state = state;
+    // A waterfall submission that flips to continued did not settle the request:
+    // clear its in-flight marker so the draft can go through the Remote path.
+    if (state === "continued" && this.#answerVia === "waterfall") {
+      this.#answering = false;
+      this.#answerVia = undefined;
+    }
     this.publish();
   }
 
@@ -621,6 +633,8 @@ export class PendingQuestion {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#answering = false;
+    this.#answerVia = undefined;
     this.publish();
   }
 
@@ -630,17 +644,46 @@ export class PendingQuestion {
    * @param answer - complete structured answer batch.
    */
   answer(answer: QuestionAnswer): Promise<void> {
+    if (this.#answering) {
+      return Promise.reject(new Error("this question is already being answered"));
+    }
     const waterfall = this.#waterfall;
     if (waterfall !== undefined) {
+      this.#answering = true;
+      this.#answerVia = "waterfall";
+      this.publish();
       return settlePendingComposer(() => {
         waterfall.resolve(answer);
-      }, "pending question settlement failed");
+      }, "pending question settlement failed").catch((error: unknown) => {
+        this.#answering = false;
+        this.#answerVia = undefined;
+        this.publish();
+        throw error;
+      });
     }
     const rpc = this.#rpc;
     if (this.#state === "continued" && rpc !== undefined) {
-      return rpc.answer(answer).then((accepted) => {
-        if (!accepted) throw new Error("this question is no longer answerable");
-      });
+      this.#answering = true;
+      this.#answerVia = "rpc";
+      this.publish();
+      let request: Promise<boolean>;
+      try {
+        request = rpc.answer(answer);
+      } catch (error) {
+        this.#answering = false;
+        this.#answerVia = undefined;
+        this.publish();
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+      return request
+        .then((accepted) => {
+          if (!accepted) throw new Error("this question is no longer answerable");
+        })
+        .finally(() => {
+          this.#answering = false;
+          this.#answerVia = undefined;
+          this.publish();
+        });
     }
     return Promise.reject(new Error("no channel accepts an answer yet"));
   }
@@ -679,6 +722,10 @@ export type QuestionWait = PendingQuestion;
 export type QuestionComposerProps = PropsRuntime<"conversation.composer"> &
   PropsStore<ReturnType<typeof createQuestionDraftStore>> &
   PropsRenderSlots<"conversation.plan-review.actions"> &
-  InjectFace<{ keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined } }> & {
+  InjectFace<{
+    hooks: { questionList: HostObservable<readonly PendingQuestion[]> };
+    keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined };
+    activateQuestion: (key: string) => void;
+  }> & {
     matched: QuestionWait;
   } & PropsLocale<"question">;

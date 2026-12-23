@@ -2303,10 +2303,15 @@ export class MappingStore {
 
   async close(): Promise<void> {
     while (true) {
-      const pending = [this.#globalWriteTail, ...this.#threadWriteTails.values()];
+      const pending = [
+        this.#globalWriteTail,
+        ...this.#threadWriteTails.values(),
+        this.#schedules.flush(),
+      ];
       await Promise.all(pending);
       if (this.#threadWriteTails.size === 0) break;
     }
+    await this.#schedules.flush();
     this.#initialized = false;
     this.#turnMappingsCache.clear();
     try {

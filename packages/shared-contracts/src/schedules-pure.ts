@@ -499,7 +499,7 @@ function parseCronToken(
     return names[upper]!;
   }
   if (!/^\d+$/u.test(token)) return null;
-  let value = Number(token);
+  const value = Number(token);
   if (!Number.isSafeInteger(value)) return null;
   if (mapSevenToZero && value === 7) return 7;
   if (value < min || value > max) return null;
@@ -571,7 +571,8 @@ export function parseCronExpression(expression: string): ParsedCronExpression | 
   if (typeof expression !== "string") return null;
   const trimmed = expression.trim();
   if (!trimmed) return null;
-  const expanded = CRON_MACROS[trimmed.toLowerCase()] ?? trimmed;
+  const lower = trimmed.toLowerCase();
+  const expanded = Object.hasOwn(CRON_MACROS, lower) ? CRON_MACROS[lower]! : trimmed;
   const fields = expanded.split(/\s+/u);
   if (fields.length !== 5) return null;
 
@@ -619,7 +620,9 @@ function computeNextCronRunAt(
   timezone: string,
   afterMs: number,
 ): number | null {
-  const start = getZonedParts(afterMs, timezone);
+  // Rewind local search start by 2 hours so DST spring-forward gaps (where an earlier
+  // wall-clock slot maps forward past `afterMs`) are not skipped.
+  const start = getZonedParts(afterMs - 2 * 60 * 60_000, timezone);
   let year = start.year;
   let month = start.month;
   let day = start.day;
@@ -737,6 +740,75 @@ function computeNextCronRunAt(
 
 const FIVE_YEARS_MS = 5 * 366 * 24 * 60 * 60_000;
 const CRON_MIN_INTERVAL_SAMPLE_COUNT = 200;
+
+/**
+ * Parse an ISO-8601 timestamp string. When the input carries an explicit offset (`Z` or `±HH:MM`),
+ * it is parsed as an absolute instant; otherwise it is interpreted as local wall-clock time in
+ * `timezone` using `resolveZonedWallTime`.
+ */
+export function parseZonedIsoTimestamp(raw: string, timezone: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/iu.test(trimmed)) {
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  if (!isValidIanaTimezone(timezone)) return null;
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/u.exec(
+      trimmed,
+    );
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] !== undefined ? Number(match[4]) : 0;
+  const minute = match[5] !== undefined ? Number(match[5]) : 0;
+  const second = match[6] !== undefined ? Number(match[6]) : 0;
+  const ms = match[7] !== undefined ? Number(match[7].padEnd(3, "0")) : 0;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth(year, month) ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
+    return null;
+  }
+  const resolved =
+    resolveZonedWallTime(year, month, day, hour, minute, timezone) + second * 1000 + ms;
+  return Number.isFinite(resolved) && resolved > 0 ? resolved : null;
+}
+
+/** Format an epoch timestamp as `YYYY-MM-DDTHH:mm` in the given IANA timezone. */
+export function formatZonedDatetimeLocal(epochMs: number, timezone: string): string {
+  const tz = isValidIanaTimezone(timezone) ? timezone : "UTC";
+  const parts = getZonedParts(epochMs, tz);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${String(parts.year).padStart(4, "0")}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}`;
+}
+
+/** True when two `new_thread` schedule targets share the same session creation configuration. */
+export function sameNewThreadCreationConfig(
+  a: Extract<ScheduleTarget, { kind: "new_thread" }>,
+  b: Extract<ScheduleTarget, { kind: "new_thread" }>,
+): boolean {
+  return (
+    a.sessionMode === b.sessionMode &&
+    (a.harnessId ?? "") === (b.harnessId ?? "") &&
+    (a.roleSlug ?? "") === (b.roleSlug ?? "") &&
+    (a.model ?? "") === (b.model ?? "") &&
+    (a.thinkingOptionId ?? "") === (b.thinkingOptionId ?? "") &&
+    (a.permissionModeId ?? "") === (b.permissionModeId ?? "") &&
+    a.cwd === b.cwd &&
+    (a.worktree ?? "") === (b.worktree ?? "")
+  );
+}
 
 /**
  * Validate a `ScheduleTrigger`: IANA timezone, structural bounds, 5-field Cron syntax + macros,

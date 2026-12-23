@@ -785,4 +785,74 @@ describe("codexhost schedule CLI & guardrails", () => {
       await env.close();
     }
   });
+
+  it("interprets offset-less --at in --tz and invalidates boundThreadId when --replace changes creation config", async () => {
+    const env = await setupScheduleCliEnv();
+    try {
+      const atRes = await cli(env.humanEnv, [
+        "schedule",
+        "create",
+        "--name",
+        "Shanghai Morning",
+        "--prompt",
+        "good morning",
+        "--at",
+        "2026-12-25T09:00:00",
+        "--tz",
+        "Asia/Shanghai",
+        "--target",
+        "new",
+        "--harness",
+        "pi",
+        "--cwd",
+        "/tmp",
+      ]);
+      expect(atRes.code, atRes.error).toBe(0);
+      const created = JSON.parse(atRes.output).schedule as ScheduleRecord;
+      expect(created.trigger).toEqual({
+        kind: "once",
+        runAt: Date.parse("2026-12-25T01:00:00Z"),
+        timezone: "Asia/Shanghai",
+      });
+
+      // Bind a thread on disk and verify --replace with changed model drops boundThreadId
+      await env.engine.update({
+        id: created.id,
+        target: {
+          ...(created.target as Extract<ScheduleRecord["target"], { kind: "new_thread" }>),
+          boundThreadId: "bound-old-thread",
+        },
+      });
+      const replaced = await cli(env.humanEnv, [
+        "schedule",
+        "create",
+        "--replace",
+        "--name",
+        "Shanghai Morning",
+        "--prompt",
+        "good morning v2",
+        "--at",
+        "2026-12-26T09:00:00",
+        "--tz",
+        "Asia/Shanghai",
+        "--target",
+        "new",
+        "--harness",
+        "pi",
+        "--model",
+        "gpt-5",
+        "--cwd",
+        "/tmp",
+      ]);
+      expect(replaced.code, replaced.error).toBe(0);
+      const updated = JSON.parse(replaced.output).schedule as ScheduleRecord;
+      expect(updated.id).toBe(created.id);
+      expect(updated.target.kind).toBe("new_thread");
+      if (updated.target.kind === "new_thread") {
+        expect(updated.target.boundThreadId).toBeUndefined();
+      }
+    } finally {
+      await env.close();
+    }
+  });
 });

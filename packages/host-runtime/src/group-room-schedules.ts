@@ -51,7 +51,7 @@ export function buildScheduledGroupPostParams(
       .filter((m) => !existingTargets.has(m.memberId))
       .map((m) => formatGroupMemberMentionLink(m.displayName, m.memberId));
     const content =
-      missingLinks.length > 0 ? `${missingLinks.join(" ")} ${input.prompt}` : input.prompt;
+      missingLinks.length > 0 ? `${missingLinks.join(" ")}\n\n${input.prompt}` : input.prompt;
     return {
       roomId: room.roomId,
       content,

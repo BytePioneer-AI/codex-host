@@ -182,7 +182,10 @@ export interface SchedulesStore {
 export function createSchedulesStore(): SchedulesStore {
   const store = createSnapshotStore<SchedulesStoreState>(INITIAL_STATE);
   let inflightLoad: Promise<readonly ScheduleRecord[]> | null = null;
+  let mutationVersion = 0;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingRefreshAll = false;
+  const pendingRefreshIds = new Set<string>();
   let disposed = false;
 
   const setSchedules = (
@@ -202,6 +205,7 @@ export function createSchedulesStore(): SchedulesStore {
   };
 
   const upsertSchedule = (record: ScheduleRecord): void => {
+    mutationVersion += 1;
     const prev = store.getSnapshot();
     const nextList = prev.schedules.some((item) => item.id === record.id)
       ? prev.schedules.map((item) => (item.id === record.id ? record : item))
@@ -210,6 +214,7 @@ export function createSchedulesStore(): SchedulesStore {
   };
 
   const removeScheduleLocal = (id: string): void => {
+    mutationVersion += 1;
     const prev = store.getSnapshot();
     const nextList = prev.schedules.filter((item) => item.id !== id);
     const sorted = sortSchedules(nextList);
@@ -255,16 +260,26 @@ export function createSchedulesStore(): SchedulesStore {
         store.set({ ...prev, status: "loading", error: null });
       }
     }
+    const startVersion = mutationVersion;
+    let needsRefetch = false;
     inflightLoad = schedulesApi
       .list()
       .then((result) => {
         if (disposed) return [];
+        if (mutationVersion !== startVersion) {
+          needsRefetch = true;
+          return store.getSnapshot().schedules;
+        }
         const list = Array.isArray(result.schedules) ? result.schedules : [];
         setSchedules(list, "ready");
         return store.getSnapshot().schedules;
       })
       .catch((error: unknown) => {
         if (disposed) return [];
+        if (mutationVersion !== startVersion) {
+          needsRefetch = true;
+          return store.getSnapshot().schedules;
+        }
         const prev = store.getSnapshot();
         if (isSchedulesUnsupportedError(error)) {
           store.set({
@@ -285,6 +300,9 @@ export function createSchedulesStore(): SchedulesStore {
       })
       .finally(() => {
         inflightLoad = null;
+        if (needsRefetch && !disposed) {
+          void fetchList(false).catch(() => undefined);
+        }
       });
     return inflightLoad;
   };
@@ -344,16 +362,22 @@ export function createSchedulesStore(): SchedulesStore {
 
   const scheduleCoalescedRefresh = (changedScheduleId?: string): void => {
     if (disposed) return;
+    if (changedScheduleId === undefined) {
+      pendingRefreshAll = true;
+    } else {
+      pendingRefreshIds.add(changedScheduleId);
+    }
     if (refreshTimer !== undefined) clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
       refreshTimer = undefined;
+      const refreshAll = pendingRefreshAll;
+      const changedIds = new Set(pendingRefreshIds);
+      pendingRefreshAll = false;
+      pendingRefreshIds.clear();
       if (disposed) return;
       void fetchList(false).catch(() => undefined);
       const openRunsId = store.getSnapshot().runsDrawerScheduleId;
-      if (
-        openRunsId !== null &&
-        (changedScheduleId === undefined || changedScheduleId === openRunsId)
-      ) {
+      if (openRunsId !== null && (refreshAll || changedIds.has(openRunsId))) {
         void loadRuns(openRunsId).catch(() => undefined);
       }
     }, 120);

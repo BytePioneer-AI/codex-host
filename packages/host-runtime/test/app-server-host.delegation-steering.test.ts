@@ -925,7 +925,7 @@ describe("Delegation steering through CLI and Host", () => {
     }
   });
 
-  it("skips redundant thread/resume when sending to an official Thread already known on this Host", async () => {
+  it("resumes on consecutive sends to an official Thread on this Host", async () => {
     let api: DelegationControlApi | undefined;
     const fixture = createFixture({
       onDelegationApi: (value) => {
@@ -1009,11 +1009,11 @@ describe("Delegation steering through CLI and Host", () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 20));
 
-      // Second send skips redundant thread/resume since the Host already knows the loaded thread.
+      // Second send also re-subscribes via thread/resume before starting the next Turn.
       await expect(
         api.send({ threadId: "open-native-thread", message: "second run" }),
       ).resolves.toMatchObject({ threadId: "open-native-thread", harnessId: "codex" });
-      expect(methods.filter((m) => m === "thread/resume")).toHaveLength(1);
+      expect(methods.filter((m) => m === "thread/resume")).toHaveLength(2);
       expect(methods.filter((m) => m === "turn/start")).toHaveLength(2);
     } finally {
       await stopFixture(fixture);

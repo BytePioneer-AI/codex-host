@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MappingStore } from "@codexhost/mapping-store";
 import {
   SCHEDULES_CREATE_METHOD,
@@ -933,6 +933,119 @@ describe("ScheduleEngine & delivery integration", () => {
         approvalPolicy: "on-request",
       });
     } finally {
+      engine.close();
+      await store.close();
+    }
+  });
+
+  it("finalizes one-shot schedules on busy skip/failure, isolates historical turn results, and keeps mailbox direct delivery private", async () => {
+    const store = await createStore();
+    let nowMs = Date.parse("2026-06-15T10:00:00Z");
+    const deliveredInputs: ThreadSendInput[] = [];
+    let busy = true;
+    const watchService = new DelegationWatchService(
+      {
+        send: async (input) => {
+          if (busy) throw new DelegationControlError("THREAD_BUSY", "busy");
+          deliveredInputs.push(input);
+          return {
+            threadId: input.threadId,
+            turnId: "mailbox-turn-1",
+            harnessId: "codex",
+            status: "running",
+            next: { read: "", wait: "" },
+          };
+        },
+        read: async ({ threadId }) => completedSnapshot(threadId, "prev-turn", "done"),
+      },
+      { pollIntervalMs: 10 },
+    );
+    const engine = new ScheduleEngine({
+      store,
+      now: () => nowMs,
+      pollTurnIntervalMs: 10,
+      sendDirectThread: async () => {
+        if (busy) throw new DelegationControlError("THREAD_BUSY", "busy");
+        return {
+          threadId: "t-hist",
+          turnId: "turn-a",
+          harnessId: "codex",
+          status: "running",
+          next: { read: "", wait: "" },
+        };
+      },
+      mailDirectThread: (input) => watchService.mail(input),
+      startNewThread: async () => {
+        throw new Error("unused");
+      },
+      readThread: async ({ threadId }) => ({
+        threadId,
+        harnessId: "codex",
+        status: "completed",
+        // Latest turn moved on to turn-b with [[NO_REPLY]], while historical turn-a had real output.
+        turn: { turnId: "turn-b", status: "completed" },
+        progress: [],
+        result: { availability: "available", text: "[[NO_REPLY]]" },
+        matchedTurns: [{ turnId: "turn-a", status: "completed", text: "Turn A summary" }],
+      }),
+      postGroupMessage: async () => {
+        throw new Error("unused");
+      },
+    });
+    try {
+      await engine.start();
+
+      // 1. One-shot schedule with busyPolicy: "skip" finalizes to completed instead of staying active with nextRunAt=null
+      const { schedule: onceSkip } = await engine.create({
+        name: "Once Skip",
+        prompt: "ping",
+        trigger: { kind: "once", runAt: nowMs + 60_000, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-busy" },
+        busyPolicy: "skip",
+      });
+      nowMs += 60_000;
+      await engine.tickNow();
+      await engine.waitForIdle();
+      const settledOnce = (await engine.get({ id: onceSkip.id })).schedule!;
+      expect(settledOnce.status).toBe("completed");
+      expect(settledOnce.enabled).toBe(false);
+      expect(settledOnce.lastRunStatus).toBe("skipped_busy");
+
+      // 2. Queued mailbox schedule delivery omits AUTOMATIC_THREAD_DELIVERY and marks scheduleOriginated
+      await engine.create({
+        name: "Private Mail",
+        prompt: "secret report",
+        trigger: { kind: "once", runAt: nowMs + 60_000, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-private" },
+        busyPolicy: "queue",
+      });
+      nowMs += 60_000;
+      await engine.tickNow();
+      await engine.waitForIdle();
+      busy = false;
+      watchService.nudge("t-private");
+      await vi.waitFor(() => expect(deliveredInputs).toHaveLength(1));
+      expect(deliveredInputs[0]![AUTOMATIC_THREAD_DELIVERY]).toBeUndefined();
+      expect(watchService.isScheduleOriginatedTurn("t-private")).toBe(true);
+      watchService.noteThreadTurnCompleted("t-private", "mailbox-turn-1");
+      expect(watchService.isScheduleOriginatedTurn("t-private")).toBe(false);
+
+      // 3. Historical turn-a reads matchedTurns text instead of newer turn-b's [[NO_REPLY]]
+      const { schedule: hist } = await engine.create({
+        name: "Hist Result",
+        prompt: "check",
+        trigger: { kind: "once", runAt: nowMs + 60_000, timezone: "UTC" },
+        target: { kind: "thread", threadId: "t-hist" },
+        silentNoReply: true,
+      });
+      nowMs += 60_000;
+      await engine.tickNow();
+      await engine.waitForIdle();
+      const histRuns = (await engine.listRuns({ scheduleId: hist.id })).runs;
+      expect(histRuns[0]?.status).toBe("completed");
+      expect(histRuns[0]?.summary).toBe("Turn A summary");
+    } finally {
+      watchService.close();
       engine.close();
       await store.close();
     }

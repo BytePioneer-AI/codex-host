@@ -38,6 +38,7 @@ import {
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   previewScheduleRuns,
+  sameNewThreadCreationConfig,
   SCHEDULE_MAX_NAME_LENGTH,
   SCHEDULE_MIN_INTERVAL_MINUTES,
   validateScheduleTrigger,
@@ -172,10 +173,10 @@ function deriveScheduleNameFromPrompt(prompt: string): string {
   return `${chars.slice(0, maxChars - 1).join("")}…`;
 }
 
-function defaultOnceLocal(): string {
+function defaultOnceLocal(timezone?: string): string {
   const target = Date.now() + 30 * 60_000;
   const rounded = Math.ceil(target / 60_000) * 60_000;
-  return toDatetimeLocalValue(rounded);
+  return toDatetimeLocalValue(rounded, timezone);
 }
 
 function createInitialDraft(
@@ -189,6 +190,7 @@ function createInitialDraft(
     const s = request.schedule;
     const t = s.target;
     const tr = s.trigger;
+    const tz = tr.timezone || localTz;
     return {
       name: s.name,
       prompt: s.prompt,
@@ -205,13 +207,13 @@ function createInitialDraft(
       mentionMode: t.kind === "group" ? t.mentionMode : "room_default",
       targetMemberIds: t.kind === "group" ? (t.targetMemberIds ?? []) : [],
       triggerKind: tr.kind,
-      onceLocal: tr.kind === "once" ? toDatetimeLocalValue(tr.runAt) : defaultOnceLocal(),
+      onceLocal: tr.kind === "once" ? toDatetimeLocalValue(tr.runAt, tz) : defaultOnceLocal(tz),
       intervalMinutes: tr.kind === "every" ? String(tr.intervalMinutes) : "30",
       timeHm:
         tr.kind === "daily" || tr.kind === "weekly" ? formatTimeHm(tr.hour, tr.minute) : "09:00",
       weekdays: tr.kind === "weekly" ? [...tr.weekdays] : [1, 2, 3, 4, 5],
       cronExpression: tr.kind === "cron" ? tr.expression : "0 9 * * 1-5",
-      timezone: tr.timezone || localTz,
+      timezone: tz,
       silentNoReply: s.silentNoReply,
     };
   }
@@ -225,6 +227,7 @@ function createInitialDraft(
       : (request?.defaultCwd ?? defaultCwd);
   const resolvedRoomId =
     preset?.kind === "group" && preset.roomId.trim() !== "" ? preset.roomId : firstRoomId;
+  const presetTz = presetTrigger?.timezone || localTz;
   return {
     name: request?.presetName ?? "",
     prompt: request?.presetPrompt ?? "",
@@ -244,8 +247,8 @@ function createInitialDraft(
     triggerKind: presetTrigger?.kind ?? "daily",
     onceLocal:
       presetTrigger?.kind === "once"
-        ? toDatetimeLocalValue(presetTrigger.runAt)
-        : defaultOnceLocal(),
+        ? toDatetimeLocalValue(presetTrigger.runAt, presetTz)
+        : defaultOnceLocal(presetTz),
     intervalMinutes: presetTrigger?.kind === "every" ? String(presetTrigger.intervalMinutes) : "30",
     timeHm:
       presetTrigger?.kind === "daily" || presetTrigger?.kind === "weekly"
@@ -253,7 +256,7 @@ function createInitialDraft(
         : "09:00",
     weekdays: presetTrigger?.kind === "weekly" ? [...presetTrigger.weekdays] : [1, 2, 3, 4, 5],
     cronExpression: presetTrigger?.kind === "cron" ? presetTrigger.expression : "0 9 * * 1-5",
-    timezone: localTz,
+    timezone: presetTz,
     silentNoReply: request?.presetSilentNoReply ?? true,
   };
 }
@@ -267,19 +270,28 @@ function parseHm(value: string): { readonly hour: number; readonly minute: numbe
   return { hour: 9, minute: 0 };
 }
 
-function buildTriggerFromDraft(draft: FormDraft): ScheduleTrigger | null {
+function buildTriggerFromDraft(
+  draft: FormDraft,
+  existingTrigger?: ScheduleTrigger,
+): ScheduleTrigger | null {
   const timezone = draft.timezone.trim() || detectLocalTimezone();
   switch (draft.triggerKind) {
     case "once": {
-      const runAt = parseDatetimeLocalValue(draft.onceLocal);
+      const runAt = parseDatetimeLocalValue(draft.onceLocal, timezone);
       if (runAt === null) return null;
       return { kind: "once", runAt, timezone };
     }
     case "every": {
       const intervalMinutes = Number.parseInt(draft.intervalMinutes.trim(), 10);
+      const safeInterval = Number.isFinite(intervalMinutes) ? intervalMinutes : 0;
+      const anchorAt =
+        existingTrigger?.kind === "every" && existingTrigger.intervalMinutes === safeInterval
+          ? existingTrigger.anchorAt
+          : undefined;
       return {
         kind: "every",
-        intervalMinutes: Number.isFinite(intervalMinutes) ? intervalMinutes : 0,
+        intervalMinutes: safeInterval,
+        ...(anchorAt !== undefined ? { anchorAt } : {}),
         timezone,
       };
     }
@@ -360,6 +372,9 @@ export function ScheduleEditorDrawer({
   );
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const submittingRef = useRef(false);
+  const defaultsRef = useRef({ defaultCwd, defaultHarnessId, firstRoomId });
+  defaultsRef.current = { defaultCwd, defaultHarnessId, firstRoomId };
   const [errorToast, setErrorToast] = useState<{
     readonly id: number;
     readonly message: string;
@@ -376,14 +391,33 @@ export function ScheduleEditorDrawer({
 
   useEffect(() => {
     if (request === null) return;
+    const {
+      defaultCwd: cwdDefault,
+      defaultHarnessId: harnessDefault,
+      firstRoomId: roomDefault,
+    } = defaultsRef.current;
     setLastRequest(request);
-    setDraft(createInitialDraft(request, defaultCwd, defaultHarnessId, firstRoomId));
+    setDraft(createInitialDraft(request, cwdDefault, harnessDefault, roomDefault));
     setErrorToast(null);
     setAdvancedOpen(
       request.mode === "edit" &&
         (!request.schedule.silentNoReply || request.schedule.trigger.timezone !== localTimezone),
     );
-  }, [request, defaultCwd, defaultHarnessId, firstRoomId, localTimezone]);
+  }, [request, localTimezone]);
+
+  // Backfill empty defaults asynchronously without resetting user edits.
+  useEffect(() => {
+    if (request === null) return;
+    setDraft((prev) => {
+      const nextCwd = !prev.cwd && defaultCwd ? defaultCwd : prev.cwd;
+      const nextHarness = !prev.harnessId && defaultHarnessId ? defaultHarnessId : prev.harnessId;
+      const nextRoom = !prev.roomId && firstRoomId ? firstRoomId : prev.roomId;
+      if (nextCwd === prev.cwd && nextHarness === prev.harnessId && nextRoom === prev.roomId) {
+        return prev;
+      }
+      return { ...prev, cwd: nextCwd, harnessId: nextHarness, roomId: nextRoom };
+    });
+  }, [request, defaultCwd, defaultHarnessId, firstRoomId]);
 
   useModalLayer(drawerRef, open && !isMobile, onClose);
 
@@ -406,7 +440,6 @@ export function ScheduleEditorDrawer({
         label: title,
         ...(description ? { description } : {}),
       });
-      if (options.length >= 200) break;
     }
     if (draft.threadId && !options.some((opt) => opt.value === draft.threadId)) {
       const snapshotTitle =
@@ -565,17 +598,16 @@ export function ScheduleEditorDrawer({
 
   const timezoneOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
     const all = buildTimezoneOptions(draft.timezone);
-    const limited = all.slice(0, 80);
-    if (draft.timezone && !limited.includes(draft.timezone)) {
-      limited.unshift(draft.timezone);
-    }
-    return limited.map((tz) => ({ value: tz, label: tz }));
+    return all.map((tz) => ({ value: tz, label: tz }));
   }, [draft.timezone]);
+
+  const existingTrigger =
+    activeRequest?.mode === "edit" ? activeRequest.schedule.trigger : undefined;
 
   // Real-time trigger validation & next 3 runs preview
   const triggerAnalysis = useMemo(() => {
     const nowMs = Date.now();
-    const trigger = buildTriggerFromDraft(draft);
+    const trigger = buildTriggerFromDraft(draft, existingTrigger);
     if (trigger === null) {
       return {
         trigger: null,
@@ -600,7 +632,7 @@ export function ScheduleEditorDrawer({
     }
     const previews = previewScheduleRuns(trigger, nowMs, 3);
     return { trigger, error: null, previews };
-  }, [draft, t]);
+  }, [draft, existingTrigger, t]);
 
   const toggleWeekday = (day: number): void => {
     setDraft((prev) => {
@@ -622,6 +654,7 @@ export function ScheduleEditorDrawer({
 
   const handleSubmit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (submittingRef.current) return;
     setErrorToast(null);
 
     const prompt = draft.prompt.trim();
@@ -660,25 +693,38 @@ export function ScheduleEditorDrawer({
         showErrorToast(t("editor.validation.harnessOrRoleRequired"));
         return;
       }
-      const existingBound =
+      const existingNewTarget =
         activeRequest?.mode === "edit" && activeRequest.schedule.target.kind === "new_thread"
-          ? activeRequest.schedule.target.boundThreadId
+          ? activeRequest.schedule.target
           : undefined;
+      const sessionMode = existingNewTarget?.sessionMode ?? "reuse";
+      const showInSidebar = existingNewTarget?.showInSidebar ?? true;
+      const thinkingOptionId = existingNewTarget?.thinkingOptionId;
       const resolvedModel = safeSelectionKeyToRoleModel(draft.model);
-      target = {
+      const baseNewTarget: Extract<ScheduleTarget, { kind: "new_thread" }> = {
         kind: "new_thread",
-        sessionMode: "reuse",
-        ...(existingBound ? { boundThreadId: existingBound } : {}),
+        sessionMode,
         ...(harnessId ? { harnessId } : {}),
         ...(roleSlug ? { roleSlug } : {}),
         ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
         ...(draft.permissionModeId.trim()
           ? { permissionModeId: draft.permissionModeId.trim() }
           : {}),
         cwd,
         ...(draft.worktree.trim() ? { worktree: draft.worktree.trim() } : {}),
         ...(draft.titlePrefix.trim() ? { titlePrefix: draft.titlePrefix.trim() } : {}),
-        showInSidebar: true,
+        showInSidebar,
+      };
+      const retainBoundThreadId =
+        existingNewTarget?.boundThreadId &&
+        sessionMode === "reuse" &&
+        sameNewThreadCreationConfig(existingNewTarget, baseNewTarget)
+          ? existingNewTarget.boundThreadId
+          : undefined;
+      target = {
+        ...baseNewTarget,
+        ...(retainBoundThreadId ? { boundThreadId: retainBoundThreadId } : {}),
       };
     } else {
       if (!draft.roomId) {
@@ -698,6 +744,7 @@ export function ScheduleEditorDrawer({
       };
     }
 
+    submittingRef.current = true;
     setSaving(true);
     try {
       const saved =
@@ -708,7 +755,7 @@ export function ScheduleEditorDrawer({
               prompt,
               trigger: triggerAnalysis.trigger,
               target,
-              busyPolicy: "queue",
+              busyPolicy: activeRequest.schedule.busyPolicy,
               silentNoReply: draft.silentNoReply,
             })
           : await schedulesStore.create({
@@ -724,6 +771,7 @@ export function ScheduleEditorDrawer({
     } catch (error: unknown) {
       showErrorToast(error instanceof Error ? error.message : String(error));
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -740,6 +788,7 @@ export function ScheduleEditorDrawer({
         if (ime.isComposing(event)) return;
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
+          if (saving || submittingRef.current) return;
           event.currentTarget.requestSubmit();
         }
       }}

@@ -98,7 +98,6 @@ import type { TurnNotificationClassification } from "./client-channel-events.js"
 import {
   canAutoInitGitDirectory,
   inspectGitWorkingTree,
-  isLinkedGitWorktreeOf,
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
@@ -150,6 +149,7 @@ import {
   preferWake,
   retainWakes,
   wakeMessages,
+  wakeTriggers,
   recordWakeDelivery,
   type Wake,
 } from "./group-wakes.js";
@@ -298,6 +298,7 @@ interface Flight {
   cliPostedContents: string[];
   cliAwakenedMemberIds: Set<string>;
   isPrivate?: boolean;
+  scheduleOriginated?: boolean;
 }
 interface StickyReplyTarget {
   readonly roomId: string;
@@ -3652,6 +3653,11 @@ export class GroupRoomHost {
     });
   }
 
+  /** True while a schedule-originated Group Chat Turn is currently running on `threadId`. */
+  isScheduleOriginatedTurn(threadId: string): boolean {
+    return Boolean(this.#flights.get(threadId)?.scheduleOriginated);
+  }
+
   postScheduledMessage(input: PostScheduledGroupMessageInput) {
     return this.#lock(input.roomId, async () => {
       const room = await this.options.store.getGroupRoom(input.roomId);
@@ -4047,6 +4053,8 @@ export class GroupRoomHost {
         matchingFlight.cliAwakenedMemberIds.add(member.memberId);
       }
     }
+    const scheduleOriginated =
+      publishOptions?.schedule !== undefined || Boolean(matchingFlight?.scheduleOriginated);
     const steerResults: Array<{ memberId: string; status: GroupSteerStatus }> = [];
     for (const member of targets) {
       const wake: Wake = {
@@ -4059,6 +4067,7 @@ export class GroupRoomHost {
         relayGeneration,
         triggerSeq: message.seq,
         ...(isPrivateUserMessage ? { private: true } : {}),
+        ...(scheduleOriginated ? { scheduleOriginated: true } : {}),
       };
       if (steerIds.has(member.memberId)) {
         const extra = isAgentSender && maxAgentHops > 0 && !needsWake(member);
@@ -4419,6 +4428,15 @@ export class GroupRoomHost {
       let claimed = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const startedWallMs = this.#nowMs();
+      let wakeIsScheduleOriginated = Boolean(wake.scheduleOriginated);
+      if (!wakeIsScheduleOriginated) {
+        for (const trigger of wakeTriggers(wake)) {
+          if (trigger.scheduleOriginated) {
+            wakeIsScheduleOriginated = true;
+            break;
+          }
+        }
+      }
       const flight: Flight = {
         wake: { ...wake },
         bindingGeneration: prepared.bindingGeneration,
@@ -4430,6 +4448,7 @@ export class GroupRoomHost {
         cliPostedContents: [],
         cliAwakenedMemberIds: new Set(),
         ...(prepared.isPrivate ? { isPrivate: true } : {}),
+        ...(wakeIsScheduleOriginated ? { scheduleOriginated: true } : {}),
       };
       this.#flights.set(threadId, flight);
       const claimWake = () => {

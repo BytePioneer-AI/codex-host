@@ -20,6 +20,7 @@ export interface Wake {
   /** Selected for independent delivery ahead of the ordinary unread batch. */
   priority?: boolean;
   private?: boolean | undefined;
+  scheduleOriginated?: boolean | undefined;
 }
 
 export function preferWake(candidate: Wake, existing: Wake): boolean {

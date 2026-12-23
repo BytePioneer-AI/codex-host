@@ -3,12 +3,15 @@ import {
   SCHEDULE_MAX_PROMPT_BYTES,
   computeNextScheduleRunAt,
   formatScheduleDeliveryMessage,
+  formatZonedDatetimeLocal,
   groupMessageSchema,
   isScheduleNoReply,
   isValidIanaTimezone,
   parseCronExpression,
   parseScheduleDeliveryMessage,
+  parseZonedIsoTimestamp,
   previewScheduleRuns,
+  sameNewThreadCreationConfig,
   scheduleRecordSchema,
   validateScheduleTrigger,
   type ScheduleTrigger,
@@ -150,6 +153,35 @@ describe("schedules-pure time engine & contracts", () => {
     expect(
       validateScheduleTrigger({ kind: "cron", expression: "@hourly", timezone: "UTC" }, now).ok,
     ).toBe(true);
+
+    // Prototype property names must never throw TypeError when looked up in CRON_MACROS
+    expect(parseCronExpression("constructor")).toBeNull();
+    expect(parseCronExpression("__proto__")).toBeNull();
+    expect(
+      validateScheduleTrigger({ kind: "cron", expression: "constructor", timezone: "UTC" }, now).ok,
+    ).toBe(false);
+
+    // DST spring-forward gap: after 02:00 runs at 07:00Z (local 03:00), 02:30 (07:30Z) must not be skipped
+    expect(
+      computeNextScheduleRunAt(
+        { kind: "cron", expression: "0,30 2 * * *", timezone: "America/New_York" },
+        Date.parse("2026-03-08T07:00:00Z"),
+      ),
+    ).toBe(Date.parse("2026-03-08T07:30:00Z"));
+
+    // Offset-less ISO timestamps honor the explicit IANA timezone
+    expect(parseZonedIsoTimestamp("2026-12-25T09:00:00", "Asia/Shanghai")).toBe(
+      Date.parse("2026-12-25T01:00:00Z"),
+    );
+    expect(formatZonedDatetimeLocal(Date.parse("2026-12-25T01:00:00Z"), "Asia/Shanghai")).toBe(
+      "2026-12-25T09:00",
+    );
+    expect(
+      sameNewThreadCreationConfig(
+        { kind: "new_thread", sessionMode: "reuse", harnessId: "codex", cwd: "/a" },
+        { kind: "new_thread", sessionMode: "reuse", harnessId: "codex", cwd: "/b" },
+      ),
+    ).toBe(false);
   });
 
   it("jumps directly across multi-year offline gaps without stalling", () => {

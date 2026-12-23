@@ -342,6 +342,15 @@ describe("WebSchedules Peer Hub aggregation", () => {
         mentionMode: "room_default",
       });
 
+      // update rejecting local thread target on a remote schedule (never attribute local target to remote host)
+      const crossHostUpdate = await rpc.dispatch(SCHEDULES_UPDATE_METHOD, {
+        args: {
+          id: projectedId,
+          target: { kind: "thread", threadId: "local-native-thread" },
+        },
+      });
+      assert.equal(crossHostUpdate.ok, false);
+
       // get, update, pause, resume, run-now, runs/list, reset-binding, delete
       assert.equal(
         (await rpc.dispatch(SCHEDULES_GET_METHOD, { args: { id: projectedId } })).ok,
@@ -503,7 +512,7 @@ describe("WebSchedules Peer Hub aggregation", () => {
     assert.deepEqual(stateVectorKeysForRpcMutation(SCHEDULES_LIST_METHOD), []);
     assert.deepEqual(stateVectorKeysForRpcMutation(SCHEDULES_RUNS_LIST_METHOD), []);
 
-    // 4. ChThreadView preserves showInSidebar and scheduleRef in sessionListMetadata
+    // 4. ChThreadView preserves showInSidebar and scheduleRef (including composite remote scheduleId)
     const view = new ChThreadView(
       {
         id: "sched-thread-1",
@@ -525,6 +534,39 @@ describe("WebSchedules Peer Hub aggregation", () => {
       lastPromptAt: 1_000_000,
       showInSidebar: false,
       scheduleRef: { scheduleId: LOCAL_SCHED_ID, runId: "run-9", runNumber: 3 },
+    });
+
+    const remoteView = new ChThreadView(
+      {
+        id: "sched-thread-remote-1",
+        cwd: "/workspace/repo",
+        modelProvider: "codexhost",
+        createdAt: 1000,
+        updatedAt: 1000,
+        status: { type: "idle" },
+        turns: [],
+        showInSidebar: false,
+        scheduleRef: { scheduleId: REMOTE_SCHED_ID, runId: "run-9", runNumber: 3 },
+      },
+      "pi",
+      () => {},
+      0,
+      0,
+      () => false,
+      (content) => content,
+      () => undefined,
+      { remoteHostId: PEER_HOST_ID },
+    );
+    remoteView.update(remoteView.thread);
+    assert.deepEqual(remoteView.log.projections.sessionListMetadata, {
+      blank: true,
+      lastPromptAt: 1_000_000,
+      showInSidebar: false,
+      scheduleRef: {
+        scheduleId: remoteScheduleId(PEER_HOST_ID, REMOTE_SCHED_ID),
+        runId: "run-9",
+        runNumber: 3,
+      },
     });
   });
 });

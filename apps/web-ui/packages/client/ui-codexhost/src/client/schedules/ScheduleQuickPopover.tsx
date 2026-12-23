@@ -66,6 +66,7 @@ export function ScheduleQuickPopover({
   t,
 }: ScheduleQuickPopoverProps): ReactNode {
   const [open, setOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const isMobile = useIsMobileViewport();
   const portalContainer = usePortalContainer();
   const anchorRef = useRef<HTMLButtonElement | null>(null);
@@ -78,6 +79,7 @@ export function ScheduleQuickPopover({
 
   useEffect(() => {
     if (open) {
+      setActionError(null);
       void schedulesStore.ensureLoaded().catch(() => undefined);
     }
   }, [open, schedulesStore]);
@@ -124,13 +126,19 @@ export function ScheduleQuickPopover({
   const newLabel = scope === "session" ? t("quick.newSession") : t("quick.newGroup");
 
   const handleToggle = (schedule: ScheduleRecord, nextEnabled: boolean): void => {
+    setActionError(null);
     void (
       nextEnabled ? schedulesStore.resume(schedule.id) : schedulesStore.pause(schedule.id)
-    ).catch(() => undefined);
+    ).catch((error: unknown) => {
+      setActionError(error instanceof Error ? error.message : String(error));
+    });
   };
 
   const handleRunNow = (schedule: ScheduleRecord): void => {
-    void schedulesStore.runNow(schedule.id).catch(() => undefined);
+    setActionError(null);
+    void schedulesStore.runNow(schedule.id).catch((error: unknown) => {
+      setActionError(error instanceof Error ? error.message : String(error));
+    });
   };
 
   const handleCreate = (): void => {
@@ -148,6 +156,11 @@ export function ScheduleQuickPopover({
 
   const renderBody = (): ReactNode => (
     <div className={css.panel}>
+      {actionError !== null && (
+        <div className={css.errorBanner} role="alert">
+          {actionError}
+        </div>
+      )}
       {state.status === "unsupported" ? (
         <p className={css.emptyText}>{t("quick.unsupported")}</p>
       ) : schedules.length === 0 ? (

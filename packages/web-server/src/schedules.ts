@@ -341,7 +341,10 @@ export class WebSchedules {
           resolvedHostId: identity.hostId,
         };
       }
-      return { target, resolvedHostId: expectedHostId };
+      if (expectedHostId !== undefined) {
+        throw new RpcError("schedules/invalid", "Target Thread host does not match Schedule host.");
+      }
+      return { target, resolvedHostId: undefined };
     }
     if (target.kind === "group" && typeof target.roomId === "string") {
       const identity = remoteGroupRoomIdentity(target.roomId);
@@ -357,7 +360,13 @@ export class WebSchedules {
           resolvedHostId: identity.hostId,
         };
       }
-      return { target, resolvedHostId: expectedHostId };
+      if (expectedHostId !== undefined) {
+        throw new RpcError(
+          "schedules/invalid",
+          "Target Group Room host does not match Schedule host.",
+        );
+      }
+      return { target, resolvedHostId: undefined };
     }
     if (target.kind === "new_thread" && typeof target.boundThreadId === "string") {
       const identity =
@@ -374,6 +383,10 @@ export class WebSchedules {
           resolvedHostId: identity.hostId,
         };
       }
+      if (expectedHostId !== undefined) {
+        throw new RpcError("schedules/invalid", "Bound Thread host does not match Schedule host.");
+      }
+      return { target, resolvedHostId: undefined };
     }
     return { target, resolvedHostId: expectedHostId };
   }

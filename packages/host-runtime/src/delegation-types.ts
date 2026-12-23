@@ -134,8 +134,13 @@ export interface DelegationThreadSnapshot {
     text?: string;
     message?: string;
   };
-  /** Status of the requested historical Turns in the same read as the current Turn. */
-  matchedTurns?: { turnId: string; status: DelegationThreadStatus }[];
+  /** Status (and final text/error) of requested historical Turns in the same read as the current Turn. */
+  matchedTurns?: {
+    turnId: string;
+    status: DelegationThreadStatus;
+    text?: string;
+    errorMessage?: string;
+  }[];
   turns?: DelegationMessageTurn[];
   totalTurns?: number;
   /** Inclusive absolute Turn numbers; null when the range contains no Turns. */
@@ -282,6 +287,10 @@ export interface ThreadMailInput {
   message: string;
   /** Optional deduplication key; pending undelivered mailbox entries with the same key coalesce in place. */
   dedupeKey?: string;
+  /** Deliver as a direct 1:1 send (detaching sticky group reply) rather than an automatic watch notification. */
+  directDelivery?: true;
+  /** Mark the delivered Turn as schedule-originated so it cannot recursively mutate schedules. */
+  scheduleOriginated?: true;
   /** Watch the Turn that delivers this message, notifying this Thread or client. */
   watch?: { notifyThreadId: string; timeoutMs: number };
 }

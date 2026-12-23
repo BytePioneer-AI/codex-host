@@ -202,89 +202,104 @@ export function ScheduleRunsDrawer({
 
     const tz = activeSchedule.trigger.timezone;
     return (
-      <ol className={css.timeline} data-schedule-runs-list="">
-        {runs.map((run) => {
-          const durationMs =
-            run.finishedAt !== undefined && run.finishedAt >= run.startedAt
-              ? run.finishedAt - run.startedAt
-              : undefined;
-          const hasThread = Boolean(run.deliveryRef?.threadId);
-          const hasRoom = Boolean(run.deliveryRef?.roomId);
-          const clickable = hasThread || hasRoom;
-          const jumpLabel = hasThread
-            ? t("runs.openThread")
-            : hasRoom
-              ? t("runs.openGroup")
-              : undefined;
+      <>
+        {error !== null && (
+          <div className={css.refreshErrorBanner} role="alert">
+            <span className={css.refreshErrorText}>{t("runs.error", { message: error })}</span>
+            <Button
+              variant="outline"
+              onClick={() => {
+                void schedulesStore.loadRuns(activeSchedule.id).catch(() => undefined);
+              }}
+            >
+              {t("page.error.retry")}
+            </Button>
+          </div>
+        )}
+        <ol className={css.timeline} data-schedule-runs-list="">
+          {runs.map((run) => {
+            const durationMs =
+              run.finishedAt !== undefined && run.finishedAt >= run.startedAt
+                ? run.finishedAt - run.startedAt
+                : undefined;
+            const hasThread = Boolean(run.deliveryRef?.threadId);
+            const hasRoom = Boolean(run.deliveryRef?.roomId);
+            const clickable = hasThread || hasRoom;
+            const jumpLabel = hasThread
+              ? t("runs.openThread")
+              : hasRoom
+                ? t("runs.openGroup")
+                : undefined;
 
-          const body = (
-            <>
-              <div className={css.rowHeader}>
-                <span className={css.runNumber}>#{String(run.runNumber)}</span>
-                <Tag tone={runStatusTone(run.status)}>{t(runStatusLocaleKey(run.status))}</Tag>
-                {run.occurrenceCount !== undefined && run.occurrenceCount > 1 && (
-                  <span className={css.coalescedBadge}>
-                    {t("runs.coalesced", { count: String(run.occurrenceCount) })}
+            const body = (
+              <>
+                <div className={css.rowHeader}>
+                  <span className={css.runNumber}>#{String(run.runNumber)}</span>
+                  <Tag tone={runStatusTone(run.status)}>{t(runStatusLocaleKey(run.status))}</Tag>
+                  {run.occurrenceCount !== undefined && run.occurrenceCount > 1 && (
+                    <span className={css.coalescedBadge}>
+                      {t("runs.coalesced", { count: String(run.occurrenceCount) })}
+                    </span>
+                  )}
+                  <span className={css.triggerBadge}>
+                    {run.triggerKind === "manual" ? t("runs.manual") : t("runs.scheduled")}
                   </span>
-                )}
-                <span className={css.triggerBadge}>
-                  {run.triggerKind === "manual" ? t("runs.manual") : t("runs.scheduled")}
-                </span>
-                {clickable && (
-                  <span className={css.jumpHint}>
-                    <span>{jumpLabel}</span>
-                    <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+                  {clickable && (
+                    <span className={css.jumpHint}>
+                      <span>{jumpLabel}</span>
+                      <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+                    </span>
+                  )}
+                </div>
+                <div className={css.metaRow}>
+                  <span className={css.timestamp}>
+                    {formatScheduleTimestamp(run.startedAt, { timezone: tz, locale })}
                   </span>
-                )}
-              </div>
-              <div className={css.metaRow}>
-                <span className={css.timestamp}>
-                  {formatScheduleTimestamp(run.startedAt, { timezone: tz, locale })}
-                </span>
-                {durationMs !== undefined && (
-                  <span className={css.duration}>
-                    {t("runs.duration", { duration: formatScheduleDuration(durationMs) })}
-                  </span>
-                )}
-              </div>
-              {run.summary && <p className={css.summary}>{run.summary}</p>}
-              {run.error && <p className={css.errorText}>{run.error}</p>}
-            </>
-          );
+                  {durationMs !== undefined && (
+                    <span className={css.duration}>
+                      {t("runs.duration", { duration: formatScheduleDuration(durationMs) })}
+                    </span>
+                  )}
+                </div>
+                {run.summary && <p className={css.summary}>{run.summary}</p>}
+                {run.error && <p className={css.errorText}>{run.error}</p>}
+              </>
+            );
 
-          return (
-            <li key={run.runId} className={css.timelineItem} data-run-status={run.status}>
-              <span
-                className={clsx(
-                  css.nodeDot,
-                  (run.status === "completed" || run.status === "completed_silent") &&
-                    css.nodeDotSuccess,
-                  (run.status === "failed" || run.status === "interrupted") && css.nodeDotDanger,
-                  (run.status === "running" || run.status === "queued") && css.nodeDotInfo,
-                  (run.status === "skipped_missed" ||
-                    run.status === "skipped_busy" ||
-                    run.status === "skipped_target_gone") &&
-                    css.nodeDotWarn,
-                )}
-                aria-hidden="true"
-              >
-                <RunStatusIcon status={run.status} />
-              </span>
-              {clickable ? (
-                <button
-                  type="button"
-                  className={clsx(css.card, css.cardClickable)}
-                  onClick={() => handleJump(run)}
+            return (
+              <li key={run.runId} className={css.timelineItem} data-run-status={run.status}>
+                <span
+                  className={clsx(
+                    css.nodeDot,
+                    (run.status === "completed" || run.status === "completed_silent") &&
+                      css.nodeDotSuccess,
+                    (run.status === "failed" || run.status === "interrupted") && css.nodeDotDanger,
+                    (run.status === "running" || run.status === "queued") && css.nodeDotInfo,
+                    (run.status === "skipped_missed" ||
+                      run.status === "skipped_busy" ||
+                      run.status === "skipped_target_gone") &&
+                      css.nodeDotWarn,
+                  )}
+                  aria-hidden="true"
                 >
-                  {body}
-                </button>
-              ) : (
-                <div className={css.card}>{body}</div>
-              )}
-            </li>
-          );
-        })}
-      </ol>
+                  <RunStatusIcon status={run.status} />
+                </span>
+                {clickable ? (
+                  <button
+                    type="button"
+                    className={clsx(css.card, css.cardClickable)}
+                    onClick={() => handleJump(run)}
+                  >
+                    {body}
+                  </button>
+                ) : (
+                  <div className={css.card}>{body}</div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </>
     );
   };
 

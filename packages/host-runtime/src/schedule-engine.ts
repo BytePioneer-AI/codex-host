@@ -11,10 +11,10 @@ import {
   formatScheduleDeliveryMessage,
   harnessThinkingOptionIdSchema,
   isScheduleNoReply,
+  sameNewThreadCreationConfig,
   scheduleUtf8ByteLength,
   validateScheduleTrigger,
   type GroupMessage,
-  type ScheduleDeliveryRef,
   type ScheduleRecord,
   type ScheduleRunRecord,
   type ScheduleRunStatus,
@@ -182,6 +182,7 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
 interface SlotHandle {
   readonly holding: boolean;
   release(): void;
+  reclaim(): void;
 }
 
 /**
@@ -202,6 +203,7 @@ export class ScheduleEngine {
   readonly #inFlightRuns = new Set<Promise<void>>();
   readonly #scheduleOriginatedThreads = new Map<string, number>();
   readonly #hiddenSidebarThreadIds = new Set<string>();
+  readonly #changedListeners = new Set<(scheduleId?: string) => void>();
 
   readonly #abortController = new AbortController();
   #slotWaiters: Array<() => void> = [];
@@ -243,6 +245,14 @@ export class ScheduleEngine {
     return this.#hiddenSidebarThreadIds.has(threadId);
   }
 
+  /** Subscribe to schedule change notifications (used by secondary Remote Control sessions sharing this engine). */
+  subscribeChanged(listener: (scheduleId?: string) => void): () => void {
+    this.#changedListeners.add(listener);
+    return () => {
+      this.#changedListeners.delete(listener);
+    };
+  }
+
   async start(): Promise<void> {
     if (this.#started || this.#closed) return;
     this.#started = true;
@@ -255,10 +265,18 @@ export class ScheduleEngine {
     const records = await this.#options.store.listSchedules();
     for (const record of records) {
       let current = record;
-      if (interruptedIds.has(record.id) && record.lastRunStatus === "running") {
+      const wasActiveInterrupted =
+        interruptedIds.has(record.id) &&
+        (record.lastRunStatus === "running" || record.lastRunStatus === "queued");
+      const stuckDispatchedOnce =
+        record.trigger.kind === "once" && record.status === "active" && record.nextRunAt === null;
+      if (wasActiveInterrupted || stuckDispatchedOnce) {
         current = await this.#options.store.saveSchedule({
           ...record,
-          lastRunStatus: "interrupted",
+          ...(wasActiveInterrupted ? { lastRunStatus: "interrupted" as const } : {}),
+          ...(stuckDispatchedOnce
+            ? { status: "completed" as const, enabled: false, nextRunAt: null }
+            : {}),
           updatedAt: nowMs,
         });
       }
@@ -287,6 +305,7 @@ export class ScheduleEngine {
     }
     this.#abortController.abort();
     this.#scheduleOriginatedThreads.clear();
+    this.#changedListeners.clear();
     const waiters = this.#slotWaiters;
     this.#slotWaiters = [];
     for (const wake of waiters) wake();
@@ -425,12 +444,25 @@ export class ScheduleEngine {
           ? undefined
           : params.maxRuns;
 
+    let nextTarget: ScheduleTarget = params.target ?? current.target;
+    if (
+      params.target?.kind === "new_thread" &&
+      current.target.kind === "new_thread" &&
+      params.target.boundThreadId !== undefined &&
+      params.target.boundThreadId === current.target.boundThreadId &&
+      !sameNewThreadCreationConfig(current.target, params.target)
+    ) {
+      const { boundThreadId: _staleBound, ...restTarget } = params.target;
+      void _staleBound;
+      nextTarget = restTarget;
+    }
+
     const updated: ScheduleRecord = {
       ...current,
       name: params.name !== undefined ? params.name.trim() : current.name,
       prompt,
       trigger,
-      target: params.target ?? current.target,
+      target: nextTarget,
       enabled,
       status: nextStatus,
       busyPolicy: params.busyPolicy ?? current.busyPolicy,
@@ -741,6 +773,11 @@ export class ScheduleEngine {
         const next = this.#slotWaiters.shift();
         if (next) next();
       },
+      reclaim: () => {
+        if (held || this.#closed) return;
+        held = true;
+        this.#occupiedSlots += 1;
+      },
     };
   }
 
@@ -864,6 +901,8 @@ export class ScheduleEngine {
               message,
               callerThreadId: SCHEDULE_CLIENT_ORIGIN,
               dedupeKey: `schedule:${schedule.id}`,
+              directDelivery: true,
+              scheduleOriginated: true,
             });
             if (mailed.delivery === "mailbox") {
               const nowMs = this.#now();
@@ -995,7 +1034,13 @@ export class ScheduleEngine {
     try {
       if (target.sessionMode === "reuse") {
         const latest = this.#schedules.get(schedule.id);
-        if (latest && latest.target.kind === "new_thread") {
+        if (
+          latest &&
+          latest.target.kind === "new_thread" &&
+          latest.target.sessionMode === "reuse" &&
+          latest.target.boundThreadId === undefined &&
+          sameNewThreadCreationConfig(latest.target, target)
+        ) {
           await this.#persistSchedule({
             ...latest,
             target: { ...latest.target, boundThreadId: started.threadId },
@@ -1051,10 +1096,23 @@ export class ScheduleEngine {
         finishedAt,
         error: outcome.error ?? "Turn was interrupted",
       });
-      await this.#updateScheduleStatusOnly(schedule.id, {
-        lastRunAt: finishedAt,
-        lastRunStatus: "interrupted",
-      });
+      const current = this.#schedules.get(schedule.id);
+      if (current) {
+        const finalizeOnce =
+          current.trigger.kind === "once" &&
+          initialRun.triggerKind === "scheduled" &&
+          current.status === "active";
+        await this.#persistSchedule({
+          ...current,
+          ...(finalizeOnce
+            ? { status: "completed" as const, enabled: false, nextRunAt: null }
+            : {}),
+          lastRunAt: finishedAt,
+          lastRunStatus: "interrupted",
+          updatedAt: finishedAt,
+        });
+        this.#emitChanged(schedule.id);
+      }
       return;
     }
     if (outcome.targetGone) {
@@ -1079,7 +1137,8 @@ export class ScheduleEngine {
     readonly targetGone?: boolean;
   }> {
     while (!this.#closed && !this.#abortController.signal.aborted) {
-      if (this.#options.isThreadWaiting?.(threadId)) {
+      let waiting = Boolean(this.#options.isThreadWaiting?.(threadId));
+      if (waiting) {
         slot.release();
       }
       let snapshot: DelegationThreadSnapshot;
@@ -1095,8 +1154,11 @@ export class ScheduleEngine {
         }
         return { status: "failed", text: "", error: errorMessage(error) };
       }
-      if ((snapshot.pendingQuestions?.length ?? 0) > 0) {
+      waiting = waiting || (snapshot.pendingQuestions?.length ?? 0) > 0;
+      if (waiting) {
         slot.release();
+      } else if (!slot.holding) {
+        slot.reclaim();
       }
       const matched = snapshot.matchedTurns?.find((t) => t.turnId === turnId);
       const turnStatus =
@@ -1104,12 +1166,19 @@ export class ScheduleEngine {
         (snapshot.turn?.turnId === turnId ? snapshot.turn.status : snapshot.status);
 
       if (turnStatus === "completed" || turnStatus === "failed" || turnStatus === "interrupted") {
+        const isLatestTurn = snapshot.turn === null || snapshot.turn.turnId === turnId;
+        const text =
+          matched && (!isLatestTurn || matched.text !== undefined)
+            ? (matched.text ?? "")
+            : (snapshot.result?.text ?? "");
+        const errorText =
+          matched && (!isLatestTurn || matched.errorMessage !== undefined)
+            ? (matched.errorMessage ?? "Scheduled turn failed")
+            : (snapshot.result?.message ?? "Scheduled turn failed");
         return {
           status: turnStatus,
-          text: snapshot.result?.text ?? "",
-          ...(turnStatus === "failed"
-            ? { error: snapshot.result?.message ?? "Scheduled turn failed" }
-            : {}),
+          text,
+          ...(turnStatus === "failed" ? { error: errorText } : {}),
         };
       }
       await abortableDelay(this.#pollTurnIntervalMs, this.#abortController.signal);
@@ -1161,6 +1230,11 @@ export class ScheduleEngine {
     if (!current) return;
     const consecutiveFailures = current.consecutiveFailures + 1;
     const tripped = consecutiveFailures >= SCHEDULE_MAX_CONSECUTIVE_FAILURES;
+    const finalizeOnce =
+      !tripped &&
+      current.trigger.kind === "once" &&
+      run.triggerKind === "scheduled" &&
+      current.status === "active";
     const updated: ScheduleRecord = {
       ...current,
       consecutiveFailures,
@@ -1171,7 +1245,9 @@ export class ScheduleEngine {
             autoPauseReason: `Auto-paused after ${SCHEDULE_MAX_CONSECUTIVE_FAILURES} consecutive failures: ${errorText}`,
             nextRunAt: null,
           }
-        : {}),
+        : finalizeOnce
+          ? { status: "completed" as const, enabled: false, nextRunAt: null }
+          : {}),
       lastRunAt: finishedAt,
       lastRunStatus: "failed",
       updatedAt: finishedAt,
@@ -1194,10 +1270,20 @@ export class ScheduleEngine {
       deliveryRef: { threadId },
       summary: "Skipped because target thread is busy",
     });
-    await this.#updateScheduleStatusOnly(scheduleId, {
+    const current = this.#schedules.get(scheduleId);
+    if (!current) return;
+    const finalizeOnce =
+      current.trigger.kind === "once" &&
+      initialRun.triggerKind === "scheduled" &&
+      current.status === "active";
+    await this.#persistSchedule({
+      ...current,
+      ...(finalizeOnce ? { status: "completed" as const, enabled: false, nextRunAt: null } : {}),
       lastRunAt: finishedAt,
       lastRunStatus: "skipped_busy",
+      updatedAt: finishedAt,
     });
+    this.#emitChanged(scheduleId);
   }
 
   async #finishRunTargetGone(
@@ -1390,5 +1476,12 @@ export class ScheduleEngine {
 
   #emitChanged(scheduleId?: string): void {
     this.#options.changed?.(scheduleId);
+    for (const listener of this.#changedListeners) {
+      try {
+        listener(scheduleId);
+      } catch (error) {
+        this.#options.diagnose?.(error);
+      }
+    }
   }
 }

@@ -198,7 +198,7 @@ import {
   ensureOfficialThreadSubscribedForSend,
   officialDelegationPermissionSettings,
 } from "./schedule-host-bridge.js";
-import { handleScheduleRequest, isScheduleMethod } from "./schedule-requests.js";
+import { handleScheduleRequest } from "./schedule-requests.js";
 import { handleSharedHostNotification } from "./shared-host-notifications.js";
 import {
   createCachedMemberHarnessInspector,
@@ -770,6 +770,8 @@ export interface AppServerHostOptions {
   mappingStore?: ExternalThreadStore;
   /** Remote Control connections write to the primary Host's room files in the same process. */
   remoteControlGroupRooms?: { locks: Map<string, Promise<unknown>>; primary: boolean };
+  /** Shared schedule engine owned by the primary Remote Control Host in the same process. */
+  sharedSchedules?: ScheduleEngine;
   /** Defaults to true. A listener that shares one store across sessions owns closing it. */
   closeMappingStoreOnExit?: boolean;
   /** Optional override for the loopback remote group-member bridge (defaults to auto-discovery). */
@@ -809,7 +811,12 @@ export interface AppServerHostOptions {
   webOpener?: HostWebOpener;
   desktopShellOpener?: HostDesktopShellOpener;
   watchRebindRegistry?: Pick<DelegationControlRegistry, "beginWatchRebind"> &
-    Partial<Pick<DelegationControlRegistry, "mail">>;
+    Partial<
+      Pick<
+        DelegationControlRegistry,
+        "mail" | "isScheduleOriginatedTurn" | "noteThreadTurnCompleted"
+      >
+    >;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
   /** Shared by all Hosts of one runtime; defaults to the bundled snapshot only. */
   modelPrices?: ModelPriceCatalog;
@@ -1485,6 +1492,8 @@ export class AppServerHost {
   #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
   readonly #schedules: ScheduleEngine;
+  readonly #ownsSchedules: boolean;
+  readonly #closeSchedules: () => void;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
@@ -2253,10 +2262,12 @@ export class AppServerHost {
       },
       diagnose: (error) => this.#diagnose(error),
     });
-    this.#schedules = createHostScheduleEngine({
+    const scheduleBinding = createHostScheduleEngine({
+      sharedSchedules: options.sharedSchedules,
       repository: this.#repository,
       delegationCoordinator: this.#delegationCoordinator,
       groups: this.#groups,
+      waitForPlugins: () => this.#waitForPlugins(),
       ...(options.watchRebindRegistry?.mail
         ? { mailDirectThread: (mailInput) => options.watchRebindRegistry!.mail!(mailInput) }
         : {}),
@@ -2265,6 +2276,9 @@ export class AppServerHost {
       writeNotification: (message) => this.#writer.json(message),
       diagnose: (error) => this.#diagnose(error),
     });
+    this.#schedules = scheduleBinding.engine;
+    this.#ownsSchedules = scheduleBinding.owns;
+    this.#closeSchedules = scheduleBinding.close;
     let suppressDelegationNotification: DelegationTurnNotificationFilter | undefined;
     this.clientEvents.setTurnNotificationClassifier((threadId, turnId, status) => {
       const group = this.#groups.classifyTurnNotification(threadId, turnId);
@@ -2280,7 +2294,8 @@ export class AppServerHost {
       ? () => undefined
       : (() => {
           const unsubscribeTurnCompleted = owner.onTurnCompleted((id, turn) => {
-            if (typeof turn.id === "string" && turn.id.length > 0)
+            if (typeof turn.id === "string" && turn.id.length > 0) {
+              this.#options.watchRebindRegistry?.noteThreadTurnCompleted?.(id, turn.id);
               this.#groups.turnCompleted(
                 id,
                 turn.id,
@@ -2294,6 +2309,7 @@ export class AppServerHost {
                   ),
                 extractGroupTurnCompletion(turn),
               );
+            }
           });
           // Same-owner fallback: observe Desktop-forwarded official requests directly at the
           // OfficialRuntimeOwner send boundary so direct inputs and interrupts stay isolated
@@ -2396,6 +2412,7 @@ export class AppServerHost {
                   [...this.#activeOfficialTurns.keys()].filter((id) =>
                     this.#hasLiveActiveOfficialTurn(id),
                   ),
+                isScheduleOriginatedTurn: (threadId) => this.isScheduleOriginatedTurn(threadId),
               }),
             }
           : {}),
@@ -2518,6 +2535,7 @@ export class AppServerHost {
         const nativeTurnRef = thread.record.turnMappings.find(
           (mapping) => mapping.hostTurnId === turnId,
         )?.nativeTurnRef;
+        this.#options.watchRebindRegistry?.noteThreadTurnCompleted?.(thread.id, turn.id);
         this.#groups.turnCompleted(
           thread.id,
           turn.id,
@@ -2846,9 +2864,18 @@ export class AppServerHost {
     this.#remoteGroupMembers.observeRemotePeerEvent(parsed.data);
   }
 
+  /** Primary schedule engine owned (or shared) by this Host. */
+  get schedules(): ScheduleEngine {
+    return this.#schedules;
+  }
+
   /** True while a schedule-originated Turn is executing on `threadId`. */
   isScheduleOriginatedTurn(threadId: string): boolean {
-    return this.#schedules.isScheduleOriginatedTurn(threadId);
+    return (
+      this.#schedules.isScheduleOriginatedTurn(threadId) ||
+      this.#groups.isScheduleOriginatedTurn(threadId) ||
+      Boolean(this.#options.watchRebindRegistry?.isScheduleOriginatedTurn?.(threadId))
+    );
   }
 
   #isLocalThreadBlocked(id: string): boolean {
@@ -2863,7 +2890,7 @@ export class AppServerHost {
 
   async #closeOfficialRuntime(): Promise<void> {
     this.#remoteGroupMembers.close();
-    this.#schedules.close();
+    this.#closeSchedules();
     this.#groups.close();
     this.#unsubscribeGroupTurns();
     this.#unsubscribeRoleLookup?.();
@@ -3263,6 +3290,9 @@ export class AppServerHost {
           .catch((closeError: unknown) => this.#diagnose(closeError));
       }
     }
+    // Load statistics plugins before native subscription negotiation; Session plugins continue
+    // independently and must not hold up the official initialization.
+    void this.#waitForPlugins().then(() => this.#attachUsageStatistics());
     const isPrimaryHost =
       !this.#closeRequested &&
       this.#options.sharedThreads?.options.delegateCreates !== true &&
@@ -3270,11 +3300,9 @@ export class AppServerHost {
     const seatBackfill = isPrimaryHost
       ? this.#groups.backfillFormerSeatThreads().catch((error) => this.#diagnose(error))
       : undefined;
-    if (isPrimaryHost) await this.#schedules.start().catch((error) => this.#diagnose(error));
+    if (isPrimaryHost && this.#ownsSchedules)
+      await this.#schedules.start().catch((error) => this.#diagnose(error));
     if (!this.#closeRequested && !this.#options.hostExtensions) void this.hostExtensions?.start();
-    // Load statistics plugins before native subscription negotiation; Session plugins continue
-    // independently and must not hold up the official initialization.
-    void this.#waitForPlugins().then(() => this.#attachUsageStatistics());
     this.#options.sharedThreads?.start((message) => {
       handleSharedHostNotification(message, {
         sharedSectionsChangedMethod: SHARED_SECTIONS_CHANGED_METHOD,
@@ -3302,7 +3330,7 @@ export class AppServerHost {
     } finally {
       this.#desktopInputEnded = true;
       this.#remoteGroupMembers.close();
-      this.#schedules.close();
+      this.#closeSchedules();
       this.#groups.close();
       this.#unsubscribeGroupTurns();
       this.#unsubscribeRoleLookup?.();
@@ -7261,10 +7289,10 @@ export class AppServerHost {
       }
       return officialSendResult(input.threadId, turnId);
     }
+    // Read stays idle after unsubscribe and does not resubscribe. Resume does, and
+    // excludeTurns keeps paginated history out of the response without replacing config.
     const resumedThread = await ensureOfficialThreadSubscribedForSend({
       threadId: input.threadId,
-      currentThread,
-      knowsThread: this.#officialRuntime.knowsThread(input.threadId),
       resumeThread: () =>
         this.#requestOfficial("thread/resume", {
           threadId: input.threadId,

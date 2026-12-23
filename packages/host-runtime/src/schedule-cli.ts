@@ -9,8 +9,10 @@ import {
   harnessThinkingOptionIdSchema,
   hostThreadIdSchema,
   isValidIanaTimezone,
+  parseZonedIsoTimestamp,
   roleModelSchema,
   roleSlugSchema,
+  sameNewThreadCreationConfig,
   scheduleBusyPolicySchema,
   scheduleIdSchema,
   scheduleNameSchema,
@@ -238,6 +240,32 @@ function parseWeeklyTrigger(raw: string, timezone: string): ScheduleTrigger {
   };
 }
 
+const scheduleReplaceChains = new WeakMap<object, Map<string, Promise<void>>>();
+
+function serializeScheduleReplace<T>(
+  engine: object,
+  key: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  let chains = scheduleReplaceChains.get(engine);
+  if (!chains) {
+    chains = new Map();
+    scheduleReplaceChains.set(engine, chains);
+  }
+  const previous = chains.get(key) ?? Promise.resolve();
+  const next = previous.then(operation);
+  const settled = next.then(
+    () => {
+      if (chains.get(key) === settled) chains.delete(key);
+    },
+    () => {
+      if (chains.get(key) === settled) chains.delete(key);
+    },
+  );
+  chains.set(key, settled);
+  return next;
+}
+
 function parseAtTrigger(raw: string, timezone: string): ScheduleTrigger {
   const trimmed = raw.trim();
   if (
@@ -247,8 +275,8 @@ function parseAtTrigger(raw: string, timezone: string): ScheduleTrigger {
   ) {
     throw invalid("--at must be an ISO-8601 timestamp (e.g. 2026-12-25T09:00:00Z)");
   }
-  const runAt = Date.parse(trimmed);
-  if (!Number.isFinite(runAt) || runAt <= 0) {
+  const runAt = parseZonedIsoTimestamp(trimmed, timezone);
+  if (runAt === null) {
     throw invalid("--at must be a valid ISO-8601 timestamp");
   }
   return { kind: "once", runAt, timezone };
@@ -741,15 +769,37 @@ export async function routeScheduleCliRequest(
     }
     const target = await resolveTargetForCreate(api, parsed.data.target, agentThreadId);
     const trimmedName = parsed.data.name.trim();
+    const createdBy =
+      agentThreadId ??
+      (auth?.kind === "external-client" && auth.client !== LOCAL_CLI_CLIENT_NAME
+        ? clientOrigin(auth.client)
+        : "user");
+
+    const createRecord = () =>
+      api.engine.create({
+        name: trimmedName,
+        prompt: parsed.data.prompt,
+        trigger,
+        target,
+        ...(parsed.data.busyPolicy !== undefined ? { busyPolicy: parsed.data.busyPolicy } : {}),
+        ...(parsed.data.silentNoReply !== undefined
+          ? { silentNoReply: parsed.data.silentNoReply }
+          : {}),
+        ...(parsed.data.maxRuns !== undefined ? { maxRuns: parsed.data.maxRuns } : {}),
+        createdBy,
+      });
 
     if (parsed.data.replace === true) {
       const targetKey = scheduleTargetKey(target);
-      const { schedules } = await api.engine.list({});
-      const existing = schedules.find(
-        (candidate) =>
-          candidate.name === trimmedName && scheduleTargetKey(candidate.target) === targetKey,
-      );
-      if (existing) {
+      return serializeScheduleReplace(api.engine, `${trimmedName}\0${targetKey}`, async () => {
+        const { schedules } = await api.engine.list({});
+        const existing = schedules.find(
+          (candidate) =>
+            candidate.name === trimmedName && scheduleTargetKey(candidate.target) === targetKey,
+        );
+        if (!existing) {
+          return createRecord();
+        }
         if (agentThreadId) {
           await assertAgentCanMutateSchedule(api, agentThreadId, existing);
         }
@@ -757,7 +807,8 @@ export async function routeScheduleCliRequest(
           target.kind === "new_thread" &&
           existing.target.kind === "new_thread" &&
           target.sessionMode === "reuse" &&
-          existing.target.boundThreadId !== undefined
+          existing.target.boundThreadId !== undefined &&
+          sameNewThreadCreationConfig(existing.target, target)
             ? { ...target, boundThreadId: existing.target.boundThreadId }
             : target;
         return api.engine.update({
@@ -773,27 +824,10 @@ export async function routeScheduleCliRequest(
             : {}),
           maxRuns: parsed.data.maxRuns ?? null,
         });
-      }
+      });
     }
 
-    const createdBy =
-      agentThreadId ??
-      (auth?.kind === "external-client" && auth.client !== LOCAL_CLI_CLIENT_NAME
-        ? clientOrigin(auth.client)
-        : "user");
-
-    return api.engine.create({
-      name: trimmedName,
-      prompt: parsed.data.prompt,
-      trigger,
-      target,
-      ...(parsed.data.busyPolicy !== undefined ? { busyPolicy: parsed.data.busyPolicy } : {}),
-      ...(parsed.data.silentNoReply !== undefined
-        ? { silentNoReply: parsed.data.silentNoReply }
-        : {}),
-      ...(parsed.data.maxRuns !== undefined ? { maxRuns: parsed.data.maxRuns } : {}),
-      createdBy,
-    });
+    return createRecord();
   }
 
   if (route === SCHEDULE_CLI_UPDATE) {

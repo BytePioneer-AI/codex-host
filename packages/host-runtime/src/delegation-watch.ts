@@ -17,7 +17,6 @@ import {
   type ReceiverDelivery,
   type SuppressionOwners,
 } from "./delegation-watch-notifications.js";
-import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -28,10 +27,16 @@ import {
   type WatchSetProgress,
 } from "@codexhost/shared-contracts";
 import {
+  ScheduledMailboxTurnTracker,
+  applyCoalescedMailboxEntry,
   assertMailboxCapacityForUpdate,
+  createMailboxEntry,
   findCoalesceableMailboxEntry,
+  formatMailboxQueuedResult,
   formatMailboxSections,
   formatWatchDuration,
+  selectMailboxDeliveryBatch,
+  stageCoalescedMailboxEntry,
 } from "./delegation-mailbox.js";
 
 import {
@@ -42,6 +47,7 @@ import {
   type DelegationThreadSnapshot,
   type DelegationTurnNotifier,
   type ThreadCancelResult,
+  type ThreadMailInput,
   type ThreadReadInput,
   type ThreadSendMailboxResult,
   type ThreadSendResult,
@@ -323,6 +329,7 @@ export class DelegationWatchService {
   #receiverDelivery: (ReceiverDelivery & { readonly batch: readonly Watch[] }) | undefined;
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightTargets = new Set<string>();
+  readonly #scheduledMailboxTurns = new ScheduledMailboxTurnTracker();
   readonly #closeAbort = new AbortController();
   #writes: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -915,16 +922,12 @@ export class DelegationWatchService {
    * watch notifications included, as one Turn. Only THREAD_BUSY keeps a message; any other send
    * failure is returned to the sender unchanged.
    */
-  async mail(input: {
-    threadId: string;
-    message: string;
-    from?: string;
-    dedupeKey?: string;
-    watch?: { notifyThreadId: string; timeoutMs: number };
-  }): Promise<ThreadSendResult | ThreadSendMailboxResult> {
+  async mail(
+    input: Omit<ThreadMailInput, "callerThreadId"> & { from?: string },
+  ): Promise<ThreadSendResult | ThreadSendMailboxResult> {
     await this.#ready;
     if (this.#closed) throw new DelegationControlError("INTERNAL_ERROR", "Host Runtime is closing");
-    const { threadId, message, from, dedupeKey } = input;
+    const { threadId, message, from, dedupeKey, directDelivery, scheduleOriginated } = input;
     if (typeof message !== "string" || !message.trim())
       throw new DelegationControlError("INVALID_ARGUMENT", "Message must not be empty");
     // As with `send --watch`, a watch that cannot be registered does not hold the message back.
@@ -964,64 +967,49 @@ export class DelegationWatchService {
     // Rejects unknown Threads, so a message is never kept for a missing recipient.
     const recipient = await this.#api.read({ threadId, view: "result" });
     const senderTitle = await this.#senderTitle(from);
-    const existing = findCoalesceableMailboxEntry(this.#watches, threadId, dedupeKey);
-    this.#assertMailboxCapacity(threadId, message, existing);
     const now = Date.now();
+    const existing = findCoalesceableMailboxEntry(this.#watches, threadId, dedupeKey, now);
+    this.#assertMailboxCapacity(threadId, message, existing);
     let coalesced = false;
     let coalescedCount: number | undefined;
+    const mailOpts = {
+      message,
+      now,
+      deliveryWindowMs: DELIVERY_WINDOW_MS,
+      from,
+      senderTitle,
+      directDelivery,
+      scheduleOriginated,
+      watch,
+    };
     if (existing) {
-      existing.message = message;
-      existing.registeredAt = new Date(now).toISOString();
-      existing.deadline = now + DELIVERY_WINDOW_MS;
-      existing.deliveryDeadline = now + DELIVERY_WINDOW_MS;
-      existing.coalescedCount = (existing.coalescedCount ?? 1) + 1;
-      if (from) existing.from = from;
-      if (senderTitle) existing.senderTitle = senderTitle;
-      if (watch) existing.watchAfterDelivery = { ...watch };
-      coalesced = true;
-      coalescedCount = existing.coalescedCount;
+      const staged = stageCoalescedMailboxEntry(existing, mailOpts);
       try {
-        await this.#persist(existing, true);
+        await this.#persist(staged, true);
       } catch (error) {
         throw new DelegationControlError(
           "INTERNAL_ERROR",
           `Could not update the queued message: ${errorMessage(error)}`,
         );
       }
+      applyCoalescedMailboxEntry(existing, staged);
+      coalesced = true;
+      coalescedCount = existing.coalescedCount;
     } else {
       await this.#add(
-        {
-          id: randomUUID(),
-          threadId,
-          notifyThreadId: threadId,
-          state: "pendingDelivery",
-          registeredAt: new Date(now).toISOString(),
-          timeoutMs: DELIVERY_WINDOW_MS,
-          deadline: now + DELIVERY_WINDOW_MS,
-          deliveryDeadline: now + DELIVERY_WINDOW_MS,
-          message,
-          ...(from ? { from } : {}),
-          ...(senderTitle ? { senderTitle } : {}),
-          ...(dedupeKey ? { dedupeKey, coalescedCount: 1 } : {}),
-          ...(watch ? { watchAfterDelivery: { ...watch } } : {}),
-        },
+        createMailboxEntry({ id: randomUUID(), threadId, dedupeKey, ...mailOpts }),
         "Could not keep the message",
       );
     }
     this.nudge(threadId);
-    const deferred = watch ? { state: "afterDelivery" as const, ...watch } : refused;
-    return {
+    return formatMailboxQueuedResult({
       threadId,
       harnessId: recipient.harnessId,
       status: recipient.status,
-      delivery: "mailbox",
-      ...(coalesced && coalescedCount !== undefined ? { coalesced: true, coalescedCount } : {}),
-      ...(deferred ? { watch: deferred } : {}),
-      next: {
-        read: `codexhost thread read ${threadId}`,
-        wait: `codexhost thread wait ${threadId} --timeout-ms 30000`,
-      },
-    };
+      coalesced,
+      coalescedCount,
+      watch: watch ? { state: "afterDelivery" as const, ...watch } : refused,
+    });
   }
 
   async watches(receiver?: string): Promise<ThreadWatchListResult> {
@@ -1323,9 +1311,17 @@ export class DelegationWatchService {
     this.#schedule(0);
   }
 
+  isScheduleOriginatedTurn(threadId: string): boolean {
+    return this.#scheduledMailboxTurns.has(threadId);
+  }
+  noteThreadTurnCompleted(threadId: string, turnId?: string): void {
+    this.#scheduledMailboxTurns.complete(threadId, turnId);
+  }
+
   /** Stops work in this process. Stored watches stay on disk for the next Runtime. */
   close(): void {
     this.#closed = true;
+    this.#scheduledMailboxTurns.clear();
     this.#setListeners.clear();
     this.#nudgePending = false;
     for (const hold of this.#rebindHolds.values()) hold.resolve();
@@ -1741,8 +1737,10 @@ export class DelegationWatchService {
 
   /** All notifications pending for one subscriber start a single Turn. */
   async #deliver(notifyThreadId: string): Promise<void> {
-    let pending = this.#watches.filter(
-      (watch) => this.#deliverable(watch) && watch.notifyThreadId === notifyThreadId,
+    let pending = selectMailboxDeliveryBatch(
+      this.#watches.filter(
+        (watch) => this.#deliverable(watch) && watch.notifyThreadId === notifyThreadId,
+      ),
     );
     if (pending.length === 0) return;
     const client = originClientName(notifyThreadId);
@@ -1803,12 +1801,15 @@ export class DelegationWatchService {
     pending: Watch[],
   ): Promise<DeliveryResult> {
     let turnId: string | undefined;
+    const isDirectDelivery = pending.some((watch) => watch.directDelivery === true);
+    const isScheduleOriginated = pending.some((watch) => watch.scheduleOriginated === true);
     try {
       for (const watch of pending) watch.sendStarted = true;
       if (client !== undefined) await this.#deliverToClient(client, pending);
       else {
+        this.#scheduledMailboxTurns.begin(notifyThreadId, isScheduleOriginated);
         const sent = await this.#api.send({
-          [AUTOMATIC_THREAD_DELIVERY]: true,
+          ...(isDirectDelivery ? {} : { [AUTOMATIC_THREAD_DELIVERY]: true }),
           threadId: notifyThreadId,
           message: deliveryText(pending, {
             local: this.#unreadableGraceMs,
@@ -1816,8 +1817,10 @@ export class DelegationWatchService {
           }),
         });
         turnId = sent.turnId;
+        this.#scheduledMailboxTurns.started(notifyThreadId, sent.turnId, isScheduleOriginated);
       }
     } catch (error) {
+      this.#scheduledMailboxTurns.failed(notifyThreadId, isScheduleOriginated);
       if (client !== undefined) this.#diagnose(error);
       const failure = deliveryFailure(error);
       const message = error instanceof Error ? error.message : String(error);

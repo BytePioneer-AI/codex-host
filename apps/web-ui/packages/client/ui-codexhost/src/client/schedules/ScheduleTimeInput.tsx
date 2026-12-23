@@ -153,6 +153,7 @@ export function ScheduleTimeInput({
   const parsedValue = fromValue(value);
   const formatted = parsedValue !== null ? toValue(parsedValue) : value;
   const [editing, setEditing] = useState(false);
+  const [navigated, setNavigated] = useState(false);
   const [draft, setDraft] = useState(formatted);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -189,6 +190,7 @@ export function ScheduleTimeInput({
   const commitMinutes = (minutes: number): void => {
     const next = toValue(minutes);
     setEditing(false);
+    setNavigated(false);
     setDraft(next);
     if (next !== value) onChange(next);
   };
@@ -220,6 +222,7 @@ export function ScheduleTimeInput({
       } else {
         setActiveIndex((prev) => (prev + 1) % times.length);
       }
+      setNavigated(true);
       return;
     }
     if (event.key === "ArrowUp") {
@@ -229,29 +232,49 @@ export function ScheduleTimeInput({
       } else {
         setActiveIndex((prev) => (prev <= 0 ? times.length - 1 : prev - 1));
       }
+      setNavigated(true);
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      if (editing) {
+      const submitForm = event.metaKey || event.ctrlKey;
+      if (submitForm) {
+        event.stopPropagation();
+      }
+      if (open && navigated && activeIndex >= 0 && times[activeIndex] !== undefined) {
+        commitMinutes(times[activeIndex]);
+        setOpen(false);
+      } else if (editing) {
         const parsed = parseNaturalTime(draft, am, pm);
         if (parsed !== null) {
           commitMinutes(parsed);
           setOpen(false);
-          return;
+        } else if (open && activeIndex >= 0 && times[activeIndex] !== undefined) {
+          commitMinutes(times[activeIndex]);
+          setOpen(false);
+        } else {
+          settleDraft();
         }
-      }
-      if (open && activeIndex >= 0 && times[activeIndex] !== undefined) {
+      } else if (open && activeIndex >= 0 && times[activeIndex] !== undefined) {
         commitMinutes(times[activeIndex]);
         setOpen(false);
       } else {
         settleDraft();
+      }
+      if (submitForm) {
+        const form = inputRef.current?.form;
+        if (form) {
+          setTimeout(() => {
+            form.requestSubmit();
+          }, 0);
+        }
       }
       return;
     }
     if (event.key === "Escape" && open) {
       event.preventDefault();
       event.stopPropagation();
+      setNavigated(false);
       setOpen(false);
     }
   };
@@ -277,9 +300,11 @@ export function ScheduleTimeInput({
           onFocus={() => {
             setDraft(formatted);
             setEditing(true);
+            setNavigated(false);
           }}
           onBlur={() => {
             ime.onBlur();
+            setNavigated(false);
             settleDraft();
           }}
           onCompositionStart={() => ime.onCompositionStart()}
@@ -288,6 +313,7 @@ export function ScheduleTimeInput({
             const next = event.target.value;
             setDraft(next);
             setEditing(true);
+            setNavigated(false);
             const parsed = parseNaturalTime(next, am, pm);
             if (parsed !== null) {
               setActiveIndex(nearestIndex(parsed));

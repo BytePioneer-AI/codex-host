@@ -1156,6 +1156,16 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     return this.#watchService.mail({ ...local, ...(from ? { from } : {}) });
   }
 
+  /** True while a schedule-originated mailbox delivery Turn is active on `threadId`. */
+  isScheduleOriginatedTurn(threadId: string): boolean {
+    return this.#watchService.isScheduleOriginatedTurn(threadId);
+  }
+
+  /** Clear tracked schedule-originated mailbox Turn state once a Turn finishes. */
+  noteThreadTurnCompleted(threadId: string, turnId?: string): void {
+    this.#watchService.noteThreadTurnCompleted(threadId, turnId);
+  }
+
   /** Stops watching in this process; stored watches resume in the next Runtime. */
   close(): void {
     this.#watchService.close();

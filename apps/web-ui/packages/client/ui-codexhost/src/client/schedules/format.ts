@@ -1,6 +1,11 @@
 /** Human-readable formatting helpers for schedule triggers, timestamps, and time zones. */
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ScheduleRecord, ScheduleTrigger } from "@codexhost/shared-contracts/schedules";
+import {
+  formatZonedDatetimeLocal,
+  parseZonedIsoTimestamp,
+  type ScheduleRecord,
+  type ScheduleTrigger,
+} from "@codexhost/shared-contracts/schedules";
 import type { SchedulesLocaleKey } from "./locales.ts";
 
 const COMMON_TIMEZONES = [
@@ -151,7 +156,10 @@ export function formatTriggerSummary(
   }
 }
 
-export function toDatetimeLocalValue(epochMs: number): string {
+export function toDatetimeLocalValue(epochMs: number, timezone?: string): string {
+  if (timezone && timezone.trim()) {
+    return formatZonedDatetimeLocal(epochMs, timezone.trim());
+  }
   const date = new Date(epochMs);
   const year = date.getFullYear();
   const month = padTwo(date.getMonth() + 1);
@@ -161,8 +169,11 @@ export function toDatetimeLocalValue(epochMs: number): string {
   return `${String(year)}-${month}-${day}T${hour}:${minute}`;
 }
 
-export function parseDatetimeLocalValue(raw: string): number | null {
+export function parseDatetimeLocalValue(raw: string, timezone?: string): number | null {
   if (!raw || !raw.trim()) return null;
+  if (timezone && timezone.trim()) {
+    return parseZonedIsoTimestamp(raw, timezone.trim());
+  }
   const parsed = new Date(raw).getTime();
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }

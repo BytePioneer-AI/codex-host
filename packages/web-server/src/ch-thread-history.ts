@@ -92,6 +92,7 @@ export class ChThreadHistory extends ChThreadView {
     projectImage?: (path: string, projectionKey: string) => unknown,
     options?: {
       hostThreadId?: string;
+      remoteHostId?: string;
       canEditQueueItem?: QueueEditEvaluator;
       projectText?: (text: string) => string;
       prewarmImages?: (turns: readonly ChTurn[]) => Promise<void>;
@@ -111,6 +112,7 @@ export class ChThreadHistory extends ChThreadView {
       projectImage,
       {
         ...(options?.projectText ? { projectText: options.projectText } : {}),
+        ...(options?.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
         generatedImages: harnessId === "codex" && projectImage !== undefined,
         compactToolOutputs: true,
         loadTurn: (turnId) => this.readTurn(turnId),

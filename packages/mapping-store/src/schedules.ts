@@ -306,7 +306,7 @@ export class SchedulesStore {
     });
   }
 
-  /** Transition all leftover `running` runs across all schedules to `interrupted` on Host startup. */
+  /** Transition all leftover active (`running` or unstarted `queued`) runs to `interrupted` on Host startup. */
   async markRunningInterrupted(
     finishedAtMs: number,
     reason = "Interrupted by Host restart",
@@ -319,7 +319,7 @@ export class SchedulesStore {
         const existing = await this.#readRunsChronological(scheduleId);
         let changed = false;
         const next = existing.map((run) => {
-          if (run.status !== "running") return run;
+          if (!isActiveRun(run)) return run;
           changed = true;
           const updated: ScheduleRunRecord = {
             ...run,
@@ -336,6 +336,13 @@ export class SchedulesStore {
       });
     }
     return interrupted;
+  }
+
+  /** Wait for all queued per-schedule persistence chains to settle before releasing the store lock. */
+  async flush(): Promise<void> {
+    while (this.#scheduleChains.size > 0) {
+      await Promise.all([...this.#scheduleChains.values()]);
+    }
   }
 
   async #readRunsChronological(scheduleId: string): Promise<ScheduleRunRecord[]> {

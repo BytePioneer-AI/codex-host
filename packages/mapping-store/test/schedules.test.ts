@@ -113,10 +113,16 @@ describe("MappingStore schedules persistence", () => {
 
       const activeQueued = makeRun(schedule.id, 1, { status: "queued", finishedAt: undefined });
       const activeRunning = makeRun(schedule.id, 2, { status: "running", finishedAt: undefined });
+      const mailboxQueued = makeRun(schedule.id, 3, {
+        status: "queued",
+        finishedAt: Date.parse("2026-06-15T10:03:00Z"),
+        summary: "Queued in busy thread mailbox",
+      });
       await store.appendScheduleRun(activeQueued);
       await store.appendScheduleRun(activeRunning);
+      await store.appendScheduleRun(mailboxQueued);
 
-      for (let i = 3; i <= 107; i += 1) {
+      for (let i = 4; i <= 107; i += 1) {
         await store.appendScheduleRun(makeRun(schedule.id, i, { status: "completed" }));
       }
 
@@ -139,19 +145,33 @@ describe("MappingStore schedules persistence", () => {
       expect(allRuns.some((r) => r.runNumber === 7)).toBe(false);
       expect(allRuns.some((r) => r.runNumber === 8)).toBe(true);
 
+      // Append a fresh mailbox-queued run (with finishedAt) so we verify startup recovery leaves it intact
+      const recentMailboxQueued = makeRun(schedule.id, 108, {
+        status: "queued",
+        finishedAt: Date.parse("2026-06-15T11:55:00Z"),
+        summary: "Queued in busy thread mailbox",
+      });
+      await store.appendScheduleRun(recentMailboxQueued);
+
       // Respects limit
       const top3 = await store.listScheduleRuns(schedule.id, { limit: 3 });
-      expect(top3.map((r) => r.runNumber)).toEqual([107, 106, 105]);
+      expect(top3.map((r) => r.runNumber)).toEqual([108, 107, 106]);
 
-      // Startup recovery marks running -> interrupted without touching queued
+      // Startup recovery marks both running and unstarted queued runs -> interrupted,
+      // while leaving already-finished mailbox-queued runs untouched.
       const interrupted = await store.markRunningScheduleRunsInterrupted(
         Date.parse("2026-06-15T12:00:00Z"),
       );
-      expect(interrupted).toHaveLength(1);
-      expect(interrupted[0]!.runId).toBe(activeRunning.runId);
-      expect(interrupted[0]!.status).toBe("interrupted");
+      expect(interrupted).toHaveLength(2);
+      expect(interrupted.map((r) => r.runId)).toEqual([activeQueued.runId, activeRunning.runId]);
+      expect(interrupted.every((r) => r.status === "interrupted")).toBe(true);
       const afterRecovery = await store.listScheduleRuns(schedule.id);
-      expect(afterRecovery.find((r) => r.runId === activeQueued.runId)?.status).toBe("queued");
+      // Once activeQueued and activeRunning become terminal interrupted runs, pruning keeps
+      // the 100 newest terminal runs including recentMailboxQueued.
+      expect(afterRecovery).toHaveLength(100);
+      expect(afterRecovery.find((r) => r.runId === recentMailboxQueued.runId)?.status).toBe(
+        "queued",
+      );
     } finally {
       await store.close();
     }

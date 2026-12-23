@@ -36,27 +36,13 @@ function isJsonRecord(value: unknown): value is JsonObject {
 }
 
 /**
- * Reuse an already-subscribed loaded official Thread or issue `thread/resume` with `excludeTurns: true`.
+ * Issue `thread/resume` with `excludeTurns: true` to ensure this Host is subscribed before send.
  * Annotates cross-process Codex writer conflicts with an actionable remediation message.
  */
 export async function ensureOfficialThreadSubscribedForSend(input: {
   readonly threadId: string;
-  readonly currentThread: JsonObject | null;
-  readonly knowsThread: boolean;
   readonly resumeThread: () => Promise<JsonObject>;
 }): Promise<JsonObject> {
-  const currentStatus =
-    input.currentThread && isJsonRecord(input.currentThread.status)
-      ? input.currentThread.status.type
-      : undefined;
-  if (
-    input.knowsThread &&
-    input.currentThread !== null &&
-    currentStatus !== undefined &&
-    currentStatus !== "notLoaded"
-  ) {
-    return input.currentThread;
-  }
   const resumed = await input.resumeThread();
   if (isJsonRecord(resumed.error) || !isJsonRecord(resumed.result)) {
     const rawMessage =
@@ -135,9 +121,11 @@ export async function dispatchProxiedOrLocalControlRequest(
 }
 
 export interface CreateHostScheduleEngineInput {
+  readonly sharedSchedules?: ScheduleEngine | undefined;
   readonly repository: ExternalThreadRepository;
   readonly delegationCoordinator: HarnessDelegationCoordinator;
   readonly groups: GroupRoomHost;
+  readonly waitForPlugins: () => Promise<void>;
   readonly mailDirectThread?: (
     input: ThreadMailInput,
   ) => Promise<ThreadSendResult | ThreadSendMailboxResult>;
@@ -147,28 +135,58 @@ export interface CreateHostScheduleEngineInput {
   readonly diagnose: (error: unknown) => void;
 }
 
-export function createHostScheduleEngine(input: CreateHostScheduleEngineInput): ScheduleEngine {
-  return new ScheduleEngine({
+export interface HostScheduleBinding {
+  readonly engine: ScheduleEngine;
+  readonly owns: boolean;
+  readonly close: () => void;
+}
+
+export function createHostScheduleEngine(
+  input: CreateHostScheduleEngineInput,
+): HostScheduleBinding {
+  const emitChanged = (scheduleId?: string) => {
+    input.clientEvents.schedulesChanged(scheduleId);
+    void input
+      .writeNotification({
+        method: SCHEDULES_CHANGED_EVENT,
+        params: scheduleId !== undefined ? { scheduleId } : {},
+      })
+      .catch(input.diagnose);
+  };
+  if (input.sharedSchedules) {
+    const unsubscribe = input.sharedSchedules.subscribeChanged(emitChanged);
+    return {
+      engine: input.sharedSchedules,
+      owns: false,
+      close: unsubscribe,
+    };
+  }
+  const engine = new ScheduleEngine({
     store: input.repository,
     sendDirectThread: ({ threadId, message }) =>
-      input.delegationCoordinator.send({ threadId, message }),
-    ...(input.mailDirectThread ? { mailDirectThread: input.mailDirectThread } : {}),
-    startNewThread: (startInput) => input.delegationCoordinator.start(startInput),
-    readThread: (readInput) => input.delegationCoordinator.read(readInput),
-    postGroupMessage: (groupInput) => input.groups.postScheduledMessage(groupInput),
+      input.waitForPlugins().then(() => input.delegationCoordinator.send({ threadId, message })),
+    ...(input.mailDirectThread
+      ? {
+          mailDirectThread: (mailInput) =>
+            input.waitForPlugins().then(() => input.mailDirectThread!(mailInput)),
+        }
+      : {}),
+    startNewThread: (startInput) =>
+      input.waitForPlugins().then(() => input.delegationCoordinator.start(startInput)),
+    readThread: (readInput) =>
+      input.waitForPlugins().then(() => input.delegationCoordinator.read(readInput)),
+    postGroupMessage: (groupInput) =>
+      input.waitForPlugins().then(() => input.groups.postScheduledMessage(groupInput)),
     validateCwd: validateScheduleWorkingDirectory,
     isThreadWaiting: input.isThreadWaiting,
-    changed: (scheduleId) => {
-      input.clientEvents.schedulesChanged(scheduleId);
-      void input
-        .writeNotification({
-          method: SCHEDULES_CHANGED_EVENT,
-          params: scheduleId !== undefined ? { scheduleId } : {},
-        })
-        .catch(input.diagnose);
-    },
+    changed: emitChanged,
     diagnose: input.diagnose,
   });
+  return {
+    engine,
+    owns: true,
+    close: () => engine.close(),
+  };
 }
 
 export function createHostScheduleCliApi(input: {
@@ -177,10 +195,15 @@ export function createHostScheduleCliApi(input: {
   readonly repository: ExternalThreadRepository;
   readonly delegationCoordinator: HarnessDelegationCoordinator;
   readonly activeNativeThreadIds: () => readonly string[];
+  readonly isScheduleOriginatedTurn?: (threadId: string) => boolean;
 }): ScheduleCliApi {
   return {
     engine: input.schedules,
-    isScheduleOriginatedTurn: (threadId) => input.schedules.isScheduleOriginatedTurn(threadId),
+    isScheduleOriginatedTurn: (threadId) =>
+      input.isScheduleOriginatedTurn
+        ? input.isScheduleOriginatedTurn(threadId)
+        : input.schedules.isScheduleOriginatedTurn(threadId) ||
+          input.groups.isScheduleOriginatedTurn(threadId),
     activeNativeThreadIds: input.activeNativeThreadIds,
     listActiveGroupRoomsForThread: async (threadId) => {
       const { rooms } = await input.groups.listForThread(threadId, threadId);

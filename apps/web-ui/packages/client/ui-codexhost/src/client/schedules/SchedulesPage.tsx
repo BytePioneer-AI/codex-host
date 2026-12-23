@@ -222,7 +222,7 @@ export function SchedulesPage({
           badgeLabel: t("target.thread"),
           displayTitle: title,
           subtitle: session?.cwd ? workspaceTitleOf(session.cwd) || session.cwd : undefined,
-          hostId: remote?.hostId ?? "local",
+          hostId: schedule.hostId ?? remote?.hostId ?? "local",
           hostName: remote?.displayName,
           jumpable: true,
           onJump: () => onOpenThread(target.threadId),
@@ -246,7 +246,7 @@ export function SchedulesPage({
             : target.sessionMode === "reuse"
               ? t("target.unbound")
               : undefined,
-          hostId: remote?.hostId ?? "local",
+          hostId: schedule.hostId ?? remote?.hostId ?? "local",
           hostName: remote?.displayName,
           jumpable: Boolean(target.boundThreadId),
           onJump: target.boundThreadId ? () => onOpenThread(target.boundThreadId!) : undefined,
@@ -260,7 +260,7 @@ export function SchedulesPage({
         subtitle: room?.defaultCwd
           ? workspaceTitleOf(room.defaultCwd) || room.defaultCwd
           : undefined,
-        hostId: room?.remote?.hostId ?? "local",
+        hostId: schedule.hostId ?? room?.remote?.hostId ?? "local",
         hostName: room?.remote?.displayName,
         jumpable: true,
         onJump: () => onOpenGroup(target.roomId),
@@ -760,6 +760,7 @@ export function SchedulesPage({
                       title={schedule.prompt.trim() || schedule.name}
                       onClick={() => schedulesStore.openRunsDrawer(schedule.id)}
                       onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
                           schedulesStore.openRunsDrawer(schedule.id);
